@@ -1,6 +1,6 @@
 [package]
 name = "oleaph-allowance"
-description = "How much of the memory of an Oleaph DB node the keys of its shards take together"
+description = "How much of the memory of an Oleaph DB node the keys and graphs of its shards take together"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

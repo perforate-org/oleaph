@@ -100,7 +100,7 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 | `--split-busier <writes>,<reads>` | the requests a second above which a shard splits (5000 and 20000) |
 | `--lost-after <seconds>` | how long a node may be silent before [others take its replicas over](cluster.md#where-replicas-are) (1800) |
 | `--keep-free <percent>` | how much of its disk the node keeps free: it takes in no replica that would leave less (20) |
-| `--memory <MiB>` | how much [memory the keys of its shards](cluster.md#memory) take together before some stay on disk alone (half of what the node may use) |
+| `--memory <MiB>` | how much [memory the keys and graphs of its shards](cluster.md#memory) take together before some stay on disk alone (half of what the node may use) |
 | `--room <GiB>` | disk space to offer for the pieces of [large files](storage.md) |
 | `--place <region>/<data center>` | where the node stands |
 | `--archive <archive>` | sends what is committed to an [archive](backup.md). `--archive-days <n>` says how far it goes back (7) |

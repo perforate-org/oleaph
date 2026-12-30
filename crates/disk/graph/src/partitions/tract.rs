@@ -1,6 +1,8 @@
 //! One tract: its graph, and, while that is written afresh since the tract
 //! was cut from another, the fresh one too.
 
+#[cfg(feature = "replica")]
+use std::io;
 use std::sync::Arc;
 
 use lara_graph::memory::Memory;
@@ -18,6 +20,8 @@ mod table;
 
 use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, EdgeIntent};
+#[cfg(feature = "replica")]
+use crate::partitions::memory::{SharedMemory, Swap};
 use crate::partitions::removal::Lost;
 use crate::partitions::sheet::{Layer, Layers};
 use crate::partitions::tract::afresh::{Afresh, Writing};
@@ -39,6 +43,45 @@ pub(super) struct TractGraph<M: Memory> {
 impl<M: Memory + PartialEq> PartialEq for TractGraph<M> {
     fn eq(&self, other: &Self) -> bool {
         self.tract() == other.tract() && self.now == other.now && self.afresh == other.afresh
+    }
+}
+
+#[cfg(feature = "replica")]
+impl TractGraph<SharedMemory> {
+    /// The bytes that its graphs take in memory.
+    pub(super) fn resident(&self) -> u64 {
+        let each = self.layers().map(|(_, memory)| memory.resident());
+        each.fold(0, u64::saturating_add)
+    }
+
+    /// Lets go from memory of up to `most` pages of its graphs, as
+    /// [`SharedMemory::shed`]: how many.
+    pub(super) fn shed(&mut self, swap: &Arc<Swap>, most: usize) -> io::Result<usize> {
+        let shed = self.now.moved(|memory| memory.shed(swap, most))?;
+        let left = most.saturating_sub(shed);
+        let Some(afresh) = self.afresh.as_mut().filter(|_| left > 0) else {
+            return Ok(shed);
+        };
+        let fresh = Arc::make_mut(afresh).fresh_mut();
+        let more = fresh.moved(|memory| memory.shed(swap, left))?;
+        Ok(shed.saturating_add(more))
+    }
+
+    /// Has `change` move the pages of each of its graphs, told which it is.
+    ///
+    /// # Errors
+    ///
+    /// When `change` fails: the pages of that graph stay where they were then.
+    pub(super) fn moved(
+        &mut self,
+        change: impl Fn(Layer, &mut SharedMemory) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(afresh) = self.afresh.as_mut() else {
+            return self.now.moved(|memory| change(Layer::Own, memory));
+        };
+        self.now.moved(|memory| change(Layer::Whole, memory))?;
+        let fresh = Arc::make_mut(afresh).fresh_mut();
+        fresh.moved(|memory| change(Layer::Own, memory))
     }
 }
 

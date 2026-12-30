@@ -3503,6 +3503,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "bytes",
+ "crc32c",
  "criterion",
  "lara-graph",
  "leb128fmt",
@@ -3510,6 +3511,8 @@ dependencies = [
  "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
+ "oleaph-wal",
+ "parking_lot",
  "proptest",
  "serde_json",
  "tempfile",

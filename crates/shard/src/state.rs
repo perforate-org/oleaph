@@ -12,17 +12,21 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
-    Partitions, Past, Removal, StoredError, Tract, Vgp, Writing,
+    Partitions, Past, Removal, StoredError, Swap, Tract, Vgp, Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
     Abort, Adopted, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing,
     Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes,
-    Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
+    Layering, Medium, Memory, Merged, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
     PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span, Spans,
     Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
     WriteBatch, Writers,
 };
+
+/// How many pages of its graph a state lets go of while it is held: writing
+/// them takes a fraction of a millisecond.
+const SHED_STEP: usize = 64;
 
 /// Whether a write would apply to a shard's state as it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -192,6 +196,9 @@ pub enum Unopened<E> {
     /// The checkpoint of the keys cannot be read.
     #[error(transparent)]
     Tree(#[from] TreeError),
+    /// The graph beside them does not open.
+    #[error("the graph kept beside the keys does not open")]
+    Graph(#[from] io::Error),
 }
 
 /// What [`ShardStateOn::open`] opens: the meta of what it opened as of,
@@ -1218,8 +1225,7 @@ impl<M: Keys> ShardStateOn<M> {
                 beside.freeze(kv)?
             }
         };
-        let mut checkpoint = Self::checkpoint(lock, freezing, &beside.head)?;
-        checkpoint.hold_graph(beside.graph);
+        let checkpoint = Self::checkpoint(lock, freezing, beside)?;
         Ok(Some(Box::new(checkpoint)))
     }
 
@@ -1366,32 +1372,53 @@ impl<M: Keys> ShardStateOn<M> {
     fn checkpoint<G>(
         lock: &mut impl FnMut() -> G,
         freezing: Freezing,
-        head: &[u8],
+        beside: BesideKeys,
     ) -> Result<ShardCheckpoint, Unheld>
     where
         M: Medium,
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
+        let BesideKeys {
+            head, mut graph, ..
+        } = beside;
         let written = freezing.write()?;
         let mut guard = lock();
-        let kv = &mut guard.as_mut().kv;
-        let mut checkpoints = kv.checkpoints().ok_or(PagesError::Stale)?;
+        let state = guard.as_mut();
+        let mut checkpoints = state.kv.checkpoints().ok_or(PagesError::Stale)?;
         checkpoints.install(written)?;
+        checkpoints.rest(&mut state.graph)?;
+        // Who reads the checkpoint reads each page once, from its files.
+        checkpoints.rest_alone(&mut graph)?;
         let merging = checkpoints.merging();
-        let keys = kv.checkpointed_keys()?.ok_or(PagesError::Stale)?;
+        let keys = state.kv.checkpointed_keys()?.ok_or(PagesError::Stale)?;
         drop(guard);
-        let checkpoint = ShardStateOn::reopen(&mut Reader::new(head), keys)?;
+        let mut checkpoint = ShardStateOn::reopen(&mut Reader::new(&head), keys)?;
+        checkpoint.hold_graph(graph);
         let Some(merging) = merging else {
             return Ok(checkpoint);
         };
         let merged = merging.write()?;
         let mut again = lock();
-        if let Some(mut folding) = again.as_mut().kv.checkpoints() {
-            folding.install_merge(merged)?;
-        }
+        again.as_mut().fold(merged)?;
         drop(again);
         Ok(checkpoint)
+    }
+
+    /// Has its pages lie in the files `merged` wrote, if it has any.
+    ///
+    /// # Errors
+    ///
+    /// When a list of files cannot be written.
+    fn fold(&mut self, merged: Merged) -> Result<(), Unheld>
+    where
+        M: Medium,
+    {
+        if let Some(mut folding) = self.kv.checkpoints() {
+            folding.install_merge(merged)?;
+            folding.rest(&mut self.graph)?;
+        }
+        Ok(())
     }
 
     /// The state whose head chunk is the rest of `head`, over `keys` that
@@ -1437,16 +1464,19 @@ impl<M: Keys> ShardStateOn<M> {
         }
         let tail = head.rest();
         let mut keys = keys;
-        let graph = keys
-            .read_graph()
-            .map_err(Unopened::Medium)?
-            .unwrap_or_default();
+        let graph = keys.read_graph().map_err(Unopened::Medium)?;
+        let mut graph = graph.unwrap_or_default();
+        let mut resting = graph.clone();
+        if let Some(checkpoints) = keys.checkpoints() {
+            checkpoints.rest(&mut graph)?;
+            checkpoints.rest_alone(&mut resting)?;
+        }
         let pinned = keys
             .checkpointed_keys()?
             .map(|pinned| {
                 let mut pinned =
                     ShardStateOn::reopen(&mut Reader::new(tail), PagedCheckpoint::new(pinned))?;
-                pinned.hold_graph(graph.clone());
+                pinned.hold_graph(resting);
                 Ok::<_, DecodeError>(Box::new(pinned))
             })
             .transpose()?;
@@ -1494,6 +1524,46 @@ impl<M: Keys> ShardStateOn<M> {
         M: Stratified,
     {
         self.kv.restrata(layering)
+    }
+
+    /// How many bytes of its graph it holds in memory.
+    #[must_use]
+    pub fn graph_in_memory(&self) -> u64 {
+        self.graph.resident()
+    }
+
+    /// Lets go from memory of pages of the graph of the state that `lock`
+    /// guards, of those not looked at since the last call, until they take no
+    /// more than `room` bytes: they go to `swap`, and come back once they are
+    /// looked at. It locks the state anew for each few of them, and reads as
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph<G>(
+        mut lock: impl FnMut() -> G,
+        (swap, room): (&Arc<Swap>, u64),
+    ) -> io::Result<()>
+    where
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        // A read at the same time takes some back: it lets go of no more
+        // than there were.
+        let mut left = u64::MAX;
+        while left > 0 {
+            let mut guard = lock();
+            let state = guard.as_mut();
+            left = left.min(state.graph_in_memory().saturating_sub(room));
+            let shed = state.graph.shed(swap, room, SHED_STEP)?;
+            drop(guard);
+            if shed == 0 {
+                break;
+            }
+            left = left.saturating_sub(shed);
+        }
+        Ok(())
     }
 
     /// How many bytes of keys it holds in memory: see

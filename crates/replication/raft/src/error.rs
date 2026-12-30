@@ -193,6 +193,7 @@ impl From<Unopened<PagedError>> for Error {
             Unopened::Damaged(error) => Self::Medium(PagedError::Damaged(error)),
             Unopened::Medium(error) => Self::Medium(error),
             Unopened::Tree(error) => Self::from(error),
+            Unopened::Graph(error) => Self::from(error),
             other => Self::from(io::Error::other(other)),
         }
     }

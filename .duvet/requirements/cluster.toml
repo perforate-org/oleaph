@@ -122,6 +122,10 @@ target = "docs/cluster.md#memory"
 quote = "or all together once there is room for all."
 
 [[spec]]
+target = "docs/cluster.md#memory"
+quote = "When the graph of a shard takes the most, the parts of it that were not used lately stay on disk alone."
+
+[[spec]]
 target = "docs/cluster.md#clients"
 quote = "A trusted client can read everything the node holds, but cannot take part in consensus."
 

@@ -354,10 +354,10 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
-//! `--memory` says how many MiB of memory the keys of the shards of this node
-//! may take together: past that, the shard that takes the most keeps some on
-//! disk alone, those that were read or written lately last. Unless given,
-//! half the memory the node may use.
+//! `--memory` says how many MiB of memory the keys and the graphs of the
+//! shards of this node may take together: past that, the shard that takes the
+//! most keeps some on disk alone, what was read or written lately last. Unless
+//! given, half the memory the node may use.
 //!
 //! `--lost-after` says how many seconds a node of a cluster of more than
 //! three may be silent before others take over its shards: half an hour,

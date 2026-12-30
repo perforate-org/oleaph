@@ -236,6 +236,7 @@ e6d4a03b035c4e7e crates/disk/statements/src/statements.rs those_past_the_room_ar
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
 72b74232b6f292e9 crates/host/acme/src/tests.rs servers_that_share_the_records_have_one_certificate_made
 4eb84918c8db791c crates/host/acme/src/turn.rs each_refusal_makes_the_next_turn_wait_longer
+4affe75ed21705e0 crates/host/allowance/src/lib.rs the_largest_lets_go_until_there_is_room_to_spare
 15a12886215fbd53 crates/host/allowance/src/lib.rs the_one_that_holds_the_most_lets_some_go
 d774fb61e1e24405 crates/host/coding/src/taking.rs what_another_site_may_have_a_user_ask_goes_as_it_is
 f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
@@ -401,7 +402,7 @@ d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
-98e10e15920b986a crates/node/src/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
+5acd1374637bd92f crates/node/src/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 6b7ce714bd43b2ae crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time

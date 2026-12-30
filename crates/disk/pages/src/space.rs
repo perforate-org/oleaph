@@ -310,6 +310,12 @@ impl Pages {
             .ok_or(PagesError::Stale)
     }
 
+    /// Has page `id` be `page`, whatever it held, which is not read: in memory
+    /// until the next checkpoint is installed.
+    pub fn set(&mut self, id: PageId, page: &Bytes) {
+        let _old = self.delta.insert(&id, Box::new(*page));
+    }
+
     /// One past the highest page written: 0 when none was.
     #[must_use]
     pub fn end(&self) -> u64 {

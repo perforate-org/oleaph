@@ -57,8 +57,8 @@ impl Upkeep {
         self.reserve
     }
 
-    /// How many bytes of memory the keys of its shards may take together, if
-    /// it is told.
+    /// How many bytes of memory the keys and graphs of its shards may take
+    /// together, if it is told.
     #[must_use]
     pub const fn memory(self) -> Option<NonZeroU64> {
         self.memory

@@ -1,10 +1,11 @@
 //! A shard's graph kept on disk: the pages of its tracts in a page
 //! space of their own, written at each checkpoint.
 //!
-//! The graphs stay in memory, where they are read and changed; a
-//! checkpoint writes the pages that changed since the last one, which
-//! [`SharedMemory::shares`] tells without reading them, and opening reads
-//! them all back. The space is cut into regions of [`REGION_PAGES`]
+//! The graphs are read and changed in memory; a checkpoint writes the pages
+//! that changed since the last one, which [`SharedMemory::shares`] tells
+//! without reading them, and opening reads them all back. A page that did
+//! not change since the newest checkpoint need not stay in memory: its graph
+//! finds it there ([`Stored::rest`]). The space is cut into regions of [`REGION_PAGES`]
 //! pages; a tract holds as many as its pages fill, in order, and the
 //! regions of a tract let go are used again. Where each tract's
 //! pages lie is the checkpoint's meta:
@@ -20,16 +21,18 @@
 //! [`Pages::stage`]: see [`Stored::stage`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use lara_graph::OpenError;
 use lara_graph::memory::Memory as _;
 use oleaph_codec::{DecodeError, Format};
-use oleaph_pages::{Freezing, Merged, Merging, PageId, Pages, PagesError, Written};
+use oleaph_pages::{Freezing, Merged, Merging, PageId, Pages, PagesError, Pinned, Written};
 
 use crate::id::Tract;
 use crate::partitions::chunks::Keeping;
-use crate::partitions::memory::{PAGE, SharedMemory};
+use crate::partitions::memory::{Marks, PAGE, Resting, SharedMemory, Slot};
 use crate::partitions::sheet::{Layers, Sheet};
 use crate::partitions::{Error, Partitions};
 
@@ -97,9 +100,12 @@ pub struct Stored {
     free: BTreeSet<u32>,
     /// One past the highest region ever held.
     end: u32,
-    /// The partitions as the last checkpoint wrote them, once read or
-    /// frozen: what the next one writes the changes to.
-    checkpointed: Partitions,
+    /// The marks of the memories as the last checkpoint wrote them, once read
+    /// or frozen: what the next one writes the changes to.
+    checkpointed: BTreeMap<Sheet, Marks>,
+    /// Which checkpoint those are of, if of one: the space is at it once it is
+    /// staged.
+    marked: Option<u64>,
 }
 
 impl Stored {
@@ -140,7 +146,8 @@ impl Stored {
             placed,
             free,
             end,
-            checkpointed: Partitions::default(),
+            checkpointed: BTreeMap::new(),
+            marked: None,
         })
     }
 
@@ -153,8 +160,10 @@ impl Stored {
     pub fn read(&mut self) -> Result<Partitions, StoredError> {
         let mut partitions = Partitions::default();
         let mut held = Vec::new();
+        // Each page is read once, so none is kept for the next to read it.
+        let pinned = self.pages.pinned();
         for (&sheet, (keeping, place)) in &self.placed {
-            let memory = read(&self.pages, place)?;
+            let memory = read(&pinned, place)?;
             match keeping {
                 Keeping::Held => held.push((sheet, memory)),
                 Keeping::Arriving => partitions.expect_in(sheet, memory)?,
@@ -164,8 +173,50 @@ impl Stored {
             let opened = partitions.open(tract, layers);
             opened.map_err(|source| StoredError::Graph { tract, source })?;
         }
-        self.checkpointed = partitions.clone();
+        self.checkpointed = marks(&partitions);
+        self.marked = Some(self.pages.seq());
         Ok(partitions)
+    }
+
+    /// Has `partitions`, those it holds or a copy of them, find the pages that
+    /// did not change since the newest checkpoint in the files of that. Those
+    /// of older checkpoints are held no longer for them.
+    ///
+    /// It does nothing while one is frozen that is not staged.
+    ///
+    /// # Errors
+    ///
+    /// When a graph does not open again.
+    pub fn rest(&self, partitions: &mut Partitions) -> io::Result<()> {
+        self.rest_as(partitions, Resting::InBoth)
+    }
+
+    /// As [`Stored::rest`], and those pages leave memory: they come back as
+    /// they are read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Stored::rest`].
+    pub fn rest_alone(&self, partitions: &mut Partitions) -> io::Result<()> {
+        self.rest_as(partitions, Resting::InFile)
+    }
+
+    fn rest_as(&self, partitions: &mut Partitions, resting: Resting) -> io::Result<()> {
+        if self.marked != Some(self.pages.seq()) {
+            return Ok(());
+        }
+        let pinned = Arc::new(self.pages.pinned());
+        let slot = |place: &Placed, index| {
+            let id = place.page(u32::try_from(index).ok()?)?;
+            Some(Slot::Checkpointed(Arc::clone(&pinned), id))
+        };
+        partitions.moved(|sheet, memory| {
+            let place = self.placed.get(&sheet).map(|(_, place)| place);
+            if let Some((place, then)) = place.zip(self.checkpointed.get(&sheet)) {
+                memory.rest(then, |index| slot(place, index), resting);
+            }
+            Ok(())
+        })
     }
 
     /// The checkpoint the space is at: 0 before the first.
@@ -204,7 +255,7 @@ impl Stored {
             // changed since.
             let place = self.placed.remove(&sheet).map(|(_, place)| (sheet, place));
             let place = place.or_else(|| {
-                let was = |of: &Sheet| Some((*of, self.checkpointed.memory(*of)?));
+                let was = |of: &Sheet| Some((*of, self.checkpointed.get(of)?));
                 let from = memory.nearest(gone.keys().filter_map(was))?;
                 Some((from, gone.remove(&from)?))
             });
@@ -213,8 +264,11 @@ impl Stored {
         for place in gone.into_values() {
             self.free.extend(place.regions);
         }
-        self.checkpointed = partitions.clone();
-        Ok(self.pages.freeze(encode(&self.placed)))
+        self.checkpointed = marks(partitions);
+        let frozen = self.pages.freeze(encode(&self.placed));
+        let next = self.pages.seq().checked_add(1);
+        self.marked = next.filter(|_| frozen.is_some());
+        Ok(frozen)
     }
 
     /// Makes `written` the newest checkpoint but keeps the one before,
@@ -272,13 +326,14 @@ impl Stored {
             let region = self.hold_region()?;
             place.regions.push(region);
         }
-        let none = SharedMemory::default();
-        let last = last.and_then(|last| self.checkpointed.memory(last));
+        let none = Marks::default();
+        let last = last.and_then(|last| self.checkpointed.get(&last));
         let last = last.unwrap_or(&none);
-        let result = memory.unshared(last).try_for_each(|index| {
+        let result = memory.since(last).try_for_each(|index| {
             let page = u32::try_from(index).map_err(|_| StoredError::Full)?;
-            if let (Some(bytes), Some(id)) = (memory.page(index), place.page(page)) {
-                self.pages.write(id)?.copy_from_slice(bytes);
+            if let (Some(bytes), Some(id)) = (memory.glance(index), place.page(page)) {
+                let bytes = bytes.as_ref().try_into().map_err(|_| StoredError::Full)?;
+                self.pages.set(id, bytes);
             }
             Ok(())
         });
@@ -298,8 +353,16 @@ impl Stored {
     }
 }
 
+/// The marks of each memory of `partitions`.
+fn marks(partitions: &Partitions) -> BTreeMap<Sheet, Marks> {
+    let memories = partitions.memories();
+    memories
+        .map(|(sheet, memory)| (sheet, memory.marks()))
+        .collect()
+}
+
 /// The memory of a tract placed as `place`, read from `pages`.
-fn read(pages: &Pages, place: &Placed) -> Result<SharedMemory, StoredError> {
+fn read(pages: &Pinned, place: &Placed) -> Result<SharedMemory, StoredError> {
     let mut memory = SharedMemory::default();
     if place.pages.checked_rem(PAGES_PER_GROWTH) != Some(0) {
         return Err(StoredError::Directory(DecodeError::Invalid));
@@ -336,7 +399,7 @@ fn encode(placed: &BTreeMap<Sheet, (Keeping, Placed)>) -> Vec<u8> {
         }
     }
     DIRECTORY
-        .write(Vec::new(), |framed| std::io::Write::write_all(framed, &out))
+        .write(Vec::new(), |framed| io::Write::write_all(framed, &out))
         .unwrap_or_default()
 }
 

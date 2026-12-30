@@ -19,6 +19,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
+use oleaph_graph::Swap;
 use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
@@ -561,6 +562,24 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn height(&self) -> Height {
         self.holding.height()
+    }
+
+    /// How many bytes of its shard's graph it holds in memory.
+    #[must_use]
+    pub fn graph_in_memory(&self) -> u64 {
+        self.holding.graph_in_memory()
+    }
+
+    /// Lets go from memory of pages of its shard's graph that were not looked
+    /// at since the last call, until they take no more than `room` bytes:
+    /// they go to `swap`, and come back once they are looked at. Heights
+    /// apply between steps. It blocks while it writes them.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> io::Result<()> {
+        self.holding.shed_graph(swap, room)
     }
 
     /// This replica's consent to `change`, which ends the epoch it

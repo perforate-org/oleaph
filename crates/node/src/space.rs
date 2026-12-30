@@ -61,20 +61,23 @@
 //! [`Flushes`].
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oleaph_allowance::{Allowance, Share, Standing};
+use oleaph_allowance::{Allowance, Share, Shares, Shed, Standing};
 use oleaph_bft::Landing;
 use oleaph_client::{Carriage, Client, Round, Signer, Unflushed};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{SigningKey, VerifyingKey};
+use oleaph_graph::Swap;
 use oleaph_meta::{
     Advance, Advanced, Assurance, Cadence, Chartered, Created, Creation, Destination, Durability,
     Flow, Flushing, Meta, MetaError, Moves, Noted, Operating, Ordered, Registry, Space, SpaceName,
     Stage, Unhanded, Unordered,
 };
-use oleaph_net::{Founding, Inbox, Quic, Replica, Store, Wall};
+use oleaph_net::{BftReplica, Founding, Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{Shard, ShardId, ShardMap, ShardStateOn, SpaceId};
@@ -328,12 +331,19 @@ fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
 /// with the ledgers of its BFT shards. Past that, the shard that holds the
 /// most lets go of the keys that were not read or written of late, one by one,
 /// until all have room again. Its pages keep every key.
+///
+/// The graph of each shard has a share of its own beside that of its keys:
+/// of the one that holds the most, pages that were not looked at of late go
+/// to a file, and come back once they are.
 #[derive(Debug)]
 pub struct Placing {
     allowance: Allowance,
     orders: Orders,
     /// Where each replica stands, which a round takes along.
     places: Arc<Mutex<BTreeMap<ShardId, Place>>>,
+    graphs: Arc<Mutex<Shares<ShardId>>>,
+    /// Where the pages of graphs go.
+    swap: Arc<Swap>,
     round: Option<tokio::task::JoinHandle<()>>,
 }
 
@@ -343,21 +353,29 @@ impl Placing {
     pub const EVERY: Duration = Duration::from_secs(1);
 
     /// Rounds that keep as many keys in memory as `allowance` allows them,
-    /// with all others that have a share of it.
-    #[must_use]
-    pub fn within(allowance: Allowance) -> Self {
-        Self {
+    /// with all others that have a share of it, and what pages of their
+    /// graphs find no room in a file of its own in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// When the file cannot be made.
+    pub fn within(allowance: Allowance, dir: &Path) -> io::Result<Self> {
+        Ok(Self {
+            graphs: Arc::new(Mutex::new(Shares::of(allowance.clone()))),
+            swap: Arc::new(Swap::new(dir)?),
             allowance,
             orders: Orders::default(),
             places: Arc::default(),
             round: None,
-        }
+        })
     }
 
     /// Starts the next round, unless the last one goes on: it reads where
-    /// the keys go, and moves them there a step at a time.
+    /// the keys go, and moves them there a step at a time. Then it lets pages
+    /// go of the graphs of those replicas and of `bft`, those of its BFT
+    /// shards.
     /// What a round leaves where it was moves in the next.
-    pub fn next(&mut self, store: &Store) {
+    pub fn next(&mut self, store: &Store, bft: BTreeMap<ShardId, Arc<BftReplica>>) {
         let goes_on = |round: &tokio::task::JoinHandle<()>| !round.is_finished();
         if self.round.as_ref().is_some_and(goes_on) {
             return;
@@ -373,6 +391,7 @@ impl Placing {
             })
             .collect();
         let (allowance, places) = (self.allowance.clone(), Arc::clone(&self.places));
+        let (graphs, swap) = (Arc::clone(&self.graphs), Arc::clone(&self.swap));
         self.round = Some(tokio::task::spawn_blocking(move || {
             let mut places = places.lock();
             let held = replicas.iter().map(|(replica, _)| replica.shard_id());
@@ -382,9 +401,17 @@ impl Placing {
                     .entry(replica.shard_id())
                     .or_insert_with(|| Place::new(allowance.share()));
                 // One whose keys cannot be moved keeps them where they are.
-                drop(place.round((replica, paged), allowance.limit()));
+                drop(place.round((replica, paged), allowance.spare()));
             }
             drop(places);
+            let bft = bft.into_iter().map(|(shard, of)| (shard, Graph::Bft(of)));
+            let cft = replicas.into_iter();
+            let cft = cft.map(|(of, _)| (of.shard_id(), Graph::Cft(of)));
+            let all = bft
+                .chain(cft)
+                .map(|(shard, graph)| (shard, Swapped { graph, swap: &swap }));
+            let all: BTreeMap<_, _> = all.collect();
+            graphs.lock().round(&all);
         }));
     }
 }
@@ -461,7 +488,7 @@ impl Place {
     fn round(
         &mut self,
         (replica, paged): (&Replica, &Spans),
-        limit: u64,
+        spare: u64,
     ) -> Result<(), oleaph_raft::Error> {
         let holds = replica.read_local(|state| {
             let all = state.kv().footprint().map_err(oleaph_raft::Error::Medium)?;
@@ -470,7 +497,7 @@ impl Place {
                 all: all.bytes(),
             })
         })?;
-        self.room = holds.room(self.share.note(holds.memory), (self.room, limit));
+        self.room = holds.room(self.share.note(holds.memory), (self.room, spare));
         for _ in 0..MOST_STEPS {
             if replica.restrata(paged, self.room)? != Restrata::Going {
                 break;
@@ -479,6 +506,39 @@ impl Place {
         let memory = replica.read_local(ShardStateOn::in_memory);
         let _standing = self.share.note(memory);
         Ok(())
+    }
+}
+
+/// The graph of the shard of a replica.
+#[derive(Debug)]
+enum Graph {
+    Cft(Arc<Replica>),
+    Bft(Arc<BftReplica>),
+}
+
+/// A graph whose pages go to a file.
+#[derive(Debug)]
+struct Swapped<'s> {
+    graph: Graph,
+    swap: &'s Arc<Swap>,
+}
+
+impl Shed for Swapped<'_> {
+    type Error = oleaph_raft::Error;
+
+    fn in_memory(&self) -> u64 {
+        match &self.graph {
+            Graph::Cft(replica) => replica.read_local(ShardStateOn::graph_in_memory),
+            Graph::Bft(replica) => replica.graph_in_memory(),
+        }
+    }
+
+    fn shed(&self, room: u64) -> Result<(), oleaph_raft::Error> {
+        let Self { graph, swap } = self;
+        match graph {
+            Graph::Cft(replica) => replica.shed_graph(swap, room),
+            Graph::Bft(replica) => Ok(replica.shed_graph(swap, room)?),
+        }
     }
 }
 
@@ -493,12 +553,11 @@ struct Holds {
 
 impl Holds {
     /// How much memory they may take from now on where they had `before`, as
-    /// they are `standing` among those that share `limit` bytes.
+    /// they are `standing`, and `spare` bytes are to be left.
     ///
     /// Between letting keys go and taking all back lies an eighth of the
     /// limit, so that a shard does not go to and fro.
-    const fn room(self, standing: Standing, (before, limit): (Room, u64)) -> Room {
-        let spare = limit.div_euclid(16);
+    const fn room(self, standing: Standing, (before, spare): (Room, u64)) -> Room {
         match standing {
             Standing::Within(left) => {
                 let left = left.saturating_sub(spare);
@@ -1212,7 +1271,7 @@ mod tests {
     #[test]
     fn keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit() {
         let holds = |memory, all| Holds { memory, all };
-        let room = |held: Holds, standing| held.room(standing, (Room::Bytes(7), 1600));
+        let room = |held: Holds, standing| held.room(standing, (Room::Bytes(7), 100));
         assert_eq!(room(holds(900, 900), Within(700)), Room::All, "all in it");
         assert_eq!(room(holds(900, 900), Within(0)), Room::All, "still");
         assert_eq!(

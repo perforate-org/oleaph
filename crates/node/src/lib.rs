@@ -590,7 +590,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         store.inbox(),
         replicas.clone(),
     );
-    let mut placing = space::Placing::within(allowance);
+    let mut placing = space::Placing::within(allowance, settings.dir())?;
     let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
@@ -654,7 +654,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     flushes.next(&store, &quic, &anchors).await;
                     turns.end(Chore::Keep);
                 }
-                _ = places.tick() => placing.next(&store),
+                _ = places.tick() => placing.next(&store, replicas.all()),
                 () = sends.ended() => {
                     // The one that ends first may have begun before it was
                     // asked for, the next began after it.
