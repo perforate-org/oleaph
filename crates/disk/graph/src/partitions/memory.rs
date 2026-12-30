@@ -499,6 +499,17 @@ mod tests {
     }
 
     #[test]
+    fn pages_go_once_nobody_looks_at_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let swap = Arc::new(Swap::new(dir.path()).unwrap());
+        let mut memory = SharedMemory::default();
+        memory.resize(2);
+        memory.write(0, &[1; 2 * PAGE]);
+        assert_eq!(memory.shed(&swap, 2).unwrap(), 0, "both were just written");
+        assert_eq!(memory.shed(&swap, 2).unwrap(), 2, "one round has them both");
+    }
+
+    #[test]
     fn pages_let_go_of_come_back_with_zeros() {
         let mut memory = SharedMemory::default();
         memory.resize(3);

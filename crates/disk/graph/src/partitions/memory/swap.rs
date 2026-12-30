@@ -102,10 +102,13 @@ impl Swap {
         }
     }
 
-    /// How long its file is.
-    #[cfg(test)]
-    pub(crate) fn len(&self) -> u64 {
-        self.file.metadata().unwrap().len()
+    /// How many bytes its file takes.
+    ///
+    /// # Errors
+    ///
+    /// When the disk does not tell.
+    pub fn size(&self) -> io::Result<u64> {
+        Ok(self.file.metadata()?.len())
     }
 
     fn read(&self, place: &Place) -> io::Result<Bytes> {
@@ -172,12 +175,12 @@ mod tests {
         drop(first);
         let more = write(&[5, 6]);
         // One lies before those kept, and one after.
-        assert_eq!(swap.len(), 5 * 4096);
+        assert_eq!(swap.size().unwrap(), 5 * 4096);
         let slots = [&[other][..], &kept, &more].concat();
         let read: Vec<Bytes> = slots.iter().map(|slot| slot.read().unwrap()).collect();
         assert_eq!(read, [2, 3, 4, 5, 6].map(page));
         drop((slots, kept, more));
         let _again = write(&[7; 5]);
-        assert_eq!(swap.len(), 5 * 4096, "no more than there was");
+        assert_eq!(swap.size().unwrap(), 5 * 4096, "no more than there was");
     }
 }

@@ -5,6 +5,7 @@ use oleaph_storage::Sure as _;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_storage::{
@@ -77,6 +78,22 @@ fn a_shared_state_holds_the_shard_and_its_keys() {
     );
 }
 
+/// Moves `state` to pages in `dir`.
+fn to_pages(state: &mut ShardStateOn<AnyMedium>, dir: &Path) {
+    let paged = Spans::from(Span::FULL);
+    let budget = Budget::new(NonZeroUsize::MIN);
+    let layering = Layering::new(&paged, budget).with_pages(Paged::open(dir).unwrap());
+    assert_eq!(state.restrata(layering).unwrap(), Restrata::Going);
+}
+
+/// How many files `dir` holds, and the directories in it.
+fn files(dir: &Path) -> usize {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let of = |path: PathBuf| if path.is_dir() { files(&path) } else { 1 };
+    paths.map(of).sum()
+}
+
 /// A state in pages is cut into a checkpoint of them, of what it holds then:
 /// from the start again when its pages were refreshed for another meanwhile.
 #[test]
@@ -95,10 +112,7 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let paged = Spans::from(Span::FULL);
-    let budget = Budget::new(NonZeroUsize::MIN);
-    let layering = Layering::new(&paged, budget).with_pages(Paged::open(dir.path()).unwrap());
-    assert_eq!(any.restrata(layering).unwrap(), Restrata::Going);
+    to_pages(&mut any, dir.path());
     assert!(any.share_in_memory().is_none(), "over pages");
 
     let machine = RefCell::new(Machine(any));
@@ -123,6 +137,32 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
         panic!("no checkpoint: {taken:?}");
     };
     assert_eq!(checkpoint.kv().keys().count(), 2, "both keys");
+}
+
+/// The files its checkpoints leave are merged, and those merged go.
+#[test]
+fn a_state_in_pages_cut_often_keeps_few_files() {
+    let empty = ShardState::default();
+    let kv = empty.kv().clone().into_medium();
+    let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(empty.shard().clone(), kv);
+    let dir = tempfile::tempdir().unwrap();
+    to_pages(&mut any, dir.path());
+    let machine = RefCell::new(Machine(any));
+    let mut most = 0;
+    for version in 1..=40 {
+        let key = format!("key {version}");
+        let applied = machine
+            .borrow_mut()
+            .0
+            .apply(Version::new(version), put(&key));
+        let _put = applied.unwrap();
+        let took = |held: &Machine<ShardStateOn<AnyMedium>>| (held.0.kv().version(), Vec::new());
+        let (_, taken) = ShardStateOn::cut(|| machine.borrow_mut(), took).unwrap();
+        assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
+        drop(taken);
+        most = most.max(files(dir.path()));
+    }
+    assert!(most < 20, "{most} files");
 }
 
 #[test]

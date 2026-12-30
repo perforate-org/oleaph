@@ -1122,12 +1122,15 @@ mod tests {
 
     use oleaph_allowance::Allowance;
     use oleaph_allowance::Standing::{Beyond, Owes, Within};
+    use oleaph_consensus::Replicated as _;
+    use oleaph_graph::{Change, Vgp};
     use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
-    use oleaph_shard::ShardId;
-    use oleaph_storage::{End, Footprint, InMemory, Room, Span};
+    use oleaph_shard::{ShardId, ShardStateOn};
+    use oleaph_storage::{Command, End, Footprint, InMemory, Room, Span};
 
-    use super::{Asked, Holds, Place, Region, flush, forget_all_but, insisted, ripe};
+    use super::{Asked, Holds, Place, Placing, Region, flush, forget_all_but, insisted, ripe};
+    use crate::chores::install::discard::tests::{founded, leading};
 
     /// Which call was the last of something that fails `fails` times, and
     /// whether that one went well.
@@ -1160,6 +1163,28 @@ mod tests {
         forget_all_but(&mut places, &BTreeSet::from([stays]));
         assert!(places.keys().eq([&stays]), "{places:?}");
         assert_eq!(places[&stays].share.note(40), Within(60), "all the rest");
+    }
+
+    #[tokio::test]
+    async fn graphs_past_what_a_node_may_hold_leave_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _server) = founded(dir.path());
+        let replica = leading(&store, ShardId::FIRST).await;
+        let add = Change::AddNode {
+            vgp: Vgp::new(1),
+            labels: Vec::new(),
+        };
+        let _added = replica.propose(Command::Graph(add)).await.unwrap();
+        let in_memory = || replica.read_local(ShardStateOn::graph_in_memory);
+        let before = in_memory();
+        let mut placing = Placing::within(Allowance::new(1), dir.path()).unwrap();
+        // What was looked at stays once.
+        for _ in 0..2 {
+            placing.next(&store, BTreeMap::new());
+            placing.round.take().unwrap().await.unwrap();
+        }
+        let after = in_memory();
+        assert!(after < before, "{after} of {before}");
     }
 
     #[test]

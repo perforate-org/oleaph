@@ -465,7 +465,7 @@ mod tests {
             // Those looked at of late stay the first time.
             let shed = [(); 2].map(|()| graph.shed(&swap, 0, usize::MAX).unwrap());
             assert!(shed.iter().any(|bytes| *bytes > 0), "some leave memory");
-            assert_eq!(swap.len() > 0, written, "to a file of the node");
+            assert_eq!(swap.size().unwrap() > 0, written, "to a file of the node");
         }
     }
 }
