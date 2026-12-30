@@ -11,6 +11,7 @@
 //! 0x02                                        those on their way to the shard
 //! 0x03                                        those that ended there
 //! 0x04                                        those that leave it
+//! 0x05, 0x06                                  when their timers are due
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -101,6 +102,12 @@ impl Tenant {
     #[must_use]
     pub fn record(self) -> Vec<u8> {
         self.start(RECORD)
+    }
+
+    /// The tenant whose [`Tenant::record`] `key` is.
+    pub(super) fn recorded(key: &[u8]) -> Option<Self> {
+        let (number, rest) = key.split_first_chunk::<NUMBER>()?;
+        (rest == [RECORD]).then(|| Self(u64::from_be_bytes(*number)))
     }
 
     /// The key of what it goes by, which the shard keeps: whoever signs a
