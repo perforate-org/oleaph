@@ -205,7 +205,7 @@ func (s Storm) Rage(faults []Fault, stop <-chan struct{}) error {
 }
 
 // Darken has every node lose power at once, with the writes of up to a
-// second in memory only: more than Interval stands.
+// minute in memory only: more than Interval stands.
 func (s Storm) Darken() error {
 	time.Sleep(8 * time.Second)
 	err := black(s.cluster.Nodes)
