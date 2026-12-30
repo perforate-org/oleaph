@@ -487,6 +487,22 @@ target = "docs/apps.md#show-a-pull-request"
 quote = "reads the service's keys from the service"
 
 [[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "In a `bft` space it gets it as soon as all that one kept is erased."
+
+[[spec]]
+target = "docs/apps.md#show-a-pull-request"
+quote = "Pull requests are shown as in a `cft` space."
+
+[[spec]]
+target = "docs/apps.md#set-an-app-up-once"
+quote = "In a `bft` space its job says why that failed, if it did."
+
+[[spec]]
+target = "docs/apps.md#see-who-published-what"
+quote = "The shards of a `bft` space keep the last 32 themselves."
+
+[[spec]]
 target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
 quote = "Each may ask while some of the fuel is left."
 
