@@ -4,7 +4,7 @@ use proptest::prelude::*;
 
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
-    Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision,
+    Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Reads, Revision,
     Searchable, Sizes, Start, Steer, Writers, is_label,
 };
 
@@ -52,24 +52,17 @@ fn installs() -> impl Strategy<Value = Install> {
             Just(Searchable::Judged)
         ]
         .prop_map(Install::Searchable),
-        (
-            names(),
-            prop::collection::vec(
-                (prop::collection::vec(any::<u8>(), 0..8), any::<bool>()),
-                0..4
-            )
-        )
-            .prop_map(|(app, grants)| Install::Grants {
-                app,
-                grants: Grants::new(grants.into_iter().map(|(prefix, write)| {
-                    Grant::new(prefix, if write { Access::Write } else { Access::Read })
-                })),
-            }),
+        granting(),
         (
             names(),
             prop_oneof![Just(Curb::Free), Just(Curb::Full), Just(Curb::Exhausted)]
         )
             .prop_map(|(app, curb)| Install::Curb { app, curb }),
+        (
+            names(),
+            prop_oneof![Just(Reads::Agreed), Just(Reads::OneNode)]
+        )
+            .prop_map(|(app, reads)| Install::Reads { app, reads }),
         (
             names(),
             prop::option::of(0..u64::MAX),
@@ -130,6 +123,23 @@ fn installs() -> impl Strategy<Value = Install> {
         publishing(),
         (names(), steers()).prop_map(|(app, steer)| Install::Steer { app, steer }),
     ]
+}
+
+/// What an app may reach outside its area.
+fn granting() -> impl Strategy<Value = Install> {
+    (
+        names(),
+        prop::collection::vec(
+            (prop::collection::vec(any::<u8>(), 0..8), any::<bool>()),
+            0..4,
+        ),
+    )
+        .prop_map(|(app, grants)| Install::Grants {
+            app,
+            grants: Grants::new(grants.into_iter().map(|(prefix, write)| {
+                Grant::new(prefix, if write { Access::Write } else { Access::Read })
+            })),
+        })
 }
 
 /// What a controller says of a version on its way.

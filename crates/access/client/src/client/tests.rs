@@ -1312,7 +1312,9 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
     let applied = |client: &Client<Nodes, Stopped>| ready(client.applied(ledger().id())).flatten();
     let alone = committee(&nodes);
     assert_eq!(applied(&alone), None, "in no node");
+    assert_eq!(alone.host(), None);
     let client = alone.beside(NodeId::new(2));
+    assert_eq!(client.host(), Some(NodeId::new(2)));
     let newest = Some((ledger(), Version::new(4)));
     assert_eq!(applied(&client), newest);
     assert_eq!(client.reach.calls(), [2, 2], "no one else is asked");

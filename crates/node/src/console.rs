@@ -90,6 +90,10 @@
 //!                          calls burn at most <fuel> a day (UTC), either `none` for no limit; an app that stores more
 //!                          has its calls that write refused, one that burned more all its calls until the next day.
 //!                          `limit <name> <app> none` for no limits (the default)
+//! reads <name> <app> agreed|one-node
+//!                          have enough members of a bft space's committees that one at least is honest agree on what each
+//!                          call of the app that only reads replies (the default), or have the node that is asked run
+//!                          it alone, which is faster, but a fault of that node then goes unnoticed
 //! sizes <name> body <bytes> code <bytes> functions <n> globals <n>
 //!                          let an app's version in the space hold at most <bytes> in all, and each module it holds
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
@@ -1423,6 +1427,23 @@ mod tests {
             ))
         );
         assert_eq!(Command::parse("limit games shop stores 1000"), None);
+    }
+
+    #[test]
+    fn a_line_says_how_many_nodes_answer_an_app_s_reads() {
+        use oleaph_storage::Reads;
+        let says = |line: &str| Command::parse(line);
+        for (word, reads) in [("agreed", Reads::Agreed), ("one-node", Reads::OneNode)] {
+            assert_eq!(
+                says(&format!("reads games shop {word}")),
+                Some(changes(
+                    "games".parse().unwrap(),
+                    Installation::Reads("shop".parse().unwrap(), reads)
+                ))
+            );
+        }
+        assert_eq!(says("reads games shop one"), None);
+        assert_eq!(says("reads games one-node"), None);
         assert_eq!(Command::parse("limit games shop"), None);
     }
 

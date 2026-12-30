@@ -1837,6 +1837,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().everyone().into_keys().collect()
     }
 
+    fn host(&self) -> Option<NodeId> {
+        self.beside
+    }
+
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         let known = self.known.lock();
         let installed = known

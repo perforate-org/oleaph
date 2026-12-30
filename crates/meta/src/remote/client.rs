@@ -459,6 +459,9 @@ async fn try_install(
         Leave::Uncontrolled => return Ok(Installing::Uncontrolled(space)),
         Leave::Reserved => return Ok(Installing::Reserved(space)),
     }
+    if matches!(install, Install::Reads { .. }) {
+        return Ok(Installing::Led(space));
+    }
     if let Install::Switch { app, digest } = install {
         let act = Act::new(Author::of(installer), seconds(SystemTime::now()));
         let turned = apps::switch_version(&mut txn, (space.id(), app), *digest, &act)?;
