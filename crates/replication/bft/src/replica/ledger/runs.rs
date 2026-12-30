@@ -1,7 +1,7 @@
 //! What the errands of a shard's apps have its ledger do.
 
 use oleaph_shard::Applied;
-use oleaph_storage::{Call, Command, OutcallId, Outcalled};
+use oleaph_storage::{Abort, Call, Command, OutcallId, Outcalled, Outcome};
 
 use super::Ledger;
 use crate::rejection::Undone;
@@ -13,6 +13,22 @@ pub(super) enum Received {
     Ran(Applied),
     /// It reaches other shards too: members are to run it across them.
     Apart,
+}
+
+impl Received {
+    /// The call that delivers it cannot run, for `abort`.
+    pub(super) const fn refused(abort: Abort) -> Self {
+        Self::Ran(Applied::Data(Outcome::Aborted(abort)))
+    }
+
+    /// Whether the call that delivers it ran, and reached keys that are not
+    /// here.
+    pub(super) const fn is_beyond(&self) -> bool {
+        matches!(
+            self,
+            Self::Ran(Applied::Data(Outcome::Aborted(Abort::Ungraphed)))
+        )
+    }
 }
 
 impl Runs for Ledger {

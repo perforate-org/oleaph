@@ -5,8 +5,11 @@
 //! answered itself.
 
 pub mod logs;
+mod paged;
 pub mod question;
 mod said;
+
+pub use paged::Paged;
 
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};

@@ -46,6 +46,7 @@ use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
@@ -88,19 +89,11 @@ mod tenant;
 #[cfg(feature = "bft")]
 pub use self::tenant::{Lodging, Unopened, Unresolved};
 
-/// How long a client waits for a call on a shard that takes moments, retries
-/// included.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
 
 /// How long a client waits before it tries a node no one named.
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
-
-/// How long a client waits for one member of a committee before it asks
-/// another in its place, for a call that takes moments.
-const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -221,7 +214,7 @@ impl Known {
         }
         #[cfg(feature = "bft")]
         if let Some(anchor) = self.anchors.get(&shard) {
-            return Some(anchor.standing().peers());
+            return Some(anchor.peers());
         }
         (!self.claimed.contains(&shard)).then_some(&self.peers)
     }
@@ -280,7 +273,7 @@ impl Known {
         let mut everyone: BTreeMap<_, _> = self
             .anchors
             .values()
-            .flat_map(|anchor| anchor.standing().peers().clone())
+            .flat_map(|anchor| anchor.peers().clone())
             .collect();
         #[cfg(not(feature = "bft"))]
         let mut everyone = BTreeMap::new();
@@ -861,17 +854,22 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
     async fn found_again(&self, space: SpaceId) -> bool {
-        let name = self
-            .known
+        let name = self.name_of(space);
+        match name {
+            Some(name) => self.learn_named(&name).await == Some(space),
+            None => false,
+        }
+    }
+
+    /// The name this client found `space` by, if a committee keeps it.
+    #[cfg(feature = "bft")]
+    fn name_of(&self, space: SpaceId) -> Option<SpaceName> {
+        let its = |held: &Space| held.id() == space && held.assurance() == Assurance::Bft;
+        self.known
             .lock()
             .spaces
             .iter()
-            .find(|(_, known)| known.id() == space && known.assurance() == Assurance::Bft)
-            .map(|(name, _)| name.clone());
-        match name {
-            Some(name) => self.learn_named(&name).await.is_some(),
-            None => false,
-        }
+            .find_map(|(name, held)| its(held).then(|| name.clone()))
     }
 
     /// Where the Byzantine fault tolerant shard `shard` stands, followed on
@@ -966,6 +964,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     fn anchor(&self, shard: ShardId) -> Option<Anchor> {
         self.known.lock().anchors.get(&shard).cloned()
+    }
+
+    /// Whether the node beside this client keeps up with the committee of
+    /// `shard`, by what it showed lately.
+    #[cfg(feature = "bft")]
+    fn keeps_up(&self, shard: ShardId) -> bool {
+        let now = moment(self.time.now());
+        let known = self.known.lock();
+        known
+            .anchors
+            .get(&shard)
+            .is_some_and(|anchor| anchor.keeps_up(now))
     }
 
     /// Proofs of the keys of `registry` that each of `windows` asks for, all
@@ -1491,7 +1501,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         call: Call,
     ) -> Option<Reply> {
         if matches!(call, Call::Propose(_) | Call::Grounded(..)) {
-            let limit = call.takes().waited(CALL_TIMEOUT);
+            let limit = whole(&call);
             let reply = if let Some(signer) = self.signs.all() {
                 // It waits as long as its ingress may still apply.
                 self.write((signer, &committee), shard, call).await
@@ -1515,11 +1525,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let mut chance = Chance::First;
         loop {
             let read = self.read(&members, call.clone(), shard);
-            let reply = self
-                .time
-                .within(call.takes().waited(CALL_TIMEOUT), read)
-                .await
-                .flatten();
+            let reply = self.time.within(whole(&call), read).await.flatten();
             if reply.is_some() || chance == Chance::Last {
                 return reply;
             }
@@ -1571,7 +1577,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `call` on the leader of `shard`, or on whichever node answers
     /// for it.
     async fn call_nodes(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        let limit = call.takes().waited(CALL_TIMEOUT);
+        let limit = whole(&call);
         let request = Request::Shard(shard, call);
         self.time
             .within(limit, self.route(shard, &request))
@@ -1635,10 +1641,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
         match self
             .time
-            .within(
-                request.waited(ASK_TIMEOUT),
-                self.reach.reach(id, &peer, request),
-            )
+            .within(once(request), self.reach.reach(id, &peer, request))
             .await
         {
             Some(Ok(reply)) => Ok(reply),
@@ -1726,17 +1729,22 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.shards()
     }
 
-    async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+    async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
         #[cfg(feature = "bft")]
         let found = self.found_again(space).await;
         #[cfg(not(feature = "bft"))]
         let found = false;
+        // The nodes tell nothing of a Byzantine fault tolerant space, whose
+        // shards the global meta shard maps, if this client finds in one.
+        #[cfg(feature = "bft")]
+        if !found && self.global.is_some() && self.name_of(space).is_some() {
+            return None;
+        }
         if !found {
             let _learned: bool = self.learn().await;
         }
-        let mut shards = self.shards();
-        shards.retain(|shard| shard.space() == space);
-        shards
+        let map = self.known.lock().maps.get(&space).cloned();
+        map.map(|map| map.iter().cloned().collect())
     }
 
     /// A reply that the shard does not hold the key makes the client
@@ -1801,12 +1809,19 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     #[cfg(feature = "bft")]
     async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
         let (id, peer) = self.keeper(shard, self.beside?)?;
-        let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
-        let reply = self.ask_member(id, peer.clone(), &attested).await?;
-        let certified = proved::shown(reply)?;
-        let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
-        if !proved::is_fresh(&vouched, moment(self.time.now())) {
-            return None;
+        // What it showed for one read stands for those that follow, for as
+        // long as it would do for them.
+        if !self.keeps_up(shard) {
+            let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
+            let reply = self.ask_member(id, peer.clone(), &attested).await?;
+            let certified = proved::shown(reply)?;
+            let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
+            if !proved::is_fresh(&vouched, moment(self.time.now())) {
+                return None;
+            }
+            if let Some(anchor) = self.known.lock().anchors.get_mut(&shard) {
+                anchor.showed(vouched.time());
+            }
         }
         let begin = Request::Shard(shard, Call::Begin);
         let newest = self.ask_member(id, peer, &begin).await?;

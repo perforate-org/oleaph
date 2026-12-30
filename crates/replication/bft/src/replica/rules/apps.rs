@@ -1,6 +1,7 @@
 //! What the ledger of a shard keeps for its apps, beside their keys: their
-//! bodies, what the members say the web answered them, and the fuel they
-//! burned and what they published at the height it applies.
+//! bodies, how far their new versions are on the way to everybody and who
+//! else may put some, what the members say the web answered them, and the
+//! fuel they burned and what they published at the height it applies.
 
 use std::io;
 
@@ -9,8 +10,8 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Callers;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, LogEntry, MessageId,
-    OutcallId, Outcalled, Outcome, Packed, Published, Request, Unhanded, Version, Way,
+    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Install, Lacked, LogEntry,
+    MessageId, OutcallId, Outcalled, Outcome, Packed, Published, Request, Unhanded, Version, Way,
 };
 
 use super::Disallowed;
@@ -34,9 +35,11 @@ use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
-use self::publishing::Publishing;
-pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub(crate) use self::sitting::Sitting;
+pub use self::versions::{
+    Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
+};
+pub(crate) use self::versions::{Publishing, Rollouts};
 
 mod answers;
 mod bodies;
@@ -44,13 +47,14 @@ mod errands;
 mod handlers;
 mod letters;
 mod posts;
-mod publishing;
 mod sitting;
+mod versions;
 
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apps {
     bodies: Bodies,
+    rollouts: Rollouts,
     answers: Answers,
     letters: Letters,
     handlers: Handlers,
@@ -65,6 +69,7 @@ impl Apps {
     pub(crate) fn new() -> Self {
         Self {
             bodies: Bodies::new(),
+            rollouts: Rollouts::new(),
             answers: Answers::new(),
             letters: Letters::new(),
             handlers: Handlers::new(),
@@ -76,12 +81,14 @@ impl Apps {
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies and publishers, what messages came to, as it holds the keys of some, and what
+    /// bodies and publishers, how far their new versions are, what messages
+    /// came to, as it holds the keys of some, and what
     /// the handlers that went with it are owed. The members send the
     /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),
+            rollouts: self.rollouts.clone(),
             letters: self.letters.clone(),
             handlers: self.handlers.clone(),
             publishing: self.publishing.clone(),
@@ -303,13 +310,15 @@ impl Apps {
         errands::due(state, (&self.answers, &self.handlers, committee), height)
     }
 
-    /// The first moment there is something in [`Apps::errands`].
+    /// The first moment there is something in [`Apps::errands`], or that
+    /// [`Apps::roll`] comes to something.
     pub(crate) fn errand(
         &self,
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
-        errands::next(state, (&self.answers, &self.handlers, committee))
+        let asked = errands::next(state, (&self.answers, &self.handlers, committee));
+        asked.into_iter().chain(self.rollouts.due(committee)).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -339,23 +348,53 @@ impl Apps {
             .collect()
     }
 
-    /// As [`Publishing::read`] and [`Bodies::read`], for a shard that takes
-    /// `callers`.
+    /// What the shard applies for `command` on `kv` at `now`, if it takes
+    /// `callers`: what becomes of a version on its way is as
+    /// [`Rollouts::steer`] says, and any other as [`Publishing::read`] and
+    /// [`Bodies::read`].
     ///
     /// # Errors
     ///
     /// As those.
     pub(crate) fn read(
         &mut self,
+        kv: &FieldedState,
         command: Command,
-        callers: Callers,
-        now: Time,
+        (callers, now): (Callers, Time),
     ) -> Result<Command, Disallowed> {
         let command = match command {
+            Command::Install(Install::Steer { app, steer }) => {
+                let steered = self.rollouts.steer(kv, (app, steer), moment(now));
+                return steered.map(Command::Install);
+            }
             Command::Install(install) => self.publishing.read(install, callers)?,
             other @ (Command::Tick | _) => other,
         };
         self.bodies.read(command, now)
+    }
+
+    /// The last version of each app that some people got first.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        &self.rollouts
+    }
+
+    /// As [`Rollouts::hear`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Rollouts::hear`].
+    pub(crate) fn reported(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
+        self.rollouts.hear(member, report)
+    }
+
+    /// As [`Rollouts::act`].
+    pub(crate) fn roll(
+        &mut self,
+        kv: &FieldedState,
+        committee: &Committee,
+        now: Deadline,
+    ) -> Vec<Install> {
+        self.rollouts.act(kv, committee, now)
     }
 
     /// As [`Publishing::awaits`].
@@ -421,9 +460,10 @@ impl Apps {
             .lacked(parts, installed.map(|(_, kept)| kept.live()))
     }
 
-    /// Drops the bodies of no version of an app that `kv` keeps, and counts
-    /// the changes of their live versions.
+    /// Drops the bodies of no version of an app that `kv` keeps, ends the
+    /// rollouts that `kv` ended, and counts the changes of the live versions.
     pub(crate) fn installed(&mut self, kv: &FieldedState) {
+        self.rollouts.installed(kv);
         let versions: Vec<_> = kv
             .apps()
             .flat_map(|(_, kept)| kept.roles())
@@ -447,14 +487,16 @@ impl Apps {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`],
-    /// [`Handlers::cut`] and [`Publishing::encode`] do, one after the other.
+    /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],
+    /// [`Answers::cut`], [`Letters::cut`], [`Handlers::cut`] and
+    /// [`Publishing::encode`] do, one after the other.
     ///
     /// # Errors
     ///
     /// As those.
     pub(crate) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         let mut pieces = self.bodies.cut(out)?;
+        self.rollouts.encode(out)?;
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
         pieces.extend(self.handlers.cut(out)?);
@@ -466,14 +508,15 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`],
-    /// [`Handlers::decode`] and [`Publishing::decode`].
+    /// As [`Bodies::decode`], [`Rollouts::decode`], [`Answers::decode`],
+    /// [`Letters::decode`], [`Handlers::decode`] and [`Publishing::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<Self, DecodeError> {
         Ok(Self {
             bodies: Bodies::decode(reader, chunks)?,
+            rollouts: Rollouts::decode(reader)?,
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,

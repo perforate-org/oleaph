@@ -27,6 +27,11 @@ on reading and writing meanwhile.
   leaves it unknown passes. The condition may name the columns of its row and constants.
 - `DROP TABLE` needs an empty table. `DROP COLUMN` removes the declaration, and the values stay as
   properties.
+- `TRUNCATE task` empties a table, in one transaction, and `RESTART IDENTITY` has its numbers begin
+  anew. `CASCADE` empties those that refer to it too.
+- `ALTER TABLE … RENAME TO`, `RENAME COLUMN`, `RENAME CONSTRAINT` and `ALTER INDEX … RENAME TO` change
+  a name and no row. GQL knows the table and the column by the new name as well. What a view reads
+  keeps its name, unlike in PostgreSQL.
 - `DROP TABLE team, person` drops all of them or none, whatever they need of each other. `DROP` of
   indexes, sequences, views and types takes several names too.
 
@@ -50,10 +55,27 @@ on reading and writing meanwhile.
 order on the next one, such as `WHERE kind = 1 ORDER BY at DESC LIMIT 10`. On an edge table, an
 index that starts with `src` or `dst` keeps the edges of each node in order.
 
+```sql
+CREATE UNIQUE INDEX ON person (lower(mail)) WHERE NOT gone;
+```
+
+- An index may be of what an expression comes to, and `WHERE` leaves rows out of it. A query reads it
+  where it has the same expression, and conditions that no row left out could meet:
+  `WHERE lower(mail) = $1 AND NOT gone`. The expressions name the columns of one row and constants.
+- An index whose condition names a column goes with that column when it is dropped.
+- `EXPLAIN` says which index a query reads ([PostgreSQL clients](postgresql.md#explain)).
+
 `CREATE INDEX ON note USING bm25 (says)` is an index of the words of a text, for
 `SELECT id FROM note ORDER BY text_score(says, 'red boat') DESC LIMIT 10`.
 `INCLUDE (owner)` after the text has it keep other columns, which speeds up searches by people who may
 [see only some rows](queries.md#words-in-texts). An index of values has no `INCLUDE`.
+
+## Computed columns
+
+`total numeric GENERATED ALWAYS AS (price * amount) STORED` is computed whenever its row is written,
+by GQL as well. It can have an index, a `CHECK` and `UNIQUE`, and is not written directly. It reads
+the other columns of its row, but no column that is computed itself. Added to a table that has rows,
+it is filled in for each. A column that it reads is dropped only with `CASCADE`.
 
 ## Numbers and UUIDs
 
@@ -142,8 +164,10 @@ INSERT INTO person (id, name) VALUES (1, 'Anna')
   ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
 ```
 
-Rows written at the same time neither repeat nor fail. GQL has the same, with the expression that
-was inserted in place of `excluded`:
+Rows written at the same time neither repeat nor fail. The key may be one of an index,
+`ON CONFLICT (lower(mail)) WHERE NOT gone`, or go by its name,
+`ON CONFLICT ON CONSTRAINT person_pkey`. GQL has the same for columns, with the expression that was
+inserted in place of `excluded`:
 
 ```gql
 FOR p IN $people INSERT (n:person {id: p.id, name: p.name})

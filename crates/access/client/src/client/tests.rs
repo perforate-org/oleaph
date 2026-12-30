@@ -20,10 +20,11 @@ use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use super::Unresolved;
-use super::{ASK_TIMEOUT, CALL_TIMEOUT, Client, ROUTE_TRIES, Time};
+use super::{Client, ROUTE_TRIES, Time};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, Query, RUN_TIMEOUT, Reply, Request};
+use crate::remote::{Call, Query, Reply, Request};
+use crate::shards::limits::{ASK_TIMEOUT, CALL_TIMEOUT, RUN_TIMEOUT, once, whole};
 use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
@@ -578,6 +579,31 @@ fn a_client_routes_each_space_by_its_own_shards() {
     assert_eq!(client.mixed(ledger, ledger), None, "not with itself");
 }
 
+#[cfg(feature = "bft")]
+#[test]
+fn a_client_names_only_what_a_committee_keeps() {
+    let [payments, ledger, other] = [1, 2, 3].map(SpaceId::new);
+    let kept = |name: &str, id, by| (name.parse().unwrap(), Space::new(id, by));
+    let spaces = [
+        kept("ledger", ledger, Assurance::Bft),
+        kept("other", other, Assurance::Bft),
+        kept("payments", payments, Assurance::Cft),
+    ];
+    let registry = named(&halves(), &spaces, &[]);
+    let client = client(Nodes::new(&[(1, Node::Leads)], registry), &[1]);
+    assert_eq!(client.name_of(ledger), None, "not learned yet");
+    assert!(client.learn().now_or_never().unwrap(), "learned");
+    let named = |space| client.name_of(space).map(|name| name.to_string());
+    assert_eq!(
+        named(ledger).as_deref(),
+        Some("ledger"),
+        "the one asked for"
+    );
+    assert_eq!(named(other).as_deref(), Some("other"), "and the other");
+    assert_eq!(named(payments), None, "no committee keeps it");
+    assert_eq!(named(SpaceId::new(9)), None, "unknown");
+}
+
 #[test]
 fn a_client_writes_on_the_fast_path_where_the_space_says_so() {
     let quick = SpaceId::new(1);
@@ -693,8 +719,8 @@ fn a_client_learns_the_shards_of_a_space_from_its_region() {
     let client = client(nodes, &[1]);
     assert_eq!(client.shards(), [Shard::first()], "the founding map");
     let of = |space| client.refresh_of(space).now_or_never().unwrap();
-    assert_eq!(of(SpaceId::DEFAULT), halves(), "both halves");
-    assert_eq!(of(SpaceId::new(9)), [], "none of the others");
+    assert_eq!(of(SpaceId::DEFAULT), Some(halves().to_vec()), "both halves");
+    assert_eq!(of(SpaceId::new(9)), None, "none of the others");
 }
 
 #[test]
@@ -1304,6 +1330,26 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn what_a_node_showed_once_stands_for_as_long_as_it_would_do_again() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::Proves(proof()))).collect();
+    let client = committee(&nodes).beside(NodeId::new(2));
+    let shard = ledger().id();
+    let asked = || {
+        let before = client.reach.calls().len();
+        let told = ready(client.applied(shard)).flatten().is_some();
+        (told, client.reach.calls().split_off(before).len())
+    };
+    assert_eq!(asked(), (true, 2), "for a proof, and for the newest");
+    assert_eq!(asked(), (true, 1), "for the newest");
+    // The fixture's state was attested after 1,000 s.
+    client.time.move_on(Duration::from_secs(1_021));
+    assert!(!client.keeps_up(shard));
+    let (told, _asked) = asked();
+    assert!(!told, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn a_client_reads_nothing_older_than_it_saw() {
     let latest = |at| Reply::Values(Version::new(at), vec![None]);
     let newest = || Call::Latest(vec![b"k".to_vec()]);
@@ -1888,11 +1934,8 @@ fn a_client_runs_apart_what_its_runtime_does() {
 fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
     let call = |access| crate::fixture::call("get", &["a"]).with_access(access);
     let limits = |asked: Call| {
-        let whole = asked.takes().waited(CALL_TIMEOUT);
-        (
-            whole,
-            Request::Shard(ShardId::FIRST, asked).waited(ASK_TIMEOUT),
-        )
+        let whole = whole(&asked);
+        (whole, once(&Request::Shard(ShardId::FIRST, asked)))
     };
     let through = |access| limits(Call::Propose(Command::Call(call(access))));
     let query = Query::new(Version::ZERO, Deadline::ZERO, call(Access::Read)).unwrap();
@@ -1903,7 +1946,7 @@ fn a_call_that_only_reads_is_waited_for_until_it_may_have_burned_its_fuel() {
     assert_eq!(through(Access::Read), (RUN_TIMEOUT, RUN_TIMEOUT));
     assert_eq!(through(Access::Write), (CALL_TIMEOUT, ASK_TIMEOUT));
     assert_eq!(limits(Call::Begin), (CALL_TIMEOUT, ASK_TIMEOUT));
-    assert_eq!(Request::Map.waited(ASK_TIMEOUT), ASK_TIMEOUT);
+    assert_eq!(once(&Request::Map), ASK_TIMEOUT);
 }
 
 /// A transaction of many writes takes seconds to apply, wherever it commits.
@@ -1923,11 +1966,8 @@ fn a_transaction_of_many_writes_is_waited_for_longer_than_a_small_one() {
         let alone = alone.unwrap().unwrap();
         [Command::Prepare(prepare), Command::Whole(alone)].map(|command| {
             let asked = Call::Propose(command);
-            let whole = asked.takes().waited(CALL_TIMEOUT);
-            (
-                whole,
-                Request::Shard(ShardId::FIRST, asked).waited(ASK_TIMEOUT),
-            )
+            let whole = whole(&asked);
+            (whole, once(&Request::Shard(ShardId::FIRST, asked)))
         })
     };
     let (moments, long) = ((CALL_TIMEOUT, ASK_TIMEOUT), (RUN_TIMEOUT, RUN_TIMEOUT));

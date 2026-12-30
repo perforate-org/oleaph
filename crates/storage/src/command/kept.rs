@@ -653,6 +653,7 @@ impl Procedures {
             | Install::Part(_)
             | Install::Assembly { .. }
             | Install::Preparation(_)
+            | Install::Steer { .. }
             | Install::Enrolment { .. }
             | Install::Dismissal(_)
             | Install::Approval { .. }
@@ -727,7 +728,8 @@ impl Procedures {
             | Install::Format { .. }
             | Install::Enrolment { .. }
             | Install::Dismissal(_)
-            | Install::Approval { .. } => {}
+            | Install::Approval { .. }
+            | Install::Steer { .. } => {}
             setting @ (Install::Writers(_)
             | Install::Fuel(_)
             | Install::ReadFuel(_)

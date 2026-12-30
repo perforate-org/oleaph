@@ -62,7 +62,8 @@ pub use command::install::{
     BadPart, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config,
     Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
     Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed,
-    ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
+    is_label,
 };
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::modules::{

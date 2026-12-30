@@ -58,7 +58,7 @@ use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::balance::fare::Witness;
 use crate::chores::committees::{self, errand, follow};
-use crate::chores::install::{Unrecorded, shadow, widening};
+use crate::chores::install::{Unrecorded, finding, shadow, widening};
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
@@ -507,6 +507,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if let Some(most) = settings.unanswered() {
         oleaph_doors::allow_unanswered(most);
     }
+    settings.proxies().clone().stand_here();
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
@@ -601,7 +602,11 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     let mut indexings = Rounds::new(Chore::Index, index::EVERY);
     let mut indexing: Option<tokio::task::JoinHandle<usize>> = None;
     let mut tidying = index::Tidying::new(indexes.clone());
-    let _shadows = shadow::Shadows::start(store.inbox(), indexes.clone());
+    let _shadows = shadow::Shadows::start(store.inbox(), replicas.clone(), indexes.clone());
+    let _findings = finding::Findings::start(
+        within(&settings, me.clone(), (&store, &server), starts)?,
+        replicas.clone(),
+    );
     let engine = engine
         .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;

@@ -88,4 +88,6 @@ to clients that take that. It does so with `--http` as well.
 ## Behind a proxy
 
 With Caddy, Cloudflare or another proxy in front, use `--http` alone, and have the proxy speak HTTPS.
-Apps then see what the proxy says of the client, so nobody else should reach that port.
+Name the proxy with `--proxies <address>`, so that the node and its apps know
+[whom a request is from](protection.md#behind-a-proxy). Without it, apps see all that the request says
+of that, so nobody but the proxy should reach the port.

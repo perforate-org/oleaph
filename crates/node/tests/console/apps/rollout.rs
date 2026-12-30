@@ -5,19 +5,24 @@ use std::io::{Read as _, Write as _};
 use oleaph_storage::Edition;
 
 use super::deploying::patched;
-use super::{WEB_GUEST, built, controlled_from, edition_of, unchanged};
+use super::{
+    WEB_GUEST, built, committee_of_one, controlled_from, edition_of, on_ledger,
+    registered_committee, unchanged,
+};
+use crate::ledger::split_ledger;
 use crate::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
 const PEOPLE: usize = 24;
 
-/// What the site at `addr` answers the person `named` who visits `page`.
-fn visit(addr: &str, page: &str, named: usize) -> String {
+/// What the site of `space` at `addr` answers the person
+/// `named` who visits `page`.
+fn visit((space, addr): (&str, &str), page: &str, named: usize) -> String {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(
         stream,
-        "GET /default/site/{page} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n\
+        "GET /{space}/site/{page} HTTP/1.1\r\nhost: oleaph\r\nconnection: close\r\n\
          cookie: oleaph-person=p{named}\r\n\r\n"
     )
     .unwrap();
@@ -26,10 +31,16 @@ fn visit(addr: &str, page: &str, named: usize) -> String {
     response
 }
 
-/// Whether the person `named` gets [`WEB_GUEST`] of the site at `addr`, which
-/// greets them, and not [`GUEST`], which knows no such page.
+/// Whether the person `named` gets [`WEB_GUEST`] of the site of the default
+/// space at `addr`, which greets them, and not another version, which knows no
+/// such page.
 fn is_greeted(addr: &str, named: usize) -> bool {
-    let response = visit(addr, "", named);
+    is_greeted_in("default", addr, named)
+}
+
+/// The same of the site of the space `space`.
+fn is_greeted_in(space: &str, addr: &str, named: usize) -> bool {
+    let response = visit((space, addr), "", named);
     response.starts_with("HTTP/1.1 200 ") && response.ends_with("\r\n\r\nhello")
 }
 
@@ -215,7 +226,7 @@ fn pages_are_kept_for_whoever_gets_the_version_that_drew_them() {
     for version in ["the-file-of-one", "the-file-of-two"] {
         let kept = site.console.rounds_until("keep", |_| {
             (0..PEOPLE).any(|person| {
-                let page = visit(&site.web, "page", person);
+                let page = visit(("default", &site.web), "page", person);
                 page.ends_with(version) && page.contains("cache-status: oleaph; hit\r\n")
             })
         });
@@ -275,4 +286,124 @@ fn a_version_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it() {
     );
     assert!(told[1].contains(" shadow "), "{told:?}");
     site.quits();
+}
+
+/// How many of [`PEOPLE`] get [`WEB_GUEST`] of the site of `ledger` at `web`.
+fn greeted_in_ledger(web: &str) -> usize {
+    let greets = |one: &usize| is_greeted_in("ledger", web, *one);
+    (0..PEOPLE).filter(greets).count()
+}
+
+/// Each shard's members ask the other's how far it is, and tell their own.
+#[test]
+fn a_version_goes_to_everybody_on_every_shard_of_a_bft_space() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, [registry, file]) = registered_committee((dir.path(), afar.path()));
+    let ours = |words: &[&str]| on_ledger(("apps", afar.path(), &registry), words);
+    let steers = |words: &[&str]| ours(&[&["rollout", "site"], words].concat());
+    let before = unchanged(afar.path());
+    let (old, new) = (edition_of(&before), edition_of(WEB_GUEST));
+    assert!(ours(&["install", "site", &before]).0);
+    for key in ["a", "m"] {
+        let put = on_ledger(("client", afar.path(), &registry), &["put", key, "1"]);
+        assert!(put.0, "{put:?}");
+    }
+    split_ledger(&mut console, dir.path(), (&file, "m"));
+    assert_eq!(steers(&[]), (true, everybody(old)));
+    let (is_over, none) = steers(&["next"]);
+    assert!(
+        !is_over && none.contains("no version of site is on"),
+        "{none}"
+    );
+
+    assert!(ours(&["try", "site", WEB_GUEST]).0);
+    let version = new.to_string();
+    let begin = ["begin", &version, "shadow 1h, 50% 1h"];
+    let (_, set_out) = steers(&begin);
+    let tried = format!("ok: nobody gets version {new} of site yet, everybody {old}: ");
+    assert!(set_out.starts_with(&tried), "{set_out}");
+    let (_, half) = steers(&["next"]);
+    let half_of_them = format!("ok: 50% of the people get version {new} of site, the others {old}");
+    assert!(half.starts_with(&half_of_them), "{half}");
+    let some = greeted_in_ledger(&web);
+    assert!((4..=20).contains(&some), "{some}");
+    let (_, held) = steers(&["hold"]);
+    assert!(held.contains("\nheld, by "), "{held}");
+    assert_eq!(steers(&["abort"]), (true, everybody(old)));
+    assert_eq!(greeted_in_ledger(&web), 0);
+
+    let (_, again) = steers(&["begin", &version, "50% 1s"]);
+    assert!(again.starts_with(&half_of_them), "{again}");
+    let is_through = console.rounds_until("send", |_| steers(&[]).1 == everybody(new));
+    assert!(is_through, "{:?}", steers(&[]));
+    // The node asks once a second how the version that runs meets the web.
+    let is_greeting = console.rounds_until("send", |_| greeted_in_ledger(&web) == PEOPLE);
+    assert!(is_greeting, "{} of them", greeted_in_ledger(&web));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_committee_stops_a_version_that_fails_people() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = tempfile::tempdir().unwrap();
+    let keys = (afar.path(), folder.path());
+    let (mut console, web, charter) = committee_of_one(dir.path(), keys);
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let deploys = |app: &str| {
+        let _script = built(folder.path(), app, "// a script");
+        let from = folder.path().to_str().unwrap();
+        let (there, line) = (afar.path().to_str().unwrap(), ["site", "--gradual"]);
+        let joins = ["--from", from, "--dir", there, "--charter", &charter];
+        let (done, said) = once(
+            "deploy",
+            &[&line, joins.as_slice(), &["--space", "ledger"]].concat(),
+        );
+        assert!(done, "{said}");
+        said
+    };
+    let first = deploys(WEB_GUEST);
+    let version = edition_of(WEB_GUEST);
+    assert!(
+        first.contains(&format!("run version {version} of ")),
+        "{first}"
+    );
+    let broken = afar.path().join("broken");
+    patched(b"/add", b"/big", &broken);
+    let steers = |words: &[&str]| {
+        let words = [&["rollout", "site"], words].concat();
+        on_ledger(("apps", afar.path(), &charter), &words)
+    };
+    // In the shadow first, then while some people get it.
+    for steps in [[].as_slice(), &["5%", "25%", "50%"]] {
+        let begun = deploys(broken.to_str().unwrap());
+        assert!(begun.contains(": it is tried in the shadow\n"), "{begun}");
+        for share in steps {
+            let (_, said) = steers(&["next"]);
+            assert!(said.starts_with(&format!("ok: {share} of the ")), "{said}");
+        }
+        let mut asked = 0..;
+        let is_stopped = console.rounds_until("beat", |_| {
+            for person in asked
+                .by_ref()
+                .take(if steps.is_empty() { 1 } else { PEOPLE })
+            {
+                let is_served = is_greeted_in("ledger", &web, person);
+                assert!(is_served || !steps.is_empty(), "it fails nobody yet");
+            }
+            steers(&[]) == (true, everybody(version))
+        });
+        assert!(is_stopped, "{:?}", steers(&[]));
+        assert_eq!(greeted_in_ledger(&web), PEOPLE);
+    }
+    let errors = console.ask("errors ledger site", 10);
+    let of_it = format!("version {} failed ", edition_of(broken.to_str().unwrap()));
+    let of_it: Vec<_> = errors
+        .lines()
+        .filter(|line| line.contains(&of_it))
+        .collect();
+    assert_eq!(of_it.len(), 2, "{errors}");
+    let in_shadow = |line: &&str| line.contains(" failed in the shadow ");
+    assert_eq!(of_it.into_iter().filter(in_shadow).count(), 1, "{errors}");
+    assert!(console.quit().is_empty(), "nothing more");
 }

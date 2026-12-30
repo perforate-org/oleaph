@@ -81,6 +81,13 @@ impl Watched for Counted {
         refused.map_or_else(|| Ok(format!("{link} is linked")), Err)
     }
 
+    type Logs = (u64, Vec<(String, String)>);
+
+    fn logs(&self, space: u64, options: Vec<(String, String)>) -> Option<Self::Logs> {
+        let known = options.iter().all(|(name, _)| name == "text");
+        known.then_some((space, options))
+    }
+
     type Errand = String;
     type Ran = String;
 
@@ -542,6 +549,30 @@ async fn an_operator_reads_what_a_node_served_each_minute() {
     let nameless = browser.asks(Method::GET, "/api/history/x", "", NOW);
     let unknown = answer(&console, &nameless, "", NOW).await.0;
     assert_eq!(unknown, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn an_operator_reads_what_the_apps_of_a_space_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = console(dir.path());
+    let browser = operator(&console);
+    let asks = |path: &str| browser.asks(Method::GET, path, "", NOW);
+    let (status, told) = answer(&console, &asks("/api/logs/7?text=a+b%3D%C3%A9"), "", NOW).await;
+    assert_eq!(
+        (status, told.as_str()),
+        (StatusCode::OK, r#"[7,[["text","a b=é"]]]"#)
+    );
+    let (_, all) = answer(&console, &asks("/api/logs/8"), "", NOW).await;
+    assert_eq!(all, "[8,[]]");
+    for (path, expected) in [
+        ("/api/logs/7?loud=1", StatusCode::BAD_REQUEST),
+        ("/api/logs/x", StatusCode::NOT_FOUND),
+    ] {
+        assert_eq!(answer(&console, &asks(path), "", NOW).await.0, expected);
+    }
+    let stranger = Browser::new(2).asks(Method::GET, "/api/logs/7", "", NOW);
+    let refused = answer(&console, &stranger, "", NOW).await.0;
+    assert_eq!(refused, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -320,6 +320,27 @@ impl Client {
         }
     }
 
+    /// The fields of the error that `sql` comes to, each after its letter, but
+    /// for those that every error has.
+    pub(super) async fn fields(&mut self, sql: &str) -> Vec<String> {
+        self.send(Asks::default().query(sql)).await;
+        let mut fields = Vec::new();
+        loop {
+            let (tag, body) = soon(self.message()).await.unwrap();
+            let mut body = Body(&body);
+            match tag {
+                b'E' => {
+                    let all = std::iter::from_fn(|| body.field());
+                    let own = all.filter(|(letter, _)| !b"SVC".contains(letter));
+                    fields
+                        .extend(own.map(|(letter, said)| format!("{} {said}", char::from(letter))));
+                }
+                b'Z' => return fields,
+                _ => {}
+            }
+        }
+    }
+
     /// The next message, if the server is there still.
     async fn message(&mut self) -> std::io::Result<(u8, Vec<u8>)> {
         let tag = self.stream.read_u8().await?;
@@ -400,18 +421,15 @@ fn said(tag: u8, body: &[u8]) -> String {
         b'I' => "empty".to_owned(),
         b's' => "more".to_owned(),
         b'E' | b'N' => {
-            let mut fields = std::iter::from_fn(|| Some((body.byte(), body.text())));
+            let mut fields = std::iter::from_fn(|| body.field());
             let (_, code) = fields.find(|(field, _)| *field == b'C').unwrap();
             let (_, said) = fields.next().unwrap();
             let kind = if tag == b'E' { "error" } else { "note" };
             // Where it was, if it says so.
-            match body.0 {
-                [] | [0] => format!("{kind} {code}"),
-                _ => format!(
-                    "{kind} {code} \"{said}\" at {}",
-                    (body.byte(), body.text()).1
-                ),
-            }
+            fields.find(|(field, _)| *field == b'W').map_or_else(
+                || format!("{kind} {code}"),
+                |(_, place)| format!("{kind} {code} \"{said}\" at {place}"),
+            )
         }
         b'A' => {
             let _process = body.long();
@@ -446,6 +464,12 @@ impl Body<'_> {
         let (number, rest) = self.0.split_first_chunk().unwrap();
         self.0 = rest;
         u32::from_be_bytes(*number)
+    }
+
+    /// The next field of an error with its letter, unless that was the last.
+    fn field(&mut self) -> Option<(u8, String)> {
+        let letter = self.byte();
+        (letter != 0).then(|| (letter, self.text()))
     }
 
     fn text(&mut self) -> String {

@@ -77,8 +77,8 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | Row comparison for paging | yes | `SELECT id FROM person WHERE (age, id) > (30, 1) ORDER BY age, id LIMIT 10` |
 | Arrays: making, indexing, slicing | yes | `SELECT ARRAY[1, 2, 3], tags[1], tags[1:2] FROM person` |
 | Arrays: `ANY`, `ALL`, `@>`, `&&` | yes | `SELECT name FROM person WHERE 'math' = ANY (tags)` `SELECT tags @> ARRAY['math'], tags && ARRAY['x'] FROM person` |
-| Arrays of a query, which come as `jsonb` | yes | `SELECT ARRAY(SELECT id FROM person ORDER BY id)` |
-| Arrays of several dimensions, which come as `jsonb` | yes | `SELECT ARRAY[[1, 2], [3, 4]]` |
+| Arrays of a query | yes | `SELECT ARRAY(SELECT id FROM person ORDER BY id)` |
+| Arrays of several dimensions | yes | `SELECT ARRAY[[1, 2], [3, 4]]` |
 | `COLLATE` | yes | `SELECT name FROM person ORDER BY name COLLATE "C"` |
 | A named collation | no | `SELECT name FROM person ORDER BY name COLLATE "ja-JP-x-icu"` |
 | `OVERLAPS` | yes | `SELECT (DATE '2026-01-01', DATE '2026-02-01') OVERLAPS (DATE '2026-01-15', DATE '2026-03-01')` |
@@ -142,7 +142,7 @@ unknown one is refused with `0A000`.
 | --- | --- | --- |
 | `->`, `->>`, `#>`, `#>>` | yes | `SELECT doc -> 'home', doc ->> 'home', doc #> '{home,city}', doc #>> '{home,city}' FROM person` |
 | `@>`, `<@`, `?`, `?\|`, `?&` | yes | `SELECT doc @> '{"a": 1}', doc <@ '{}', doc ? 'home', doc ?\| ARRAY['home'], doc ?& ARRAY['home'] FROM person` |
-| Subscripts | no | `SELECT doc['home']['city'] FROM person` |
+| Subscripts | yes | `SELECT doc['home']['city'] FROM person` |
 | `\|\|`, `-` and `#-` | yes | `SELECT doc \|\| '{"b": 2}', doc - 'home', doc #- '{home,city}' FROM person` |
 | `jsonb_set`, `jsonb_insert`, `jsonb_strip_nulls` | yes | `SELECT jsonb_set(doc, '{home,city}', '"Paris"'), jsonb_insert(doc, '{x}', '1'), jsonb_strip_nulls(doc) FROM person` |
 | `jsonb_build_object`, `jsonb_build_array`, `to_jsonb`, `row_to_json` | yes | `SELECT jsonb_build_object('a', 1), jsonb_build_array(1, 'a'), to_jsonb(name) FROM person` `SELECT row_to_json(p) FROM person p` |
@@ -163,7 +163,7 @@ unknown one is refused with `0A000`.
 | `INSERT … SELECT` | yes | `INSERT INTO team (id, name) SELECT id + 10, name FROM person` |
 | `DEFAULT` as a value, and `DEFAULT VALUES` | yes | `INSERT INTO person (id, name, age) VALUES (9, 'x', DEFAULT)` `CREATE TABLE auto (id SERIAL PRIMARY KEY); INSERT INTO auto DEFAULT VALUES` |
 | `ON CONFLICT DO NOTHING` and `DO UPDATE` | yes | `INSERT INTO team VALUES (1, 'x') ON CONFLICT DO NOTHING` `INSERT INTO team VALUES (1, 'x') ON CONFLICT (id) DO UPDATE SET name = excluded.name` |
-| `ON CONFLICT ON CONSTRAINT` | no | `INSERT INTO team VALUES (1, 'x') ON CONFLICT ON CONSTRAINT team_pkey DO NOTHING` |
+| `ON CONFLICT ON CONSTRAINT` | yes | `INSERT INTO team VALUES (1, 'x') ON CONFLICT ON CONSTRAINT team_pkey DO NOTHING` |
 | `UPDATE` and `UPDATE … FROM` | yes | `UPDATE person SET age = age + 1 WHERE id = 1` `UPDATE person SET name = t.name FROM team t WHERE t.id = person.team` |
 | `UPDATE` of several columns at once | yes | `UPDATE person SET (name, age) = ('x', 1) WHERE id = 1` `UPDATE person SET (name, age) = (SELECT 'x', 1) WHERE id = 1` |
 | `UPDATE` of one element of an array or a document | no | `UPDATE person SET tags[1] = 'x' WHERE id = 1` `UPDATE person SET doc['a'] = '1' WHERE id = 1` |
@@ -172,7 +172,7 @@ unknown one is refused with `0A000`.
 | `RETURNING old.…, new.…` | no | `UPDATE person SET age = 1 WHERE id = 1 RETURNING old.age, new.age` |
 | `WITH` that changes data | yes | `WITH gone AS (DELETE FROM person WHERE id = 3 RETURNING *) SELECT count(*) FROM gone` |
 | `MERGE` | no | `MERGE INTO team t USING person p ON t.id = p.id WHEN MATCHED THEN UPDATE SET name = p.name` |
-| `TRUNCATE` | no | `TRUNCATE person` |
+| `TRUNCATE` | yes | `TRUNCATE knows` `TRUNCATE TABLE person, knows RESTART IDENTITY` `TRUNCATE team CASCADE` |
 | `COPY … FROM STDIN` and `COPY … TO STDOUT` | yes | `COPY person TO STDOUT` `COPY (SELECT name FROM person) TO STDOUT WITH (FORMAT csv, HEADER)` |
 | `COPY` from or to a file on the server | no | `COPY person TO '/tmp/person'` |
 
@@ -191,9 +191,9 @@ unknown one is refused with `0A000`.
 | `DEFERRABLE` | yes | `CREATE TABLE seat (id INT PRIMARY KEY, team INT REFERENCES team DEFERRABLE INITIALLY DEFERRED)` |
 | `EXCLUDE` constraints | no | `CREATE TABLE booking (id INT PRIMARY KEY, room INT, EXCLUDE USING gist (room WITH =))` |
 | `SERIAL` and `GENERATED … AS IDENTITY` | yes | `CREATE TABLE a (id SERIAL PRIMARY KEY)` `CREATE TABLE a (id INT GENERATED ALWAYS AS IDENTITY PRIMARY KEY)` |
-| Generated columns | no | `CREATE TABLE a (id INT PRIMARY KEY, two INT GENERATED ALWAYS AS (id * 2) STORED)` |
+| Generated columns, `STORED` | yes | `CREATE TABLE a (id INT PRIMARY KEY, two INT GENERATED ALWAYS AS (id * 2) STORED)` |
 | `ALTER TABLE`: adding and dropping columns | yes | `ALTER TABLE person ADD COLUMN phone TEXT` `ALTER TABLE person DROP COLUMN age` |
-| Renaming a column or a table | no | `ALTER TABLE person RENAME COLUMN age TO years` `ALTER TABLE person RENAME TO people` |
+| Renaming a column, a table, a constraint or an index | yes | `ALTER TABLE person RENAME COLUMN age TO years` `ALTER TABLE person RENAME TO people` `ALTER TABLE person RENAME CONSTRAINT person_mail_key TO mails` `CREATE INDEX ages ON person (age); ALTER INDEX ages RENAME TO years` |
 | `ALTER COLUMN`: type, `NOT NULL` and `DEFAULT` | yes | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT` `ALTER TABLE person ALTER COLUMN name DROP NOT NULL` `ALTER TABLE person ALTER COLUMN age SET DEFAULT 1` |
 | `ALTER COLUMN … TYPE … USING`, with a plain cast | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` |
 | `ALTER COLUMN … TYPE … USING`, with anything else | no | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
@@ -203,8 +203,8 @@ unknown one is refused with `0A000`.
 | `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
 | `CREATE INDEX`, over several columns | yes | `CREATE INDEX ON person (team, age DESC)` `CREATE UNIQUE INDEX one ON person (name)` `DROP INDEX IF EXISTS one` |
 | `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
-| Indexes on expressions | no | `CREATE INDEX ON person (lower(name))` |
-| Indexes on some of the rows | no | `CREATE INDEX ON person (name) WHERE age > 30` |
+| Indexes on expressions | yes | `CREATE INDEX ON person (lower(name))` `CREATE UNIQUE INDEX ON person (lower(mail))` |
+| Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
 | `INCLUDE` | no | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
 | `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
@@ -269,7 +269,8 @@ unknown one is refused with `0A000`.
 | `LOCK TABLE … IN ACCESS SHARE MODE`, which locks nothing | yes | `BEGIN; LOCK TABLE person IN ACCESS SHARE MODE` |
 | `LOCK TABLE` in other modes | no | `BEGIN; LOCK TABLE person` |
 | Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
-| `EXPLAIN` | no | `EXPLAIN SELECT * FROM person` |
+| `EXPLAIN`, with `ANALYZE` and `FORMAT JSON` | yes | `EXPLAIN SELECT * FROM person` `EXPLAIN ANALYZE SELECT * FROM person` `EXPLAIN (FORMAT JSON) SELECT * FROM person` |
+| `EXPLAIN` in YAML or XML | no | `EXPLAIN (FORMAT YAML) SELECT * FROM person` |
 | `ANALYZE` and `VACUUM` | no | `ANALYZE` `VACUUM` |
 | `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` |
 | `version`, `current_user` and `current_database` | yes | `SELECT version(), current_user, current_database()` |
