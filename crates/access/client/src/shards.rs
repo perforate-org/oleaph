@@ -501,6 +501,7 @@ impl Error {
             | Reply::Rollout(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
+            | Reply::Noted(_)
             | Reply::Ran(_)
             | Reply::Rehearsed(_)
             | Reply::Held(_)

@@ -41,10 +41,10 @@ pub(crate) use self::posts::Logged;
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
+pub(crate) use self::versions::{Approved, Publishing, Rollouts};
 pub use self::versions::{
     Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
 };
-pub(crate) use self::versions::{Publishing, Rollouts};
 
 mod answers;
 mod bodies;
@@ -490,12 +490,13 @@ impl Apps {
     }
 
     /// Drops the bodies of no version of an app that `kv` keeps, ends the
-    /// rollouts that `kv` ended, and counts the changes of the live versions.
-    pub(crate) fn installed(&mut self, kv: &FieldedState) {
+    /// rollouts that `kv` ended, and counts the changes of the live versions,
+    /// as `approved` says for one that a controller approved.
+    pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
         self.rollouts.installed(kv);
         let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(None, &versions);
-        self.publishing.installed(kv);
+        self.publishing.installed(kv, approved);
     }
 
     /// The same, once what the apps of `tenant` are has changed: what writes
