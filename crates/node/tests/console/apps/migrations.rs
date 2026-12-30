@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 
 use oleaph_data::Map;
 
-use super::{GUEST, committee_of_one, edition_of, http, http_until, on_ledger};
+use super::{
+    GUEST, committee_of_one, edition_of, http, http_until, on_ledger, registered_committee,
+};
+use crate::ledger::split_ledger;
 use crate::{Console, ask_for};
 
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
@@ -222,5 +225,47 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
     assert!(done, "{said}");
     until("s40 done");
     goes_back("\r\n\r\n6");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What tells is an order of nothing, which stops the change once it begins.
+#[test]
+fn the_shards_of_a_bft_space_change_the_data_once_everybody_has_the_version() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, addr, [registry, file]) = registered_committee((dir.path(), afar.path()));
+    let ours = |words: &[&str]| on_ledger(("apps", afar.path(), &registry), words);
+    let old = unchanged(dir.path());
+    assert!(ours(&["install", "shop", &old]).0);
+    let order = escaped(&Map::<u64, String>::named("orders").key(&7));
+    let target = format!("/ledger/shop/set-get?key={order}");
+    let nothing = http(&addr, "POST", &target, "");
+    assert!(nothing.starts_with("HTTP/1.1 200 "), "{nothing}");
+    for key in ["a", "m"] {
+        let put = on_ledger(("client", afar.path(), &registry), &["put", key, "1"]);
+        assert!(put.0, "{put:?}");
+    }
+    split_ledger(&mut console, dir.path(), (&file, "m"));
+
+    assert!(ours(&["try", "shop", GUEST]).0);
+    let version = edition_of(GUEST).to_string();
+    // By the last step the members take it on themselves.
+    let plan = "25% 1h, 50% 1s";
+    let (begins, some) = ours(&["rollout", "shop", "begin", &version, plan]);
+    assert!(begins, "{some}");
+    let mut last = String::new();
+    let mut is_told = |expected: &str| {
+        (_, last) = ours(&["migrations", "shop"]);
+        last.contains(expected)
+    };
+    for _ in 0..3 {
+        console.after("send");
+    }
+    assert!(!is_told("stopped"), "some people still have the other");
+    let (goes_on, half) = ours(&["rollout", "shop", "next"]);
+    assert!(goes_on, "{half}");
+    let is_changing = console.rounds_until("send", |_| {
+        is_told("s40 stopped at the value of `app/shop/orders")
+    });
+    assert!(is_changing, "{last}");
     assert!(console.quit().is_empty(), "nothing more");
 }

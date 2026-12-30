@@ -403,6 +403,10 @@ target = "docs/apps.md#give-a-new-version-to-some-people-first"
 quote = "The data goes on to the new format once everybody has the new version."
 
 [[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "a shard writes the new format only once every shard gave the version to everybody."
+
+[[spec]]
 target = "docs/apps.md#publish-from-radicle"
 quote = "The app gets what the delegates of the repository agree that its default branch is at."
 
