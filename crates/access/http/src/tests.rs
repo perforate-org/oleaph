@@ -20,7 +20,7 @@ use oleaph_rates::Rules;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Access, AppName, Bodies, Call, Candidate, Delivery, Edition, Face, Incoming, Interpreted,
-    Metered, Method, Person, Response, Shown,
+    Metered, Method, Pauses, Person, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -48,6 +48,8 @@ struct Echo {
     /// How often each may ask the apps, and that version, once a test says.
     limits: std::sync::OnceLock<Rules>,
     of_candidate: std::sync::OnceLock<Rules>,
+    /// What nobody may ask the apps for a while, once a test says.
+    pauses: std::sync::OnceLock<Pauses>,
 }
 
 impl Echo {
@@ -269,7 +271,8 @@ impl Apps for Echo {
         } else {
             Faced::new(Face::Procedures, Bodies::DEFAULT)
         };
-        faced.limited(limits)
+        let pauses = self.pauses.get().cloned().unwrap_or_default();
+        faced.limited(limits).paused(pauses)
     }
 
     async fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {

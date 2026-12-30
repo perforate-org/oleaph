@@ -54,8 +54,8 @@ those that wait, for all the shards it is a member of.
 Nodes, and clients that speak Oleaph's own protocol, connect over QUIC. A node shakes hands with
 1,024 of them at once, before it knows whether it trusts their keys.
 
-- **Who has many under way leaves twice as much to others**: those from one address or network have a
-  third of them at most. One more is not answered, and asks again by itself.
+- **Who has many under way leaves twice as much to others**: those from one address or network have
+  a third of them at most. One more is not answered, and asks again by itself.
 - **While 64 or more shake hands, each has to show first that it is at the address it says**, so
   made-up addresses take no room.
 - **A handshake has 10 seconds.** One whose key the node does not trust ends there, unless the node
@@ -83,7 +83,8 @@ A node counts what those from each address or network do, and remembers who does
 - Redis commands and PostgreSQL statements are not counted.
 
 An app can say how often each may ask it, and the node then turns away whoever asks more often. See
-[how often each may ask](apps.md#limit-how-often-each-may-ask).
+[how often each may ask](apps.md#limit-how-often-each-may-ask). An operator can also
+[pause an app](apps.md#pause-an-app), or one path of it, for a while.
 
 ## Behind a proxy
 

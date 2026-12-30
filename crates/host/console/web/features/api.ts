@@ -225,11 +225,17 @@ export interface Code {
 export interface Change {
   /** When, in milliseconds since the Unix epoch. */
   readonly at: number;
-  /** What was done with the version: from a percentage on, so many of the people get it. */
-  readonly change: "live" | "tried" | "switched" | "shadow" | `${number}%` | "stopped" | "held" | "resumed";
+  /**
+   * What was done with the version: from a percentage on, so many of the people get it. Or what
+   * nobody may ask the app for until a moment, or may ask again, while the version was live.
+   */
+  readonly change: "live" | "tried" | "switched" | "shadow" | `${number}%` | "stopped" | "held" | "resumed" | Pausing;
   readonly version: string;
   readonly by: Author;
 }
+
+/** What nobody may ask an app for, such as `paused:POST+/login@1767052800000`. */
+export type Pausing = `paused:${string}@${number}` | `unpaused:${string}` | `pauses:${string}`;
 
 /** Who made a change. */
 export type Author =
