@@ -422,7 +422,7 @@ impl Gathers for Fielded {
         kept.fields.install(gathered.merged())?;
         kept.layers.left(before, &kept.fields);
         if first {
-            gathered.bury(&mut self.changed.0);
+            gathered.bury(&mut self.changed.0, |key| kept.layers.write(key));
         }
         gathered.settle(&mut self.changed.0);
         self.free(freed);

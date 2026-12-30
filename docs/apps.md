@@ -724,6 +724,16 @@ warn!(user = 5, left = 0; "sold out"); // a line of JSON, as above
 error!("card declined");
 ```
 
+With `features = ["tracing"]` on `oleaph-procedure`, what an app says through the crate `tracing` is
+logged too, with the values of the spans that it is in:
+
+```rust
+let _buy = tracing::info_span!("buy", user = 5).entered();
+let _pay = tracing::info_span!("pay", order = 71).entered();
+tracing::warn!(left = 0, "sold out");
+// {"message":"sold out","left":0,"order":71,"user":5,"span":"buy:pay"}
+```
+
 What an app prints on its standard output counts as `info`, and on its standard error as `error`.
 Saying something costs a call a unit of fuel for each byte.
 

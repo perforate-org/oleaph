@@ -151,10 +151,14 @@ impl Gathered {
     }
 
     /// Notes in `changed`, which held every key as the first fields were
-    /// written, which of them are gone since.
-    pub(super) fn bury(&self, changed: &mut CowMap<Versions>) {
+    /// written, which of them are gone since, and tells `noted` each.
+    pub(super) fn bury(&self, changed: &mut CowMap<Versions>, mut noted: impl FnMut(&[u8])) {
         for (key, _) in &self.taken {
+            if changed.get(key).is_some() {
+                continue;
+            }
             changed.update(key, |_| {});
+            noted(key);
         }
     }
 
