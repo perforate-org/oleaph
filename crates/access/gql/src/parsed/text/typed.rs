@@ -153,9 +153,9 @@ mod tests {
 
     #[test]
     fn each_type_comes_back() {
-        let lists = (1..=20).filter_map(|code: u8| kind(code | super::LISTED));
+        let lists = (1..=22).filter_map(|code: u8| kind(code | super::LISTED));
         let all: Vec<_> = types().into_iter().chain(lists).collect();
-        assert_eq!(all.len(), 40);
+        assert_eq!(all.len(), 44);
         let said = Types::new(all.iter().cloned().map(Some));
         for (at, one) in all.iter().enumerate() {
             assert_eq!(said.get(&(at + 1).to_string()).as_ref(), Some(one));
@@ -167,7 +167,7 @@ mod tests {
 
     #[test]
     fn what_is_no_type_is_not_read() {
-        for codes in [&[][..], &[1, 0], &[21], &[0x80], &[0x95, 1]] {
+        for codes in [&[][..], &[1, 0], &[23], &[0x80], &[0x97, 1]] {
             let mut bytes = Vec::new();
             oleaph_codec::put_bytes(&mut bytes, codes).unwrap();
             let read = Types::decode(&mut Reader::new(&bytes));
