@@ -63,6 +63,7 @@ mod course;
 mod group;
 mod parted;
 mod proofs;
+mod publishing;
 mod rehearsal;
 mod reunion;
 mod runs;
@@ -1010,12 +1011,6 @@ impl Ledger {
         (self.height, self.state, self.apps)
     }
 
-    /// What it keeps for its apps.
-    #[cfg(test)]
-    pub(super) const fn apps(&self) -> &Apps {
-        &self.apps
-    }
-
     /// The state it holds, its keys and its graph.
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
@@ -1258,6 +1253,14 @@ impl Ledger {
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
+            }
+            Order::Seen(sighting, by) => {
+                let on = (vouchers, self.receipts.now());
+                publishing::saw(&mut self.apps, (sighting, by), on)
+            }
+            Order::Deliver(delivery) => {
+                self.write_gathered()?;
+                self.place(delivery, vouchers)?
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1519,7 +1522,10 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
+        let whole = match self
+            .apps
+            .read(command, self.trust.callers(), self.receipts.now())
+        {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1560,6 +1566,18 @@ impl Ledger {
         self.apps
             .answered(on, member, answer)
             .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    }
+
+    /// What becomes of `delivery`, a step in putting a version of an app.
+    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
+        let on = (vouchers, self.receipts.now());
+        let version = match publishing::version(&mut self.apps, delivery, on) {
+            Ok(version) => version,
+            Err(settled) => return Ok(settled),
+        };
+        let applied = self.write(version)?;
+        self.apps.installed(self.state.kv());
+        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1890,6 +1908,11 @@ impl Ledger {
             .transpose()
             .map_err(Disallowed::new)?;
         self.commands.shows(self.kv(), guest, spans)
+    }
+
+    /// What it keeps for its apps.
+    pub(crate) const fn apps(&self) -> &Apps {
+        &self.apps
     }
 
     /// Which of `parts`, those of the next version of `app` in their order,

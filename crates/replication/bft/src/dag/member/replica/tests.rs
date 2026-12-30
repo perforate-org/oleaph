@@ -68,6 +68,7 @@ const EXPIRY: u64 = 1_000_000_000;
 
 mod crowded;
 mod letters;
+mod publishing;
 
 /// What the replicas of a test share: the messages on their way, the
 /// rounds they wait for, and their clock.
