@@ -15,12 +15,14 @@
 //! What clients send a process holds in memory until it answers, which they
 //! share alike: a [`Load`] is what it holds of one request, and [`Patience`]
 //! how long it waits for the rest. How often those from each network ask, and
-//! fail to prove who they are, is on record: see [`senders`].
+//! fail to prove who they are, is on record: see [`senders`]. Where
+//! [`Proxies`] are in front, they say who those are.
 
 mod files;
 pub mod listening;
 mod load;
 mod network;
+mod proxies;
 mod room;
 pub mod senders;
 
@@ -41,6 +43,7 @@ use tokio::time::{Instant, Sleep, sleep};
 pub use files::widen;
 pub use load::{Full, Load, Patience, Store, allow_unanswered};
 pub use network::Network;
+pub use proxies::{Proxies, Unaddressed};
 pub use room::Room;
 use room::{Place, Ward};
 
@@ -74,6 +77,7 @@ pub fn allow_each(most: NonZeroUsize) {
 pub struct Door {
     listener: TcpListener,
     ward: Ward,
+    proxies: Proxies,
 }
 
 impl Door {
@@ -90,6 +94,7 @@ impl Door {
         Self {
             listener,
             ward: room.ward(),
+            proxies: Proxies::here(),
         }
     }
 
@@ -101,7 +106,8 @@ impl Door {
                 sleep(PAUSE).await;
                 continue;
             };
-            if let Some(place) = self.ward.place(Network::of(from.ip())) {
+            let origin = from.ip().to_canonical();
+            if let Some(place) = self.ward.place(self.proxies.network(origin)) {
                 // Without it an answer may only take longer to arrive.
                 let _delayed = stream.set_nodelay(true);
                 // Without it one that is gone may keep its place.
@@ -109,6 +115,7 @@ impl Door {
                 let _forgotten = SockRef::from(&stream).set_tcp_keepalive(&kept);
                 return Guest {
                     stream,
+                    origin,
                     stall: Stall::default(),
                     parting: None,
                     place,
@@ -190,6 +197,7 @@ fn after(now: Instant, long: Duration) -> Instant {
 pub struct Guest {
     // Dropped first: a place is free once its file is closed.
     stream: TcpStream,
+    origin: IpAddr,
     stall: Stall,
     parting: Option<Parting>,
     place: Place,
@@ -209,21 +217,22 @@ impl Guest {
     /// Whether it comes from this machine, so that nobody on a network reads
     /// what it says. One that something here passes on does too.
     #[must_use]
-    pub fn is_local(&self) -> bool {
-        self.origin().is_some_and(|origin| origin.is_loopback())
+    pub const fn is_local(&self) -> bool {
+        self.origin.is_loopback()
     }
 
-    /// The network it comes from, `None` for this machine.
+    /// The network it comes from: `None` for this machine, or for a proxy in
+    /// front of this process, which speaks for many ([`Proxies`]).
     #[must_use]
     pub const fn network(&self) -> Option<Network> {
         self.place.network()
     }
 
     /// The address it comes from, that of whatever passed it on if something
-    /// did: `None` once it is gone.
+    /// did.
     #[must_use]
-    pub fn origin(&self) -> Option<IpAddr> {
-        Some(self.ends()?.client.ip())
+    pub const fn origin(&self) -> IpAddr {
+        self.origin
     }
 
     /// The addresses that it came from and to: `None` once it is gone.

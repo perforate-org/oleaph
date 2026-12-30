@@ -24,17 +24,19 @@ use super::{Depth, Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
-use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
+use crate::command::install::{Allowance, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
 use crate::command::kept::charge::OBJECTS;
-use crate::command::kept::leaving::stays;
 use crate::command::kept::modules::Modules;
 use crate::command::kept::rewriting::Rewriting;
+use crate::command::kept::running::leaving::stays;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::kept::usage::{Spent, Usage};
+use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
 use crate::command::outcall::message::Delivery;
@@ -292,6 +294,19 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the versions of it kept.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.procedures.apps()
+    }
+
+    /// Whether the version of `digest`, which `app` keeps here, can run for some
+    /// people beside the one that the others get: each has to read what the
+    /// other writes.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Outdated`] when it does not read all that the app may keep here,
+    /// [`Abort::Parting`] when it cannot write the format of now, and why its
+    /// formats cannot be told.
+    pub fn fits_beside(&self, app: &AppName, digest: Digest) -> Result<(), Abort> {
+        reading::beside(&self.procedures, app, digest)
     }
 
     /// The revision of the space's records that the apps installed here are
@@ -856,6 +871,12 @@ impl<M: Medium> KvStateOn<M> {
     /// asked for.
     pub fn outbox(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.procedures.outbox()
+    }
+
+    /// The daemons whose mailboxes may hold something that the shard's apps
+    /// asked, or what came of it.
+    pub fn asked_daemons(&self) -> impl Iterator<Item = &DaemonName> {
+        self.procedures.daemons()
     }
 
     /// The outcall `id`, if the shard awaits an answer to it.

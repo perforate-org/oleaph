@@ -29,6 +29,9 @@ const HISTORY: &str = "/api/history/";
 const APPS: &str = "/api/apps/";
 /// Where an operator has the jobs of a repository put versions of an app.
 const LINKS: &str = "/api/links";
+/// Where an operator reads what the apps of a space logged, whose id
+/// follows.
+const LOGS: &str = "/api/logs/";
 /// Where an operator has the node read repositories at GitHub.
 const GITHUB: &str = "/api/github";
 
@@ -89,6 +92,8 @@ enum Work {
     History(u64),
     /// The apps of a space.
     Apps(u64),
+    /// What the apps of a space logged.
+    Logs(u64),
     /// To link a repository to an app.
     Link,
     /// To do something with the GitHub App of the node.
@@ -109,7 +114,10 @@ impl Wanted {
             GITHUB => Some(Work::GitHub),
             _ => {
                 let history = space(HISTORY).map(Work::History);
-                history.or_else(|| space(APPS).map(Work::Apps))
+                let apps = || space(APPS).map(Work::Apps);
+                history
+                    .or_else(apps)
+                    .or_else(|| space(LOGS).map(Work::Logs))
             }
         };
         work.map(Self::Work)
@@ -119,7 +127,8 @@ impl Wanted {
     const fn method(self) -> Method {
         match self {
             Self::Enrolment | Self::Work(Work::Link | Work::GitHub) => Method::POST,
-            Self::Page | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_)) => {
+            Self::Page
+            | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_) | Work::Logs(_)) => {
                 Method::GET
             }
         }
@@ -158,16 +167,17 @@ impl<W: Watched> Console<W> {
                 .and_then(|signer| enrolled(&self.folder, (&signer, asker), body, now)),
             Wanted::Work(work) => signer(parts, body, now)
                 .and_then(|signer| admitted(&self.folder, &signer).map(|()| signer))
-                .map(|signer| self.done(work, (&signer, body), now)),
+                .map(|signer| self.done(work, (&signer, parts, body), now)),
         };
         answered.unwrap_or_else(|refusal| refusal)
     }
 
-    /// The answer to the operator `by` who asks for `work` with `body` at `now`.
+    /// The answer to the operator `by` who asks for `work` with the request of
+    /// `parts` and `body` at `now`.
     fn done(
         &self,
         work: Work,
-        (by, body): (&Principal, &[u8]),
+        (by, parts, body): (&Principal, &Parts, &[u8]),
         now: Deadline,
     ) -> Response<Full<Bytes>> {
         match work {
@@ -177,6 +187,7 @@ impl<W: Watched> Console<W> {
                 || refused(StatusCode::NOT_FOUND, "the node knows of no such space"),
                 |apps| told(&apps),
             ),
+            Work::Logs(space) => self.logs(space, parts.uri.query().unwrap_or_default()),
             Work::Link => did(body, |link| self.watched.link(link)),
             Work::GitHub => did(body, |errand| self.watched.github(by, errand)),
         }
@@ -188,6 +199,16 @@ impl<W: Watched> Console<W> {
             Ok(track) => told(&track.with(space, self.minute.lock().so_far())),
             Err(error) => failed(&error),
         }
+    }
+
+    /// What the apps of `space` logged, as the options in `query` narrow it
+    /// down.
+    fn logs(&self, space: u64, query: &str) -> Response<Full<Bytes>> {
+        let options = form_urlencoded::parse(query.as_bytes()).into_owned();
+        self.watched.logs(space, options.collect()).map_or_else(
+            || refused(StatusCode::BAD_REQUEST, "no logs are asked for like that"),
+            |logs| told(&logs),
+        )
     }
 }
 

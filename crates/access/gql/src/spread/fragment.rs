@@ -39,7 +39,7 @@ use crate::parsed::Unfit;
 use crate::plan::given::Given;
 use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
-use crate::plan::{Landing, Slot, Step};
+use crate::plan::{Landing, Slot, Step, Walks};
 use crate::row::Row;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
@@ -118,6 +118,11 @@ impl Owing {
         let (Step::Hop(hop) | Step::Tally(hop, _)) = step else {
             return Self::Unsaid;
         };
+        // One that is looked for from both ends may meet in a vertex that is
+        // elsewhere, in the middle of a walk.
+        if hop.reach.walks().is_some_and(Walks::are_shortest) {
+            return Self::Unsaid;
+        }
         match hop.to {
             Landing::Fill(slot) => Self::To(slot, doubted),
             // The rows had the vertex before.

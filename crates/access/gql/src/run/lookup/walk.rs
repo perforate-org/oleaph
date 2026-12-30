@@ -15,6 +15,7 @@ use crate::run::facts::changed::is_nowhere;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::multiplied;
 use crate::run::lookup::closing::Closed;
+use crate::run::lookup::shortest::shortest;
 use crate::run::lookup::walks::walks;
 use crate::run::{Broken, is_met, within_bounds};
 
@@ -38,6 +39,9 @@ pub(in crate::run) async fn hop<G: Graph>(
             } else {
                 onward((graph, facts), hop, starts).await?
             }
+        }
+        Reach::Many(many) if many.are_shortest() => {
+            shortest((graph, facts), (hop, many), &starts).await?
         }
         Reach::Many(many) => walks(known, (hop, many), starts).await?,
     };
@@ -129,30 +133,19 @@ async fn onward<G: Graph>(
 /// The vertex that `edge` leads to from `start` along `along`; `None` when it
 /// does not lead from there.
 fn end(along: Along, start: GlobalVertexId, edge: Edge) -> Option<GlobalVertexId> {
-    let mut ways = ways(along, edge);
+    let mut ways = along.ways((edge.from(), edge.to()));
     ways.find(|(from, _)| *from == start).map(|(_, end)| end)
-}
-
-/// The ways to take `edge` along `along`: the vertex that each sets out from
-/// and the one that it leads to. A loop is taken once.
-fn ways(along: Along, edge: Edge) -> impl Iterator<Item = (GlobalVertexId, GlobalVertexId)> {
-    let (from, to) = (edge.from(), edge.to());
-    let ways = match along {
-        Along::Out => [Some((from, to)), None],
-        Along::In => [None, Some((to, from))],
-        Along::Either => [Some((from, to)), (to != from).then_some((to, from))],
-        Along::Neither => [None, None],
-    };
-    ways.into_iter().flatten()
 }
 
 /// A row for each way that `hop` takes `edge`, of `row` with the vertex that it
 /// sets out from then.
 pub(super) fn by_edge(hop: &Hop, row: &Row, edge: Edge) -> impl Iterator<Item = Row> {
-    ways(hop.along, edge).filter_map(move |(start, end)| {
-        let row = row.with([(hop.from, Element::Node(start))]);
-        landed(hop, &row, (edge, end))
-    })
+    hop.along
+        .ways((edge.from(), edge.to()))
+        .filter_map(move |(start, end)| {
+            let row = row.with([(hop.from, Element::Node(start))]);
+            landed(hop, &row, (edge, end))
+        })
 }
 
 /// The place of the vertex that `hop` leads to from `starts` and the label of its

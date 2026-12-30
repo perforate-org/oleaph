@@ -15,7 +15,8 @@ use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
@@ -238,7 +239,8 @@ impl KvStateOn<Fielded> {
 impl KvStateOn<AnyMedium> {
     /// A copy as it is now, that shares its keys if they are in memory
     /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
-    /// holds no version for a reader.
+    /// holds no version for a reader, and knows as this does which keys have
+    /// versions to forget: it need not look at all of them.
     #[must_use]
     pub fn share(&self) -> Option<Self> {
         Some(Self {
@@ -250,7 +252,7 @@ impl KvStateOn<AnyMedium> {
             procedures: self.procedures.clone(),
             transit: self.transit.clone(),
             held: None,
-            due: Due::Unknown,
+            due: self.due.clone(),
         })
     }
 }
@@ -754,6 +756,10 @@ impl<M: Keys> KvStateOn<M> {
                 (prepare.transaction().writes(), drawn),
             )
         {
+            return Ok(Err(abort));
+        }
+        let left = prepare.part().leaves();
+        if let Err(abort) = left.map_or(Ok(()), |left| self.procedures.holds(left)) {
             return Ok(Err(abort));
         }
         // An edge is missing, or a read another, only once no part on its

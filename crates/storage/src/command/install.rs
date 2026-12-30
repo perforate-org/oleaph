@@ -9,160 +9,43 @@
 //! them. A shard whose keys only apps may write refuses every other
 //! write, and still serves every read.
 
-use std::borrow::Borrow;
 use std::fmt;
 use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_data::Format;
 
+use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
-use crate::span::{End, Span, Spans};
 
-mod allowance;
-mod bodies;
+mod bucket;
 mod config;
 mod curb;
-mod destinations;
 mod editions;
 mod grants;
 mod limits;
 mod lineup;
 mod parts;
-mod searchable;
 mod settings;
-mod sizes;
+mod steer;
 
-pub use allowance::{Allowance, BadHeap, Heap};
-pub use bodies::{BadBodies, Bodies};
+pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
 pub use curb::{BadCurb, Curb};
-pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub use limits::{BadLimits, Limits};
 pub use lineup::{Lineup, Listed, Revision};
-pub use parts::{Backed, BadPart, Lacked, Manifest, Packed, Unmade, Unpacked};
-pub use searchable::{BadSearchable, Searchable};
+pub use parts::{
+    Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
+};
 pub(crate) use settings::Settings;
-pub use sizes::{BadSizes, Exceeds, Measure, Sizes};
-
-/// The longest name an app may have, in bytes.
-const MAX_NAME: usize = 63;
-
-/// What the keys of every app's area begin with: [`AppName::area`].
-const AREA: &[u8] = crate::group::APPS;
-
-/// Whether `bytes` spell a DNS label.
-///
-/// A label is 1 to 63 lowercase ASCII letters, digits and hyphens,
-/// starting with a letter and not ending with a hyphen. App names follow
-/// this rule, as do the names of spaces and of the places nodes stand
-/// in.
-#[must_use]
-pub fn is_label(bytes: &[u8]) -> bool {
-    let (Some(first), Some(last)) = (bytes.first(), bytes.last()) else {
-        return false;
-    };
-    let allowed = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
-    bytes.len() <= MAX_NAME
-        && first.is_ascii_lowercase()
-        && *last != b'-'
-        && bytes.iter().all(allowed)
-}
-
-/// The name an app goes by within its space: a DNS label, as
-/// [`is_label`] tells.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AppName(Box<str>);
-
-/// A name that is not an [`AppName`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-#[error(
-    "an app name is 1 to 63 lowercase letters, digits and hyphens, \
-     starting with a letter and not ending with a hyphen"
-)]
-pub struct BadAppName;
-
-impl AppName {
-    /// The name as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The keys the app keeps its own: those that begin with
-    /// `app/<name>/`. A call of the app names its keys from there, and
-    /// nothing but the app's calls writes them while it is installed.
-    #[must_use]
-    pub fn area(&self) -> Vec<u8> {
-        [AREA, self.0.as_bytes(), b"/"].concat()
-    }
-
-    /// The keys of the app's [area](AppName::area).
-    #[must_use]
-    pub fn keys(&self) -> Spans {
-        let area = self.area();
-        let end = End::past_prefix(&area);
-        Span::new(area, end).map_or(Spans::EMPTY, Spans::from)
-    }
-
-    /// What follows the app's [area](AppName::area) in `key`, if it lies
-    /// there.
-    pub(crate) fn within<'k>(&self, key: &'k [u8]) -> Option<&'k [u8]> {
-        key.strip_prefix(AREA)?
-            .strip_prefix(self.0.as_bytes())?
-            .strip_prefix(b"/")
-    }
-
-    /// The name of the app whose area `key` lies in, if it lies in one.
-    pub(crate) fn owning(key: &[u8]) -> Option<&str> {
-        let name = key.get(AREA.len()..crate::group::area_end(key)?.checked_sub(1)?)?;
-        std::str::from_utf8(name).ok()
-    }
-
-    /// Appends the name, length prefixed.
-    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        put_bytes(out, self.0.as_bytes()).map_err(Error::too_large)
-    }
-
-    /// Reads what [`AppName::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let bytes = reader.bytes()?;
-        if !is_label(bytes) {
-            return Err(DecodeError::Invalid);
-        }
-        let name = std::str::from_utf8(bytes).map_err(|_| DecodeError::Invalid)?;
-        Ok(Self(name.into()))
-    }
-}
-
-impl FromStr for AppName {
-    type Err = BadAppName;
-
-    fn from_str(name: &str) -> Result<Self, BadAppName> {
-        if is_label(name.as_bytes()) {
-            Ok(Self(name.into()))
-        } else {
-            Err(BadAppName)
-        }
-    }
-}
-
-/// An app's name orders as its text does, so a map of apps finds one by
-/// the text of a key of its area.
-impl Borrow<str> for AppName {
-    fn borrow(&self) -> &str {
-        &self.0
-    }
-}
-
-impl fmt::Display for AppName {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use settings::{
+    Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
+    Destinations, Heap, Searchable,
+};
+pub use steer::Steer;
 
 /// Who may write a shard's keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -470,6 +353,37 @@ pub enum Install {
     /// then switches to a body that runs at once. It changes no app. Any
     /// other shard takes no notice.
     Preparation(Manifest),
+    /// The jobs or the machine that a line of text tells of may put versions
+    /// of the app from now on, without a controller's key: on a Byzantine
+    /// fault tolerant shard, which reads the line. A crash fault tolerant
+    /// space keeps its publishers on the meta shard, and its shards take no
+    /// notice.
+    Enrolment {
+        /// The app.
+        app: AppName,
+        /// The number the publisher goes by.
+        publisher: [u8; 16],
+        /// The bucket that the files of its versions go to, if they may have
+        /// any: the shard only keeps the name.
+        bucket: Option<BucketName>,
+        /// Who that is.
+        line: Box<str>,
+    },
+    /// The publisher of this number may put none any more: as
+    /// [`Install::Enrolment`].
+    Dismissal([u8; 16]),
+    /// The app is, from now on, the version of this digest, which it keeps,
+    /// if its live one has changed this many times and no more: what a
+    /// Byzantine fault tolerant shard, which counts them, reads as
+    /// [`Install::Switch`]. Any other shard takes no notice.
+    Approval {
+        /// Its name.
+        app: AppName,
+        /// The digest of its body.
+        digest: Digest,
+        /// How often its live version has changed.
+        turn: u64,
+    },
     /// The apps are, from now on, these, with these versions, whose bodies
     /// every replica's process finds for itself where it fetches those it
     /// lacks ([`fetch_modules_with`](crate::fetch_modules_with)): the log
@@ -483,7 +397,9 @@ pub enum Install {
     /// key. It is for the shards that take [`Install::Versions`], which run no
     /// setup, and like it carries no body. A shard at a later [`Revision`]
     /// refuses it, as the body may be gone, and one at an earlier revision
-    /// stays there, as it may run other versions that were replaced since.
+    /// stays there, as it may run other versions that were replaced since. A
+    /// Byzantine fault tolerant shard, which keeps the bodies, takes it from
+    /// its own rules alone, for a version on its way to everybody.
     Setup {
         /// The revision of the records that say so.
         revision: Revision,
@@ -499,6 +415,17 @@ pub enum Install {
         app: AppName,
         /// The component.
         body: Vec<u8>,
+    },
+    /// The app is the Wasm component `body` from now on, as [`Install::App`]
+    /// says, also when that cannot write this format, which the app wrote until
+    /// now: there is no way back to a version of before then.
+    Leaving {
+        /// Its name.
+        app: AppName,
+        /// The component.
+        body: Vec<u8>,
+        /// The format.
+        format: Format,
     },
     /// The app is, from now on, the version of this digest, which it keeps
     /// ([`Editions::switch`]): a shard that keeps no such version of it takes
@@ -523,6 +450,15 @@ pub enum Install {
         app: AppName,
         /// The digest of a version: the one that runs, or one to go back to.
         with: Digest,
+    },
+    /// What becomes of a version of the app that some people get before
+    /// everybody does, in a Byzantine fault tolerant shard. Any other goes by
+    /// the meta shard's record, and takes no notice.
+    Steer {
+        /// Its name.
+        app: AppName,
+        /// What becomes of the version.
+        steer: Steer,
     },
 }
 
@@ -574,8 +510,18 @@ const SETUP: u8 = 21;
 const REWRITING: u8 = 22;
 /// The tag of [`Install::Format`].
 const FORMAT: u8 = 23;
+/// The tag of [`Install::Enrolment`].
+const ENROLMENT: u8 = 24;
+/// The tag of [`Install::Dismissal`].
+const DISMISSAL: u8 = 25;
+/// The tag of [`Install::Approval`].
+const APPROVAL: u8 = 26;
+/// The tag of [`Install::Steer`].
+const STEER: u8 = 27;
+/// The tag of [`Install::Leaving`].
+const LEAVING: u8 = 28;
 
-/// Appends `tag | name` for what is done to `app`.
+/// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
     out.push(tag);
     app.encode(out)
@@ -587,7 +533,118 @@ fn put_body(out: &mut Vec<u8>, tag: u8, (app, body): (&AppName, &[u8])) -> Resul
     put_bytes(out, body).map_err(Error::too_large)
 }
 
+/// Appends `tag | name | body | format u32` for a version of `app` with its
+/// `body`, which leaves `format` for good.
+fn put_leaving(out: &mut Vec<u8>, version: (&AppName, &[u8]), format: Format) -> Result<()> {
+    put_body(out, LEAVING, version)?;
+    out.extend_from_slice(&format.get().to_le_bytes());
+    Ok(())
+}
+
+/// Appends `tag | revision u64 | name | versions` for an app to set up.
+fn put_setup(
+    out: &mut Vec<u8>,
+    revision: Revision,
+    (app, editions): (&AppName, &Editions),
+) -> Result<()> {
+    out.push(SETUP);
+    revision.encode(out);
+    app.encode(out)?;
+    editions.encode(out);
+    Ok(())
+}
+
+/// Appends `tag | name | publisher | bucket | line` for a publisher of `app`,
+/// the last two length prefixed: no bucket is one without a name.
+fn put_enrolment(
+    out: &mut Vec<u8>,
+    (app, publisher): (&AppName, &[u8; 16]),
+    bucket: Option<&BucketName>,
+    line: &str,
+) -> Result<()> {
+    put_app(out, ENROLMENT, app)?;
+    out.extend_from_slice(publisher);
+    let bucket = bucket.map_or(&[][..], BucketName::as_bytes);
+    let mut texts = [bucket, line.as_bytes()].into_iter();
+    let put = texts.try_for_each(|text| put_bytes(out, text));
+    put.map_err(Error::too_large)
+}
+
+/// Appends `tag | name | digest` for what one version is to `app`.
+fn put_version(out: &mut Vec<u8>, tag: u8, (app, digest): (&AppName, &Digest)) -> Result<()> {
+    put_app(out, tag, app)?;
+    digest.encode(out);
+    Ok(())
+}
+
+/// Appends `tag | name | digest | turn u64` for a version of `app` to switch to
+/// after so many changes.
+fn put_approval(out: &mut Vec<u8>, version: (&AppName, &Digest), turn: u64) -> Result<()> {
+    put_version(out, APPROVAL, version)?;
+    out.extend_from_slice(&turn.to_le_bytes());
+    Ok(())
+}
+
+/// Appends `tag | name | steer` for what becomes of the version of `app` on
+/// its way.
+fn put_steer(out: &mut Vec<u8>, app: &AppName, steer: &Steer) -> Result<()> {
+    put_app(out, STEER, app)?;
+    steer.encode(out);
+    Ok(())
+}
+
+/// Reads a length-prefixed text off the front of `reader`.
+fn text<'r>(reader: &mut Reader<'r>) -> Result<&'r str, DecodeError> {
+    std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)
+}
+
 impl Install {
+    /// That `app` has the version of `body` from now on, as `debut` says.
+    #[must_use]
+    pub fn of((app, body): (AppName, Vec<u8>), debut: Debut) -> Self {
+        match debut {
+            Debut::Live => Self::App { app, body },
+            Debut::Trial => Self::Trial { app, body },
+            Debut::Leaving(format) => Self::Leaving { app, body, format },
+        }
+    }
+
+    /// The app that this gives a version, the body of that, and how it comes.
+    #[must_use]
+    pub fn version(&self) -> Option<(&AppName, &[u8], Debut)> {
+        match self {
+            Self::App { app, body } => Some((app, body, Debut::Live)),
+            Self::Trial { app, body } => Some((app, body, Debut::Trial)),
+            Self::Leaving { app, body, format } => Some((app, body, Debut::Leaving(*format))),
+            Self::Removal(_)
+            | Self::Erasure(_)
+            | Self::Writers(_)
+            | Self::Fuel(_)
+            | Self::ReadFuel(_)
+            | Self::Heap(_)
+            | Self::Bodies(_)
+            | Self::Destinations(_)
+            | Self::Searchable(_)
+            | Self::Grants { .. }
+            | Self::Config { .. }
+            | Self::Curb { .. }
+            | Self::Limits { .. }
+            | Self::Sizes(_)
+            | Self::Part(_)
+            | Self::Assembly { .. }
+            | Self::Preparation(_)
+            | Self::Versions(_)
+            | Self::Setup { .. }
+            | Self::Switch { .. }
+            | Self::Rewriting(_)
+            | Self::Format { .. }
+            | Self::Enrolment { .. }
+            | Self::Dismissal(_)
+            | Self::Approval { .. }
+            | Self::Steer { .. } => None,
+        }
+    }
+
     /// Appends `0 | name | body` for an app, `1 | name` for a removal,
     /// `2 | writers` for who may write, `3 | fuel u64` for how much a call
     /// may run, `4 | destinations` for where apps may call out to, or
@@ -606,8 +663,13 @@ impl Install {
     /// that goes with all its keys, `20 | name | config` for what a setup
     /// is told, `21 | revision u64 | name | versions` for an app to set up,
     /// `22 | name` for one whose values are to be in the format it writes
-    /// now, or `23 | name | digest` for one that writes what that version
-    /// knows, the name, the body and the config length prefixed.
+    /// now, `23 | name | digest` for one that writes what that version
+    /// knows, `24 | name | number | line` for a publisher, `25 | number` for
+    /// one that is none any more, `26 | name | digest | turn u64` for a
+    /// version to switch to after so many changes, `27 | name | steer` for one
+    /// on its way to everybody, or `28 | name | body | format u32` for a
+    /// version that leaves that format for good, the name, the body, the config
+    /// and the line length prefixed.
     ///
     /// # Errors
     ///
@@ -690,23 +752,21 @@ impl Install {
                 revision,
                 app,
                 editions,
-            } => {
-                out.push(SETUP);
-                revision.encode(out);
-                app.encode(out)?;
-                editions.encode(out);
-            }
+            } => put_setup(out, *revision, (app, editions))?,
             Self::Trial { app, body } => put_body(out, TRIAL, (app, body))?,
-            Self::Switch { app, digest } => {
-                put_app(out, SWITCH, app)?;
-                digest.encode(out);
-            }
+            Self::Leaving { app, body, format } => put_leaving(out, (app, body), *format)?,
+            Self::Switch { app, digest } => put_version(out, SWITCH, (app, digest))?,
+            Self::Enrolment {
+                app,
+                publisher,
+                bucket,
+                line,
+            } => put_enrolment(out, (app, publisher), bucket.as_ref(), line)?,
+            Self::Dismissal(publisher) => out.extend([&[DISMISSAL], &publisher[..]].concat()),
+            Self::Steer { app, steer } => put_steer(out, app, steer)?,
             Self::Rewriting(app) => put_app(out, REWRITING, app)?,
-            Self::Format { app, with } => {
-                out.push(FORMAT);
-                app.encode(out)?;
-                with.encode(out);
-            }
+            Self::Format { app, with } => put_version(out, FORMAT, (app, with))?,
+            Self::Approval { app, digest, turn } => put_approval(out, (app, digest), *turn)?,
         }
         Ok(())
     }
@@ -765,14 +825,38 @@ impl Install {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),
             }),
+            LEAVING => Ok(Self::Leaving {
+                app: AppName::decode(reader)?,
+                body: reader.bytes()?.to_vec(),
+                format: Format::new(reader.read()?),
+            }),
             SWITCH => Ok(Self::Switch {
                 app: AppName::decode(reader)?,
                 digest: Digest::decode(reader)?,
+            }),
+            STEER => Ok(Self::Steer {
+                app: AppName::decode(reader)?,
+                steer: Steer::decode(reader)?,
             }),
             REWRITING => Ok(Self::Rewriting(AppName::decode(reader)?)),
             FORMAT => Ok(Self::Format {
                 app: AppName::decode(reader)?,
                 with: Digest::decode(reader)?,
+            }),
+            ENROLMENT => Ok(Self::Enrolment {
+                app: AppName::decode(reader)?,
+                publisher: reader.read()?,
+                bucket: match text(reader)? {
+                    "" => None,
+                    name => Some(name.parse().map_err(|_| DecodeError::Invalid)?),
+                },
+                line: text(reader)?.into(),
+            }),
+            DISMISSAL => Ok(Self::Dismissal(reader.read()?)),
+            APPROVAL => Ok(Self::Approval {
+                app: AppName::decode(reader)?,
+                digest: Digest::decode(reader)?,
+                turn: reader.read()?,
             }),
             other => Err(DecodeError::Tag(other)),
         }
