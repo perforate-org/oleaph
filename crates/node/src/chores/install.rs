@@ -37,10 +37,11 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use oleaph_changes::{Entry, History};
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_meta::{
-    Came, Day, Enrolled, Entry, History, Installing, Leaving, Meta, Misfit, Publishers, Registry,
-    SpaceName, Started, module,
+    Came, Day, Enrolled, Installing, Leaving, Meta, Misfit, Publishers, Registry, SpaceName,
+    Started, module,
 };
 use oleaph_net::{Inbox, Quic, Replica};
 use oleaph_raft::Deadline;
@@ -77,9 +78,6 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
-    /// The shards of its committee have no apps for pull requests.
-    #[error("{0} is a bft space, which has no apps for pull requests yet")]
-    Pullless(SpaceName),
     /// The signatures of CI services make no version live there, or whoever
     /// asked is no controller.
     #[error(
@@ -108,7 +106,9 @@ pub enum Unrecorded {
     )]
     Unguarded(SpaceName),
     /// The meta shard keeps no history of the space's apps.
-    #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
+    #[error(
+        "no history is kept here of {0}'s apps: a committee keeps it, which `oleaph apps` asks, or there is no such space"
+    )]
     Untold(SpaceName),
     /// The app runs one version for everybody.
     #[error("no version of {1} is on its way in {0}")]

@@ -5,10 +5,10 @@ use std::process::{Command, Output};
 use oleaph_crypto::{KeyPurpose, NodeSecret};
 use serde_json::{Value, json};
 
-use super::apps::built;
+use super::apps::{GUEST, WEB_GUEST, built, committee_with, edition_of, on_ledger, unchanged};
 use super::jobs::{GitLab, within};
 use super::postgres::certified;
-use super::{Console, OLEAPH, apps};
+use super::{Console, OLEAPH, apps, principal_of};
 
 /// The host the browser of the tests opens the console at.
 const HOST: &str = "localhost:7500";
@@ -155,7 +155,7 @@ fn an_operator_s_browser_reads_what_apps_logged() {
     let dir = tempfile::tempdir().unwrap();
     let (mut console, addr, web) = opened(&[], dir.path());
     sign_in(&addr, dir.path());
-    let install = format!("install default site {}", apps::WEB_GUEST);
+    let install = format!("install default site {WEB_GUEST}");
     let installed = "ok: default's shards install it";
     drop(super::ask_for(&mut console, &install, 1, installed));
     let web = web.strip_prefix("http://").unwrap();
@@ -330,6 +330,55 @@ fn told_apps(addr: &str) -> Value {
     serde_json::from_str(&told).unwrap()
 }
 
+#[test]
+fn an_operator_sees_the_apps_of_a_committee_as_its_member_has_them() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (afar.path(), afar.path());
+    let options = ["--console", "127.0.0.1:0"];
+    let (console, _, charter) = committee_with(&options, dir.path(), keys);
+    let opened = console.read(1);
+    let addr = opened.strip_prefix("the console at http://").unwrap();
+    sign_in(addr, dir.path());
+    let shown = || {
+        let (status, told) = signed(addr, OPERATOR, ("GET", "/api/apps/7"), "");
+        assert_eq!(status, "200", "{told}");
+        serde_json::from_str::<Value>(&told).unwrap()
+    };
+    assert_eq!(shown(), json!({}));
+
+    let ours = ("apps", afar.path(), charter.as_str());
+    let jobs = "publishers add shop github https://token.actions.githubusercontent.com 1 2 \
+                deploy.yml candidate branch:main";
+    let publish: Vec<&str> = jobs.split_whitespace().collect();
+    let first = unchanged(dir.path());
+    for change in [
+        publish.as_slice(),
+        &["install", "shop", &first],
+        &["try", "shop", WEB_GUEST],
+    ] {
+        let (done, said) = on_ledger(ours, change);
+        assert!(done, "{said}");
+    }
+    let all = shown();
+    let seen = &all["shop"];
+    let [live, tried] = [first.as_str(), WEB_GUEST].map(|file| json!(edition_of(file).to_string()));
+    assert_eq!((&seen["live"], &seen["tried"]), (&live, &json!([&tried])));
+    let registered = &seen["publishers"][0];
+    assert_eq!(registered["may"], "candidate", "{registered}");
+    assert_eq!(registered["repository"], "1", "{registered}");
+    let told: Vec<_> = seen["history"].as_array().unwrap().iter().collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    for (change, what, version) in [(told[0], "tried", tried), (told[1], "live", live)] {
+        assert_eq!(
+            (&change["change"], &change["version"]),
+            (&json!(what), &version)
+        );
+        let by = json!({ "kind": "controller", "principal": principal_of(afar.path()) });
+        assert_eq!(change["by"], by);
+    }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// Writes `files`, which linking a repository leaves to commit, into `project`.
 fn commit(project: &std::path::Path, files: &Value) {
     for file in files.as_array().unwrap() {
@@ -423,7 +472,7 @@ fn an_operator_links_a_repository_and_sees_what_it_deploys() {
 
     let project = tempfile::tempdir().unwrap();
     commit(project.path(), &linked["files"]);
-    let _script = built(&project.path().join("dist/oleaph"), apps::GUEST, "// one");
+    let _script = built(&project.path().join("dist/oleaph"), GUEST, "// one");
     let deploy = |rest: &[&str], token: &str| {
         let (done, said) = within(project.path(), &[&["deploy", "site"], rest].concat(), token);
         assert!(done, "{said}");
@@ -457,15 +506,15 @@ fn an_operator_steers_a_version_on_its_way() {
     let (mut console, addr, web) = opened(&[], dir.path());
     let said = &mut |line: &str, lines| console.ask(line, lines);
     super::until_ok(said, "put a 1", "it leads");
-    let first = apps::unchanged(dir.path());
-    let version = |app: &str| apps::edition_of(app).to_string();
-    let (old, new) = (version(&first), version(apps::WEB_GUEST));
+    let first = unchanged(dir.path());
+    let version = |app: &str| edition_of(app).to_string();
+    let (old, new) = (version(&first), version(WEB_GUEST));
     let live = format!("install default site {first}");
     drop(super::ask_for(&mut console, &live, 1, "ok: "));
     let web = web.strip_prefix("http://").unwrap();
     let echo = (web, "GET", "/default/site/echo?arg=a");
     drop(apps::http_until(&mut console, echo, "HTTP/1.1 200 "));
-    let tried = format!("try default site {}", apps::WEB_GUEST);
+    let tried = format!("try default site {WEB_GUEST}");
     drop(super::ask_for(&mut console, &tried, 1, "ok: "));
     sign_in(&addr, dir.path());
     let site = || told_apps(&addr)["site"].clone();

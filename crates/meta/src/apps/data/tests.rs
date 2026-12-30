@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use oleaph_changes::{Author, Change};
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::Transaction as _;
 use oleaph_data::Format;
@@ -13,7 +14,7 @@ use proptest::prelude::*;
 use super::looked::{Far, Left, Look, Looked, all, keep};
 use super::{DATA, Data, Goal, Migration, Misfit, hear, know, migration, overtaken};
 use crate::apps::data::starting::{Came, Started, settle};
-use crate::apps::history::{Act, Author, Change};
+use crate::apps::history::Act;
 use crate::apps::rollouts::{self, Rolling};
 use crate::apps::tests::{Applying, recording, shop};
 use crate::apps::{Apps, Turned, history, named_key, record_version, switch_version};

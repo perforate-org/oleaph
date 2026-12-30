@@ -1,12 +1,17 @@
-//! The apps of a space, as a node's replica of the meta shard knows them.
+//! The apps of a space, as a node's replica of the meta shard knows them, or
+//! its replicas of the shards of a Byzantine fault tolerant space.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use oleaph_jobs::{Origin, Publisher};
-use oleaph_meta::{Author, Enrolment, Entry, History, Publishers, Registry, Rollout};
-use oleaph_net::Replica;
+use futures_util::FutureExt as _;
+use oleaph_changes::{Author, Entry, History};
+use oleaph_consensus::Replicated as _;
+use oleaph_jobs::{Origin, Publisher, PublisherId};
+use oleaph_meta::{Assurance, Publishers, Registry, Rollout};
+use oleaph_net::{BftReplica, Replica};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Digest, Edition};
+use oleaph_storage::{AppName, BucketName, Digest, Edition, Editions};
 use serde::Serialize;
 
 use super::steering::{Failed, Way};
@@ -45,7 +50,7 @@ struct Jobs {
 struct Changed {
     /// When, in milliseconds since the Unix epoch.
     at: u64,
-    /// What was done with the version, as [`Change`](oleaph_meta::Change) is
+    /// What was done with the version, as [`Change`](oleaph_changes::Change) is
     /// spelled.
     change: String,
     version: String,
@@ -71,13 +76,26 @@ enum By {
     },
 }
 
-impl Jobs {
-    fn of(id: String, enrolment: &Enrolment) -> Self {
-        Self {
-            id,
-            publisher: enrolment.publisher().clone(),
-            bucket: enrolment.bucket().map(ToString::to_string),
-        }
+impl App {
+    /// Has it tell of the versions `editions` and what became of them.
+    fn put(&mut self, editions: &Editions, history: &History) {
+        let named = |versions: &[Digest]| {
+            let each = versions.iter().map(|digest| Edition::of(*digest));
+            each.map(|version| version.to_string()).collect()
+        };
+        self.live = Some(Edition::of(editions.live()).to_string());
+        self.before = named(editions.before());
+        self.tried = named(editions.tried());
+        self.history = history.iter().map(Changed::from).collect();
+    }
+
+    /// Has it tell of `publisher`, known as `id`, whose files go to `bucket`.
+    fn add(&mut self, id: PublisherId, publisher: &Publisher, bucket: Option<&BucketName>) {
+        self.publishers.push(Jobs {
+            id: id.to_string(),
+            publisher: publisher.clone(),
+            bucket: bucket.map(ToString::to_string),
+        });
     }
 }
 
@@ -105,36 +123,101 @@ impl From<&Entry> for Changed {
 }
 
 /// The apps of `space`, as `meta`, a replica of the meta shard, knows them, if
-/// it knows the space.
-pub(super) fn seen(meta: &Replica, space: u64) -> Option<Apps> {
-    let space = SpaceId::new(space.try_into().ok()?);
+/// it knows the space and keeps its apps.
+pub(super) fn seen(meta: &Replica, space: SpaceId) -> Option<Apps> {
     meta.read_local(|state| {
         let registry = Registry::read(state.kv()).ok()?;
         let mut spaces = registry.spaces();
-        let _known = spaces.find(|(_, named)| named.id() == space)?;
-        let named = |versions: &[Digest]| {
-            let each = versions.iter().map(|digest| Edition::of(*digest));
-            each.map(|version| version.to_string()).collect()
-        };
+        let (_, known) = spaces.find(|(_, named)| named.id() == space)?;
+        if known.assurance() == Assurance::Bft {
+            return None;
+        }
         let mut apps = Apps::new();
         for (name, editions) in registry.apps(space) {
+            let history = oleaph_meta::history(state.kv(), space, name).ok()?;
             let app = apps.entry(name.to_string()).or_default();
-            app.live = Some(Edition::of(editions.live()).to_string());
-            app.before = named(editions.before());
-            app.tried = named(editions.tried());
             let rollout = Rollout::read(state.kv(), (space, name), editions).ok()?;
             app.rollout = rollout.as_ref().map(Way::from);
-            app.history = told(&History::read(state.kv(), space, name).ok()?);
+            app.put(editions, &history);
         }
         for (id, enrolment) in Publishers::read(state.kv(), space).ok()?.iter() {
             let app = apps.entry(enrolment.app().to_string()).or_default();
-            app.publishers.push(Jobs::of(id.to_string(), enrolment));
+            app.add(id, enrolment.publisher(), enrolment.bucket());
         }
         Some(apps)
     })
 }
 
-/// Each change that `history` tells.
-fn told(history: &History) -> Vec<Changed> {
-    history.iter().map(Changed::from).collect()
+/// The apps of the Byzantine fault tolerant space of whose shards the node holds
+/// `replicas`, if it holds any: each app as the shard has it whose live version
+/// changed the most.
+pub(super) fn held(replicas: &[Arc<BftReplica>]) -> Option<Apps> {
+    let mut told = Vec::new();
+    for replica in replicas {
+        let apps = of_shard(replica)?.into_iter();
+        told.extend(apps.map(|(name, app)| (replica.turn(&name), name, app)));
+    }
+    (!replicas.is_empty()).then(|| newest(told))
+}
+
+/// Of the apps that the shards of a space told, each as the shard has it whose
+/// live version changed the most, by the number that comes with it.
+fn newest(told: Vec<(u64, AppName, App)>) -> Apps {
+    let mut turned: BTreeMap<AppName, (u64, App)> = BTreeMap::new();
+    for (turn, name, app) in told {
+        let known = turned.remove(&name).into_iter();
+        let newest = known.chain([(turn, app)]).max_by_key(|(turn, _)| *turn);
+        turned.extend(newest.map(|newest| (name, newest)));
+    }
+    let apps = turned.into_iter();
+    apps.map(|(name, (_, app))| (name.to_string(), app))
+        .collect()
+}
+
+/// The apps of the shard of `replica`, if they can be read.
+fn of_shard(replica: &BftReplica) -> Option<BTreeMap<AppName, App>> {
+    let kept: Vec<(AppName, Editions)> = replica
+        .read(|state| {
+            let apps = state.kv().apps();
+            apps.map(|(name, kept)| (name.clone(), kept.clone()))
+                .collect()
+        })
+        .now_or_never()?
+        .ok()?;
+    let mut apps: BTreeMap<AppName, App> = BTreeMap::new();
+    for (name, editions) in kept {
+        let history = replica.history(&name);
+        apps.entry(name).or_default().put(&editions, &history);
+    }
+    for (id, enrolled) in replica.publishers() {
+        let app = apps.entry(enrolled.app().clone()).or_default();
+        app.add(id, enrolled.publisher(), enrolled.bucket());
+    }
+    Some(apps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{App, newest};
+
+    #[test]
+    fn an_app_is_told_of_as_the_shard_has_it_that_went_on_the_most() {
+        let told = |turn, name: &str, live: &str| {
+            let app = App {
+                live: Some(live.to_owned()),
+                ..App::default()
+            };
+            (turn, name.parse().unwrap(), app)
+        };
+        let apps = newest(vec![
+            told(1, "shop", "first"),
+            told(3, "shop", "third"),
+            told(2, "shop", "second"),
+            told(0, "blog", "only"),
+        ]);
+        let lives = apps.into_iter().map(|(name, app)| (name, app.live));
+        let expected = [("blog", "only"), ("shop", "third")];
+        let expected = expected.map(|(name, live)| (name.to_owned(), Some(live.to_owned())));
+        assert!(lives.eq(expected));
+    }
 }
