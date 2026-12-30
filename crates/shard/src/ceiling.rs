@@ -156,7 +156,7 @@ mod tests {
     use std::num::NonZeroU64;
 
     use oleaph_graph::{Change, Vgp};
-    use oleaph_storage::group::Slot;
+    use oleaph_storage::group::beside;
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::{BadCeiling, Ceiling};
@@ -209,7 +209,7 @@ mod tests {
         let all = reading.footprint().sure().bytes();
         assert!(graph < all, "the keys take some of it");
         assert_eq!(ceiling(graph).graph_split_point(reading), None, "at it");
-        let middle = Slot::new(9).unwrap().start().to_vec();
+        let middle = beside(Vgp::new(9)).to_vec();
         let above = ceiling(graph - 1).graph_split_point(reading);
         assert_eq!(above, Some(middle), "just above it");
         assert_eq!(Ceiling::GRAPH.bytes().get(), 128 << 20, "128 MiB");
