@@ -83,6 +83,14 @@ quote = "One that comes due while the space has no units left, holds as much as 
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "[Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces."
 
 [[spec]]

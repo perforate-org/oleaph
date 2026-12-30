@@ -130,12 +130,17 @@ impl Logs {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Command, Prefix};
+    use std::sync::Arc;
+
+    use oleaph_crypto::Principal;
+    use oleaph_shard::{ShardId, ShardState};
+    use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::Logs;
-    use crate::fixture::{tick, vouchers};
+    use crate::fixture::{caller, tick, vouchers};
     use crate::replica::ledger::Ledger;
-    use crate::replica::rules::fixture::{called, install, installed, said, shop};
+    use crate::replica::rules::fixture::{called, install, installed, interpreting, said, shop};
+    use crate::replica::{Residence, Shared, Tenancy, Tenant};
     use crate::view::Height;
 
     /// What was published at the last height of `ledger`: the text, and
@@ -194,24 +199,26 @@ mod tests {
     /// Two spaces that share the shard may each have an app of the name.
     #[test]
     fn a_ledger_tells_of_which_part_of_the_shard_the_app_is_that_logged() {
-        let area = Prefix::new("a/");
-        let mut ledger = installed();
-        let of = |command: Command| command.under(&area).unwrap();
-        let _installed = ledger.apply(&tick(1, vec![of(install())]), &vouchers());
-        let calls = vec![of(called("post", "2")), called("post", "1")];
-        let _settled = ledger.apply(&tick(2, calls), &vouchers());
+        let tenant = Tenant::new(7);
+        let of = |command: Command| command.under(&tenant.prefix()).unwrap();
+        let writer = Principal::of(&caller().verifying_key());
+        let opened = Residence::opened(Tenancy::new([writer]));
+        let record = opened.put(tenant, WriteBatch::new()).unwrap();
+        let mut state = ShardState::default();
+        for (version, command) in [(1, Command::Kv(record)), (2, of(install()))] {
+            let _applied = state.apply(Version::new(version), command).unwrap();
+        }
+        interpreting();
+        let shared = Shared::new(ShardId::new(2));
+        let mut ledger = Ledger::new(state).ruled(Arc::new(shared));
+        let calls = vec![of(called("post", "0"))];
+        let _settled = ledger.apply(&tick(1, calls), &vouchers());
         let logged = ledger.take_logged().into_iter();
         let told: Vec<_> = logged
             .map(|it| (it.area, it.app, said(&it.entry)))
             .collect();
-        let line = |text: &str| vec![text.to_owned()];
-        assert_eq!(
-            told,
-            [
-                (Some(area), shop(), line("posting 2")),
-                (None, shop(), line("posting 1")),
-            ]
-        );
+        let line = vec!["posting 0".to_owned()];
+        assert_eq!(told, [(Some(tenant.prefix()), shop(), line)]);
     }
 
     #[test]

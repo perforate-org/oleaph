@@ -208,6 +208,7 @@ f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
 fc57afa72cdb200a crates/disk/filecoin/src/shelf/tests.rs without_a_key_files_are_only_read
 1d222dd5e038aef1 crates/disk/logs/src/entry.rs what_went_well_and_said_nothing_is_quiet
+3ac6a9697c6ba20c crates/disk/logs/src/limits.rs a_space_that_shares_a_shard_has_a_part_of_that
 cbf3025ec339d4dc crates/disk/logs/src/lines.rs the_beginning_and_the_end_are_kept_of_many_lines
 9591d701bd30e43f crates/disk/logs/src/query.rs lines_are_found_by_level_and_text
 bd180e60eeb76b07 crates/disk/logs/src/query.rs lines_of_json_are_found_by_their_fields
@@ -388,7 +389,7 @@ ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forg
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time
 7f932d77810799d8 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to
-a05bf9b46800348d crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
+1de534641572fb96 crates/node/tests/console/apps.rs an_operator_reads_why_an_app_failed_and_how_long_its_pages_took
 84cd2f4779b86fec crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
@@ -435,6 +436,7 @@ bea5ae4e9f5eec28 crates/node/tests/console/tenants.rs an_app_of_a_space_that_sha
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
+62e68429542a7cfc crates/node/tests/console/tenants.rs the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged
 317e72e1d942aa0e crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces
 4faab1429170455b crates/node/tests/console/tenants.rs whoever_opens_a_space_reads_and_writes_it_alone
 2baf1408bff51afa crates/procedures/cohort/src/cohort.rs another_rollout_starts_with_other_people
@@ -523,7 +525,7 @@ cfd99bb555ffbf2e crates/replication/bft/src/replica/rules/shared/arrears.rs one_
 0bf0e26b275b1337 crates/replication/bft/src/replica/rules/shared/arrears.rs what_is_paid_in_time_is_a_new_start
 138ea16a03e017ce crates/replication/bft/src/replica/rules/shared/housed.rs a_signed_request_is_to_the_space_by_its_name
 0dabdfcd5bc6221a crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs a_space_that_moves_goes_on_with_its_data_there
-0110344be6d153c0 crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs the_members_rewrite_what_an_app_of_a_space_keeps
+1d65f5f4279a3ecd crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs the_members_rewrite_what_an_app_of_a_space_keeps
 445203a684c2849d crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_space_takes_its_timers_along
 86832e1e69ac5ea8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment
 9fd91c537d27aba8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_waits_for_the_share_of_its_space

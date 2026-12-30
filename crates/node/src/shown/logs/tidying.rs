@@ -81,26 +81,24 @@ async fn installed(inbox: &Inbox, (committees, places): (&Replicas, BTreeSet<Pla
             merge(&mut installed, own);
         }
     }
-    for (id, replica) in committees.all() {
-        let areas: Vec<_> = places
-            .iter()
-            .filter(|place| matches!(place, Place::Area { shard, .. } if *shard == id.get()))
-            .cloned()
-            .collect();
-        let read = replica.read(move |state| {
-            let kv = state.kv();
-            let mut here = own(state.shard(), kv);
-            let apps = areas.into_iter().filter_map(|place| {
-                let apps = housed(kv, &place)?;
-                Some((place, apps))
-            });
-            here.extend(apps);
-            here
-        });
+    for replica in committees.all().into_values() {
+        let places = places.clone();
+        let read = replica.read(move |state| known(state.shard(), state.kv(), &places));
         // A replica that stopped tells nothing.
         merge(&mut installed, read.await.unwrap_or_default());
     }
     installed
+}
+
+/// The apps that a replica of `shard` of a committee knows of, whose keys are
+/// `kv`: its own, and those in the `places` that are of the shard.
+fn known(shard: &Shard, kv: &FieldedState, places: &BTreeSet<Place>) -> Installed {
+    let on = shard.id().get();
+    let areas = places
+        .iter()
+        .filter(|place| matches!(place, Place::Area { shard: of, .. } if *of == on));
+    let housed = areas.filter_map(|place| Some((place.clone(), housed(kv, place)?)));
+    own(shard, kv).into_iter().chain(housed).collect()
 }
 
 /// Adds `more` to `installed`.
@@ -120,10 +118,8 @@ fn own<M>(shard: &Shard, kv: &KvStateOn<M>) -> Installed {
 /// The apps of the space whose place in the shard that holds `kv` is `place`,
 /// if it is there.
 fn housed(kv: &FieldedState, place: &Place) -> Option<BTreeSet<Owner>> {
-    let tenant = tenant_in(place)?;
-    let _there = Residence::of(kv, tenant).ok()??.there()?;
-    let installed = kv.installed(&tenant.prefix()).ok()?;
-    Some(owners(place, installed.apps().map(|(app, _)| app)))
+    let apps = Residence::apps(kv, tenant_in(place)?).ok()??;
+    Some(owners(place, apps.iter()))
 }
 
 /// Those that `apps` are in `place`.
@@ -142,7 +138,11 @@ mod tests {
     use oleaph_net::{Endpoint, Replicas, Store};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::{Installed, installed, round, tidy};
+    use oleaph_bft::{Tenancy, Tenant};
+    use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
+    use oleaph_storage::{Command, End, FieldedState, Install, Span, Version, WriteBatch};
+
+    use super::{Installed, installed, known, round, tidy};
 
     fn owner(space: u64, app: &str) -> Owner {
         Owner::new(Place::Space(space), app).unwrap()
@@ -175,6 +175,45 @@ mod tests {
         round(&logs, &without, &mut absent).unwrap();
         assert_eq!(logs.owners().unwrap(), all[1..]);
         assert!(absent.is_empty());
+    }
+
+    /// The logs of a space that left are those of the shard it was on.
+    #[test]
+    fn a_shard_knows_the_apps_of_the_spaces_that_share_it() {
+        let [here, gone] = [7, 8].map(Tenant::new);
+        let mut kv = FieldedState::default();
+        let mut apply = |command| {
+            let version = Version::new(kv.version().get().strict_add(1));
+            let _outcome = kv.apply(version, command);
+        };
+        for tenant in [here, gone] {
+            let app = "shop".parse().unwrap();
+            let install = Install::App {
+                app,
+                body: b"body".to_vec(),
+            };
+            apply(Command::Install(install).under(&tenant.prefix()).unwrap());
+        }
+        // One that has been here since it was opened.
+        let mut record = [[1].as_slice(), &[0; 8]].concat();
+        Tenancy::new([]).encode(&mut record).unwrap();
+        apply(Command::Kv(WriteBatch::new().put(here.record(), record)));
+
+        let span = Span::new("", End::Unbounded).unwrap();
+        let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(90), span, Epoch::ZERO);
+        let place = |on, tenant: Tenant| oleaph_storage::place_of(on, &tenant.prefix());
+        let places = [
+            place(90, here),
+            place(90, gone),
+            place(91, here),
+            Place::Space(5),
+        ];
+        let known = known(&shard, &kv, &places.clone().into());
+        let own = Place::Space(SpaceId::DEFAULT.get().into());
+        let [there, ..] = places;
+        let shop = Owner::new(there.clone(), "shop").unwrap();
+        let expected = [(own, BTreeSet::new()), (there, BTreeSet::from([shop]))];
+        assert_eq!(known, Installed::from(expected));
     }
 
     #[tokio::test]

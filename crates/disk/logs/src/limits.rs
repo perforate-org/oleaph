@@ -113,15 +113,23 @@ pub(crate) mod tests {
         assert!(!limits.is_much_of_all(10 << 30) && limits.is_much_of_all((10 << 30) + 1));
         assert!(!limits.is_full((32 << 20) - 1) && limits.is_full(32 << 20));
         assert_eq!(limits.second(), 1 << 20);
+        assert_eq!(limits.of(&Place::Space(7)), limits);
+        let limits = limits.within(5);
+        assert!(!limits.is_much_of_all(5) && limits.is_much_of_all(6));
+    }
+
+    //= docs/shared-shards.md#run-apps
+    //# A node keeps up to 64 MiB for all the apps of such a space together, and at
+    //# most 64 KiB a second.
+    #[test]
+    fn a_space_that_shares_a_shard_has_a_part_of_that() {
         let area = Place::Area {
             shard: 1,
             prefix: [7].into(),
         };
-        assert_eq!(limits.of(&Place::Space(7)), limits);
+        let limits = Limits::default();
         let less = limits.of(&area);
         assert_eq!(less.second(), 64 << 10);
         assert!(!less.is_much_of_one(64 << 20) && less.is_much_of_one((64 << 20) + 1));
-        let limits = limits.within(5);
-        assert!(!limits.is_much_of_all(5) && limits.is_much_of_all(6));
     }
 }
