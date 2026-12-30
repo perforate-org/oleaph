@@ -140,12 +140,13 @@ impl Packed {
         let at = at.min(self.len());
         let start = self.start(at);
         let bytes = self.bytes.split_off(start);
-        let ends = self
-            .ends
-            .split_off(at)
-            .into_iter()
-            .map(|end| end.saturating_sub(length(start)))
-            .collect();
+        let mut ends = self.ends.split_off(at);
+        for end in &mut ends {
+            *end = end.saturating_sub(length(start));
+        }
+        // The room is left with those that stay, who may never need it.
+        self.bytes.shrink_to_fit();
+        self.ends.shrink_to_fit();
         Self { bytes, ends }
     }
 
