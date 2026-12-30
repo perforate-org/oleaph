@@ -123,4 +123,5 @@ pub use spread::apart::Apart;
 pub use spread::carried::Carried;
 pub use spread::fragment::{Fragment, Going, Stage};
 pub use spread::question::{Posed, Question, Told};
+pub use spread::tallied::Tallied;
 pub use spread::viewed::{View, Viewed};

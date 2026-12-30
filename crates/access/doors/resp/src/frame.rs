@@ -7,6 +7,8 @@
 //! reads again what it read, so a request costs what its bytes do however
 //! many pieces it comes in.
 
+use std::fmt;
+
 /// The most that one request may hold: what a shard's log takes in one
 /// command. A longer one could only be refused once it had all arrived.
 pub const MAX_REQUEST: usize = 64 << 20;
@@ -59,6 +61,26 @@ impl Request {
             out.extend_from_slice(b"\r\n");
         }
         out
+    }
+}
+
+/// Its words, with quotes around one that has more than letters, digits and
+/// signs, or is empty.
+impl fmt::Display for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (place, word) in self.args.iter().enumerate() {
+            if place > 0 {
+                f.write_str(" ")?;
+            }
+            let word_told = String::from_utf8_lossy(word);
+            let is_plain = |byte: &u8| byte.is_ascii_graphic() && *byte != b'"';
+            if word.is_empty() || !word.iter().all(is_plain) {
+                write!(f, "{word_told:?}")?;
+            } else {
+                f.write_str(&word_told)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -393,6 +415,12 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{ARG, KEPT, MAX_ARGS, MAX_LINE, Malformed, Reader, Request, number, words};
+
+    #[test]
+    fn a_request_is_told_in_words() {
+        let request = Request::new(args(&["SET", "k:1", "", "two words", "\"", "é"]));
+        assert_eq!(request.to_string(), r#"SET k:1 "" "two words" "\"" "é""#);
+    }
 
     fn args(words: &[&str]) -> Vec<Vec<u8>> {
         words.iter().map(|word| word.as_bytes().to_vec()).collect()

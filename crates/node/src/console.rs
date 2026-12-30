@@ -110,7 +110,7 @@
 //! gql <name> <statement…>  what the space's graph answers to the statement, in JSON: this is how an operator makes the
 //!                          indexes of an app's queries, as with `CREATE INDEX ages FOR (n:Person) ON (n.age)`
 //! statements <name> [<option>…]  how often each statement was asked of the space, on every node, and how long it took, with
-//!                          the options of `oleaph statements`
+//!                          the options of `oleaph statements`; `--values 30m` notes the values of those that are logged
 //! apps                     every space with who writes it, the fuel and the memory of a call, the bodies of its requests and responses, where its apps call out to,
 //!                          what its replicas index, and its apps with the digests of their versions, those they ran `before` and those `tried`, their grants,
 //!                          the fuel they burned and the bytes their areas store, as the shards' leaders last reported,
@@ -118,6 +118,8 @@
 //! logs <name> <app> [<option>…]
 //!                          what the last calls of the app printed and came to, on every node, with the options of
 //!                          `oleaph logs` but `--follow`; for the app `@database`, the statements that were slow or failed
+//! logs @node [<option>…]   what happened to the nodes, as each noted it: leaders that changed, members that came and went,
+//!                          disks that filled up or were slow, clocks that went apart, with the same options
 //! errors <name> <app>      the requests that the app failed to answer on this node's replicas since the node started, by
 //!                          kind, the last first: how often, when, for which path, and what the app printed. Whoever
 //!                          asked for the page is told no such thing. Another node tells of what it ran itself
@@ -185,7 +187,7 @@
 //! quit
 //! ```
 //!
-//! See [`crate::space`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
+//! See [`crate::chores::balance::space`] for how the operator moves keys, [`crate::charter::proposal`] for how a BFT shard's committee
 //! changes, [`crate::charter::amendment`] for how its terms do, and
 //! [`crate::charter::registration`] for how the global registry learns of both.
 //!
@@ -227,14 +229,14 @@ use crate::charter::registries::{listening, register, registry, replacements, tu
 use crate::charter::restore::Unrestored;
 use crate::charter::votes::Credentials;
 use crate::chores::Chore;
+use crate::chores::balance::space::{self, Region};
 use crate::chores::committees::convey::Wanted;
 use crate::chores::committees::follow;
 use crate::chores::index::{self, Indexes};
 use crate::chores::install::asked::{self, Operated};
 use crate::chores::report;
 use crate::client::gql::Ask;
-use crate::client::watch::Watch;
-use crate::space::{self, Region};
+use crate::client::watch::{Happenings, Watch};
 use holding::{Holder, held, meta};
 use oleaph_charter::Charter;
 use oleaph_join::Anchors;
@@ -323,6 +325,8 @@ pub enum Command {
     Apps,
     /// Shows how an app answered requests on this node.
     Watch(Watch, SpaceName),
+    /// Shows what happened to the nodes.
+    Happened(Happenings),
     /// Searches the passages this node indexed in a space.
     Search(SpaceName, String),
     /// Asks a space for its data, or which statements were asked.
@@ -436,7 +440,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | protection <name> checksummed|signed|signed-ed25519 \
                     | install <name> <app> <file> | try <name> <app> <file> | config <name> <app> <file>|none | switch <name> <app> <version> | rollback <name> <app> | versions <name> <app> | uninstall <name> <app> | rollout <name> <app> [begin <version> [<plan>]|next|hold|resume|abort] | history <name> <app> | migrations <name> <app> | controllers <name> [<key>…|none] | publishers <name> [add <app> <publisher>|remove <number>] | writers <name> apps|anyone | fuel <name> <n> | read-fuel <name> <n> | memory <name> <n>MiB | http <name> <n>MiB <m>MiB | outcalls <name> <place>…|none | grant <name> <app> <grant>…|none | limit <name> <app> stores <bytes>|none burns <fuel>|none \
                     | sizes <name> body <bytes> code <bytes> functions <n> globals <n>|default \
-                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | errors <name> <app> | pages <name> <app> \
+                    | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
                     | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
@@ -476,6 +480,7 @@ impl Command {
                 Self::Protection(name.parse().ok()?, protection.parse().ok()?)
             }
             ["apps"] => Self::Apps,
+            ["logs", "@node", rest @ ..] => Self::Happened(Happenings::parse(rest)?),
             [word @ ("logs" | "errors" | "pages"), name, app, rest @ ..] => {
                 Self::Watch(Watch::parse(word, app, rest)?, name.parse().ok()?)
             }
@@ -589,6 +594,7 @@ pub async fn execute(
         Command::Controllers(name) => controllers(store, ask, name).await,
         Command::Apps => apps(store, ask).await,
         Command::Watch(watch, name) => Box::pin(watch.show((net, committees), views, &name)).await,
+        Command::Happened(asked) => Box::pin(asked.show(net)).await,
         Command::Search(name, query) => search(net, indexes, &name, &query).await,
         Command::Ask(name, asked) => Box::pin(asked.answer(net, name)).await,
         Command::Region(region) => match meta(store).await {

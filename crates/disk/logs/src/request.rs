@@ -40,6 +40,15 @@ impl RequestId {
         )
     }
 
+    /// As [`Self::issued`], of what the system has that is random, unless it
+    /// has nothing.
+    #[must_use]
+    pub fn drawn(at: Moment) -> Option<Self> {
+        let mut random = [0; 10];
+        getrandom::fill(&mut random).ok()?;
+        Some(Self::issued(at, random))
+    }
+
     /// The number that `hash`, the beginning of a hash of what is asked,
     /// makes.
     #[must_use]

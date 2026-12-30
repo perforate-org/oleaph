@@ -51,6 +51,19 @@ pub(crate) enum Invalid {
     Signature,
 }
 
+impl Invalid {
+    /// What it comes to, without a word of what the client gave.
+    pub(crate) const fn gist(self) -> &'static str {
+        match self {
+            Self::Malformed => "the password is no pass",
+            Self::Expired => "the pass has expired",
+            Self::Ahead => "the pass expires too far ahead",
+            Self::Broken(_) => "the pass does not speak for whom it is of",
+            Self::Signature => "the pass is not signed for this database",
+        }
+    }
+}
+
 impl Pass {
     /// Leave for whom `chain` speaks for to connect to `database` until
     /// `expiry`, signed by `session`, the key at its end.

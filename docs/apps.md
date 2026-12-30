@@ -860,7 +860,8 @@ oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since
 - The operator reads the same at the console of a node, with `logs default shop` and the same
   options but `--follow`, and on the Logs page of [the console in a browser](browser.md).
 - A node keeps the logs of an app for 7 days, up to 1 GiB, and gives all logs a tenth of its disk at
-  most. They are not replicated: a node that is gone takes its logs with it.
+  most. When less than 5% of the disk is free, the oldest go first. They are not replicated: a node
+  that is gone takes its logs with it.
 - A call that printed nothing and succeeded within a second leaves nothing. The query of a URL is
   never kept, as people put secrets there. What an app prints is kept as it is.
 - A call keeps its first and last 128 lines, and a line its first 16 KiB. An app that prints more
