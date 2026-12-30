@@ -10,7 +10,7 @@
 //! pages lie is the checkpoint's meta:
 //!
 //! ```text
-//! "OLGD" framed: count u32 | (vgp u16 | held u8 | pages u32 | regions u32 | region u32 * regions) * count
+//! "OLGD" framed: count u32 | (vgp u32 | held u8 | pages u32 | regions u32 | region u32 * regions) * count
 //! ```
 //!
 //! where `held` is 1 for a partition the shard holds, and 0 for one on its
@@ -312,7 +312,7 @@ fn encode(placed: &BTreeMap<Vgp, (Keeping, Placed)>) -> Vec<u8> {
     let count = u32::try_from(placed.len()).unwrap_or(u32::MAX);
     out.extend_from_slice(&count.to_le_bytes());
     for (vgp, (keeping, place)) in placed {
-        out.extend_from_slice(&vgp.get().to_le_bytes());
+        vgp.encode(&mut out);
         out.push(match keeping {
             Keeping::Arriving => 0,
             Keeping::Held => 1,
@@ -335,7 +335,7 @@ fn decode(meta: &[u8]) -> Result<BTreeMap<Vgp, (Keeping, Placed)>, DecodeError> 
     let mut placed = BTreeMap::new();
     let mut seen = BTreeSet::new();
     for _ in 0..count {
-        let vgp = Vgp::new(reader.read()?);
+        let vgp = Vgp::decode(&mut reader)?;
         let keeping = match reader.read::<u8>()? {
             0 => Keeping::Arriving,
             1 => Keeping::Held,

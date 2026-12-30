@@ -456,7 +456,7 @@ fn keys_in(
 }
 
 /// The keys of [`Following::Words`] in `span` with a value in `state`, as far
-/// as it gets with a look at `most` slots and as many keys.
+/// as it gets with a look at `most` partitions and as many keys.
 fn words_in(state: &ShardStateOn<AnyMedium>, span: &Span, most: usize) -> Result<Looked> {
     let toward = |key: &[u8]| group::toward_words(key).filter(|from| span.end().is_after(from));
     let mut keys = Vec::new();

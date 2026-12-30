@@ -547,7 +547,7 @@ mod tests {
 
     const LABEL: EdgeLabel = EdgeLabel::new(3);
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
@@ -557,7 +557,7 @@ mod tests {
 
     /// Two vertices in each of two partitions, one that is not there, and
     /// three that are if a call adds them where no ghost took their number.
-    const VERTICES: [(u16, u32); 8] = [
+    const VERTICES: [(u32, u32); 8] = [
         (1, 0),
         (1, 1),
         (2, 0),
@@ -725,7 +725,7 @@ mod tests {
     /// Vertices of the two partitions, with a label twice or the ghosts'.
     fn nodes() -> impl Strategy<Value = Change> {
         let label = prop_oneof![8 => 0..2_u16, 1 => Just(u16::MAX)];
-        (1..3_u16, vec(label.prop_map(NodeLabel::new), 0..3)).prop_map(|(vgp, labels)| {
+        (1..3_u32, vec(label.prop_map(NodeLabel::new), 0..3)).prop_map(|(vgp, labels)| {
             Change::AddNode {
                 vgp: Vgp::new(vgp),
                 labels,

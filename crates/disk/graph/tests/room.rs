@@ -16,7 +16,7 @@ use proptest as _;
 use tempfile as _;
 use thiserror as _;
 
-fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+fn add(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
     let vgp = Vgp::new(vgp);
     let labels = Vec::new();
     let applied = partitions.apply(&Change::AddNode { vgp, labels });
