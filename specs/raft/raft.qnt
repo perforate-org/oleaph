@@ -707,7 +707,7 @@ module raft {
   /// append names the incarnation it is to answer in: `r` takes that, on
   /// disk, and the dismissal can no longer make it drop its log. If the
   /// entries bring `r` back after a change that left it out, it takes none
-  /// and drops its log.
+  /// and drops its log, but waits for the leader, which it heard from.
   action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     val last = m.prev + m.entries.length()
@@ -718,7 +718,11 @@ module raft {
       m.term == s.term,
       m.prev <= s.log.length(),
       termAt(s.log, m.prev) == m.prevTerm,
-      replicas' = replicas.set(r, if (back > s.left) drops(s, max(s.incarnation + 1, m.incarnation), back) else {
+      replicas' = replicas.set(r, if (back > s.left) {
+        ...drops(s, max(s.incarnation + 1, m.incarnation), back),
+        waits: true,
+        deadline: now + Patience,
+      } else {
         ...s,
         role: Follower,
         leader: m.from,
