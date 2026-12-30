@@ -16,8 +16,8 @@ somebody with an old catalog could remove a named row after the look.
 With `NOT VALID`, nobody looks: only what is written from then on keeps to the foreign key.
 `VALIDATE CONSTRAINT` declares it once more for all rows, with marks and a look of its own.
 
-The code is `Tabling::refer` and `Tabling::prove` in `crates/access/query` and `run/change/refer.rs` in
-`crates/access/gql`. The model is [`references.qnt`](references.qnt).
+The code is `Tabling::refer` and `Tabling::prove` in `crates/access/query` and
+`run/change/refer.rs` in `crates/access/gql`. The model is [`references.qnt`](references.qnt).
 
 ## What it checks
 
