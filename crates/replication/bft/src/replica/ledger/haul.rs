@@ -732,6 +732,8 @@ mod tests {
     #[test]
     fn what_has_no_room_in_memory_waits_in_a_file() {
         let dir = tempfile::tempdir().unwrap();
+        let first = Spool::new(dir.path().to_path_buf()).keep(leaves(0));
+        assert!(matches!(first, Spooled::Here(_)), "there is room at first");
         let mut spool = Spool {
             room: 2 * 62,
             ..Spool::new(dir.path().to_path_buf())
