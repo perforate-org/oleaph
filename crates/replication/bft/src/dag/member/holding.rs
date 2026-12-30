@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_hands::Patience;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Request, Span,
@@ -36,6 +37,8 @@ use crate::view::Time;
 #[derive(Debug, Clone)]
 pub struct Holding {
     runner: Arc<RwLock<Runner>>,
+    /// How those who read it wait for whoever changes it.
+    patience: Patience,
 }
 
 impl Holding {
@@ -43,7 +46,17 @@ impl Holding {
     pub(super) fn new(runner: Runner) -> Self {
         Self {
             runner: Arc::new(RwLock::new(runner)),
+            patience: Patience::default(),
         }
+    }
+
+    /// The same, whose readers wait with `patience`.
+    pub(super) fn with(self, patience: Patience) -> Self {
+        Self { patience, ..self }
+    }
+
+    fn applied(&self) -> RwLockReadGuard<'_, Runner> {
+        self.patience.read(&self.runner)
     }
 
     /// Applies `due`, the ledger's next height, by what it came to when it
@@ -77,7 +90,7 @@ impl Holding {
     /// A copy of the ledger to run its next height on, as
     /// [`Runner::rehearsing`] says.
     pub(super) fn rehearsing(&self) -> Option<Rehearsing> {
-        self.runner.read().rehearsing()
+        self.applied().rehearsing()
     }
 
     /// Moves on to `taken`, a state of the others', as [`Runner::leap`] does, and
@@ -121,13 +134,13 @@ impl Holding {
 
     /// The state the member settled on.
     pub(super) fn offered(&self) -> Option<Offered> {
-        self.runner.read().archive().offered().cloned()
+        self.applied().archive().offered().cloned()
     }
 
     /// What `look` makes of the ledger and the states kept of it: no height
     /// applies meanwhile.
     pub(super) fn look<T>(&self, look: impl FnOnce(&Runner) -> T) -> T {
-        look(&self.runner.read())
+        look(&self.applied())
     }
 
     /// The ledger, once nothing applies to it any more: a copy, if someone
@@ -147,7 +160,7 @@ impl Holding {
 
     /// The ledger: no height applies while whoever asked holds it.
     pub fn ledger(&self) -> MappedRwLockReadGuard<'_, Ledger> {
-        RwLockReadGuard::map(self.runner.read(), Runner::ledger)
+        RwLockReadGuard::map(self.applied(), Runner::ledger)
     }
 
     /// The height the ledger is at.
@@ -237,14 +250,14 @@ impl Holding {
     /// What `consider` makes of what the member consents to, and what the
     /// heights it applied in its epoch hold of the committee's consent.
     pub fn consent<R>(&self, consider: impl FnOnce(Consent<'_>) -> R) -> R {
-        let runner = self.runner.read();
+        let runner = self.applied();
         consider(runner.consents().of(runner.config()))
     }
 
     /// The first moment a height would do something the shard's apps asked
     /// for at.
     pub(super) fn errand(&self) -> Option<Deadline> {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let vouchers = runner.config().vouchers();
         runner.ledger().errand(vouchers.committee())
     }
@@ -256,7 +269,7 @@ impl Holding {
         silent: &BTreeSet<NodeId>,
         does: impl FnOnce(&Ledger, Sitting<'_>) -> T,
     ) -> T {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let config = runner.config();
         let committee = config.vouchers().committee();
         let sitting = Sitting::new(config.node(), committee, silent);

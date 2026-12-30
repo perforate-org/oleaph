@@ -11,6 +11,7 @@ keywords.workspace = true
 categories.workspace = true
 
 [dependencies]
+parking_lot.workspace = true
 rayon.workspace = true
 
 [lints]

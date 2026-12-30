@@ -6,6 +6,8 @@
 //! as work that others gave a pool, such as the compiling of an app, would
 //! hold a shard up. So would signatures, of which a message may bring many:
 //! those have threads of their own.
+//!
+//! [`Patience`] is for the other threads, which may have to wait for such work.
 
 use std::convert::Infallible;
 use std::num::NonZeroUsize;
@@ -14,8 +16,10 @@ use std::thread;
 
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
+pub use self::patience::Patience;
 pub use self::turns::Turns;
 
+mod patience;
 mod turns;
 
 /// How many threads one piece of work is split among at most, however many
