@@ -36,10 +36,10 @@
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{FieldedShard, Shard};
+use oleaph_shard::Shard;
 use oleaph_storage::{
-    Ahead, Deadline, Decide, Decision, MAX_PARTS, PartDigest, Prepare, Primary, SpaceId, Stage,
-    Standing, TxnId,
+    Ahead, Deadline, Decide, Decision, FieldedState, MAX_PARTS, PartDigest, Prepare, Primary,
+    SpaceId, Stage, Standing, TxnId,
 };
 
 use crate::committee::Weight;
@@ -65,19 +65,17 @@ pub(crate) fn check(
     }
 }
 
-/// Whether `decide` aborts, at its primary in `state`, a transaction across
-/// shards whose deadline passed by `now`, or which is decided already: whoever
-/// runs into its locks may, so that none holds them for good once its
-/// coordinator is gone.
-pub(crate) fn is_over(state: &FieldedShard, decide: &Decide, now: Deadline) -> bool {
-    let (here, kv) = (state.shard(), state.kv());
+/// Whether `decide` aborts, at its primary, which `here` holds, a transaction
+/// across shards whose deadline passed by `now`, or which is decided already in
+/// `kv`, the state of `here`: whoever runs into its locks may, so that none
+/// holds them for good once its coordinator is gone.
+pub(crate) fn frees((here, kv): (&Shard, &FieldedState), decide: &Decide, now: Deadline) -> bool {
     let primary = decide.primary();
-    let at_primary = here.space() == primary.space() && here.keys().contains(primary.key());
-    let expired = kv
-        .prepared(decide.id())
-        .is_some_and(|prepared| prepared.deadline().has_passed(now));
-    let decided = kv.decided(decide.id()).is_some();
-    decide.decision() == Decision::Abort && at_primary && (expired || decided)
+    let is_primary = here.space() == primary.space() && here.keys().contains(primary.key());
+    let prepared = kv.prepared(decide.id());
+    let is_over = prepared.is_some_and(|prepared| prepared.deadline().has_passed(now))
+        || kv.decided(decide.id()).is_some();
+    decide.decision() == Decision::Abort && is_primary && is_over
 }
 
 /// Whether a shard on `terms` can come to know how a transaction ends that

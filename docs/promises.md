@@ -19,7 +19,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
-| both lay it out in the same bytes | Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| both lay it out in the same bytes | Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
 | A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
 | `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
@@ -29,6 +29,8 @@ below are covered so far.
 | It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
 | `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
 | Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| It never lets more than `times` through in any stretch of `per` | Test: [`no_stretch_of_time_has_more`](../crates/procedures/guest/src/kept/limit/tests.rs) |
+| A take that is refused writes nothing and counts for nothing. | Test: [`a_take_is_let_through_again_once_it_is_old_enough`](../crates/procedures/guest/src/kept/limit/tests.rs) |
 | read and written at any byte | Test: [`what_is_written_is_read_across_pages`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/src/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/tests/js.rs) |
 | A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
@@ -86,12 +88,18 @@ below are covered so far.
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
 | One request in 20 is tried, and at least one a second when there are fewer. | Test: [`some_requests_are_taken_to_be_tried_on`](../crates/storage/src/command/kept/shadow.rs) |
+| Whoever has it keeps it at the next step | Model: [`steady`](../specs/rollout/rollout.qnt) |
 | the next version starts with other people | Test: [`another_rollout_starts_with_other_people`](../crates/procedures/cohort/src/cohort.rs) |
+| In a `bft` space it goes by what the signature covers: the header, which `@oleaph/signer` sets from the page's cookie, or else who signed it. | Test: [`where_only_the_caller_is_believed_a_signature_says_whom_a_call_is_of`](../crates/access/http/src/tests/rollout.rs); Test: [`a_call_is_of_whom_the_covered_header_names`](../crates/procedures/web/src/tests.rs) |
 | Each is counted once, so a single broken device does not stop a version. | Test: [`each_is_counted_once_and_by_the_version_they_got`](../crates/procedures/cohort/src/failing.rs) |
 | When only the new one fails, this takes 3 people at 5%, 6 at 25% and 12 at 50%. | Test: [`one_that_alone_fails_is_stopped_after_a_few`](../crates/procedures/rollout/src/evidence.rs) |
 | Two versions that are alike are confused once in 1,000 rollouts at most. | Test: [`two_that_are_alike_are_hardly_ever_told_apart`](../crates/procedures/rollout/src/evidence.rs) |
 | The version is held where it is, for you to decide. | Test: [`one_is_held_once_when_the_version_before_fails_too`](../crates/meta/src/apps/rollouts/tests.rs) |
 | The version waits for it. | Test: [`it_goes_on_by_itself_once_its_time_is_over_and_every_shard_has_the_step`](../crates/meta/src/apps/rollouts/tests.rs) |
+| A shard takes a step, or goes back, once `f + 1` of its members say so. | Model: [`grounded`](../specs/rollout/ledgers.qnt); Test: [`a_version_goes_on_once_its_time_is_over_and_enough_members_say_so`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs); Test: [`a_version_that_enough_members_say_fails_goes_to_nobody`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
+| No shard is more than one step ahead of another. | Model: [`careful`](../specs/rollout/ledgers.qnt); Test: [`it_goes_on_only_once_every_other_shard_is_as_far`](../crates/procedures/rollout/src/record.rs) |
+| also those that gave the version to everybody already | Model: [`told`](../specs/rollout/ledgers.qnt); Test: [`one_that_everybody_has_goes_back_only_for_what_another_shard_did`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
+| `rollout` tells how far the hindmost shard is. | Test: [`a_version_is_as_far_as_the_shard_that_is_behind`](../crates/node/src/client/installing/committee.rs) |
 | Of each app a space keeps the version that runs, the last three that ran before it, and the last three that were tried. | Test: [`those_it_ran_last_are_kept`](../crates/storage/src/command/install/editions.rs); Test: [`whatever_is_asked_keeps_few_and_none_twice`](../crates/storage/src/command/install/editions.rs) |
 | One that does not run reads the app's real data and writes nothing | Test: [`a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads`](../crates/storage/src/command/kept/running/tests/web.rs) |
 | `GET`, `HEAD`, `OPTIONS` and `QUERY` are answered, any other method gets a `403`, and no WebSocket opens. | Test: [`a_version_tried_answers_at_an_origin_of_its_own_and_only_reads`](../crates/access/http/src/tests/hosted.rs); Test: [`a_version_tried_opens_no_websocket`](../crates/access/http/src/tests/hosted.rs) |
