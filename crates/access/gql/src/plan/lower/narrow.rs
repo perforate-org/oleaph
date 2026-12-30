@@ -31,21 +31,26 @@ pub(super) fn narrow(steps: Vec<Step>, catalog: &Catalog) -> Vec<Step> {
     let mut mentioned = BTreeSet::new();
     let mut out = Vec::with_capacity(steps.len());
     let mut run = Vec::new();
+    // What the rows hold where the run begins, and where it has come to.
+    let mut began = Held::default();
+    let mut held = Held::default();
     for mut step in steps {
         mentions(&mut step, &mut mentioned);
+        held.add(&mut step);
         if step.is_by_row() {
             run.push(step);
             continue;
         }
         let run = std::mem::take(&mut run);
+        let began = std::mem::replace(&mut began, held.clone());
         if let Step::Fold { times, .. } = &mut step {
             // One that no other rows have, from the first step on.
             let fresh = mentioned.last().map_or(Slot::FIRST, |last| last.next());
             let _is_new = mentioned.insert(fresh);
             *times = fresh;
-            out.extend(narrowed(turned(run, catalog), Some(fresh)));
+            out.extend(narrowed(turned(run, catalog), Some(fresh), began));
         } else if matches!(step, Step::Project(_, Repeats::Dropped)) {
-            out.extend(narrowed(run, None));
+            out.extend(narrowed(run, None, began));
         } else {
             out.extend(run);
         }
@@ -172,12 +177,11 @@ fn backwards(hop: &Hop, (from, label): (Slot, NodeLabel), catalog: &Catalog) -> 
 }
 
 /// `run`, whose rows are taken one for several with how many they are in
-/// `times`.
-fn narrowed(mut run: Vec<Step>, times: Option<Slot>) -> Vec<Step> {
+/// `times`, where the rows before it hold what is in `held`.
+fn narrowed(mut run: Vec<Step>, times: Option<Slot>, mut held: Held) -> Vec<Step> {
     let ahead = live(&mut run);
     let afterwards: Vec<_> = ahead.iter().skip(1).cloned().chain([None]).collect();
     let mut out = Vec::with_capacity(run.len());
-    let mut held = Held::default();
     for ((mut step, live), after) in run.into_iter().zip(ahead).zip(afterwards) {
         if is_widening(&step)
             && let Some(live) = live
@@ -248,7 +252,7 @@ const fn is_widening(step: &Step) -> bool {
 }
 
 /// The places that rows on their way hold something in.
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Held {
     /// What rows that are alike in all else may differ in.
     apart: BTreeSet<Slot>,
@@ -279,6 +283,9 @@ impl Held {
         {
             self.edges.extend(hop.edge.and_then(Landing::filled));
             self.apart.extend(hop.to.filled());
+        } else if let Step::Beside(_) = step {
+            // Not what is found on the way there.
+            self.apart.extend(step.places());
         } else if let Step::Along(hop, _) = step {
             self.edges.extend(hop.edge.and_then(Landing::filled));
             self.apart
@@ -457,6 +464,21 @@ mod tests {
         }
         let filter = Step::Filter(vec![Expr::Bound(slot(1))]);
         assert_eq!(before_distinct([scan(0), one(0, 1), filter], &[1]), []);
+    }
+
+    #[test]
+    fn what_rows_hold_from_before_is_kept() {
+        // A limit looks at all rows, so that the steps after it are others.
+        let first = Step::Slice {
+            skip: None,
+            most: None,
+        };
+        let path = |of: &[usize]| {
+            let hops = [one(0, 1), one(1, 2), one(2, 3)];
+            before_distinct([scan(0), first.clone()].into_iter().chain(hops), of)
+        };
+        assert_eq!(path(&[0, 3]), [(4, vec![0, 2])]);
+        assert_eq!(path(&[3]), [(3, vec![1]), (5, vec![2])]);
     }
 
     #[test]

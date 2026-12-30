@@ -615,6 +615,9 @@ impl Telltale<'_> {
 
     /// `scan`, of `walks` along edges that go by `row`.
     fn walks(&mut self, scan: Explained, walks: &Walks, row: &str) -> Explained {
+        if let Some(slot) = walks.walk {
+            self.0.hold(slot, format!("{row}.path"));
+        }
         let most = walks.most.map(|most| most.to_string()).unwrap_or_default();
         let mut scan = scan.tell("Edges", format!("{}..{most}", walks.least));
         if walks.once != Once::Nothing {
@@ -622,11 +625,13 @@ impl Telltale<'_> {
         }
         let shortest = match walks.chosen {
             Chosen::All => None,
-            Chosen::Paths(paths) => Some(format!("SHORTEST {paths}")),
-            Chosen::Lengths(lengths) => Some(format!("SHORTEST {lengths} GROUP")),
+            Chosen::Paths(1) => Some("one".to_owned()),
+            Chosen::Lengths(1) => Some("all".to_owned()),
+            Chosen::Paths(paths) => Some(format!("{paths} paths")),
+            Chosen::Lengths(lengths) => Some(format!("{lengths} lengths")),
         };
         if let Some(shortest) = shortest {
-            scan = scan.tell("Path Search", shortest);
+            scan = scan.tell("Shortest", shortest);
         }
         let held = self.0.held();
         let mut conditions = Vec::new();
@@ -781,6 +786,13 @@ impl Telltale<'_> {
                 let slots = all.iter().map(|(slot, _)| *slot);
                 ("Delete", self.written(slots))
             }
+            Change::Join(nodes, _) => ("Merge Nodes", self.written(nodes.iter().copied())),
+            Change::Close(path) => {
+                let check = Explained::over("Result", from);
+                return Some(
+                    check.tell("Refused If", format!("{} IS NOT NULL", self.0.slot(*path))),
+                );
+            }
         };
         // Something is taken off what goes, or is written in parts.
         let is_part = |before: &Explained| before.kind == "Update";
@@ -814,7 +826,11 @@ impl Telltale<'_> {
                     name.map(|name| self.0.own(name)).into_iter().collect(),
                 )
             }
-            Change::Mint(_) | Change::Rewrite(_) | Change::Delete(_) => return String::new(),
+            Change::Mint(_)
+            | Change::Rewrite(_)
+            | Change::Delete(_)
+            | Change::Join(..)
+            | Change::Close(_) => return String::new(),
         };
         let name = if names.is_empty() {
             "vertices".to_owned()

@@ -18,6 +18,7 @@ use std::ops::RangeInclusive;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_cow::{Id, Sharing};
 
+use crate::ask::Ask as _;
 use crate::change::Change;
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -26,7 +27,7 @@ use crate::intent::{Act, EdgeIntent};
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
-use crate::read::{GraphRead, Neighbors};
+use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
 use crate::value::{AnyProperty, PropertyValue};
 
@@ -43,7 +44,7 @@ const MOST_KEPT: usize = 1 << 20;
 pub struct Past {
     /// It holds every change past this version.
     since: u64,
-    /// What was done at each vertex, oldest first, with the version.
+    /// What was done at each vertex, newest first, with the version.
     done: Sharing<Place, (u64, Done)>,
     /// The vertex of each of those, by their turns, with the version.
     order: Sharing<Turn, (u64, GlobalVertexId)>,
@@ -66,7 +67,9 @@ impl Id for Turn {
     }
 }
 
-/// Where a thing done is kept: with the others of its vertex, by its turn.
+/// Where a thing done is kept: with the others of its vertex, the newest
+/// first, so that a read finds what it does not see without going through
+/// what it does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Place {
     vertex: GlobalVertexId,
@@ -74,17 +77,17 @@ struct Place {
 }
 
 impl Place {
-    /// Those of all that was done at `vertices`.
-    const fn at(vertices: &RangeInclusive<GlobalVertexId>) -> RangeInclusive<Self> {
-        let first = Self {
-            vertex: *vertices.start(),
-            turn: Turn(0),
-        };
-        let last = Self {
-            vertex: *vertices.end(),
+    /// Those of all that was done at `vertex`.
+    const fn at(vertex: GlobalVertexId) -> RangeInclusive<Self> {
+        let newest = Self {
+            vertex,
             turn: Turn(u64::MAX),
         };
-        first..=last
+        let oldest = Self {
+            vertex,
+            turn: Turn(0),
+        };
+        newest..=oldest
     }
 }
 
@@ -94,7 +97,7 @@ impl Id for Place {
         let mut key = [0; 16];
         for (at, byte) in key
             .iter_mut()
-            .zip(vertex.into_iter().chain(self.turn.0.to_be_bytes()))
+            .zip(vertex.into_iter().chain((!self.turn.0).to_be_bytes()))
         {
             *at = byte;
         }
@@ -105,7 +108,7 @@ impl Id for Place {
         let (vertex, turn) = key.split_first_chunk()?;
         Some(Self {
             vertex: GlobalVertexId::from_bits(u64::from_be_bytes(*vertex))?,
-            turn: Turn::of(turn)?,
+            turn: Turn(!Turn::of(turn)?.0),
         })
     }
 }
@@ -331,12 +334,12 @@ impl Past {
         &self,
         graph: &Partitions,
         read: &GraphRead,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Finding {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.read(read);
         }
-        self.then(read, graph.read(&whole(read)), sees)
+        self.then(read, graph.read(&whole(read)), seen)
     }
 
     /// Whether nothing was done past the version `until`.
@@ -358,16 +361,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         (label, direction): (EdgeLabel, Direction),
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Result<Fans, Refusal> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.fans(vertices, label, direction);
         }
         let reads = vertices.iter();
         let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
         let reads: Vec<_> = reads.map(GraphRead::Neighbors).collect();
         let mut fans = Fans::of(vertices.len());
-        for found in self.read_each(graph, &reads, (until, sees)) {
+        for found in self.read_each(graph, &reads, seen) {
             if let Found::Neighbors(others) = found? {
                 fans.push(others);
             }
@@ -386,16 +389,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         (label, direction): (EdgeLabel, Direction),
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Result<Vec<u32>, Refusal> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.degrees(vertices, label, direction);
         }
         let reads = vertices.iter();
         let reads = reads.map(|vertex| Neighbors::new(*vertex, label, direction));
         let reads: Vec<_> = reads.map(GraphRead::Degree).collect();
         let mut degrees = Vec::with_capacity(vertices.len());
-        for found in self.read_each(graph, &reads, (until, sees)) {
+        for found in self.read_each(graph, &reads, seen) {
             if let Found::Degree(degree) = found? {
                 degrees.push(degree);
             }
@@ -411,16 +414,16 @@ impl Past {
         graph: &Partitions,
         vertices: &[GlobalVertexId],
         label: NodeLabel,
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Vec<bool> {
         let vertices = vertices.iter();
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             let carries = vertices.map(|vertex| graph.carries(*vertex, Some(label)));
             return carries.collect();
         }
         let labels = vertices.map(|vertex| {
             let read = GraphRead::Labels(*vertex);
-            self.then(&read, graph.read(&read), &sees)
+            self.then(&read, graph.read(&read), seen)
         });
         let carries = |found| matches!(found, Ok(Found::Labels(those)) if those.contains(&label));
         labels.map(carries).collect()
@@ -433,26 +436,54 @@ impl Past {
         &self,
         graph: &Partitions,
         reads: &[GraphRead],
-        (until, sees): (u64, impl Fn(u64) -> bool),
+        seen: &(u64, impl Fn(u64) -> bool),
     ) -> Vec<Finding> {
-        if self.is_over_by(until) {
+        if self.is_over_by(seen.0) {
             return graph.read_each(reads);
         }
         let whole: Vec<_> = reads.iter().map(whole).collect();
         let found = reads.iter().zip(graph.read_each(&whole));
         found
-            .map(|(read, now)| self.then(read, now, &sees))
+            .map(|(read, now)| self.then(read, now, seen))
             .collect()
     }
 
-    /// What `read` found once the changes of the versions `sees` holds of had
+    /// What `common` finds in `graph`, as [`Past::read`] reads it: each
+    /// vertex once, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Past::read`] of either of the two vertices.
+    pub fn common(
+        &self,
+        graph: &Partitions,
+        common: &Common,
+        seen: &(u64, impl Fn(u64) -> bool),
+    ) -> Result<Vec<GlobalVertexId>, Refusal> {
+        if common.of().iter().all(|of| self.is_as_now(*of, seen)) {
+            return graph.common(common).map_err(Refusal::from);
+        }
+        let [one, other] = common.reads().map(|of| {
+            let found = self.read(graph, &of.read(), seen);
+            found.map(|found| Neighbors::found(found).unwrap_or_default())
+        });
+        Ok(Common::among(one?, other?))
+    }
+
+    /// Whether each version that did something at `vertex` is `seen`.
+    fn is_as_now(&self, vertex: GlobalVertexId, seen: &(u64, impl Fn(u64) -> bool)) -> bool {
+        let mut since = self.done.range(&Place::at(vertex));
+        self.is_over_by(seen.0) || since.all(|(_, (version, _))| (seen.1)(*version))
+    }
+
+    /// What `read` found once the changes of the versions that are `seen` had
     /// applied, and no others, where the [`whole`] of it finds `now`.
-    fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
+    fn then(&self, read: &GraphRead, now: Finding, seen: &(u64, impl Fn(u64) -> bool)) -> Finding {
         // How large a partition is, is told of now alone.
         let Some(vertex) = read.vertex() else {
             return now;
         };
-        let unseen = self.unseen(vertex, sees)?;
+        let unseen = self.unseen(vertex, seen)?;
         // One gone since has nothing now, and all it had to undo.
         let gone = matches!(unseen.clone().next_back(), Some(Done::Gone));
         let mut found = if gone { Found::nothing(read) } else { now? };
@@ -535,7 +566,8 @@ impl Past {
     }
 
     /// What was done at `vertex` by the versions `sees` does not hold of,
-    /// oldest first.
+    /// oldest first. It looks at none of those up to the version `until`, all
+    /// of which `sees` holds of.
     ///
     /// # Errors
     ///
@@ -543,20 +575,22 @@ impl Past {
     fn unseen(
         &self,
         vertex: GlobalVertexId,
-        sees: impl Fn(u64) -> bool,
+        (until, sees): &(u64, impl Fn(u64) -> bool),
     ) -> Result<impl DoubleEndedIterator<Item = &Done> + Clone, Refusal> {
-        let since = self.done.range(&Place::at(&(vertex..=vertex)));
+        let since = self.done.range(&Place::at(vertex));
         let unseen: Vec<&Done> = since
-            .filter(|(_, (version, _))| !sees(*version))
-            .map(|(_, (_, done))| done)
+            .map(|(_, done)| done)
+            .take_while(|(version, _)| version > until)
+            .filter(|(version, _)| !sees(*version))
+            .map(|(_, done)| done)
             .collect();
-        if matches!(unseen.first(), Some(Done::Vertex)) {
+        if matches!(unseen.last(), Some(Done::Vertex)) {
             return Err(Refusal::Failed {
                 vgp: vertex.vgp(),
                 failure: Failure::Missing,
             });
         }
-        Ok(unseen.into_iter())
+        Ok(unseen.into_iter().rev())
     }
 }
 
@@ -723,10 +757,23 @@ fn undo_labels<'a>(unseen: impl DoubleEndedIterator<Item = &'a Done>, labels: &m
 mod tests {
     use lara_graph::{EdgeLabel, NodeId};
 
-    use super::Past;
+    use super::{Id as _, Past, Place, Turn};
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::intent::EdgeIntent;
     use crate::partitions::{Applied, Effect};
+
+    #[test]
+    fn a_vertex_is_as_now_when_all_done_there_is_seen() {
+        let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let mut past = Past::since(0);
+        let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
+        past.note_edge(3, &link, &Effect::from(Applied::Linked));
+        let is_as_now =
+            |node, at: u64| past.is_as_now(vertex(node), &(at, |version| version <= at));
+        assert!(is_as_now(0, 3) && is_as_now(1, 3), "it is seen");
+        assert!(!is_as_now(0, 2) && !is_as_now(1, 2), "at both ends");
+        assert!(is_as_now(2, 2), "nothing was done there");
+    }
 
     #[test]
     fn too_much_done_is_forgotten_a_version_at_a_time() {
@@ -756,6 +803,19 @@ mod tests {
         assert!(past.done.is_empty() && past.reaches(5), "as it is now");
         past.forget_past(5, 0);
         assert_eq!(past.first(), 5, "nothing more");
+    }
+
+    #[test]
+    fn what_was_done_last_at_a_vertex_comes_first() {
+        let vertex = GlobalVertexId::new(Vgp::new(1), NodeId::new(2));
+        let keys = [2, 1, 0].map(|turn| {
+            let turn = Turn(turn);
+            let place = Place { vertex, turn };
+            let key = place.key().as_ref().to_vec();
+            assert_eq!(Place::of(&key), Some(place));
+            key
+        });
+        assert!(keys.is_sorted(), "{keys:?}");
     }
 
     #[test]

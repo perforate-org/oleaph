@@ -258,6 +258,7 @@ impl Lower<'_> {
                 src,
                 edge: emit_edge_binding.then_some(edge.as_ref()),
                 dst,
+                met: scope.slot(dst),
                 direction: *direction,
                 label: label.as_ref(),
                 label_expr: label_expr.as_ref(),

@@ -1300,7 +1300,7 @@ async fn install_by<F>(
 where
     F: Future<Output = Result<Answer>> + Send,
 {
-    if let Some(version) = Consignment::version(&install) {
+    if let Some(version) = install.version() {
         let send = |sent| {
             let asked = ask(Call::Deliver(name.clone(), sent));
             async move { asked.await.and_then(installing) }
@@ -1431,6 +1431,15 @@ impl<'client, A: Ask> Outside<'client, A> {
         let (leader, _found) = self.found(&Call::Controllers(name.clone())).await?;
         let call = Call::History(name, app);
         told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
+    }
+
+    /// Who controls the space called `name`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn controllers(&self, name: SpaceName) -> Result<Controlling> {
+        Ok(self.found(&Call::Controllers(name)).await?.1)
     }
 
     /// As [`Meta::steer`], as a controller.

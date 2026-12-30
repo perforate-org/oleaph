@@ -14,6 +14,7 @@ categories.workspace = true
 crc32c.workspace = true
 oleaph-codec.workspace = true
 parking_lot.workspace = true
+serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
 zstd.workspace = true

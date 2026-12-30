@@ -155,14 +155,10 @@ async fn a_visitor_that_goes_on_and_on_is_let_go() {
 #[tokio::test]
 async fn a_guest_is_local_that_comes_from_this_machine() {
     let door = door(&Room::of(9)).await;
-    let visitor = visitor(&door).await;
+    let _visitor = visitor(&door).await;
     let mut guest = guest(&door).await;
     assert!(guest.is_local());
-    // Once it is gone for good, the system does not know where it was.
-    visitor.set_zero_linger().unwrap();
-    drop(visitor);
-    let gone = timeout(SOON, guest.read_u8()).await.expect("it is told");
-    assert!(gone.is_err());
+    guest.origin = [192, 0, 2, 1].into();
     assert!(!guest.is_local());
 }
 

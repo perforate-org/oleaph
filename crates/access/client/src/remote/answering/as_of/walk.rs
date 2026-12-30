@@ -3,28 +3,23 @@
 use std::slice;
 
 use oleaph_gql::Stage;
-use oleaph_graph::{Ask as _, GlobalVertexId, Neighbors, Step};
+use oleaph_graph::{Common, GlobalVertexId, Neighbors, Step};
 use oleaph_storage::Keys;
 
 use super::part::{Part, Unread};
 use super::{Blind, MOST_AT_ONCE, TURNS};
-use crate::remote::{Common, MOST_LATEST, Reached, Walk, Walked};
+use crate::remote::{MOST_LATEST, Reached, Walk, Walked};
 
 /// What `common` finds in `part`, or why nothing.
 pub(super) fn common<M: Keys>(
     part: &Part<'_, M>,
     common: &Common,
 ) -> Result<Reached, Blind<M::Error>> {
-    let reads = common.reads();
-    if !reads.iter().all(|read| part.holds(read.read().vgp())) {
+    let mut reads = common.reads().into_iter();
+    if !reads.all(|read| part.holds(read.vertex().vgp())) {
         return Err(Blind::Elsewhere);
     }
-    let found: Result<Vec<_>, _> = part.answers(&reads)?.into_iter().collect();
-    Ok(match found.map(<[_; 2]>::try_from) {
-        Ok(Ok([one, other])) => Ok(Common::among(one, other)),
-        Ok(Err(_)) => return Err(Unread::Unlike.into()),
-        Err(refusal) => Err(refusal),
-    })
+    Ok(part.common(common)?)
 }
 
 /// A walk on its way through a shard, some hops at a time.
