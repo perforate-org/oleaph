@@ -10,31 +10,40 @@ use crate::__bindings::oleaph::db::log as node;
 /// Has what the call says from now on logged by the node, unless the app set
 /// a logger of its own.
 pub(crate) fn install() {
-    if log::set_logger(&Node).is_ok() {
+    if log::set_logger(&NODE).is_ok() {
         log::set_max_level(LevelFilter::Debug);
     }
 }
 
-/// The node that runs the call.
-struct Node;
+/// Hands each line to what it holds, with its level.
+struct Told(fn(node::Level, &str));
 
-impl Log for Node {
+/// The node that runs the call.
+static NODE: Told = Told(node::print);
+
+impl Log for Told {
     fn enabled(&self, metadata: &Metadata<'_>) -> bool {
-        metadata.level() <= Level::Debug
+        level(metadata.level()).is_some()
     }
 
     fn log(&self, record: &Record<'_>) {
-        let level = match record.level() {
-            Level::Error => node::Level::Error,
-            Level::Warn => node::Level::Warn,
-            Level::Info => node::Level::Info,
-            Level::Debug => node::Level::Debug,
-            Level::Trace => return,
-        };
-        node::print(level, &worded(record));
+        if let Some(level) = level(record.level()) {
+            (self.0)(level, &worded(record));
+        }
     }
 
     fn flush(&self) {}
+}
+
+/// What the node calls `level`, if it keeps what is said at that.
+const fn level(level: Level) -> Option<node::Level> {
+    match level {
+        Level::Error => Some(node::Level::Error),
+        Level::Warn => Some(node::Level::Warn),
+        Level::Info => Some(node::Level::Info),
+        Level::Debug => Some(node::Level::Debug),
+        Level::Trace => None,
+    }
 }
 
 /// A record's message; as JSON, with the values that stand beside it, when
@@ -142,10 +151,31 @@ impl VisitValue<'_> for Written<'_> {
 
 #[cfg(test)]
 mod tests {
-    use log::Record;
-    use log::kv::Value;
+    use std::cell::RefCell;
+    use std::fmt::Write as _;
 
-    use super::worded;
+    use log::kv::Value;
+    use log::{Level, Log as _, Record};
+
+    use super::{Told, node, worded};
+
+    #[test]
+    fn a_line_is_told_at_its_level_and_a_trace_is_not() {
+        thread_local! {
+            static TOLD: RefCell<String> = const { RefCell::new(String::new()) };
+        }
+        let told = Told(|level: node::Level, line| {
+            TOLD.with_borrow_mut(|told| writeln!(told, "{level:?} {line}").unwrap());
+        });
+        for level in Level::iter() {
+            let args = format_args!("a");
+            let record = Record::builder().level(level).args(args).build();
+            assert_eq!(told.enabled(record.metadata()), level != Level::Trace);
+            told.log(&record);
+        }
+        let all = "Level::Error a\nLevel::Warn a\nLevel::Info a\nLevel::Debug a\n";
+        assert_eq!(TOLD.take(), all);
+    }
 
     fn said(beside: &[(&str, Value<'_>)]) -> String {
         worded(
