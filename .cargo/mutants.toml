@@ -377,6 +377,9 @@ exclude_re = [
     "gql/src/run/batch.rs.*replace > with (>=|==) in Taking",
     # Vertices are counted as well after they were told apart, only slower.
     "gql/src/run/batch/fold.rs.*replace && with \\|\\| in fold$",
+    # To add nothing to a count, or to raise the longest to what it is, changes
+    # nothing: it is passed over only to leave the count to other cores.
+    "replace > with >= in Tally::add_(all|rows)",
     # An empty list finds its room as it grows.
     "replace Fans::of -> Self with Default::default",
     # A TCP stream holds nothing back to flush, and always takes several

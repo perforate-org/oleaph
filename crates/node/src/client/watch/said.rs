@@ -1,21 +1,23 @@
-//! What the nodes told of the logs of an app, put together and written for
+//! What the nodes told of the logs of a space, put together and written for
 //! whoever looks after it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
-use oleaph_logs::{Entry, Moment, plain};
-use oleaph_storage::{AppName, Deadline};
+use oleaph_logs::{Entry, Moment};
+use oleaph_storage::Deadline;
 
-use super::question::Told;
+use super::asking::{Silence, Untold};
+use super::question::Logged;
 use crate::args::archival::moment::Moment as Written;
+use crate::args::looking::Source;
 
 /// What tells one call from the others: runs of it on several nodes, as each
 /// member of a committee makes, have all of it in common.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Run {
     at: Moment,
-    app: AppName,
+    source: Source,
     /// Which call it was, what it came to, and what it printed.
     said: String,
     /// How many runs like it came before it on the same node.
@@ -30,56 +32,30 @@ struct Shown {
     nodes: BTreeSet<NodeId>,
 }
 
-/// Why a node told nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Untold {
-    /// It could not be reached, or did not answer in time.
-    Silent(String),
-    /// It says that whoever asked controls no such space.
-    Barred,
-    /// It could not look.
-    Failed(String),
-}
-
-impl Untold {
-    /// What is said of `node`.
-    fn said(&self, node: NodeId) -> String {
-        match self {
-            Self::Silent(why) => format!("{node} did not answer: {}", plain(why)),
-            Self::Barred => format!("{node} shows this client no logs of the space"),
-            Self::Failed(why) => format!("{node} could not look: {}", plain(why)),
-        }
-    }
-}
-
 /// What the nodes told, put together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Gathered {
     runs: BTreeMap<Run, Shown>,
-    /// The apps that have logs, whether or not they were asked for.
-    apps: BTreeSet<AppName>,
+    /// What has logs, whether or not they were asked for.
+    sources: BTreeSet<Source>,
     /// How many calls each node that kept not all of them passed over.
     dropped: BTreeMap<NodeId, u64>,
-    untold: BTreeMap<NodeId, Untold>,
+    silence: Silence,
 }
 
 impl Gathered {
-    /// Takes in what `node` answered, or why it did not.
-    pub(super) fn take(&mut self, node: NodeId, answer: Result<Told, String>) {
-        let untold = match answer {
-            Ok(Told::Found(apps)) => {
-                for (app, found) in apps {
+    /// Takes in what `node` told, or why it told nothing.
+    pub(super) fn take(&mut self, node: NodeId, told: Result<Logged, Untold>) {
+        match told {
+            Ok(sources) => {
+                for (source, found) in sources {
                     self.pass(node, found.dropped());
-                    self.keep(node, &app, found.into_entries());
-                    let _new = self.apps.insert(app);
+                    self.keep(node, &source, found.into_entries());
+                    let _new = self.sources.insert(source);
                 }
-                return;
             }
-            Ok(Told::Barred) => Untold::Barred,
-            Ok(Told::Failed(why)) => Untold::Failed(why),
-            Err(why) => Untold::Silent(why),
-        };
-        let _none = self.untold.insert(node, untold);
+            Err(untold) => self.silence.add(node, untold),
+        }
     }
 
     /// Notes that `node` kept nothing of `count` calls.
@@ -90,10 +66,10 @@ impl Gathered {
         }
     }
 
-    /// Takes in the calls of `app` that `node` tells of.
-    fn keep(&mut self, node: NodeId, app: &AppName, entries: Vec<Entry>) {
+    /// Takes in the calls of `source` that `node` tells of.
+    fn keep(&mut self, node: NodeId, source: &Source, entries: Vec<Entry>) {
         for entry in entries {
-            let mut run = Run::of(app, &entry);
+            let mut run = Run::of(source, &entry);
             // A node that ran two calls alike tells of both.
             run.before = self.alike(&run, node);
             let shown = self.runs.entry(run).or_insert_with(|| Shown {
@@ -107,7 +83,7 @@ impl Gathered {
     /// How many runs like `run`, which is the first of them, `node` told of.
     fn alike(&self, run: &Run, node: NodeId) -> usize {
         let alike = self.runs.range(run..).take_while(|(other, _)| {
-            (other.at, &other.app, &other.said) == (run.at, &run.app, &run.said)
+            (other.at, &other.source, &other.said) == (run.at, &run.source, &run.said)
         });
         alike
             .filter(|(_, shown)| shown.nodes.contains(&node))
@@ -152,9 +128,7 @@ impl Gathered {
     /// space.
     #[must_use]
     pub(super) fn is_barred(&self) -> bool {
-        self.runs.is_empty()
-            && !self.untold.is_empty()
-            && self.untold.values().all(|untold| *untold == Untold::Barred)
+        self.runs.is_empty() && self.silence.is_barred()
     }
 
     /// The calls, from the first to the last, as text.
@@ -167,16 +141,16 @@ impl Gathered {
         out
     }
 
-    /// The calls, from the first to the last: the app of each, what is kept
+    /// The calls, from the first to the last: the source of each, what is kept
     /// of it, and the nodes it ran on.
-    pub(super) fn each(&self) -> impl Iterator<Item = (&AppName, &Entry, &BTreeSet<NodeId>)> {
+    pub(super) fn each(&self) -> impl Iterator<Item = (&Source, &Entry, &BTreeSet<NodeId>)> {
         let runs = self.runs.iter();
-        runs.map(|(run, shown)| (&run.app, &shown.entry, &shown.nodes))
+        runs.map(|(run, shown)| (&run.source, &shown.entry, &shown.nodes))
     }
 
-    /// The apps that have logs, whether or not they were asked for.
-    pub(super) fn apps(&self) -> impl Iterator<Item = &AppName> {
-        self.apps.iter()
+    /// What has logs, whether or not they were asked for.
+    pub(super) fn sources(&self) -> impl Iterator<Item = &Source> {
+        self.sources.iter()
     }
 
     /// What is missing from the calls, a line for each node that lacks some.
@@ -185,16 +159,15 @@ impl Gathered {
         let dropped = self.dropped.iter().map(|(node, count)| {
             format!("{node} kept no logs of {count} calls: more was logged than it keeps up with")
         });
-        let untold = self.untold.iter().map(|(node, untold)| untold.said(*node));
-        dropped.chain(untold).collect()
+        dropped.chain(self.silence.lines()).collect()
     }
 }
 
 impl Run {
-    fn of(app: &AppName, entry: &Entry) -> Self {
+    fn of(source: &Source, entry: &Entry) -> Self {
         Self {
             at: entry.at(),
-            app: app.clone(),
+            source: source.clone(),
             said: entry.to_string(),
             before: 0,
         }
@@ -241,9 +214,7 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_logs::{Entry, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
 
-    use oleaph_storage::AppName;
-
-    use super::{Gathered, Seen, Told};
+    use super::{Gathered, Seen, Source, Untold};
 
     const AT: u64 = 1_798_444_993_120;
 
@@ -259,7 +230,7 @@ mod tests {
             .costing(Duration::from_millis(12), 1)
     }
 
-    fn shop() -> AppName {
+    fn shop() -> Source {
         "shop".parse().unwrap()
     }
 
@@ -358,10 +329,10 @@ mod tests {
     fn a_node_that_tells_nothing_is_named() {
         let mut gathered = Gathered::default();
         assert!(!gathered.is_barred(), "nobody was asked");
-        gathered.take(NodeId::new(1), Ok(Told::Barred));
+        gathered.take(NodeId::new(1), Err(Untold::Barred));
         assert!(gathered.is_barred());
-        gathered.take(NodeId::new(2), Err("timed out".to_owned()));
-        gathered.take(NodeId::new(3), Ok(Told::Failed("no\rdisk".to_owned())));
+        gathered.take(NodeId::new(2), Err(Untold::Silent("timed out".to_owned())));
+        gathered.take(NodeId::new(3), Err(Untold::Failed("no disk".to_owned())));
         assert!(!gathered.is_barred());
         gathered.pass(NodeId::new(4), 3);
         gathered.pass(NodeId::new(4), 4);
@@ -370,9 +341,9 @@ mod tests {
             gathered.missing(),
             [
                 "n4 kept no logs of 7 calls: more was logged than it keeps up with",
-                "n1 shows this client no logs of the space",
+                "n1 tells this client nothing of the space",
                 "n2 did not answer: timed out",
-                "n3 could not look: no\u{fffd}disk",
+                "n3 could not look: no disk",
             ]
         );
     }

@@ -149,7 +149,8 @@ fn a_procedure_that_prints_leaves_its_lines_and_what_it_came_to() {
     assert_eq!(entry.outcome(), &Ended::Done);
     let work = entry.work();
     assert_eq!((work.trigger(), work.asked()), (Trigger::Procedure, "add"));
-    assert_eq!(work.version(), Digest::component(BODY).bytes());
+    let version = work.version().unwrap();
+    assert_eq!(version.as_slice(), Digest::component(BODY).bytes());
     assert_eq!((entry.at().millis(), entry.fuel()), (NOW.millis(), 7));
 }
 

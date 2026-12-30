@@ -70,14 +70,19 @@ fn unhex(digits: &str) -> Option<Box<[u8]>> {
     digits.chunks(2).map(byte).collect()
 }
 
-/// An app, which logs are kept for.
+/// An app of a space or its database, which logs are kept for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Owner {
     place: Place,
-    app: Box<str>,
+    /// `None` for the database.
+    app: Option<Box<str>>,
 }
 
 impl Owner {
+    /// What stands for a space's database among the names of its apps: none has
+    /// a name like it.
+    pub const DATABASE: &str = "@database";
+
     /// The app `app` that runs in `place`; `None` when `app` is not made of
     /// lowercase letters, digits and hyphens alone, as the name of an app is:
     /// it names a folder.
@@ -87,8 +92,24 @@ impl Owner {
         let named = !app.is_empty() && app.bytes().all(allowed);
         named.then(|| Self {
             place,
-            app: app.into(),
+            app: Some(app.into()),
         })
+    }
+
+    /// The database of the space whose apps run in `place`, which is asked
+    /// statements.
+    #[must_use]
+    pub const fn database(place: Place) -> Self {
+        Self { place, app: None }
+    }
+
+    /// The one in `place` whose folder is `folder`.
+    pub(crate) fn within(place: Place, folder: &str) -> Option<Self> {
+        if folder == Self::DATABASE {
+            Some(Self::database(place))
+        } else {
+            Self::new(place, folder)
+        }
     }
 
     /// Where it runs.
@@ -97,15 +118,16 @@ impl Owner {
         &self.place
     }
 
-    /// The name of the app.
+    /// The name of the app; `None` for the database.
     #[must_use]
-    pub fn app(&self) -> &str {
-        &self.app
+    pub fn app(&self) -> Option<&str> {
+        self.app.as_deref()
     }
 
     /// The folder of its files, in `dir`.
     pub(crate) fn folder(&self, dir: &Path) -> PathBuf {
-        dir.join(self.place.to_string()).join(&*self.app)
+        dir.join(self.place.to_string())
+            .join(self.app().unwrap_or(Self::DATABASE))
     }
 }
 
@@ -120,9 +142,26 @@ mod tests {
         for name in ["", "..", "a/b", "A", "a.b", "a\\b", "a_b"] {
             assert_eq!(Owner::new(Place::Space(1), name), None, "{name}");
         }
-        let owner = Owner::new(Place::Space(7), "shop-2").unwrap();
-        assert_eq!((owner.place(), owner.app()), (&Place::Space(7), "shop-2"));
+        let place = Place::Space(7);
+        let owner = Owner::new(place.clone(), "shop-2").unwrap();
+        assert_eq!((owner.place(), owner.app()), (&place, Some("shop-2")));
         assert_eq!(owner.folder(Path::new("logs")), Path::new("logs/7/shop-2"));
+        assert_eq!(Owner::within(place, "shop-2"), Some(owner));
+    }
+
+    #[test]
+    fn a_database_has_a_folder_of_its_own() {
+        let place = Place::Space(7);
+        let owner = Owner::database(place.clone());
+        assert_eq!((owner.place(), owner.app()), (&place, None));
+        let folder = owner.folder(Path::new("logs"));
+        assert_eq!(folder, Path::new("logs/7/@database"));
+        assert_eq!(
+            Owner::new(place.clone(), "@database"),
+            None,
+            "no app is called that"
+        );
+        assert_eq!(Owner::within(place, "@database"), Some(owner));
     }
 
     #[test]

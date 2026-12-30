@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
 use oleaph_shard::{ShardId, SpaceId};
+use oleaph_statements::{Language, Statements, Times};
 use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, WriteBatch};
 
 mod cluster;
@@ -18,6 +19,9 @@ pub use self::cluster::{Cluster, Topology};
 /// The keys of one space, as the commands need them. Each method
 /// touches one shard where it can.
 pub trait Keyspace: Sync {
+    /// Notes that the command `name` ran on them so many `times`.
+    fn ran(&self, _name: &'static str, _times: &Times) {}
+
     /// The value of `key`, as of the newest version its shard applied.
     fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
 
@@ -108,6 +112,8 @@ pub struct OneSpace<S> {
     shards: S,
     space: SpaceId,
     topology: Option<Arc<Topology>>,
+    /// Where the commands on it are counted, if anywhere.
+    statements: Option<Arc<Statements>>,
 }
 
 impl<S: Shards> OneSpace<S> {
@@ -118,6 +124,7 @@ impl<S: Shards> OneSpace<S> {
             shards,
             space,
             topology: None,
+            statements: None,
         }
     }
 
@@ -127,6 +134,15 @@ impl<S: Shards> OneSpace<S> {
     pub fn clustered(self, topology: Arc<Topology>) -> Self {
         Self {
             topology: Some(topology),
+            ..self
+        }
+    }
+
+    /// The keys, whose commands are counted in `statements`.
+    #[must_use]
+    pub fn counted(self, statements: Arc<Statements>) -> Self {
+        Self {
+            statements: Some(statements),
             ..self
         }
     }
@@ -149,6 +165,12 @@ impl<S: Shards> OneSpace<S> {
 }
 
 impl<S: Shards> Keyspace for OneSpace<S> {
+    fn ran(&self, name: &'static str, times: &Times) {
+        if let Some(statements) = &self.statements {
+            statements.count(self.space.get().into(), (Language::Redis, name), times);
+        }
+    }
+
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.direct().get(self.space, key).await
     }

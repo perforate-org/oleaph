@@ -20,15 +20,14 @@ use super::tenant_in;
 /// How often it is seen to.
 const EVERY: Duration = Duration::from_secs(600);
 
-/// The apps that run in each place, by the replicas of its shards here: a
-/// space with none here is not among them, nor one that shares a shard and
-/// left it.
+/// What logs in each place, by the replicas of its shards here: a space with
+/// none here is not among them, nor one that shares a shard and left it.
 type Installed = BTreeMap<Place, BTreeSet<Owner>>;
 
 /// Sees to `logs`, those of the node that holds the replicas that `inbox`
 /// reaches, and `committees`, until they close or what this gives is dropped.
 #[must_use]
-pub fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()> {
+pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> JoinSet<()> {
     let (logs, mut task) = (Arc::downgrade(logs), JoinSet::new());
     let _started = task.spawn(async move {
         let mut rounds = tokio::time::interval(EVERY);
@@ -122,9 +121,10 @@ fn housed(kv: &FieldedState, place: &Place) -> Option<BTreeSet<Owner>> {
     Some(owners(place, apps.iter()))
 }
 
-/// Those that `apps` are in `place`.
+/// Those that `apps` are in `place`, and the database, which every space has.
 fn owners<'app>(place: &Place, apps: impl Iterator<Item = &'app AppName>) -> BTreeSet<Owner> {
     apps.filter_map(|app| Owner::new(place.clone(), app.as_str()))
+        .chain([Owner::database(place.clone())])
         .collect()
 }
 
@@ -212,7 +212,11 @@ mod tests {
         let own = Place::Space(SpaceId::DEFAULT.get().into());
         let [there, ..] = places;
         let shop = Owner::new(there.clone(), "shop").unwrap();
-        let expected = [(own, BTreeSet::new()), (there, BTreeSet::from([shop]))];
+        let [database, theirs] = [&own, &there].map(|place| Owner::database(place.clone()));
+        let expected = [
+            (own, BTreeSet::from([database])),
+            (there, BTreeSet::from([shop, theirs])),
+        ];
         assert_eq!(known, Installed::from(expected));
     }
 
@@ -231,7 +235,8 @@ mod tests {
         store.found([(NodeId::new(1), peer)]).unwrap();
         let known = installed(&store.inbox(), (&committees, BTreeSet::new())).await;
         let apps: Vec<_> = known.into_values().collect();
-        assert_eq!(apps, [BTreeSet::new()], "the space of its first shard");
+        let database = BTreeSet::from([Owner::database(Place::Space(0))]);
+        assert_eq!(apps, [database], "the space of its first shard");
 
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
         let seeing = tidy(&Arc::new(logs), store.inbox(), committees);

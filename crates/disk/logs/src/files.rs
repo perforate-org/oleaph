@@ -77,7 +77,7 @@ pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
             .and_then(|text| text.parse::<Place>().ok());
         let Some(place) = place else { continue };
         let apps = listed(&space.path())?.into_iter();
-        let owned = |app: DirEntry| Owner::new(place.clone(), app.file_name().to_str()?);
+        let owned = |app: DirEntry| Owner::within(place.clone(), app.file_name().to_str()?);
         owners.extend(apps.filter_map(owned));
     }
     Ok(owners)

@@ -30,7 +30,6 @@ use std::time::{Duration, SystemTime};
 use oleaph_bft::{Allowance, Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
-use oleaph_logs::Logs;
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
@@ -42,6 +41,7 @@ use crate::client::{Engine, Indexed};
 use oleaph_objects::Depot;
 use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
+use oleaph_statements::Statements;
 use oleaph_storage::{Deadline, Window};
 use tokio::io::{AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader, Lines, Stdin};
 use tokio::net::TcpListener;
@@ -51,6 +51,7 @@ use tokio::sync::mpsc;
 
 use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
+use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
 use crate::charter::lineage::{self, Lineage};
 use crate::charter::restore;
@@ -63,7 +64,6 @@ use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
 use crate::console::{Reply, execute};
-use crate::shown::logs::Answering;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
 use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
@@ -906,11 +906,10 @@ struct Serving {
     /// Runs the queries that clients send this node.
     #[expect(dead_code, reason = "held, as the server does not hold it")]
     runs: Arc<client::Runs>,
-    /// Removes the logs of apps that are gone.
-    #[expect(dead_code, reason = "held for its drop, which stops the removing")]
-    sorting: tokio::task::JoinSet<()>,
-    /// What the apps that run here log, whose last is written as this drops.
-    logs: Arc<Logs>,
+    /// What the apps that run here log and what statements were asked, whose
+    /// last is written as this drops.
+    #[expect(dead_code, reason = "held for its drop, which writes the last")]
+    recorded: shown::Kept,
 }
 
 impl Serving {
@@ -1061,7 +1060,7 @@ impl oleaph_net::Routing for Routes {
 async fn redis(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
-    server: &Server,
+    (server, statements): (&Server, &Arc<Statements>),
     store: &Store,
     (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Inside>, NodeError> {
@@ -1081,7 +1080,11 @@ async fn redis(
     let client = inside(settings, me, server, starts)?;
     let publishing = Publishing::new(settings.id(), quic, hearers);
     Ok(Some(client::Inside::start(
-        listener, client, clustering, numbered, publishing,
+        listener,
+        (client, Arc::clone(statements)),
+        clustering,
+        numbered,
+        publishing,
     )?))
 }
 
@@ -1162,7 +1165,7 @@ async fn http(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
     (server, store, quic): (&Server, &Store, &Quic),
-    broadcasting: Arc<client::Broadcasting>,
+    (broadcasting, statements): (Arc<client::Broadcasting>, &Arc<Statements>),
 ) -> Result<(Option<client::Web>, Arc<Views>), NodeError> {
     let views = Arc::<Views>::default();
     let Some(http) = settings.http() else {
@@ -1178,7 +1181,7 @@ async fn http(
             client::publishing::Records::new(store.inbox(), quic.clone(), Arc::clone(&client)),
             services(http.services())?,
         ),
-        Arc::clone(&views),
+        (Arc::clone(&views), Arc::clone(statements)),
     )?;
     let kept = http.pages().keeping(settings.dir().join(PAGES));
     let web = client::Web::start(doors, client, (serving, kept), broadcasting)?;
@@ -1200,7 +1203,7 @@ fn services(vouching: Option<&Path>) -> io::Result<oleaph_publish::Web> {
 async fn postgres(
     settings: &Settings,
     (me, starts): (Peer, Starts<'_>),
-    server: &Server,
+    (server, statements): (&Server, &Arc<Statements>),
     (quic, hearers): (Quic, &client::Hearers),
 ) -> Result<Option<client::Sql>, NodeError> {
     let Some(postgres) = settings.postgres() else {
@@ -1210,8 +1213,9 @@ async fn postgres(
     let client = inside(settings, me, server, starts)?;
     let guarded = (postgres.guests().clone(), postgres.certificate().cloned());
     let hearing = (settings.id(), quic, hearers);
+    let counted = (client, Arc::clone(statements));
     Ok(Some(client::Sql::start(
-        listener, client, guarded, hearing,
+        listener, counted, guarded, hearing,
     )?))
 }
 
@@ -1405,7 +1409,7 @@ async fn open(
     credentials: &Credentials,
 ) -> Result<Opened, NodeError> {
     speak(settings.dir())?;
-    let logs = shown::logs::open(settings.dir())?;
+    let (mut recorded, statements) = shown::Kept::open(settings.dir())?;
     let member = Member::new(settings.id(), secret);
     let endpoint = bound(settings, &member)?;
     let quic = endpoint.transport();
@@ -1449,22 +1453,26 @@ async fn open(
     }
     let _already = oleaph_storage::fetch_modules_with(Arc::new(FromMeta(store.inbox())));
     let server = endpoint.serve(store.inbox())?;
-    let chunks = Arc::new(kept_chunks(settings)?);
-    server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
+    let chunks = holding(settings, &server)?;
     let within = || inside(settings, me.clone(), &server, starts);
     let tidying = Arc::clone(&chunks).tidy(settings.id(), within()?);
-    let runs = client::Runs::on(&server, within()?);
+    let runs = client::Runs::on(&server, within()?, Arc::clone(&statements));
     server.hear_with(Arc::<client::Hearers>::clone(&hearers));
     let hearing = (quic.clone(), hearers.as_ref());
+    let counted = (&server, &statements);
     let from = || (me.clone(), starts);
-    let redis = redis(settings, from(), &server, &store, hearing.clone()).await?;
+    let redis = redis(settings, from(), counted, &store, hearing.clone()).await?;
     store.herald_with(Arc::<client::Broadcasting>::clone(&broadcasting));
     let aiming = Arc::clone(&broadcasting).aiming(within()?);
     let held = (&server, &store, &quic);
-    let (http, views) = http(settings, from(), held, broadcasting).await?;
-    let postgres = postgres(settings, from(), &server, hearing).await?;
+    let telling = (broadcasting, &statements);
+    let (http, views) = http(settings, from(), held, telling).await?;
+    let postgres = postgres(settings, from(), counted, hearing).await?;
     let s3 = s3(settings, from(), &server).await?;
     begin(settings, &store, me.clone())?;
+    server.log_with(Arc::new(
+        recorded.tend((store.inbox(), quic.clone()), &replicas),
+    ));
     let mut server = Serving {
         server,
         redis,
@@ -1475,12 +1483,8 @@ async fn open(
         tidying,
         aiming,
         runs,
-        sorting: shown::logs::tidy(&logs, store.inbox(), replicas.clone()),
-        logs,
+        recorded,
     };
-    let answering = (store.inbox(), quic.clone());
-    let answering = Answering::new(&server.logs, answering, replicas.clone());
-    server.server.log_with(Arc::new(answering));
     server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
     Ok(Opened {
         store,
@@ -1498,11 +1502,15 @@ async fn open(
     })
 }
 
-/// The chunks that the node keeps on its disk, with room for those of others
-/// if `settings` make it a keeper.
-fn kept_chunks(settings: &Settings) -> io::Result<client::chunks::Chunks> {
-    let offer = settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room);
-    client::chunks::Chunks::open(&settings.dir().join(charter::bodies::CHUNKS), offer)
+/// The chunks of the node's bodies and objects, which `server` hands to those
+/// who ask.
+fn holding(settings: &Settings, server: &Server) -> io::Result<Arc<client::chunks::Chunks>> {
+    let chunks = Arc::new(client::chunks::Chunks::open(
+        &settings.dir().join(bodies::CHUNKS),
+        settings.keeper().map_or(Offer::NoRoom, |_| Offer::Room),
+    )?);
+    server.hold_with(Arc::<client::chunks::Chunks>::clone(&chunks));
+    Ok(chunks)
 }
 
 /// Whether the node waits for what never comes. One that waits to be added
@@ -1572,7 +1580,7 @@ async fn bft(
     let said = match &founding {
         // One that ran before holds what it started from, or let it go.
         Some(founding) if !dir.exists() => {
-            let depot = Depot::open(settings.dir().join(charter::bodies::CHUNKS))?;
+            let depot = Depot::open(settings.dir().join(bodies::CHUNKS))?;
             let missing = founding::unstash(founding, &parsed, path, &depot).await;
             founding::without(shard, missing.map_err(Unfounded::from)?)
         }

@@ -12,8 +12,8 @@ use oleaph_bft::Tenant;
 use oleaph_logs::{Limits, Logs, Place};
 use oleaph_storage::{Prefix, Scribe};
 
-pub use self::answering::Answering;
-pub use self::tidying::tidy;
+pub(super) use self::answering::Answering;
+pub(super) use self::tidying::tidy;
 use crate::chores::balance::fare::size_of_disk;
 
 /// Where the logs of apps lie, within the directory of a node.
@@ -27,7 +27,7 @@ const SHARE: u64 = 10;
 /// # Errors
 ///
 /// When they cannot be opened.
-pub fn open(dir: &Path) -> io::Result<Arc<Logs>> {
+pub(super) fn open(dir: &Path) -> io::Result<Arc<Logs>> {
     let limits = Limits::default();
     let part = size_of_disk(dir).and_then(|bytes| bytes.checked_div(SHARE));
     let limits = part.map_or(limits, |part| limits.within(part));
