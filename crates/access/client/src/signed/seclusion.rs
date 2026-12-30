@@ -6,7 +6,7 @@
 //! keys it answers to any guest of the shard: what became of a write whose id
 //! the caller knows, say, or who sits in the committee.
 
-use oleaph_storage::Span;
+use oleaph_storage::{Installed, Span};
 
 use crate::remote::Call;
 
@@ -30,7 +30,19 @@ impl Tells {
             Call::Listed(windows, _) => {
                 Self::Of(windows.iter().map(|window| window.span().clone()).collect())
             }
-            Call::Begin
+            // Which versions of its apps a space keeps is for whoever may read
+            // that; the rest of its apps is there for anyone to call, as an app
+            // says itself what it tells whom. So is what the shard holds of a
+            // body whose digest the caller knows.
+            Call::Within(area, asked) if matches!(**asked, Call::Editions(_)) => {
+                Self::Of(vec![Span::only(&Installed::key(area))])
+            }
+            Call::Query(query) if query.place().is_none() => Self::Any,
+            Call::Query(_)
+            | Call::Within(..)
+            | Call::Readiness(_)
+            | Call::Parting(_)
+            | Call::Begin
             | Call::Submit(_)
             | Call::Status { .. }
             | Call::Watch { .. }
@@ -58,12 +70,9 @@ impl Tells {
             | Call::Words(_)
             | Call::Route(_)
             | Call::Procedures
-            | Call::Query(_)
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
-            | Call::Readiness(_)
-            | Call::Parting(_)
             | Call::Publish(_)
             | Call::Run(_)
             | Call::Rehearse(_)
@@ -91,9 +100,10 @@ impl Tells {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Deadline, End, Limit, Order, Span, Version, Window};
+    use oleaph_storage::{Access, Deadline, End, Limit, Order, Prefix, Span, Version, Window};
 
     use super::{Call, Tells};
+    use crate::remote::Query;
 
     const AT: Version = Version::ZERO;
 
@@ -121,6 +131,16 @@ mod tests {
         let whole = Window::from(Span::FULL);
         let listed = Call::Listed(vec![window, whole], Deadline::from_millis(0));
         assert_eq!(Tells::of(&listed), Tells::Of(vec![span, Span::FULL]));
+    }
+
+    #[test]
+    fn only_an_app_of_a_space_is_asked_by_a_guest() {
+        let call = crate::fixture::call("get", &["a"]).with_access(Access::Read);
+        let own = Query::new(AT, Deadline::ZERO, call).unwrap();
+        let housed = own.clone().within(&Prefix::new(b"a")).unwrap();
+        assert_eq!(Tells::of(&Call::Query(Box::new(own))), Tells::Any);
+        let housed = Call::Query(Box::new(housed));
+        assert_eq!(Tells::of(&housed), Tells::Of(Vec::new()));
     }
 
     #[test]

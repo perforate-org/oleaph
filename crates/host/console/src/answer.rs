@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 use tokio::runtime::Handle;
 
 use crate::site::{Lasting, Site};
-use crate::{Console, Folder, Invitation, MOST_BODY, MOST_LINK, Unenrolled, Watched};
+use crate::{Console, Folder, Invitation, MOST_BODY, MOST_WORK, Unenrolled, Watched};
 
 /// Where a new key hands an invitation in.
 const OPERATORS: &str = "/api/operators";
@@ -29,6 +29,8 @@ const HISTORY: &str = "/api/history/";
 const APPS: &str = "/api/apps/";
 /// Where an operator has the jobs of a repository put versions of an app.
 const LINKS: &str = "/api/links";
+/// Where an operator steers a version of an app on its way to everybody.
+const ROLLOUTS: &str = "/api/rollouts";
 /// Where an operator reads what the apps of a space logged, whose id
 /// follows.
 const LOGS: &str = "/api/logs/";
@@ -96,6 +98,8 @@ enum Work {
     Logs(u64),
     /// To link a repository to an app.
     Link,
+    /// To steer a version on its way.
+    Steer,
     /// To do something with the GitHub App of the node.
     GitHub,
 }
@@ -111,6 +115,7 @@ impl Wanted {
             OPERATORS => return Some(Self::Enrolment),
             OVERVIEW => Some(Work::Overview),
             LINKS => Some(Work::Link),
+            ROLLOUTS => Some(Work::Steer),
             GITHUB => Some(Work::GitHub),
             _ => {
                 let history = space(HISTORY).map(Work::History);
@@ -126,7 +131,7 @@ impl Wanted {
     /// The method of such a request.
     const fn method(self) -> Method {
         match self {
-            Self::Enrolment | Self::Work(Work::Link | Work::GitHub) => Method::POST,
+            Self::Enrolment | Self::Work(Work::Link | Work::Steer | Work::GitHub) => Method::POST,
             Self::Page
             | Self::Work(Work::Overview | Work::History(_) | Work::Apps(_) | Work::Logs(_)) => {
                 Method::GET
@@ -138,7 +143,7 @@ impl Wanted {
 /// The most bytes that the body of a request to `path` may hold.
 pub(crate) fn most(path: &str) -> usize {
     match Wanted::at(path) {
-        Some(Wanted::Work(Work::Link | Work::GitHub)) => MOST_LINK,
+        Some(Wanted::Work(Work::Link | Work::Steer | Work::GitHub)) => MOST_WORK,
         Some(Wanted::Page | Wanted::Enrolment | Wanted::Work(_)) | None => MOST_BODY,
     }
 }
@@ -189,6 +194,7 @@ impl<W: Watched> Console<W> {
             ),
             Work::Logs(space) => self.logs(space, parts.uri.query().unwrap_or_default()),
             Work::Link => did(body, |link| self.watched.link(link)),
+            Work::Steer => did(body, |steer| self.watched.steer(steer)),
             Work::GitHub => did(body, |errand| self.watched.github(by, errand)),
         }
     }

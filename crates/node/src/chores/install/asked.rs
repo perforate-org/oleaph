@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 
 use oleaph_link::Roll;
-use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, SpaceName};
+use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, Rollout, SpaceName, Steering};
 use oleaph_net::{Quic, Replica};
 use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent, Start};
 
-use super::versions::{listed, naming, steered};
+use super::versions::{Landed, landed, listed, naming, steered};
 use super::{Unrecorded, enlisted, publishers_told, recounted, told};
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Installation, Publishing, Steer, Untold};
@@ -58,6 +58,22 @@ impl<'node> Operated<'node> {
         let history = self.meta.history(self.space.clone(), app.clone()).await?;
         let history = history.ok_or(Unrecorded::Untold(self.space))?;
         Ok(recounted(&app, &history))
+    }
+
+    /// Does with the version of `app` that is on its way what `steering` says,
+    /// and tells how far it is then, if it still is.
+    pub(crate) async fn rolls(
+        self,
+        app: AppName,
+        steering: Steering,
+    ) -> Result<Option<Rollout>, NodeError> {
+        let steered = self.meta.steer(self.space.clone(), app.clone(), steering);
+        Ok(
+            match landed((&self.space, &app), Box::pin(steered).await?)? {
+                Landed::Underway(rollout) => Some(rollout),
+                Landed::Settled(_) => None,
+            },
+        )
     }
 
     /// Asks what `steer` says of the version of `app` that is on its way to

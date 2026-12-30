@@ -11,15 +11,21 @@
 //! first of the others, which wants them all.
 //!
 //! ```text
-//! fragment = question place count u32 (u16(vgp) placed)*
+//! fragment = question place count u32 (u16(vgp) placed)* afar
 //! placed   = as [`carried`](super::carried)
 //! question = as [`question`](super::question)
+//! afar     = as [`afar`](crate::run::facts::afar)
 //! ```
+//!
+//! A part also tells of its vertices what the hops ahead of a row want to
+//! know ([`Briefing`]), which goes with the rows from then on.
 //!
 //! For whoever does not see all of the graph, a part takes the rows through
 //! it as they see it ([`Viewed`]). A row that comes to a vertex held
 //! elsewhere owes a look at it ([`Placed::owes`]): the first part that has
 //! the vertex drops the row if it is hidden, and no row is told of before.
+
+mod briefing;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,11 +33,13 @@ use std::error::Error;
 use std::io;
 use std::num::NonZeroUsize;
 use std::slice;
+use std::sync::Arc;
 
 use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::{GlobalVertexId, Vgp};
 
+use self::briefing::Briefing;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark;
 use crate::catalog::permit::visible::Visible;
@@ -39,8 +47,9 @@ use crate::parsed::Unfit;
 use crate::plan::given::Given;
 use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
-use crate::plan::{Landing, Slot, Step};
+use crate::plan::{Landing, Reach, Slot, Step};
 use crate::row::Row;
+use crate::run::facts::afar::Afar;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
@@ -118,6 +127,11 @@ impl Owing {
         let (Step::Hop(hop) | Step::Tally(hop, _)) = step else {
             return Self::Unsaid;
         };
+        // One that is looked for from both ends may meet in a vertex that is
+        // elsewhere, in the middle of a walk.
+        if matches!(hop.reach, Reach::Shortest(..)) {
+            return Self::Unsaid;
+        }
         match hop.to {
             Landing::Fill(slot) => Self::To(slot, doubted),
             // The rows had the vertex before.
@@ -494,6 +508,16 @@ impl Way {
         held
     }
 
+    /// Has `briefing` learn from the graph of `run` what the rows want to know
+    /// that go on elsewhere.
+    async fn brief<E, G>(&self, run: &Run<'_, G>, briefing: &mut Briefing) -> Result<(), E>
+    where
+        E: Error + Send,
+        G: Graph<Error = Apart<E>>,
+    {
+        briefing.hear(run, &self.came).await
+    }
+
     /// Where the rows came to that `steps` have a use for.
     fn finish(self, steps: &[Step]) -> Vec<(Standing, Placed)> {
         let first = self.done.first();
@@ -529,7 +553,7 @@ where
     let whole = (run, BTreeSet::new);
     let _over = way.go(whole, steps, usize::MAX).await?;
     let came = way.finish(steps);
-    Ok(Carried::of(came, None, Details::default()))
+    Ok(Carried::of(came, None, Details::default(), Afar::default()))
 }
 
 /// Part of a query: some of the rows on their way through a list of its
@@ -539,15 +563,24 @@ pub struct Fragment {
     question: Question,
     list: Place,
     rows: Vec<(Vgp, Placed)>,
+    /// What other parts of the graph told of theirs.
+    afar: Afar,
 }
 
 impl Fragment {
-    /// The steps in `list` of the query `asked`, from `rows` on.
-    pub(crate) const fn new(asked: Asked, list: Place, rows: Vec<(Vgp, Placed)>) -> Self {
+    /// The steps in `list` of the query `asked`, from `rows` on, which may have
+    /// a use for what is known `afar`.
+    pub(crate) const fn new(
+        asked: Asked,
+        list: Place,
+        rows: Vec<(Vgp, Placed)>,
+        afar: Afar,
+    ) -> Self {
         Self {
             question: Question::new(asked),
             list,
             rows,
+            afar,
         }
     }
 
@@ -569,7 +602,7 @@ impl Fragment {
     }
 
     /// Its rows by what `holder` says of the partitions they want, at most
-    /// `most` together.
+    /// `most` together, each with what is known afar that is of use to them.
     ///
     /// # Errors
     ///
@@ -586,11 +619,16 @@ impl Fragment {
         let mut parts = Vec::new();
         for (part, rows) in held {
             let mut rows = rows.into_iter().peekable();
+            let is_held =
+                |vertex: GlobalVertexId| holder(vertex.vgp()).is_ok_and(|holder| holder == part);
             while rows.peek().is_some() {
+                let rows: Vec<_> = rows.by_ref().take(most.get()).collect();
+                let going = rows.iter().map(|(_, placed)| (placed.step, &placed.row));
                 let some = Self {
                     question: self.question.clone(),
                     list: self.list.clone(),
-                    rows: rows.by_ref().take(most.get()).collect(),
+                    afar: self.afar.worth_telling(going, is_held),
+                    rows,
                 };
                 parts.push((part, some));
             }
@@ -613,6 +651,7 @@ impl Fragment {
             out.extend_from_slice(&vgp.get().to_le_bytes());
             placed.encode(&mut out)?;
         }
+        self.afar.encode(&mut out)?;
         Ok(out)
     }
 
@@ -628,11 +667,13 @@ impl Fragment {
         let rows = (0..reader.read::<u32>()?)
             .map(|_| Ok((Vgp::new(reader.read()?), Placed::decode(&mut reader)?)))
             .collect::<Result<_, DecodeError>>()?;
+        let afar = Afar::decode(&mut reader)?;
         reader.finish()?;
         Ok(Self {
             question,
             list,
             rows,
+            afar,
         })
     }
 }
@@ -662,6 +703,10 @@ struct Trail {
     returned: BTreeSet<Slot>,
     /// What it shows of the graph, once they all came as far as they can.
     details: Option<Details>,
+    /// What other parts of the graph told of theirs.
+    afar: Arc<Afar>,
+    /// What those are told that the rows go on to.
+    briefing: Briefing,
     way: Way,
 }
 
@@ -677,8 +722,12 @@ impl Trail {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        let run = Run::new(graph, self.layouts.clone()).given(self.given.clone());
-        let stage = self.way.go((run, doubted), &self.steps, most).await?;
+        let run = || {
+            let run = Run::new(graph, self.layouts.clone()).given(self.given.clone());
+            run.hearing(Arc::clone(&self.afar))
+        };
+        let stage = self.way.go((run(), doubted), &self.steps, most).await?;
+        self.way.brief(&run(), &mut self.briefing).await?;
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
@@ -701,6 +750,7 @@ impl Going {
             question,
             list,
             rows,
+            afar,
         } = fragment;
         let (prepared, given, seen) = Posed::new(question)?.into_parts();
         let Lowered { plan, layouts, .. } = &prepared.lowered;
@@ -708,6 +758,7 @@ impl Going {
         let columns = plan.columns.iter().map(|(_, slot)| *slot).collect();
         let returned = list.returned(&mut plan.steps, columns);
         let rows = rows.into_iter().map(|(_, placed)| placed).collect();
+        let steps = list.of(plan.steps);
         Ok(Self {
             unmarked: first,
             indexes: None,
@@ -715,9 +766,11 @@ impl Going {
             trail: Trail {
                 given,
                 layouts,
-                steps: list.of(plan.steps),
+                briefing: Briefing::of(&steps),
+                steps,
                 returned,
                 details: None,
+                afar: Arc::new(afar),
                 way: Way::new(rows, Unmoved::Torn),
             },
         })
@@ -755,7 +808,8 @@ impl Going {
     #[must_use]
     pub fn finish(self) -> Carried {
         let rows = self.trail.way.finish(&self.trail.steps);
-        Carried::of(rows, self.indexes, self.trail.details.unwrap_or_default())
+        let details = self.trail.details.unwrap_or_default();
+        Carried::of(rows, self.indexes, details, self.trail.briefing.into_told())
     }
 }
 
@@ -787,7 +841,7 @@ mod tests {
     use leaph_gql::Value;
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::{Going, Placed, Standing, Trail, Unmoved, Way, advance};
+    use super::{Arc, Briefing, Going, Placed, Standing, Trail, Unmoved, Way, advance};
     use crate::Graph as _;
     use crate::catalog::layout::Layouts;
     use crate::catalog::mark::Mark;
@@ -836,6 +890,8 @@ mod tests {
                 steps: Vec::new(),
                 returned: BTreeSet::new(),
                 details: None,
+                afar: Arc::default(),
+                briefing: Briefing::default(),
                 way: Way::new(Vec::new(), Unmoved::Torn),
             },
         };

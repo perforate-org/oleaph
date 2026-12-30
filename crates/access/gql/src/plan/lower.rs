@@ -26,7 +26,7 @@ use leaph_gql_planner::PhysicalPlan;
 use leaph_gql_planner::output_schema::derive_output_schema;
 use leaph_gql_planner::plan::{
     AggregateSpec, EdgeLabelRef, FixpointRows, GroupingSet, InlineProcedureScope, MergeBy, PlanOp,
-    ProjectColumn, VarLenSpec, WcojEdge,
+    ProjectColumn, ShortestMode, ShortestPathCost, VarLenSpec, WcojEdge,
 };
 
 use self::closing::closing;
@@ -51,8 +51,8 @@ use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::ranked::ranked;
 use crate::plan::told::Told;
 use crate::plan::{
-    Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
-    Taken, Unmatched, Unnested, Walks,
+    Along, Aside, Branch, Chosen, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot,
+    Step, Taken, Unmatched, Unnested, Walks,
 };
 
 /// Why a query is not one this crate answers.
@@ -246,6 +246,11 @@ fn nests_change(step: &mut Step) -> bool {
     changes_within(step)
 }
 
+/// Whether `op`, which the planner takes for one that reads, changes the graph.
+pub(crate) fn changes(op: &PlanOp) -> bool {
+    change::is_call(op)
+}
+
 /// Whether a list of steps within `step` changes anything.
 fn changes_within(step: &mut Step) -> bool {
     let mut within = step.within().into_iter().flatten();
@@ -357,7 +362,7 @@ impl<'q> Lower<'q> {
                 let label = label.as_ref().map(AsRef::as_ref);
                 steps.push(self.scan(scope, variable, label));
             }
-            PlanOp::Expand { .. } | PlanOp::ExpandFilter { .. } => {
+            PlanOp::Expand { .. } | PlanOp::ExpandFilter { .. } | PlanOp::ShortestPath { .. } => {
                 self.expand(op, rest, scope, steps)?;
             }
             PlanOp::WorstCaseOptimalJoin { edges, .. } => self.sides(edges, rest, scope, steps)?,
@@ -371,7 +376,7 @@ impl<'q> Lower<'q> {
                     steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
-            PlanOp::CallProcedure { .. } => steps.extend(self.draws().steps(op, scope)?),
+            PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => {
                 let slots = edges.iter().filter_map(|name| scope.slot(name));
@@ -449,6 +454,21 @@ impl<'q> Lower<'q> {
             }
             other => return Err(refused(other)),
         }
+        Ok(())
+    }
+
+    /// Calls the procedure that `op` names.
+    fn call(
+        &mut self,
+        op: &PlanOp,
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        if change::is_call(op) && matches!(self.purpose, Purpose::Change(_)) {
+            scope.close(steps);
+            return change::call(&mut self.terms, op, scope, steps);
+        }
+        steps.extend(self.draws().steps(op, scope)?);
         Ok(())
     }
 
@@ -582,7 +602,7 @@ impl<'q> Lower<'q> {
     /// Adds the steps of `op`, a hop, and of what it filters.
     #[expect(
         clippy::wildcard_enum_match_arm,
-        reason = "only the two operators for a hop come here"
+        reason = "only the operators for a hop come here"
     )]
     fn expand(
         &mut self,
@@ -591,6 +611,10 @@ impl<'q> Lower<'q> {
         scope: &mut Scope,
         steps: &mut Vec<Step>,
     ) -> Result<(), Refused> {
+        if matches!(op, PlanOp::ShortestPath { .. }) {
+            steps.push(self.shortest(op, scope)?);
+            return Ok(());
+        }
         let (PlanOp::Expand {
             src,
             edge,
@@ -670,17 +694,67 @@ impl<'q> Lower<'q> {
         }
     }
 
-    /// The hop `expansion`, which the operators `rest` follow.
-    fn hop(
-        &mut self,
-        expansion: &Expansion<'_>,
-        rest: &[PlanOp],
-        scope: &mut Scope,
-    ) -> Result<Hop, Refused> {
-        let from = scope
-            .slot(expansion.src)
-            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
-        let taken = match (expansion.label, expansion.label_expr) {
+    /// The step of `op`, a search for shortest paths between two vertices that
+    /// are found already.
+    fn shortest(&mut self, op: &PlanOp, scope: &mut Scope) -> Result<Step, Refused> {
+        let PlanOp::ShortestPath {
+            src,
+            dst,
+            edge,
+            path_var,
+            emit_edge_binding,
+            emit_path_binding,
+            mode,
+            direction,
+            label,
+            label_expr,
+            var_len,
+            cost,
+        } = op
+        else {
+            return Err(refused(op));
+        };
+        if *cost != ShortestPathCost::HopCount {
+            return Err(Refused::unsupported("a path of the least cost"));
+        }
+        let Some(length) = var_len else {
+            return Err(Refused::unsupported("a shortest path of one edge"));
+        };
+        let bound = |name: &str| {
+            let slot = scope.slot(name);
+            slot.ok_or_else(|| Refused::Unbound(name.to_owned()))
+        };
+        let (from, to) = (bound(src)?, Landing::Meet(bound(dst)?));
+        let walked = Walked {
+            length,
+            near: None,
+            far: None,
+            path: path_var.as_deref().filter(|_| *emit_path_binding),
+        };
+        let walks = walks(&walked, Repeats::Dropped, scope)?;
+        let chosen = chosen(*mode)?;
+        // Those that are not simply the shortest are found among all.
+        let is_listed = walks.least > 1 || matches!(chosen, Chosen::First(_) | Chosen::Lengths(_));
+        if is_listed && walks.most.is_none() {
+            return Err(Refused::unsupported(
+                "several shortest paths, or ones of at least two edges, without a most",
+            ));
+        }
+        Ok(Step::Hop(Hop {
+            from,
+            to,
+            edge: emit_edge_binding.then(|| scope.land(edge)),
+            along: along(*direction),
+            taken: self.taken(label.as_ref(), label_expr.as_ref()),
+            toward: None,
+            reach: Reach::Shortest(walks, chosen),
+            closing: Vec::new(),
+        }))
+    }
+
+    /// The edges that a hop takes that names `label`, or wants `labels`.
+    fn taken(&mut self, label: Option<&EdgeLabelRef>, labels: Option<&LabelExpr>) -> Taken {
+        match (label, labels) {
             (Some(label), _) => match self.terms.label(label) {
                 Labels::Is(_, Some(label)) => Taken::Of(label),
                 // A name comes to nothing but `Is`.
@@ -692,7 +766,20 @@ impl<'q> Lower<'q> {
             },
             (None, Some(labels)) => Taken::Fitting(self.terms.labels(labels)),
             (None, None) => Taken::Fitting(Labels::Any),
-        };
+        }
+    }
+
+    /// The hop `expansion`, which the operators `rest` follow.
+    fn hop(
+        &mut self,
+        expansion: &Expansion<'_>,
+        rest: &[PlanOp],
+        scope: &mut Scope,
+    ) -> Result<Hop, Refused> {
+        let from = scope
+            .slot(expansion.src)
+            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
+        let taken = self.taken(expansion.label, expansion.label_expr);
         // The hop's own names are bound only after the one it sets out from
         // is read, and the edge first: `(a)-[a]->(b)` is refused before.
         let edge = expansion.edge.map(|name| scope.land(name));
@@ -1006,6 +1093,18 @@ fn repeats(edge: Option<&str>, walked: &Walked<'_>, rest: &[PlanOp]) -> Result<R
     }
 }
 
+/// Which walks `mode` keeps.
+fn chosen(mode: ShortestMode) -> Result<Chosen, Refused> {
+    let count =
+        |count: u64| usize::try_from(count).map_err(|_| Refused::unsupported("so many paths"));
+    Ok(match mode {
+        ShortestMode::AnyShortest | ShortestMode::ShortestK(1) => Chosen::One,
+        ShortestMode::AllShortest | ShortestMode::ShortestKGroup(1) => Chosen::All,
+        ShortestMode::ShortestK(most) => Chosen::First(count(most)?),
+        ShortestMode::ShortestKGroup(most) => Chosen::Lengths(count(most)?),
+    })
+}
+
 /// The way a hop of `direction` takes edges, all of which are directed.
 const fn along(direction: EdgeDirection) -> Along {
     match direction {
@@ -1023,7 +1122,6 @@ const fn along(direction: EdgeDirection) -> Along {
 )]
 fn refused(op: &PlanOp) -> Refused {
     Refused::unsupported(match op {
-        PlanOp::ShortestPath { .. } => "a shortest path",
         PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",

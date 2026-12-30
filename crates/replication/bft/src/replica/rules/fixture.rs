@@ -89,6 +89,11 @@ pub(crate) fn interpreting() {
     let _kept = oleaph_storage::log_with(Arc::downgrade(&NOTEBOOK));
 }
 
+/// The key that the app `call` calls keeps `key` under.
+fn own(call: &Call, key: &[u8]) -> Vec<u8> {
+    [call.area().unwrap_or_default().as_slice(), key].concat()
+}
+
 /// Runs the procedure `adds`, which replies how long each value then is.
 fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     let Some((burns, keys)) = call.args().split_first() else {
@@ -101,7 +106,7 @@ fn adds(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
     );
     let mut reply = String::new();
     for key in keys {
-        let key = [b"app/shop/", key.as_slice()].concat();
+        let key = own(call, key);
         let Ok(value) = session.value(&key) else {
             return Interpreted::Failed(b"not told".to_vec());
         };
@@ -146,7 +151,7 @@ impl Interpret for Shop {
             }
             Some(b"tells") => {
                 session.ran(text.parse().unwrap_or(0), Lines::NONE);
-                session.write(WriteBatch::new().put(b"app/shop/n".to_vec(), b"1".to_vec()));
+                session.write(WriteBatch::new().put(own(call, b"n"), b"1".to_vec()));
                 return Interpreted::Replied(format!("{:?}", call.caller()).into_bytes());
             }
             Some(b"adds") => return adds(call, session),
@@ -177,11 +182,11 @@ impl Interpret for Shop {
             }
             _ => {
                 let said = call.args().join(&b' ');
-                let count = session.value(b"app/shop/count").ok().flatten();
+                let count = session.value(&own(call, b"count")).ok().flatten();
                 let notes = count.map_or(1, |count| count.len().saturating_add(1));
                 let batch = WriteBatch::new()
-                    .put(b"app/shop/said".to_vec(), said)
-                    .put(b"app/shop/count".to_vec(), vec![b'.'; notes]);
+                    .put(own(call, b"said"), said)
+                    .put(own(call, b"count"), vec![b'.'; notes]);
                 session.write(batch);
                 return Interpreted::Replied(Vec::new());
             }
@@ -191,10 +196,12 @@ impl Interpret for Shop {
         Interpreted::Replied(Vec::new())
     }
 
-    /// The body `asks anew` says that its values under `m` changed once.
+    /// The bodies `asks anew` and `asks for good` say that their values under `m`
+    /// changed once, the latter without a way back.
     fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
         let says = match body.bytes() {
             ANEW => "map 6d 1 2",
+            FOR_GOOD => "map 6d 1 2!",
             _ => "",
         };
         says.parse().map_err(|bad: BadFormats| bad.to_string())
@@ -253,6 +260,9 @@ pub(crate) fn called(procedure: &str, arg: &str) -> Command {
 
 /// The body of a version of the app whose data changed its format.
 pub(crate) const ANEW: &[u8] = b"asks anew";
+
+/// The body of an app that cannot write the first format.
+pub(crate) const FOR_GOOD: &[u8] = b"asks for good";
 
 /// Installs the app.
 pub(crate) fn install() -> Command {

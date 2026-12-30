@@ -2,7 +2,7 @@
 //! that a shard holds, as [`Call::Parting`](crate::remote::Call::Parting).
 //!
 //! ```text
-//! asked = 1 app | count u32 | digest*  |  2 digest
+//! asked = 1 (0 | 1 app) | count u32 | digest*  |  2 digest
 //! told  = 1 count u32 | lacked*  |  2 0  |  2 1 packed
 //! ```
 
@@ -21,13 +21,14 @@ const HELD: u8 = 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Parting {
-    /// Which of the parts of these digests, in their order in the next
-    /// version of an app, the shard does not hold: a [`Parted::Lacking`]. It
-    /// is asked before a body is sent, and those alone are sent.
+    /// Which of the parts of these digests the shard does not hold: a
+    /// [`Parted::Lacking`]. It is asked before a body is sent, and those alone
+    /// are sent.
     Lacking {
-        /// The app.
-        app: AppName,
-        /// The parts of its next version.
+        /// The app whose next version they make, in their order, if they are
+        /// to be packed over those of the version before.
+        app: Option<AppName>,
+        /// The parts.
         parts: Vec<Digest>,
     },
     /// The part of this digest, packed as the shard holds it, to pack
@@ -42,7 +43,10 @@ impl Parting {
         match self {
             Self::Lacking { app, parts } => {
                 out.push(LACKING);
-                put_bytes(out, app.as_str().as_bytes())?;
+                out.push(u8::from(app.is_some()));
+                if let Some(app) = app {
+                    put_bytes(out, app.as_str().as_bytes())?;
+                }
                 put_count(out, parts.len())?;
                 for part in parts {
                     part.encode(out);
@@ -60,7 +64,11 @@ impl Parting {
     pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             LACKING => {
-                let app = spelled(reader)?;
+                let app = match reader.read::<u8>()? {
+                    0 => None,
+                    1 => Some(spelled(reader)?),
+                    other => return Err(DecodeError::Tag(other)),
+                };
                 let parts = read_all(reader, Digest::decode)?;
                 Ok(Self::Lacking { app, parts })
             }

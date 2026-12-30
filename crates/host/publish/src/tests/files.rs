@@ -5,7 +5,7 @@ use std::path::Path;
 use oleaph_deploy::{Bucket, Built, Contents as List, Families};
 use oleaph_jobs::Errand;
 use oleaph_objects::{Listing, Store};
-use oleaph_storage::Edition;
+use oleaph_storage::{Debut, Edition};
 use sha2::{Digest as _, Sha256};
 use tempfile::TempDir;
 
@@ -168,7 +168,7 @@ async fn a_job_puts_a_version_with_its_files() {
     // One that some people get first comes as one to be tried.
     *entrance.book.comes.lock() = Ok(placed());
     let plan: Plan = "5% 1h, 50% 1h".parse().unwrap();
-    let _slow = put(&next, Wanted::by(plan.clone())).await;
+    let _slow = put(&next, Wanted::live(Spread::Gradually(plan.clone()))).await;
     let plans: Vec<_> = {
         let published = entrance.book.published.lock();
         published
@@ -178,13 +178,25 @@ async fn a_job_puts_a_version_with_its_files() {
     };
     assert_eq!(plans.last(), Some(&Some(plan)));
     assert!(plans.iter().rev().skip(1).all(Option::is_none), "{plans:?}");
+
+    // One with no way back says the format that it leaves.
+    *entrance.book.comes.lock() = Ok(placed());
+    let _one_way = put(&next, Wanted::live(Spread::Leaving(Format::new(4)))).await;
+    let leaves = format!("{:?}", Debut::Leaving(Format::new(4)));
+    let said: Vec<_> = {
+        let published = entrance.book.published.lock();
+        let one = |one| format!("{one:?}").contains(&leaves);
+        published.iter().map(one).collect()
+    };
+    assert_eq!(said.last(), Some(&true));
+    assert!(!said.iter().rev().skip(1).any(|leaving| *leaving));
 }
 
 #[tokio::test]
 async fn everybody_gets_the_first_version_a_job_puts_at_once() {
     let entrance = entrance();
     let wire = Wire::of(&entrance);
-    let gradually = Wanted::by("5% 1h, 50% 1h".parse().unwrap());
+    let gradually = Wanted::live(Spread::Gradually("5% 1h, 50% 1h".parse().unwrap()));
     let first = build("one", &script("let a = 1"), "site");
     let (app, courier) = (shop(), job(&wire, "starts"));
     let put = courier.put(&first.1, (&app, gradually), errand());

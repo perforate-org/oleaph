@@ -88,6 +88,7 @@ pub(super) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Publish(_)
+        | Call::Within(..)
         | Call::Run(_)
         | Call::Rehearse(_)
         | Call::Share(_)

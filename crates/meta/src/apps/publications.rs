@@ -269,21 +269,21 @@ impl Admission {
         self,
         consignment: Consignment,
     ) -> std::result::Result<Publication, Inadmissible> {
-        let is_it = |debut, body: &[u8]| {
+        let is_it = |is_live, body: &[u8]| {
             consignment.is_of(&self.app)
-                && consignment.debut() == debut
+                && consignment.debut().is_live() == is_live
                 && consignment.body().bytes() == body
         };
         let deed = match self.asked {
-            Asked::Version { turn, debut, body } if is_it(debut, &body) => {
+            Asked::Version { turn, debut, body } if is_it(debut.is_live(), &body) => {
                 Deed::Version { turn, consignment }
             }
-            Asked::Rollout { turn, plan, body } if is_it(Debut::Trial, &body) => Deed::Rollout {
+            Asked::Rollout { turn, plan, body } if is_it(false, &body) => Deed::Rollout {
                 turn,
                 plan,
                 consignment,
             },
-            Asked::StandIn { number, body } if is_it(Debut::Live, &body) => Deed::StandIn {
+            Asked::StandIn { number, body } if is_it(true, &body) => Deed::StandIn {
                 number,
                 consignment,
             },
@@ -578,7 +578,7 @@ pub(crate) fn redeem<'a>(
     }
     match &publication.deed {
         Deed::Version { turn, consignment }
-            if consignment.debut() == Debut::Live && standing.turn != *turn =>
+            if consignment.debut().is_live() && standing.turn != *turn =>
         {
             Ok(Due::Settled(Published::Overtaken(standing.turn)))
         }

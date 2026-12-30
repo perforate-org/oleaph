@@ -24,6 +24,7 @@ use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use crate::catalog::index::entry::Stretch;
 use crate::plan::Step;
 use crate::row::Row;
+use crate::run::facts::afar::Afar;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf, Scored, Scoring};
 use crate::run::group::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
@@ -273,6 +274,7 @@ impl<G: Parted> Trip<'_, G> {
         let wanted = Wanted::by(after.unwrap_or_default());
         let mut at_once = wanted.at_once();
         let mut done = Kept::new(wanted);
+        let mut afar = Afar::default();
         while let [_, ..] = ahead.as_slice() {
             if done.is_met() {
                 break;
@@ -285,8 +287,9 @@ impl<G: Parted> Trip<'_, G> {
             sorted.wanting = wanting.split_off(at_once.get().min(wanting.len()));
             if !wanting.is_empty() {
                 at_once = at_once.saturating_add(at_once.get());
-                let mut carried = self.carry(wanting).await?;
+                let mut carried = self.carry(wanting, &afar).await?;
                 heard(run, &mut carried)?;
+                afar.extend(carried.take_afar());
                 sorted.add(carried);
             }
             done.add(sorted.done)?;
@@ -305,9 +308,18 @@ impl<G: Parted> Trip<'_, G> {
     }
 
     /// Where the parts of the graph take `wanting`: some of them further,
-    /// or they would be sent for good.
-    async fn carry(&self, wanting: Vec<(Vgp, Placed)>) -> Result<Carried, Broken<G::Error>> {
-        let fragment = Fragment::new(self.spread.asked.clone(), self.list.clone(), wanting);
+    /// or they would be sent for good. They hear what is known `afar`.
+    async fn carry(
+        &self,
+        wanting: Vec<(Vgp, Placed)>,
+        afar: &Afar,
+    ) -> Result<Carried, Broken<G::Error>> {
+        let fragment = Fragment::new(
+            self.spread.asked.clone(),
+            self.list.clone(),
+            wanting,
+            afar.clone(),
+        );
         let sent = fragment.mark();
         let carried = self
             .spread

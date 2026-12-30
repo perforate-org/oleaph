@@ -133,7 +133,11 @@ s4 rewrites
 
 - **To go back**, use `switch` or `rollback` as [below](#try-a-version-and-go-back). If the data is
   already in a format that the older version cannot read, the shards first rewrite it with `down`, and
-  then change the version. Without `down` there is no way back.
+  then change the version.
+- **Without `down` there is no way back**: the new version cannot write what the one before reads. So
+  installing it is refused at first, with a reason that names the format the data would leave. To go
+  on all the same, name that format: `oleaph deploy shop --leaving 1`, or
+  `install <space> <app> <file> leaving 1` at the console. The number holds for this change alone.
 - **When a migration throws**, that shard stops rewriting and `migrations` tells the key and the
   reason. The app keeps running. Install a version that handles the value, and it goes on.
 - **A version that cannot read all the data is refused**, for example one that lacks a migration. Remove
@@ -143,7 +147,8 @@ s4 rewrites
   parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
   `place.of` tells `each` which part a value is of, for example `["lobby"]`.
 - What `each` writes must be on the shard of the value, as keys of the same plot are.
-- Migrations change the app's own keys, not the vertices and edges of a graph.
+- Migrations change maps, sets and cells. What a journal, a queue or a volume holds stays as it was
+  written, and so do the vertices and edges of a graph: have the new version read both forms.
 
 ## Deploy a site
 
@@ -548,6 +553,12 @@ people failed so far: 1 with it, 9 with the other
 At the console of a `cft` space it is `rollout <space> <app> …`. One version can be on its way at a
 time: another one takes its place.
 
+The people with the old version and those with the new one use the same data, so the new one must
+write it as the old one reads it until everybody has it. A version whose
+[migrations](#change-the-data-an-app-keeps) lack `down` cannot, and is refused here. Give it to
+everybody at once with `--leaving`. The data goes on to the new format once everybody has the new
+version.
+
 ### In the shadow
 
 While a plan is at `shadow`, which can only be its first step, everybody gets the old version. Once
@@ -607,6 +618,9 @@ there. Bring the version with `--preview`, and start it with `begin`.
   believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
 - When one shard goes back, the others follow within seconds, also those that gave the version to
   everybody already.
+- When the new version has a [migration](#change-the-data-an-app-keeps), a shard writes the new
+  format only once every shard gave the version to everybody. Until then the version before can read
+  all that is written.
 - What a controller says, such as `next` or `abort`, goes to every shard in turn. Say it again if a
   shard did not answer. `rollout` tells how far the hindmost shard is.
 
@@ -707,8 +721,28 @@ Astro adapter says so of files whose names hold their hash.
 
 ### Read its logs
 
-Every node keeps what the calls it ran printed, and how each ended: with `console.log` in JavaScript,
-with `println!` and `eprintln!` in Rust. `oleaph logs` asks all of them, as a controller of the space:
+Every node keeps what the calls it ran said, and how each ended. An app says it at one of four levels:
+
+```js
+console.debug("asked for the cart");
+console.log("paying order", 71); // or console.info
+console.warn({ message: "sold out", user: 5, left: 0 });
+console.error(new Error("card declined"));
+```
+
+```rust
+use oleaph_procedure::log::{debug, error, info, warn};
+
+debug!("asked for the cart");
+info!("paying order {}", 71);
+warn!(user = 5, left = 0; "sold out"); // a line of JSON, as above
+error!("card declined");
+```
+
+What an app prints on its standard output counts as `info`, and on its standard error as `error`.
+Saying something costs a call a unit of fuel for each byte.
+
+`oleaph logs` asks every node, as a controller of the space:
 
 ```sh
 oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since 1h
@@ -782,6 +816,8 @@ connection closed is not signed: treat it as a hint.
   and runs the call again, so no node in between is trusted.
 - A message to an app on another shard carries a proof that the sending committee sent it, and the
   receiving shard runs it once.
+
+The apps of a space that shares its shard with others [can do less](shared-shards.md#run-apps).
 
 ## Call out over HTTP
 

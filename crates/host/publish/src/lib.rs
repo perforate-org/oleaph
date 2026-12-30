@@ -67,7 +67,7 @@
 //! | 404 | the space has no such publisher, or its apps are its own shards' to install; or there is no such file |
 //! | 405 | another method |
 //! | 408 | the body stopped coming |
-//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of; or the app has as many stand-ins as it may, or another app has the name of one; or the file that a form is of is not there |
+//! | 409 | the live version changed since the turn that the job named, or there is no app yet to try a version of; or the app has as many stand-ins as it may, or another app has the name of one; or the file that a form is of is not there; or the version cannot run on the data that the app keeps |
 //! | 413 | the body is longer than any version |
 //! | 422 | the space takes no such version, or the file is not what its key says |
 //! | 502 | the CI service does not list its keys |
@@ -102,7 +102,7 @@ use oleaph_rollout::Plan;
 use oleaph_storage::Debut;
 
 use crate::answer::Answer;
-pub use crate::courier::{Courier, Line, Pass, Unsent, Wanted};
+pub use crate::courier::{Courier, Line, Pass, Spread, Unsent, Wanted};
 use crate::files::Files;
 pub use crate::keys::{Keys, Pages, Unlisted, Web};
 pub use crate::ledger::{Came, Ledger, Unpublished, Warrant};

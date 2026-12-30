@@ -12,7 +12,7 @@
 /// - A controller signs the plan once, and tells each shard. A rollout has a
 ///   turn and a version. A shard begins one only if its turn is later than
 ///   that of any it had.
-/// - A member of a shard says three things of a rollout there, each in a
+/// - A member of a shard says four things of a rollout there, each in a
 ///   command that it signs. A ledger acts on what `FAULTS + 1` members say, so
 ///   that an honest one is among them.
 /// - `Onward`, of a step: that every other shard of the space has that step, or
@@ -22,6 +22,9 @@
 ///   not everybody has it.
 /// - `Elsewhere`: that another shard stopped it. The ledger stops it even once
 ///   everybody has it, and goes back to the version of before.
+/// - `All`: that everybody has the version in every other shard too. Once enough
+///   say so, nothing takes the shard back to the version before. So only from
+///   then on does the app write a format that the version before cannot read.
 /// - A member believes of another shard what that shard's committee certified,
 ///   however old that is. Asking its members until `FAULTS + 1` say alike does
 ///   as well: one of them is honest, so the ledger was so once.
@@ -60,6 +63,9 @@ module ledgers {
     | Underway({ step: int, ripe: bool, held: bool })
     // Everybody gets it, or got it until a controller chose another version.
     | Through
+    // So do all in every other shard: the app goes on to the format of the
+    // version.
+    | Everywhere
     // Nobody gets it any more.
     | Stopped
 
@@ -67,7 +73,7 @@ module ledgers {
   /// last rollout and how far it is, and what its members said of it.
   type Ledger = {
     live: str, before: str, last: Id, phase: Phase,
-    onward: Set[str], failing: Set[str], elsewhere: Set[str],
+    onward: Set[str], failing: Set[str], elsewhere: Set[str], everywhere: Set[str],
   }
 
   /// What a controller signs, for every shard.
@@ -84,6 +90,7 @@ module ledgers {
     | Onward(int)
     | Failing
     | Elsewhere
+    | All
 
   /// What a member of a shard signs.
   type Word = { shard: str, member: str, id: Id, say: Say }
@@ -125,6 +132,7 @@ module ledgers {
       | Never => false
       | Underway(u) => u.step >= step
       | Through => true
+      | Everywhere => true
       | Stopped => false
     },
   }
@@ -140,7 +148,7 @@ module ledgers {
   pure def enough(said: Set[str]): bool = said.size() > FAULTS
 
   pure def unsaid(ledger: Ledger): Ledger =
-    { ...ledger, onward: Set(), failing: Set(), elsewhere: Set() }
+    { ...ledger, onward: Set(), failing: Set(), elsewhere: Set(), everywhere: Set() }
 
   /// `ledger` once its rollout is stopped. One that everybody has goes back to
   /// the version of before, unless a controller chose another since.
@@ -256,6 +264,10 @@ module ledgers {
             isUnderway(here) or here.phase == Through,
             becomes(word.shard, { ...here, elsewhere: here.elsewhere.union(by) }),
           }
+        | All => all {
+            here.phase == Through,
+            becomes(word.shard, { ...here, everywhere: here.everywhere.union(by) }),
+          }
       },
       quietly,
     }
@@ -279,6 +291,10 @@ module ledgers {
               certified.get(o).exists(l => reached(l, here.last, u.step))),
           })),
           stops' = stops, ended' = ended,
+        }
+      | Through => all {
+          enough(here.everywhere),
+          becomes(s, unsaid({ ...here, phase: Everywhere })), quietly,
         }
       | _ => all { false, becomes(s, here), quietly }
     }
@@ -371,6 +387,17 @@ module ledgers {
     }
   }
 
+  /// An honest member finds that every shard gave it to everybody.
+  action conclude(s: str, m: str): bool = {
+    val here = ledgers.get(s)
+    all {
+      here.phase == Through,
+      Shards.exclude(Set(s)).forall(o =>
+        certified.get(o).exists(l => l.last == here.last and l.phase == Through)),
+      say({ shard: s, member: m, id: here.last, say: All }),
+    }
+  }
+
   // ------------------------------------------------------------------
   // Runs
   // ------------------------------------------------------------------
@@ -379,7 +406,7 @@ module ledgers {
   action from(body: str): bool = {
     val first = {
       live: body, before: body, last: { turn: 0, body: body }, phase: Never,
-      onward: Set(), failing: Set(), elsewhere: Set(),
+      onward: Set(), failing: Set(), elsewhere: Set(), everywhere: Set(),
     }
     all {
       ledgers' = Shards.mapBy(_ => first),
@@ -419,12 +446,13 @@ module ledgers {
     complain(s, m),
     agree(s, m),
     hear(s, m, other),
+    conclude(s, m),
   }
 
   /// A liar says anything of the rollout.
   action lie(s: str): bool = {
     nondet m = Liars.oneOf()
-    nondet it = 0.to(STEPS - 1).map(n => Onward(n)).union(Set(Failing, Elsewhere)).oneOf()
+    nondet it = 0.to(STEPS - 1).map(n => Onward(n)).union(Set(Failing, Elsewhere, All)).oneOf()
     say({ shard: s, member: m, id: ledgers.get(s).last, say: it })
   }
 
@@ -455,6 +483,7 @@ module ledgers {
       { nondet word = words.oneOf() count(word) },
       act(s),
       agree(s, m),
+      conclude(s, m),
     }
   }
 
@@ -499,13 +528,29 @@ module ledgers {
       Shards.exclude(Set(s)).exists(o => certified.get(o).exists(l => gaveUp(l, here.last)))
   })
 
-  val safety: bool = and { over, grounded, careful, settled, told }
+  //= docs/apps.md#in-a-bft-space
+  //# a shard writes the new format
+  //# only once every shard gave the version to everybody.
+  /// An app writes what only the version reads once nothing takes any shard
+  /// back to the version before: everybody has it in every shard, and none
+  /// stopped it or will.
+  val lasting: bool = Shards.forall(s => {
+    val here = ledgers.get(s)
+    here.phase == Everywhere implies and {
+      Shards.forall(o => certified.get(o).exists(l => l.last == here.last and l.phase == Through)),
+      not(stops.exists(stop => stop.id == here.last)),
+    }
+  })
+
+  val safety: bool = and { over, grounded, careful, settled, told, lasting }
 
   // Witnesses: a simulation finds a state where each is false.
 
   /// No version gets to everybody in every shard.
   val neverThrough: bool = not(Shards.forall(s =>
     ledgers.get(s).phase == Through and ledgers.get(s).last.turn > 0))
+  /// No shard learns that a version is everywhere.
+  val neverEverywhere: bool = not(Shards.exists(s => ledgers.get(s).phase == Everywhere))
   /// No shard stops one because its members said so.
   val neverStopped: bool = stops.forall(stop => stop.why == ByOrder)
 }
@@ -551,6 +596,36 @@ module four {
       .then(all { assert(safety and ledgers.get("s").live == "x"), onward("s", 1) })
       .then(onward("t", 1))
       .expect(safety and Shards.forall(s => ledgers.get(s).live == "y"))
+
+  /// `m` finds that all have it in every shard, and is counted by `s`.
+  run concluded(s: str, m: str): bool =
+    conclude(s, m).then(count({ shard: s, member: m, id: ledgers.get(s).last, say: All }))
+
+  /// Both shards gave it to everybody.
+  run bothThrough: bool =
+    from("x").then(both(Begin(y1))).then(onward("s", 0)).then(onward("t", 0))
+      .then(onward("s", 1)).then(onward("t", 1))
+
+  /// Once all have it everywhere, the app goes on to its format in each shard.
+  run anAppGoesOnToTheFormatTest =
+    bothThrough
+      .then(concluded("s", "a")).then(concluded("s", "b")).then(act("s"))
+      .then(concluded("t", "a")).then(concluded("t", "b")).then(act("t"))
+      .expect(safety and Shards.forall(s =>
+        ledgers.get(s).phase == Everywhere and ledgers.get(s).live == "y"))
+
+  /// Not while another shard may stop it still, nor by the word of a liar.
+  run anotherShardMayStopItTest =
+    from("x").then(both(Begin(y1))).then(onward("s", 0)).then(onward("t", 0))
+      .then(onward("s", 1)).then(conclude("s", "a"))
+      .fail()
+  run aLiarConcludesNothingTest = bothThrough.then(counted("s", "d", All)).then(act("s")).fail()
+
+  /// Nothing that a member says takes it back after that.
+  run noWayBackTest =
+    bothThrough.then(concluded("s", "a")).then(concluded("s", "b")).then(act("s"))
+      .then(counted("s", "d", Elsewhere))
+      .fail()
 
   /// The time of a step alone takes nobody on, nor do words alone.
   run theTimeAloneTest = from("x").then(both(Begin(y1))).then(ripen("s")).then(act("s")).fail()

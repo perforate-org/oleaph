@@ -22,6 +22,7 @@ use std::io::{self, Write};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::across::Deadline;
+use crate::span::Prefix;
 
 const LASTING: u8 = 0;
 const UNTIL: u8 = 1;
@@ -159,6 +160,16 @@ pub struct Parcel {
 }
 
 impl Parcel {
+    /// The same, with the keys of `area` as the area knows them; `None` when
+    /// it holds a key of another.
+    #[must_use]
+    pub fn known_in(self, area: &Prefix) -> Option<Self> {
+        let entries = self
+            .into_stored()
+            .map(|(key, stored)| Some((area.strip(&key)?.to_vec(), stored)));
+        Self::of(entries.collect::<Option<_>>()?)
+    }
+
     /// Its first key.
     #[must_use]
     pub fn first(&self) -> &[u8] {
