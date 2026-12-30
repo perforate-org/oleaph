@@ -11,7 +11,7 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Moment, Shards, Snapshot, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Query,
-    Refused, Sequence, Shape, SystemQuery, Unfit, Value, Viewed, tell,
+    Refused, Sequence, Shape, SystemQuery, Text, Unfit, Value, Viewed, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_meta::Assurance;
@@ -24,9 +24,9 @@ use super::sight::{Sight, When};
 use crate::asker::{Asker, Asking};
 use crate::catalogs::{self, Catalogs};
 use crate::grants::{Ungranted, standing};
-use crate::known::Known;
 use crate::numbers::Numbering;
-use crate::sent::Asked;
+use crate::queries::known::{Counted, Known};
+use crate::sent::{Asked, Counting};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -65,6 +65,16 @@ impl<'shards, S: Shards> Access<'shards, S> {
     /// Where the spaces are.
     pub(super) const fn shards(&self) -> &'shards S {
         self.shards
+    }
+
+    /// Counts the query `text` of `space`, which is asked from now on.
+    pub(crate) fn begin(&self, space: SpaceId, text: &Text) -> Counted {
+        self.known.begin(space, text)
+    }
+
+    /// Where what is asked here is counted.
+    pub(super) fn counting(&self) -> Counting {
+        self.known.counting_at()
     }
 
     /// Who asks.

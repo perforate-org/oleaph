@@ -7,14 +7,17 @@ use std::time::Duration;
 
 use futures_util::future::join_all;
 use oleaph_client::{Call, Error, Reply, Shards, Snapshot};
+use oleaph_logs::{Limits, Logs};
 use oleaph_meta::Assurance;
 use oleaph_query::{Answer, Broken, Denial, Known, Queries, Statement, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::Cluster;
+use oleaph_statements::Statements;
 use oleaph_storage::{Deadline, Delivery, TxnId};
 use openraft_rt_sim::SimRuntime;
 
+use crate::counted::counted;
 use crate::granted::written;
 use crate::graph::{HERE, cluster};
 use crate::statements::crowd;
@@ -52,12 +55,12 @@ impl Way {
 /// it.
 struct Led<'cluster> {
     cluster: &'cluster Cluster,
-    /// What the nodes know when they run queries.
-    known: Arc<Known>,
     way: Way,
     assurance: Option<Assurance>,
     /// How many calls the clients made.
     calls: AtomicUsize,
+    /// What the nodes that run queries know, and count.
+    known: Arc<Known>,
     /// The queries that were on their way for too long.
     late: Mutex<Vec<Vec<u8>>>,
 }
@@ -66,10 +69,10 @@ impl<'cluster> Led<'cluster> {
     fn new(cluster: &'cluster Cluster, way: Way) -> Self {
         Self {
             cluster,
-            known: Arc::new(Known::nothing()),
             way,
             assurance: cluster.assurance(HERE),
             calls: AtomicUsize::new(0),
+            known: Arc::new(Known::nothing()),
             late: Mutex::new(Vec::new()),
         }
     }
@@ -94,6 +97,32 @@ impl<'cluster> Led<'cluster> {
             .run_sent(queries)
             .await
     }
+}
+
+#[test]
+fn a_change_that_is_sent_is_counted_where_it_is_asked_if_that_is_a_node() {
+    SimRuntime::with_seed(97).block_on(async {
+        let cluster = cluster(97).await;
+        let [near, far] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let [near, far] = [near, far].map(|dir| {
+            let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+            (Arc::new(Statements::open(dir.path(), &logs).unwrap()), dir)
+        });
+        let led = Led {
+            known: Arc::new(Known::counting(Arc::clone(&far.0))),
+            ..Led::new(&cluster, Way::Clear)
+        };
+        let counts =
+            || [&near.0, &far.0].map(|of| counted(of).values().map(|(n, _)| n).sum::<u64>());
+        assert_eq!(counts(), [0, 0]);
+        let _done = led.gql("INSERT (:Person)").await.unwrap();
+        assert_eq!(counts(), [0, 1], "a program asked it");
+        let known = Arc::new(Known::counting(Arc::clone(&near.0)));
+        let asker = Queries::knowing(&led, known);
+        let none = BTreeMap::new();
+        let _also = asker.gql(HERE, "INSERT (:Person)", &none).await.unwrap();
+        assert_eq!(counts(), [1, 1], "a node asked it");
+    });
 }
 
 impl Shards for Led<'_> {

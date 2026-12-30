@@ -4,12 +4,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use oleaph_client::{Basis, Shards};
-use oleaph_gql::{Catalog, Text};
+use oleaph_gql::{Answer, Catalog, Shape, Text};
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
+use oleaph_statements::{Asked, Ended, Language, Statements};
 use oleaph_storage::Deadline;
 
 use crate::numbers::{Numbering, Numbers};
+use crate::sent::Counting;
+use crate::{State, Unanswered};
 
 /// How many statements are known to have been looked at, at most.
 const MOST_SHAPED: usize = 4096;
@@ -29,6 +32,8 @@ pub struct Known {
     shaped: Mutex<BTreeSet<(SpaceId, String)>>,
     /// The numbers for new rows that were taken already.
     numbers: Numbers,
+    /// Where what is asked is counted, if anywhere.
+    statements: Option<Arc<Statements>>,
 }
 
 impl Known {
@@ -40,7 +45,39 @@ impl Known {
             grants: Latest::nothing(),
             shaped: Mutex::new(BTreeSet::new()),
             numbers: Numbers::none(),
+            statements: None,
         }
+    }
+
+    /// Nothing is known yet, and all that is asked is counted in `statements`.
+    #[must_use]
+    pub fn counting(statements: Arc<Statements>) -> Self {
+        Self {
+            statements: Some(statements),
+            ..Self::nothing()
+        }
+    }
+
+    /// Where what is asked here is counted.
+    pub(crate) const fn counting_at(&self) -> Counting {
+        if self.statements.is_some() {
+            Counting::Asked
+        } else {
+            Counting::Run
+        }
+    }
+
+    /// `space` is asked `text`, from now on.
+    pub(crate) fn begin(&self, space: SpaceId, text: &Text) -> Counted {
+        let language = if text.is_sql() {
+            Language::Sql
+        } else {
+            Language::Gql
+        };
+        let asked = |statements: &Arc<Statements>| {
+            statements.begin(space.get().into(), (language, text.as_str()))
+        };
+        Counted(self.statements.as_ref().map(asked))
     }
 
     /// The graph of `basis`, on `shards`, which gives new rows their numbers.
@@ -91,6 +128,55 @@ impl Known {
             shaped.clear();
         }
         let _is_new = shaped.insert((space, text.as_str().to_owned()));
+    }
+}
+
+/// A query that is counted as it ends, if any is.
+#[must_use = "it is counted as it ends"]
+pub(crate) struct Counted(Option<Asked>);
+
+impl Counted {
+    /// It was answered with `answer`.
+    pub(crate) fn answered(self, answer: &Answer) {
+        if let Some(asked) = self.0 {
+            let rows = u64::try_from(answer.count()).unwrap_or(u64::MAX);
+            asked.end(Ended::Answered(rows));
+        }
+    }
+
+    /// It has no answer, and `error` says why.
+    pub(crate) fn unanswered(self, error: &Unanswered) {
+        if let Some(asked) = self.0 {
+            let state = State::from(error);
+            asked.end(if state == State::Syntax {
+                Ended::Refused
+            } else {
+                Ended::Failed(state.told().into())
+            });
+        }
+    }
+
+    /// It came to `answer`. One that is dropped was given up.
+    pub(crate) fn ended(self, answer: &Result<Answer, Unanswered>) {
+        match answer {
+            Ok(answer) => self.answered(answer),
+            Err(error) => self.unanswered(error),
+        }
+    }
+
+    /// It has `shape`, by which it is asked later, or is not to be asked.
+    pub(crate) fn shaped(self, shape: &Result<Shape, Unanswered>) {
+        match shape {
+            Ok(_) => self.forget(),
+            Err(error) => self.unanswered(error),
+        }
+    }
+
+    /// It did not run here in the end.
+    pub(crate) fn forget(self) {
+        if let Some(asked) = self.0 {
+            asked.forget();
+        }
     }
 }
 

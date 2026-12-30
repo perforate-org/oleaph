@@ -45,6 +45,7 @@ export { defineCell, TypedCell } from "./cell.ts";
 export { defineJournal, type JournalOptions, TypedJournal } from "./journal.ts";
 export { defineQueue, TypedQueue } from "./queue.ts";
 export { defineLimit, Limit, type Rate, type Taken } from "./limit.ts";
+export { type FuelRate, limitRequests, type RequestRate } from "./requests.ts";
 export { defineVolume, Volume } from "./volume.ts";
 export { defineType, type Defined } from "./structure.ts";
 export { Call, Failed } from "./call.ts";

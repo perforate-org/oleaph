@@ -22,6 +22,7 @@ oleaph-cow.workspace = true
 oleaph-hands.workspace = true
 oleaph-logs.workspace = true
 oleaph-metrics.workspace = true
+oleaph-rates.workspace = true
 oleaph-field.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-crypto.workspace = true

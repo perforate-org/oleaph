@@ -10,8 +10,14 @@
 /// The rules:
 ///
 /// - A controller signs the plan once, and tells each shard. A rollout has a
-///   turn and a version. A shard begins one only if its turn is later than
-///   that of any it had.
+///   turn, a version, and a base: the version that the others get meanwhile and
+///   that everybody goes back to. A shard begins one only if its turn is later
+///   than that of any it had, and gives the base to everybody first where the
+///   last one left it with another. So all go back to the same.
+/// - A controller may begin the next one while this one is on its way. A shard
+///   that has the next one says no more how this one ended there, but its base
+///   does: with the version of this one, everybody has that there, and with
+///   any other, this one is given up.
 /// - A member of a shard says four things of a rollout there, each in a
 ///   command that it signs. A ledger acts on what `FAULTS + 1` members say, so
 ///   that an honest one is among them.
@@ -51,8 +57,9 @@ module ledgers {
   // Types
   // ------------------------------------------------------------------
 
-  /// A rollout. Two controllers at once may give two the same turn.
-  type Id = { turn: int, body: str }
+  /// A rollout: its version, and the one that everybody goes back to. Two
+  /// controllers at once may give two the same turn.
+  type Id = { turn: int, body: str, base: str }
 
   /// How far a rollout is.
   type Phase =
@@ -69,10 +76,10 @@ module ledgers {
     // Nobody gets it any more.
     | Stopped
 
-  /// The ledger of a shard: the version for everybody, the one before it, the
-  /// last rollout and how far it is, and what its members said of it.
+  /// The ledger of a shard: the version for everybody, the last rollout and
+  /// how far it is, and what its members said of it.
   type Ledger = {
-    live: str, before: str, last: Id, phase: Phase,
+    live: str, last: Id, phase: Phase,
     onward: Set[str], failing: Set[str], elsewhere: Set[str], everywhere: Set[str],
   }
 
@@ -113,32 +120,54 @@ module ledgers {
   /// Ghosts: which rollouts failed people, by a shard and a member that saw
   /// it; steps taken without an order, and whether every other shard had
   /// the one before, and its time was over, and nobody held it; and which
-  /// rollouts were stopped, where and why.
+  /// rollouts were stopped, where and why, and whether each shard had given the
+  /// version to everybody by then, and none had stopped it.
   var saw: Set[{ shard: str, member: str, id: Id }]
   var alone: Set[{ shard: str, id: Id, step: int, tried: bool, ripe: bool, held: bool }]
-  var stops: Set[{ shard: str, id: Id, why: Reason }]
+  var stops: Set[{ shard: str, id: Id, why: Reason, late: bool }]
   /// Ghost: the rollouts that a controller stopped somewhere, or ended by choosing
   /// another version.
   var ended: Set[Id]
+  /// Ghost: the rollouts whose version everybody had in some shard when a
+  /// controller began the next one there from another version.
+  var left: Set[Id]
 
   // ------------------------------------------------------------------
   // What a ledger says of a rollout
   // ------------------------------------------------------------------
 
+  /// Whether `ledger` has a rollout later than `id`.
+  pure def isPast(ledger: Ledger, id: Id): bool = ledger.last.turn > id.turn
+
+  /// Whether `ledger` has a later one that set out from the version of `id`.
+  pure def wentOnFrom(ledger: Ledger, id: Id): bool =
+    isPast(ledger, id) and ledger.last.base == id.body
+
   /// Whether `ledger` has step `step` of `id`, or is past it.
-  pure def reached(ledger: Ledger, id: Id, step: int): bool = and {
-    ledger.last == id,
-    match ledger.phase {
-      | Never => false
-      | Underway(u) => u.step >= step
-      | Through => true
-      | Everywhere => true
-      | Stopped => false
+  pure def reached(ledger: Ledger, id: Id, step: int): bool = or {
+    wentOnFrom(ledger, id),
+    and {
+      ledger.last == id,
+      match ledger.phase {
+        | Never => false
+        | Underway(u) => u.step >= step
+        | Through => true
+        | Everywhere => true
+        | Stopped => false
+      },
     },
   }
 
+  /// Whether `ledger` gave the version of `id` to everybody.
+  pure def gaveToAll(ledger: Ledger, id: Id): bool =
+    wentOnFrom(ledger, id) or (ledger.last == id and ledger.phase == Through)
+
+  /// Whether `ledger` has a later one that set out from another version.
+  pure def leftIt(ledger: Ledger, id: Id): bool =
+    isPast(ledger, id) and ledger.last.base != id.body
+
   pure def gaveUp(ledger: Ledger, id: Id): bool =
-    ledger.last == id and ledger.phase == Stopped
+    leftIt(ledger, id) or (ledger.last == id and ledger.phase == Stopped)
 
   pure def isUnderway(ledger: Ledger): bool = match ledger.phase {
     | Underway(_) => true
@@ -151,9 +180,9 @@ module ledgers {
     { ...ledger, onward: Set(), failing: Set(), elsewhere: Set(), everywhere: Set() }
 
   /// `ledger` once its rollout is stopped. One that everybody has goes back to
-  /// the version of before, unless a controller chose another since.
+  /// the base, unless a controller chose another since.
   pure def stopped(ledger: Ledger): Ledger = {
-    val live = if (ledger.phase == Through and ledger.live == ledger.last.body) ledger.before
+    val live = if (ledger.phase == Through and ledger.live == ledger.last.body) ledger.last.base
       else ledger.live
     unsaid({ ...ledger, live: live, phase: Stopped })
   }
@@ -164,8 +193,17 @@ module ledgers {
       // What they said of the step is of no use any more; that it fails is.
       { ...ledger, onward: Set(), phase: Underway({ step: step + 1, ripe: false, held: held }) }
     else
-      { ...ledger, onward: Set(), failing: Set(), before: ledger.live, live: ledger.last.body,
-        phase: Through }
+      { ...ledger, onward: Set(), failing: Set(), live: ledger.last.body, phase: Through }
+
+  /// Whether `ledger`, where everybody has another version, may give `base` to
+  /// everybody to begin a rollout from: the last one is not over everywhere, and
+  /// `base` is where it ends either way. A version that a controller chose since
+  /// stays, and so does one that the app writes the format of.
+  pure def turnsTo(ledger: Ledger, base: str): bool = match ledger.phase {
+    | Underway(_) => base == ledger.last.body
+    | Through => ledger.live == ledger.last.body and base == ledger.last.base
+    | _ => false
+  }
 
   // ------------------------------------------------------------------
   // A ledger changes
@@ -178,13 +216,37 @@ module ledgers {
     orders' = orders, words' = words, saw' = saw,
   }
 
-  action quietly: bool = all { alone' = alone, stops' = stops, ended' = ended }
+  action quietly: bool = all { alone' = alone, stops' = stops, ended' = ended, left' = left }
+
+  /// The rollout of `s` stops there, for `why`.
+  action stopsFor(s: str, why: Reason): bool = {
+    val id = ledgers.get(s).last
+    val late = Shards.forall(o => and {
+      certified.get(o).exists(l => gaveToAll(l, id)),
+      not(certified.get(o).exists(l => l.last == id and l.phase == Stopped)),
+    })
+    stops' = stops.union(Set({ shard: s, id: id, why: why, late: late }))
+  }
 
   /// The rollout of `s` ends by an order.
   action endsBy(s: str): bool = all {
     alone' = alone,
-    stops' = stops.union(Set({ shard: s, id: ledgers.get(s).last, why: ByOrder })),
+    stopsFor(s, ByOrder),
     ended' = ended.union(Set(ledgers.get(s).last)),
+    left' = left,
+  }
+
+  /// The last rollout of `s` makes room for one with the base `base`.
+  action makesRoom(s: str, base: str): bool = {
+    val here = ledgers.get(s)
+    // Everybody has its version there from now on, or nobody had it any more.
+    if (base == here.last.body or Set(Never, Stopped).contains(here.phase)) quietly
+    else all {
+      alone' = alone,
+      stopsFor(s, ByOrder),
+      ended' = ended,
+      left' = if (isUnderway(here)) left else left.union(Set(here.last)),
+    }
   }
 
   /// The ledger of `s` applies `order`, if it is about what is still so.
@@ -195,14 +257,15 @@ module ledgers {
       match order {
         | Begin(id) => all {
             id.turn > here.last.turn,
-            becomes(s, unsaid({ ...here, last: id,
+            id.base == here.live or turnsTo(here, id.base),
+            becomes(s, unsaid({ ...here, live: id.base, last: id,
               phase: Underway({ step: 0, ripe: false, held: false }) })),
-            if (isUnderway(here)) endsBy(s) else quietly,
+            makesRoom(s, id.base),
           }
         | Now(body) => all {
             becomes(s, if (isUnderway(here))
-                { ...unsaid(here), before: here.live, live: body, phase: Stopped }
-              else { ...here, before: here.live, live: body }),
+                { ...unsaid(here), live: body, phase: Stopped }
+              else { ...here, live: body }),
             if (isUnderway(here)) endsBy(s) else quietly,
           }
         | Stop(id) => all {
@@ -279,8 +342,8 @@ module ledgers {
     val here = ledgers.get(s)
     if (enough(here.failing.union(here.elsewhere))) all {
       becomes(s, stopped(here)),
-      alone' = alone, ended' = ended,
-      stops' = stops.union(Set({ shard: s, id: here.last, why: ByWords })),
+      alone' = alone, ended' = ended, left' = left,
+      stopsFor(s, ByWords),
     } else match here.phase {
       | Underway(u) => all {
           u.ripe, not(u.held), enough(here.onward),
@@ -290,7 +353,7 @@ module ledgers {
             tried: Shards.exclude(Set(s)).forall(o =>
               certified.get(o).exists(l => reached(l, here.last, u.step))),
           })),
-          stops' = stops, ended' = ended,
+          stops' = stops, ended' = ended, left' = left,
         }
       | Through => all {
           enough(here.everywhere),
@@ -314,10 +377,15 @@ module ledgers {
   }
 
   /// A controller begins a rollout with the turn after the last that it was
-  /// told of by some shard.
+  /// told of by some shard, from the version that everybody has there, or
+  /// would go back to. The other shards may have come further meanwhile.
   action begin(asked: str, body: str): bool = {
-    val turn = ledgers.get(asked).last.turn + 1
-    all { turn <= TURNS, body != ledgers.get(asked).live, order(Begin({ turn: turn, body: body })) }
+    val here = ledgers.get(asked)
+    nondet base = Set(here.live, here.last.base).oneOf()
+    all {
+      here.last.turn < TURNS, body != base,
+      order(Begin({ turn: here.last.turn + 1, body: body, base: base })),
+    }
   }
 
   /// A controller who looks at the rollout of `s` wants something of it.
@@ -393,7 +461,7 @@ module ledgers {
     all {
       here.phase == Through,
       Shards.exclude(Set(s)).forall(o =>
-        certified.get(o).exists(l => l.last == here.last and l.phase == Through)),
+        certified.get(o).exists(l => gaveToAll(l, here.last))),
       say({ shard: s, member: m, id: here.last, say: All }),
     }
   }
@@ -405,14 +473,14 @@ module ledgers {
   /// Everybody gets `body`.
   action from(body: str): bool = {
     val first = {
-      live: body, before: body, last: { turn: 0, body: body }, phase: Never,
+      live: body, last: { turn: 0, body: body, base: body }, phase: Never,
       onward: Set(), failing: Set(), elsewhere: Set(), everywhere: Set(),
     }
     all {
       ledgers' = Shards.mapBy(_ => first),
       certified' = Shards.mapBy(_ => Set(first)),
       orders' = Set(), words' = Set(),
-      saw' = Set(), alone' = Set(), stops' = Set(), ended' = Set(),
+      saw' = Set(), alone' = Set(), stops' = Set(), ended' = Set(), left' = Set(),
     }
   }
 
@@ -500,9 +568,10 @@ module ledgers {
   //= docs/apps.md#in-a-bft-space
   //# A shard takes a step, or goes back, once `f + 1` of its members say so.
   /// The liars alone stop none: a member saw it fail people somewhere, or a
-  /// controller ended it somewhere.
+  /// controller ended it somewhere, or began a later one from another version.
   val grounded: bool = stops.forall(stop => or {
     ended.contains(stop.id),
+    Shards.exists(s => certified.get(s).exists(l => leftIt(l, stop.id))),
     saw.exists(sight => sight.id == stop.id and not(Liars.contains(sight.member))),
   })
 
@@ -512,37 +581,55 @@ module ledgers {
   /// before its time is over, or while a controller holds it.
   val careful: bool = alone.forall(a => a.tried and a.ripe and not(a.held))
 
-  /// Once each shard gave the version to everybody, none stops it: a member
-  /// that saw that need look no more.
-  val settled: bool = stops.forall(stop =>
-    Shards.exists(s => not(certified.get(s).exists(l =>
-      l.last == stop.id and l.phase == Through))))
+  /// Once each shard gave the version to everybody, none stops it, unless a
+  /// controller begins the next from another version: a member that saw that
+  /// need look no more.
+  val settled: bool = stops.forall(stop => not(stop.late) or left.contains(stop.id))
 
   //= docs/apps.md#in-a-bft-space
   //# also those that gave the version to everybody already
   /// Whoever gave it to everybody and has it still, while another stopped it,
-  /// has members who can say so.
+  /// has members who can say so: that one's ledger tells still, as it is now,
+  /// unless everybody has the version there after all.
   val told: bool = Shards.forall(s => {
     val here = ledgers.get(s)
-    (here.phase == Through and stops.exists(stop => stop.id == here.last)) implies
-      Shards.exclude(Set(s)).exists(o => certified.get(o).exists(l => gaveUp(l, here.last)))
+    here.phase == Through implies stops.filter(stop => stop.id == here.last).forall(stop => {
+      val there = ledgers.get(stop.shard)
+      gaveUp(there, here.last) or wentOnFrom(there, here.last)
+    })
+  })
+
+  //= docs/apps.md#in-a-bft-space
+  //# All go back to the same version, however far each was.
+  /// Shards that are as far with a rollout run the same version: its own once
+  /// everybody has it, and else its base, unless a controller chose another.
+  val alike: bool = Shards.forall(s => {
+    val here = ledgers.get(s)
+    match here.phase {
+      | Never => true
+      | Underway(_) => here.live == here.last.base
+      | Stopped => here.live == here.last.base or orders.contains(Now(here.live))
+      | Through => here.live == here.last.body or orders.contains(Now(here.live))
+      | Everywhere => here.live == here.last.body or orders.contains(Now(here.live))
+    }
   })
 
   //= docs/apps.md#in-a-bft-space
   //# a shard writes the new format
   //# only once every shard gave the version to everybody.
   /// An app writes what only the version reads once nothing takes any shard
-  /// back to the version before: everybody has it in every shard, and none
-  /// stopped it or will.
+  /// back to the version before: everybody has it in every shard, also where
+  /// it was stopped once, unless a controller begins the next from another.
   val lasting: bool = Shards.forall(s => {
     val here = ledgers.get(s)
     here.phase == Everywhere implies and {
-      Shards.forall(o => certified.get(o).exists(l => l.last == here.last and l.phase == Through)),
-      not(stops.exists(stop => stop.id == here.last)),
+      Shards.forall(o => certified.get(o).exists(l => gaveToAll(l, here.last))),
+      left.contains(here.last) or stops.filter(stop => stop.id == here.last).forall(stop =>
+        certified.get(stop.shard).exists(l => wentOnFrom(l, here.last))),
     }
   })
 
-  val safety: bool = and { over, grounded, careful, settled, told, lasting }
+  val safety: bool = and { over, grounded, careful, settled, told, alike, lasting }
 
   // Witnesses: a simulation finds a state where each is false.
 
@@ -561,7 +648,10 @@ module four {
     Members = Set("a", "b", "c", "d"), Liars = Set("d"), FAULTS = 1,
     STEPS = 2, TURNS = 2).*
 
-  pure val y1: Id = { turn: 1, body: "y" }
+  pure val y1: Id = { turn: 1, body: "y", base: "x" }
+  /// The next one, from the version of before `y1`, and from that of `y1`.
+  pure val z2: Id = { turn: 2, body: "z", base: "x" }
+  pure val z2FromY: Id = { turn: 2, body: "z", base: "y" }
 
   /// A controller has every shard do `it`.
   run both(it: Order): bool = order(it).then(obey("s", it)).then(obey("t", it))
@@ -690,6 +780,42 @@ module four {
       .then(heard("s", "a", "t")).then(heard("s", "b", "t")).then(act("s"))
       .expect(safety and ledgers.get("s").live == "z")
 
+  /// `s` gave it to everybody by itself, and `t` is a step behind, when a
+  /// controller begins the next one, which reaches `t` first.
+  run cutShort(later: Id): bool =
+    from("x").then(both(Begin(y1))).then(onward("s", 0)).then(onward("t", 0))
+      .then(onward("s", 1)).then(order(Begin(later))).then(obey("t", Begin(later)))
+
+  /// `s` learns that this one was given up, though `t` tells only of the next,
+  /// and goes back by itself.
+  run theNextCutsItShortTest =
+    cutShort(z2)
+      .then(all { assert(safety and ledgers.get("s").live == "y"), heard("s", "a", "t") })
+      .then(heard("s", "b", "t")).then(act("s"))
+      .expect(safety and Shards.forall(s => ledgers.get(s).live == "x"))
+
+  /// The next one reaches `s` before that, and is stopped: both run the same.
+  run bothGoBackToTheSameTest =
+    cutShort(z2).then(obey("s", Begin(z2)))
+      .then(all { assert(safety and ledgers.get("s").live == "x"), both(Stop(z2)) })
+      .expect(safety and Shards.forall(s => ledgers.get(s).live == "x"))
+
+  /// One that sets out from the version of this one has everybody get that.
+  run theNextGoesOnFromItTest =
+    cutShort(z2FromY)
+      .then(concluded("s", "a")).then(concluded("s", "b")).then(act("s"))
+      .expect(safety and ledgers.get("s").phase == Everywhere
+        and Shards.forall(s => ledgers.get(s).live == "y"))
+  run theNextGoesOnFromItAndNoneGoesBackTest =
+    cutShort(z2FromY).then(hear("s", "a", "t")).fail()
+
+  /// Once the app writes what the version before cannot read, none sets out
+  /// from that.
+  run noNextFromBeforeTheFormatTest =
+    bothThrough.then(concluded("s", "a")).then(concluded("s", "b")).then(act("s"))
+      .then(order(Begin(z2))).then(obey("s", Begin(z2)))
+      .fail()
+
   /// Once everybody has it in a shard, that it fails there is for a controller
   /// to act on: the other shards may look no more.
   run tooLateToFailTest =
@@ -703,18 +829,18 @@ module four {
   run aLateBeginTest =
     from("x").then(both(Begin(y1))).then(both(Stop(y1))).then(obey("s", Begin(y1))).fail()
 
-  /// A version for everybody at once ends it, also where the plan comes
-  /// later than that.
+  /// A version for everybody at once ends it, and a plan that comes later than
+  /// that begins nothing.
   run aVersionForAllEndsItTest =
     from("x").then(order(Begin(y1))).then(obey("s", Begin(y1))).then(both(Now("z")))
-      .then(obey("t", Begin(y1)))
-      .then(heard("t", "a", "s")).then(heard("t", "b", "s")).then(act("t"))
       .expect(safety and Shards.forall(s => ledgers.get(s).live == "z")
         and Shards.forall(s => not(isUnderway(ledgers.get(s)))))
+  run aPlanThatComesTooLateTest =
+    aVersionForAllEndsItTest.then(obey("t", Begin(y1))).fail()
 
   /// Two of the same turn hold each other, until one of a later turn comes.
   run twoAtOnceTest = {
-    val z1 = { turn: 1, body: "z" }
+    val z1 = { turn: 1, body: "z", base: "x" }
     from("x").then(order(Begin(y1))).then(order(Begin(z1)))
       .then(obey("s", Begin(y1))).then(obey("t", Begin(z1)))
       .then(ripen("s")).then(agree("s", "a"))

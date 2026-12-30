@@ -26,6 +26,13 @@ impl Asker {
         extensions.get().copied().unwrap_or_default()
     }
 
+    /// Where it comes from, if that is known: no more than that is to be
+    /// counted for this machine.
+    #[must_use]
+    pub const fn network(self) -> Option<Network> {
+        self.0
+    }
+
     /// Puts on record that it asked for something.
     pub(crate) fn asked(self) {
         Senders::here().count(self.0, Act::Request);
