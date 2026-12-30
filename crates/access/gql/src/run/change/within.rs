@@ -114,20 +114,18 @@ async fn owners<G: Graph>(
     carriers: Carriers,
     extent: Whereabouts,
 ) -> Result<BTreeSet<Owner>, Broken<G::Error>> {
-    match carriers {
+    let owners: BTreeSet<_> = match carriers {
         Carriers::Nodes(label) => {
             let vertices = vertices(known, label, extent).await?;
-            let (graph, facts) = known.parts();
-            let read = facts.look(graph, facts.unindexed(&vertices)).await?;
-            known.facts_mut().learn(read)?;
-            Ok(vertices.into_iter().map(Owner::Node).collect())
+            vertices.into_iter().map(Owner::Node).collect()
         }
         Carriers::Edges(label) | Carriers::EdgesAt(_, label) => {
             let edges = edges(known, label, extent).await?;
-            know(known, &edges).await?;
-            Ok(edges.into_iter().map(Owner::Edge).collect())
+            edges.into_iter().map(Owner::Edge).collect()
         }
-    }
+    };
+    know(known, owners.iter().copied()).await?;
+    Ok(owners)
 }
 
 /// The vertices that carry `label`.

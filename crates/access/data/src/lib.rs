@@ -47,7 +47,7 @@ pub use beside::{
     index_mark_key,
 };
 pub use error::{Malformed, TooLarge};
-pub use format::Format;
+pub use format::{BadFormat, Format};
 pub use formats::{BadFormats, Formats};
 pub use key::{Key, KeyPart, KeyReader, Raw};
 pub use map::{Map, Range};

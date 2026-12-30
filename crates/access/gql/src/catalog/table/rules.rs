@@ -425,6 +425,16 @@ where
     Record::of(whole).map(Some).map_err(is_large)
 }
 
+/// The properties that those of `tables` that are of `labels` compute.
+pub(crate) fn computes(tables: &Tables, labels: &BTreeSet<NodeLabel>) -> BTreeSet<PropertyId> {
+    let tables = labels
+        .iter()
+        .filter_map(|label| tables.get(Rows::Nodes(*label)));
+    let columns = tables.flat_map(|table| &table.columns);
+    let computed = columns.filter(|column| column.computed().is_some());
+    computed.map(|column| column.property).collect()
+}
+
 /// Nothing, unless one of the properties that something `said` to have is computed
 /// by one of the `tables` that `after` is in.
 pub(crate) fn unsaid(
