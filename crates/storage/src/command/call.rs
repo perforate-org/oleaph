@@ -24,7 +24,7 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
-use super::install::{Config, DaemonName, Edition, Editions, Shown};
+use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -941,6 +941,29 @@ impl Call {
         };
         let name = self.procedure_name().unwrap_or_default();
         (trigger, String::from_utf8_lossy(name).into_owned())
+    }
+
+    /// When whoever makes the call may ask again for what it asks of the app,
+    /// where that is one of its `pauses` at `now`. What the app does by itself
+    /// is not paused, nor what other apps ask of it: the shards make such
+    /// calls, of what somebody asked before.
+    ///
+    /// A procedure is asked for by its name, as over HTTP: with `GET` where it
+    /// may not write, or else with `POST`.
+    #[must_use]
+    pub fn paused(&self, pauses: &Pauses, now: Deadline) -> Option<Deadline> {
+        if self.is_by_shard() || self.duty().is_some() {
+            return None;
+        }
+        if let Some(incoming) = self.incoming() {
+            return pauses.until((incoming.method().as_str(), incoming.target()), now);
+        }
+        let method = match self.access {
+            Access::Read => Method::Get,
+            Access::Write => Method::Post,
+        };
+        let name = String::from_utf8_lossy(self.procedure_name()?);
+        pauses.until((method.as_str(), &name), now)
     }
 
     /// What the call and the moment `now` that it runs at draw: whoever runs

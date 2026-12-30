@@ -137,6 +137,7 @@ e6a332abb4528e2d crates/access/http/src/tests.rs a_signed_query_calls_as_its_sig
 d6785fc99b80204f crates/access/http/src/tests/hosted.rs a_version_tried_opens_no_websocket
 36998ef1a7597342 crates/access/http/src/tests/limited.rs a_caller_who_asks_too_often_is_turned_away_and_nobody_else
 b9d14ed6da7157af crates/access/http/src/tests/limited.rs a_websocket_ends_once_whoever_opened_it_has_no_fuel_left
+795c6915e1c1edfb crates/access/http/src/tests/limited.rs nobody_may_ask_for_what_is_paused_until_then
 73d38130b58eb98c crates/access/http/src/tests/numbered.rs an_answer_tells_the_number_that_the_call_was_given
 931530168defe182 crates/access/http/src/tests/objects.rs a_version_that_ran_before_still_has_its_files
 e1010edb149bc896 crates/access/http/src/tests/objects.rs an_object_goes_in_the_smallest_form_the_browser_reads
@@ -290,11 +291,11 @@ e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much
 fa94fc04cf8145bb crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
 837a0e4790c67a92 crates/meta/src/apps/data/tests.rs a_change_waits_for_the_version_that_some_people_get
 8c840219e22258d6 crates/meta/src/apps/data/tests.rs a_version_without_a_way_back_writes_its_format_at_once
-38881fe7507dc47e crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
+7879998142e28bdf crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
 0444498315402d9f crates/meta/src/apps/data/tests.rs some_people_get_first_what_writes_the_format_of_the_others
 91b4d2b27d599582 crates/meta/src/apps/data/tests.rs the_format_waits_for_every_shard
 b2df7921c4ada54b crates/meta/src/apps/history/tests.rs the_newest_changes_of_an_app_stay
-a8ca9f189b8247d9 crates/meta/src/apps/publications/tests.rs a_job_puts_its_version_once
+3ae60b2e4b8209a6 crates/meta/src/apps/publications/tests.rs a_job_puts_its_version_once
 6c88cbb691b73b5d crates/meta/src/apps/publications/tests.rs a_job_that_knew_of_fewer_changes_changes_nothing
 7fc16870a2a4789b crates/meta/src/apps/publications/tests.rs a_stand_in_is_set_up_as_its_app_is
 0e2bcc431c95d13d crates/meta/src/apps/publications/tests.rs an_app_has_so_many_stand_ins_at_once_and_each_for_so_long
@@ -306,7 +307,7 @@ bf07cbb92ac2065e crates/meta/src/apps/publishers.rs an_app_that_is_uninstalled_l
 5c040b8b9a318b46 crates/meta/src/apps/tests.rs an_app_over_its_limits_is_curbed_until_its_day_is_over
 f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_than_may_be_lost
 24e98963cc545252 crates/meta/src/nodes/keepers/tests.rs the_code_goes_by_how_many_keepers_there_are
-571d632b58f761c2 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
+d2562e5e5ffc7896 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
 0ad994a43512897c crates/meta/src/space/tenants.rs a_directory_that_tags_names_gives_each_owner_their_own
 e5d622a46cd22cfc crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
@@ -553,6 +554,7 @@ ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a
 07bfc82798e1bd43 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_job_puts_a_candidate_that_a_controller_makes_live
 644788a9984d6d6f crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_key_counts_once_a_quorum_saw_it_lately
 240f71b884fa2336 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_shard_registers_only_whom_it_can_take_at_their_word
+b810bad4090027b2 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs a_pause_is_told_with_who_asked_for_it
 ae6a669c3be6b3ba crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs the_newest_changes_are_told_until_the_app_goes
 07ffb02a171dbf21 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs it_is_set_up_with_the_config_of_the_app_itself
 a4cd7a742533e392 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/stand_ins.rs none_comes_back_before_all_that_it_kept_went
@@ -637,6 +639,8 @@ cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_lo
 d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_so_many
 3cf93df882ae1402 crates/storage/src/command/install/editions.rs those_it_ran_last_are_kept
 9606db5c91d267b4 crates/storage/src/command/install/editions.rs whatever_is_asked_keeps_few_and_none_twice
+1bc2b27ff6a52aae crates/storage/src/command/install/limits/pauses.rs one_ends_by_itself_and_of_two_about_the_same_the_last_counts
+e6089bacf31f2e74 crates/storage/src/command/install/limits/pauses.rs with_one_too_many_the_one_that_would_end_first_ends
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
 16f1c3cd310dc14b crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
@@ -651,8 +655,9 @@ de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_ch
 5ef959b5b3276b54 crates/storage/src/command/kept/running/tests/rewriting.rs a_version_that_lacks_a_format_kept_here_is_not_taken
 0ec731677876f5ec crates/storage/src/command/kept/running/tests/setup.rs a_setup_runs_once_before_any_call
 33b46a4e29de403d crates/storage/src/command/kept/running/tests/setup.rs a_setup_that_fails_leaves_nothing
-96e4853f9c56c431 crates/storage/src/command/kept/running/tests/web.rs a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads
+09e924e1761e1926 crates/storage/src/command/kept/running/tests/web.rs a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads
 68bfafc9ce13ba6a crates/storage/src/command/kept/shadow.rs some_requests_are_taken_to_be_tried_on
+5fe74dfae89a961b crates/storage/src/command/kept/tests.rs what_is_paused_is_not_done_for_those_who_ask_until_then
 7c7cc509240f3969 crates/storage/src/command/outcall/heard.rs a_turn_has_its_bytes
 b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed

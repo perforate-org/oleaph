@@ -125,6 +125,30 @@ fn an_area_s_settings_are_its_own() {
     assert_eq!(ask(&mut state, 3, of(&area)), called(2, "1234 ByShard"));
 }
 
+#[test]
+fn an_app_of_an_area_is_paused_there_alone() {
+    let mut state = having("given");
+    let [area, other] = areas();
+    let _too = install(&mut state, 2, within(&other, version("given")));
+    let pausing = format!("paused:/*@{}", u64::MAX);
+    let pause = Install::Pause {
+        app: shop(),
+        pausing: pausing.parse().unwrap(),
+    };
+    let _paused = install(&mut state, 3, within(&area, pause));
+    let pauses_in = |place| state.installed(place).unwrap().pauses_of(&shop());
+    assert_eq!(pauses_in(&area).at(Deadline::ZERO).count(), 1);
+    assert_eq!(pauses_in(&other).at(Deadline::ZERO).count(), 0);
+    let asked = [&area, &other].map(|place| ask(&mut state, 4, of(place)));
+    assert!(
+        matches!(
+            asked,
+            [Outcome::Aborted(Abort::Paused(_)), Outcome::Called { .. }]
+        ),
+        "{asked:?}"
+    );
+}
+
 //= docs/shared-shards.md#run-apps
 //# An app reads and writes the keys of its own space only.
 #[test]

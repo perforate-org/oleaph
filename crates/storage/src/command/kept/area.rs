@@ -24,7 +24,7 @@ use super::Procedures;
 use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install, Reads};
+use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install, Pauses, Reads};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -104,6 +104,12 @@ impl Installed {
     #[must_use]
     pub fn keeps(&self, key: &[u8]) -> bool {
         self.0.keeps(key)
+    }
+
+    /// What nobody may ask `app` for a while.
+    #[must_use]
+    pub fn pauses_of(&self, app: &AppName) -> Pauses {
+        self.0.pauses_of(app)
     }
 
     pub(crate) fn into_procedures(self) -> Procedures {

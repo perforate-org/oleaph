@@ -52,7 +52,7 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants,
-    Install, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
+    Install, Pauses, Pausing, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -104,6 +104,8 @@ pub(crate) struct Procedures {
     /// How the apps that do not keep within what their space lets
     /// them spend stand.
     curbs: BTreeMap<AppName, Curb>,
+    /// What nobody may ask each app for a while, for those with any such.
+    pauses: BTreeMap<AppName, Pauses>,
     /// How many nodes answer the calls of the apps that only read.
     readings: Readings,
     /// The values of the apps that may be in a format of before.
@@ -129,7 +131,7 @@ impl Procedures {
         self.library.lacked()
     }
 
-    /// `call` as it runs here, with the body it runs if the shard keeps
+    /// `call` as it runs here at `now`, with the body it runs if the shard keeps
     /// it: a call of an app runs the version installed, and carries no
     /// body of its own.
     ///
@@ -138,10 +140,11 @@ impl Procedures {
     /// [`Abort::Uninstalled`] when it calls an app the shard has not
     /// installed, or a version of one it does not keep, [`Abort::Starting`]
     /// when it calls an app that is not set up yet, [`Abort::Misdigested`] when it calls an app and carries
-    /// a body, [`Abort::Ungranted`] when it declares keys outside the
+    /// a body, [`Abort::Paused`] when nobody
+    /// may ask that of the app for a while, [`Abort::Ungranted`] when it declares keys outside the
     /// app's area that the app is not granted, and [`Abort::Exhausted`]
     /// when the app burned the fuel its space gives it for the period.
-    pub(crate) fn resolve(&self, call: &Call) -> Result<Kept, Abort> {
+    pub(crate) fn resolve(&self, call: &Call, now: Deadline) -> Result<Kept, Abort> {
         if !self.are_where(call) {
             return Err(Abort::Uninstalled);
         }
@@ -161,6 +164,10 @@ impl Procedures {
         };
         if self.awaits_setup(app) && call.duty() != Some(Duty::Setup) {
             return Err(Abort::Starting);
+        }
+        let pauses = self.pauses.get(app);
+        if let Some(until) = pauses.and_then(|pauses| call.paused(pauses, now)) {
+            return Err(Abort::Paused(until));
         }
         if self.curb(app) == Curb::Exhausted {
             return Err(Abort::Exhausted);
@@ -214,7 +221,7 @@ impl Procedures {
         let editions = self.apps.get(app)?;
         let candidate = editions.candidate();
         let candidate = candidate.filter(|candidate| *candidate == shadowing.candidate())?;
-        let before = self.resolve(shadowing.call()).ok()?;
+        let before = self.resolve(shadowing.call(), shadowing.at()).ok()?;
         let noting = match trying {
             Trying::Before => return Some(before.unseen(None)),
             Trying::After => None,
@@ -451,6 +458,25 @@ impl Procedures {
         self.curbs.iter().map(|(app, curb)| (app, *curb))
     }
 
+    /// What nobody may ask each app for a while, for those with any such.
+    pub(crate) fn pauses(&self) -> impl Iterator<Item = (&AppName, &Pauses)> {
+        self.pauses.iter()
+    }
+
+    /// What nobody may ask `app` for a while.
+    pub(crate) fn pauses_of(&self, app: &AppName) -> Pauses {
+        self.pauses.get(app).cloned().unwrap_or_default()
+    }
+
+    /// What nobody may ask `app` for a while changes as `pausing` says.
+    fn pause(&mut self, app: AppName, pausing: Pausing) {
+        let mut pauses = self.pauses.remove(&app).unwrap_or_default();
+        pauses.change(pausing);
+        if pauses != Pauses::NONE {
+            let _none = self.pauses.insert(app, pauses);
+        }
+    }
+
     /// What a call may use.
     pub(crate) const fn allowance(&self) -> Allowance {
         self.settings.allowance()
@@ -667,6 +693,7 @@ impl Procedures {
         self.setups.forget(app);
         self.readings.choose(app, Reads::Agreed);
         let _stood = self.curbs.remove(app);
+        let _paused = self.pauses.remove(app);
         self.rewritings.restore(app, None);
         self.journal.forget(app);
         self.shadows.forget(app);
@@ -704,6 +731,7 @@ impl Procedures {
             | Install::Config { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
+            | Install::Pause { .. }
             | Install::Reads { .. }
             | Install::Sizes(_)
             | Install::Part(_)
@@ -768,6 +796,7 @@ impl Procedures {
             Install::Curb { app, curb } => {
                 let _was = self.curbs.insert(app, curb);
             }
+            Install::Pause { app, pausing } => self.pause(app, pausing),
             Install::Config { app, config } => self.setups.tell(app, config),
             Install::Reads { app, reads } => self.readings.choose(&app, reads),
             Install::Grants { app, grants } if grants == Grants::NONE => {
@@ -1005,7 +1034,8 @@ impl Procedures {
     /// order, each as the [`Install::Grants`] that made it, then the
     /// messages taken, the daemons heard of and what each app spent, as
     /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
-    /// app name order, each as the [`Install::Curb`] that made it, and what
+    /// app name order, each as the [`Install::Curb`] that made it, the pauses
+    /// in the same way as an [`Install::Pause`] of them, and what
     /// the setups are told, which values are to be rewritten and how reads are
     /// answered, as [`Setups`], [`Rewritings`] and [`Readings`] encode them.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
@@ -1030,27 +1060,21 @@ impl Procedures {
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
         self.outbox.encode(&mut buffer)?;
-        let granted = u32::try_from(self.grants.len()).map_err(io::Error::other)?;
-        buffer.extend_from_slice(&granted.to_le_bytes());
-        for (app, grants) in &self.grants {
-            let granting = Install::Grants {
-                app: app.clone(),
-                grants: grants.clone(),
-            };
-            granting.encode(&mut buffer).map_err(io::Error::other)?;
-        }
+        put_each(&mut buffer, &self.grants, |app, grants| {
+            let grants = grants.clone();
+            Install::Grants { app, grants }
+        })?;
         self.received.encode(&mut buffer)?;
         self.heard.encode(&mut buffer)?;
         self.usage.encode(&mut buffer)?;
-        let curbed = u32::try_from(self.curbs.len()).map_err(io::Error::other)?;
-        buffer.extend_from_slice(&curbed.to_le_bytes());
-        for (app, curb) in &self.curbs {
-            let install = Install::Curb {
-                app: app.clone(),
-                curb: *curb,
-            };
-            install.encode(&mut buffer).map_err(io::Error::other)?;
-        }
+        put_each(&mut buffer, &self.curbs, |app, &curb| Install::Curb {
+            app,
+            curb,
+        })?;
+        put_each(&mut buffer, &self.pauses, |app, pauses| {
+            let pausing = Pausing::Only(pauses.clone());
+            Install::Pause { app, pausing }
+        })?;
         self.setups.encode(&mut buffer)?;
         self.rewritings.encode(&mut buffer)?;
         self.readings.encode(&mut buffer)?;
@@ -1094,39 +1118,31 @@ impl Procedures {
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
         let outbox = Outbox::decode(reader)?;
-        let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
-        for _ in 0..reader.read::<u32>()? {
-            let Install::Grants {
-                app,
-                grants: granted,
-            } = Install::decode(reader)?
-            else {
-                return Err(DecodeError::Invalid);
+        let grants = read_each(reader, |install| {
+            let Install::Grants { app, grants } = install else {
+                return None;
             };
-            let in_order = grants
-                .last_key_value()
-                .is_none_or(|(before, _)| *before < app);
-            if !in_order || granted == Grants::NONE {
-                return Err(DecodeError::Invalid);
-            }
-            let _new = grants.insert(app, granted);
-        }
+            Some((app, grants))
+        })?;
         let received = Received::decode(reader)?;
         let heard = Heard::decode(reader)?;
         let usage = Usage::decode(reader)?;
-        let mut curbs: BTreeMap<AppName, Curb> = BTreeMap::new();
-        for _ in 0..reader.read::<u32>()? {
-            let Install::Curb { app, curb } = Install::decode(reader)? else {
-                return Err(DecodeError::Invalid);
+        let curbs = read_each(reader, |install| {
+            let Install::Curb { app, curb } = install else {
+                return None;
             };
-            let in_order = curbs
-                .last_key_value()
-                .is_none_or(|(before, _)| *before < app);
-            if !in_order || curb == Curb::Free {
-                return Err(DecodeError::Invalid);
-            }
-            let _new = curbs.insert(app, curb);
-        }
+            Some((app, curb))
+        })?;
+        let pauses = read_each(reader, |install| {
+            let Install::Pause {
+                app,
+                pausing: Pausing::Only(pauses),
+            } = install
+            else {
+                return None;
+            };
+            Some((app, pauses))
+        })?;
         let setups = Setups::decode(reader)?;
         let rewritings = Rewritings::decode(reader)?;
         let readings = Readings::decode(reader)?;
@@ -1144,6 +1160,7 @@ impl Procedures {
             heard,
             usage,
             curbs,
+            pauses,
             readings,
             rewritings,
             journal: Journal::default(),
@@ -1212,6 +1229,39 @@ impl Procedures {
         self.encode(&mut out)?;
         Ok(out)
     }
+}
+
+/// Appends `count u32`, and what `install` says of what each app of `told` has,
+/// in name order.
+fn put_each<V>(
+    out: &mut Vec<u8>,
+    told: &BTreeMap<AppName, V>,
+    install: impl Fn(AppName, &V) -> Install,
+) -> io::Result<()> {
+    let count = u32::try_from(told.len()).map_err(io::Error::other)?;
+    out.extend_from_slice(&count.to_le_bytes());
+    told.iter().try_for_each(|(app, value)| {
+        let install = install(app.clone(), value);
+        install.encode(out).map_err(io::Error::other)
+    })
+}
+
+/// Reads what [`put_each`] wrote off the front of `reader`, each as `of` takes
+/// it: an app that has the default is not among them.
+fn read_each<V: Default + PartialEq>(
+    reader: &mut Reader<'_>,
+    of: impl Fn(Install) -> Option<(AppName, V)>,
+) -> Result<BTreeMap<AppName, V>, DecodeError> {
+    let mut told: BTreeMap<AppName, V> = BTreeMap::new();
+    for _ in 0..reader.read::<u32>()? {
+        let (app, value) = of(Install::decode(reader)?).ok_or(DecodeError::Invalid)?;
+        let last = told.last_key_value();
+        if last.is_some_and(|(last, _)| *last >= app) || value == V::default() {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = told.insert(app, value);
+    }
+    Ok(told)
 }
 
 /// The bodies of the versions of `apps`, held.

@@ -19,6 +19,7 @@
 //!         | 28 graph graph-refusal
 //!         | 29 unhanded unhanded | 30 crowded | 32 ungraphed
 //!         | 35 barred barred | 37 starting | 38 unstarted bytes(reason)
+//!         | 43 paused deadline
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
@@ -119,6 +120,8 @@ const OUTDATED: u8 = 40;
 const PARTING: u8 = 42;
 /// The tag of [`Abort::Overposted`].
 const OVERPOSTED: u8 = 41;
+/// The tag of [`Abort::Paused`].
+const PAUSED: u8 = 43;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -569,6 +572,10 @@ pub enum Abort {
     /// Making it again soon may succeed.
     #[error("the app is not set up yet: try again soon")]
     Starting,
+    /// The operator or a controller of the space paused what the call asks of
+    /// the app until this moment, unless they lift it before: nothing ran.
+    #[error("the app is paused for this: try again later")]
+    Paused(Deadline),
     /// The setup of an app that was to be installed failed, for this reason:
     /// it wrote nothing, and the app is not installed.
     #[error("the app's setup failed: {}", String::from_utf8_lossy(.0))]
@@ -704,6 +711,7 @@ impl Abort {
             | Self::Skewed(_)
             | Self::Crowded
             | Self::Starting
+            | Self::Paused(_)
             | Self::Unstarted(_)
             | Self::Overcalled
             | Self::Overposted
@@ -755,6 +763,10 @@ impl Abort {
             Self::Skewed(id) => put_txn(out, SKEWED, *id),
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
+            Self::Paused(until) => {
+                out.push(PAUSED);
+                until.encode(out);
+            }
             Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
             Self::Outdated(format) => put_format(out, OUTDATED, *format),
             Self::Overcalled => out.push(OVERCALLED),
@@ -842,6 +854,7 @@ impl Abort {
             SKEWED => Self::Skewed(TxnId::decode(reader)?),
             CROWDED => Self::Crowded,
             STARTING => Self::Starting,
+            PAUSED => Self::Paused(Deadline::decode(reader)?),
             UNSTARTED => Self::Unstarted(reader.bytes()?.to_vec()),
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
@@ -1298,6 +1311,7 @@ mod tests {
             Just(Abort::Exhausted),
             Just(Abort::Crowded),
             Just(Abort::Starting),
+            any::<u64>().prop_map(|until| Abort::Paused(Deadline::from_nanos(until))),
             proptest::collection::vec(any::<u8>(), 0..9).prop_map(Abort::Unstarted),
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),

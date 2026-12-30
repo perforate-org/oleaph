@@ -23,8 +23,8 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::{beside, partitions};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Settling, Span, TxnId,
-    Unsettled, Version,
+    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Pauses, Searchable, Settling,
+    Span, TxnId, Unsettled, Version,
 };
 
 use self::untold::Untold;
@@ -187,6 +187,12 @@ pub trait Shards: Sync {
         None
     }
 
+    /// What nobody may ask `app` of `space` for a while, as far as this client
+    /// knows.
+    fn paused(&self, _space: SpaceId, _app: &AppName) -> Pauses {
+        Pauses::NONE
+    }
+
     /// The shards this client has yet to tell of the transactions it
     /// committed: `None` when it tells them before it goes on.
     fn untold(&self) -> Option<&Untold> {
@@ -299,6 +305,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
         S::installed(self, space, app)
+    }
+
+    fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
+        S::paused(self, space, app)
     }
 
     fn judge(&self, judging: &Judging) -> impl Future<Output = Option<Vec<Placed>>> + Send {

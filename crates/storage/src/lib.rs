@@ -59,11 +59,12 @@ pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
     Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDaemonName, BadDaemons,
-    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadReads,
-    BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb,
-    DaemonName, Daemons, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant,
-    Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel,
-    Reads, Revision, Role, Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
+    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadPauses,
+    BadReads, BadSearchable, BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config,
+    Curb, DaemonName, Daemons, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel,
+    Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, Pause,
+    Pauses, Pausing, ReadFuel, Reads, Revision, Role, Searchable, Shown, Sizes, Start, Steer,
+    Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::requests::Inquiry;
@@ -119,6 +120,7 @@ pub use oleaph_codec::DecodeError;
 pub use oleaph_cohort::{BadShare, Cohort, Failed, Failing, Person, Share};
 pub use oleaph_logs::{Entry as LogEntry, Level, Lines, Place};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
+pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};

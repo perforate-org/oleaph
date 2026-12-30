@@ -160,7 +160,7 @@ fn a_job_puts_its_version_once() {
         .iter()
         .map(|told| (told.at(), told.change(), told.by()))
         .collect();
-    assert_eq!(entries, [(NOW, Change::Live, &by); 2]);
+    assert_eq!(entries, [(NOW, &Change::Live, &by); 2]);
     let late = NOW + HOLDS + LIFE;
     assert_eq!(published(&meta, &first, late), PLACED, "it was, long ago");
     let live = versions(&meta)[0].0;
@@ -245,9 +245,9 @@ fn a_job_has_its_version_go_to_some_people_first() {
     assert_eq!(
         entries,
         [
-            (shared, &author),
-            (Change::Tried, &author),
-            (Change::Live, &author)
+            (&shared, &author),
+            (&Change::Tried, &author),
+            (&Change::Live, &author)
         ]
     );
 }
