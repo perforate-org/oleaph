@@ -9,7 +9,6 @@
 //!           | 8 sweep | 9 roster | 10 bytes(question)
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*
-//! common    = vertex vertex step
 //! sight     = 1 finding | 2 page | 3 value | 4 bytes(carried)
 //!           | 5 shard u64(version) | 6 walked
 //!           | 8 swept | 9 u64
@@ -19,14 +18,15 @@
 //! unsettled = 1 open u64(closed) | 2 forgotten
 //! ```
 //!
-//! `step` is as [`Step::encode`] writes it, and `finding` as
-//! [`found`](oleaph_graph::found) does.
+//! `step` is as [`Step::encode`] writes it, `common` as [`Common::encode`]
+//! and `finding` as [`found`](oleaph_graph::found) does.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Ask as _, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, found,
+    Ask as _, Common, Finding, Found, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step,
+    found,
 };
 use oleaph_shard::Shard;
 use oleaph_storage::{Deadline, Unsettled, Version, Window};
@@ -164,52 +164,6 @@ impl Walked {
             taken: reader.read()?,
             found: found::decode(reader)?,
         })
-    }
-}
-
-/// The vertices that one hop leads to from both of two.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Common {
-    of: [GlobalVertexId; 2],
-    step: Step,
-}
-
-impl Common {
-    /// The vertices that `step` leads to from both of `of`.
-    #[must_use]
-    pub const fn new(of: [GlobalVertexId; 2], step: Step) -> Self {
-        Self { of, step }
-    }
-
-    /// What is read of each of the two.
-    pub(crate) fn reads(&self) -> [Neighbors; 2] {
-        self.of.map(|vertex| Neighbors::along(vertex, self.step))
-    }
-
-    /// What it finds, each vertex once, ascending, when its
-    /// [`Common::reads`] find `one` and `other`.
-    pub(crate) fn among(
-        mut one: Vec<GlobalVertexId>,
-        mut other: Vec<GlobalVertexId>,
-    ) -> Vec<GlobalVertexId> {
-        one.sort_unstable();
-        one.dedup();
-        other.sort_unstable();
-        one.retain(|vertex| other.binary_search(vertex).is_ok());
-        one
-    }
-
-    fn encode(&self, out: &mut Vec<u8>) {
-        for vertex in self.of {
-            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
-        }
-        self.step.encode(out);
-    }
-
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let one = GlobalVertexId::decode(reader)?;
-        let other = GlobalVertexId::decode(reader)?;
-        Ok(Self::new([one, other], Step::decode(reader)?))
     }
 }
 
