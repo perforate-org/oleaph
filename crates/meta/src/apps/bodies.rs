@@ -27,8 +27,8 @@ use oleaph_consensus::Transaction;
 use oleaph_data::Formats;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
-    Allowance, AppName, Backed, Body, Debut, Digest, End, Install, KvStateOn, Lacked, Language,
-    Manifest, Medium, Packed, Sizes, Unadmitted, Uncatalogued, Unmade, WriteBatch,
+    Allowance, AppName, Backed, Body, Debut, Digest, End, KvStateOn, Lacked, Language, Manifest,
+    Medium, Packed, Sizes, Unadmitted, Uncatalogued, Unmade, WriteBatch,
 };
 
 pub(crate) mod disuse;
@@ -61,16 +61,6 @@ pub struct Consignment {
 }
 
 impl Consignment {
-    /// The version that `install` gives an app, if it does: the app, the
-    /// body, and whether the app runs it.
-    pub(crate) fn version(install: &Install) -> Option<(&AppName, &[u8], Debut)> {
-        match install {
-            Install::App { app, body } => Some((app, body, Debut::Live)),
-            Install::Trial { app, body } => Some((app, body, Debut::Trial)),
-            Install::Removal(_) | _ => None,
-        }
-    }
-
     /// Sends `body`, as a version of `app` that `debut` says, through `send`:
     /// first what it is made of, then the parts that are lacking, which `send`
     /// goes on with, packed over those that `fetch` finds recorded. What `send`
@@ -259,7 +249,12 @@ impl Consignment {
             return Ok(Installing::Lent(space));
         }
         data::know(txn, self.body(), formats);
-        let version = (&self.manifest, self.debut);
+        let debut = match tenure {
+            Tenure::Own => self.debut,
+            // Its data is there for the pull request alone.
+            Tenure::Lent => data::for_good(txn, (id, &self.app))?,
+        };
+        let version = (&self.manifest, debut);
         let turned = super::record_version(txn, (id, &self.app), version, act)?;
         Ok(turned.of(space))
     }
