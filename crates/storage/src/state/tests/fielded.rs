@@ -108,9 +108,8 @@ impl Pair {
     /// Puts `gathered` in its place.
     fn put(&mut self, gathered: &Gathered) {
         self.fielded.keys.install(gathered).unwrap();
-        let keys = &self.fielded.keys;
-        let since = keys.written(gathered.merged().bounds());
-        let fields = (keys.fields().unwrap(), &since[..]);
+        let (fields, since) = self.fielded.since(gathered).unwrap();
+        let fields = (fields, &since[..]);
         replant(&mut self.tree, gathered.merged(), fields, HANDS).unwrap();
         assert!(self.fielded.keys.install(gathered).is_err(), "only once");
     }
@@ -684,7 +683,7 @@ proptest! {
                 });
                 let named: Vec<_> = named.collect();
                 prop_assert_eq!(&again.digests(ends.0, ends.1).unwrap(), &named);
-                prop_assert_eq!(pair.fielded.keys.digests(ends.0, ends.1).unwrap(), named);
+                prop_assert_eq!(pair.fielded.digests(ends.0, ends.1).unwrap(), named);
             }
             // None of the old between the part before and this one.
             let adjoins = before.replace(ends.1.to_vec()).is_some_and(|before| {
