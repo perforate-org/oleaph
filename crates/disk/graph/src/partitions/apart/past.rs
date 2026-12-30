@@ -18,6 +18,7 @@ use std::ops::RangeInclusive;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_cow::{Id, Sharing};
 
+use crate::ask::Ask as _;
 use crate::change::Change;
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -26,7 +27,7 @@ use crate::intent::{Act, EdgeIntent};
 use crate::partitions::removal::{Lost, Side, Vanished};
 use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
-use crate::read::{GraphRead, Neighbors};
+use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
 use crate::value::{AnyProperty, PropertyValue};
 
@@ -445,6 +446,43 @@ impl Past {
             .collect()
     }
 
+    /// What `common` finds in `graph`, as [`Past::read`] reads it: each
+    /// vertex once, ascending.
+    ///
+    /// # Errors
+    ///
+    /// As [`Past::read`] of either of the two vertices.
+    pub fn common(
+        &self,
+        graph: &Partitions,
+        common: &Common,
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Result<Vec<GlobalVertexId>, Refusal> {
+        if common
+            .of()
+            .iter()
+            .all(|of| self.is_as_now(*of, (until, &sees)))
+        {
+            return graph.common(common).map_err(Refusal::from);
+        }
+        let [one, other] = common.reads().map(|of| {
+            let found = self.read(graph, &of.read(), (until, &sees));
+            found.map(|found| Neighbors::found(found).unwrap_or_default())
+        });
+        Ok(Common::among(one?, other?))
+    }
+
+    /// Whether `sees`, which holds of every version up to `until`, holds of
+    /// each that did something at `vertex`.
+    fn is_as_now(
+        &self,
+        vertex: GlobalVertexId,
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> bool {
+        let mut since = self.done.range(&Place::at(&(vertex..=vertex)));
+        self.is_over_by(until) || since.all(|(_, (version, _))| sees(*version))
+    }
+
     /// What `read` found once the changes of the versions `sees` holds of had
     /// applied, and no others, where the [`whole`] of it finds `now`.
     fn then(&self, read: &GraphRead, now: Finding, sees: impl Fn(u64) -> bool) -> Finding {
@@ -727,6 +765,18 @@ mod tests {
     use crate::id::{Ends, GlobalVertexId, Vgp};
     use crate::intent::EdgeIntent;
     use crate::partitions::{Applied, Effect};
+
+    #[test]
+    fn a_vertex_is_as_now_when_all_done_there_is_seen() {
+        let vertex = |node: u32| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
+        let mut past = Past::since(0);
+        let link = EdgeIntent::link(Ends::new(vertex(0), EdgeLabel::new(0), vertex(1)));
+        past.note_edge(3, &link, &Effect::from(Applied::Linked));
+        let is_as_now = |node, at: u64| past.is_as_now(vertex(node), (at, |version| version <= at));
+        assert!(is_as_now(0, 3) && is_as_now(1, 3), "it is seen");
+        assert!(!is_as_now(0, 2) && !is_as_now(1, 2), "at both ends");
+        assert!(is_as_now(2, 2), "nothing was done there");
+    }
 
     #[test]
     fn too_much_done_is_forgotten_a_version_at_a_time() {
