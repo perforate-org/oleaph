@@ -31,6 +31,7 @@ oleaph-console.workspace = true
 oleaph-meta = { workspace = true, features = ["bft"] }
 oleaph-consensus.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
+oleaph-data.workspace = true
 oleaph-jobs.workspace = true
 oleaph-join.workspace = true
 oleaph-acme.workspace = true
@@ -105,7 +106,6 @@ hmac.workspace = true
 http-body-util.workspace = true
 hyper-util.workspace = true
 hyper.workspace = true
-oleaph-data.workspace = true
 oleaph-objects = { workspace = true, features = ["memory"] }
 proptest.workspace = true
 rcgen = { workspace = true, features = ["x509-parser"] }

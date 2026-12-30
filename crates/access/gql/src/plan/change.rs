@@ -70,6 +70,13 @@ pub(crate) enum Change {
     Rewrite(Vec<(Slot, Rewrite)>),
     /// The vertices and edges in these places are gone.
     Delete(Vec<(Slot, Leaving)>),
+    /// The vertex in the first place is the one in the second too, which is
+    /// gone. With a third, it is not so yet: only the edge there is moved
+    /// from the one to the other.
+    Join([Slot; 2], Option<Slot>),
+    /// None, unless there is something in this place: a path that an edge to
+    /// add would close to a cycle.
+    Close(Slot),
 }
 
 /// The properties of something new.

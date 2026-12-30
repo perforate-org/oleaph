@@ -11,7 +11,8 @@ const (
 	// Fast does too, and lets clients write in one round trip.
 	Fast Durability = "fast"
 	// Interval has it in the memory of two nodes, and on disk within a
-	// second: two that die at once may lose it.
+	// minute: two that die at once may lose it. That is longer than
+	// [Storm.Darken] waits, which would lose nothing right after a flush.
 	Interval Durability = "interval"
 )
 
@@ -31,7 +32,7 @@ func (d *Durability) UnmarshalText(text []byte) error {
 
 func (d Durability) line() string {
 	if d == Interval {
-		return "durability default interval 1000"
+		return "durability default interval 60000"
 	}
 	return "durability default " + string(d)
 }

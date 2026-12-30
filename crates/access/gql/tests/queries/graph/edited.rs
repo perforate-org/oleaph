@@ -70,7 +70,20 @@ pub(super) fn edit_as(
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<(Vec<Answer>, Changes), Failed> {
-    let made = made_as(held, allowed, texts, parameters)?;
+    let writer = writer(held, allowed, texts, parameters)?;
+    let made = made_as(held, &writer, texts, parameters)?;
+    done(held, made)
+}
+
+/// As [`edit_as`], for one who left out what they do not see.
+pub(super) fn edit_openly(
+    held: &mut Held,
+    allowed: &Allowed,
+    texts: &[Text],
+) -> Result<(Vec<Answer>, Changes), Failed> {
+    let none = BTreeMap::new();
+    let writer = writer(held, allowed, texts, &none)?.openly();
+    let made = made_as(held, &writer, texts, &none)?;
     done(held, made)
 }
 
@@ -107,17 +120,19 @@ fn writer(
 }
 
 fn made_as(
-    held: &mut Held,
-    allowed: &Allowed,
+    held: &Held,
+    writer: &Writer,
     texts: &[Text],
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Made, Failed> {
-    let writer = writer(held, allowed, texts, parameters)?;
-    let held = &*held;
     let mut draft = Draft::of(held, &held.catalog);
     let mut answers = Vec::new();
     for text in texts {
-        let edit = Edit::new(&Parsed::of(text)?, writer.catalog(), parameters)?;
+        let edit = Edit::new(&Parsed::of(text)?, writer.catalog(), parameters);
+        let edit = edit.map_err(|unfit| match (&unfit, writer.unnamed()) {
+            (Unfit::Refused(Refused::Unlearned(_)), Some(fault)) => Broken::Fault(fault).into(),
+            _ => Failed::from(unfit),
+        })?;
         let ran = now(writer.run((&edit, parameters), draft))?;
         let (answered, after) = ran.into_parts();
         answers.push(answer(answered)?);
@@ -228,7 +243,7 @@ fn in_turn(changes: &Changes) -> Changes {
         let ends = linked.ends;
         linked.ends = Ends::new(numbered(ends.from()), ends.label(), numbered(ends.to()));
     }
-    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes());
+    let added = |linked: &Linked| (linked.ends, linked.record.to_bytes(), linked.valued);
     changes.linked.sort_by_key(added);
     let number = |unlinked: &Unlinked| unlinked.edge.numbered().map(|edge| edge.number);
     let gone = |unlinked: &Unlinked| (unlinked.edge.ends(), number(unlinked));

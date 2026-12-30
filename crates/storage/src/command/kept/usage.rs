@@ -15,7 +15,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::command::kept::charge::Charge;
 use crate::lifetime::Stored;
 
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(both, twice, "bytes come with keys");
         let entry = |name: &str, fuel: u64, stored: u64| {
             let mut entry = Vec::new();
-            name.parse::<crate::command::install::AppName>()
+            name.parse::<crate::command::app::AppName>()
                 .unwrap()
                 .encode(&mut entry)
                 .unwrap();
