@@ -50,9 +50,15 @@ pub struct Mark {
 }
 
 impl Mark {
-    /// The last page `page` of partition `vgp`.
-    const fn new(vgp: Vgp, page: u32) -> Self {
+    /// The page `page` of partition `vgp`.
+    pub(crate) const fn new(vgp: Vgp, page: u32) -> Self {
         Self { vgp, page }
+    }
+
+    /// Its page.
+    #[cfg(feature = "replica")]
+    pub(crate) const fn page(self) -> u32 {
+        self.page
     }
 
     /// Its partition.
@@ -258,6 +264,12 @@ impl Partitions<SharedMemory> {
         self.chunk_at(from.vgp, from.page).map(|(chunk, _)| chunk)
     }
 
+    /// The partitions on their way in, ascending, with their pages.
+    #[cfg(feature = "replica")]
+    pub(crate) fn arrivals(&self) -> impl Iterator<Item = (Vgp, &SharedMemory)> {
+        self.arriving.iter()
+    }
+
     /// The pages of `vgp`, held here or on its way in.
     pub(crate) fn memory(&self, vgp: Vgp) -> Option<&SharedMemory> {
         let held = self.graph(vgp).map(|graph| LowLevel::new(graph).memory());
@@ -296,7 +308,7 @@ impl Partitions<SharedMemory> {
 }
 
 /// A chunk of a partition's pages, as [`Partitions::chunk_after`] cuts it.
-struct Pages<'c> {
+pub(crate) struct Pages<'c> {
     vgp: Vgp,
     /// How many pages the partition holds.
     of: u32,
@@ -308,7 +320,7 @@ struct Pages<'c> {
 
 impl<'c> Pages<'c> {
     /// Reads `chunk`, whole.
-    fn read(chunk: &'c [u8]) -> Result<Self, DecodeError> {
+    pub(crate) fn read(chunk: &'c [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(chunk);
         let vgp = Vgp::decode(&mut reader)?;
         let of = reader.read::<u32>()?;
@@ -331,6 +343,24 @@ impl<'c> Pages<'c> {
             end,
             bytes,
         })
+    }
+
+    /// Its first page.
+    #[cfg(feature = "replica")]
+    pub(crate) const fn from(&self) -> Mark {
+        Mark::new(self.vgp, self.first)
+    }
+
+    /// How many pages its partition has.
+    #[cfg(feature = "replica")]
+    pub(crate) const fn of(&self) -> u32 {
+        self.of
+    }
+
+    /// Its pages, in order, with their numbers.
+    #[cfg(feature = "replica")]
+    pub(crate) fn each(&self) -> impl Iterator<Item = (u32, &'c [u8])> {
+        (self.first..self.end).zip(self.bytes.chunks(PAGE))
     }
 
     /// Its last page.

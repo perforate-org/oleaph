@@ -397,7 +397,7 @@ mod tests {
     /// The count and the pages of partition `vgp`.
     fn pages_of(partitions: &Partitions, vgp: Vgp) -> (u32, BTreeMap<u32, [u8; PAGE]>) {
         let mut pages = BTreeMap::new();
-        let count = Seen::default().changes(partitions, vgp, |page, bytes| {
+        let count = Seen::default().changes(vgp, partitions.memory(vgp), |page, bytes| {
             let _old = pages.insert(page, *bytes);
         });
         (count.unwrap_or(0), pages)

@@ -107,6 +107,12 @@ impl SharedMemory {
             .saturating_mul(PAGE_LEN)
     }
 
+    /// Has it hold `pages` pages: those past that many go, and new ones hold
+    /// zeros.
+    pub(crate) fn resize(&mut self, pages: usize) {
+        self.pages.resize(pages, self.zeros.clone());
+    }
+
     /// The page numbered `page`, if it holds one.
     #[must_use]
     pub fn page(&self, page: usize) -> Option<&[u8; PAGE]> {

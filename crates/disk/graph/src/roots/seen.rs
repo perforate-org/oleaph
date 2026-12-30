@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lara_graph::low_level::LowLevel;
-
 use crate::id::Vgp;
-use crate::partitions::Partitions;
 use crate::partitions::memory::{PAGE, SharedMemory};
 
 /// The partitions as a tree over them last saw them: a copy of each
@@ -16,50 +13,48 @@ use crate::partitions::memory::{PAGE, SharedMemory};
 pub(crate) struct Seen(BTreeMap<Vgp, SharedMemory>);
 
 impl Seen {
-    /// How many pages partition `vgp` has in `now`, `None` when `now`
-    /// does not hold it, once `page` has had each of its pages, by
-    /// number, that may differ from what this saw: every page that is not
-    /// the same page in both, as [`SharedMemory::shares`] tells. A page
-    /// this does not name is the same in both, or past the count.
+    /// How many pages `now` has, partition `vgp` as it is now, and `None`
+    /// for `None`, once `page` has had each of its pages, by number, that may
+    /// differ from what this saw: every page that is not the same page in
+    /// both, as [`SharedMemory::shares`] tells. A page this does not name is
+    /// the same in both, or past the count.
     pub(crate) fn changes(
         &self,
-        now: &Partitions,
         vgp: Vgp,
+        now: Option<&SharedMemory>,
         mut page: impl FnMut(u32, &[u8; PAGE]),
     ) -> Option<u32> {
-        let current = memory(now, vgp)?;
+        let now = now?;
         let empty = SharedMemory::default();
         let then = self.0.get(&vgp).unwrap_or(&empty);
-        let count = u32::try_from(current.pages()).ok()?;
-        for (number, index) in (0..count).zip(0..current.pages()) {
-            if let Some(bytes) = current.page(index).filter(|_| !current.shares(then, index)) {
+        let count = u32::try_from(now.pages()).ok()?;
+        for (number, index) in (0..count).zip(0..now.pages()) {
+            if let Some(bytes) = now.page(index).filter(|_| !now.shares(then, index)) {
                 page(number, bytes);
             }
         }
         Some(count)
     }
 
-    /// Sees partition `vgp` as `now` holds it, or not at all when `now`
-    /// does not hold it.
-    pub(crate) fn catch_up(&mut self, now: &Partitions, vgp: Vgp) {
-        match memory(now, vgp) {
+    /// Sees partition `vgp` as `now`, or not at all for `None`.
+    pub(crate) fn catch_up(&mut self, vgp: Vgp, now: Option<&SharedMemory>) {
+        match now {
             Some(memory) => drop(self.0.insert(vgp, memory.clone())),
             None => drop(self.0.remove(&vgp)),
         }
     }
-}
 
-/// The memory of `vgp`'s graph in `partitions`, if they hold it.
-fn memory(partitions: &Partitions, vgp: Vgp) -> Option<&SharedMemory> {
-    partitions
-        .graph(vgp)
-        .map(|graph| LowLevel::new(graph).memory())
+    /// Sees none any more but the partitions that `keep` holds of.
+    pub(crate) fn retain(&mut self, keep: impl Fn(Vgp) -> bool) {
+        self.0.retain(|vgp, _| keep(*vgp));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::change::Change;
+    use crate::partitions::Partitions;
 
     fn add(partitions: &mut Partitions, vgp: u32) {
         let _applied = partitions
@@ -73,7 +68,9 @@ mod tests {
     /// The count `seen` tells of `vgp` in `now`, and the pages it names.
     fn changes(seen: &Seen, now: &Partitions, vgp: u32) -> (Option<u32>, Vec<u32>) {
         let mut pages = Vec::new();
-        let count = seen.changes(now, Vgp::new(vgp), |page, _| pages.push(page));
+        let count = seen.changes(Vgp::new(vgp), now.memory(Vgp::new(vgp)), |page, _| {
+            pages.push(page);
+        });
         (count, pages)
     }
 
@@ -89,7 +86,7 @@ mod tests {
         );
 
         let mut seen = Seen::default();
-        seen.catch_up(&graph, Vgp::new(3));
+        seen.catch_up(Vgp::new(3), graph.memory(Vgp::new(3)));
         assert_eq!(changes(&seen, &graph, 3), (count, Vec::new()), "caught up");
         add(&mut graph, 3);
         let (_, changed) = changes(&seen, &graph, 3);
@@ -110,10 +107,23 @@ mod tests {
         let mut graph = Partitions::default();
         add(&mut graph, 5);
         let mut seen = Seen::default();
-        seen.catch_up(&graph, Vgp::new(5));
+        seen.catch_up(Vgp::new(5), graph.memory(Vgp::new(5)));
         let _released = graph.release(Vgp::new(5)).unwrap();
         assert_eq!(changes(&seen, &graph, 5), (None, Vec::new()), "gone");
-        seen.catch_up(&graph, Vgp::new(5));
+        seen.catch_up(Vgp::new(5), graph.memory(Vgp::new(5)));
         assert!(!seen.0.contains_key(&Vgp::new(5)), "let go too");
+    }
+
+    #[test]
+    fn a_partition_no_longer_seen_is_new_when_it_comes_again() {
+        let mut graph = Partitions::default();
+        let mut seen = Seen::default();
+        for vgp in [5, 6] {
+            add(&mut graph, vgp);
+            seen.catch_up(Vgp::new(vgp), graph.memory(Vgp::new(vgp)));
+        }
+        seen.retain(|vgp| vgp == Vgp::new(6));
+        assert!(!changes(&seen, &graph, 5).1.is_empty(), "all of it");
+        assert!(changes(&seen, &graph, 6).1.is_empty(), "none of it");
     }
 }

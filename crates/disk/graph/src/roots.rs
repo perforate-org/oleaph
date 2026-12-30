@@ -4,6 +4,9 @@
 //! partition's root follows from its pages alone, wherever it is held,
 //! and a read of it is proved by the pages it reads.
 
+mod chunks;
+mod grove;
+mod renewal;
 mod seen;
 mod shown;
 
@@ -19,10 +22,13 @@ use oleaph_crypto::merkle::{Branches, Dense, Digest, Tree, Witness};
 use crate::found::Finding;
 use crate::id::{Vgp, number};
 use crate::partitions::Partitions;
+use crate::partitions::chunks::Keeping;
 use crate::partitions::memory::PAGE;
 use crate::read::GraphRead;
 use crate::refusal::Refusal;
-use crate::roots::seen::Seen;
+pub use crate::roots::chunks::Listed;
+use crate::roots::grove::Grove;
+pub use crate::roots::renewal::{Renewal, Unrenewed};
 
 /// The label of partition `vgp` in the tree of roots: its number,
 /// big-endian.
@@ -40,10 +46,13 @@ const fn only(label: &[u8]) -> (Bound<&[u8]>, Bound<&[u8]>) {
 /// each partition held to that tree's root.
 #[derive(Debug, Clone, Default)]
 pub struct Roots {
-    /// The graph as the trees last saw it.
-    seen: Seen,
-    partitions: BTreeMap<Vgp, Dense>,
+    /// The trees of the partitions held, as they were last brought up to
+    /// date.
+    held: Grove,
     tree: Tree,
+    /// Those of the partitions on their way in, which no root names: see
+    /// [`Roots::chunks`].
+    arriving: Grove,
 }
 
 impl Roots {
@@ -67,20 +76,34 @@ impl Roots {
     pub fn update(&mut self, graph: &Partitions, partitions: impl IntoIterator<Item = Vgp>) {
         let mut batch = self.tree.batch();
         for vgp in partitions {
-            let mut pages = Vec::new();
-            let count = self.seen.changes(graph, vgp, |page, bytes| {
-                pages.push((page, Dense::leaf(page, bytes)));
-            });
-            self.seen.catch_up(graph, vgp);
-            if let Some(count) = count {
-                let tree = self.partitions.entry(vgp).or_default();
-                tree.update(count, pages);
-                let _old = batch.insert(&label(vgp), tree.root());
-            } else {
-                let _gone = self.partitions.remove(&vgp);
-                let _old = batch.remove(&label(vgp));
-            }
+            let pages = graph.graph(vgp).and_then(|_| graph.memory(vgp));
+            let _old = match self.held.update(vgp, pages) {
+                Some(root) => batch.insert(&label(vgp), root),
+                None => batch.remove(&label(vgp)),
+            };
         }
+    }
+
+    /// Each chunk that [`Partitions::chunk_after`] cuts `graph` into, in
+    /// order, by what it holds. The trees are to be up to date with each
+    /// partition held; it brings those of the partitions on their way in up
+    /// to date itself.
+    ///
+    /// It reads no page that did not change since the trees saw it.
+    #[must_use]
+    pub fn chunks(&mut self, graph: &Partitions) -> Vec<Listed> {
+        let coming: BTreeSet<Vgp> = graph.arrivals().map(|(vgp, _)| vgp).collect();
+        self.arriving.retain(|vgp| coming.contains(&vgp));
+        for (vgp, pages) in graph.arrivals() {
+            let _root = self.arriving.update(vgp, Some(pages));
+        }
+        let held = self.held.iter().map(|tree| (tree, Keeping::Held));
+        let arriving = self.arriving.iter().map(|tree| (tree, Keeping::Arriving));
+        let trees = held.chain(arriving);
+        let listed = trees.flat_map(|((vgp, tree), keeping)| Listed::each((vgp, keeping), tree));
+        let mut chunks: Vec<_> = listed.collect();
+        chunks.sort_unstable_by_key(Listed::from);
+        chunks
     }
 
     /// What shows `read` in `graph`: the root of its
@@ -91,7 +114,7 @@ impl Roots {
         let vgp = read.vgp();
         let witness = self.tree.witness(only(&label(vgp)));
         let shown = shown::trace(read, graph)
-            .zip(self.partitions.get(&vgp))
+            .zip(self.held.get(vgp))
             .map(|(traced, tree)| {
                 let pages: BTreeMap<u32, Vec<u8>> = traced
                     .pages()
@@ -328,7 +351,7 @@ mod tests {
 
     /// The root `trees` keeps of partition `vgp`'s tree.
     fn root_of(trees: &Roots, vgp: u32) -> Option<Digest> {
-        trees.partitions.get(&Vgp::new(vgp)).map(Dense::root)
+        trees.held.get(Vgp::new(vgp)).map(Dense::root)
     }
 
     #[test]
