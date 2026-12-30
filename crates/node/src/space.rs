@@ -375,10 +375,8 @@ impl Placing {
         let (allowance, places) = (self.allowance.clone(), Arc::clone(&self.places));
         self.round = Some(tokio::task::spawn_blocking(move || {
             let mut places = places.lock();
-            places.retain(|shard, _| {
-                let mut ids = replicas.iter().map(|(replica, _)| replica.shard_id());
-                ids.any(|held| held == *shard)
-            });
+            let held = replicas.iter().map(|(replica, _)| replica.shard_id());
+            forget_all_but(&mut places, &held.collect());
             for (replica, paged) in &replicas {
                 let place = places
                     .entry(replica.shard_id())
@@ -388,6 +386,11 @@ impl Placing {
             }
         }));
     }
+}
+
+/// Forgets the places of replicas that are gone, and with each its share.
+fn forget_all_but(places: &mut BTreeMap<ShardId, Place>, held: &BTreeSet<ShardId>) {
+    places.retain(|shard, _| held.contains(shard));
 }
 
 /// The spans of each space whose keys the operator wants in pages, as this
@@ -1050,15 +1053,18 @@ fn said(shown: &str, carrying: &Carrying, advanced: Result<Advanced, MetaError>)
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::num::NonZeroU64;
     use std::time::Duration;
 
+    use oleaph_allowance::Allowance;
     use oleaph_allowance::Standing::{Beyond, Owes, Within};
     use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
+    use oleaph_shard::ShardId;
     use oleaph_storage::{End, Footprint, Room, Span};
 
-    use super::{Asked, Holds, Region, flush, insisted, ripe};
+    use super::{Asked, Holds, Place, Region, flush, forget_all_but, insisted, ripe};
 
     /// Which call was the last of something that fails `fails` times, and
     /// whether that one went well.
@@ -1076,6 +1082,21 @@ mod tests {
         assert_eq!(insisting(0).await, Ok(1), "once");
         assert_eq!(insisting(4).await, Ok(5), "at last");
         assert_eq!(insisting(5).await, Err(5), "not for ever");
+    }
+
+    #[test]
+    fn a_shard_that_left_the_node_gives_its_share_back() {
+        let allowance = Allowance::new(100);
+        let place = |bytes| {
+            let place = Place::new(allowance.share());
+            let _standing = place.share.note(bytes);
+            place
+        };
+        let (stays, leaves) = (ShardId::FIRST, ShardId::META);
+        let mut places = BTreeMap::from([(stays, place(40)), (leaves, place(60))]);
+        forget_all_but(&mut places, &BTreeSet::from([stays]));
+        assert!(places.keys().eq([&stays]), "{places:?}");
+        assert_eq!(places[&stays].share.note(40), Within(60), "all the rest");
     }
 
     #[test]

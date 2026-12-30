@@ -6,12 +6,14 @@ use oleaph_codec::{Order, Reader};
 use proptest::prelude::*;
 
 use super::Strata;
+use super::changed::Held;
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
 use crate::span::{End, Limit, Span, Window};
 use crate::state::{
     Adopted, AnyMedium, Budget, Depth, Entry, Keys as _, KvState, KvStateOn, Laid, Layering,
-    Medium, Memory, Paged, Refreshed, Restrata, Room, Spans, Stratified as _, Sure as _, Versions,
+    Medium, Memory, Paged, Refreshed, Restrata, Room, Spans, Stratified as _, Sure as _, Swept,
+    Versions,
 };
 use crate::version::{Retention, Version};
 
@@ -566,6 +568,126 @@ fn a_store_with_no_keys_settles_at_once() {
     );
 }
 
+/// What a store holds under `key`.
+fn read(strata: &Strata, key: u8) -> Versions {
+    let read = strata.versions(&[key], Depth::whole(NEWEST)).unwrap();
+    read.unwrap().into_owned()
+}
+
+/// Has `strata` hold `value` under `key`.
+fn write(strata: &mut Strata, key: u8, value: u8) {
+    let change = |versions: &mut Versions| *versions = one_version(value);
+    strata.write(&[key], NEWEST, change).unwrap();
+}
+
+/// [`ten_settled`], with every key in pages alone, and then `read` read
+/// again and again, so that they are in memory too.
+fn ten_in_pages(dir: &Path, read: &[u8]) -> Strata {
+    let mut strata = ten_settled(dir);
+    let none = Spans::default();
+    let to = |room| Layering::new(&none, budget(20)).within(room);
+    assert_eq!(
+        step(&mut strata, to(Room::Bytes(0))),
+        Restrata::Going,
+        "all go"
+    );
+    assert_eq!(in_memory(&strata), Vec::<u8>::new(), "at once");
+    for key in read.iter().chain(read) {
+        assert!(is_read(&strata, *key), "key {key}");
+    }
+    let some = || to(Room::Bytes(1 << 20));
+    assert_eq!(come_to_rest(&mut strata, some), Restrata::Settled);
+    assert_eq!(in_memory(&strata), read, "those read again");
+    strata
+}
+
+/// Keys that changed go into pages as they are when their span does, and so
+/// do those written there later: none of them stays in memory, or comes
+/// back however often it is read.
+#[test]
+fn keys_of_paged_spans_lie_in_pages_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    let paged = Spans::from(&span(2, 8).unwrap());
+    let moving = || Layering::new(&paged, budget(4));
+    write(&mut strata, 3, 7);
+    assert_eq!(come_to_rest(&mut strata, moving), Restrata::Settled);
+    assert_eq!(in_memory(&strata), [0, 1, 8, 9], "the span left");
+    assert_eq!(read(&strata, 3), one_version(7), "as it was written");
+    write(&mut strata, 4, 8);
+    settle(&mut strata);
+    assert_eq!(in_memory(&strata), [0, 1, 8, 9], "key 4 left too");
+    assert_eq!(read(&strata, 4), one_version(8), "as it was written");
+    assert!(is_read(&strata, 4), "again");
+    assert_eq!(come_to_rest(&mut strata, moving), Restrata::Settled);
+    assert_eq!(in_memory(&strata), [0, 1, 8, 9], "it does not come back");
+}
+
+/// While most keys in memory changed, sweeping on would drop the few that
+/// are read: a checkpoint is wanted. While few did, the sweep goes on.
+#[test]
+fn a_sweep_goes_on_while_few_keys_changed() {
+    for (writes, then) in [
+        (1, Restrata::Going),
+        (3, Restrata::Going),
+        (4, Restrata::Unsettled),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut strata = ten_in_pages(dir.path(), &[5, 6, 7]);
+        for key in 0..writes {
+            write(&mut strata, key, 7);
+        }
+        // The first step passes every key, then it starts over.
+        assert_eq!(strata.shed(20), then, "{writes} of the keys in memory");
+    }
+}
+
+/// So many changed keys call for a checkpoint however much room there is.
+#[test]
+fn a_crowd_of_changed_keys_wants_a_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    for key in 0..super::CROWD {
+        strata.changed.mark(&key.to_be_bytes(), Held::Nothing);
+    }
+    assert_eq!(strata.rest(), Restrata::Settled, "not yet");
+    strata.changed.mark(b"another", Held::Nothing);
+    assert_eq!(strata.rest(), Restrata::Unsettled, "one more");
+}
+
+/// What is swept goes once, wherever it lies, and its copy in memory with
+/// it; what is not stays as it is.
+#[test]
+fn a_sweep_changes_each_key_once_wherever_it_lies() {
+    let forget = |gone: u8, changed: u8| {
+        move |key: &[u8], versions: &mut Versions| {
+            if key == [gone] {
+                Swept::Gone
+            } else if key == [changed] {
+                *versions = one_version(77);
+                Swept::Changed
+            } else {
+                Swept::Same
+            }
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    strata.sweep(NEWEST, forget(3, 5)).unwrap();
+    assert_eq!(strata.count(), 9, "one went from memory");
+    assert!(strata.changed.has(&[3]) && strata.changed.has(&[5]), "told");
+    assert!(!strata.changed.has(&[6]), "the others did not change");
+    assert_eq!(read(&strata, 5), one_version(77));
+
+    let other = tempfile::tempdir().unwrap();
+    let mut strata = ten_in_pages(other.path(), &[4, 5, 6]);
+    strata.sweep(NEWEST, forget(4, 5)).unwrap();
+    assert_eq!(strata.count(), 9, "one went from pages");
+    assert_eq!(in_memory(&strata), [6], "whose copy holds still");
+    assert!(!is_read(&strata, 4), "gone");
+    assert_eq!(read(&strata, 5), one_version(77));
+}
+
 /// While pages are refreshed nothing goes into those of the keys, and what
 /// memory is to let go of waits; a refresh begun before another is stale.
 #[test]
@@ -635,6 +757,25 @@ fn memory_takes_pages_to_page_keys() {
         "takes them"
     );
     assert!(matches!(any, AnyMedium::Strata(_)), "over pages");
+}
+
+/// A state says what its keys take in memory, and is copied at once while
+/// they lie there alone.
+#[test]
+fn a_state_in_memory_alone_is_copied_with_its_keys() {
+    let mut moving = Moving::new(1);
+    let command = Command::Kv(batch(&[(1, Some(1)), (9, Some(2))]));
+    let _outcome = moving.state.apply(Version::new(1), command).unwrap();
+    let bytes = moving.state.footprint().unwrap().bytes();
+    assert_eq!(moving.state.in_memory(), bytes, "all of them");
+    let copy = moving.state.share_in_memory().unwrap();
+    assert_eq!(everything(&copy), everything(&moving.state));
+    moving.paged = Spans::from(Span::FULL);
+    while moving.step(4) != Restrata::Settled {
+        checkpoint(&mut moving.state);
+    }
+    assert_eq!(moving.state.in_memory(), 0, "none of them");
+    assert!(moving.state.share_in_memory().is_none(), "over pages");
 }
 
 /// It wants pages too once its keys are too many to write whole each time,
