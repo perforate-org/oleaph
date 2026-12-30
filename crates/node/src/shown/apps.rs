@@ -74,6 +74,11 @@ enum By {
     Rollout {
         failed: Failed,
     },
+    /// Nobody: enough members of the shard found this of a version on its way,
+    /// as [`Verdict`](oleaph_changes::Verdict) is spelled.
+    Committee {
+        found: String,
+    },
 }
 
 impl App {
@@ -115,6 +120,9 @@ impl From<&Entry> for Changed {
                 },
                 Author::Rollout(tally) => By::Rollout {
                     failed: (*tally).into(),
+                },
+                Author::Committee(verdict) => By::Committee {
+                    found: verdict.to_string(),
                 },
                 Author::Operator | _ => By::Operator,
             },
@@ -198,7 +206,9 @@ fn of_shard(replica: &BftReplica) -> Option<BTreeMap<AppName, App>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{App, newest};
+    use serde_json::json;
+
+    use super::{App, Changed, newest};
 
     #[test]
     fn an_app_is_told_of_as_the_shard_has_it_that_went_on_the_most() {
@@ -219,5 +229,14 @@ mod tests {
         let expected = [("blog", "only"), ("shop", "third")];
         let expected = expected.map(|(name, live)| (name.to_owned(), Some(live.to_owned())));
         assert!(lives.eq(expected));
+    }
+
+    #[test]
+    fn what_a_committee_found_is_told_as_nobodys_doing() {
+        let entry = "2 stopped 3fa85f64a1b2 committee failing".parse().unwrap();
+        let told = serde_json::to_value(Changed::from(&entry)).unwrap();
+        let by = json!({ "kind": "committee", "found": "failing" });
+        let whole = json!({ "at": 2000, "change": "stopped", "version": "3fa85f64a1b2", "by": by });
+        assert_eq!(told, whole);
     }
 }
