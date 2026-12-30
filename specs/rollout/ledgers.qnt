@@ -4,7 +4,7 @@
 /// each shard's ledger decides for itself, as its committee takes no word of a
 /// meta shard, and still they all come to the same.
 ///
-/// The ledger's part is `crates/replication/bft/src/replica/rules/apps/rollouts.rs`.
+/// The ledger's part is `crates/replication/bft/src/replica/rules/apps/versions/rollouts.rs`.
 /// What a member says is decided in `crates/node/src/chores/install`.
 ///
 /// The rules:

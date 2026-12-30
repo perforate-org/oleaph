@@ -71,6 +71,9 @@ impl Settings {
             | Install::Preparation(_)
             | Install::Versions(_)
             | Install::Setup { .. }
+            | Install::Enrolment { .. }
+            | Install::Dismissal(_)
+            | Install::Approval { .. }
             | Install::Trial { .. }
             | Install::Switch { .. }
             | Install::Rewriting(_)

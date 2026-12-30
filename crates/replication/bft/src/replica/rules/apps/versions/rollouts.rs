@@ -32,9 +32,8 @@ use oleaph_storage::{
     AppName, Candidate, Deadline, Editions, FieldedState, Install, Revision, Steer,
 };
 
-use super::super::Disallowed;
-use crate::committee::{Committee, Domain, Endorsement, Vouchers};
-use crate::rejection::Rejection;
+use super::super::super::Disallowed;
+use crate::committee::{Committee, Domain};
 use crate::wire::{put_count, put_node, read_count, read_node};
 
 /// What a member's signature on a report is over, after the domain.
@@ -107,19 +106,6 @@ impl Report {
     /// What a member signs in `domain` to report `report`, as it encodes.
     pub(crate) fn statement(report: &[u8], domain: Domain) -> Vec<u8> {
         [domain.as_bytes().as_slice(), REPORT, report].concat()
-    }
-
-    /// Who made `report`, as it encodes, if `by` is the signature of a member of
-    /// the committee of `vouchers` on it.
-    pub(crate) fn made_by(
-        report: &[u8],
-        by: &Endorsement,
-        vouchers: &Vouchers,
-    ) -> Result<NodeId, Rejection> {
-        let statement = Self::statement(report, vouchers.domain());
-        let committee = vouchers.committee();
-        committee.check(by.signer(), &statement, by.signature())?;
-        Ok(by.signer())
     }
 }
 
@@ -348,7 +334,7 @@ pub(crate) struct Rollouts(BTreeMap<AppName, Tracked>);
 
 impl Rollouts {
     /// None.
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self(BTreeMap::new())
     }
 
@@ -377,7 +363,7 @@ impl Rollouts {
     /// # Errors
     ///
     /// Why nothing comes of it. Nothing changed then.
-    pub(super) fn steer(
+    pub(crate) fn steer(
         &mut self,
         kv: &FieldedState,
         (app, steer): (AppName, Steer),
@@ -445,7 +431,7 @@ impl Rollouts {
     /// # Errors
     ///
     /// Why it does not count. Nothing changed then.
-    pub(super) fn hear(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
+    pub(crate) fn hear(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
         let report = Report::decode(report).map_err(|_| Disallowed::new("not a report"))?;
         self.at(&report.app, report.turn)?
             .hear(member, report.finding)
@@ -453,7 +439,7 @@ impl Rollouts {
 
     /// What the shard applies at `now` for what the members of `committee`
     /// said of the apps of `kv`.
-    pub(super) fn act(
+    pub(crate) fn act(
         &mut self,
         kv: &FieldedState,
         committee: &Committee,
@@ -467,7 +453,7 @@ impl Rollouts {
     }
 
     /// The first moment that [`Rollouts::act`] comes to something.
-    pub(super) fn due(&self, committee: &Committee) -> Option<Deadline> {
+    pub(crate) fn due(&self, committee: &Committee) -> Option<Deadline> {
         self.0
             .values()
             .filter_map(|tracked| tracked.due(committee))
@@ -476,7 +462,7 @@ impl Rollouts {
 
     /// Ends each that a controller ended by another version for everybody, as
     /// `kv` has it, and forgets those of apps that are there no more.
-    pub(super) fn installed(&mut self, kv: &FieldedState) {
+    pub(crate) fn installed(&mut self, kv: &FieldedState) {
         self.0.retain(|app, tracked| {
             let Some(editions) = editions(kv, app) else {
                 return false;
@@ -496,7 +482,7 @@ impl Rollouts {
     /// # Errors
     ///
     /// When there are more than a `u32` counts.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.0.len())?;
         for (app, tracked) in &self.0 {
             put_bytes(out, app.as_str().as_bytes())?;
@@ -511,7 +497,7 @@ impl Rollouts {
     /// # Errors
     ///
     /// When it does not decode, or the apps are out of order.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut rollouts = BTreeMap::new();
         for _ in 0..read_count(reader)? {
             let app = named(reader)?;

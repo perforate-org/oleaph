@@ -3,7 +3,7 @@
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Debut, Digest, Manifest, Outcome, Packed};
 
-use super::super::super::fixture::{controlled, shop};
+use super::super::super::super::fixture::{controlled, shop};
 use super::*;
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, ingress, key, order, vouchers};
