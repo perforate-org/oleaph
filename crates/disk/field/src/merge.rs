@@ -1,6 +1,7 @@
 //! Taking changes in: fields written anew from old ones and what changed
 //! since.
 
+use std::num::NonZeroUsize;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -130,6 +131,7 @@ impl Merging {
             start: bounds.start().to_vec(),
             leaves: Vec::new(),
             size: 0,
+            ready: Vec::new(),
             fields: Vec::new(),
             plots: Vec::new(),
         };
@@ -149,6 +151,7 @@ impl Merging {
             writing.put(new, held)?;
         }
         writing.cut(bounds.end().map(<[u8]>::to_vec))?;
+        writing.write()?;
         self.nursery.sync()?;
         let Writing { fields, plots, .. } = writing;
         Ok(Merged {
@@ -178,6 +181,8 @@ struct Writing<'m> {
     leaves: Vec<Leaf>,
     /// How many bytes `leaves` take.
     size: usize,
+    /// Fields to write yet, side by side.
+    ready: Vec<(Bounds, Vec<Leaf>)>,
     fields: Vec<Arc<Strip>>,
     plots: Vec<Plot>,
 }
@@ -207,21 +212,43 @@ impl Writing<'_> {
         let rest = self.leaves.split_off(after.min(self.leaves.len()));
         if let (Some((last, _)), Some((next, _))) = (self.leaves.last(), rest.first()) {
             self.cut(Some(between(last, next)))?;
-            self.leaves.clear();
         }
         self.leaves.extend(rest);
         self.size = self.leaves.iter().map(size).sum();
         Ok(())
     }
 
-    /// Writes the leaves there are as a field, whose keys are before `end`,
+    /// Has the leaves there are be a field, whose keys are before `end`,
     /// and starts another there.
     fn cut(&mut self, end: Option<Vec<u8>>) -> Result<(), FieldError> {
         let next = end.clone().unwrap_or_default();
         let bounds = Bounds::new(std::mem::replace(&mut self.start, next), end);
-        let (field, plots) = self.nursery.write(&bounds, &self.leaves)?;
-        self.fields.push(Arc::new(field));
-        self.plots.extend(plots);
+        self.ready.push((bounds, std::mem::take(&mut self.leaves)));
+        if self.ready.len() < oleaph_hands::most().get() {
+            return Ok(());
+        }
+        self.write()
+    }
+
+    /// Writes the fields that are ready: side by side only where a merge writes
+    /// many, as the threads that share it are the ones the work of a shard's
+    /// heights is split among, and would have that wait for the disk.
+    fn write(&mut self) -> Result<(), FieldError> {
+        let nursery = self.nursery;
+        let ready = std::mem::take(&mut self.ready);
+        let most = oleaph_hands::most();
+        let hands = if ready.len() < most.get() {
+            NonZeroUsize::MIN
+        } else {
+            most
+        };
+        let written = oleaph_hands::split(ready, hands, |(bounds, leaves)| {
+            nursery.write(&bounds, &leaves)
+        })?;
+        for (field, plots) in written {
+            self.fields.push(Arc::new(field));
+            self.plots.extend(plots);
+        }
         Ok(())
     }
 }

@@ -1045,7 +1045,7 @@ impl Ledger {
         let keys =
             oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
-        let all = (!leaves.is_empty()).then(|| Load::Taken(Spooled::Here(leaves)));
+        let all = Load::taken(leaves, &mut Spool::default());
         Haul::new(framed, keys, all.into_iter().collect())
     }
 

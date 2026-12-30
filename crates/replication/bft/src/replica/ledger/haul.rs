@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
-use oleaph_storage::{Fielded, Mend, Mending, PagedError, StateLeaves, Version};
+use oleaph_storage::{
+    Fielded, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
+};
 use parking_lot::Mutex;
 
 use crate::checkpoint::{Framed, Manifest};
@@ -182,8 +184,8 @@ impl Spooled {
 pub(crate) enum Load {
     /// Those of this subtree, which the member's own tree has.
     Own(Twig),
-    /// These, which it took.
-    Taken(Spooled),
+    /// These, which it took: they make this subtree.
+    Taken(Twig, Spooled),
 }
 
 /// A [`Load`], with whether anything goes between it and the one before, for
@@ -191,24 +193,43 @@ pub(crate) enum Load {
 pub(crate) type Placed = (Between, Load);
 
 impl Load {
-    /// The subtree of the keys, and what makes those of the one that takes
-    /// them these, where it has just those of a subtree that `holds` says.
+    /// The leaves `leaves`, to wait in `spool`: `None` when they are none.
+    pub(crate) fn taken(leaves: StateLeaves, spool: &mut Spool) -> Option<Self> {
+        let twig = Twig::over(&leaves, Fielded::named)?;
+        Some(Self::Taken(twig, spool.keep(leaves)))
+    }
+
+    /// The subtree of the keys.
+    const fn twig(&self) -> &Twig {
+        match self {
+            Self::Own(twig) | Self::Taken(twig, _) => twig,
+        }
+    }
+
+    /// About how many bytes it is to read.
+    fn weight(&self) -> usize {
+        match self {
+            Self::Own(_) => 0,
+            Self::Taken(_, Spooled::Here(leaves)) => weigh(leaves),
+            Self::Taken(_, Spooled::There(_, _, len)) => *len,
+        }
+    }
+
+    /// What makes the keys of the one that takes them these, where it has just
+    /// those of a subtree that `holds` says.
     ///
     /// # Errors
     ///
     /// When it does not have its own, or they cannot be read.
-    fn part(&self, holds: impl Fn(&Twig) -> bool) -> io::Result<(Twig, Mend)> {
-        let part = match self {
-            Self::Own(twig) => holds(twig).then(|| {
+    fn part(&self, holds: impl Fn(&Twig) -> bool) -> io::Result<Mend> {
+        match self {
+            Self::Own(twig) if holds(twig) => {
                 let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
-                (twig.clone(), Mend::Stay(first, last))
-            }),
-            Self::Taken(leaves) => {
-                let leaves = leaves.read()?;
-                Twig::over(&leaves, Fielded::named).map(|twig| (twig, Mend::Are(leaves)))
+                Ok(Mend::Stay(first, last))
             }
-        };
-        part.ok_or_else(Haul::another)
+            Self::Own(_) => Err(Haul::another()),
+            Self::Taken(_, leaves) => leaves.read().map(Mend::Are),
+        }
     }
 }
 
@@ -274,8 +295,7 @@ impl Haul {
     /// What makes the keys of one that has its own these.
     #[cfg(test)]
     pub(crate) fn parts(&self) -> impl Iterator<Item = io::Result<Mend>> + '_ {
-        let parts = self.loads.iter().map(|(_, load)| load.part(|_| true));
-        parts.map(|part| Ok(part?.1))
+        self.loads.iter().map(|(_, load)| load.part(|_| true))
     }
 
     /// The keys, as one without any takes them.
@@ -299,56 +319,66 @@ impl Haul {
     pub(crate) fn given(
         &self,
         keys: Fielded,
-        (before, own): (&StateTree, &impl Owns),
+        (before, own): (&StateTree, &(impl Owns + Sync)),
         is_due: impl Fn(&Mending) -> bool,
     ) -> io::Result<(Fielded, StateTree)> {
         let mut mending = Mending::new(keys, Version::new(u64::MAX));
         let mut tree = before.clone();
-        // What it says that `own` has is so, or to be looked at again.
-        let is_so = self.by.is_some() && self.by == own.at();
-        let mut twigs: Vec<Twig> = Vec::with_capacity(self.loads.len());
-        // What it took goes together: each time, the keys that are between
-        // are looked for.
-        let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
-        let mut together = Between::Nothing;
-        for (between, load) in &self.loads {
-            let between = if is_so { *between } else { Between::Unsought };
-            let (twig, part) = load.part(|twig| is_so || own.holds(twig))?;
-            let other = if let Mend::Are(leaves) = part {
-                bytes = bytes.saturating_add(weigh(&leaves));
-                taken.extend(leaves);
-                together = together.max(between);
-                None
-            } else {
-                let adjoins = |prior: &Twig| before.adjoins(prior.last(), twig.first());
-                let further = between == Between::Nothing || twigs.last().is_some_and(adjoins);
-                // To look for keys between them would read a page or two.
-                let further = further.then(|| Mend::Further(twig.last().to_vec()));
-                Some(further.unwrap_or(part))
-            };
-            twigs.push(twig);
-            if other.is_none() && bytes < Self::BULK {
-                continue;
-            }
-            bytes = 0;
-            let are = together.mend(std::mem::take(&mut taken));
-            together = Between::Nothing;
-            for next in std::iter::once(are).chain(other) {
-                mending.take(next).map_err(Fault::from)?;
-            }
-            if is_due(&mending) {
-                relieve(&mut mending, &mut tree).map_err(Fault::from)?;
-            }
+        let taking = Taking {
+            before,
+            unsure: (self.by.is_none() || self.by != own.at()).then_some(own),
+        };
+        let mut stretches = self.stretches();
+        let mut relief = Relief::default();
+        while let Some(first) = stretches.next() {
+            // Each after the first starts where the one before ends.
+            let others = oleaph_hands::most().get().saturating_sub(1);
+            let rest = stretches.by_ref().take(others);
+            let rest = rest.filter_map(|next| Some((next.prior?.last().to_vec(), next)));
+            let rest = rest.collect();
+            let (took, written) = oleaph_hands::both(
+                || mending.split(first, rest, |lane, stretch| taking.take(lane, &stretch)),
+                || relief.write(),
+            );
+            took.map_err(|Untaken(error)| error)?;
+            relief = written.map_err(Fault::from)?;
+            let next = relief.next((&mut mending, &mut tree), &is_due);
+            relief = next.map_err(Fault::from)?;
         }
-        mending.take(together.mend(taken)).map_err(Fault::from)?;
+        let last = relief.write().map_err(Fault::from)?;
+        last.settle(&mut mending, &mut tree).map_err(Fault::from)?;
         mending.end().map_err(Fault::from)?;
         tree.write(&mending.written(), mending.fields())
             .map_err(Fault::from)?;
+        let twigs: Vec<Twig> = self
+            .loads
+            .iter()
+            .map(|(_, load)| load.twig().clone())
+            .collect();
         let whole = [Twig::root(&twigs), tree.whole()];
         if whole != [Some(self.keys); 2] {
             return Err(Self::another());
         }
         Ok((mending.finish(), tree))
+    }
+
+    /// Its keys in stretches to take side by side.
+    fn stretches(&self) -> impl Iterator<Item = Stretch<'_>> {
+        let mut rest = self.loads.as_slice();
+        let mut prior = None;
+        std::iter::from_fn(move || {
+            let mut bytes = 0_usize;
+            let within = rest.iter().take(Stretch::MOST).take_while(|(_, load)| {
+                let is_within = bytes < Stretch::BYTES;
+                bytes = bytes.saturating_add(load.weight());
+                is_within
+            });
+            let (loads, after) = rest.split_at_checked(within.count())?;
+            let (_, last) = loads.last()?;
+            rest = after;
+            let prior = prior.replace(last.twig());
+            Some(Stretch { prior, loads })
+        })
     }
 
     /// That it is not the state it was to be.
@@ -367,27 +397,244 @@ impl Haul {
     }
 }
 
-/// Writes what `mending` changed into files, if that is much, and lets it go
-/// from memory: `tree`, that over its keys, goes by them then.
-///
-/// # Errors
-///
-/// When a file cannot be read or written: both are then of no use.
-fn relieve(mending: &mut Mending, tree: &mut StateTree) -> Result<(), PagedError> {
-    while let Some(gathering) = mending.gathering() {
-        tree.write(&mending.written(), mending.fields())?;
-        let gathered = gathering.write()?;
-        mending.install(&gathered)?;
-        tree.replant(&gathered, mending.since(&gathered))?;
+/// Some of the keys of a [`Haul`], side by side.
+#[derive(Debug, Clone, Copy)]
+struct Stretch<'h> {
+    /// The subtree before them.
+    prior: Option<&'h Twig>,
+    loads: &'h [Placed],
+}
+
+impl Stretch<'_> {
+    /// About how many bytes one reads: several are in memory together.
+    const BYTES: usize = 4 << 20;
+
+    /// How many subtrees one is of at most: each may read a page.
+    const MOST: usize = 1024;
+}
+
+/// Why some keys were not taken.
+struct Untaken(io::Error);
+
+impl From<io::Error> for Untaken {
+    fn from(error: io::Error) -> Self {
+        Self(error)
     }
-    Ok(())
+}
+
+impl From<PagedError> for Untaken {
+    fn from(error: PagedError) -> Self {
+        Self(Fault::from(error).into())
+    }
+}
+
+/// A member that takes a state, as it was before.
+#[derive(Debug, Clone, Copy)]
+struct Taking<'o, O> {
+    /// The tree over what it has.
+    before: &'o StateTree,
+    /// What it has, where what the state says of that is to be looked at
+    /// again.
+    unsure: Option<&'o O>,
+}
+
+impl<O: Owns> Taking<'_, O> {
+    /// Has `mending` go on through `stretch`.
+    fn take(&self, mending: &mut Mending, stretch: &Stretch<'_>) -> Result<(), Untaken> {
+        // What it took goes together: each time, the keys that are between
+        // are looked for.
+        let (mut taken, mut bytes) = (StateLeaves::new(), 0_usize);
+        let mut together = Between::Nothing;
+        let mut prior = stretch.prior;
+        for (between, load) in stretch.loads {
+            let between = self.unsure.map_or(*between, |_| Between::Unsought);
+            let twig = load.twig();
+            let part = load.part(|own| self.unsure.is_none_or(|unsure| unsure.holds(own)))?;
+            let other = if let Mend::Are(leaves) = part {
+                bytes = bytes.saturating_add(weigh(&leaves));
+                taken.extend(leaves);
+                together = together.max(between);
+                None
+            } else {
+                let adjoins = |before: &Twig| self.before.adjoins(before.last(), twig.first());
+                let further = between == Between::Nothing || prior.is_some_and(adjoins);
+                // To look for keys between them would read a page or two.
+                let further = further.then(|| Mend::Further(twig.last().to_vec()));
+                Some(further.unwrap_or(part))
+            };
+            prior = Some(twig);
+            if other.is_none() && bytes < Haul::BULK {
+                continue;
+            }
+            bytes = 0;
+            let are = together.mend(std::mem::take(&mut taken));
+            together = Between::Nothing;
+            for next in std::iter::once(are).chain(other) {
+                mending.take(next)?;
+            }
+        }
+        Ok(mending.take(together.mend(taken))?)
+    }
+}
+
+/// Some of what a [`Mending`] changed, on its way into files, so that it can
+/// go from memory.
+#[derive(Debug, Default)]
+enum Relief {
+    #[default]
+    Nothing,
+    /// To be written.
+    Due(Gathering),
+    /// In files, which are to be gone by.
+    Written(Gathered),
+}
+
+impl Relief {
+    /// Writes it, while the keys go on changing.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read or written.
+    fn write(self) -> Result<Self, PagedError> {
+        match self {
+            Self::Due(gathering) => gathering.write().map(Self::Written),
+            Self::Nothing | Self::Written(_) => Ok(self),
+        }
+    }
+
+    /// Has `mending`, and `tree`, that over its keys, go by the files it is in.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read: both are then of no use.
+    fn settle(self, mending: &mut Mending, tree: &mut StateTree) -> Result<(), PagedError> {
+        if let Self::Written(gathered) = self {
+            tree.write(&mending.written(), mending.fields())?;
+            mending.install(&gathered)?;
+            tree.replant(&gathered, mending.since(&gathered))?;
+        }
+        Ok(())
+    }
+
+    /// Settles it, and gives what of `mending` is to be written next, whenever
+    /// `is_due` says so. What is more than may wait is written here.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read or written: both are then of no use.
+    fn next(
+        self,
+        (mending, tree): (&mut Mending, &mut StateTree),
+        is_due: impl Fn(&Mending) -> bool,
+    ) -> Result<Self, PagedError> {
+        let mut settling = self;
+        loop {
+            settling.settle(mending, tree)?;
+            let next = is_due(mending).then(|| mending.gathering()).flatten();
+            let Some(gathering) = next else {
+                return Ok(Self::Nothing);
+            };
+            let due = Self::Due(gathering);
+            // It stays in memory while the next keys come.
+            if !mending.is_behind() {
+                return Ok(due);
+            }
+            settling = due.write()?;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::StateLeaves;
+    use oleaph_crypto::merkle::Twig;
+    use oleaph_storage::{
+        Command, Fielded, Housing as _, KvState, Mend, Mending, Retention, StateLeaves, Version,
+        WriteBatch,
+    };
 
-    use super::{Spool, Spooled};
+    use super::{Haul, Load, Relief, Spool, Spooled, StateTree, Stretch};
+
+    /// The keys `keys`, each holding `len` bytes.
+    fn held(keys: std::ops::Range<u16>, len: usize) -> StateLeaves {
+        let mut state = KvState::new(Retention::DEFAULT);
+        let put = WriteBatch::new().put("any", vec![7; len]);
+        let _applied = state.apply(Version::new(1), Command::Kv(put));
+        let (_, versions) = state.all_versions().next().unwrap().unwrap();
+        let mut content = Vec::new();
+        versions.encode(&mut content).unwrap();
+        let labels = keys.map(|key| Fielded::label(&key.to_be_bytes()));
+        labels.map(|label| (label, content.clone())).collect()
+    }
+
+    #[test]
+    fn keys_are_taken_in_stretches_of_some_bytes_or_some_subtrees() {
+        let twig = |key| Twig::over(&held(key..key + 1, 1), Fielded::named).unwrap();
+        // Six of a MiB and a little each, some in a file, then those it has.
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = Spool {
+            room: 3 << 20,
+            ..Spool::new(dir.path().to_path_buf())
+        };
+        let large = (0..6).map(|key| Load::taken(held(key..key + 1, 1 << 20), &mut spool));
+        let mut loads: Vec<_> = large.map(Option::unwrap).collect();
+        loads.extend((6..1500).map(|key| Load::Own(twig(key))));
+        let haul = Haul::new(Vec::new(), twig(0).hash(), loads);
+        let stretches: Vec<_> = haul.stretches().collect();
+        let sizes: Vec<_> = stretches
+            .iter()
+            .map(|stretch| stretch.loads.len())
+            .collect();
+        assert_eq!(sizes, [4, Stretch::MOST, 1500 - 4 - Stretch::MOST]);
+        let first = |stretch: &Stretch<'_>| stretch.loads[0].1.twig().first().to_vec();
+        let prior = |stretch: &Stretch<'_>| stretch.prior.map(|prior| prior.first().to_vec());
+        let label = |key: usize| Fielded::label(&u16::try_from(key).unwrap().to_be_bytes());
+        let [one, two, three] = stretches.as_slice() else {
+            panic!("three of them");
+        };
+        assert_eq!((prior(one), first(one)), (None, label(0)));
+        assert_eq!((prior(two), first(two)), (Some(label(3)), label(4)));
+        let last = 4 + Stretch::MOST;
+        assert_eq!(
+            (prior(three), first(three)),
+            (Some(label(last - 1)), label(last))
+        );
+    }
+
+    #[test]
+    fn what_changed_leaves_memory_while_more_comes_unless_that_is_much() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut own = Fielded::default();
+        own.house(dir.path()).unwrap();
+        let mut mending = Mending::new(own, Version::new(1));
+        let mut tree = StateTree::default();
+        let mut relief = Relief::Nothing;
+        // The keys of a MiB each that come, whether what waits is due, whether
+        // some is to be written while the next come, and how much waits then.
+        let steps = [
+            (0..2, true, false, 2..=2),
+            (2..18, false, false, 18..=18),
+            (18..20, true, true, 20..=20),
+            (20..40, true, true, 17..=32),
+            // Some of it is written at once.
+            (40..70, true, true, 17..=32),
+        ];
+        for (keys, is_due, stays, waiting) in steps {
+            mending
+                .take(Mend::Are(held(keys.clone(), 1 << 20)))
+                .unwrap();
+            relief = relief.write().unwrap();
+            relief = relief.next((&mut mending, &mut tree), |_| is_due).unwrap();
+            assert_eq!(matches!(relief, Relief::Due(_)), stays, "{keys:?}");
+            let left = mending.changed().bytes() >> 20;
+            assert!(waiting.contains(&left), "{left} MiB after {keys:?}");
+        }
+        let last = relief.write().unwrap();
+        last.settle(&mut mending, &mut tree).unwrap();
+        mending.end().unwrap();
+        tree.write(&mending.written(), mending.fields()).unwrap();
+        let all = Twig::over(&held(0..70, 1 << 20), Fielded::named).unwrap();
+        assert_eq!(tree.whole(), Some(all.hash()));
+    }
 
     fn leaves(content: u8) -> StateLeaves {
         vec![(vec![content], vec![content; 60]), (vec![200], Vec::new())]

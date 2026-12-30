@@ -83,7 +83,7 @@ impl Inventory {
         let keys = self.keys.iter().map(|name| {
             let leaves = read_leaves(&part(name)?);
             let leaves = leaves.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
-            Ok(Load::Taken(spool.keep(leaves?)))
+            Load::taken(leaves?, &mut spool).ok_or_else(Haul::another)
         });
         let keys = keys.collect::<io::Result<_>>()?;
         Ok(Haul::new(framed, self.manifest.keys(), keys))

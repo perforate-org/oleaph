@@ -116,7 +116,7 @@ impl Kept {
     /// What each lane goes by of it, parted before each of `cuts`.
     fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
         let lanes = self.layers.part(cuts);
-        let each = self.tallies.part(lanes.len());
+        let each = self.tallies.part(cuts);
         lanes
             .into_iter()
             .zip(each)
@@ -310,6 +310,16 @@ impl Fielded {
         };
         let within = (Bound::Included(start.as_slice()), Bound::Excluded(at));
         self.cut(&Cutting::Key(at), within)
+    }
+
+    /// Moves its keys into lanes as [`Lanes::part`] does, each to change most
+    /// of its keys: where one starts, a stretch is read.
+    fn part_apart(&mut self, cuts: &[Vec<u8>]) -> Result<Vec<Self>, PagedError> {
+        if let Some(kept) = &mut self.kept {
+            kept.tallies.apart();
+        }
+        cuts.iter().try_for_each(|cut| self.part_at(cut))?;
+        Ok(self.part(cuts))
     }
 
     /// Cuts the stretch of the keys from `start` to `end` where `cutting` says.
