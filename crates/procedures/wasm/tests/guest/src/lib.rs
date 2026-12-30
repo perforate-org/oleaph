@@ -981,6 +981,15 @@ impl Procedures for Guest {
                 log::error!("it failed");
                 Ok(Vec::new())
             }
+            // Says something within spans, of which the outer has the first argument.
+            "trace" => {
+                let player = call.text(0)?;
+                let _buy = tracing::info_span!("buy", user = player.as_str()).entered();
+                tracing::debug!("asked");
+                let _pay = tracing::info_span!("pay", order = 71).entered();
+                tracing::warn!(left = 0, "sold out");
+                Ok(Vec::new())
+            }
             // Says 256 KiB as often as the first argument tells.
             "shout" => {
                 let text = "x".repeat(256 << 10);
