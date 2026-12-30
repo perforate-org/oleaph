@@ -1,5 +1,6 @@
 //! The shard state the decided blocks make.
 
+use oleaph_allowance::{Share, Standing};
 use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::io;
@@ -23,7 +24,6 @@ use oleaph_storage::{
     Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
 };
 
-pub use self::allowance::{Allowance, KeysIn, Share, Slack};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
 pub(crate) use self::haul::{Haul, Load, Owns, Placed, Spool, Spooled};
@@ -33,6 +33,7 @@ use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 pub use self::settled::Settled;
+pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -59,7 +60,6 @@ use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, 
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::{Epoch, Time};
 
-mod allowance;
 mod brought;
 mod course;
 mod group;
@@ -70,6 +70,7 @@ mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
+mod slack;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
@@ -804,11 +805,16 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
-        let is_due = self
-            .share
-            .owes(in_memory(self.state.changed(), self.state.waiting()))
-            || self.is_slack()?;
+        let owes = self.owes(self.state.changed(), self.state.waiting());
+        let is_due = owes || self.is_slack()?;
         Ok(is_due.then(|| self.state.gathering()).flatten())
+    }
+
+    /// Whether it is to let keys go from its node's memory, as it holds
+    /// `waiting` keys there, `changed`, in all.
+    fn owes(&self, changed: Footprint, waiting: usize) -> bool {
+        let held = in_memory(changed, waiting);
+        matches!(self.share.note(held), Standing::Owes(_))
     }
 
     /// Whether more changed than may wait for the files it keeps keys in.
@@ -878,8 +884,7 @@ impl Ledger {
         }
         let keys = self.state.kv().medium().clone();
         let is_due = |mending: &Mending| {
-            let bytes = in_memory(mending.changed(), mending.waiting());
-            self.keeping_in != KeysIn::Memory || self.share.owes(bytes)
+            self.keeping_in != KeysIn::Memory || self.owes(mending.changed(), mending.waiting())
         };
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =

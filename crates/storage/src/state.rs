@@ -37,12 +37,12 @@ pub use self::holding::{Trials, Tried};
 pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
-    AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange, Footprint,
-    Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys,
-    Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Mending, Merged, Merging, Older,
-    Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved,
-    Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions,
-    Written,
+    Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
+    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,
+    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Mending, Merged,
+    Merging, Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh,
+    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange,
+    Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::noted::Noted;
@@ -56,6 +56,7 @@ mod chunks;
 mod clock;
 mod holding;
 mod lanes;
+mod layers;
 mod locks;
 mod medium;
 mod noted;
@@ -206,27 +207,6 @@ impl KvStateOn<Fielded> {
     pub fn ungathered(&self, within: Option<&Bounds>) -> Vec<oleaph_field::Written> {
         let within = within.or_else(|| self.keys.fields().map(Fields::span));
         within.map_or_else(Vec::new, |within| self.keys.written(within))
-    }
-}
-
-impl KvStateOn<AnyMedium> {
-    /// A copy as it is now, that shares its keys if they are in memory
-    /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
-    /// holds no version for a reader, and knows as this does which keys have
-    /// versions to forget: it need not look at all of them.
-    #[must_use]
-    pub fn share(&self) -> Option<Self> {
-        Some(Self {
-            keys: self.keys.share()?,
-            version: self.version,
-            lookback: self.lookback.clone(),
-            clock: self.clock.clone(),
-            locks: self.locks.clone(),
-            procedures: self.procedures.clone(),
-            transit: self.transit.clone(),
-            held: None,
-            due: self.due.clone(),
-        })
     }
 }
 
@@ -1793,30 +1773,35 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// The checkpoints of the store the keys are kept in, if they are
-    /// kept in one; see [`Medium::checkpoints`].
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails to keep a key in the store.
-    pub fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, M::Error>
+    /// kept in one; see [`Medium::checkpoints`]. One holds the keys as they
+    /// were in the last refresh it [adopted](Self::adopt).
+    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>>
     where
         M: Medium,
     {
         self.keys.checkpoints()
     }
 
-    /// Moves keys a step towards where `layering` says they go; see
-    /// [`Stratified::restrata`]. What the state holds and how it reads do
-    /// not change.
+    /// A copy of its keys to put into the store they are kept in, outside
+    /// any lock on the state; see [`Medium::refresh`].
+    pub fn refresh(&mut self) -> Option<Refresh>
+    where
+        M: Medium,
+    {
+        self.keys.refresh()
+    }
+
+    /// Has the store hold what `refreshed` put into it: the keys as they were
+    /// when the refresh began; see [`Medium::adopt`].
     ///
     /// # Errors
     ///
-    /// When the medium fails; the keys then read as they did.
-    pub fn restrata(&mut self, layering: Layering<'_>) -> Result<Restrata, M::Error>
+    /// When the store took a checkpoint since the refresh began.
+    pub fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, M::Error>
     where
-        M: Stratified,
+        M: Medium,
     {
-        self.keys.restrata(layering, self.version)
+        self.keys.adopt(refreshed)
     }
 
     /// The owner's bytes of the newest checkpoint of the store the keys

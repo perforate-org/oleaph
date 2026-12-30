@@ -1,6 +1,61 @@
 //! When a replica compacts its log.
 
+use crate::core::Time;
 use crate::position::Index;
+
+/// How long after it last asked for chunks of an image a replica is still
+/// taken to fetch it, in milliseconds: it asks again well before.
+pub(super) const FETCHES: u64 = 2_000;
+
+/// A replica's [`Compaction`], and what came since its last image.
+#[derive(Debug)]
+pub(super) struct Backlog {
+    compaction: Compaction,
+    /// How many bytes the commands it applied since its last image take.
+    logged: u64,
+    /// Until when another replica is taken to fetch its image, which asked
+    /// for chunks of it last.
+    waits: Option<Time>,
+}
+
+impl Backlog {
+    pub(super) const fn new(compaction: Compaction) -> Self {
+        Self {
+            compaction,
+            logged: 0,
+            waits: None,
+        }
+    }
+
+    /// The replica applied `command`.
+    pub(super) fn applied(&mut self, command: &[u8]) {
+        let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
+        self.logged = self.logged.saturating_add(length);
+    }
+
+    /// It holds an image of every command it applied.
+    pub(super) const fn imaged(&mut self) {
+        self.logged = 0;
+    }
+
+    /// Another replica asked for chunks of its image.
+    pub(super) const fn fetched(&mut self, now: Time) {
+        self.waits = Some(now.after(FETCHES));
+    }
+
+    /// Whether the next image waits for a replica that is fetching the
+    /// last, of `size` bytes, which would begin again.
+    pub(super) fn puts_off(&self, now: Time, size: u64) -> bool {
+        let fetching = self.waits.is_some_and(|until| now < until);
+        fetching && self.compaction.put_off((self.logged, size))
+    }
+
+    /// Whether `applied` is far enough past `base`, whose image took `size`
+    /// bytes, for the next.
+    pub(super) const fn due(&self, base: Index, applied: Index, size: u64) -> bool {
+        self.compaction.due(base, applied, (self.logged, size))
+    }
+}
 
 /// When a replica puts a snapshot in place of the entries it applied.
 ///
