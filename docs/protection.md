@@ -49,6 +49,27 @@ those that wait, for all the shards it is a member of.
   committee, or tries again until its own deadline.
 - **A write that expired as it waited is dropped**, and takes no room in a block.
 
+## Calls of apps
+
+A node runs as many calls of apps at once as its processors and memory carry. The others wait for
+room, and none is refused for that. So a crowd at one app makes that app slow, and not the rest.
+
+- **Apps take turns.** However many wait at one app, a call of another comes next as soon as there is
+  room.
+- **So do those who ask one app, by where they come from**: an address, or an IPv6 network (`/64`).
+  Those whose address the node does not know count as one: they are on the same machine, or do not
+  ask over HTTP. For a proxy, [say where it is](#behind-a-proxy).
+- **What counts is how long the calls took, not how many they were.** Whoever asks for much waits
+  while others get as much.
+- **Whoever has much under way leaves room to others.** The calls of one app take two thirds of the
+  room at most, and those of them that come from one address or network three fifths.
+- **What is being written has a quarter of the room to itself.** A call that writes runs there with
+  its shard, and once before, like one that only reads.
+
+A crowd that comes from many networks still fills the turns of the app it asks. For that,
+[limit how often each may ask](apps.md#limit-how-often-each-may-ask), or
+[pause the app](apps.md#pause-an-app).
+
 ## Handshakes between nodes
 
 Nodes, and clients that speak Oleaph's own protocol, connect over QUIC. A node shakes hands with
