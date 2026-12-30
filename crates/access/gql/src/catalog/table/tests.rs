@@ -826,6 +826,8 @@ fn a_sequence_of_a_column_is_found_whatever_the_case() {
     assert!(own.is_some());
     for called in ["pay_id_seq", "PAY_id_SEQ"] {
         assert_eq!(catalog.sequence(called), own, "{called}");
+        let whole = format!("public.{called}");
+        assert_eq!(catalog.sequence_by(&[whole]), Ok(own), "{called}");
     }
     assert_eq!(catalog.sequence("pays_id_seq"), None);
 }
