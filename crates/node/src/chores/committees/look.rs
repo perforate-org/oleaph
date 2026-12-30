@@ -75,7 +75,23 @@ fn is_due(since: Option<Duration>) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::future::pending;
+
+    use tokio::sync::oneshot;
+    use tokio::time::timeout;
+
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_looks_end_with_what_keeps_them() {
+        let (looks_on, ended) = oneshot::channel::<()>();
+        let looks = Looks(tokio::spawn(async move {
+            let _looks_on = looks_on;
+            pending::<()>().await;
+        }));
+        drop(looks);
+        assert!(matches!(timeout(EVERY, ended).await, Ok(Err(_))));
+    }
 
     #[test]
     fn a_member_tells_of_a_key_well_before_its_word_ends() {
