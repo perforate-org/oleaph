@@ -57,6 +57,7 @@ below are covered so far.
 | A call that reads one of them before that gets it from `up`. | Test: [`an_app_reads_the_format_from_before_and_writes_its_newest`](../crates/procedures/wasm/tests/js.rs) |
 | runs once for the space, on the shard that holds the app's first key | Test: [`a_change_does_nothing_where_the_first_key_of_the_app_is_not`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | If the data is already in a format that the older version cannot read, the shards first rewrite it with `down`, and then change the version. | Test: [`after_it_the_last_version_runs_once_all_is_written_back`](../crates/meta/src/apps/data/tests.rs); Test: [`an_app_changes_its_data_while_it_runs_and_goes_back`](../crates/node/tests/console/apps/migrations.rs) |
+| installing it is refused at first, with a reason that names the format the data would leave. | Test: [`a_version_without_a_way_back_writes_its_format_at_once`](../crates/meta/src/apps/data/tests.rs) |
 | Install a version that handles the value, and it goes on. | Test: [`a_value_that_the_app_cannot_read_stops_it_until_another_version_runs`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | A version that cannot read all the data is refused | Test: [`a_version_that_lacks_a_format_kept_here_is_not_taken`](../crates/storage/src/command/kept/running/tests/rewriting.rs) |
 | only then does the app change. Files that are there already are not sent again. | Test: [`files_go_first_and_then_the_app`](../crates/procedures/deploy/src/tests.rs) |
@@ -86,6 +87,8 @@ below are covered so far.
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| lack `down` cannot, and is refused here. | Test: [`some_people_get_first_what_writes_the_format_of_the_others`](../crates/meta/src/apps/data/tests.rs) |
+| The data goes on to the new format once everybody has the new version. | Test: [`a_change_waits_for_the_version_that_some_people_get`](../crates/meta/src/apps/data/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
 | One request in 20 is tried, and at least one a second when there are fewer. | Test: [`some_requests_are_taken_to_be_tried_on`](../crates/storage/src/command/kept/shadow.rs) |
 | Whoever has it keeps it at the next step | Model: [`steady`](../specs/rollout/rollout.qnt) |
@@ -99,6 +102,7 @@ below are covered so far.
 | A shard takes a step, or goes back, once `f + 1` of its members say so. | Model: [`grounded`](../specs/rollout/ledgers.qnt); Test: [`a_version_goes_on_once_its_time_is_over_and_enough_members_say_so`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs); Test: [`a_version_that_enough_members_say_fails_goes_to_nobody`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
 | No shard is more than one step ahead of another. | Model: [`careful`](../specs/rollout/ledgers.qnt); Test: [`it_goes_on_only_once_every_other_shard_is_as_far`](../crates/procedures/rollout/src/record.rs) |
 | also those that gave the version to everybody already | Model: [`told`](../specs/rollout/ledgers.qnt); Test: [`one_that_everybody_has_goes_back_only_for_what_another_shard_did`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
+| a shard writes the new format only once every shard gave the version to everybody. | Model: [`lasting`](../specs/rollout/ledgers.qnt); Test: [`an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it`](../crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs) |
 | `rollout` tells how far the hindmost shard is. | Test: [`a_version_is_as_far_as_the_shard_that_is_behind`](../crates/node/src/client/installing/committee.rs) |
 | Of each app a space keeps the version that runs, the last three that ran before it, and the last three that were tried. | Test: [`those_it_ran_last_are_kept`](../crates/storage/src/command/install/editions.rs); Test: [`whatever_is_asked_keeps_few_and_none_twice`](../crates/storage/src/command/install/editions.rs) |
 | One that does not run reads the app's real data and writes nothing | Test: [`a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads`](../crates/storage/src/command/kept/running/tests/web.rs) |
@@ -434,6 +438,14 @@ below are covered so far.
 | A change commits on all of its shards or on none. | Model: [`atomic`](../specs/txn/txn.qnt) |
 | so a node answers `403` for the other spaces | Test: [`a_node_answers_the_queries_of_a_space_it_is_told_to`](../crates/node/tests/console/apps.rs) |
 | Such a request takes effect once, however often it arrives. | Model: [`once`](../specs/grants/edits.qnt); Test: [`what_is_signed_is_done_once`](../crates/access/query/tests/queries/granted/written.rs) |
+| `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that length. | Test: [`made_up_shortest_paths_are_the_shortest_there_are`](../crates/access/gql/tests/queries/made_up/shortest.rs) |
+| moves those of a larger node too, some at a time | Test: [`a_node_with_too_many_edges_becomes_another_too`](../crates/access/query/tests/queries/statements.rs) |
+| It holds when two people add edges at once: if both together would close a cycle, one of them fails. | Test: [`edges_that_are_to_close_no_cycle_close_none`](../crates/access/query/tests/queries/statements.rs) |
+| `MATCH (f:Folder {name: 'Photos'}), (g:Folder {name: 'Trips'}) OPTIONAL MATCH back = ANY SHORTEST (g)-[:CONTAINS]->*(f) FILTER back IS NULL INSERT (f)-[:CONTAINS]->(g)` | Test: [`a_query_adds_no_edge_where_there_is_a_way_back`](../crates/access/query/tests/queries/statements.rs) |
+| Counts, paths and queries see nothing else. | Test: [`the_rest_of_a_graph_is_not_there`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| `subGraph` of a part gives what both of them choose. | Test: [`a_part_of_a_part_is_in_both`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| A change fails if it would leave what it writes outside of the part | Test: [`only_what_is_in_a_part_is_changed`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
+| Someone with permissions finds in a part only what they may see. | Test: [`nobody_does_in_a_part_what_they_may_not`](../crates/access/query/tests/queries/granted/sub_graph.rs) |
 | Table names ignore case. | Test: [`a_table_keeps_its_name_whatever_the_case_it_is_written_in`](../crates/access/query/tests/queries/tables.rs) |
 | Others read and write the graph meanwhile. | Model: [`asIfEveryVertexWereRead`](../specs/indexes/indexes.qnt); Test: [`an_index_is_made_and_dropped_while_others_write`](../crates/access/query/tests/queries/indexes.rs) |
 | An index on edges finds the edges and both of their ends | Test: [`edges_of_a_value_are_found_in_their_index_with_both_ends`](../crates/access/gql/tests/queries/lookups.rs) |
