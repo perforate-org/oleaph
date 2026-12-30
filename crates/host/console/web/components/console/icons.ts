@@ -63,6 +63,18 @@ export const columns: IconNode = [
   ["path", { d: "M15 3v18" }]
 ];
 
+export const lines: IconNode = [
+  ["path", { d: "M15 12H3" }],
+  ["path", { d: "M17 18H3" }],
+  ["path", { d: "M21 6H3" }]
+];
+
+export const box: IconNode = [
+  ["path", { d: "M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" }],
+  ["path", { d: "m3.3 7 8.7 5 8.7-5" }],
+  ["path", { d: "M12 22V12" }]
+];
+
 export const branch: IconNode = [
   ["path", { d: "M6 3v12" }],
   ["circle", { cx: "18", cy: "6", r: "3" }],

@@ -96,7 +96,7 @@ async fn busy(cluster: &Cluster, from: i64) -> i64 {
             .await
         {
             Ok(_) => written += 1,
-            Err(Unanswered::Broken(_)) => {}
+            Err(Unanswered::Taken(_)) => {}
             Err(error) => panic!("{insert}: {error}"),
         }
     }
@@ -129,7 +129,7 @@ fn a_key_comes_while_others_write_or_not_at_all() {
                     assert_eq!(asked.sql(twice).await, Vec::<Vec<Value>>::new());
                     assert!(again.await.is_err());
                 }
-                Err(Unanswered::Broken(_)) => {
+                Err(Unanswered::Taken(_)) => {
                     assert_ne!(asked.sql(twice).await, Vec::<Vec<Value>>::new());
                     assert!(again.await.is_ok());
                 }
@@ -139,4 +139,36 @@ fn a_key_comes_while_others_write_or_not_at_all() {
         came += usize::from(outcome.get());
     }
     assert!(came >= 1, "it does where no two are the same");
+}
+
+#[test]
+fn a_row_is_read_beside_a_group_that_its_primary_key_settles() {
+    over(751, async |cluster| {
+        let asked = Asked(cluster);
+        for statement in [
+            "CREATE TABLE team (id INT PRIMARY KEY, name TEXT)",
+            "CREATE TABLE pay (a INT, b INT, says TEXT, mail TEXT UNIQUE, PRIMARY KEY (a, b))",
+            "INSERT INTO team VALUES (1, 'red'), (2, 'blue')",
+            "INSERT INTO pay VALUES (1, 1, 'x', 'p'), (1, 2, 'y', NULL), (2, 1, 'z', NULL)",
+        ] {
+            asked.does(statement).await;
+        }
+        let by_one = "SELECT t.name, count(*) FROM team t JOIN pay p ON p.a = t.id \
+                      GROUP BY t.id ORDER BY t.name";
+        let wanted =
+            [("blue", 1), ("red", 2)].map(|(name, count)| [text(name), Value::Int64(count)]);
+        assert_eq!(asked.sql(by_one).await, wanted);
+        let by_two = "SELECT says FROM pay GROUP BY b, a ORDER BY says";
+        assert_eq!(
+            asked.sql(by_two).await,
+            ["x", "y", "z"].map(|says| [text(says)])
+        );
+        // Of several rows: those with a part of the key, or without what may be NULL.
+        for key in ["a", "mail"] {
+            let sql = format!("SELECT says FROM pay GROUP BY {key}");
+            asked
+                .sql_fails(&sql, "pay.says must appear in GROUP BY")
+                .await;
+        }
+    });
 }

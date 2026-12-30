@@ -7,6 +7,7 @@ use hyper::header::{CONTENT_TYPE, HeaderName, HeaderValue};
 use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
+use oleaph_logs::RequestId;
 use oleaph_query::{Broken, Fault, Unanswered};
 use oleaph_storage::{Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Header, Interpreted, KEPT_WHILE};
 use oleaph_web::Unasked;
@@ -14,11 +15,20 @@ use oleaph_web::Unasked;
 use crate::Door;
 use crate::signed::Forged;
 
+/// The header that tells whoever asked the number of their request, by which
+/// what the app logged of it is found.
+pub const REQUEST: HeaderName = HeaderName::from_static("oleaph-request");
+
+/// What a call came to, and the number of the request it was made for.
+type Called = (Option<RequestId>, Result<Interpreted, Error>);
+
 /// What a request is answered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Answer {
     status: StatusCode,
     body: Body,
+    /// The number of the request it answers, if an app was called for it.
+    request: Option<RequestId>,
 }
 
 /// What an answer's body holds.
@@ -76,19 +86,44 @@ pub const PACKED: &str = "oleaph-packed";
 pub const EARLIER: &str = "oleaph-earlier";
 
 impl Answer {
-    /// The answer to a call that came to `called`.
-    pub(crate) fn of(called: Result<Interpreted, Error>) -> Self {
-        match called {
+    /// The answer to the request of a number, for which a call came to
+    /// `called`.
+    pub(crate) fn of((request, called): Called) -> Self {
+        let answer = match called {
             Ok(Interpreted::Replied(reply)) => Self::reply(StatusCode::OK, reply),
             Ok(Interpreted::Failed(reply)) => Self::reply(StatusCode::UNPROCESSABLE_ENTITY, reply),
             Ok(other) => Self::reply(StatusCode::INTERNAL_SERVER_ERROR, other.into_bytes()),
             Err(error) => Self::why(status(&error), error.to_string()),
+        };
+        answer.numbered(request)
+    }
+
+    /// The answer to the request of a number, for which a call of an app's
+    /// HTTP handler came to `called`: the response it gave, or why there is
+    /// none.
+    pub(crate) fn visited((request, called): Called) -> Self {
+        Self::handled(called).numbered(request)
+    }
+
+    /// The same, to the request of the number `request`, which the app gives
+    /// no other.
+    fn numbered(self, request: Option<RequestId>) -> Self {
+        let body = match self.body {
+            Body::Visited(mut headers, body) => {
+                headers.retain(|(name, _)| !name.eq_ignore_ascii_case(REQUEST.as_str()));
+                Body::Visited(headers, body)
+            }
+            body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => body,
+        };
+        Self {
+            status: self.status,
+            body,
+            request,
         }
     }
 
-    /// The answer to a call of an app's HTTP handler that came to
-    /// `called`: the response it gave, or why there is none.
-    pub(crate) fn visited(called: Result<Interpreted, Error>) -> Self {
+    /// What an app's HTTP handler answered whose call came to `called`.
+    fn handled(called: Result<Interpreted, Error>) -> Self {
         match called {
             Ok(Interpreted::Replied(reply)) => {
                 let Ok((status, headers, body)) =
@@ -107,10 +142,7 @@ impl Answer {
                             format!("the handler responded with status {status}"),
                         )
                     },
-                    |status| Self {
-                        status,
-                        body: Body::Visited(headers, body.into()),
-                    },
+                    |status| Self::responded(status, headers, body),
                 )
             }
             // The handler trapped, or gave no whole response.
@@ -132,6 +164,7 @@ impl Answer {
         Self {
             status,
             body: Body::Visited(headers, body.into()),
+            request: None,
         }
     }
 
@@ -152,14 +185,22 @@ impl Answer {
         self.status == StatusCode::OK && matches!(self.body, Body::Visited(..))
     }
 
-    /// The status, headers and body an app's handler responded.
+    /// The status, headers and body an app's handler responded, the number of
+    /// the request among the headers.
     ///
     /// # Errors
     ///
     /// The answer, when it is no handler's.
     pub(crate) fn into_visited(self) -> Result<(StatusCode, Vec<Header>, Bytes), Self> {
         match self.body {
-            Body::Visited(headers, body) => Ok((self.status, headers, body)),
+            Body::Visited(mut headers, body) => {
+                let number = |request: RequestId| request.to_string().into_bytes();
+                headers.extend(
+                    self.request
+                        .map(|request| (REQUEST.as_str().into(), number(request))),
+                );
+                Ok((self.status, headers, body))
+            }
             body @ (Body::Reply(_) | Body::Found(_) | Body::Why(_) | Body::Object(..)) => {
                 Err(Self { body, ..self })
             }
@@ -201,6 +242,7 @@ impl Answer {
             Ok(value) => Self {
                 status: StatusCode::OK,
                 body: Body::Found(value),
+                request: None,
             },
             Err(error) => Self::why(status(&error), error.to_string()),
         }
@@ -241,6 +283,7 @@ impl Answer {
                 vec![("location".into(), location.as_bytes().to_vec())],
                 Vec::new(),
             ),
+            request: None,
         }
     }
 
@@ -282,6 +325,7 @@ impl Answer {
         Self {
             status,
             body: Body::Object(headers, body),
+            request: None,
         }
     }
 
@@ -331,6 +375,18 @@ impl Answer {
 
     /// The response that carries it.
     pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
+        let number = self
+            .request
+            .and_then(|request| HeaderValue::try_from(request.to_string()).ok());
+        let mut response = self.response();
+        if let Some(number) = number {
+            let _none = response.headers_mut().insert(REQUEST, number);
+        }
+        response
+    }
+
+    /// The response that carries all of it but the number of its request.
+    fn response(self) -> Response<Full<Bytes>> {
         let (kind, body) = match self.body {
             Body::Reply(reply) => ("application/octet-stream", reply),
             Body::Found(found) => ("application/json", found.to_string().into_bytes()),
@@ -363,6 +419,7 @@ impl Answer {
         Self {
             status,
             body: Body::Reply(reply),
+            request: None,
         }
     }
 
@@ -371,6 +428,7 @@ impl Answer {
         Self {
             status,
             body: Body::Why(why),
+            request: None,
         }
     }
 }
@@ -464,9 +522,9 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
             StatusCode::FORBIDDEN
         }
-        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany)
+        | Unanswered::Breach { .. }
+        | Unanswered::Taken(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Unanswered::Denied(_) => StatusCode::FORBIDDEN,
         Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -485,7 +543,7 @@ const fn refused(abort: &Abort) -> StatusCode {
             StatusCode::INSUFFICIENT_STORAGE
         }
         Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
-        Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
+        Abort::Exhausted | Abort::Crowded | Abort::Overposted | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
         Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,
@@ -516,11 +574,11 @@ mod tests {
     #[test]
     fn a_call_that_ended_well_or_failed_answers_its_reply() {
         assert_eq!(
-            Answer::of(Ok(Interpreted::Replied(b"15".to_vec()))),
+            Answer::of((None, Ok(Interpreted::Replied(b"15".to_vec())))),
             Answer::reply(StatusCode::OK, b"15".to_vec())
         );
         assert_eq!(
-            Answer::of(Ok(Interpreted::Failed(b"broke".to_vec()))),
+            Answer::of((None, Ok(Interpreted::Failed(b"broke".to_vec())))),
             Answer::reply(StatusCode::UNPROCESSABLE_ENTITY, b"broke".to_vec())
         );
     }
@@ -627,7 +685,7 @@ mod tests {
             ),
         ] {
             let why = error.to_string();
-            let answer = Answer::of(Err(error));
+            let answer = Answer::of((None, Err(error)));
             assert_eq!(answer.status, status, "{why}");
             assert_eq!(answer.body, Body::Why(why));
         }

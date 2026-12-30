@@ -20,7 +20,7 @@ use crate::catalog::name::Name;
 use crate::catalog::table::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::parsed::Parsed;
-use crate::plan::lower::{Lowered, Purpose};
+use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::plan::{Slot, Step};
 use crate::row::{Held, Row};
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
@@ -113,7 +113,7 @@ impl Small {
 
     fn lowered(&self, text: &str) -> Lowered {
         let parsed = Parsed::gql(text).unwrap();
-        let read = Purpose::Read;
+        let read = Purpose::Read(Ending::Result);
         let (lowered, _) = parsed
             .answered(read, &self.catalog, &BTreeMap::new())
             .unwrap();

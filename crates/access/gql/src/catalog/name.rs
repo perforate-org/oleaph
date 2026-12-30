@@ -49,6 +49,12 @@ impl Name {
         Self(self.0.to_ascii_lowercase().into())
     }
 
+    /// Its first `most` bytes, or less where a character would be cut.
+    pub(crate) fn begin(&self, most: usize) -> &str {
+        let mut ends = (0..=most).rev();
+        ends.find_map(|end| self.0.get(..end)).unwrap_or_default()
+    }
+
     /// Whether SQL cannot tell it from `other`.
     pub(crate) const fn is_same(&self, other: &Self) -> bool {
         self.0.eq_ignore_ascii_case(&other.0)
