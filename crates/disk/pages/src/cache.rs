@@ -6,11 +6,12 @@
 //! clears bits as it sweeps until it finds a page whose bit is clear.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 
 use crate::PageId;
-use crate::page::Bytes;
+use crate::page::{Bytes, PAGE};
 
 /// How many pages the cache holds by default: 16 MiB of them.
 pub(crate) const DEFAULT_PAGES: usize = 4096;
@@ -28,7 +29,7 @@ enum Mark {
 #[derive(Debug)]
 struct Slot {
     id: PageId,
-    page: Box<Bytes>,
+    page: Arc<Bytes>,
     mark: Mark,
 }
 
@@ -38,6 +39,8 @@ struct Clock {
     /// Where each page is in `slots`.
     at: HashMap<PageId, usize>,
     hand: usize,
+    /// How many pages it holds at most.
+    bound: usize,
 }
 
 /// Pages read from the files, at most a bound of them.
@@ -45,29 +48,44 @@ struct Clock {
 pub(crate) struct Cache {
     /// Boxed: a space stays small to move, cached or not.
     clock: Box<Mutex<Clock>>,
-    bound: usize,
 }
 
 impl Cache {
     /// A cache of at most `bound` pages; none when it is 0.
     pub(crate) fn new(bound: usize) -> Self {
         Self {
-            clock: Box::new(Mutex::new(Clock::default())),
-            bound,
+            clock: Box::new(Mutex::new(Clock {
+                bound,
+                ..Clock::default()
+            })),
         }
     }
 
-    /// A copy of page `id`, if the cache holds it.
-    pub(crate) fn get(&self, id: PageId) -> Option<Bytes> {
+    /// One that holds nothing yet, of the same bound.
+    pub(crate) fn empty(&self) -> Self {
+        Self::new(self.clock.lock().bound)
+    }
+
+    /// Holds no more pages than `bytes` take from now on.
+    pub(crate) fn bound(&mut self, bytes: u64) {
+        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+        self.clock.get_mut().shrink(bytes.div_euclid(PAGE));
+    }
+
+    /// How many bytes the pages it holds take.
+    pub(crate) fn bytes(&self) -> u64 {
+        let pages = self.clock.lock().slots.len();
+        u64::try_from(pages.saturating_mul(PAGE)).unwrap_or(u64::MAX)
+    }
+
+    /// Page `id`, if the cache holds it.
+    pub(crate) fn get(&self, id: PageId) -> Option<Arc<Bytes>> {
         self.clock.lock().read(id)
     }
 
     /// Keeps `page` as page `id`, evicting another when the cache is full.
-    pub(crate) fn put(&self, id: PageId, page: &Bytes) {
-        if self.bound == 0 {
-            return;
-        }
-        self.clock.lock().keep(id, page, self.bound);
+    pub(crate) fn put(&self, id: PageId, page: &Arc<Bytes>) {
+        self.clock.lock().keep(id, page);
     }
 
     /// Forgets the pages `ids`: a checkpoint that wrote them was installed.
@@ -80,26 +98,37 @@ impl Cache {
 }
 
 impl Clock {
-    /// A copy of page `id`, marked read, if the clock holds it.
-    fn read(&mut self, id: PageId) -> Option<Bytes> {
+    /// Page `id`, marked read, if the clock holds it.
+    fn read(&mut self, id: PageId) -> Option<Arc<Bytes>> {
         let index = *self.at.get(&id)?;
         let slot = self.slots.get_mut(index)?;
         slot.mark = Mark::Read;
-        Some(*slot.page)
+        Some(Arc::clone(&slot.page))
     }
 
-    /// Keeps `page` as page `id`, evicting another once `bound` pages are
-    /// held.
-    fn keep(&mut self, id: PageId, page: &Bytes, bound: usize) {
-        if self.at.contains_key(&id) {
+    /// Holds no more than `bound` pages from now on.
+    fn shrink(&mut self, bound: usize) {
+        self.bound = bound;
+        for _ in bound..self.slots.len() {
+            let index = self.victim();
+            if let Some(evicted) = self.slots.get(index).map(|slot| slot.id) {
+                self.forget(evicted);
+            }
+        }
+    }
+
+    /// Keeps `page` as page `id`, evicting another once as many are held as
+    /// may be.
+    fn keep(&mut self, id: PageId, page: &Arc<Bytes>) {
+        if self.bound == 0 || self.at.contains_key(&id) {
             return;
         }
         let slot = Slot {
             id,
-            page: Box::new(*page),
+            page: Arc::clone(page),
             mark: Mark::Passed,
         };
-        if self.slots.len() < bound {
+        if self.slots.len() < self.bound {
             let _none = self.at.insert(id, self.slots.len());
             self.slots.push(slot);
             return;
@@ -145,12 +174,14 @@ impl Clock {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::Cache;
     use crate::PageId;
     use crate::page::PAGE;
 
-    fn page(byte: u8) -> [u8; PAGE] {
-        [byte; PAGE]
+    fn page(byte: u8) -> Arc<[u8; PAGE]> {
+        Arc::new([byte; PAGE])
     }
 
     #[test]
@@ -194,6 +225,32 @@ mod tests {
         assert_eq!(cache.get(PageId::new(3)), Some(page(3)), "moved");
         cache.put(PageId::new(1), &page(9));
         assert_eq!(cache.get(PageId::new(1)), Some(page(9)), "the new one");
+    }
+
+    #[test]
+    fn a_cache_lets_go_of_what_its_bound_leaves_no_room_for() {
+        let mut cache = Cache::new(4);
+        for id in 1..=4 {
+            cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
+        }
+        assert!(cache.get(PageId::new(1)).is_some());
+        assert_eq!(cache.bytes(), 4 * 4096);
+        cache.bound(2 * 4096 + 1);
+        assert_eq!(cache.bytes(), 2 * 4096, "as many whole pages as fit");
+        assert!(cache.get(PageId::new(1)).is_some(), "read lately");
+        cache.put(PageId::new(5), &page(5));
+        assert_eq!(cache.bytes(), 2 * 4096, "no more from then on");
+        let next = cache.empty();
+        assert_eq!(next.bytes(), 0);
+        for id in 1..=4 {
+            next.put(PageId::new(id), &page(1));
+        }
+        assert_eq!(next.bytes(), 2 * 4096, "of the same bound");
+        cache.bound(8 * 4096);
+        for id in 1..=9 {
+            cache.put(PageId::new(id), &page(1));
+        }
+        assert_eq!(cache.bytes(), 8 * 4096, "room for more again");
     }
 
     #[test]

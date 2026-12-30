@@ -30,6 +30,11 @@ enum Op {
         page: u64,
         byte: u8,
     },
+    /// All of a page's bytes, whatever it held.
+    Replace {
+        page: u64,
+        byte: u8,
+    },
     /// Freezes, writes and installs a checkpoint.
     Checkpoint,
     /// Freezes now; the overlay is written and installed at the next
@@ -63,6 +68,7 @@ enum Op {
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let op = prop_oneof![
         8 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Write { page, byte }),
+        2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Replace { page, byte }),
         3 => Just(Op::Checkpoint),
         1 => Just(Op::Freeze),
         1 => Just(Op::Install),
@@ -141,6 +147,11 @@ impl Run<'_> {
 
     fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
         match *op {
+            Op::Replace { page, byte } => {
+                self.pages
+                    .replace(PageId::new(page), Box::new([byte; PAGE]));
+                let _before = self.model.insert(page, vec![byte; PAGE]);
+            }
             Op::Write { page, byte } => {
                 write((&mut self.pages, &mut self.model), page, byte)?;
             }
