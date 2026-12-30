@@ -65,6 +65,7 @@ use oleaph_storage::{
     Unreadable, Unshown, Version, Window,
 };
 
+pub(crate) use self::near::{Between, Near};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
@@ -78,6 +79,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod near;
 mod olders;
 mod tree;
 

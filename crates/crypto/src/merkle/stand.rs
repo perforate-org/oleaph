@@ -201,6 +201,22 @@ pub fn parting<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<usize> {
     halves(leaves, key).map(|(_, left)| left)
 }
 
+/// Cuts `leaves` into the fewest subtrees of the tree over it that `fits`
+/// says are small enough, or are one leaf, in the order of their keys.
+pub fn cut<T>(leaves: &[T], key: impl Fn(&T) -> &[u8], fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
+    let mut parts = Vec::new();
+    let mut pending = vec![leaves];
+    while let Some(run) = pending.pop() {
+        let halves = parting(run, &key).filter(|_| !fits(run));
+        match halves.and_then(|left| run.split_at_checked(left)) {
+            Some((left, right)) => pending.extend([right, left]),
+            None if run.is_empty() => {}
+            None => parts.push(run),
+        }
+    }
+    parts
+}
+
 /// [`parting`], with the bit the branch splits.
 pub(super) fn halves<T>(leaves: &[T], key: impl Fn(&T) -> &[u8]) -> Option<(Position, usize)> {
     let at = split(key(leaves.first()?), key(leaves.last()?))?;
@@ -274,7 +290,7 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{Reach, Stand, between, parting};
+    use super::{Reach, Stand, between, cut};
     use crate::merkle::{Digest, Tree};
 
     fn digest(content: u8) -> Digest {
@@ -304,6 +320,13 @@ mod tests {
         let below = Stand::over([Stand::leaf(&[4], digest(1)), Stand::leaf(&[6], digest(1))]);
         let below = below.unwrap();
         assert_eq!(Stand::over([Stand::leaf(&[5], digest(1)), below]), None);
+    }
+
+    #[test]
+    fn nothing_is_cut_into_nothing() {
+        let none: [Vec<u8>; 0] = [];
+        assert!(cut(&none, |key| key, |_| true).is_empty());
+        assert!(cut(&none, |key| key, |_| false).is_empty());
     }
 
     #[test]
@@ -375,17 +398,9 @@ mod tests {
                 let _new = tree.insert(key, *of);
             }
             prop_assert_eq!(over(&leaves).unwrap().hash(), tree.root());
-            let mut parts = Vec::new();
-            let mut pending = vec![leaves.as_slice()];
-            while let Some(run) = pending.pop() {
-                match parting(run, |(key, _)| key) {
-                    Some(left) if run.len() > most => {
-                        let (left, right) = run.split_at(left);
-                        pending.extend([right, left]);
-                    }
-                    Some(_) | None => parts.push(over(run).unwrap()),
-                }
-            }
+            let parts = cut(&leaves, |(key, _)| key, |run| run.len() <= most);
+            prop_assert_eq!(parts.len() == 1, leaves.len() <= most, "no more than it takes");
+            let parts: Vec<_> = parts.into_iter().map(|run| over(run).unwrap()).collect();
             prop_assert!(parts.iter().all(|part| part.leaves() <= most), "small");
             let whole = Stand::over(parts).unwrap();
             prop_assert_eq!(whole.hash(), tree.root());

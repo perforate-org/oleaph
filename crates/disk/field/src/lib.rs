@@ -60,7 +60,7 @@
 //! [`Plot`]: oleaph_crypto::merkle::Plot
 
 mod bounds;
-mod drawing;
+mod dates;
 mod error;
 mod field;
 mod fields;
@@ -68,13 +68,13 @@ mod leaves;
 mod merge;
 mod naming;
 mod nursery;
-mod over;
 mod page;
 mod since;
 mod strip;
 mod tending;
 
 pub use bounds::Bounds;
+pub use dates::Dated;
 pub use error::FieldError;
 pub use field::{Field, FieldId, Leaf};
 pub use fields::Fields;

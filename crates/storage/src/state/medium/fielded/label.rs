@@ -4,10 +4,14 @@ use std::ops::Bound;
 
 use oleaph_field::{Bounds, Naming};
 
+use crate::state::Version;
 use crate::state::medium::leaf::named;
+use crate::state::medium::versions::Stored;
 
-/// How the tree over a state names the versions of a key: by its leaf.
-pub(super) const NAMING: Naming = Naming::new(named);
+/// How the tree over a state names the versions of a key: by its leaf. They
+/// are dated by when they are [due](crate::state::Versions::due).
+pub(super) const NAMING: Naming =
+    Naming::new(named).dated(|content| Stored::due(content).map(Version::get));
 
 /// What the label of a key starts with, before the key itself: those of
 /// other leaves of the tree start with another byte.
