@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Script, Shown, Span, Stamp, Version,
-    Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Script, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -1237,8 +1237,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let (reply, _at) = self.run_told(space, call).await?;
-        Ok(reply)
+        let ran = self.run_metered(space, call).await?;
+        Ok(ran.into_reply())
+    }
+
+    /// Runs `call` as [`Direct::run_call`] does: what it replied, and the fuel
+    /// it burned as it came to that.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`].
+    pub async fn run_metered(
+        self,
+        space: SpaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Metered, Error> {
+        let (ran, _at) = self.run_told(space, call).await?;
+        Ok(ran)
     }
 
     /// Runs `call`, which delivers a message, as [`Direct::run_call`] does:
@@ -1254,21 +1269,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Deadline), Error> {
-        let (reply, at) = self.run_told(space, call).await?;
+        let (ran, at) = self.run_told(space, call).await?;
         if let Some(at) = at {
-            return Ok((reply, at));
+            return Ok((ran.into_reply(), at));
         }
         let told = self.recall(space, call).await?;
-        told.ok_or(Error::Uncertain)
+        let (recalled, then) = told.ok_or(Error::Uncertain)?;
+        Ok((recalled.into_reply(), then))
     }
 
-    /// Runs `call` as [`Direct::run_call`] does: what it replied, and what
+    /// Runs `call` as [`Direct::run_call`] does: what it came to, and what
     /// the clock of the shard that ran it showed then, when one shard did.
     async fn run_told(
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<(Interpreted, Option<Deadline>), Error> {
+    ) -> Result<(Metered, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
         if self.shards.assurance(space) != Some(Assurance::Cft) && call.app_name().is_none() {
@@ -1297,7 +1313,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .propose(shard, Command::Call(call.clone()), called)
                 .await
             {
-                Ok(Ok((reply, at))) => return Ok((reply, Some(at.moment()))),
+                Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
                     return Ok((self.run_across(space, call).await?, None));
                 }
@@ -1317,11 +1333,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Runs `call` of an app, which only reads, on a Byzantine fault
     /// tolerant shard of `space`: its members agree on a version, and
     /// on what the call replies as of it.
-    async fn query(
-        self,
-        space: SpaceId,
-        call: &oleaph_storage::Call,
-    ) -> Result<Interpreted, Error> {
+    async fn query(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Metered, Error> {
         let key = call.home();
         let mut pauses = pauses();
         loop {
@@ -1341,8 +1353,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 let begun = self.begin(shard, meets).await?;
                 self.replied(&begun, call).await?
             };
-            let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
-                return Ok(replied);
+            let error = if let Reply::Applied(Outcome::Called { reply, burned, .. }) = reply {
+                return Ok(Metered::new(reply, burned));
             } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
                 Error::Refused(abort)
             } else {
@@ -1398,7 +1410,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Interpreted, Error> {
+    ) -> Result<Metered, Error> {
         let Some(app) = call.app_name() else {
             return Err(Error::Failed(
                 "the keys the call may touch lie on more than one shard".to_owned(),
@@ -1420,7 +1432,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let coordinator = Coordinator::new(self.shards);
             let ran = ahead::run(coordinator, space, (call, settling), kept).await;
             let error = match ran {
-                Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
+                Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
                 Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
                     return Err(Error::TooLarge);
@@ -1431,7 +1443,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
                     match self.recall(space, call).await? {
-                        Some((reply, _at)) => return Ok(reply),
+                        Some((recalled, _at)) => return Ok(recalled),
                         None => Error::Contended,
                     }
                 }
@@ -1443,8 +1455,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // delivered before.
                 Ok(Err(abort)) => {
                     let before = self.recall(space, call).await?;
-                    let (reply, _at) = before.ok_or(Error::Refused(abort))?;
-                    return Ok(reply);
+                    let (recalled, _at) = before.ok_or(Error::Refused(abort))?;
+                    return Ok(recalled);
                 }
                 Err(error) => {
                     let error = misrouted(error)?;
@@ -1468,7 +1480,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Option<(Interpreted, Deadline)>, Error> {
+    ) -> Result<Option<(Metered, Deadline)>, Error> {
         if call.cause().is_none() {
             return Ok(None);
         }
@@ -1476,7 +1488,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let asked = Command::Call(call.clone());
         let told = self.propose(shard, asked, called).await;
         let told = told.ok().and_then(Result::ok);
-        Ok(told.map(|(reply, at)| (reply, at.moment())))
+        Ok(told.map(|(ran, at)| (ran, at.moment())))
     }
 
     /// Changes `key` of `space` as `change` says given its value: the
@@ -1812,10 +1824,10 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
     }
 }
 
-/// What a call replied, and when.
-fn called(outcome: Outcome) -> Result<(Interpreted, Stamp), Outcome> {
+/// What a call came to, and when.
+fn called(outcome: Outcome) -> Result<(Metered, Stamp), Outcome> {
     match outcome {
-        Outcome::Called { reply, at } => Ok((reply, at)),
+        Outcome::Called { at, reply, burned } => Ok((Metered::new(reply, burned), at)),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
     }
 }

@@ -13,11 +13,13 @@ use oleaph_client::{Answered, Error, Hit, Quality, Search};
 use oleaph_codec::DecodeError;
 use oleaph_coding::Packed;
 use oleaph_crypto::Principal;
+use oleaph_doors::Network;
 use oleaph_query::json::Request as Query;
+use oleaph_rates::Rules;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     AppName, Bodies, CDN_CACHE_CONTROL, Call, Candidate, Cohort, DRAWN_BY, Delivery, Digest, Face,
-    Header, Incoming, Interpreted, KEPT_WHILE, Person, Response, drawn_by,
+    Header, Incoming, Interpreted, KEPT_WHILE, Metered, Person, Response, drawn_by,
 };
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -34,10 +36,14 @@ use super::slot::Slot;
 use super::{Address, Keeping, Pages, Views};
 use crate::answer::Answer;
 use crate::asked::Visit;
+use crate::asked::rates::{Rates, Tab, Wish};
 use crate::tests::Kept;
 use crate::{Apps, Door, Standing, Witness};
 
 const GAMES: SpaceId = SpaceId::new(7);
+
+/// The fuel that each drawing burns.
+const BURNS: u64 = 10;
 
 /// An app that draws a page of its price.
 struct Shop {
@@ -219,7 +225,7 @@ impl Apps for Shop {
         Ok(told)
     }
 
-    async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
+    async fn call(&self, space: SpaceId, call: Call) -> Result<Metered, Error> {
         assert_eq!(space, GAMES);
         let request = Incoming::try_from(call.args().first().unwrap().as_slice()).unwrap();
         let (_, target, headers, _) = request.into_parts();
@@ -246,7 +252,8 @@ impl Apps for Shop {
             Response::new(state.status, says, state.page(call.person()).into_bytes())
         };
         self.draws.acquire().await.unwrap().forget();
-        Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()))
+        let reply = Interpreted::Replied(Vec::try_from(&response).unwrap());
+        Ok(Metered::new(reply, BURNS))
     }
 
     async fn search(
@@ -306,17 +313,27 @@ fn parts(answer: Answer) -> (StatusCode, BTreeMap<String, String>, String) {
     (status, headers.collect(), text(body.to_vec()))
 }
 
-/// The answer `pages` give a visitor who sends `sent`. One that would never
-/// come fails the test at once: its time is up as soon as nothing goes on.
+/// The answer `pages` give a visitor who sends `sent`.
 async fn answer(pages: &Arc<Pages>, shop: &Arc<Shop>, sent: &[(&'static str, &str)]) -> Answer {
+    answer_on(&Tab::default(), pages, shop, sent).await
+}
+
+/// As [`answer`], for one who pays for it on `tab`. One that would never come
+/// fails the test at once: its time is up as soon as nothing goes on.
+async fn answer_on(
+    tab: &Tab,
+    pages: &Arc<Pages>,
+    shop: &Arc<Shop>,
+    sent: &[(&'static str, &str)],
+) -> Answer {
     let sent = headers(sent);
     let visit = visit();
     let address = Address::of((GAMES, &visit), &Method::GET, &sent).unwrap();
     let own = async {
         let call = visit.call(&Method::GET, &sent, Vec::new()).unwrap();
-        Answer::visited((None, shop.call(GAMES, call).await))
+        Answer::visited((None, shop.call(GAMES, call).await.map(|ran| tab.put(ran))))
     };
-    let answer = pages.answer(shop, (address, &sent), own);
+    let answer = pages.answer(shop, (address, &sent, tab), own);
     timeout(Duration::from_secs(60), answer).await.unwrap()
 }
 
@@ -384,6 +401,35 @@ async fn a_page_kept_is_served_until_what_it_shows_changes() {
     let _none = shop.state.lock().keys.insert(key, Vec::new());
     let (_, served, _) = get(&pages, &shop, &[]).await;
     assert_eq!(served, RENEWED);
+}
+
+//= docs/apps.md#limit-how-much-fuel-each-may-burn
+//# What it burns to draw one again counts for whoever asked when it was due.
+#[tokio::test(start_paused = true)]
+async fn whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it() {
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (rates, app) = (Arc::<Rates>::default(), "shop".parse().unwrap());
+    // Each may have it drawn twice, and once more with what is left.
+    let most = format!("{}fuel 86400000 address /*", 2 * BURNS + 5);
+    let limits = Rules::read(&most);
+    let [ann, bob] = ["192.0.2.1", "192.0.2.2"].map(|from| {
+        let from = Network::of(from.parse().unwrap());
+        let wish = Wish::of((GAMES, &app), (&Method::GET, "/"), from);
+        rates.known(wish, (&limits, &limits), None).unwrap()
+    });
+    // For her, and to keep.
+    let _own = answer_on(&ann, &pages, &shop, &[]).await;
+    settle().await;
+    for tab in [&ann, &bob, &bob, &bob] {
+        let _kept = answer_on(tab, &pages, &shop, &[]).await;
+    }
+    assert_eq!(shop.counts().0, 2);
+    assert!(ann.left().is_ok());
+    shop.charge("6");
+    let _renewed = answer_on(&ann, &pages, &shop, &[]).await;
+    assert_eq!(shop.counts().0, 3);
+    assert!(ann.left().is_err());
+    assert!(bob.left().is_ok());
 }
 
 #[tokio::test(start_paused = true)]
@@ -929,7 +975,12 @@ async fn a_file_that_is_damaged_is_drawn_again() {
 /// The page that `shop` draws now.
 async fn drawn(shop: &Shop) -> Arc<Page> {
     let call = visit().call(&Method::GET, &headers(&[]), Vec::new());
-    let answer = Answer::visited((None, shop.call(GAMES, call.unwrap()).await));
+    let answer = Answer::visited((
+        None,
+        shop.call(GAMES, call.unwrap())
+            .await
+            .map(Metered::into_reply),
+    ));
     match Drawn::of(answer).packed() {
         Drawn::Page(page) => page,
         other @ (Drawn::Passing(_) | Drawn::Failed(_)) => panic!("{other:?}"),
@@ -1267,9 +1318,13 @@ async fn get_as(pages: &Arc<Pages>, shop: &Arc<Shop>, name: &str) -> (String, St
     let address = Address::of((GAMES, &visit), &Method::GET, &sent).unwrap();
     let own = async {
         let call = visit.call(&Method::GET, &sent, Vec::new()).unwrap();
-        Answer::visited((None, shop.call(GAMES, call).await))
+        Answer::visited((None, shop.call(GAMES, call).await.map(Metered::into_reply)))
     };
-    let (_, headers, body) = parts(pages.answer(shop, (address, &sent), own).await);
+    let (_, headers, body) = parts(
+        pages
+            .answer(shop, (address, &sent, &Tab::default()), own)
+            .await,
+    );
     settle().await;
     (headers["cache-status"].clone(), body)
 }

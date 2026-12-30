@@ -10,10 +10,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_rates::Rules;
 use oleaph_storage::{
     Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
     Kind, KvState, Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued,
-    Version, catalog, interpret_with,
+    Version, catalog, interpret_with, limits,
 };
 
 use super::{Limits, Wasm};
@@ -39,17 +40,25 @@ fn call(procedure: &str, names: &[&str], args: &[&str]) -> Call {
     .with_body(GUEST.to_vec())
 }
 
+/// `outcome` but for the fuel it burned, which is the interpreter's own to test.
+fn unmetered(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Called { burned, .. } = &mut outcome {
+        *burned = 0;
+    }
+    outcome
+}
+
 fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
     interpreting();
-    state
-        .apply(Version::new(version), Command::Call(call))
-        .unwrap_or_else(|never| match never {})
+    let outcome = state.apply(Version::new(version), Command::Call(call));
+    unmetered(outcome.unwrap_or_else(|never| match never {}))
 }
 
 fn called(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(reply.to_vec()),
+        burned: 0,
     }
 }
 
@@ -58,17 +67,19 @@ fn failed(at: u64, reply: &[u8]) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(reply.to_vec()),
+        burned: 0,
     }
 }
 
 /// `outcome`, of a call the shard answered with its clock at `moment`.
 fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
-    let Outcome::Called { at, reply } = outcome else {
+    let Outcome::Called { at, reply, .. } = outcome else {
         panic!("{outcome:?}");
     };
     Outcome::Called {
         at: Stamp::new(at.version(), Deadline::from_millis(moment)),
         reply,
+        burned: 0,
     }
 }
 
@@ -484,7 +495,7 @@ fn the_clock_is_the_shards() {
             Command::Call(call("now", &[], &[])),
         )
         .unwrap_or_else(|never| match never {});
-    assert_eq!(outcome, at_moment(1_234, called(1, b"1234")));
+    assert_eq!(unmetered(outcome), at_moment(1_234, called(1, b"1234")));
 }
 
 #[test]
@@ -769,9 +780,8 @@ fn an_app_calls_out_and_takes_the_answer_once() {
     let mut state = KvState::default();
     let command = |shard: &mut KvState, version: u64, command: Command| {
         interpreting();
-        shard
-            .apply(Version::new(version), command)
-            .unwrap_or_else(|never| match never {})
+        let outcome = shard.apply(Version::new(version), command);
+        unmetered(outcome.unwrap_or_else(|never| match never {}))
     };
     let install = Install::App {
         app: shop.clone(),
@@ -886,7 +896,7 @@ fn publishing(call: Call) -> (Outcome, Vec<(String, String, Said)>) {
             },
         )
         .unwrap_or_else(|never| match never {});
-    (outcome, told)
+    (unmetered(outcome), told)
 }
 
 #[test]
@@ -988,6 +998,29 @@ fn a_component_says_its_procedures_cards() {
 }
 
 #[test]
+fn a_component_says_how_often_each_may_ask_it() {
+    interpreting();
+    let of = |bytes: &'static [u8]| {
+        let body = Body::new(Digest::component(bytes), bytes, Allowance::DEFAULT);
+        limits(Language::Wasm, body)
+    };
+    let said = Rules::read("1 60000 address /hammered");
+    assert_eq!(of(GUEST), Ok(said));
+    // It is asked once, and what it said is kept.
+    let kept = [of(GUEST), of(GUEST)].map(|read| match read {
+        Ok(Rules::Said(rules)) => rules,
+        other => panic!("no rules: {other:?}"),
+    });
+    assert!(Arc::ptr_eq(&kept[0], &kept[1]));
+    assert_eq!(
+        of(b"none"),
+        Err(Uncatalogued::Unread(
+            "ERR the body is not a component of oleaph:db procedures".into()
+        ))
+    );
+}
+
+#[test]
 fn what_is_no_component_or_stalls_says_no_cards() {
     interpreting();
     let nothing = Body::new(
@@ -1023,9 +1056,8 @@ fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
     let mut state = KvState::default();
     let command = |shard: &mut KvState, version: u64, command: Command| {
         interpreting();
-        shard
-            .apply(Version::new(version), command)
-            .unwrap_or_else(|never| match never {})
+        let outcome = shard.apply(Version::new(version), command);
+        unmetered(outcome.unwrap_or_else(|never| match never {}))
     };
     let install = Install::App {
         app: shop.clone(),
@@ -1107,9 +1139,8 @@ fn an_app_sends_a_message_another_takes_once_and_the_reply_comes_back() {
     let mut state = KvState::default();
     let command = |shard: &mut KvState, version: u64, command: Command| {
         interpreting();
-        shard
-            .apply(Version::new(version), command)
-            .unwrap_or_else(|never| match never {})
+        let outcome = shard.apply(Version::new(version), command);
+        unmetered(outcome.unwrap_or_else(|never| match never {}))
     };
     for (version, app) in [(1, &shop), (2, &cart)] {
         let install = Install::App {
@@ -1177,9 +1208,8 @@ fn an_app_sets_a_timer_that_fires_once_its_moment_comes() {
     let mut state = KvState::default();
     let command = |shard: &mut KvState, (version, now): (u64, u64), command: Command| {
         interpreting();
-        shard
-            .apply_at(Version::new(version), Deadline::from_millis(now), command)
-            .unwrap_or_else(|never| match never {})
+        let outcome = shard.apply_at(Version::new(version), Deadline::from_millis(now), command);
+        unmetered(outcome.unwrap_or_else(|never| match never {}))
     };
     let install = Install::App {
         app: shop.clone(),
@@ -1277,11 +1307,13 @@ fn an_apps_calls_count_the_fuel_they_burn() {
         Vec::new(),
         vec![b"hi".to_vec()],
     );
-    assert_eq!(
-        command(&mut state, 2, Command::Call(echo.clone())),
-        called(1, b"hi")
-    );
+    let echoed = command(&mut state, 2, Command::Call(echo.clone()));
     let once = burned(&state);
+    assert!(
+        matches!(echoed, Outcome::Called { burned: told, .. } if told == once),
+        "it says so: {echoed:?}"
+    );
+    assert_eq!(unmetered(echoed), called(1, b"hi"));
     assert!(
         once > 1_000,
         "an echo runs a thousand instructions and more: {once}"
@@ -1322,9 +1354,8 @@ fn a_curbed_app_runs_only_what_its_curb_lets_it() {
     let mut command = |command: Command| {
         interpreting();
         at = at.saturating_add(1);
-        state
-            .apply(Version::new(at), command)
-            .unwrap_or_else(|never| match never {})
+        let outcome = state.apply(Version::new(at), command);
+        unmetered(outcome.unwrap_or_else(|never| match never {}))
     };
     let install = Install::App {
         app: shop.clone(),

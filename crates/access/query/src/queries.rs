@@ -4,6 +4,7 @@ mod access;
 mod edits;
 mod explaining;
 mod hand;
+mod known;
 mod sight;
 mod transaction;
 
@@ -28,12 +29,12 @@ pub(crate) use self::access::{Access, Audience};
 pub(crate) use self::edits::{Editor, Fitted, unlearned};
 use self::explaining::explain;
 pub(crate) use self::hand::Hand;
+pub use self::known::Known;
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
-use crate::known::Known;
 use crate::sent::Report;
 use crate::site::{Own, Within};
 use crate::tabling::Tabling;
@@ -238,44 +239,54 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
+        // Not around a future of its own: one more within the others is more
+        // than the compiler looks into for some who spawn this.
+        let counted = self.access.begin(space, &text);
         let text = text.typed_by(parameters);
-        let parsed = match Parsed::of(&text) {
+        let answer = match Parsed::of(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
-            ) if !self.access.may_declare() => {
-                return Err(Denial::Declaring.into());
-            }
-            Err(Unfit::Indexing(changes)) => {
-                return Box::pin(self.index(space, changes)).await;
+            ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
+            Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
+            Err(Unfit::Defining(defining))
+                if defining.derived().is_some() || defining.likened().is_some() =>
+            {
+                // The transaction that it is counts it.
+                counted.forget();
+                return Box::pin(self.fill(space, &text, parameters)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                if defining.derived().is_some() || defining.likened().is_some() {
-                    return Box::pin(self.fill(space, &text, parameters)).await;
-                }
                 let made = Box::pin(self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.access.catalog(space).await;
-                made?;
-                let _newer = newer?;
-                return Ok(Answer::default());
+                match (made, newer) {
+                    (Err(error), _) => Err(error),
+                    (Ok(()), Err(error)) => Err(error.into()),
+                    (Ok(()), Ok(_)) => Ok(Answer::default()),
+                }
             }
             Err(Unfit::Granting(permitting)) => {
-                Box::pin(self.grant(space, &permitting)).await?;
-                return Ok(Answer::default());
+                let granted = Box::pin(self.grant(space, &permitting)).await;
+                granted.map(|()| Answer::default())
             }
             Err(Unfit::Explaining(explaining)) => {
-                return Box::pin(explain(&self.access, space, (&explaining, parameters))).await;
+                Box::pin(explain(&self.access, space, (&explaining, parameters))).await
             }
-            parsed => parsed?,
+            Err(unfit) => Err(unfit.into()),
+            Ok(parsed) => {
+                let parameters = &*parsed.timed(parameters, || self.access.now());
+                if parsed.is_edit() {
+                    let edits = [(parsed, parameters)];
+                    let editor = Editor::new(&self.access);
+                    let edited = Box::pin(editor.edit(space, &edits)).await;
+                    edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
+                } else {
+                    Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
+                }
+            }
         };
-        let parameters = &*parsed.timed(parameters, || self.access.now());
-        if parsed.is_edit() {
-            let mut answers =
-                Box::pin(Editor::new(&self.access).edit(space, &[(parsed, parameters)])).await?;
-            Ok(answers.pop().unwrap_or_default())
-        } else {
-            Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
-        }
+        counted.ended(&answer);
+        answer
     }
 
     /// Does as `permitting` says in `space`.
@@ -298,16 +309,33 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         space: SpaceId,
         queries: &[(Text, &BTreeMap<String, Value>)],
     ) -> Result<Vec<Answer>, Unanswered> {
-        let (mut parsed, mut given) = (Vec::new(), Vec::new());
+        let counted = queries.iter();
+        let counted = counted.map(|(text, _)| self.access.begin(space, text));
+        let counted: Vec<_> = counted.collect();
         let now = self.access.now();
-        for (text, parameters) in queries {
+        let parsed = queries.iter().map(|(text, parameters)| {
             let one = Parsed::of(text)?;
-            given.push(one.timed(parameters, || now));
-            parsed.push(one);
+            let given = one.timed(parameters, || now);
+            Ok((one, given))
+        });
+        let answers = match parsed.collect::<Result<Vec<_>, Unfit>>() {
+            Ok(parsed) => {
+                let asked = parsed.iter().map(|(one, given)| (one.clone(), &**given));
+                let asked: Vec<_> = asked.collect();
+                Box::pin(Editor::new(&self.access).edit(space, &asked)).await
+            }
+            Err(unfit) => Err(unfit.into()),
+        };
+        match &answers {
+            Ok(answers) => {
+                for (one, answer) in counted.into_iter().zip(answers) {
+                    one.answered(answer);
+                }
+            }
+            // None of them is done, whichever has no answer.
+            Err(error) => counted.into_iter().for_each(|one| one.unanswered(error)),
         }
-        let asked = parsed.into_iter().zip(given.iter().map(|all| &**all));
-        let asked: Vec<_> = asked.collect();
-        Box::pin(Editor::new(&self.access).edit(space, &asked)).await
+        answers
     }
 
     /// Runs `queries`, which a client elsewhere sent as their bytes, once,
@@ -355,9 +383,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(&text)?;
-        let parameters = &*parsed.timed(parameters, || self.access.now());
-        Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
+        let counted = self.access.begin(space, &text);
+        let answer = match Parsed::of(&text) {
+            Ok(parsed) => {
+                let parameters = &*parsed.timed(parameters, || self.access.now());
+                Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
+            }
+            Err(unfit) => Err(unfit.into()),
+        };
+        counted.ended(&answer);
+        answer
     }
 
     /// As [`Self::read`], of `space` as it was at `moment`: each query of
@@ -377,10 +412,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let parsed = Parsed::of(&text)?;
-        let parameters = &*parsed.timed(parameters, || Duration::from_nanos(moment.nanos()));
-        let when = When::Then(moment);
-        Box::pin(self.look(space, (&parsed, parameters), when)).await
+        let counted = self.access.begin(space, &text);
+        let answer = match Parsed::of(&text) {
+            Ok(parsed) => {
+                let now = || Duration::from_nanos(moment.nanos());
+                let parameters = &*parsed.timed(parameters, now);
+                let when = When::Then(moment);
+                Box::pin(self.look(space, (&parsed, parameters), when)).await
+            }
+            Err(unfit) => Err(unfit.into()),
+        };
+        counted.ended(&answer);
+        answer
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `space` declares
@@ -391,7 +434,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// As [`Self::gql`], for one that means nothing over the tables there
     /// are.
     pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        self.access.shape(space, parsed).await
+        let counted = self.access.begin(space, parsed.text());
+        let shape = self.access.shape(space, parsed).await;
+        counted.shaped(&shape);
+        shape
     }
 
     /// How `text` with `parameters` is answered by what `space` declares now.

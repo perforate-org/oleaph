@@ -123,6 +123,17 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
+        let counted = self.access.begin(self.basis.space(), &text);
+        let answer = self.run(text, parameters).await;
+        counted.ended(&answer);
+        answer
+    }
+
+    async fn run(
+        &mut self,
+        text: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(&text) {
             Err(
@@ -458,10 +469,15 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// As [`Queries::shape`](super::Queries::shape).
     pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        if let Some(own) = self.own() {
-            return Ok(parsed.shape(own)?);
-        }
-        self.access.shape(self.basis.space(), parsed).await
+        let space = self.basis.space();
+        let counted = self.access.begin(space, parsed.text());
+        let shape = if let Some(own) = self.own() {
+            parsed.shape(own).map_err(Unanswered::from)
+        } else {
+            self.access.shape(space, parsed).await
+        };
+        counted.shaped(&shape);
+        shape
     }
 
     /// As [`Queries::explain`](super::Queries::explain), by what it declared itself among it.

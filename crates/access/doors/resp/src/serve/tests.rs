@@ -7,14 +7,17 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_doors::{Door, Load, Patience, Store};
+use oleaph_statements::{Ended, Times};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::{answer, run, serve};
+use super::{answer, count, run, serve};
 use crate::connection::Databases;
 use crate::connection::{After, Connection, Server};
 use crate::frame::Reader;
 use crate::keyspace::memory::Memory;
+use crate::refusal::Refusal;
+use crate::reply::Reply;
 
 /// What each of `pieces` gets as it arrives on a new connection: the
 /// replies, and whether the connection goes on after the last.
@@ -63,6 +66,58 @@ fn a_malformed_request_is_refused_and_closes() {
     let refused = "+PONG\r\n-ERR Protocol error: invalid multibulk length\r\n";
     assert_eq!(replies, [refused]);
     assert_eq!(after, After::Close, "closed");
+}
+
+/// `ended`, each after `each`.
+fn times(each: Duration, ended: &[Ended]) -> Times {
+    let mut times = Times::none(each);
+    for one in ended {
+        times.add(one.clone());
+    }
+    times
+}
+
+//= docs/queries.md#see-what-costs-time
+//# Those of a pipeline share its time evenly
+#[test]
+fn commands_are_counted_by_name_with_an_even_share_of_the_time() {
+    let memory = Memory::default();
+    let (ok, no) = (Reply::OK, Reply::from(Refusal::WrongType));
+    let ran = [
+        (Some("get"), (ok.clone(), After::Open)),
+        (Some("blpop"), (ok, After::Open)),
+        (None, (no.clone(), After::Open)),
+        (Some("get"), (no, After::Open)),
+    ];
+    let took = Duration::from_micros(400);
+    let named = ran.iter().map(|(name, ran)| (*name, ran));
+    count(&memory, named, took);
+    let (answered, share) = (Ended::Answered(0), Duration::from_micros(100));
+    let failed = Refusal::WrongType.ended();
+    assert_eq!(
+        memory.counted(),
+        [
+            ("get", times(share, &[answered.clone(), failed])),
+            ("blpop", times(Duration::ZERO, &[answered])),
+        ]
+    );
+}
+
+#[test]
+fn what_arrives_is_counted_on_the_keys_it_ran_on() {
+    let (memory, server) = (Memory::default(), Server::default());
+    let mut connection = Connection::new(&memory, &server, 1);
+    let mut arrived = Reader::default();
+    arrived.push(b"SET k v\r\nGet k\r\nNOSUCH k\r\nQUIT\r\nGET k\r\n");
+    let mut replies = Vec::new();
+    let after = run(&mut connection, &mut arrived, &mut replies);
+    assert_eq!(after.now_or_never(), Some(After::Close));
+    let names: Vec<_> = memory.counted().into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        names,
+        ["set", "get", "quit"],
+        "what did not run is not there"
+    );
 }
 
 /// Reads from `stream` until it has `expected`, or the stream ends.

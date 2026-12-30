@@ -11,6 +11,8 @@ use oleaph_storage::{Digest, Edition, Level, SpaceId};
 mod committee;
 #[path = "apps/disuse.rs"]
 mod disuse;
+#[path = "apps/limited.rs"]
+mod limited;
 
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,

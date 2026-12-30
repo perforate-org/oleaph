@@ -91,15 +91,28 @@ obstacle() {
   done
 }
 
+# The comments of this script, and of the repository's other workflows, on the
+# pull request $1.
+told() {
+  gh api --paginate "$REPO/issues/$1/comments?per_page=100" \
+    --jq '.[] | select(.user.login == "github-actions[bot]") | .body'
+}
+
 # Cancels the runs $4 of the pull request $1 with the head $2, which conflicts
-# with $3, and tells it first, so that nobody takes that for a failure.
+# with $3, and tells it first, once, so that nobody takes that for a failure.
 stop() {
-  local markers="" id attempt
+  local told markers="" id attempt
+  told="$(told "$1")"
   while read -r id attempt; do
-    markers+="$(marker "$2" "$id" "$attempt")"$'\n'
+    # One that was told goes on until its last job ends.
+    if ! grep -qF "$(marker "$2" "$id" "$attempt")" <<< "$told"; then
+      markers+="$(marker "$2" "$id" "$attempt")"$'\n'
+    fi
   done <<< "$4"
-  echo "#$1 conflicts with $3: stop ${4//$'\n'/, }"
-  gh api --silent "$REPO/issues/$1/comments" -f body="${markers}**CI stopped**: this pull request conflicts with $3, so what passed now would have to run again. Take in what it conflicts with, and CI runs on that. If it stops conflicting without a push, as when the other leaves the queue, CI starts again by itself."
+  if [ -n "$markers" ]; then
+    echo "#$1 conflicts with $3: stop ${4//$'\n'/, }"
+    gh api --silent "$REPO/issues/$1/comments" -f body="${markers}**CI stopped**: this pull request conflicts with $3, so what passed now would have to run again. Take in what it conflicts with, and CI runs on that. If it stops conflicting without a push, as when the other leaves the queue, CI starts again by itself."
+  fi
   while read -r id attempt; do
     # It may be over by now.
     gh api --silent -X POST "$REPO/actions/runs/$id/cancel" || true
@@ -110,8 +123,7 @@ stop() {
 # pull request $1 with the head $2, which conflicts with nothing.
 resume() {
   local told id attempt
-  told="$(gh api --paginate "$REPO/issues/$1/comments?per_page=100" \
-    --jq '.[] | select(.user.login == "github-actions[bot]") | .body')"
+  told="$(told "$1")"
   while read -r id attempt; do
     if grep -qF "$(marker "$2" "$id" "$attempt")" <<< "$told"; then
       echo "#$1 conflicts with nothing now: start $id again"

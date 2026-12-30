@@ -3,7 +3,7 @@
 // tests/js-guest.wasm by build.sh.
 
 import { Hono } from "hono";
-import { Card, change, db, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
+import { Card, change, db, defineCell, defineData, defineJournal, defineLimit, defineMap, defineQueue, defineSet, defineVolume, every, Failed, fired, GraphError, limitRequests, type NodeId, procedures, Refused, sockets, t } from "@oleaph/app";
 import { cached, invalidate } from "@oleaph/app/cache";
 import { serve } from "@oleaph/app/hono";
 
@@ -29,6 +29,7 @@ const volume = defineVolume("volume");
 const journal = defineJournal("journal", t.text, { maxLength: 4 });
 const queue = defineQueue("queue", t.text);
 const limit = defineLimit("limit", { times: 2, per: 1_000 });
+limitRequests("POST /limited/:who", { each: "address", times: 100, per: 60_000 });
 
 /** A job that adds the moment it was due to the count, every second. */
 const ticking = every("tick", 1_000, ({ at }) => {

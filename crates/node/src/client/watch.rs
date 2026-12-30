@@ -4,10 +4,12 @@
 //! It is what this node saw since it started. Another tells of what it
 //! answered itself.
 
+mod asking;
 pub mod logs;
 mod paged;
 pub mod question;
 mod said;
+pub mod statements;
 
 pub use paged::Paged;
 
@@ -23,7 +25,7 @@ use oleaph_shard::{Shard, SpaceId};
 use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told, Toll};
 
 use crate::Net;
-use crate::args::looking::Wanted;
+use crate::args::looking::{Source, Wanted};
 use crate::charter::Committees;
 
 const FAILED: Values = Values::counter(
@@ -41,16 +43,16 @@ const VIEWED: Values = Values::counter(
     "Requests for the pages of an app that one kept may answer, by what did.",
 );
 
-/// What an operator asks of an app.
+/// What an operator asks of a space.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Watch {
-    /// What its calls printed and came to, on every node.
-    Logs(Wanted),
-    /// Which requests it failed to answer, and why.
-    Errors,
-    /// How long its pages took, and how many were served as kept.
-    Pages,
+    /// What something in it logged, on every node.
+    Logs(Source, Wanted),
+    /// Which requests an app of it failed to answer, and why.
+    Errors(AppName),
+    /// How long the pages of an app took, and how many were served as kept.
+    Pages(AppName),
 }
 
 /// What an app answered on one of the node's replicas.
@@ -89,24 +91,24 @@ async fn seen((store, committees): (&Store, &Committees)) -> Vec<Seen> {
 }
 
 impl Watch {
-    /// What the command `word` asks, with `rest` after the app.
+    /// What the command `word` asks of `whose`, with `rest` after it.
     #[must_use]
-    pub fn parse(word: &str, rest: &[&str]) -> Option<Self> {
+    pub fn parse(word: &str, whose: &str, rest: &[&str]) -> Option<Self> {
         match (word, rest) {
-            ("errors", []) => Some(Self::Errors),
-            ("pages", []) => Some(Self::Pages),
-            ("logs", options) => Wanted::parse(options).map(Self::Logs),
+            ("errors", []) => whose.parse().ok().map(Self::Errors),
+            ("pages", []) => whose.parse().ok().map(Self::Pages),
+            ("logs", options) => Some(Self::Logs(whose.parse().ok()?, Wanted::parse(options)?)),
             _ => None,
         }
     }
 
-    /// What it comes to of the app `app` of the space `name`, by the
-    /// replicas of the node and by `views`.
+    /// What it comes to of the space `name`, by the replicas of the node and
+    /// by `views`.
     pub(crate) async fn show(
         self,
         (net, committees): (Net<'_>, &Committees),
         views: &Views,
-        (name, app): (&SpaceName, &AppName),
+        name: &SpaceName,
     ) -> String {
         let client = match crate::transacting(net) {
             Ok(client) => client,
@@ -118,15 +120,24 @@ impl Watch {
             return format!("error: there is no space {name}");
         };
         let (store, quic, _) = net;
-        let mut seen = seen((store, committees)).await;
-        seen.retain(|seen| seen.shard.space() == space && seen.app == *app);
+        let of = |app: AppName| async move {
+            let mut seen = seen((store, committees)).await;
+            seen.retain(|seen| seen.shard.space() == space && seen.app == app);
+            (app, seen)
+        };
         match self {
-            Self::Logs(wanted) => {
+            Self::Logs(source, wanted) => {
                 let named = (space, name.clone());
-                logs::look(quic.clone(), &client, (named, app), &wanted).await
+                logs::look(quic.clone(), &client, (named, &source), &wanted).await
             }
-            Self::Errors => failures(app, &seen, Deadline::of(SystemTime::now())),
-            Self::Pages => pages(app, &seen, views.of(space, app)),
+            Self::Errors(app) => {
+                let (app, seen) = of(app).await;
+                failures(&app, &seen, Deadline::of(SystemTime::now()))
+            }
+            Self::Pages(app) => {
+                let (app, seen) = of(app).await;
+                pages(&app, &seen, views.of(space, &app))
+            }
         }
     }
 }
@@ -282,20 +293,20 @@ mod tests {
 
     #[test]
     fn a_word_tells_what_is_asked_of_an_app() {
-        assert_eq!(Watch::parse("errors", &[]), Some(Watch::Errors));
-        assert_eq!(Watch::parse("pages", &[]), Some(Watch::Pages));
+        let shop = || "shop".parse().unwrap();
+        let read = |word, rest: &[&str]| Watch::parse(word, "shop", rest);
+        assert_eq!(read("errors", &[]), Some(Watch::Errors(shop())));
+        assert_eq!(read("pages", &[]), Some(Watch::Pages(shop())));
         let three = ["--last", "3"];
-        let wanted = Wanted::parse(&three).unwrap();
-        assert_eq!(Watch::parse("logs", &three), Some(Watch::Logs(wanted)));
-        let refused: [(&str, &[&str]); 4] = [
-            ("errors", &["now"]),
-            ("pages", &["now"]),
-            ("logs", &["now"]),
-            ("lines", &[]),
-        ];
-        for (word, rest) in refused {
-            assert_eq!(Watch::parse(word, rest), None, "{word}");
+        let wanted = || Wanted::parse(&three).unwrap();
+        let logs = |of: &str| Some(Watch::Logs(of.parse().unwrap(), wanted()));
+        assert_eq!(read("logs", &three), logs("shop"));
+        assert_eq!(Watch::parse("logs", "@database", &three), logs("@database"));
+        assert_eq!(Watch::parse("errors", "@database", &[]), None, "no app");
+        for word in ["errors", "pages", "logs"] {
+            assert_eq!(read(word, &["now"]), None, "{word}");
         }
+        assert_eq!(read("lines", &[]), None);
     }
 
     #[test]

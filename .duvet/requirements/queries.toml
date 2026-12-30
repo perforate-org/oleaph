@@ -46,6 +46,38 @@ target = "docs/queries.md#indexes"
 quote = "A value without an order, such as NaN, cannot be written to an indexed property."
 
 [[spec]]
+target = "docs/queries.md#see-what-costs-time"
+quote = "how often each statement was asked on all nodes together"
+
+[[spec]]
+target = "docs/queries.md#see-what-costs-time"
+quote = "Statements that differ in values alone are one, with a `?` for each value."
+
+[[spec]]
+target = "docs/queries.md#see-what-costs-time"
+quote = "Those of a pipeline share its time evenly"
+
+[[spec]]
+target = "docs/queries.md#see-what-costs-time"
+quote = "Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "Those of the same statement for the same reason that follow within a minute show as one, with their number and the time of the longest."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "A statement that is misspelt is not shown here."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "It holds no value"
+
+[[spec]]
 target = "docs/queries.md#permissions"
 quote = "What someone may not see is answered as if it did not exist"
 
