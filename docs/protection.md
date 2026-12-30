@@ -116,6 +116,7 @@ This is for HTTP, HTTPS, S3, search and the console.
 - Do not open the Redis port to the internet: it has no passwords and no encryption. Clients that
   come over a network should reach it by a private one.
 - Keep the console on a private address.
-- An attack that fills the line itself has to be stopped before it reaches the node. Put a service
-  that absorbs such attacks in front of public web ports, and give the traffic between nodes an
-  address of its own that is not published.
+- An attack that fills the line itself has to be stopped before it reaches the node. [Put protection
+  in front of a node](front.md) shows how: a firewall, a service that takes the visitors in the
+  node's place, addresses of their own for the traffic between nodes, and what to do while an attack
+  goes on.
