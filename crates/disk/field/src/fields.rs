@@ -8,6 +8,7 @@ use oleaph_codec::Order;
 use oleaph_crypto::merkle::{Digest, Plot};
 
 use crate::bounds::Bounds;
+use crate::dates::Dated;
 use crate::field::{FieldId, Leaf};
 use crate::leaves::{Leaves, which};
 use crate::merge::{Merged, Merging};
@@ -191,6 +192,20 @@ impl Fields {
     pub fn digests(&self, first: Bound<&[u8]>) -> Leaves<Digest> {
         let from = (Order::Ascending, first);
         Leaves::new(Arc::clone(&self.held), from, Strip::digests)
+    }
+
+    /// The keys of the leaves whose contents have a [date](Naming::dated), in
+    /// order, each with it: it reads no page.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn dated(&self) -> Result<Vec<Dated>, FieldError> {
+        let mut dated = Vec::new();
+        for field in &*self.held {
+            dated.extend(field.dated()?);
+        }
+        Ok(dated)
     }
 
     /// Those at `which`, counted in the order of their keys, to write anew

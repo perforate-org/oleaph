@@ -8,7 +8,9 @@ use std::path::Path;
 
 use oleaph_codec as _;
 use oleaph_crypto::merkle::{Digest, Plot, Tree};
-use oleaph_field::{Bounds, Field, FieldError, FieldId, Fields, Naming, Written, plant, tend};
+use oleaph_field::{
+    Bounds, Dated, Field, FieldError, FieldId, Fields, Naming, Written, plant, tend,
+};
 use proptest::prelude::*;
 use {crc32c as _, thiserror as _};
 
@@ -53,6 +55,19 @@ fn listed(model: &Model) -> Vec<(&[u8], &[u8])> {
         .collect()
 }
 
+/// The length of a content, if it is even.
+fn length_of_even(content: &[u8]) -> Option<u64> {
+    let len = u64::try_from(content.len()).ok()?;
+    (len % 2 == 0).then_some(len)
+}
+
+/// The keys of `model` that hold a content of even length, with it.
+fn dated(model: &Model) -> Vec<Dated> {
+    let dated =
+        |(key, content): (&Vec<u8>, &Vec<u8>)| Some((key.clone(), length_of_even(content)?));
+    model.iter().filter_map(dated).collect()
+}
+
 proptest! {
     /// What a field holds is what was written, the tree over its plots is
     /// the tree over its leaves, and it opens as it was written.
@@ -93,6 +108,26 @@ proptest! {
             Some(field.read(plot.place()).ok()?.digests())
         });
         prop_assert_eq!(witness, Some(whole(&model).witness(everything)));
+    }
+
+    /// A field lists the leaves whose contents have a date, whatever is cut
+    /// off it, for the keys that are left.
+    #[test]
+    fn a_field_lists_the_leaves_that_have_a_date(model in leaves(300), at in any::<prop::sample::Index>()) {
+        let dir = tempfile::tempdir().unwrap();
+        let naming = Naming::WHOLE.dated(length_of_even);
+        let _written = Field::write(&dir.path().join("00000000.field"), FieldId::new(0), &Bounds::ALL, &listed(&model), naming).unwrap();
+        let mut fields = Fields::open(dir.path(), Bounds::ALL, &[FieldId::new(0).into()], naming).unwrap();
+        prop_assert_eq!(fields.dated().unwrap(), dated(&model));
+        let at = model.keys().nth(at.index(model.len())).unwrap();
+        let (right, freed) = fields.split_off(at).unwrap();
+        let mut before = model.clone();
+        before.retain(|key, _| !freed.iter().any(|(gone, _)| gone == key));
+        let after = before.split_off(at);
+        prop_assert_eq!(fields.dated().unwrap(), dated(&before));
+        prop_assert_eq!(right.dated().unwrap(), dated(&after));
+        let whole = fields.beside(&[FieldId::new(0).into()], Naming::WHOLE).unwrap();
+        prop_assert_eq!(whole.dated().unwrap(), dated(&model), "as it was written");
     }
 
     /// A tree over a field follows a few writes to its keys and beside them,
@@ -219,7 +254,7 @@ fn read_all(path: &Path) -> Result<(), FieldError> {
         page.leaves()
             .try_for_each(|(_, held)| field.content(held).map(drop))?;
     }
-    Ok(())
+    field.dated().map(drop)
 }
 
 /// Whatever byte is damaged, the field says so rather than give what was
@@ -235,7 +270,7 @@ fn damage_is_noticed() {
         FieldId::new(0),
         &Bounds::ALL,
         &listed(&model),
-        Naming::WHOLE,
+        Naming::WHOLE.dated(length_of_even),
     )
     .unwrap();
     let bytes = std::fs::read(&path).unwrap();

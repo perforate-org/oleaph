@@ -675,6 +675,23 @@ impl Medium for Fielded {
         })
     }
 
+    /// The fields list theirs, and what changed since is in memory. None
+    /// without fields: a sweep of keys in memory changes them where they lie.
+    fn listed(&self) -> Result<Option<Vec<(Vec<u8>, Version)>>, PagedError> {
+        let Some(kept) = self.gathered() else {
+            return Ok(None);
+        };
+        let held = kept.fields.dated()?;
+        let held = held
+            .iter()
+            .filter_map(|(label, at)| Some((key_of(label)?.to_vec(), Version::new(*at))));
+        let changed = &self.changed.0;
+        let changed = changed.walk(Order::Ascending, Bound::Unbounded, Bound::Unbounded);
+        let changed =
+            changed.filter_map(|(key, versions)| Some((key.to_vec(), versions.whole().due()?)));
+        Ok(Some(held.chain(changed).collect()))
+    }
+
     fn sweep_key<R>(
         &mut self,
         key: &[u8],

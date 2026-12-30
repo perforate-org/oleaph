@@ -59,6 +59,13 @@ impl Stored {
         Self::new([&1_u32.to_le_bytes(), row].concat(), newest)
     }
 
+    /// When the versions in `encoded` are [due](Versions::due), which
+    /// [`Versions::encode`] wrote: it copies none of them.
+    pub(in crate::state) fn due(encoded: &[u8]) -> Option<Version> {
+        let outline = Outline::read(&mut Reader::new(encoded)).ok()?;
+        outline.due()
+    }
+
     /// How many versions there are.
     pub(in crate::state) const fn count(&self) -> usize {
         self.count
