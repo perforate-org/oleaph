@@ -446,11 +446,25 @@ fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &st
     assert!(done && told.starts_with(&installed), "{told}");
 }
 
+/// Has the till of the shop, at `addr`, set a timer that is long due, and waits
+/// until it left what it says at `key`.
+fn rings(console: &mut Console, addr: &str, key: &str) {
+    let post = |target: &str| http(addr, "POST", target, "");
+    let set = post(&format!("/shop/till/ring?key={key}&arg=1"));
+    assert!(set.ends_with("\r\n\r\nset"), "{set}");
+    let mut taken = String::new();
+    let is_rung = console.rounds_within("errand", BRINGS, |_| {
+        taken = post(&format!("/shop/till/take?key={key}"));
+        taken.ends_with("\r\n\r\nctx rang")
+    });
+    assert!(is_rung, "{key}: {taken}");
+}
+
 //= docs/shared-shards.md#run-apps
 //# Anyone may call the apps of a space over HTTP, at a node that has the
 //# directory's charter, and need not sign.
 //= docs/shared-shards.md#run-apps
-//# When a space moves to another shard, its apps move with it.
+//# When a space moves to another shard, its apps move with it, and so do their timers.
 #[test]
 fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -489,6 +503,7 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&get("/game/web/count"), "0");
     let missing = get("/game/till/echo?arg=a");
     assert!(missing.starts_with("HTTP/1.1 404"), "{missing}");
+    rings(&mut console, &addr, "k");
 
     let home = console.ask("tenants 90", 2);
     let to = if home.contains("shop s91") { 92 } else { 91 };
@@ -502,6 +517,7 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&get("/shop/web/count"), "2");
     says(&http(&addr, "POST", "/shop/web/count", ""), "3");
     says(&get("/shop/till/echo?arg=a"), "a");
+    rings(&mut console, &addr, "z");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

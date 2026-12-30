@@ -5,9 +5,9 @@ use std::mem;
 
 use oleaph_storage::{Command, Deadline, FieldedState, Noted, Notes as _, WriteBatch};
 
-use super::{Grown, Meter, Quota, Remade, Tenant, second_of};
+use super::Disallowed;
+use super::shared::{Grown, Meter, Quota, Remade, Tenant, second_of};
 use crate::rejection::{Fault, Undone};
-use crate::replica::rules::Disallowed;
 
 /// The count of both, which is empty between heights.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -71,18 +71,32 @@ impl Spaces {
         Ok(())
     }
 
-    /// What writes down in `kv` what they used, and what they hold after it.
-    pub(in crate::replica) fn used(&mut self, kv: &FieldedState) -> Result<WriteBatch, Fault> {
+    /// What writes down in `kv` what they used, if they share the shard on
+    /// `quota`, what they hold after it, and when their next timers are due.
+    pub(in crate::replica) fn used(
+        &mut self,
+        kv: &FieldedState,
+        quota: Option<Quota>,
+    ) -> Result<WriteBatch, Fault> {
         let grown = self.take_grown();
-        let Some(meter) = self.meter.take() else {
+        if quota.is_none() {
             return Ok(WriteBatch::new());
-        };
+        }
+        let used = self.meter.take().map(|meter| meter.close(kv, &grown));
         // A record that does not read is of no space that wrote.
-        Ok(Undone::apart(meter.close(kv, &grown))?.unwrap_or_default())
+        let used = used.map(Undone::apart).transpose()?;
+        grown.listing(kv, used.and_then(Result::ok).unwrap_or_default())
+    }
+
+    /// Goes on after what the shard keeps of them was written down: that
+    /// itself counts for none of them.
+    pub(in crate::replica) fn written(&mut self) {
+        let _kept = self.take_grown();
     }
 
     /// What writes down in `kv` at `now` by how much what the shard holds for
-    /// them on `quota` grew by what was shown to it. That counts for none of
+    /// them on `quota` grew by what was shown to it, and when the next timers
+    /// are due of one that came. That counts for none of
     /// them: what it erased, no space holds any more, and what it brought
     /// counts already where it came from.
     pub(in crate::replica) fn moved(
@@ -96,6 +110,6 @@ impl Spaces {
         };
         let meter = Meter::new(kv, second_of(now), quota);
         let moved = meter.and_then(|meter| meter.moved(&grown));
-        Ok(Undone::apart(moved)?.unwrap_or_default())
+        grown.listing(kv, Undone::apart(moved)?.unwrap_or_default())
     }
 }
