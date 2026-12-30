@@ -19,9 +19,11 @@ use proptest::prelude::*;
 use tempfile as _;
 use thiserror as _;
 
-/// `count` vertices, one after another in each of three partitions.
+/// `count` vertices, one after another in each of three partitions, which
+/// each have a graph of their own.
 fn vertices(count: u32) -> (Partitions, Vec<GlobalVertexId>) {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let added = (0..count).map(|at| {
         let vgp = Vgp::new(at % 3);
         let labels = Vec::new();
@@ -113,7 +115,7 @@ proptest! {
         prop_assert_eq!(linked.count(), some.len(), "as what it did");
         prop_assert_eq!(all(&together, &vertices), all(&one, &vertices));
         let ghosts = |held: &Partitions| -> Vec<usize> {
-            let graphs = held.held().filter_map(|vgp| held.graph(vgp));
+            let graphs = held.held().filter_map(|tract| held.graph(tract.first()));
             graphs.map(|graph| graph.nodes_with_label(GHOST).count()).collect()
         };
         prop_assert_eq!(ghosts(&together), ghosts(&one));

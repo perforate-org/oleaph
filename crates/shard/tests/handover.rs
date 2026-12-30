@@ -15,7 +15,7 @@ use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_codec::Reader;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, EdgeIntent, EdgeIntents, Ends, GlobalVertexId,
-    GraphRead, Neighbors, Vgp,
+    GraphRead, Neighbors, Tract, Vgp,
 };
 use oleaph_shard::{
     Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId, Split,
@@ -117,9 +117,22 @@ impl Side {
         next.unwrap().len()
     }
 
+    /// Has the partitions of the span in a graph of their own, for the
+    /// handover `id`, until they are.
+    fn apart(&mut self, id: u128) {
+        loop {
+            let apart = self.apply(Command::Hand(Hand::Apart(passage(id))));
+            assert!(matches!(apart, Outcome::Committed(_)), "{apart:?}");
+            let manifest = Manifest::of((self.state.kv(), self.state.graph()), &span());
+            if manifest.sure().unwrap().is_some() {
+                break;
+            }
+        }
+    }
+
     fn manifest(&self) -> Manifest {
         let manifest = Manifest::of((self.state.kv(), self.state.graph()), &span());
-        let manifest = manifest.sure().unwrap();
+        let manifest = manifest.sure().unwrap().unwrap();
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);
@@ -225,6 +238,7 @@ fn prepared(outcome: &Outcome) -> Deadline {
 
 fn hand_over(giver: &mut Side, taker: &mut Side, id: u128) {
     let _open = taker.apply(Command::Hand(Hand::Open(passage(id))));
+    giver.apart(id);
     let _pieces = stage(giver, taker, id);
     let contents = giver.manifest().contents();
     let gave = prepared(&giver.prepare(id, Way::Give, contents));
@@ -255,6 +269,9 @@ fn a_span_and_its_partitions_change_hands() {
     ))));
     let opened = taker.apply(Command::Hand(Hand::Open(passage(1))));
     assert!(matches!(opened, Outcome::Committed(_)), "{opened:?}");
+    let whole = Manifest::of((giver.state.kv(), giver.state.graph()), &span());
+    assert_eq!(whole.sure().unwrap(), None, "in a graph with others");
+    giver.apart(1);
     let first = stage(&giver, &mut taker, 1);
     assert!(first > 2, "{first} pieces");
     assert_eq!(taker.state.kv().moving().arrival(), Some(&passage(1)));
@@ -308,7 +325,8 @@ fn a_span_and_its_partitions_change_hands() {
     assert_eq!(taker.values().len(), 3_001);
     assert_eq!(taker.follows(here), 1, "the partition came along");
     let graphs = [&taker, &giver].map(|side| side.state.graph().held().collect::<Vec<_>>());
-    assert_eq!(graphs, [[Vgp::new(2)], [Vgp::new(1)]]);
+    let tract = |from, to| Tract::new(Vgp::new(from), Vgp::new(to)).unwrap();
+    assert_eq!(graphs, [[tract(2, 3)], [tract(0, 1)]]);
     let _after = taker.put(key(3, b"later"), "x").unwrap();
     assert!(taker.state.kv().moving().arrival().is_none());
 
@@ -350,6 +368,7 @@ fn what_its_carrier_left_is_swept_past_its_deadline() {
     let _put = giver.put(key(2, b"a"), "1");
     let _vertex = giver.vertex(3);
     let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
+    giver.apart(1);
     let _pieces = stage(&giver, &mut taker, 1);
     let staged = taker.manifest();
     taker.clock = EXPIRES.millis();
@@ -410,6 +429,7 @@ fn a_handover_aborted_leaves_the_span_where_it_was() {
     let _put = giver.put(key(2, b"a"), "1");
     let vertex = giver.vertex(3);
     let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
+    giver.apart(1);
     let _pieces = stage(&giver, &mut taker, 1);
     let contents = giver.manifest().contents();
     let _took = prepared(&taker.prepare(1, Way::Take, contents));
@@ -466,6 +486,7 @@ fn a_shard_takes_only_steps_of_the_handover_it_expects() {
     let _put = giver.put(key(2, b"a"), "1");
     let _vertex = giver.vertex(2);
     let unexpected = Outcome::Aborted(Unhanded::Unexpected.into());
+    giver.apart(1);
     let pieces = giver.manifest().missing(&taker.manifest());
     let pieces: Vec<Piece> = pieces
         .into_iter()
@@ -536,6 +557,10 @@ fn a_part_that_hands_keys_over_does_nothing_else() {
     let edges = EdgeIntents::from(EdgeIntent::link(Ends::new(from, FOLLOWS, to)));
     let nothing = || of(Draft::new(version));
     let there = Primary::new(SPACE, key(2, b"p"));
+    let mixed = giver.apply(by(7, kept(), nothing()));
+    let unlike = Outcome::Aborted(Unhanded::Unlike.into());
+    assert_eq!(mixed, unlike, "in a graph with partitions that stay");
+    giver.apart(1);
     for (what, command) in [
         ("it reads", by(1, kept(), of(reads))),
         ("it writes", by(2, kept(), of(writes))),
@@ -584,7 +609,11 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let _ready = prepared(&giver.apply(Command::Prepare(txn(7, key(2, b"p"), none.clone()))));
     let _there = prepared(&taker.apply(Command::Prepare(txn(7, key(9000, b"q"), none))));
     let _late = prepared(&taker.apply(Command::Prepare(txn(8, key(9000, b"r"), adding))));
-    assert_eq!(nodes(&taker), (1, 1), "kept");
+    assert_eq!(
+        nodes(&taker),
+        (2, 2),
+        "kept, beside what names the partition"
+    );
     let _open = taker.apply(Command::Hand(Hand::Open(passage(1))));
     let before = giver.manifest().contents();
     let locked = giver.prepare(1, Way::Give, before);
@@ -617,7 +646,7 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert!(matches!(decided(7), Some(Decided::Committed(_))));
     assert_eq!(decided(8), Some(Decided::Aborted));
     assert!(!taker.state.kv().is_locked(), "the part of 8 is dropped");
-    assert_eq!(nodes(&taker), (1, 0), "and the number it kept given up");
+    assert_eq!(nodes(&taker), (2, 1), "and the number it kept given up");
     let told = taker.apply(decide(8, Decision::Commit(Deadline::from_millis(3))));
     assert_eq!(told, Outcome::Aborted(Abort::RolledBack(TxnId::new(8))));
 }
@@ -793,5 +822,66 @@ proptest! {
                 prop_assert_eq!(taker.values(), model.clone(), "taken, or ready");
             }
         }
+    }
+}
+
+/// Both halves of a shard that splits have the pages of its graph, and write
+/// their own a little at a time as they are swept, while it changes.
+#[test]
+fn the_halves_of_a_graph_are_written_afresh_as_they_are_swept() {
+    let state = ShardState::new(Shard::whole(SPACE, ShardId::new(1)), KvState::default());
+    let mut low = Side { state, clock: 1 };
+    let mut next = 1_u64;
+    let mut make = |on: &mut ShardState, change| {
+        next += 1;
+        let applied = on.apply(Version::new(next), Command::Graph(change)).sure();
+        let Applied::Data(Outcome::Graphed { answer, .. }) = applied else {
+            panic!("{applied:?}");
+        };
+        answer
+    };
+    let mut vertices = Vec::new();
+    for index in 0..6_000_u32 {
+        let vgp = Vgp::new(1 + 9_000 * (index % 2));
+        let labels = Vec::new();
+        let added = make(&mut low.state, Change::AddNode { vgp, labels });
+        let Answer::Applied(GraphApplied::Added(vertex)) = added else {
+            panic!("{added:?}");
+        };
+        // Every third edge ends in the other half.
+        let to = vertices.len().checked_sub(1 + usize::from(index % 3 > 0));
+        vertices.push(vertex);
+        if let Some(to) = to {
+            let edge = Ends::new(vertex, FOLLOWS, vertices[to]);
+            let linked = make(&mut low.state, Change::AddEdge(edge));
+            assert_eq!(linked, Answer::Applied(GraphApplied::Linked));
+        }
+    }
+    let split = Split::new(key(8192, &[]), ShardId::new(2), low.state.shard().epoch());
+    let (_halves, right) = low.state.split(&split, Memory::default()).sure().unwrap();
+    let mut high = Side {
+        state: right,
+        clock: 1,
+    };
+    for side in [&mut low, &mut high] {
+        let graph = side.state.graph();
+        assert_eq!(graph.writing().count(), 1);
+        let mine = |vertex: &&GlobalVertexId| graph.tract(vertex.vgp()).is_some();
+        let mine: Vec<_> = vertices.iter().filter(mine).copied().collect();
+        assert_eq!(mine.len(), 3_000);
+        let mut follows: Vec<_> = mine.iter().map(|vertex| side.follows(*vertex)).collect();
+        let mut sweeps = 0;
+        while side.state.graph().writing().next().is_some() {
+            let edge = Ends::new(mine[sweeps], FOLLOWS, mine[7]);
+            let linked = side.apply(Command::Graph(Change::AddEdge(edge)));
+            assert!(matches!(linked, Outcome::Graphed { .. }), "{linked:?}");
+            follows[sweeps] += 1;
+            let _swept = side.apply(Command::Hand(Hand::Sweep));
+            sweeps += 1;
+            assert!(sweeps < 100, "a sweep writes some");
+        }
+        assert!(sweeps > 1, "a little at a time");
+        let after: Vec<_> = mine.iter().map(|vertex| side.follows(*vertex)).collect();
+        assert_eq!(after, follows);
     }
 }

@@ -570,8 +570,9 @@ fn malformed_states_are_rejected() {
         // No destinations an app may call, not searchable, no outcalls
         // awaited, no daemon asked, no grants, no messages taken, no daemon heard
         // of, nothing spent, no app curbed, no daemon of another space let in,
-        // none configured, and none whose values are to be rewritten.
-        out.extend_from_slice(&[0; 45]);
+        // none configured, none whose values are to be rewritten, and none that
+        // chose how it is read.
+        out.extend_from_slice(&[0; 49]);
         // No span on its way in, nothing left of one, and none that came.
         out.extend_from_slice(&[0; 13]);
         KvState::decode(&mut Reader::new(&out))

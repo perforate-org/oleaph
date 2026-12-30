@@ -339,6 +339,16 @@ fn a_version_goes_to_everybody_on_every_shard_of_a_bft_space() {
     // The node asks once a second how the version that runs meets the web.
     let is_greeting = console.rounds_until("send", |_| greeted_in_ledger(&web) == PEOPLE);
     assert!(is_greeting, "{} of them", greeted_in_ledger(&web));
+    let (_, told) = ours(&["history", "site"]);
+    let changes: Vec<_> = told
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    let since_tried = [
+        "100%", "50%", "stopped", "held", "50%", "shadow", "tried", "live",
+    ];
+    assert_eq!(changes, since_tried, "{told}");
+    assert!(told.contains(&format!(" 100% {new} committee onward\n")));
     assert!(console.quit().is_empty(), "nothing more");
 }
 
@@ -395,6 +405,10 @@ fn a_committee_stops_a_version_that_fails_people() {
         });
         assert!(is_stopped, "{:?}", steers(&[]));
         assert_eq!(greeted_in_ledger(&web), PEOPLE);
+        let (_, told) = on_ledger(("apps", afar.path(), &charter), &["history", "site"]);
+        let last = told.lines().next().unwrap();
+        assert!(last.ends_with(" committee failing"), "{told}");
+        assert!(last.contains("Z stopped "), "{told}");
     }
     let errors = console.ask("errors ledger site", 10);
     let of_it = format!("version {} failed ", edition_of(broken.to_str().unwrap()));

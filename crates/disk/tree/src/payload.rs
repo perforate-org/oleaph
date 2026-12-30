@@ -273,6 +273,11 @@ impl<'a> Held<'a> {
         })
     }
 
+    /// All of its length.
+    pub(crate) fn len(self) -> u64 {
+        u64::from(self.len)
+    }
+
     /// All of its bytes.
     pub(crate) fn load(self, space: &(impl Source + ?Sized)) -> Result<Cow<'a, [u8]>, TreeError> {
         if self.overflow.is_none() {

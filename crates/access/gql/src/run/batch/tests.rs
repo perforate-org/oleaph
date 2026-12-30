@@ -63,7 +63,7 @@ impl Small {
         ];
         let catalog = Catalog::default().learn(&names).unwrap();
         let mut partitions = Partitions::default();
-        partitions.hold_new(HERE).unwrap();
+        partitions.hold(HERE).unwrap();
         let mut records = BTreeMap::new();
         let x = catalog.property(&name("x")).unwrap();
         let mut people = Vec::new();

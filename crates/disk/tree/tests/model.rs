@@ -8,7 +8,7 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
-use oleaph_pages::Pages;
+use oleaph_pages::{PAGE, Pages};
 use oleaph_tree::{Change, Life, Removed, Stored, Tally, Tree, TreeError, Value};
 use proptest::prelude::*;
 
@@ -676,4 +676,25 @@ fn a_checkpoint_from_before_the_tree_holds_none() {
     pages.install(written).unwrap();
     let tree = Tree::open(pages).unwrap();
     assert!(tree.checkpointed_tree().unwrap().is_none());
+}
+
+#[test]
+fn a_tree_keeps_as_many_pages_in_memory_as_it_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    for n in 0..1000 {
+        let _new = tree.insert(&spread_key(n), &spread_value(n)).unwrap();
+    }
+    tree = reopen(tree, dir.path());
+    let page = u64::try_from(PAGE).unwrap();
+    let read = |of: &Tree| {
+        for n in 0..1000 {
+            assert!(of.get(&spread_key(n)).unwrap().is_some());
+        }
+        of.cached()
+    };
+    assert!(read(&tree) > 2 * page);
+    tree.cache_at_most(2 * page);
+    assert_eq!(tree.cached(), 2 * page);
+    assert_eq!(read(&tree), 2 * page, "no more from then on");
 }

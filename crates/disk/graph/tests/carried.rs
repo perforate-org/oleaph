@@ -24,9 +24,10 @@ fn value<V: Value>(value: &V) -> EdgeValue {
     EdgeValue::of(value).unwrap()
 }
 
-/// A vertex in each of `vgps`.
+/// A vertex in each of `vgps`, each partition a graph of its own.
 fn vertices<const N: usize>(vgps: [u32; N]) -> (Partitions, [GlobalVertexId; N]) {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     let added = vgps.map(|vgp| {
         let vgp = Vgp::new(vgp);
         let labels = Vec::new();
@@ -50,7 +51,9 @@ fn mistyped(result: Result<Applied, Error>) -> bool {
 }
 
 fn ghosts(partitions: &Partitions) -> usize {
-    let held = partitions.held().filter_map(|vgp| partitions.graph(vgp));
+    let held = partitions
+        .held()
+        .filter_map(|tract| partitions.graph(tract.first()));
     held.map(|graph| graph.nodes_with_label(GHOST).count())
         .sum()
 }
@@ -93,7 +96,7 @@ fn an_edge_that_carries_nothing_is_read_so() {
     assert_eq!(partitions.edges_between(ends), Ok(vec![None]));
 }
 
-/// A label's edges in a partition all carry values of one type, or none:
+/// A label's edges in a graph all carry values of one type, or none:
 /// an edge that differs is refused at whichever end finds it, and leaves
 /// neither a half of itself nor a ghost.
 #[test]
@@ -114,7 +117,8 @@ fn an_edge_of_another_type_is_refused_whole() {
         assert!(mistyped(refused), "{refused:?}");
     }
     assert!(partitions == before, "nothing changed");
-    assert_eq!(ghosts(&partitions), 2, "those of the first edge");
+    // Each partition has one that says which vertex is next.
+    assert_eq!(ghosts(&partitions), 3 + 2, "those of the first edge");
 
     let plain = Ends::new(a, EdgeLabel::new(1), b);
     let _plain = partitions.apply(&Change::AddEdge(plain)).unwrap();

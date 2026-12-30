@@ -11,10 +11,10 @@
 //! write or so, and its pages are read one at a time as they are used
 //! again.
 
-use std::borrow::Cow;
-
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
-use oleaph_pages::{Freezing, Merged, Merging, PAGE, PageId, Pages, PagesError, Pinned, Written};
+use oleaph_pages::{
+    Freezing, Merged, Merging, PAGE, Page, PageId, Pages, PagesError, Pinned, Written,
+};
 
 use crate::TreeError;
 use crate::tally::{Count, Tally};
@@ -94,14 +94,14 @@ const DROPPED_HEAD: usize = size_of::<u8>() + size_of::<u64>() + size_of::<u16>(
 /// checkpoint of it held as it was.
 pub(crate) trait Source: std::fmt::Debug {
     /// Page `id`'s bytes.
-    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError>;
+    fn page(&self, id: PageId) -> Result<Page<'_>, TreeError>;
 
     /// The root node.
     fn top(&self) -> PageId;
 }
 
 impl Source for Space {
-    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError> {
+    fn page(&self, id: PageId) -> Result<Page<'_>, TreeError> {
         self.read(id)
     }
 
@@ -144,7 +144,7 @@ impl Held {
 }
 
 impl Source for Held {
-    fn page(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError> {
+    fn page(&self, id: PageId) -> Result<Page<'_>, TreeError> {
         Ok(self.pinned.read(id)?)
     }
 
@@ -274,18 +274,16 @@ impl Space {
     }
 
     /// Page `id`'s bytes.
-    pub(crate) fn read(&self, id: PageId) -> Result<Cow<'_, Bytes>, TreeError> {
+    pub(crate) fn read(&self, id: PageId) -> Result<Page<'_>, TreeError> {
         Ok(self.pages.read(id)?)
     }
 
     /// Writes `bytes` to page `id`, and zeros after them.
     pub(crate) fn overwrite(&mut self, id: PageId, bytes: &[u8]) -> Result<(), TreeError> {
-        let page = self.pages.write(id)?;
-        let (written, rest) = page
-            .split_at_mut_checked(bytes.len())
-            .ok_or(TreeError::Overfull(id))?;
-        written.copy_from_slice(bytes);
-        rest.fill(0);
+        let mut page = Box::new([0; PAGE]);
+        let start = page.get_mut(..bytes.len()).ok_or(TreeError::Overfull(id))?;
+        start.copy_from_slice(bytes);
+        self.pages.replace(id, page);
         Ok(())
     }
 
@@ -298,6 +296,16 @@ impl Space {
             .ok_or(TreeError::Overfull(id))?;
         to.copy_from_slice(bytes);
         Ok(())
+    }
+
+    /// How many bytes of pages read from files are kept in memory.
+    pub(crate) fn cached(&self) -> u64 {
+        self.pages.cached()
+    }
+
+    /// Keeps no more than `most` bytes of them from now on.
+    pub(crate) fn cache_at_most(&mut self, most: u64) {
+        self.pages.cache_at_most(most);
     }
 
     /// A page to use: one from the free list, else one from the drop
