@@ -641,6 +641,11 @@ fn a_view_and_a_computed_column_are_told_of() {
             "SELECT viewname FROM pg_views WHERE schemaname = 'public'",
             "seen",
         ),
+        (
+            "SELECT pg_get_ruledef(oid) FROM pg_rewrite WHERE ev_class = 'seen'::regclass",
+            "CREATE RULE \"_RETURN\" AS\n    ON SELECT TO public.seen DO INSTEAD  \
+             SELECT id, twice AS double FROM item;",
+        ),
     ] {
         assert_eq!(rows(&client, text).join("; "), wanted, "{text}");
     }
@@ -844,24 +849,33 @@ fn what_rows_meet_is_told_as_postgresql_does() {
 #[test]
 fn a_schema_has_what_is_said_of_it_and_its_types() {
     let shop = Name::new("shop").unwrap();
-    let mood = Name::new("shop.mood").unwrap();
-    let housed = Catalog::default().house(&shop).unwrap();
-    let typed = housed.enumerate(&mood, &["ok".to_owned()]).unwrap();
-    let said = "SELECT description FROM pg_description \
-                WHERE classoid = 'pg_namespace'::regclass ORDER BY 1";
+    let mut catalog = Catalog::default().house(&shop).unwrap();
+    let [grade, mood] = ["shop.grade", "shop.mood"].map(|of| Name::new(of).unwrap());
+    for of in [&grade, &mood] {
+        catalog = catalog.enumerate(of, &["ok".to_owned()]).unwrap();
+    }
     let public = Subject::Schema(Name::new("public").unwrap());
-    let of = |subject: &Subject| typed.remark(subject, Some("mine")).unwrap();
-    for (catalog, wanted) in [
-        (typed.clone(), vec!["standard public schema"]),
-        (of(&public), vec!["mine"]),
-        (
-            of(&Subject::Schema(shop)),
-            vec!["mine", "standard public schema"],
-        ),
+    let shop = Subject::Schema(shop);
+    let of_type = Subject::Type(mood);
+    let standing = "2615 standard public schema";
+    for (subject, wanted) in [
+        (None, vec![standing]),
+        (Some(&public), vec!["2615 mine"]),
+        (Some(&shop), vec!["2615 mine", standing]),
+        (Some(&of_type), vec!["1247 mine", standing]),
     ] {
-        let client = Client::of(catalog);
-        assert_eq!(rows(&client, said), wanted);
-        let regtypes = "SELECT 'shop.mood'::regtype, 'shop.mood[]'::regtype";
-        assert_eq!(rows(&client, regtypes), ["shop.mood | shop.mood[]"]);
+        let said = subject.map(|subject| catalog.remark(subject, Some("mine")).unwrap());
+        let mut client = Client::of(said.unwrap_or_else(|| catalog.clone()));
+        let told = "SELECT classoid::int || ' ' || description FROM pg_description ORDER BY 1";
+        assert_eq!(rows(&client, told), wanted);
+        let types = "SELECT 'shop.mood'::regtype, 'shop.mood[]'::regtype, 'shop.grade'::regtype";
+        assert_eq!(
+            rows(&client, types),
+            ["shop.mood | shop.mood[] | shop.grade"]
+        );
+        let path = ("search_path".to_owned(), Value::Text("shop".to_owned()));
+        let settings = Value::Record(vec![path]);
+        let _before = client.session.insert(SETTINGS.to_owned(), settings);
+        assert_eq!(rows(&client, types), ["mood | mood[] | grade"]);
     }
 }
