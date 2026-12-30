@@ -56,6 +56,9 @@ impl Weigh for Held {
 /// Bytes, and in the two bits past the most a key can take, what it is.
 const LIVE: u64 = 1 << 63;
 const HELD: u64 = 1 << 62;
+const HELD_LIVE: u64 = LIVE | HELD;
+/// The most bytes that fit below the two.
+const MOST: u64 = HELD - 1;
 
 impl Pack for Held {
     fn pack(&self) -> Option<Parts<'_>> {
@@ -63,11 +66,11 @@ impl Pack for Held {
             Self::Unsaid => return None,
             Self::Nothing => 0,
             Self::Versions { live, bytes } => {
-                let live = match live {
-                    Live::Value => LIVE,
-                    Live::Removal => 0,
+                let marks = match live {
+                    Live::Value => HELD_LIVE,
+                    Live::Removal => HELD,
                 };
-                live | HELD | (bytes & !(LIVE | HELD))
+                marks.saturating_add((*bytes).min(MOST))
             }
         };
         Some((packed.to_le_bytes(), &[]))
@@ -84,7 +87,7 @@ impl Pack for Held {
             } else {
                 Live::Value
             },
-            bytes: packed & !(LIVE | HELD),
+            bytes: packed & MOST,
         }
     }
 
@@ -236,7 +239,37 @@ fn first(keys: &mut CowMap<Held>, key: &[u8], held: Held) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Held, Live, Pack as _, Weigh as _, Weight};
+    use super::{Changed, Held, Live, Memory, Pack as _, Versions, Weigh as _, Weight};
+    use crate::version::Version;
+
+    #[test]
+    fn keys_the_pages_hold_none_of_are_not_told_one_by_one() {
+        let mut memory = Memory::default();
+        let mut versions = Versions::default();
+        versions.write(Version::new(1), Some([1].into()));
+        memory.keep(b"a", versions);
+        let mut low = Changed::all(&memory);
+        low.mark(b"b", Held::Nothing);
+        assert!(low.has(b"b"), "it changed");
+        assert_eq!(low.len(), 0, "as all did");
+        let mut high = low.split_off(b"m");
+        assert_eq!(low.from(), Some(b"".as_slice()), "all below too");
+        assert_eq!(high.from(), Some(b"m".as_slice()), "all from there on");
+        assert!(!high.has(b"b") && high.has(b"m"), "but none before");
+        let rest = high.split_off(b"m");
+        assert_eq!(high.from(), None, "nothing is left of it");
+        assert_eq!(rest.from(), Some(b"m".as_slice()), "it all went");
+    }
+
+    #[test]
+    fn what_changed_is_split_with_the_keys() {
+        let mut low = Changed::default();
+        low.mark(b"b", Held::Nothing);
+        low.mark(b"n", Held::Nothing);
+        let high = low.split_off(b"m");
+        assert!(low.has(b"b") && !low.has(b"n"), "{low:?}");
+        assert!(high.has(b"n") && !high.has(b"b"), "{high:?}");
+    }
 
     #[test]
     fn what_pages_hold_packs_and_weighs_the_same() {

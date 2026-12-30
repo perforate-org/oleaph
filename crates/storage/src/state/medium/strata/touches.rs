@@ -132,6 +132,15 @@ mod tests {
         assert_eq!(touches.seen(b"c"), Seen::Again, "seen by both");
     }
 
+    /// By chance some two of so many keys share a bit, not a hundred.
+    #[test]
+    fn few_keys_are_taken_for_another() {
+        let touches = Touches::default();
+        let keys = 0..1000_u32;
+        let mistaken = keys.filter(|key| touches.touch(&key.to_be_bytes()) == Seen::Again);
+        assert!(mistaken.count() < 10);
+    }
+
     #[test]
     fn marks_grow_with_the_keys_between_bounds() {
         for (keys, words) in [
