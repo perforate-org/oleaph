@@ -1,9 +1,12 @@
-//! Which of the logs of an app to look at, as the command line and the
-//! console say it.
+//! Which of the logs of a space to look at, and which of the statements that a
+//! space was asked, as the command line and the console say it.
 
+use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
 
-use oleaph_logs::{Condition, Level, Moment, Query, RequestId};
+use oleaph_logs::{Condition, Level, Moment, Owner, Query, RequestId};
+use oleaph_shard::SpaceId;
 use oleaph_storage::AppName;
 
 use crate::args::archival::moment::Moment as Written;
@@ -11,8 +14,61 @@ use crate::args::{Joining, Joins, Taken, UsageError, read};
 
 /// How many calls are shown unless told.
 const MOST: usize = 100;
+/// How many statements are shown unless told.
+const MOST_STATEMENTS: usize = 20;
+/// How far back is looked unless told: a day.
+const BACK: Since = Since::Ago(Duration::from_secs(86_400));
 
-/// Since when calls are asked for.
+/// What of a space logs something.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum Source {
+    /// One of its apps, what its calls printed and came to.
+    App(AppName),
+    /// Its database, the statements that were slow or failed.
+    Database,
+}
+
+impl Source {
+    /// What `owner` is to its space.
+    pub(crate) fn of(owner: &Owner) -> Option<Self> {
+        owner
+            .app()
+            .map_or(Some(Self::Database), |app| app.parse().ok().map(Self::App))
+    }
+
+    /// Whose logs it has, in `space`.
+    pub(crate) fn owner(&self, space: SpaceId) -> Option<Owner> {
+        let space = space.get().into();
+        match self {
+            Self::App(app) => Owner::new(space, app.as_str()),
+            Self::Database => Some(Owner::database(space)),
+        }
+    }
+}
+
+/// The name of the app, or [`Owner::DATABASE`].
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(app) => app.fmt(f),
+            Self::Database => f.write_str(Owner::DATABASE),
+        }
+    }
+}
+
+impl FromStr for Source {
+    type Err = <AppName as FromStr>::Err;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        if name == Owner::DATABASE {
+            return Ok(Self::Database);
+        }
+        name.parse().map(Self::App)
+    }
+}
+
+/// Since when calls or statements are asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Since {
     /// So long before whoever asks does.
@@ -148,7 +204,7 @@ impl Wanted {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Looking {
     joining: Joining,
-    app: AppName,
+    source: Source,
     wanted: Wanted,
     going: Going,
 }
@@ -156,8 +212,8 @@ pub struct Looking {
 impl Looking {
     /// Reads the arguments after `logs`.
     pub(super) fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, UsageError> {
-        let app = args.next().ok_or(UsageError::Missing("logs <app>"))?;
-        let app = read("logs", &app, |app| app.parse().ok())?;
+        let source = args.next().ok_or(UsageError::Missing("logs <app>"))?;
+        let source = read("logs", &source, |source| source.parse().ok())?;
         let mut joins = Joins::default();
         let (mut wanted, mut going) = (Wanted::default(), Going::Once);
         while let Some(arg) = args.next() {
@@ -173,22 +229,22 @@ impl Looking {
         }
         Ok(Self {
             joining: joins.joining()?,
-            app,
+            source,
             wanted,
             going,
         })
     }
 
-    /// How the controller joins the cluster, and the space whose app it is.
+    /// How the controller joins the cluster, and the space whose logs they are.
     #[must_use]
     pub const fn joining(&self) -> &Joining {
         &self.joining
     }
 
-    /// The app.
+    /// What logged it.
     #[must_use]
-    pub const fn app(&self) -> &AppName {
-        &self.app
+    pub const fn source(&self) -> &Source {
+        &self.source
     }
 
     /// Which of its calls and lines.
@@ -204,11 +260,152 @@ impl Looking {
     }
 }
 
+/// By what the statements are sorted, the most first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Order {
+    /// How long all of them took together.
+    Total,
+    /// How often they were asked.
+    Count,
+    /// How long one took on average.
+    Mean,
+    /// How long the longest took.
+    Longest,
+    /// How often they were not answered.
+    Failed,
+}
+
+impl Order {
+    /// The one called `name`.
+    fn named(name: &str) -> Option<Self> {
+        match name {
+            "total" => Some(Self::Total),
+            "count" => Some(Self::Count),
+            "mean" => Some(Self::Mean),
+            "longest" => Some(Self::Longest),
+            "failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
+}
+
+/// Which statements are shown, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    since: Since,
+    order: Order,
+    most: usize,
+}
+
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            since: BACK,
+            order: Order::Total,
+            most: MOST_STATEMENTS,
+        }
+    }
+}
+
+impl Shown {
+    /// Those that `words` tell: options, and their values.
+    #[must_use]
+    pub fn parse(words: &[&str]) -> Option<Self> {
+        let mut shown = Self::default();
+        let mut words = words.iter().map(|word| (*word).to_owned());
+        while let Some(option) = words.next() {
+            if shown.take(&option, &mut words).ok()? == Taken::Other {
+                return None;
+            }
+        }
+        Some(shown)
+    }
+
+    /// Takes `arg`, with its value from `args`, if it is one of the options
+    /// that tell.
+    fn take(
+        &mut self,
+        arg: &str,
+        args: &mut impl Iterator<Item = String>,
+    ) -> Result<Taken, UsageError> {
+        let mut value = |option| args.next().ok_or(UsageError::Missing(option));
+        match arg {
+            "--since" => self.since = read("--since", &value("--since")?, Since::read)?,
+            "--by" => self.order = read("--by", &value("--by")?, Order::named)?,
+            "--most" => {
+                self.most = read("--most", &value("--most")?, |text| text.parse().ok())?;
+            }
+            _ => return Ok(Taken::Other),
+        }
+        Ok(Taken::Taken)
+    }
+
+    /// Since when, for whoever asks at `now`.
+    #[must_use]
+    pub fn since(&self, now: Moment) -> Moment {
+        self.since.moment(now)
+    }
+
+    /// By what they are sorted.
+    #[must_use]
+    pub const fn order(&self) -> Order {
+        self.order
+    }
+
+    /// How many are shown.
+    #[must_use]
+    pub const fn most(&self) -> usize {
+        self.most
+    }
+}
+
+/// Which statements a controller of a space looks at, and how it joins the
+/// space's cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counting {
+    joining: Joining,
+    shown: Shown,
+}
+
+impl Counting {
+    /// Reads the arguments after `statements`.
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
+        let (mut joins, mut shown) = (Joins::default(), Shown::default());
+        while let Some(arg) = args.next() {
+            let taken = joins.take(&arg, &mut args)? == Taken::Taken
+                || shown.take(&arg, &mut args)? == Taken::Taken;
+            if !taken {
+                return Err(UsageError::Option(arg));
+            }
+        }
+        Ok(Self {
+            joining: joins.joining()?,
+            shown,
+        })
+    }
+
+    /// How the controller joins the cluster, and the space.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// Which of the statements.
+    #[must_use]
+    pub const fn shown(&self) -> Shown {
+        self.shown
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use oleaph_logs::{Level, Moment, Query};
+    use oleaph_shard::SpaceId;
 
-    use super::{Going, Looking, MOST, Wanted};
+    use super::{Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted};
 
     const NOW: Moment = Moment::from_millis(1_798_000_000_000);
 
@@ -277,13 +474,71 @@ mod tests {
         let parse = |line: &str| Looking::parse(line.split_whitespace().map(str::to_owned));
         let peer = "--dir d --charter c.txt --space games";
         let looking = parse(&format!("shop --follow {peer} --last 3")).unwrap();
-        assert_eq!(looking.app().as_str(), "shop");
+        assert_eq!(looking.source(), &Source::App("shop".parse().unwrap()));
+        let database = parse(&format!("@database {peer}")).unwrap();
+        assert_eq!(database.source(), &Source::Database);
         assert_eq!(looking.joining().space().as_str(), "games");
         assert_eq!(looking.wanted().query(NOW), Query::last(3));
         assert_eq!(looking.wanted().most(), 3);
         assert_eq!(looking.going(), Going::On);
         assert_eq!(parse(&format!("shop {peer}")).unwrap().going(), Going::Once);
         for line in ["", "Shop", "shop", &format!("shop {peer} --loud")] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_source_has_logs_in_each_space() {
+        let space = SpaceId::new(7);
+        for name in ["shop", "@database"] {
+            let source: Source = name.parse().unwrap();
+            assert_eq!(source.to_string(), name);
+            let owner = source.owner(space).unwrap();
+            assert_eq!(owner.space(), 7);
+            assert_eq!(Source::of(&owner), Some(source));
+        }
+        assert!("@else".parse::<Source>().is_err());
+    }
+
+    fn shown(line: &str) -> Option<Shown> {
+        Shown::parse(&line.split_whitespace().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn options_tell_which_statements_are_shown() {
+        let told = shown("").unwrap();
+        assert_eq!((told.order(), told.most()), (Order::Total, MOST_STATEMENTS));
+        assert_eq!(told.since(NOW), NOW.before(86_400_000));
+        for (name, order) in [
+            ("total", Order::Total),
+            ("count", Order::Count),
+            ("mean", Order::Mean),
+            ("longest", Order::Longest),
+            ("failed", Order::Failed),
+        ] {
+            let asked = shown(&format!("--by {name} --most 3 --since 2h")).unwrap();
+            assert_eq!((asked.order(), asked.most()), (order, 3));
+            assert_eq!(asked.since(NOW), NOW.before(7_200_000));
+        }
+        for line in [
+            "--by",
+            "--by name",
+            "--most few",
+            "--since soon",
+            "--last 3",
+        ] {
+            assert_eq!(shown(line), None, "{line}");
+        }
+    }
+
+    #[test]
+    fn a_command_names_the_cluster_that_counted() {
+        let parse = |line: &str| Counting::parse(line.split_whitespace().map(str::to_owned));
+        let peer = "--dir d --charter c.txt --space games";
+        let counting = parse(&format!("{peer} --by count")).unwrap();
+        assert_eq!(counting.joining().space().as_str(), "games");
+        assert_eq!(counting.shown().order(), Order::Count);
+        for line in ["", "games", &format!("{peer} --loud")] {
             assert!(parse(line).is_err(), "{line}");
         }
     }

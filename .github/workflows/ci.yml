@@ -297,9 +297,10 @@ jobs:
           )
           node check.ts --oleaph ../../target/debug/oleaph --app app/target/wasm32-wasip2/release/oleaph-canvas.wasm
 
+  # In the merge queue too: two pull requests that each pass can together make
+  # a file or a folder too large, which every later one would fail for.
   deslop:
     name: deslop-please
-    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -314,9 +315,10 @@ jobs:
       - run: cargo install --locked deslop-please
       - run: deslop-please
 
+  # The merge queue looks for the smells alone, such as code that two pull
+  # requests each add. The other checks look at one file at a time.
   qlty:
     name: qlty
-    if: github.event_name != 'merge_group'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -340,6 +342,7 @@ jobs:
       # for any error of its own, and finds the tools written the next time.
       # What it finds in the code says another number, and fails at once.
       - name: qlty check
+        if: github.event_name != 'merge_group'
         run: |
           for pause in 5 20 0; do
             status=0

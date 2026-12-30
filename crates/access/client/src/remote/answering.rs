@@ -346,7 +346,7 @@ pub(super) fn unwritten_call<M: Medium>(
                 if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
                     return Ok(Some(Outcome::Aborted(abort)));
                 }
-                let keeps = ran.keeps().is_some();
+                let (keeps, burned) = (ran.keeps().is_some(), ran.burned());
                 let logged = ran.logged().cloned();
                 match ran.into_parts() {
                     (_, _, _, Some(abort)) => Some(Outcome::Aborted(abort)),
@@ -366,6 +366,7 @@ pub(super) fn unwritten_call<M: Medium>(
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),
                             reply,
+                            burned,
                         })
                     }
                     (_, _, _, None) => None,

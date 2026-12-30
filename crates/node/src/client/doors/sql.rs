@@ -11,6 +11,7 @@ use oleaph_net::{Near, Plane, Quic, Wall};
 use oleaph_postgres::{Channels, Databases, Guard, Guests};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
+use oleaph_statements::Statements;
 use oleaph_tls::Spoken;
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -31,16 +32,17 @@ pub struct Sql {
 
 impl Sql {
     /// Starts answering the `guests` that connect to `listener` through
-    /// `client`, and encrypts with the `certificate`, if it has one. What
-    /// they tell those who listen goes on from `me` to the other nodes over
-    /// QUIC, and what others say there comes through the hearers.
+    /// `client`, and encrypts with the `certificate`, if it has one. What they
+    /// ask is counted in `statements`. What they tell those who listen goes on
+    /// from `me` to the other nodes over QUIC, and what others say there comes
+    /// through the hearers.
     ///
     /// # Errors
     ///
     /// When the listener has no address, or the certificate is of no use.
     pub fn start(
         listener: TcpListener,
-        client: Client<Near, Wall>,
+        (client, statements): (Client<Near, Wall>, Arc<Statements>),
         (guests, certificate): (Guests, Option<Certificate>),
         (me, quic, hearers): (NodeId, Quic, &Hearers),
     ) -> io::Result<Self> {
@@ -50,7 +52,7 @@ impl Sql {
         let certified = certified.transpose()?;
         let tls = certified.as_ref().map(|certified| certified.tls().clone());
         let guard = Guard::new(guests, tls);
-        let known = Arc::new(Known::nothing());
+        let known = Arc::new(Known::counting(statements));
         let spread = Arc::new(Spread::new(Plane::Postgres, quic));
         let channels = Arc::new(Channels::relaying(Arc::<Spread>::clone(&spread)));
         let _first = hearers.postgres.set(Arc::clone(&channels));
