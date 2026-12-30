@@ -194,7 +194,11 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
             let Some((start, end)) = self.ends(place) else {
                 continue;
             };
-            if end < first || last < start {
+            // None of one that is all before or all after them is looked at.
+            if [(end, first), (last, start)]
+                .iter()
+                .any(|(one, next)| one < next)
+            {
                 continue;
             }
             if let Place::Fork(at) = place {
