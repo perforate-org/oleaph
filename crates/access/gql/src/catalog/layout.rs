@@ -122,14 +122,6 @@ impl Layout {
     }
 }
 
-/// The number that an edge carries as `value`.
-pub(crate) fn packed(value: &EdgeValue) -> Option<u64> {
-    let mut bytes = [0; 8];
-    let from = bytes.len().checked_sub(value.bytes().len())?;
-    bytes.get_mut(from..)?.copy_from_slice(value.bytes());
-    Some(u64::from_be_bytes(bytes))
-}
-
 /// Where properties lie with what they are of, as of a catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Layouts {
@@ -346,6 +338,14 @@ pub enum Bond {
 }
 
 impl Bond {
+    /// The number that an edge carries as `value`.
+    pub(crate) fn carried(value: &EdgeValue) -> Option<u64> {
+        let mut bytes = [0; 8];
+        let from = bytes.len().checked_sub(value.bytes().len())?;
+        bytes.get_mut(from..)?.copy_from_slice(value.bytes());
+        Some(u64::from_be_bytes(bytes))
+    }
+
     /// The vertices that it is between, and the label that the graph has it
     /// under.
     #[must_use]
@@ -367,7 +367,7 @@ impl Bond {
             Self::Numbered(edge) => Some(*edge),
             Self::Packed(ends, value) => Some(Numbered {
                 ends: *ends,
-                number: packed(value)?,
+                number: Self::carried(value)?,
             }),
         }
     }
@@ -487,7 +487,7 @@ mod tests {
             prop_assert_eq!(layout.unpack(number), Some(record));
             let value = layout.value(number).unwrap();
             prop_assert_eq!(value.bytes().len(), usize::from(layout.width()));
-            prop_assert_eq!(packed(&value), Some(number));
+            prop_assert_eq!(Bond::carried(&value), Some(number));
         }
 
         #[test]

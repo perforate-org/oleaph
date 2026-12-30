@@ -50,7 +50,7 @@ INSERT INTO knows (src, dst, since) VALUES (1, 2, DATE '2020-01-01');
 | `TABLESAMPLE` | yes | `SELECT * FROM person TABLESAMPLE BERNOULLI (100)` |
 | `FOR UPDATE` and `FOR SHARE`, which lock nothing | yes | `SELECT * FROM person WHERE id = 1 FOR UPDATE` `SELECT * FROM person WHERE id = 1 FOR SHARE` |
 | `FOR UPDATE SKIP LOCKED` and `NOWAIT`, which lock and skip nothing | yes | `SELECT * FROM person WHERE id = 1 FOR UPDATE SKIP LOCKED` `SELECT * FROM person WHERE id = 1 FOR UPDATE NOWAIT` |
-| `SELECT INTO` | no | `SELECT * INTO copied FROM person` |
+| `SELECT INTO` | yes | `SELECT * INTO copied FROM person` |
 | Whole rows as values | yes | `SELECT p FROM person p` `SELECT row_to_json(p) FROM person p` |
 | `TABLE` | yes | `TABLE person` |
 
@@ -66,7 +66,7 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | Bit operators | yes | `SELECT 5 & 3, 5 \| 3, 5 # 3, ~5, 1 << 4` |
 | Comparison, `BETWEEN` and `IS DISTINCT FROM` | yes | `SELECT age BETWEEN 1 AND 40, age IS DISTINCT FROM 3 FROM person` |
 | `IN` a list | yes | `SELECT name FROM person WHERE id IN (1, 2)` |
-| `LIKE` and `ILIKE` | yes | `SELECT name FROM person WHERE name LIKE 'A%'` `SELECT name FROM person WHERE name ILIKE 'a%'` |
+| `LIKE` and `ILIKE` | yes | `SELECT name FROM person WHERE name LIKE 'A%'` `SELECT name FROM person WHERE name ILIKE 'a%'` `SELECT name FROM person WHERE name LIKE 'a!%' ESCAPE '!'` `SELECT name FROM person WHERE name LIKE 'a%' ESCAPE ''` |
 | `SIMILAR TO` | yes | `SELECT 'abc' SIMILAR TO 'a(b\|c)+'` |
 | Regular expressions | yes | `SELECT 'abc' ~ '^a', 'ABC' ~* '^a', 'abc' !~ 'x'` |
 | `CASE`, `COALESCE`, `NULLIF`, `GREATEST` and `LEAST` | yes | `SELECT CASE WHEN age > 30 THEN 'old' ELSE 'young' END FROM person` `SELECT coalesce(age, 0), nullif(age, 36), greatest(1, 2), least(1, 2) FROM person` |
@@ -130,7 +130,8 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | `gen_random_uuid`, `uuidv7` | yes | `SELECT gen_random_uuid(), uuidv7()` |
 | `pg_sleep` | no | `SELECT pg_sleep(0)` |
 | Your own functions | no | `CREATE FUNCTION one() RETURNS INT LANGUAGE sql AS 'SELECT 1'` |
-| `DO` blocks | no | `DO $$ BEGIN END $$` |
+| `DO` blocks: `IF`, `EXCEPTION`, `RAISE`, `EXECUTE`, `PERFORM` | yes | `DO $$ BEGIN CREATE TYPE mood AS ENUM ('ok'); EXCEPTION WHEN duplicate_object THEN NULL; END $$` `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM team WHERE id = 9) THEN EXECUTE 'DELETE FROM team WHERE id = ' \|\| 9; ELSE RAISE NOTICE '% is there', 9; END IF; END $$` |
+| `DO` blocks: variables and loops | no | `DO $$ DECLARE n INT := 1; BEGIN NULL; END $$` `DO $$ BEGIN FOR i IN 1..3 LOOP NULL; END LOOP; END $$` |
 | `CREATE PROCEDURE` and `CALL` | no | `CREATE PROCEDURE p() LANGUAGE sql AS 'SELECT 1'` `CALL p()` |
 
 These are the ones people look for first. A function that is missing here may still be there: an
@@ -166,12 +167,12 @@ unknown one is refused with `0A000`.
 | `ON CONFLICT ON CONSTRAINT` | yes | `INSERT INTO team VALUES (1, 'x') ON CONFLICT ON CONSTRAINT team_pkey DO NOTHING` |
 | `UPDATE` and `UPDATE … FROM` | yes | `UPDATE person SET age = age + 1 WHERE id = 1` `UPDATE person SET name = t.name FROM team t WHERE t.id = person.team` |
 | `UPDATE` of several columns at once | yes | `UPDATE person SET (name, age) = ('x', 1) WHERE id = 1` `UPDATE person SET (name, age) = (SELECT 'x', 1) WHERE id = 1` |
-| `UPDATE` of one element of an array or a document | no | `UPDATE person SET tags[1] = 'x' WHERE id = 1` `UPDATE person SET doc['a'] = '1' WHERE id = 1` |
+| `UPDATE` of one element of an array or a document | yes | `UPDATE person SET tags[1] = 'x' WHERE id = 1` `UPDATE person SET doc['a'] = '1' WHERE id = 1` |
 | `DELETE` and `DELETE … USING` | yes | `DELETE FROM person WHERE id = 3` `DELETE FROM person USING team t WHERE t.id = person.team AND t.name = 'none'` |
 | `RETURNING` | yes | `INSERT INTO team VALUES (3, 'c') RETURNING *` `UPDATE person SET age = 1 WHERE id = 1 RETURNING age` `DELETE FROM person WHERE id = 3 RETURNING name` |
-| `RETURNING old.…, new.…` | no | `UPDATE person SET age = 1 WHERE id = 1 RETURNING old.age, new.age` |
+| `RETURNING old.…, new.…` | yes | `UPDATE person SET age = 1 WHERE id = 1 RETURNING old.age, new.age` |
 | `WITH` that changes data | yes | `WITH gone AS (DELETE FROM person WHERE id = 3 RETURNING *) SELECT count(*) FROM gone` |
-| `MERGE` | no | `MERGE INTO team t USING person p ON t.id = p.id WHEN MATCHED THEN UPDATE SET name = p.name` |
+| `MERGE`, with `RETURNING` and `merge_action()` | yes | `MERGE INTO team t USING person p ON t.id = p.id WHEN MATCHED THEN UPDATE SET name = p.name` `MERGE INTO team t USING person p ON t.id = p.id WHEN NOT MATCHED THEN INSERT (id, name) VALUES (p.id, p.name) RETURNING merge_action(), t.*` |
 | `TRUNCATE` | yes | `TRUNCATE knows` `TRUNCATE TABLE person, knows RESTART IDENTITY` `TRUNCATE team CASCADE` |
 | `COPY … FROM STDIN` and `COPY … TO STDOUT` | yes | `COPY person TO STDOUT` `COPY (SELECT name FROM person) TO STDOUT WITH (FORMAT csv, HEADER)` |
 | `COPY` from or to a file on the server | no | `COPY person TO '/tmp/person'` |
@@ -181,10 +182,12 @@ unknown one is refused with `0A000`.
 | Feature | Works | Example |
 | --- | --- | --- |
 | `CREATE TABLE` and `IF NOT EXISTS` | yes | `CREATE TABLE city (id BIGINT PRIMARY KEY, name TEXT)` `CREATE TABLE IF NOT EXISTS team (id INT PRIMARY KEY)` |
-| `CREATE TABLE … AS` | no | `CREATE TABLE copied AS SELECT * FROM person` |
-| `CREATE TABLE … (LIKE …)` and `INHERITS` | no | `CREATE TABLE copied (LIKE person)` `CREATE TABLE copied (age INT) INHERITS (person)` |
+| `CREATE TABLE … AS` | yes | `CREATE TABLE copied AS SELECT * FROM person` |
+| `CREATE TABLE … (LIKE …)` | yes | `CREATE TABLE copied (LIKE person INCLUDING ALL)` |
+| `INHERITS` | no | `CREATE TABLE copied (age INT) INHERITS (person)` |
 | `CREATE TEMPORARY TABLE` and `UNLOGGED` | no | `CREATE TEMPORARY TABLE scratch (id INT PRIMARY KEY)` `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
 | `PRIMARY KEY` and `UNIQUE`, over several columns | yes | `CREATE TABLE line (book INT, nth INT, note TEXT UNIQUE, PRIMARY KEY (book, nth))` |
+| `UNIQUE NULLS NOT DISTINCT` | yes | `CREATE TABLE seat (room INT, nth INT, UNIQUE NULLS NOT DISTINCT (room, nth))` `CREATE UNIQUE INDEX ON person (age, name) NULLS NOT DISTINCT` |
 | A table without a primary key | yes | `CREATE TABLE log (line TEXT)` |
 | `NOT NULL`, `DEFAULT` and `CHECK` | yes | `CREATE TABLE item (id INT PRIMARY KEY, price INT NOT NULL DEFAULT 1 CHECK (price > 0))` |
 | `REFERENCES` with `ON DELETE` and `ON UPDATE` | yes | `CREATE TABLE seat (id INT PRIMARY KEY, team INT REFERENCES team ON DELETE CASCADE ON UPDATE CASCADE)` |
@@ -212,10 +215,16 @@ unknown one is refused with `0A000`.
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
 | `CREATE MATERIALIZED VIEW` | no | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person` |
 | `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
+| `CREATE CAST … WITH INOUT` between a type of `CREATE TYPE` and text, which change into each other without it | yes | `CREATE TYPE mood AS ENUM ('ok'); CREATE CAST (varchar AS mood) WITH INOUT AS IMPLICIT` |
+| `CREATE CAST` by a function | no | `CREATE CAST (int AS text) WITH FUNCTION f(int)` |
 | `CREATE DOMAIN` | no | `CREATE DOMAIN age AS INT CHECK (VALUE > 0)` |
-| `CREATE SCHEMA` | no | `CREATE SCHEMA shop` |
+| `CREATE SCHEMA`, `ALTER SCHEMA … RENAME TO` and `DROP SCHEMA` | yes | `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); SELECT id FROM shop.item` `CREATE SCHEMA IF NOT EXISTS shop; ALTER SCHEMA shop RENAME TO store` `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); DROP SCHEMA shop CASCADE` |
+| `SET SCHEMA`, of a table, a sequence, a view or a type | yes | `CREATE SCHEMA hr; ALTER TABLE person SET SCHEMA hr; SELECT name FROM hr.person` |
+| `CREATE SCHEMA` with an owner or with what is to be in it | no | `CREATE SCHEMA shop AUTHORIZATION me` `CREATE SCHEMA shop CREATE TABLE item (id INT)` |
+| `GRANT … ON SCHEMA` | no | `CREATE SCHEMA shop; GRANT USAGE ON SCHEMA shop TO PUBLIC` |
 | `CREATE TRIGGER` | no | `CREATE TRIGGER t BEFORE INSERT ON person EXECUTE FUNCTION f()` |
-| `CREATE EXTENSION` | no | `CREATE EXTENSION pgcrypto` |
+| `CREATE EXTENSION` of `pgcrypto` and `uuid-ossp`, which makes UUIDs and nothing else | yes | `CREATE EXTENSION pgcrypto` `CREATE EXTENSION IF NOT EXISTS "uuid-ossp"; SELECT uuid_generate_v4()` |
+| `CREATE EXTENSION` of others | no | `CREATE EXTENSION postgis` |
 | `COMMENT ON` | yes | `COMMENT ON TABLE person IS 'people'` `COMMENT ON COLUMN person.age IS 'in years'` |
 | Partitions | no | `CREATE TABLE m (id INT, at DATE) PARTITION BY RANGE (at)` |
 | Row security | no | `ALTER TABLE person ENABLE ROW LEVEL SECURITY` |
@@ -237,6 +246,8 @@ unknown one is refused with `0A000`.
 | `char(n)`, which keeps no spaces at the end | yes | `SELECT 'a'::char(3)` |
 | `boolean`, `bytea`, `uuid` | yes | `SELECT true, '\x01'::bytea, '00000000-0000-0000-0000-000000000001'::uuid` |
 | `date`, `time`, `timestamp`, `timestamptz`, `interval` | yes | `SELECT DATE '2026-12-28', TIME '01:02', TIMESTAMP '2026-12-28 01:02', TIMESTAMPTZ '2026-12-28 01:02+09', INTERVAL '1 day'` |
+| Times of so many digits of a second | yes | `SELECT now()::timestamp(3), TIME(0) '01:02:03.4', CURRENT_TIMESTAMP(3)` |
+| `interval(p)` | no | `SELECT '1 second'::interval(3)` |
 | `timetz` | yes | `SELECT TIMETZ '01:02+09'` |
 | `json` and `jsonb`, which are one type | yes | `SELECT '{"a": 1}'::json, '{"a": 1}'::jsonb` |
 | Arrays | yes | `SELECT '{1,2}'::int[]` |
@@ -256,9 +267,11 @@ unknown one is refused with `0A000`.
 | `SAVEPOINT` | yes | `BEGIN; SAVEPOINT s; ROLLBACK TO SAVEPOINT s; RELEASE SAVEPOINT s; COMMIT` |
 | `BEGIN READ ONLY` | yes | `BEGIN READ ONLY; SELECT 1; COMMIT` |
 | `SET TRANSACTION` | yes | `BEGIN; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; COMMIT` |
-| `SET CONSTRAINTS` | no | `BEGIN; SET CONSTRAINTS ALL DEFERRED` |
+| `SET CONSTRAINTS` | yes | `BEGIN; SET CONSTRAINTS ALL DEFERRED; COMMIT` |
 | `PREPARE TRANSACTION` | no | `BEGIN; PREPARE TRANSACTION 'a'` |
+| `COMMIT AND CHAIN`, `ROLLBACK AND CHAIN` | yes | `BEGIN; COMMIT AND CHAIN; ROLLBACK AND CHAIN; COMMIT` |
 | `SET`, `SHOW` and `RESET` | yes | `SET TimeZone = 'Asia/Tokyo'; SHOW TimeZone; RESET TimeZone` |
+| `IntervalStyle` | yes | `SET IntervalStyle = iso_8601; SELECT INTERVAL '1 day'` |
 | `SET LOCAL` | yes | `BEGIN; SET LOCAL TimeZone = 'Asia/Tokyo'; COMMIT` |
 | `set_config` and `current_setting` | yes | `SELECT set_config('TimeZone', 'Asia/Tokyo', false), current_setting('TimeZone')` |
 | What a pool sends between two uses | yes | `DISCARD ALL` `UNLISTEN *` `CLOSE ALL` `DEALLOCATE ALL` |
@@ -271,8 +284,11 @@ unknown one is refused with `0A000`.
 | Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
 | `EXPLAIN`, with `ANALYZE` and `FORMAT JSON` | yes | `EXPLAIN SELECT * FROM person` `EXPLAIN ANALYZE SELECT * FROM person` `EXPLAIN (FORMAT JSON) SELECT * FROM person` |
 | `EXPLAIN` in YAML or XML | no | `EXPLAIN (FORMAT YAML) SELECT * FROM person` |
-| `ANALYZE` and `VACUUM` | no | `ANALYZE` `VACUUM` |
-| `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` |
+| `ANALYZE` and `VACUUM`, which have nothing to do | yes | `ANALYZE person` `VACUUM` |
+| `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` `SELECT word FROM pg_get_keywords()` |
+| `pg_catalog` beside tables of your own | yes | `SELECT p.name FROM person p LEFT JOIN pg_catalog.pg_class c ON c.relname = p.name WHERE c.oid IS NULL` `INSERT INTO person (id, name) SELECT 9, nspname FROM pg_namespace WHERE nspname = 'public'` |
+| Functions of `pg_catalog` beside tables of your own | yes | `SELECT name FROM person WHERE name = current_setting('TimeZone')` `SELECT 'person'::regclass, name FROM person` |
+| The same, called with what each row has | no | `SELECT name::regclass FROM person` |
 | `version`, `current_user` and `current_database` | yes | `SELECT version(), current_user, current_database()` |
 
 ## Graph

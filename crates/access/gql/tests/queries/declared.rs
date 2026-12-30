@@ -540,6 +540,13 @@ fn a_row_that_conflicts_is_dropped_or_changes_the_one_that_is_there() {
             "1 x",
             "1 x 10; 2 b -",
         ),
+        // What the row does not say is what it would have had.
+        (
+            "INSERT INTO item (no, name) VALUES (1, 'x') ON CONFLICT (no) \
+             DO UPDATE SET name = excluded.name, size = excluded.size RETURNING no, name",
+            "1 x",
+            "1 x -; 2 b -",
+        ),
         (
             "INSERT INTO item (no, name) SELECT no + 1, name FROM item WHERE no < 3 \
              ON CONFLICT (no) DO UPDATE SET name = excluded.name RETURNING no, name",

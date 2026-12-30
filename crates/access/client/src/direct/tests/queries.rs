@@ -3,7 +3,7 @@
 use futures_util::FutureExt as _;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Stamp, Version};
+use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Reads, Stamp, Version};
 
 use super::super::Direct;
 use super::{Scripted, misrouted, shard};
@@ -104,6 +104,46 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
     let _unanswered = ran.now_or_never().expect("ready").unwrap_err();
     let calls = behind.calls.lock().clone();
     assert_eq!(calls, [query(9), Call::Begin], "then as with none beside");
+}
+
+//= docs/apps.md#let-one-node-answer-reads
+//# the node that is asked runs the call alone and passes on what it replied
+//= docs/apps.md#let-one-node-answer-reads
+//# When the node cannot answer alone, the members agree after all.
+#[test]
+fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
+    let call = crate::fixture::call("get", &["a"]).with_access(oleaph_storage::Access::Read);
+    let called = |reply: &[u8]| {
+        Reply::Applied(Outcome::Called {
+            at: Stamp::new(Version::new(9), Deadline::ZERO),
+            reply: Interpreted::Replied(reply.to_vec()),
+            burned: 7,
+        })
+    };
+    let asked = |reads, alone: Option<Reply>| {
+        let shards = Scripted {
+            assurance: Some(Assurance::Bft),
+            applied: Some((shard(), Version::new(9))),
+            alone,
+            ..Scripted::new([called(b"agreed")])
+        };
+        let ran = Direct::new(&shards).run_metered(SpaceId::DEFAULT, &call, reads);
+        let ran = ran.now_or_never().expect("ready");
+        (ran, shards.calls.lock().len())
+    };
+    let one = Reads::OneNode;
+    let replied = |reply: &[u8]| {
+        let reply = Interpreted::Replied(reply.to_vec());
+        Ok(oleaph_storage::Metered::new(reply, 7))
+    };
+    let alone = || Some(called(b"alone"));
+    assert_eq!(asked(one, alone()), (replied(b"alone"), 0));
+    let agreed = (replied(b"agreed"), 1);
+    assert_eq!(asked(Reads::Agreed, alone()), agreed, "the default");
+    assert_eq!(asked(one, None), agreed, "it has no reply");
+    let aborted = Some(Reply::Applied(Outcome::Aborted(Abort::Uninstalled)));
+    let refused = Err(Error::Refused(Abort::Uninstalled));
+    assert_eq!(asked(one, aborted), (refused, 0), "its word");
 }
 
 #[test]

@@ -4,10 +4,10 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use leaph_gql::spelling::IntervalStyle;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
-use oleaph_query::{USER, Value, ZONE};
-use oleaph_system::Searched;
+use oleaph_query::{INTERVALS, Path, USER, Value, ZONE};
 
 use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
@@ -25,14 +25,14 @@ pub(super) fn session(startup: &Startup) -> BTreeMap<String, Value> {
         (Setting::Database.parameter(), startup.database.as_str()),
     ];
     let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
-    let schema = (Setting::Schema.parameter().to_owned(), current(SEARCHED.1));
-    said.into_iter().chain([schema]).collect()
+    said.into_iter().chain(searched(SEARCHED.1)).collect()
 }
 
-/// The schema that `current_schema` tells where names are looked for in `path`.
-fn current(path: &str) -> Value {
-    let schema = Searched::of(path).current();
-    schema.map_or(Value::Null, |schema| Value::Text(schema.to_owned()))
+/// The parameters that tell of the schemas whose names need not say them, where they
+/// are looked for in `path`.
+fn searched(path: &str) -> [(String, Value); 2] {
+    let settings = [Setting::Schema, Setting::Schemas];
+    settings.map(|setting| (setting.parameter().to_owned(), Value::Text(path.to_owned())))
 }
 
 /// The settings that a client is told as it connects.
@@ -42,7 +42,7 @@ const TOLD: [(&str, &str); 11] = [
     ("client_encoding", "UTF8"),
     ("DateStyle", "ISO, MDY"),
     (TIME_ZONE, "UTC"),
-    ("IntervalStyle", "postgres"),
+    (INTERVAL_STYLE, "postgres"),
     ("integer_datetimes", "on"),
     ("standard_conforming_strings", "on"),
     ("is_superuser", "off"),
@@ -51,7 +51,7 @@ const TOLD: [(&str, &str); 11] = [
 ];
 
 /// The other ones that it may ask for.
-const ASKED: [(&str, &str); 6] = [
+const ASKED: [(&str, &str); 7] = [
     // Nothing is compiled before it runs.
     ("jit", "off"),
     ("default_table_access_method", "heap"),
@@ -59,6 +59,7 @@ const ASKED: [(&str, &str); 6] = [
     ("transaction_isolation", "serializable"),
     ("default_transaction_isolation", "serializable"),
     ("max_identifier_length", "255"),
+    ("max_index_keys", "32"),
 ];
 
 /// Those that say how a client wants to be answered, or for how long: they
@@ -82,8 +83,8 @@ const SEARCHED: (&str, &str) = ("search_path", "\"$user\", public");
 pub(super) struct Settings {
     /// Those that the client set, by their names in lower case.
     set: BTreeMap<String, String>,
-    /// The zone that its clocks are set to; `None` when that is UTC, by
-    /// whatever name.
+    /// The zone that its clocks are set to, and how it has intervals written;
+    /// `None` when that is UTC, by whatever name, and as they are at first.
     zone: Option<SessionZone>,
 }
 
@@ -156,8 +157,12 @@ impl Settings {
                 APPLICATION => Heard::Changed(APPLICATION, String::new()),
                 READ_ONLY => Heard::Changed(READ_ONLY, OFF.to_owned()),
                 CLOCKS => {
-                    self.zone = None;
+                    self.settle();
                     Heard::Changed(TIME_ZONE, "UTC".to_owned())
+                }
+                STYLE => {
+                    self.settle();
+                    Heard::Changed(INTERVAL_STYLE, IntervalStyle::default().name().to_owned())
                 }
                 _ => Heard::Quiet,
             });
@@ -179,9 +184,19 @@ impl Settings {
                 Refusal::new(State::BadSetting, said)
             })?;
             let called = zone.name().to_owned();
-            self.zone = Some(zone).filter(|zone| !zone.is_utc());
             let _was = self.set.insert(name, called.clone());
+            self.settle();
             return Ok(Heard::Changed(TIME_ZONE, called));
+        }
+        if name == STYLE {
+            let style = IntervalStyle::named(&value).ok_or_else(|| {
+                let said = format!("invalid value for parameter \"{INTERVAL_STYLE}\": \"{value}\"");
+                Refusal::new(State::BadSetting, said)
+            })?;
+            let called = style.name().to_owned();
+            let _was = self.set.insert(name, called.clone());
+            self.settle();
+            return Ok(Heard::Changed(INTERVAL_STYLE, called));
         }
         if name == PATIENCE.0 {
             if length(&value).is_none() {
@@ -216,12 +231,22 @@ impl Settings {
         Ok(heard)
     }
 
+    /// Has the zone be what is set.
+    fn settle(&mut self) {
+        let said = |name| self.set.get(name).map(String::as_str);
+        let zone = said(CLOCKS).and_then(SessionZone::named);
+        let style = said(STYLE).and_then(IntervalStyle::named);
+        let zone = zone.unwrap_or_default().writing(style.unwrap_or_default());
+        self.zone = Some(zone).filter(|zone| !zone.is_usual());
+    }
+
     /// Sets everything back to what it is at first.
     pub(super) fn reset(&mut self) {
         *self = Self::default();
     }
 
-    /// The zone that its clocks are set to, unless that is UTC.
+    /// The zone that its clocks are set to, and how it has intervals written,
+    /// unless that is UTC and as they are at first.
     pub(super) const fn zone(&self) -> Option<&SessionZone> {
         self.zone.as_ref()
     }
@@ -230,6 +255,12 @@ impl Settings {
     pub(super) fn patience(&self) -> Option<Duration> {
         let set = self.set.get(PATIENCE.0)?;
         length(set).filter(|length| !length.is_zero())
+    }
+
+    /// Where names are looked for that do not say their schema.
+    pub(super) fn path(&self) -> Path {
+        let set = self.set.get(SEARCHED.0);
+        Path::of(set.map_or(SEARCHED.1, String::as_str))
     }
 
     /// `parameters`, and the zone and the schema that a statement is to go by.
@@ -246,8 +277,11 @@ impl Settings {
             let zone = Value::Text(zone.name().to_owned());
             let _own = placed.insert(ZONE.to_owned(), zone);
         }
+        if let Some(style) = self.set.get(STYLE) {
+            let _own = placed.insert(INTERVALS.to_owned(), Value::Text(style.clone()));
+        }
         if let Some(path) = path {
-            let _said = placed.insert(Setting::Schema.parameter().to_owned(), current(path));
+            placed.extend(searched(path));
         }
         Cow::Owned(placed)
     }
@@ -278,6 +312,10 @@ const APPLICATION: &str = "application_name";
 /// The zone of the clocks, as a client is told of it and as it is kept.
 const TIME_ZONE: &str = "TimeZone";
 const CLOCKS: &str = "timezone";
+
+/// How intervals are written, as a client is told of it and as it is kept.
+const INTERVAL_STYLE: &str = "IntervalStyle";
+const STYLE: &str = "intervalstyle";
 
 /// Whether transactions that do not say only read.
 const READ_ONLY: &str = "default_transaction_read_only";
@@ -330,7 +368,7 @@ mod tests {
     use std::time::Duration;
 
     use leaph_sql::Access;
-    use oleaph_query::{Value, ZONE};
+    use oleaph_query::{INTERVALS, Value, ZONE};
 
     use super::{Heard, Settings};
 
@@ -426,6 +464,37 @@ mod tests {
         assert_eq!(placed(&settings), None);
         let _again = set(&mut settings, "timezone", "Asia/Tokyo");
         settings.reset();
+        assert_eq!(settings.zone(), None);
+    }
+
+    #[test]
+    fn intervals_are_written_as_is_set() {
+        let mut settings = Settings::default();
+        let nothing = BTreeMap::new();
+        let placed = |of: &Settings| {
+            let placed = of.placed(Cow::Borrowed(&nothing));
+            [ZONE, INTERVALS].map(|name| match placed.get(name) {
+                Some(Value::Text(said)) => said.clone(),
+                _ => String::new(),
+            })
+        };
+        assert_eq!(settings.get("IntervalStyle"), Ok("postgres"));
+        let heard = Heard::Changed("IntervalStyle", "iso_8601".to_owned());
+        let set_now = set(&mut settings, "INTERVALSTYLE", "ISO_8601");
+        assert_eq!(set_now, Some(heard));
+        assert_eq!(settings.get("intervalstyle"), Ok("iso_8601"));
+        assert_eq!(placed(&settings), ["UTC", "iso_8601"]);
+        assert_eq!(set(&mut settings, "intervalstyle", "iso"), None);
+        let _tokyo = set(&mut settings, "timezone", "Asia/Tokyo");
+        assert_eq!(placed(&settings), ["Asia/Tokyo", "iso_8601"]);
+        assert!(settings.set("timezone", None).is_ok());
+        assert_eq!(placed(&settings), ["UTC", "iso_8601"]);
+        let _again = set(&mut settings, "timezone", "Asia/Tokyo");
+        let back = Heard::Changed("IntervalStyle", "postgres".to_owned());
+        assert_eq!(settings.set("intervalstyle", None), Ok(back));
+        assert_eq!(placed(&settings), ["Asia/Tokyo", ""]);
+        let _utc = set(&mut settings, "timezone", "UTC");
+        let _first = set(&mut settings, "intervalstyle", "postgres");
         assert_eq!(settings.zone(), None);
     }
 

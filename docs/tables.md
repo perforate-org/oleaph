@@ -39,6 +39,7 @@ on reading and writing meanwhile.
 
 - `PRIMARY KEY` and `UNIQUE` make a unique index, over one column or several, such as
   `UNIQUE (book, nth)`. Rows with a NULL among those columns may repeat.
+  With `UNIQUE NULLS NOT DISTINCT (book, nth)`, one NULL is as another and they do not.
 - `ALTER TABLE … ADD CONSTRAINT … UNIQUE (…)` and `DROP CONSTRAINT` change constraints later. The
   columns of `ADD PRIMARY KEY` must be `NOT NULL` first.
 - `REFERENCES team ON DELETE CASCADE` and `FOREIGN KEY (book, nth) REFERENCES line (book, nth)`
@@ -140,6 +141,24 @@ vertices and edges, which a view has none of. Rows cannot be changed through a v
 `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. Materialized
 and temporary views are not supported.
 
+## Schemas
+
+```sql
+CREATE SCHEMA shop;
+CREATE TABLE shop.item (id INT PRIMARY KEY, name TEXT);
+SELECT name FROM shop.item;
+```
+
+- Tables, views, sequences and types can be in a schema of their own. What does not say one is in
+  `public`. An index and a constraint are where their table is.
+- `SET search_path TO shop, public` says where names are looked for that do not say their schema:
+  in each in turn. What is made without saying one goes into the first that is there.
+- `ALTER TABLE shop.item SET SCHEMA public` moves a table, and `ALTER SCHEMA shop RENAME TO store`
+  renames all that is in it. Both are refused while a view reads what would get another name.
+- `DROP SCHEMA` needs an empty one. `CASCADE` drops what is in it, but no table that has rows.
+- In GQL the label of such a table is its whole name: ``MATCH (i:`shop.item`) RETURN i.name``.
+- Who may read a table is granted by the table. There are no rights to a schema.
+
 ## Comments
 
 `COMMENT ON TABLE person IS 'who signed up'` says something of a table, a column, a constraint, an
@@ -164,14 +183,28 @@ INSERT INTO person (id, name) VALUES (1, 'Anna')
   ON CONFLICT (id) DO UPDATE SET name = excluded.name WHERE person.age < 30 RETURNING *;
 ```
 
-Rows written at the same time neither repeat nor fail. The key may be one of an index,
-`ON CONFLICT (lower(mail)) WHERE NOT gone`, or go by its name,
-`ON CONFLICT ON CONSTRAINT person_pkey`. GQL has the same for columns, with the expression that was
-inserted in place of `excluded`:
+Rows written at the same time neither repeat nor fail. The key may be one of an index, `ON CONFLICT
+(lower(mail)) WHERE NOT gone`, or go by its name, `ON CONFLICT ON CONSTRAINT person_pkey`. A row
+with a NULL in the key is taken for a new one, and fails where the index is `NULLS NOT DISTINCT` and
+has such a row already. GQL has the same for columns, with the expression that was inserted in place
+of `excluded`:
 
 ```gql
 FOR p IN $people INSERT (n:person {id: p.id, name: p.name})
   ON CONFLICT (id) DO UPDATE SET n.name = p.name
+```
+
+`MERGE` does one thing or another with the rows of a table, by whether another has some for them.
+The first `WHEN` that is so of a row is what is done to it. It fails where two rows would change the
+same one:
+
+```sql
+MERGE INTO stock s USING delivery d ON s.item = d.item
+  WHEN MATCHED AND s.count + d.count = 0 THEN DELETE
+  WHEN MATCHED THEN UPDATE SET count = s.count + d.count
+  WHEN NOT MATCHED THEN INSERT (item, count) VALUES (d.item, d.count)
+  WHEN NOT MATCHED BY SOURCE THEN DO NOTHING
+  RETURNING merge_action(), s.item, s.count;
 ```
 
 `RETURNING` gives back the rows as the change leaves them, and `DELETE` as they were. A subquery in
@@ -182,8 +215,8 @@ UPDATE person SET age = age + 1 WHERE id = 1
   RETURNING age, (SELECT p.age FROM person p WHERE p.id = person.id) AS before;
 ```
 
-The outermost `WITH` may hold `INSERT`, `UPDATE` and `DELETE`. Each reads the data as it was before
-the whole statement, and learns of the others' changes only from the rows they return.
+The outermost `WITH` may hold `INSERT`, `UPDATE`, `DELETE` and `MERGE`. Each reads the data as it
+was before the whole statement, and learns of the others' changes only from the rows they return.
 
 ```sql
 WITH gone AS (DELETE FROM task WHERE done RETURNING *)
