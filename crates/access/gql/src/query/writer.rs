@@ -180,7 +180,7 @@ impl Writer {
         // before anything was done.
         let is_told = matches!(
             fault,
-            Fault::Taken
+            Fault::Taken(_)
                 | Fault::Unordered
                 | Fault::Unlaid
                 | Fault::Forbidden(_)

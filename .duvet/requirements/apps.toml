@@ -138,6 +138,30 @@ target = "docs/apps.md#when-it-stops-by-itself"
 quote = "The version waits for it."
 
 [[spec]]
+target = "docs/apps.md#who-gets-it"
+quote = "Whoever has it keeps it at the next step"
+
+[[spec]]
+target = "docs/apps.md#who-gets-it"
+quote = "In a `bft` space it goes by what the signature covers: the header, which `@oleaph/signer` sets from the page's cookie, or else who signed it."
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "A shard takes a step, or goes back, once `f + 1` of its members say so."
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "No shard is more than one step ahead of another."
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "also those that gave the version to everybody already"
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "`rollout` tells how far the hindmost shard is."
+
+[[spec]]
 target = "docs/apps.md#limits"
 quote = "what one app stores, and burns a day"
 
@@ -296,6 +320,31 @@ quote = "it signs a token for one version and its files, good for 10 minutes."
 [[spec]]
 target = "docs/apps.md#publish-from-a-machine-of-your-own"
 quote = "It reads them from the checkout that it runs in, or takes them from `--repository <name>` and `--branch <name>`."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "The program handles each request once, and the handler runs once, whatever machine dies meanwhile."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "A request waits for four days, or as many milliseconds as `within` says, and then the handler gets `expired`."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "A shard keeps 10,000 unanswered requests, or 64 MiB of them."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "A call that would add more fails with `429` and writes nothing."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "A request may take 128 KiB with its headers, and a response 1 MiB."
+
+[[todo]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "A request may take 128 KiB with its headers, and a response 1 MiB."
+reason = "Only trials that are run by hand sent some of this size."
 
 [[spec]]
 target = "docs/apps.md#set-an-app-up-once"

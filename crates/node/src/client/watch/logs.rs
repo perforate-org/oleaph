@@ -16,7 +16,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::AppName;
 use tokio::io::{AsyncWriteExt as _, stderr, stdout};
 
-use super::question::{Question, Told};
+use super::question::{Of, Question, Told};
 use super::said::{Gathered, Seen};
 use crate::NodeError;
 use crate::args::looking::{Going, Looking, Wanted};
@@ -44,12 +44,12 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
     let (endpoint, client) = entry.join().await?;
     let space = resolve(&client, name).await?;
     let quic = entry.introduced(&endpoint)?;
-    let named = (space, name.clone());
     let nodes = client.keepers(space);
     if nodes.is_empty() {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
     }
-    let asking = Asking::new(quic, nodes, (named, looking.app()));
+    let of = Of::App(name.clone(), looking.app().clone());
+    let asking = Asking::new(quic, nodes, (space, of));
     let began = now();
     let mut gathered = asking.gather(looking.wanted().query(began)).await;
     if gathered.is_barred() {
@@ -83,8 +83,9 @@ pub(crate) async fn look(
     (named, app): ((SpaceId, SpaceName), &AppName),
     wanted: &Wanted,
 ) -> String {
-    let nodes = client.keepers(named.0);
-    let asking = Asking::new(quic, nodes, (named, app));
+    let (space, name) = named;
+    let of = Of::App(name, app.clone());
+    let asking = Asking::new(quic, client.keepers(space), (space, of));
     let mut gathered = asking.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     let mut lines = gathered.missing();
@@ -94,6 +95,20 @@ pub(crate) async fn look(
         return format!("ok: {app} logged nothing like that");
     }
     lines.join("\n")
+}
+
+/// What each of `nodes`, asked through `quic`, tells of the last calls that
+/// `wanted` asks for of `app` of `space`, or of all apps of it.
+pub(crate) async fn gathered(
+    quic: Quic,
+    nodes: BTreeMap<NodeId, Peer>,
+    (space, app): (SpaceId, Option<AppName>),
+    wanted: &Wanted,
+) -> Gathered {
+    let asking = Asking::new(quic, nodes, (space, Of::Any(app)));
+    let mut gathered = asking.gather(wanted.query(now())).await;
+    gathered.keep_last(wanted.most());
+    gathered
 }
 
 /// Shows what was `gathered`, and what is missing from it that was not `told`
@@ -127,15 +142,11 @@ struct Asking {
 }
 
 impl Asking {
-    fn new(
-        quic: Quic,
-        nodes: BTreeMap<NodeId, Peer>,
-        (space, app): ((SpaceId, SpaceName), &AppName),
-    ) -> Self {
+    fn new(quic: Quic, nodes: BTreeMap<NodeId, Peer>, (space, of): (SpaceId, Of)) -> Self {
         Self {
             quic,
             nodes,
-            question: Question::new(space, app.clone(), Query::last(0)),
+            question: Question::new(space, of, Query::last(0)),
         }
     }
 

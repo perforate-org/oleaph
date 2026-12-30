@@ -239,3 +239,13 @@ fn a_type_is_made_anew_with_fewer_labels() {
     ]);
     asked.change_fails("UPDATE person SET m = 'ok'", "is none of the labels");
 }
+
+#[test]
+fn a_label_that_something_else_says_is_called_otherwise() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TYPE mood AS ENUM ('ok', 'sad')");
+    asked.does("CREATE TABLE person (m mood, says TEXT, CONSTRAINT polite CHECK (says <> 'ok'))");
+    asked.does("ALTER TYPE mood RENAME VALUE 'ok' TO 'fine'");
+    asked.changes("INSERT INTO person VALUES ('fine', 'yes')");
+    asked.change_fails("INSERT INTO person VALUES ('sad', 'ok')", "polite");
+}

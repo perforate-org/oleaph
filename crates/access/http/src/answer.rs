@@ -522,9 +522,9 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
             StatusCode::FORBIDDEN
         }
-        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany) | Unanswered::Breach { .. } => {
-            StatusCode::UNPROCESSABLE_ENTITY
-        }
+        Unanswered::Broken(Broken::Fault(_) | Broken::TooMany)
+        | Unanswered::Breach { .. }
+        | Unanswered::Taken(_) => StatusCode::UNPROCESSABLE_ENTITY,
         Unanswered::Denied(_) => StatusCode::FORBIDDEN,
         Unanswered::Unfit(_) => StatusCode::BAD_REQUEST,
         Unanswered::Catalog(_) | Unanswered::Broken(_) | _ => StatusCode::INTERNAL_SERVER_ERROR,
@@ -543,7 +543,7 @@ const fn refused(abort: &Abort) -> StatusCode {
             StatusCode::INSUFFICIENT_STORAGE
         }
         Abort::Barred(Barred::Unpaid) => StatusCode::PAYMENT_REQUIRED,
-        Abort::Exhausted | Abort::Crowded | Abort::Barred(Barred::Spent) => {
+        Abort::Exhausted | Abort::Crowded | Abort::Overposted | Abort::Barred(Barred::Spent) => {
             StatusCode::TOO_MANY_REQUESTS
         }
         Abort::Starting => StatusCode::SERVICE_UNAVAILABLE,

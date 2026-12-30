@@ -34,7 +34,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -164,6 +164,9 @@
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
+//! `--serve` hands the program what the apps of its space ask of it, one
+//! request after the other. It takes them with an HTTP server of its own at
+//! the port in `PORT`. A program that only does this needs no chat service.
 //! `--app` lets the program call an app of the same space, by requests to
 //! `http://<app>.oleaph.internal/`. What it changes there as it handles an
 //! event is changed once, however often it starts over.
@@ -434,7 +437,7 @@ use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
 use crate::args::looking::Looking;
-use crate::args::platform::Platform;
+use crate::args::platform::Work;
 use crate::args::project::deploying::Deploying;
 use crate::args::project::following::Following;
 use crate::args::project::linking::Linking;
@@ -811,13 +814,13 @@ impl Gateway {
     }
 }
 
-/// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
-/// cluster that keeps its state.
+/// A resident program, such as a bot in a chat, and how it joins the cluster
+/// that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resident {
     joining: Joining,
     daemon: DaemonName,
-    platform: Platform,
+    work: Work,
     redis: Option<SocketAddr>,
     apps: BTreeSet<AppName>,
     program: String,
@@ -837,10 +840,10 @@ impl Resident {
         &self.daemon
     }
 
-    /// The service whose events the program handles.
+    /// What the program handles.
     #[must_use]
-    pub const fn platform(&self) -> &Platform {
-        &self.platform
+    pub const fn work(&self) -> &Work {
+        &self.work
     }
 
     /// Where the program finds a Redis server that keeps its data in the
@@ -1219,7 +1222,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1700,7 +1703,7 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
     Ok(Resident {
         joining: joins.joining()?,
         daemon,
-        platform: given.platform()?,
+        work: given.work()?,
         redis,
         apps,
         program: args.next().ok_or(UsageError::Missing("--"))?,

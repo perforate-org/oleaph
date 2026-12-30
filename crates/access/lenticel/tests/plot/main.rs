@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use futures_util::future::join;
 use lenticel_conformance::{
     answers_like_memory, calls, claim_and_keep, keeps_a_lease, passes_on_offers,
 };
@@ -34,6 +35,8 @@ use proptest::prelude::*;
 use tokio::runtime::Runtime;
 
 mod apps;
+mod courier;
+mod mailbox;
 mod redis;
 
 /// What becomes of the next writes.
@@ -158,6 +161,8 @@ impl Shards for OneShard {
         reason = "the store makes no other call"
     )]
     async fn call(&self, _shard: ShardId, call: Call) -> Option<Reply> {
+        // Those who ask at the same time take turns.
+        tokio::task::yield_now().await;
         let now = self.now();
         let _before = self.asked.fetch_add(1, Ordering::Relaxed);
         match call {
@@ -267,6 +272,29 @@ impl Cluster {
             self.runtime.handle().clone(),
         )
     }
+}
+
+#[test]
+fn the_first_runner_makes_the_secret_that_all_runners_have() {
+    let cluster = Cluster::new();
+    let of = |daemon: &str, drawn: u8| {
+        let plot = cluster.plot(daemon);
+        cluster.runtime.block_on(plot.secret([drawn; 32])).unwrap()
+    };
+    let secret = of("bot", 1);
+    assert_eq!(secret.as_str(), "01".repeat(32), "what was drawn");
+    assert_eq!(format!("{secret:?}"), "Secret(..)", "not for a log");
+    assert_eq!(of("bot", 2), secret, "on another machine");
+    assert_ne!(of("other", 3), secret, "another daemon");
+
+    // Both find none, and the shard says who came first.
+    let plots = [cluster.plot("new"), cluster.plot("new")];
+    let both = async {
+        let [one, two] = plots.each_ref();
+        join(one.secret([4; 32]), two.secret([5; 32])).await
+    };
+    let (made, found) = cluster.runtime.block_on(both);
+    assert_eq!(made.unwrap(), found.unwrap(), "the same");
 }
 
 proptest! {
