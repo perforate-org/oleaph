@@ -307,12 +307,19 @@ fn one_that_nobody_closes_goes_in_time() {
 #[test]
 fn one_goes_though_the_app_that_it_stands_in_for_went_first() {
     let mut desk = Desk::showing();
+    desk.fills("shop-pr-7", ERASED + 1);
     desk.puts_pull(7, b"two");
     let ends = desk.now.after(AppName::STANDS);
     let _gone = desk.asks(Install::Removal(shop()));
     assert_eq!(desk.live_of("shop"), None);
+    // No other app is left. Still it runs no more while what it kept goes.
     desk.passes_to(ends);
-    assert_eq!((desk.live_of("shop-pr-7"), desk.next()), (None, None));
+    assert_eq!(desk.live_of("shop-pr-7"), None);
+    assert!(desk.kept("shop-pr-7") > 0, "over more than one height");
+    while desk.next().is_some() {
+        desk.passes_to(ends);
+    }
+    assert_eq!(desk.kept("shop-pr-7"), 0);
 }
 
 #[test]
