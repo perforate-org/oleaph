@@ -402,7 +402,10 @@ mod tests {
     use leaph_gql::Value;
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::vertex;
+    use super::{of_one, vertex};
+    use crate::plan::expr::Function;
+    use crate::row::element::Element;
+    use crate::run::facts::changed::new_vertex;
 
     #[test]
     fn an_id_names_a_vertex_only_where_a_partition_may_be() {
@@ -412,5 +415,14 @@ mod tests {
             let named = vertex(&Value::Uint64(of.to_bits())).unwrap();
             assert_eq!(named, is_one.then_some(of), "in {partition}");
         }
+    }
+
+    #[test]
+    fn the_id_of_a_vertex_is_a_number_once_it_has_a_place() {
+        let here = GlobalVertexId::new(Vgp::new(0), NodeId::new(7));
+        let new = new_vertex(0).unwrap();
+        let id = |of| of_one(Function::ElementId, &Element::Node(of).into_value()).unwrap();
+        assert_eq!(id(here), Value::Uint64(here.to_bits()));
+        assert_eq!(id(new), Element::Id(new).into_value(), "of none yet");
     }
 }

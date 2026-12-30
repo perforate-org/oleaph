@@ -41,7 +41,8 @@ npx oleaph-js build app.ts app.wasm
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
-  the call, `fetch` is refused (send an outcall with `db.callOut`), and a
+  the call, `fetch` is refused (send an outcall with `db.callOut`,
+  or ask a daemon with `db.callDaemon`), and a
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
@@ -192,6 +193,12 @@ app.get("/following/:name", (c) => {
   const market = db.graph.addNode({ labels: ["Market"], properties: { name: "Moss" } });
   db.graph.addEdge(me, market, "FOLLOWS", { since: 2026n });
   db.graph.neighbors(me, { label: "FOLLOWS" }); // [market]
+  db.graph.shortestPath(me, market)?.nodes.length; // 2
+  db.graph.mergeNodes(market, sameMarket); // one of the two, with the edges of both
+  db.graph.addEdge(hall, market, "CONTAINS", {}, { acyclic: true }); // no market contains itself
+
+  const open = db.graph.subGraph({ nodes: { Person: {}, Market: { open: true } } });
+  open.neighbors(me, { label: "FOLLOWS" }); // the markets that are open
   ```
 
 - Dates, times and durations are JavaScript's own `Temporal`, as
