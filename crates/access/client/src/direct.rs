@@ -248,9 +248,29 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         Ok(None)
     }
 
-    /// [`Direct::get_all`] on a Byzantine fault tolerant space: each
-    /// shard's keys read at the version its leader names first.
+    /// [`Direct::get_all`] on a Byzantine fault tolerant space: again once
+    /// one of the shards split meanwhile.
     async fn versioned(
+        self,
+        space: SpaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let error = match self.versioned_once(space, keys).await {
+                Ok(values) => return Ok(values),
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// The values of `keys` of `space`, each shard's read at the version its
+    /// leader names first.
+    async fn versioned_once(
         self,
         space: SpaceId,
         keys: &[Vec<u8>],

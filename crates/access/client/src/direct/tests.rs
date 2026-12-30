@@ -783,24 +783,46 @@ fn a_page_is_read_where_its_keys_went_after_a_split() {
 }
 
 #[test]
-fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
-    let end = oleaph_storage::End::Before(b"m".to_vec());
-    let left = Reply::Begun {
-        shard: stretch(1, b"", end),
+fn keys_that_went_in_a_split_are_read_where_they_went() {
+    let half = || Reply::Begun {
+        shard: stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
         at: Version::new(4),
+    };
+    let value = |value: &[u8]| Reply::Value(Some(value.to_vec()));
+    let keys = [b"a".to_vec(), b"n".to_vec()];
+    let read = |shards: &Scripted| {
+        let read = Direct::new(shards).get_all(SpaceId::DEFAULT, &keys);
+        read.now_or_never().expect("ready")
     };
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
         looks: Mutex::new([vec![shard()]].into()),
-        ..Scripted::new([left])
+        ..Scripted::new([half(), begun(), value(b"1"), value(b"2")])
     };
-    let read = Direct::new(&shards)
-        .versioned(SpaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
-        .now_or_never()
-        .expect("ready");
-    assert!(matches!(read, Err(Error::Misrouted(_))), "{read:?}");
+    assert_eq!(
+        read(&shards),
+        Ok(vec![Some(b"1".to_vec()), Some(b"2".to_vec())]),
+        "both"
+    );
     assert!(shards.looks.lock().is_empty(), "learned");
-    assert_eq!(*shards.calls.lock(), [Call::Begin], "before any is read");
+    assert_eq!(shards.pauses.lock().len(), 1, "after a pause");
+    let at = Version::new(4);
+    let [first, second] = keys.clone().map(|key| Call::Get { at, key });
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Begin, Call::Begin, first, second],
+        "none is read before all are there"
+    );
+
+    let splitting = Scripted {
+        assurance: Some(Assurance::Bft),
+        ..Scripted::new(std::iter::repeat_with(half).take(TRIES + 1))
+    };
+    assert!(
+        matches!(read(&splitting), Err(Error::Misrouted(_))),
+        "gives up"
+    );
+    assert_eq!(splitting.calls.lock().len(), TRIES, "after its tries");
 }
 
 #[test]
