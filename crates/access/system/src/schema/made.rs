@@ -6,7 +6,7 @@ use oleaph_data::PropertyId;
 use oleaph_gql::{
     Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
     Filling as Given, Giving, Index as Indexed, IndexId, IndexPart, Key, Name, Need, Nulls, Orphan,
-    Phase, Rank, Reference, Rows, Separate, Sequence as Counter, Sharing, Sorted, Table, Uuids,
+    Phase, Rank, Reference, Rows, Separate, Sequence as Counter, Sorted, Table, Uuids,
 };
 
 use super::column::{Column, Filling, Identity};
@@ -15,11 +15,10 @@ use super::enumerated::{Enumerated, Labels};
 use super::index::{Along, Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
-use crate::home::Home;
-use crate::home::Searched;
+use crate::home::{Placed, Searched};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
-use crate::said::{ENDS, literal, quoted};
+use crate::said::{ENDS, literal};
 use crate::scalar::Scalar;
 
 /// What there is to make relations of.
@@ -44,6 +43,16 @@ impl<'c> Ground<'c> {
             types,
             searched,
         }
+    }
+
+    /// Where what the catalog calls `name` is.
+    fn placed(&self, name: &Name) -> Placed {
+        Placed::of(name, self.catalog)
+    }
+
+    /// What the catalog calls `name`, but for its schema.
+    fn own(&self, name: &Name) -> String {
+        self.placed(name).name().to_owned()
     }
 }
 
@@ -94,8 +103,8 @@ fn counting(ground: Ground<'_>, name: &Name, separate: &Separate) -> Option<Rela
     });
     let kind = Kind::of(separate.kind());
     let shape = Shape::Sequence(Sequence::new(kind, sequence.steps(), owner));
-    let known = (Oid::since(sequence.version()?)?, name.as_str().to_owned());
-    Some(Relation::new(known, Home::Public, Vec::new(), shape))
+    let known = (Oid::since(sequence.version()?)?, ground.placed(name));
+    Some(Relation::new(known, Vec::new(), shape))
 }
 
 impl<'c> Source<'c> {
@@ -114,13 +123,13 @@ impl<'c> Source<'c> {
         Oid::of(Sort::Table, self.rows, 0)
     }
 
-    fn name(&self) -> String {
-        self.ground.catalog.called(self.rows).as_str().to_owned()
+    fn placed(&self) -> Placed {
+        self.ground.placed(&self.ground.catalog.called(self.rows))
     }
 
     /// What it is known by, and its name.
-    fn known(&self) -> Option<(Oid, String)> {
-        Some((self.id()?, self.name()))
+    fn known(&self) -> Option<(Oid, Placed)> {
+        Some((self.id()?, self.placed()))
     }
 
     /// What `declared` is called.
@@ -220,14 +229,13 @@ impl<'c> Source<'c> {
 
     /// The next number of `sequence`, for the `nth` column.
     fn counted(&self, nth: usize, sequence: Counter) -> Option<Filling> {
-        let name = self.ground.catalog.sequence_called(sequence)?;
-        let spoken = self
+        let placed = self
             .ground
-            .searched
-            .spoken(Home::Public, &quoted(name.as_str()));
+            .placed(self.ground.catalog.sequence_called(sequence)?);
+        let spoken = self.ground.searched.spoken(&placed);
         let says = format!("nextval({}::regclass)", literal(&spoken));
         let id = Oid::of(Sort::Filling, self.rows, nth)?;
-        Some(Filling::Next(id, says, name.to_string()))
+        Some(Filling::Next(id, says, placed))
     }
 
     /// The columns that say the ends of an edge: each has the key of a row of
@@ -257,12 +265,7 @@ impl<'c> Source<'c> {
         let rows = Oid::of(Sort::Row, self.rows, 1)?;
         let own = self.declared().map(|(column, _)| column);
         let columns = self.linking().into_iter().chain(own).collect();
-        let table = Relation::new(
-            self.known()?,
-            Home::Public,
-            columns,
-            Shape::Table(row, rows),
-        );
+        let table = Relation::new(self.known()?, columns, Shape::Table(row, rows));
         let indexes = self.ground.catalog.each_index();
         let indexes = indexes.filter_map(|(id, index)| self.index(id, &index));
         let relations = std::iter::once(table).chain(indexes);
@@ -299,10 +302,10 @@ impl<'c> Source<'c> {
         let own = (1..).zip(all);
         let own = own.map(|(nth, one)| one.elsewhere(nth, one.name().to_owned()));
         let own = own.collect();
-        let known = (Oid::of_index(id)?, index.name().as_str().to_owned());
+        let known = (Oid::of_index(id)?, self.ground.placed(index.name()));
         let only = index.among(|only| self.ground.searched.expressed(only.written()));
         let index = Index::new(self.known()?, (columns, beside, only), role, index.clone());
-        Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
+        Some(Relation::new(known, own, Shape::Index(index)))
     }
 
     /// What an index goes by that goes by `sorted`.
@@ -315,7 +318,7 @@ impl<'c> Source<'c> {
             }
             IndexPart::Computed(clause) => clause,
         };
-        let named = quoted(&self.name());
+        let named = self.placed().whole();
         let query = format!("SELECT {} FROM {named}", clause.written());
         let column = shown::returned(&query, self.ground)?.into_iter().next()?;
         let column = column.elsewhere(0, clause.called().to_owned());
@@ -327,7 +330,7 @@ impl<'c> Source<'c> {
     fn keeper(&self, key: &Key) -> Option<IndexId> {
         let mut indexes = self.ground.catalog.each_index();
         let kept = indexes.find(|(_, index)| {
-            let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
+            let is_one = index.sharing() == key.sharing() && index.phase() == Phase::Ready;
             let is_so = is_one && index.carriers() == self.rows.carriers();
             is_so && index.plain().is_some_and(|by| by.is_as(key.by()))
         });
@@ -349,11 +352,12 @@ impl<'c> Source<'c> {
             let own = declared.sequence(self.rows)?;
             let known = (
                 Oid::of(Sort::Sequence, self.rows, nth)?,
-                self.ground.catalog.sequence_called(own)?.to_string(),
+                self.ground
+                    .placed(self.ground.catalog.sequence_called(own)?),
             );
             let shape = Sequence::new(column.kind(), own.steps(), Some((of, tie)));
             let shape = Shape::Sequence(shape);
-            Some(Relation::new(known, Home::Public, Vec::new(), shape))
+            Some(Relation::new(known, Vec::new(), shape))
         })
     }
 
@@ -363,11 +367,11 @@ impl<'c> Source<'c> {
         let own = own.filter_map(|(nth, key)| {
             let rule = match key.rank() {
                 Rank::Primary => Rule::Primary,
-                Rank::Unique => Rule::Unique,
+                Rank::Unique | Rank::Alone => Rule::Unique(key.sharing()),
             };
             let known = (
                 Oid::of(Sort::Constraint, self.rows, nth)?,
-                key.name().as_str().to_owned(),
+                self.ground.own(key.name()),
             );
             let index = Oid::of_index(self.keeper(key)?)?;
             let columns = self.along(key.by())?;
@@ -399,7 +403,7 @@ impl<'c> Source<'c> {
         let rule = Rule::Refers {
             to: other.known()?,
             key: other.along(reference.key())?,
-            by: Named::new(by.name().as_str().to_owned(), places),
+            by: Named::new(self.ground.own(by.name()), places),
             actions: reference.actions(),
             checked: reference.checked(),
         };
@@ -438,12 +442,12 @@ impl<'c> Source<'c> {
             let index = Oid::of_index(end.keeper(by)?)?;
             let known = (
                 Oid::of(Sort::Reference, self.rows, nth)?,
-                format!("{}_{}_fkey", self.name(), column.name()),
+                format!("{}_{}_fkey", self.placed().name(), column.name()),
             );
             let rule = Rule::Refers {
                 to: end.known()?,
                 key,
-                by: Named::new(by.name().as_str().to_owned(), vec![1]),
+                by: Named::new(self.ground.own(by.name()), vec![1]),
                 actions: Actions {
                     on_delete: match self.table.orphan() {
                         Orphan::Holds => Action::Refuse,

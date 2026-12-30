@@ -6,7 +6,7 @@ use oleaph_gql::{Need, Value};
 
 use super::enumerated::Labels;
 use crate::cell::{Cell as _, NO, YES};
-use crate::home::Home;
+use crate::home::{Home, Placed};
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::{self, labelled};
@@ -30,8 +30,8 @@ pub(crate) struct Column {
 pub(crate) enum Filling {
     /// What an expression comes to, which is an object by itself.
     Default(Oid, String),
-    /// The next number of the sequence of this name, which is an expression too.
-    Next(Oid, String, String),
+    /// The next number of the sequence that is there, which is an expression too.
+    Next(Oid, String, Placed),
     /// The next number, by these steps.
     Identity(Identity, Steps),
     /// What an expression of its other columns comes to, whatever the row says.
@@ -209,7 +209,7 @@ impl Column {
 
     /// What an expression that gives a row what it says nothing of is known by,
     /// and the name of the sequence whose numbers it gives, if it does.
-    pub(crate) fn drawing(&self) -> Option<(Oid, Option<&str>)> {
+    pub(crate) fn drawing(&self) -> Option<(Oid, Option<&Placed>)> {
         match self.filling.as_ref()? {
             Filling::Default(id, _) | Filling::Computed(id, _) => Some((*id, None)),
             Filling::Next(id, _, sequence) => Some((*id, Some(sequence))),
@@ -244,7 +244,7 @@ impl Column {
         let is_text = kind == Kind::one(Scalar::Text) && self.labels.is_none();
         let bytes = bytes.or_else(|| is_text.then_some(1 << 30));
         let labels = self.labels();
-        let home = labels.map_or(Home::System, |_| Labels::home());
+        let home = labels.map_or(&Home::System, Labels::home);
         let udt = labels.map_or_else(|| kind.name(), |labels| labels.name().to_owned());
         [
             ("column_name", self.name.as_str().cell()),
@@ -347,7 +347,7 @@ impl Precision {
             | Scalar::TimeTz
             | Scalar::Timestamp
             | Scalar::TimestampTz
-            | Scalar::Interval => timed(6),
+            | Scalar::Interval => timed(kind.seconds().unwrap_or(6)),
             _ => Self::default(),
         }
     }

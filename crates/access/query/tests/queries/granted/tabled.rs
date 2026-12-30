@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
-use oleaph_query::{Answer, Broken, Fault, Queries, Text, Transaction, Unanswered, Value};
+use oleaph_query::{Answer, Broken, Fault, Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -153,7 +153,7 @@ fn a_transaction_grants_with_all_else_that_it_does() {
         let more = Text::sql("INSERT INTO post VALUES (3, 'c', 'someone', FALSE)");
 
         // One that goes back does not grant what it did since.
-        let mut undone = Transaction::new(&trusted, HERE);
+        let mut undone = trusted.begin(HERE);
         let _granted = undone.ask(grant.clone(), &none).await.unwrap();
         let saved = undone.save();
         let _revoked = undone.ask(revoke.clone(), &none).await.unwrap();
@@ -162,12 +162,12 @@ fn a_transaction_grants_with_all_else_that_it_does() {
         assert_eq!(titles(&public).await, ["a", "b"]);
 
         // One that is let go of leaves nothing.
-        let mut dropped = Transaction::new(&trusted, HERE);
+        let mut dropped = trusted.begin(HERE);
         let _dropped = dropped.ask(revoke.clone(), &none).await.unwrap();
         drop(dropped);
         assert_eq!(titles(&public).await, ["a", "b"]);
 
-        let mut closed = Transaction::new(&trusted, HERE);
+        let mut closed = trusted.begin(HERE);
         for text in [grant.clone(), revoke, more] {
             let _done = closed.ask(text, &none).await.unwrap();
         }
@@ -177,8 +177,8 @@ fn a_transaction_grants_with_all_else_that_it_does() {
         assert_eq!(titles(&trusted).await, ["a", "b", "c"]);
 
         // Of two at once, one goes by what the other did.
-        let mut first = Transaction::new(&trusted, HERE);
-        let mut second = Transaction::new(&trusted, HERE);
+        let mut first = trusted.begin(HERE);
+        let mut second = trusted.begin(HERE);
         let _first = first.ask(grant.clone(), &none).await.unwrap();
         let other = Text::sql("GRANT DELETE ON post TO PUBLIC");
         let _second = second.ask(other, &none).await.unwrap();

@@ -39,6 +39,10 @@ pub const NOW: &str = "session.now";
 /// a text as `SET TimeZone` has it. They are those of UTC where it is not given.
 pub const ZONE: &str = "session.zone";
 
+/// The parameter that says how whoever asks has intervals written, a text as
+/// `SET IntervalStyle` has it: as `postgres` where it is not given.
+pub const INTERVALS: &str = "session.intervals";
+
 /// The parameter that says who asks, a text.
 pub const USER: &str = "session.user";
 

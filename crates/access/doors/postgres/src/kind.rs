@@ -11,7 +11,7 @@ use leaph_sql::Column;
 use leaph_sql::catalog::ColumnType;
 use oleaph_gql::Value;
 pub(crate) use oleaph_system::Scalar;
-use oleaph_system::modifier;
+use oleaph_system::{Labelled, modifier};
 
 /// A type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,15 +19,50 @@ pub(crate) enum Kind {
     One(Scalar),
     /// An array of them.
     Many(Scalar),
+    /// A label of an enumerated type, which is a text.
+    Label(Labelled),
+    /// An array of them.
+    Labels(Labelled),
+}
+
+/// How many values one of a type is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Extent {
+    One,
+    Many,
 }
 
 /// As it is written in SQL.
 impl fmt::Display for Kind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::One(scalar) => f.write_str(scalar.names().1),
-            Self::Many(scalar) => write!(f, "{}[]", scalar.names().1),
+        match self.plain() {
+            (scalar, Extent::One) => f.write_str(scalar.names().1),
+            (scalar, Extent::Many) => write!(f, "{}[]", scalar.names().1),
         }
+    }
+}
+
+/// The type of the language that is closest to that of the parameter `kind`, unless a value
+/// that is said to be of it may be meant as another, or is told of by what it is called.
+pub(crate) fn meant(kind: Kind) -> Option<ValueType> {
+    let is_plain = |scalar: Scalar| {
+        !matches!(
+            scalar,
+            Scalar::Json
+                | Scalar::Object
+                | Scalar::Class
+                | Scalar::Function
+                | Scalar::Namespace
+                | Scalar::Type
+                | Scalar::Int2Vector
+                | Scalar::ObjectVector
+        )
+    };
+    match kind {
+        Kind::One(scalar) => is_plain(scalar).then(|| declared(scalar)),
+        Kind::Many(scalar) => is_plain(scalar).then(|| listed(scalar)),
+        // Which labels there are is told where it is used.
+        Kind::Label(_) | Kind::Labels(_) => None,
     }
 }
 
@@ -60,10 +95,22 @@ pub(crate) fn declared(scalar: Scalar) -> ValueType {
         Scalar::Json => ValueType::AnyValue,
         Scalar::Jsonb => ValueType::Json,
         Scalar::Date => ValueType::Date,
-        Scalar::Time => ValueType::LocalTime { keyword },
-        Scalar::TimeTz => ValueType::ZonedTime { keyword },
-        Scalar::Timestamp => ValueType::LocalDateTime { keyword },
-        Scalar::TimestampTz => ValueType::DateTime,
+        Scalar::Time => ValueType::LocalTime {
+            keyword,
+            precision: None,
+        },
+        Scalar::TimeTz => ValueType::ZonedTime {
+            keyword,
+            precision: None,
+        },
+        Scalar::Timestamp => ValueType::LocalDateTime {
+            keyword,
+            precision: None,
+        },
+        Scalar::TimestampTz => ValueType::ZonedDateTime {
+            keyword,
+            precision: None,
+        },
         Scalar::Interval => ValueType::Duration,
         Scalar::Int2Vector => listed(Scalar::Int2),
         Scalar::ObjectVector => listed(Scalar::Object),
@@ -169,18 +216,46 @@ impl Kind {
         match self {
             Self::One(scalar) => scalar.numbers().0,
             Self::Many(scalar) => scalar.numbers().1,
+            Self::Label(of) => of.one(),
+            Self::Labels(of) => of.many(),
+        }
+    }
+
+    /// What its values, or those in its arrays, are written as.
+    pub(crate) const fn plain(self) -> (Scalar, Extent) {
+        match self {
+            Self::One(scalar) => (scalar, Extent::One),
+            Self::Many(scalar) => (scalar, Extent::Many),
+            Self::Label(_) => (Scalar::Text, Extent::One),
+            Self::Labels(_) => (Scalar::Text, Extent::Many),
+        }
+    }
+
+    /// It, where its values are the labels of `of`, or arrays of them.
+    pub(crate) const fn labelled(self, of: Labelled) -> Self {
+        match self.plain().1 {
+            Extent::One => Self::Label(of),
+            Extent::Many => Self::Labels(of),
         }
     }
 
     /// The one with the number `oid`, if this knows it.
     pub(crate) fn of_oid(oid: u32) -> Option<Self> {
-        Scalar::all().find_map(|scalar| {
+        let known = Scalar::all().find_map(|scalar| {
             let (one, many) = scalar.numbers();
             if one == oid {
                 Some(Self::One(scalar))
             } else {
                 (many == oid).then_some(Self::Many(scalar))
             }
+        });
+        known.or_else(|| {
+            let of = Labelled::having(oid)?;
+            Some(if of.one() == oid {
+                Self::Label(of)
+            } else {
+                Self::Labels(of)
+            })
         })
     }
 
@@ -188,7 +263,8 @@ impl Kind {
     pub(crate) fn size(self) -> i16 {
         match self {
             Self::One(scalar) => scalar.size(),
-            Self::Many(_) => -1,
+            Self::Label(_) => 4,
+            Self::Many(_) | Self::Labels(_) => -1,
         }
     }
 
@@ -200,9 +276,7 @@ impl Kind {
             Type::Scalar(scalar) => Some(Self::One(Scalar::of_type(scalar))),
             // An array of any number of dimensions is of one type.
             Type::TypedList(entry) => match Self::of_type(entry) {
-                Some(Self::One(entry) | Self::Many(entry)) if entry != Scalar::Json => {
-                    Some(Self::Many(entry))
-                }
+                Some(entry) if entry.plain().0 != Scalar::Json => Some(Self::Many(entry.plain().0)),
                 _ => Some(Self::One(Scalar::Json)),
             },
             Type::Record(_) | Type::Path(_) | Type::Node(_) | Type::Edge(_) => {

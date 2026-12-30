@@ -1,6 +1,6 @@
 //! Objects that a text names, and the names that they have.
 
-use leaph_sql::catalog::{name_parts, own_name};
+use leaph_sql::catalog::name_parts;
 use oleaph_gql::{Missed, Untold, Value};
 
 use super::object;
@@ -24,27 +24,54 @@ pub(super) enum Asked {
 
 /// The type of the system called `name`, which `text` names in whole, in the
 /// schema `place` if that is said. One without a schema may have spaces.
-fn own(place: Option<Home>, name: &str, text: &str) -> Option<Kind> {
+fn own(place: Option<&Home>, name: &str, text: &str) -> Option<Kind> {
     match place {
         None => Kind::named(text).or_else(|| Kind::named(name)),
         Some(Home::System) => Kind::named(name),
-        Some(Home::Public | Home::Information | Home::Toast) => None,
+        Some(Home::Public | Home::Information | Home::Toast | Home::Made(..)) => None,
     }
 }
 
 /// The enumerated type of `schema` called `name`, which `text` names in whole,
 /// or the type of its arrays, in the schema `place` if that is said.
-fn labels(place: Option<Home>, (name, text): (&str, &str), schema: &Schema) -> Option<Oid> {
-    if place.is_some_and(|place| place != Labels::home()) {
-        return None;
-    }
-    let mut types = schema.enumerated().iter().map(Enumerated::each);
+fn labels(place: Option<&Home>, (name, text): (&str, &str), schema: &Schema) -> Option<Oid> {
     if let Some(of) = text.trim().strip_suffix("[]") {
-        let of = own_name(of)?;
-        return types.find_map(|[one, many]| (one.name() == of).then(|| many.oid()));
+        let parts = name_parts(of)?;
+        let (within, called) = match parts.as_slice() {
+            [one] => (None, one),
+            [home, one] => (Some(schema.home(home)?), one),
+            _ => return None,
+        };
+        let is_it = |[one, _]: &[Labels; 2]| one.name() == called;
+        return found(within, schema, is_it).map(|[_, many]| many.oid());
     }
-    let found = types.flatten().find(|one| one.name() == name);
-    found.map(|one| one.oid())
+    let is_it = |each: &[Labels; 2]| each.iter().any(|one| one.name() == name);
+    let each = found(place, schema, is_it)?;
+    each.iter().find(|one| one.name() == name).map(Labels::oid)
+}
+
+/// The first type of labels for which `is_it`, and that of its arrays, in `place`
+/// or where names are looked for that do not say.
+fn found(
+    place: Option<&Home>,
+    schema: &Schema,
+    is_it: impl Fn(&[Labels; 2]) -> bool,
+) -> Option<[Labels; 2]> {
+    let find = |home: &Home| {
+        let mut types = schema.enumerated().iter().map(Enumerated::each);
+        types.find(|each| each.iter().all(|one| one.home() == home) && is_it(each))
+    };
+    place.map_or_else(|| schema.searched().homes().find_map(find), find)
+}
+
+/// What `value` names, without the quotes about it.
+pub(super) fn bare(value: &Value) -> String {
+    let parts = if let Value::Text(text) = value {
+        name_parts(text)
+    } else {
+        None
+    };
+    parts.map_or_else(|| value.to_string(), |parts| parts.join("."))
 }
 
 impl Asked {
@@ -86,9 +113,9 @@ impl Asked {
         let parts = name_parts(text);
         let (place, name) = match parts.as_deref() {
             Some([name]) => (None, name.as_str()),
-            Some([place, name]) => (Some(Home::called(place)?), name.as_str()),
+            Some([place, name]) => (Some(schema.home(place)?), name.as_str()),
             Some([whole, place, name]) if whole == database => {
-                (Some(Home::called(place)?), name.as_str())
+                (Some(schema.home(place)?), name.as_str())
             }
             // The name of a type may have spaces.
             _ if self == Self::Type => (None, text),
@@ -96,7 +123,7 @@ impl Asked {
         };
         match self {
             Self::Relation => schema.named(place, name).map(super::Relation::id),
-            Self::Schema => Home::called(name).map(Home::oid),
+            Self::Schema => schema.home(name).map(Home::oid),
             Self::Type => own(place, name, text).map(Kind::oid).or_else(|| {
                 if let Some(id) = labels(place, (name, text), schema) {
                     return Some(id);
@@ -126,7 +153,7 @@ impl Asked {
                 .map(|relation| super::spoken(relation, schema)),
             Self::Type => typed(id, None, schema),
             Self::Schema => {
-                let home = Home::ALL.into_iter().find(|home| home.oid() == id);
+                let home = schema.homes().iter().find(|home| home.oid() == id);
                 home.map(|home| home.name().to_owned())
             }
             Self::Function => {

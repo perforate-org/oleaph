@@ -1,5 +1,7 @@
 //! The columns by which the rows of a table name rows of a table.
 
+pub(crate) mod timing;
+
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 

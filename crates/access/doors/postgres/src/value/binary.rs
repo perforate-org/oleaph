@@ -6,7 +6,7 @@ use oleaph_gql::{Value, store};
 
 use super::array::{self, Array};
 use super::{from_json, numeric, to_json};
-use crate::kind::{Kind, Scalar, declared};
+use crate::kind::{Extent, Kind, Scalar, declared};
 
 /// The days from 1970 to 2000, where `PostgreSQL` counts from.
 const EPOCH: i32 = 10_957;
@@ -24,27 +24,31 @@ const SECOND_MICROS: i64 = 1_000_000;
 pub(super) fn write(kind: Kind, value: &Value, out: &mut Vec<u8>) -> Option<()> {
     match (kind, value) {
         (Kind::One(Scalar::Int2Vector), Value::List(entries)) => {
-            list(Scalar::Int2, 0, &Array::of(entries).ok()?, out)
+            list(Kind::One(Scalar::Int2), 0, &Array::of(entries).ok()?, out)
         }
         (Kind::One(Scalar::ObjectVector), Value::List(entries)) => {
-            list(Scalar::Object, 0, &Array::of(entries).ok()?, out)
+            list(Kind::One(Scalar::Object), 0, &Array::of(entries).ok()?, out)
         }
         (Kind::One(scalar), value) => one(scalar, value, out),
+        (Kind::Label(_), value) => one(Scalar::Text, value, out),
         (Kind::Many(scalar), Value::List(entries)) => {
-            list(scalar, 1, &Array::of(entries).ok()?, out)
+            list(Kind::One(scalar), 1, &Array::of(entries).ok()?, out)
         }
-        (Kind::Many(_), _) => None,
+        (Kind::Labels(of), Value::List(entries)) => {
+            list(Kind::Label(of), 1, &Array::of(entries).ok()?, out)
+        }
+        (Kind::Many(_) | Kind::Labels(_), _) => None,
     }
 }
 
-/// Appends `array`, whose entries are each a `scalar` and whose places are
+/// Appends `array`, whose entries are each of `kind` and whose places are
 /// counted from `first`.
-fn list(scalar: Scalar, first: i32, array: &Array<'_>, out: &mut Vec<u8>) -> Option<()> {
+fn list(kind: Kind, first: i32, array: &Array<'_>, out: &mut Vec<u8>) -> Option<()> {
     let has_null = array.entries().contains(&&Value::Null);
     let dimensions = i32::try_from(array.lengths().len()).ok()?;
     out.extend_from_slice(&dimensions.to_be_bytes());
     out.extend_from_slice(&i32::from(has_null).to_be_bytes());
-    out.extend_from_slice(&Kind::One(scalar).oid().to_be_bytes());
+    out.extend_from_slice(&kind.oid().to_be_bytes());
     for length in array.lengths() {
         out.extend_from_slice(&i32::try_from(*length).ok()?.to_be_bytes());
         out.extend_from_slice(&first.to_be_bytes());
@@ -55,7 +59,7 @@ fn list(scalar: Scalar, first: i32, array: &Array<'_>, out: &mut Vec<u8>) -> Opt
             continue;
         }
         let mut written = Vec::new();
-        one(scalar, entry, &mut written)?;
+        one(kind.plain().0, entry, &mut written)?;
         out.extend_from_slice(&i32::try_from(written.len()).ok()?.to_be_bytes());
         out.append(&mut written);
     }
@@ -93,7 +97,9 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
             put(&micros(nanos)?.to_be_bytes());
             put(&offset.checked_neg()?.to_be_bytes());
         }
-        Value::LocalDateTime(seconds, nanos) | Value::DateTime(seconds, nanos) => {
+        Value::LocalDateTime(seconds, nanos)
+        | Value::DateTime(seconds, nanos)
+        | Value::ZonedDateTime(seconds, nanos, _) => {
             let micros = seconds.checked_mul(SECOND_MICROS)?;
             let micros = micros.checked_add(i64::from(nanos.div_euclid(1000)))?;
             put(&micros.checked_sub(EPOCH_MICROS)?.to_be_bytes());
@@ -112,9 +118,9 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
 
 /// What `bytes` are as `kind`.
 pub(super) fn read(kind: Kind, bytes: &[u8]) -> Option<Value> {
-    match kind {
-        Kind::One(scalar) => value(scalar, bytes),
-        Kind::Many(_) => listed(bytes),
+    match kind.plain() {
+        (scalar, Extent::One) => value(scalar, bytes),
+        (_, Extent::Many) => listed(bytes),
     }
 }
 
@@ -124,7 +130,8 @@ fn listed(bytes: &[u8]) -> Option<Value> {
     // Whether there is a NULL among them is seen below.
     let (_flags, rest) = long(rest)?;
     let (oid, mut rest) = long(rest)?;
-    let Kind::One(scalar) = Kind::of_oid(u32::from_be_bytes(oid.to_be_bytes()))? else {
+    let of = Kind::of_oid(u32::from_be_bytes(oid.to_be_bytes()))?;
+    let (scalar, Extent::One) = of.plain() else {
         return None;
     };
     if dimensions == 0 {
@@ -206,7 +213,7 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
             if scalar == Scalar::Timestamp {
                 Value::LocalDateTime(seconds, nanos)
             } else {
-                Value::DateTime(seconds, nanos)
+                Value::ZonedDateTime(seconds, nanos, 0)
             }
         }
         Scalar::Interval => {

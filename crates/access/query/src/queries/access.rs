@@ -1,5 +1,6 @@
 //! The spaces on some shards, for whoever asks.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,7 +17,7 @@ use oleaph_grants::Grants;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, group};
-use oleaph_system::{Standing, Told};
+use oleaph_system::Told;
 
 use super::TRIES;
 use super::sight::{Sight, When};
@@ -25,7 +26,7 @@ use crate::catalogs::{self, Catalogs};
 use crate::grants::{Ungranted, standing};
 use crate::numbers::Numbering;
 use crate::queries::known::{Counted, Known};
-use crate::sent::Counting;
+use crate::sent::{Asked, Counting};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -208,7 +209,8 @@ impl<'shards, S: Shards> Access<'shards, S> {
         let grants = self.settled(space).await?;
         // An index that was made since may be read.
         let sight = Sight::of(&self.asking, &grants, self.catalog(space).await?);
-        Ok(Explained::of(parsed, sight.names(), parameters)?)
+        let audience = Audience::new(sight.names(), (self.asker(), &grants));
+        audience.explain(parsed, parameters)
     }
 
     /// The sequence that `names` name, as [`Queries::sequence`] says.
@@ -261,8 +263,8 @@ impl<'shards, S: Shards> Access<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let seen = Sight::of(&self.asking, grants, catalog);
-        let standing = standing(self.asker(), grants);
-        told((seen.names(), &standing), query, parameters).await
+        let audience = Audience::new(seen.names(), (self.asker(), grants));
+        audience.told(query, parameters).await
     }
 
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
@@ -408,16 +410,88 @@ impl<'shards, S: Shards> Access<'shards, S> {
     }
 }
 
-/// What the system answers to `query` with `parameters` of the tables in
-/// `catalog`, to one of `standing`.
-pub(crate) async fn told(
-    (catalog, standing): (&Catalog, &Standing),
-    query: &SystemQuery,
-    parameters: &BTreeMap<String, Value>,
-) -> Result<Answer, Unanswered> {
-    let told = Arc::new(Told::new(catalog, parameters, standing));
-    let answer = Box::pin(tell(query, told)).await;
-    Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+/// Whom the system tells of the tables that there are.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Audience<'a> {
+    /// The names that they know.
+    catalog: &'a Catalog,
+    asker: &'a Asker,
+    /// Who may do what, of which they are told as well.
+    grants: &'a Grants,
+}
+
+impl<'a> Audience<'a> {
+    /// `asker`, who knows the names in `catalog` where `grants` hold.
+    pub(crate) const fn new(
+        catalog: &'a Catalog,
+        (asker, grants): (&'a Asker, &'a Grants),
+    ) -> Self {
+        Self {
+            catalog,
+            asker,
+            grants,
+        }
+    }
+
+    /// What they are told, of whom `parameters` tell as well.
+    fn hears(self, parameters: &BTreeMap<String, Value>) -> Told {
+        let standing = standing(self.asker, self.grants);
+        Told::new(self.catalog, parameters, &standing)
+    }
+
+    /// What the system answers to `query` with `parameters`.
+    pub(crate) async fn told(
+        self,
+        query: &SystemQuery,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let told = Arc::new(self.hears(parameters));
+        let answer = Box::pin(tell(query, told)).await;
+        Ok(answer.map_err(oleaph_gql::Broken::anywhere)?)
+    }
+
+    /// `parameters`, and what the system tells beside for `parsed`.
+    pub(crate) fn given<'p>(
+        self,
+        parsed: &Parsed,
+        parameters: &'p BTreeMap<String, Value>,
+    ) -> Result<Cow<'p, BTreeMap<String, Value>>, Unfit> {
+        parsed.given(self.catalog, parameters, || self.hears(parameters))
+    }
+
+    /// How `parsed` with `parameters` is answered.
+    pub(crate) fn explain(
+        self,
+        parsed: &Parsed,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Explained, Unanswered> {
+        let given = self.given(parsed, parameters)?;
+        Ok(Explained::of(parsed, self.catalog, &given)?)
+    }
+
+    /// Each of `asked` by the names that they know; [`Refused::Unlearned`] says
+    /// every name that one of them writes and they do not.
+    pub(crate) fn edits(self, asked: &[Asked<'_>]) -> Result<Vec<Edit>, Unfit> {
+        let mut edits = Vec::new();
+        let mut unlearned = Vec::new();
+        for (parsed, parameters) in asked {
+            let given = self.given(parsed, parameters)?;
+            match Edit::new(parsed, self.catalog, &given) {
+                Ok(edit) => edits.push(edit),
+                Err(Unfit::Refused(Refused::Unlearned(names))) => {
+                    let names = names.into_iter().filter(|name| !unlearned.contains(name));
+                    let names: Vec<_> = names.collect();
+                    unlearned.extend(names);
+                }
+                Err(unfit) => return Err(unfit),
+            }
+        }
+        if unlearned.is_empty() {
+            Ok(edits)
+        } else {
+            Err(Refused::Unlearned(unlearned).into())
+        }
+    }
 }
 
 /// Whether every type in `shape` is known.

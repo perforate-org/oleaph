@@ -43,18 +43,19 @@ use crate::catalog::index::entry::{Holder, Place, Seen};
 use crate::catalog::index::part::Reckons;
 use crate::catalog::index::readable::Readable;
 use crate::catalog::index::{Carriers, IndexId, Indexes, Sharing};
-use crate::catalog::layout::{Layouts, Numbered, packed};
+use crate::catalog::layout::{Bond, Layouts, Numbered};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::reference::Reference;
+use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::rules::{self, Breach, Doubt};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
-use crate::run::facts::naming::{Owed, Party, Same, Through};
+use crate::run::facts::naming::{Party, Same, Through, Waiting};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
@@ -82,7 +83,7 @@ pub(crate) struct Facts {
     /// What only one may have that was written.
     claims: Claims,
     /// What is still to be looked at when all is over.
-    owed: Owed,
+    waiting: Waiting,
     /// What the graph says of its indexes, once that is read.
     mark: Option<Mark>,
     /// The ids that new vertices are to get, where that is settled.
@@ -246,7 +247,7 @@ impl Facts {
             let mut all = self.tables.get(rows)?.references().iter();
             Some((rows, all.position(|reference| reference == was)?))
         };
-        self.owed = mem::take(&mut self.owed).moved(now);
+        self.waiting = mem::take(&mut self.waiting).moved(now);
         self.heed(catalog);
     }
 
@@ -621,12 +622,23 @@ impl Facts {
     /// Has `same` be there for what names it `through` a reference once all is
     /// over, as something was changed on this `side`.
     pub(super) fn owe(&mut self, through: Through, same: Same, side: Party) {
-        self.owed.owe(through, same, side);
+        self.waiting.owe(through, same, side);
+    }
+
+    /// Whether what goes `through` that `reference` is owed until then.
+    pub(super) fn is_put_off(&self, through: Through, reference: &Reference) -> bool {
+        self.waiting.is_put_off(through, reference)
+    }
+
+    /// Has references wait as `timed` says: what waits no longer.
+    pub(super) fn heed_timed(&mut self, timed: &Timed) -> Vec<(Through, Party, Same)> {
+        let references = self.references();
+        self.waiting.heed(timed, &references)
     }
 
     /// What is owed, all being over.
     pub(super) fn due(&mut self) -> Vec<(Through, Party, Same)> {
-        mem::take(&mut self.owed).all().collect()
+        self.waiting.due()
     }
 
     /// What `owner` was before any change, if it was there, and what it is,
@@ -1363,7 +1375,7 @@ pub(crate) fn number(label: EdgeLabel, value: &EdgeValue) -> Option<u64> {
     match Form::of(label)? {
         Form::Bare => None,
         Form::Numbered => value.read(),
-        Form::Packed => packed(value),
+        Form::Packed => Bond::carried(value),
     }
 }
 

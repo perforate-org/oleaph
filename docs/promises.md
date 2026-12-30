@@ -688,5 +688,5 @@ below are covered so far.
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |
-| Each reads the data as it was before the whole statement, and learns of the others' changes only from the rows they return. | Test: [`changes_beside_a_statement_do_what_postgresql_has_them_do`](../crates/access/gql/tests/queries/tables/asides.rs) |
+| Each reads the data as it was before the whole statement, and learns of the others' changes only from the rows they return. | Test: [`changes_beside_a_statement_do_what_postgresql_has_them_do`](../crates/access/gql/tests/queries/tables/changing/asides.rs) |
 | It cannot be changed, and no column can be named `_id`. | Test: [`a_table_has_a_column_called_id_beside_what_the_database_calls_a_row`](../crates/access/gql/tests/queries/declared.rs) |

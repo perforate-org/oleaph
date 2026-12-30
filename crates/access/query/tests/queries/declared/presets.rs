@@ -113,11 +113,16 @@ fn what_was_to_be_written_has_its_defaults() {
         let rows = asked.sql("SELECT id, a, b FROM t ORDER BY id").await;
         let wanted = [[1, 5, 0], [2, 5, 9], [3, 5, 6]];
         assert_eq!(rows, wanted.map(|row| row.map(Value::Int32)));
-        // One that is made for the row is not known before the row is there.
+        // One that is made for the row is made though the row is there.
         asked
             .does("ALTER TABLE t ADD COLUMN u UUID DEFAULT gen_random_uuid()")
             .await;
         let made = "INSERT INTO t (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET u = excluded.u";
-        asked.sql_fails(made, "gen_random_uuid").await;
+        let told = "SELECT u FROM t WHERE id = 1";
+        let before = asked.sql(told).await;
+        asked.does(made).await;
+        let after = asked.sql(told).await;
+        assert!(matches!(after[0][0], Value::Uuid(_)), "{after:?}");
+        assert_ne!(before, after);
     });
 }

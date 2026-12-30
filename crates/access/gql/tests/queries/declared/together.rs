@@ -171,3 +171,86 @@ fn a_row_names_one_that_came_with_it() {
     let rows = asked.sql("SELECT p.name FROM person p JOIN team t ON t.id = p.team ORDER BY p.id");
     assert_eq!(rows, [[text("Ann")], [text("Bob")]]);
 }
+
+#[test]
+fn a_transaction_says_when_names_are_held_against() {
+    let all_later = "SET CONSTRAINTS ALL DEFERRED";
+    let all_now = "SET CONSTRAINTS ALL IMMEDIATE";
+    let later = "SET CONSTRAINTS theirs DEFERRED";
+    let now = "SET CONSTRAINTS theirs IMMEDIATE";
+    let stray = "INSERT INTO person VALUES (15, 3, 'a')";
+    let comes = "INSERT INTO team VALUES (3, 'c')";
+    let mut asked = there();
+    asked.together(&[&format!("{NAMES} DEFERRABLE")]);
+    for early in [
+        &[stray, comes][..],
+        &[all_later, stray],
+        &[later, stray],
+        &[all_later, stray, all_now, comes],
+        &[all_later, stray, now, comes],
+        // What was said last holds, of one or of all.
+        &[later, all_now, stray, comes],
+        &[all_later, now, stray, comes],
+    ] {
+        asked.not_together(early, GONE);
+    }
+    for in_time in [
+        &[all_later, stray, comes][..],
+        &[later, stray, comes],
+        &[all_now, later, stray, comes],
+        &["SET CONSTRAINTS public.theirs DEFERRED", stray, comes, now],
+    ] {
+        let back = [
+            "DELETE FROM person WHERE id = 15",
+            "DELETE FROM team WHERE id = 3",
+        ];
+        asked.together(in_time);
+        asked.together(&back);
+    }
+    for (other, why) in [
+        ("SET CONSTRAINTS none DEFERRED", "\"none\" does not exist"),
+        (
+            "SET CONSTRAINTS shop.theirs DEFERRED",
+            "\"theirs\" does not exist",
+        ),
+        (
+            "SET CONSTRAINTS theirs, person_pkey DEFERRED",
+            "\"person_pkey\" is not deferrable",
+        ),
+    ] {
+        asked.not_together(&[other], why);
+    }
+    // What never waits is checked at once as it is.
+    asked.together(&["SET CONSTRAINTS theirs, person_pkey IMMEDIATE"]);
+    let mut fixed = there();
+    fixed.together(&[NAMES]);
+    fixed.not_together(&[later], "\"theirs\" is not deferrable");
+    fixed.not_together(&[all_later, stray, comes], GONE);
+}
+
+#[test]
+fn what_is_said_of_one_reference_is_of_it_alone() {
+    let first = "ALTER TABLE person ADD CONSTRAINT named FOREIGN KEY (name) \
+                 REFERENCES team (code) DEFERRABLE INITIALLY DEFERRED";
+    let mut asked = there();
+    let named = "UPDATE person SET name = 'a'";
+    asked.together(&[
+        named,
+        first,
+        &format!("{NAMES} DEFERRABLE INITIALLY DEFERRED"),
+    ]);
+    let nameless = "INSERT INTO person VALUES (15, 1, 'c')";
+    let stray = "INSERT INTO person VALUES (16, 3, 'a')";
+    let comes = "INSERT INTO team VALUES (3, 'c')";
+    let now = "SET CONSTRAINTS named IMMEDIATE";
+    let drops = "ALTER TABLE person DROP CONSTRAINT named";
+    asked.not_together(&[now, nameless, comes], GONE);
+    asked.not_together(&[stray, nameless, now, comes], GONE);
+    // The other is in another place once this one went, and is owed the same.
+    asked.not_together(
+        &["SET CONSTRAINTS theirs IMMEDIATE", drops, stray, comes],
+        GONE,
+    );
+    asked.not_together(&[now, stray, drops], GONE);
+    asked.together(&[stray, now, comes, drops, nameless]);
+}

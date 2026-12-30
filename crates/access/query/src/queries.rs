@@ -6,7 +6,9 @@ mod explaining;
 mod hand;
 mod known;
 mod sight;
+mod transaction;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,12 +25,13 @@ use oleaph_gql::{
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
 
-pub(crate) use self::access::{Access, told};
-pub(crate) use self::edits::{Editor, Fitted, edits, unlearned};
+pub(crate) use self::access::{Access, Audience};
+pub(crate) use self::edits::{Editor, Fitted, unlearned};
 use self::explaining::explain;
 pub(crate) use self::hand::Hand;
 pub use self::known::Known;
 use self::sight::{Sight, Tables, When};
+pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
@@ -218,6 +221,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         statement.answered(ask).await
     }
 
+    /// A transaction of `space` as it is now.
+    #[must_use]
+    pub fn begin(&self, space: SpaceId) -> Transaction<'shards, S> {
+        Transaction::new(self.access(), space)
+    }
+
     /// The answer of `space` to `text`, in the language that it is in:
     /// as [`Self::gql`], also of [`numbered`] parameters.
     ///
@@ -233,11 +242,19 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         // Not around a future of its own: one more within the others is more
         // than the compiler looks into for some who spawn this.
         let counted = self.access.begin(space, &text);
+        let text = text.typed_by(parameters);
         let answer = match Parsed::of(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
             Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
+            Err(Unfit::Defining(defining))
+                if defining.derived().is_some() || defining.likened().is_some() =>
+            {
+                // The transaction that it is counts it.
+                counted.forget();
+                return Box::pin(self.fill(space, &text, parameters)).await;
+            }
             Err(Unfit::Defining(defining)) => {
                 let made = Box::pin(self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
@@ -454,6 +471,32 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         self.access.sequence(space, names).await
     }
 
+    /// Makes the table that `text` says of the rows of a query, or like others, all at
+    /// one moment.
+    async fn fill(
+        &self,
+        space: SpaceId,
+        text: &Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let mut transaction = self.begin(space);
+            let made = async {
+                let answer = transaction.ask(text.clone(), parameters).await?;
+                transaction.commit().await.map(|()| answer)
+            };
+            match Box::pin(made).await {
+                Err(Unanswered::Broken(Broken::Unread(Contended))) => {
+                    tries
+                        .again(self.access.shards(), Unmade::Outrun(Contended))
+                        .await?;
+                }
+                made => return made,
+            }
+        }
+    }
+
     /// Makes the changes that `defining` says to the tables of `space`: one
     /// step by step, while everyone reads and writes on, or all at one moment.
     async fn define(
@@ -534,13 +577,17 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tables = Tables::Heeded;
         for _ in 0..TRIES {
             let sight = Sight::of(self.access.asking(), &grants, tables.of(&catalog));
-            let query = Query::new(parsed, sight.names(), parameters);
+            let audience = Audience::new(sight.names(), (self.access.asker(), &grants));
+            let given = audience.given(parsed, parameters);
+            // The system tells what is declared now.
+            let asks_beside = !matches!(given, Ok(Cow::Borrowed(_)));
+            let query = given.and_then(|given| Query::new(parsed, sight.names(), &given));
             // One that is refused may be right by what was declared since. A
             // name that is unknown may be the field of a record or one that
             // nothing has, and then the answer stands.
             let is_whole = |fit: &Query| fit.unknown().is_empty();
             let is_known = query.as_ref().is_ok_and(is_whole) && sight.is_known(&catalog);
-            let is_behind = !is_newest && !is_known;
+            let is_behind = !is_newest && (asks_beside || !is_known);
             let moment = when.moment(self.access.shards());
             let graph = || Moment::at(self.access.shards(), space, moment);
             let answer = query.as_ref().ok().map(|query| {
@@ -552,7 +599,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let newer = is_behind.then(|| self.access.catalog(space));
             // Whoever sees all may do so whatever is granted to others, and is
             // told of that by the system alone.
-            let is_told = !is_caller && matches!(query, Err(Unfit::System(_)));
+            let asks = asks_beside || matches!(query, Err(Unfit::System(_)));
+            let is_told = !is_caller && asks;
             let others = is_told.then(|| self.access.granted_now(space));
             let (answer, granted, newer, others) = join4(
                 OptionFuture::from(answer),
@@ -561,13 +609,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 OptionFuture::from(others),
             )
             .await;
+            let mut is_outdated = false;
             if let Some(others) = others.transpose()? {
+                is_outdated = asks_beside && others != grants;
                 grants = others;
             }
-            let mut is_outdated = false;
             if let Some(newer) = newer.transpose()? {
                 is_newest = true;
-                is_outdated = newer != catalog;
+                is_outdated |= newer != catalog;
                 catalog = newer;
             }
             match granted.transpose() {
