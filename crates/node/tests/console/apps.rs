@@ -17,6 +17,8 @@ use super::{
 
 #[path = "apps/deploying.rs"]
 mod deploying;
+#[path = "apps/logs.rs"]
+mod logs;
 #[path = "apps/migrations.rs"]
 mod migrations;
 #[path = "apps/rollout.rs"]
@@ -799,7 +801,7 @@ fn an_app_with_a_handler_answers_every_request_under_its_path() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-//= docs/apps.md#watch-an-app
+//= docs/apps.md#see-what-fails
 //# Whoever visits sees a `500`; the reason is the operator's alone.
 #[test]
 fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
@@ -1620,7 +1622,7 @@ fn a_controller_installs_on_a_bft_space() {
 /// through, where the key of `keeps.1` controls the apps: its console, where
 /// it answers HTTP, and the files, in `keeps.0`, of the registry's charter
 /// and of what the console registers.
-fn registered_committee(
+pub(super) fn registered_committee(
     keeps: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, [String; 2]) {
     registered_committee_with(keeps, &[])

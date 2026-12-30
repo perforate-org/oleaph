@@ -405,6 +405,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
+        Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
         apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_)) => {
             told_of(replica, apps).await
         }
@@ -622,14 +623,19 @@ impl Astray {
 ///
 /// Once the replica stopped.
 async fn reached<H: Host>(replica: &Replica<H>, at: Version) -> oleaph_consensus::Result<()> {
+    // Most ask of what it applied, which takes no look at the consensus.
+    let mut moved = None;
     loop {
-        // The wait begins before the look, so that it misses no move.
-        let moved = replica.moves();
         let newest = replica.read(|state| KvStateOn::version(state.kv())).await?;
         if newest >= at {
             return Ok(());
         }
-        moved.await?;
+        // A wait begins before another look, so that it misses no move.
+        if let Some(moved) = moved.take() {
+            moved.await?;
+        } else {
+            moved = Some(replica.moves());
+        }
     }
 }
 

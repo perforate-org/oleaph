@@ -34,6 +34,8 @@ pub(crate) enum Filling {
     Next(Oid, String, String),
     /// The next number, by these steps.
     Identity(Identity, Steps),
+    /// What an expression of its other columns comes to, whatever the row says.
+    Computed(Oid, String),
 }
 
 /// Whose numbers an identity has.
@@ -162,7 +164,7 @@ impl Column {
             ("atthasdef", self.default().is_some().cell()),
             ("atthasmissing", false.cell()),
             ("attidentity", identity.cell()),
-            ("attgenerated", "".cell()),
+            ("attgenerated", self.computed().map_or("", |_| "s").cell()),
             ("attisdropped", false.cell()),
             ("attislocal", true.cell()),
             ("attinhcount", 0_i16.cell()),
@@ -180,8 +182,20 @@ impl Column {
     /// What an expression gives a row that says nothing of it.
     fn default(&self) -> Option<(Oid, &str)> {
         match &self.filling {
-            Some(Filling::Default(id, says) | Filling::Next(id, says, _)) => Some((*id, says)),
+            Some(
+                Filling::Default(id, says)
+                | Filling::Next(id, says, _)
+                | Filling::Computed(id, says),
+            ) => Some((*id, says)),
             Some(Filling::Identity(..)) | None => None,
+        }
+    }
+
+    /// The expression that all its values are of, if they are.
+    fn computed(&self) -> Option<&str> {
+        match &self.filling {
+            Some(Filling::Computed(_, says)) => Some(says),
+            Some(Filling::Default(..) | Filling::Next(..) | Filling::Identity(..)) | None => None,
         }
     }
 
@@ -189,7 +203,7 @@ impl Column {
     const fn identity(&self) -> Option<(Identity, Steps)> {
         match self.filling {
             Some(Filling::Identity(identity, steps)) => Some((identity, steps)),
-            Some(Filling::Default(..) | Filling::Next(..)) | None => None,
+            Some(Filling::Default(..) | Filling::Next(..) | Filling::Computed(..)) | None => None,
         }
     }
 
@@ -197,7 +211,7 @@ impl Column {
     /// and the name of the sequence whose numbers it gives, if it does.
     pub(crate) fn drawing(&self) -> Option<(Oid, Option<&str>)> {
         match self.filling.as_ref()? {
-            Filling::Default(id, _) => Some((*id, None)),
+            Filling::Default(id, _) | Filling::Computed(id, _) => Some((*id, None)),
             Filling::Next(id, _, sequence) => Some((*id, Some(sequence))),
             Filling::Identity(..) => None,
         }
@@ -237,7 +251,10 @@ impl Column {
             ("ordinal_position", i32::from(self.number).cell()),
             (
                 "column_default",
-                self.default().map(|(_, says)| says).cell(),
+                self.default()
+                    .filter(|_| self.computed().is_none())
+                    .map(|(_, says)| says)
+                    .cell(),
             ),
             (
                 "is_nullable",
@@ -274,10 +291,13 @@ impl Column {
             ("identity_maximum", numbered(Steps::most)),
             ("identity_minimum", numbered(Steps::least)),
             ("identity_cycle", NO.cell()),
-            ("is_generated", "NEVER".cell()),
+            (
+                "is_generated",
+                self.computed().map_or("NEVER", |_| "ALWAYS").cell(),
+            ),
             ("domain_name", Value::Null),
             ("collation_name", Value::Null),
-            ("generation_expression", Value::Null),
+            ("generation_expression", self.computed().cell()),
         ]
     }
 }

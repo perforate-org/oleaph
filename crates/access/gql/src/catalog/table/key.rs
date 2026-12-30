@@ -36,6 +36,19 @@ impl Key {
         &self.name
     }
 
+    /// It, called `name`.
+    pub(super) fn called(&self, name: Name) -> Self {
+        Self {
+            name,
+            ..self.clone()
+        }
+    }
+
+    /// It, of the columns `by`.
+    pub(super) fn over(&self, by: By) -> Self {
+        Self { by, ..self.clone() }
+    }
+
     /// The columns, by their properties.
     #[must_use]
     pub const fn by(&self) -> &By {
@@ -55,8 +68,7 @@ impl Key {
             Rank::Primary => 0,
             Rank::Unique => 1,
         });
-        self.by.encode(out);
-        Ok(())
+        self.by.encode(out)
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.

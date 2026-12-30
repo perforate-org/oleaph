@@ -5,7 +5,7 @@ mod scenes;
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Allowed, Broken, Extent, Fault, Name, Permit, Right, Selected, Text};
+use oleaph_gql::{Allowed, Broken, Extent, Fault, Permit, Right, Selected, Text};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
@@ -41,12 +41,6 @@ fn nodes_of(held: &Held, ids: &[i64]) -> Vec<Vec<Option<i64>>> {
     all
 }
 
-/// Whether `right` is to read the `x` of something.
-fn reads_x(right: &Right) -> bool {
-    let of_x = Extent::Property(Name::new("x").unwrap());
-    [Extent::All, of_x].map(Right::Read).contains(right)
-}
-
 /// Has whoever has `allowance` carry out `edit` in `drawing`, and someone who
 /// sees all do so in what is left of it for them.
 fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), TestCaseError> {
@@ -58,7 +52,7 @@ fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), Te
     let gone = held_as(&left, places.into_iter().map(id));
 
     let allowed = allowance.allowed();
-    let is_named = allowed.iter().any(|permit| reads_x(permit.right()));
+    let is_told = left.spots.iter().all(|spot| spot.x.is_some());
     let allowed: Allowed = allowed.iter().cloned().chain(all_writes()).collect();
     for sight in sights() {
         let text = format!("{} {sight}", edit.text());
@@ -70,9 +64,9 @@ fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), Te
                 prop_assert_eq!(sorted(&told[0]), sorted(&wanted), "{}", text);
             }
             (Err(Failed::Broken(Broken::Fault(_))), Err(Failed::Broken(Broken::Fault(_)))) => {}
-            // Where nothing has an `x`, that of a node is null and not read,
-            // also once the node is gone.
-            (Err(Failed::Broken(Broken::Fault(Fault::Gone))), Ok(_)) if !is_named => {}
+            // An `x` that someone may not read is null and not read, also once
+            // its node is gone.
+            (Err(Failed::Broken(Broken::Fault(Fault::Gone))), Ok(_)) if !is_told => {}
             (wanted, told) => {
                 let said = format!("{text}\n  wanted: {wanted:?}\n  told: {told:?}");
                 return Err(TestCaseError::fail(said));

@@ -13,13 +13,13 @@ use std::sync::Arc;
 
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Draft, Fault, Graph, IndexId, Mark, Phase, Rows, Sequence, Sharing,
-    Unindexed, Whereabouts, Written,
+    Carriers, Catalog, Changes, Draft, Fault, Graph, IndexId, Mark, Phase, Renaming, Rows,
+    Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
 };
 use oleaph_storage::group;
 
 use super::live::{Live, every_partition};
-use super::{Greatest, Pass, Site};
+use super::{Greatest, Pass, Site, Whole};
 use crate::catalogs::{Error, kept};
 use crate::grants::Regranted;
 use crate::numbers::{Counts, Looked, Numbering, Onward, key};
@@ -100,6 +100,7 @@ impl Own {
     {
         let next = change(&self.latest).map_err(Error::from)?;
         if next != *self.latest {
+            self.grants.recall(recalls(&self.latest, &next));
             self.latest = Arc::new(next);
         }
         Ok(Arc::clone(&self.latest))
@@ -216,14 +217,36 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
         let counts = graph.counts();
         own.beside(basis, &counts, &mut changes)?;
-        own.grants.beside(basis, &mut changes)?;
+        own.grants.beside(basis, &mut changes).await?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
-        Box::pin(basis.insist(&changes, tries)).await?;
+        let made = Box::pin(basis.insist(&changes, tries)).await;
+        made.map_err(|unmade| Unanswered::from(unmade).told(&own.latest))?;
         graph.leave(&counts);
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
         let _finished = Box::pin(own.finish(live)).await;
+        Ok(())
+    }
+
+    /// Has something be called as `renaming` says, and what rows have and what
+    /// numbers them go with it.
+    async fn rename(&mut self, renaming: &Renaming) -> Result<(), Unanswered> {
+        let held = Arc::clone(&self.own.latest);
+        let moving = renaming.moving(&held)?;
+        let next = renaming.done(&held)?;
+        let extent = moving.map(|moving| (moving, self.own.extent(moving.rows())));
+        let mut draft = self.draft(&self.graph);
+        let recalled = Box::pin(draft.recall(&next, extent)).await;
+        recalled.map_err(|broken| self.own.told(broken))?;
+        self.written = draft.into_written();
+        let now = self.own.change(|_| Ok::<_, Undeclared>(next))?;
+        let sequences = moving.and_then(|moving| moving.sequences([&held, &now]));
+        if let Some(numbered) = sequences {
+            self.graph.hand_on(numbered).await?;
+            let [before, _] = numbered;
+            self.own.dropped.push(before);
+        }
         Ok(())
     }
 
@@ -291,6 +314,22 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         let is_any = is_any.map_err(|broken| self.own.told(broken))?;
         self.written = draft.into_written();
         Ok(is_any)
+    }
+
+    async fn whole(&mut self, work: Whole) -> Result<(), Unanswered> {
+        let mut draft = self.draft(&self.graph);
+        let told = |broken| self.own.told(broken);
+        match work {
+            Whole::Renamed(renaming) => return self.rename(&renaming).await,
+            Whole::Emptied(tables) => {
+                let tables = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
+                Box::pin(draft.empty(&tables.collect()))
+                    .await
+                    .map_err(told)?;
+            }
+        }
+        self.written = draft.into_written();
+        Ok(())
     }
 
     async fn fill(

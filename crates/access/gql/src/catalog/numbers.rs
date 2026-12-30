@@ -7,8 +7,40 @@ use lara_graph::EdgeLabel;
 use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_graph::FIRST_NAMED;
 
-use super::Unnamed;
 use super::name::Name;
+
+/// A label or a property by its name, as a query writes it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum Named {
+    /// A label of nodes.
+    NodeLabel(Name),
+    /// A label of edges.
+    EdgeLabel(Name),
+    /// A property.
+    Property(Name),
+}
+
+/// Why a name was given no number. The catalog is as it was.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum Unnamed {
+    /// Every number there is to give is given.
+    #[error("every number is taken")]
+    Full,
+    /// The number is one a catalog gives, not a program.
+    #[error("a program numbers its labels and properties below 32768, not {0}")]
+    Reserved(u16),
+    /// The number has another name, or the name, or one that differs in
+    /// case alone, has another number.
+    #[error("{number} is called {name}")]
+    Taken {
+        /// The number.
+        number: u16,
+        /// What it is called.
+        name: Name,
+    },
+}
 
 /// The numbers names are given in turn, after those that programs choose; the
 /// last is the graph's own.
@@ -187,6 +219,25 @@ impl Numbers {
         if let Some(name) = self.by_number.remove(&number) {
             let _number = self.by_name.remove(&self.key(&name));
         }
+    }
+
+    /// The number of the name that nothing but its spelling tells from `name`.
+    pub(super) fn alike(&self, name: &Name) -> Option<u16> {
+        self.by_name.get(&self.key(name)).copied()
+    }
+
+    /// Has `number`, which has a name, go by `name` instead. Nothing goes from
+    /// now on by a number that had it.
+    pub(super) fn recall(&mut self, number: u16, name: &Name) {
+        if let Some(other) = self.alike(name) {
+            self.retire(other);
+        }
+        self.retire(number);
+        let key = self.key(name);
+        let (_free, _unnamed) = (
+            self.by_name.insert(key, number),
+            self.by_number.insert(number, name.clone()),
+        );
     }
 
     /// Names `number`, one a program chose, `name`, and whether it was not

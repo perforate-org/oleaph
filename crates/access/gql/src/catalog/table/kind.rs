@@ -1,10 +1,10 @@
 //! What the values of a column are.
 
 use super::enumeration::{Enumerations, label};
-use super::source::Source;
 use super::{Undeclared, choice};
-use crate::catalog::fixed::Fixed;
+use crate::catalog::columns::Fixed;
 use crate::catalog::name::Name;
+use crate::catalog::source::Source;
 use leaph_gql::Value;
 use leaph_gql::ast::{Enumeration, Keyword, ValueType};
 use leaph_gql_eval::cast::eval_cast_expr;
