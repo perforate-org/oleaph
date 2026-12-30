@@ -129,8 +129,6 @@ impl Timed {
 
 #[cfg(test)]
 mod tests {
-    #![expect(clippy::unwrap_used, reason = "tests")]
-
     use super::*;
     use crate::catalog::table::tests::done;
 
@@ -162,8 +160,8 @@ mod tests {
         let found = named(Some("shop"), Heeded::Commit).among(&catalog).unwrap();
         assert_eq!(found.of(rows, &theirs), Some(Heeded::Commit));
         for schema in [None, Some("back"), Some("public")] {
-            let found = named(schema, Heeded::Commit).among(&catalog);
-            assert_eq!(found.unwrap_err(), Untimed::Unknown("theirs".to_owned()));
+            let missing = named(schema, Heeded::Commit).among(&catalog);
+            assert_eq!(missing.unwrap_err(), Untimed::Unknown("theirs".to_owned()));
         }
     }
 }
