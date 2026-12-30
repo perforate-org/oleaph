@@ -1,13 +1,10 @@
 //! How a call is shown to whoever looks after its app. Nothing in it moves the
 //! cursor of a terminal, whatever the app printed.
 
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use super::{Entry, Outcome};
 use crate::lines::plain;
-
-/// How many digits of the digest of a version are shown.
-const DIGITS: usize = 12;
 
 /// The call, but for when it was and how long it took, in one line; then the
 /// lines that it printed, each after its level, and why it failed, set in:
@@ -32,7 +29,7 @@ impl fmt::Display for Entry {
             called.trim_end(),
             self.request,
             self.shard,
-            version(self.work.version()),
+            self.work.short_version(),
         )?;
         let mut next = 0_u32;
         for line in self.lines.iter() {
@@ -44,16 +41,6 @@ impl fmt::Display for Entry {
         let reason = self.outcome.reason();
         reason.map_or(Ok(()), |reason| set_in(f, "failed", reason))
     }
-}
-
-/// The first digits of a version's `digest`.
-fn version(digest: [u8; 32]) -> String {
-    let mut digits = String::new();
-    for byte in digest {
-        let _written = write!(digits, "{byte:02x}");
-    }
-    digits.truncate(DIGITS);
-    digits
 }
 
 /// Says that `count` lines are not shown, if there are any.

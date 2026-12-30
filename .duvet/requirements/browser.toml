@@ -10,6 +10,10 @@ target = "docs/browser.md#what-it-shows"
 quote = "is shown as \"No response\", with what it said last and when"
 
 [[spec]]
+target = "docs/browser.md#what-it-shows"
+quote = "all nodes that answer, the last first"
+
+[[spec]]
 target = "docs/browser.md#what-it-shows-of-the-past"
 quote = "Each node writes down its own, in `console/history` in its directory, and removes it after a day."
 
@@ -24,6 +28,10 @@ quote = "The page therefore opens on any node that runs, even when the others ar
 [[spec]]
 target = "docs/browser.md#who-can-sign-in"
 quote = "An operator can link a repository to any app"
+
+[[spec]]
+target = "docs/browser.md#who-can-sign-in"
+quote = "An operator reads the state of the whole cluster and the logs of its apps"
 
 [[spec]]
 target = "docs/browser.md#from-another-machine"
