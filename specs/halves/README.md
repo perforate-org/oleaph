@@ -47,4 +47,5 @@ Three rules make this work:
 - Reads of a past moment. They are told what changed since by IDs, never by numbers.
 
 Instance `small` is for the scenarios and the random runs. The model checker takes `tiny`, which has
-one graph of two partitions and splits it once: it looks at every state that any run reaches. Runs are not replayed against the code.
+one graph of two partitions and splits it once: it looks at every state that any run reaches. Runs
+are not replayed against the code.
