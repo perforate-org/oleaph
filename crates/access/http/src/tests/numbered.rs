@@ -82,7 +82,7 @@ async fn a_call_says_where_it_is_asked_for_from() {
         let (_, ran) = called(&apps, (GAMES, call), &tab).await;
         assert!(ran.is_ok(), "{ran:?}");
     }
-    let calls = apps.calls.lock().unwrap();
+    let calls = apps.calls.lock().unwrap().clone();
     let senders: Vec<_> = calls.iter().map(|(_, call)| call.sender()).collect();
     assert!(matches!(senders[..], [Some(_), None]), "{senders:?}");
 }
