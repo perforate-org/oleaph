@@ -192,6 +192,7 @@ impl From<Unanswered> for Failure {
             | Unanswered::Ungranted(Ungranted::Client(error)) => return error.into(),
             Unanswered::Broken(ref broken) => broken.why(|_unread| Cause::Damaged).into(),
             Unanswered::Breach { ref why, .. } => Cause::from(why).into(),
+            Unanswered::Taken(_) => Cause::Taken.into(),
             Unanswered::Unfit(ref unfit) => Cause::from(unfit).into(),
             Unanswered::Denied(_) => Cause::Refused.into(),
             Unanswered::Missing(missing) => return missing.into(),
@@ -208,7 +209,7 @@ impl From<CatalogError> for Failure {
         let code = match error {
             CatalogError::Client(error) => return error.into(),
             CatalogError::Unnamed(ref unnamed) => Cause::from(unnamed).into(),
-            CatalogError::Unindexed(Unindexed::Named(_) | Unindexed::Alike(_))
+            CatalogError::Unindexed(Unindexed::Named(_))
             | CatalogError::Undeclared(Undeclared::Exists(_) | Undeclared::ColumnExists(_)) => {
                 Code::AlreadyExists
             }
@@ -216,7 +217,10 @@ impl From<CatalogError> for Failure {
             CatalogError::Unindexed(Unindexed::Untimely(_))
             | CatalogError::Undeclared(Undeclared::Busy(_)) => Code::Conflict,
             CatalogError::Undeclared(
-                Undeclared::Occupied(_) | Undeclared::Needed(_) | Undeclared::Referred(..),
+                Undeclared::Occupied(_)
+                | Undeclared::Needed(_)
+                | Undeclared::Referred(..)
+                | Undeclared::Computing(_),
             ) => Code::ConstraintViolation,
             CatalogError::Unindexed(_) | CatalogError::Undeclared(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
@@ -343,12 +347,17 @@ mod tests {
         let breach = |why| Unanswered::Breach {
             why,
             told: "why".to_owned(),
+            about: Box::default(),
         };
         for (unanswered, code) in [
             (Broken::Unread(client()).into(), Code::Unavailable),
             (Broken::Graph(refusal).into(), Code::NodeNotFound),
             (Broken::Fault(Fault::NotAList).into(), Code::QueryFailed),
-            (Broken::Fault(Fault::Taken).into(), Code::AlreadyExists),
+            (
+                Broken::Fault(Fault::Taken(None)).into(),
+                Code::AlreadyExists,
+            ),
+            (Unanswered::Taken(Box::default()), Code::AlreadyExists),
             (Broken::TooMany.into(), Code::QueryFailed),
             (breach(Why::Null(property)), Code::ConstraintViolation),
             (breach(Why::Unlabelled(property)), Code::TypeMismatch),
@@ -371,7 +380,7 @@ mod tests {
             ),
             (Undeclared::Needed(ages()).into(), Code::ConstraintViolation),
             (Undeclared::Missing(ages()).into(), Code::InvalidArgument),
-            (Unindexed::Alike(ages()).into(), Code::AlreadyExists),
+            (Unindexed::Named(ages()).into(), Code::AlreadyExists),
             (Unindexed::Full.into(), Code::LimitExceeded),
             (Unindexed::Untimely(ages()).into(), Code::Conflict),
             (Unindexed::Unknown(ages()).into(), Code::InvalidArgument),

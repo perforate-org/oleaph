@@ -94,6 +94,10 @@ pub enum Order {
     /// member signed. The ledger hands the app what enough members say
     /// alike.
     Answer(Vec<u8>, Endorsement),
+    /// What one member of the committee found of a new version of an app that
+    /// some people get first, a [`Report`](crate::Report) as it encodes,
+    /// which the member signed. The ledger acts on what enough members say.
+    Report(Vec<u8>, Endorsement),
     /// The bytes of a proof from another shard that an app there sent a
     /// message for keys of this one, or of what a message an app here sent
     /// came to there, which anyone may bring. The ledger takes it once it
@@ -135,6 +139,7 @@ const TICK: u8 = 13;
 const SUCCEED: u8 = 15;
 const SEEN: u8 = 16;
 const DELIVER: u8 = 17;
+const REPORT: u8 = 18;
 
 impl Order {
     /// Whether `bytes`, a command as a block holds it, may be a change of
@@ -159,6 +164,7 @@ impl Order {
             | Self::Answer(..)
             | Self::Seen(..)
             | Self::Deliver(_)
+            | Self::Report(..)
             | Self::Carry(_)
             | Self::Next(_)
             | Self::Tick => None,
@@ -249,6 +255,7 @@ impl Order {
             Self::Answer(answer, by) => endorsed(ANSWER, answer, by),
             Self::Seen(sighting, by) => endorsed(SEEN, sighting, by),
             Self::Deliver(delivery) => [&[DELIVER], delivery.as_slice()].concat(),
+            Self::Report(report, by) => endorsed(REPORT, report, by),
         }
     }
 
@@ -308,6 +315,10 @@ impl Order {
                 Ok(Self::Seen(reader.rest().to_vec(), by))
             }
             DELIVER => Ok(Self::Deliver(bytes.get(1..).unwrap_or_default().to_vec())),
+            REPORT => {
+                let by = Endorsement::decode(&mut reader)?;
+                Ok(Self::Report(reader.rest().to_vec(), by))
+            }
             BATCH => {
                 let batch = SignedBatch::decode(&mut reader)?;
                 reader.finish()?;
@@ -1193,8 +1204,8 @@ mod orders {
             );
         }
         assert_eq!(
-            Order::decode(&[18, 1]),
-            Err(DecodeError::Tag(18)),
+            Order::decode(&[19, 1]),
+            Err(DecodeError::Tag(19)),
             "unknown"
         );
         assert_eq!(
@@ -1255,13 +1266,16 @@ mod orders {
         }
 
         #[test]
-        fn answers_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
+        fn answers_and_reports_round_trip(bytes in proptest::collection::vec(any::<u8>(), 0..64)) {
             let certificate = change_to(1, &[1, 2, 3]);
             let by = Endorsement::sign(&key(2), DOMAIN, NodeId::new(2), certificate.change());
-            let seen = Order::Seen(bytes.clone(), by.clone());
-            prop_assert_eq!(Order::decode(&seen.encode()), Ok(seen));
-            let order = Order::Answer(bytes, by);
-            prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+            for order in [
+                Order::Seen(bytes.clone(), by.clone()),
+                Order::Answer(bytes.clone(), by.clone()),
+                Order::Report(bytes, by),
+            ] {
+                prop_assert_eq!(Order::decode(&order.encode()), Ok(order));
+            }
         }
 
         #[test]

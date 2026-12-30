@@ -1,7 +1,7 @@
 //! The columns of tables as statements declare them and change them.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, ValueType};
@@ -12,11 +12,13 @@ use leaph_sql::schema::{
     OnMissing, Storage as Kept,
 };
 
+use super::conditions::clause;
 use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
+use crate::catalog::name::Name;
+use crate::catalog::source::Source;
 use crate::catalog::table::kind::{self, Kind};
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
-use crate::catalog::table::source::Source;
 use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
 use crate::plan::given::{NOW, USER};
 use crate::plan::lower::{self, Refused};
@@ -26,17 +28,24 @@ use crate::run::eval::constant;
 /// none.
 pub(super) const NO_IDENTITY: &str = "this change of a column that is no identity";
 
-/// The column that `written` declares.
+/// The column that `written` declares of the table called `table`.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, Unmade> {
-    let property = catalog.property(&name(written.name())?);
+pub(super) fn declared(
+    table: &Name,
+    written: &Written,
+    catalog: &Catalog,
+) -> Result<Column, Unmade> {
+    let called = name(written.name())?;
+    let property = catalog.property(&called);
+    let names = [table.clone(), called];
     let kind = stored(written.value_type())?;
     let preset = written.default();
     let preset = preset.map_or(Ok(None), |value| {
-        default(value, written.value_type(), catalog)
+        let own = || own_name(&names, written.sequence(), catalog);
+        default(value, written.value_type(), own, catalog)
     })?;
     let need = match written.nullability() {
         Nullability::NotNull => Need::Required,
@@ -52,8 +61,22 @@ pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, U
     Ok(column.preset_to(preset))
 }
 
+/// Nothing, unless one of the columns is computed of another that is, or of itself.
+pub(super) fn are_of_kept<'c>(
+    columns: impl Iterator<Item = &'c Column> + Clone,
+) -> Result<(), Refused> {
+    let computed = columns.clone().filter(|column| column.computed().is_some());
+    let computed: BTreeSet<_> = computed.map(Column::property).collect();
+    let mut clauses = columns.filter_map(Column::computed);
+    if clauses.any(|clause| clause.properties().any(|read| computed.contains(&read))) {
+        return Err(refused("a column that is computed of one that is computed"));
+    }
+    Ok(())
+}
+
 /// The default `value` of a column that keeps values of `kind`; `None` when
-/// that is to have none.
+/// that is to have none, where a sequence of its own is to be called what `own`
+/// says.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
@@ -61,15 +84,17 @@ pub(super) fn declared(written: &Written, catalog: &Catalog) -> Result<Column, U
 fn default(
     value: &ColumnDefault,
     kind: &ValueType,
+    own: impl FnOnce() -> Result<Name, Unmade>,
     catalog: &Catalog,
 ) -> Result<Option<Preset>, Unmade> {
-    let number = |giving, steps: &_| Ok(Preset::number(giving, *steps));
+    let number = |giving, steps: &_| Ok(Preset::number(giving, *steps, own()?));
     let preset = match value {
         ColumnDefault::Value(stated) if is_null(stated.value()) => return Ok(None),
         ColumnDefault::Value(stated) => {
             Ok(preset(stated.value(), stated.written(), kind, catalog)?)
         }
         ColumnDefault::Next(name) => next(name, kind, catalog),
+        ColumnDefault::Computed(formula) => Ok(Preset::Computed(clause(formula, catalog)?)),
         ColumnDefault::Generated(Generated::Serial(steps)) => number(Giving::Free, steps),
         ColumnDefault::Generated(Generated::Identity(steps)) => number(Giving::Identity, steps),
         ColumnDefault::Generated(Generated::Always(steps)) => number(Giving::Refused, steps),
@@ -78,6 +103,35 @@ fn default(
         _ => Err(refused("a default that is made for each row").into()),
     };
     preset.map(Some)
+}
+
+/// How many bytes of the name of a table, and of that of a column, a name after both
+/// has at most.
+const LONGEST: usize = 120;
+
+/// What the sequence is to be called with which the column numbers its rows that
+/// `of` names with its table: what is `said`, or else by both names, with a number
+/// where something is called so.
+fn own_name(of: &[Name; 2], said: Option<&str>, catalog: &Catalog) -> Result<Name, Unmade> {
+    if let Some(said) = said {
+        return Ok(name(said)?);
+    }
+    let [table, column] = of;
+    let there = catalog.column_called(table, column);
+    let there = there.and_then(|(rows, property)| catalog.table(rows)?.column(property));
+    if let Some(there) = there.and_then(Column::sequence_name) {
+        return Ok(there.clone());
+    }
+    let [first, second] = of.each_ref().map(|name| name.begin(LONGEST));
+    let plain = format!("{first}_{second}_seq");
+    let numbered = (1_u32..).map(|number| format!("{plain}{number}"));
+    for called in std::iter::once(plain.clone()).chain(numbered) {
+        let called = name(&called)?;
+        if catalog.taken(&called, &[]).is_none() {
+            return Ok(called);
+        }
+    }
+    Err(refused("a sequence that no name is left for").into())
 }
 
 /// Whether `value` is no value, whatever it is cast to.
@@ -126,6 +180,9 @@ pub(super) fn altered(
         ColumnChange::Type(kind) => Ok(retyped(column, kind, catalog)?),
         ColumnChange::Nullability(Nullability::NotNull) => Ok(same.needed(Need::Required)),
         ColumnChange::Nullability(_) => Ok(same.needed(Need::Optional)),
+        ColumnChange::Default(_) if column.computed().is_some() => {
+            Err(refused("another default of a column that is computed").into())
+        }
         ColumnChange::Default(_) if is_identity(column) => {
             Err(refused("another default of a column that numbers the rows").into())
         }
@@ -139,11 +196,14 @@ pub(super) fn altered(
             Ok(same)
         }
         ColumnChange::Default(preset) => {
+            let none = || Err(refused("to number the rows of a table that is there").into());
             let preset = preset.as_ref();
-            let preset = preset.map_or(Ok(None), |value| default(value, column.kind(), catalog))?;
+            let preset = preset.map_or(Ok(None), |value| {
+                default(value, column.kind(), none, catalog)
+            })?;
             Ok(same.preset_to(preset))
         }
-        ColumnChange::Identity(given, steps) => {
+        ColumnChange::Identity(given, steps, called) => {
             if column.filling().is_some() {
                 return Err(refused("an identity that has a default already").into());
             }
@@ -153,7 +213,12 @@ pub(super) fn altered(
             if !is_whole(column.kind()) {
                 return Err(refused("numbers of rows that are of this type").into());
             }
-            Ok(same.preset_to(Some(Preset::number(giving(*given), *steps))))
+            let names = [
+                catalog.called(rows),
+                catalog.property_called(column.property()),
+            ];
+            let own = own_name(&names, called.as_deref(), catalog)?;
+            Ok(same.preset_to(Some(Preset::number(giving(*given), *steps, own))))
         }
         ColumnChange::NoIdentity(_) if is_identity(column) => Ok(same.preset_to(None)),
         ColumnChange::NoIdentity(OnMissing::Ignore) => Ok(same),
@@ -169,7 +234,8 @@ pub(super) fn altered(
 fn retyped(column: &Column, kind: &ValueType, catalog: &Catalog) -> Result<Column, Refused> {
     let retyped = column.clone().of_kind(stored(kind)?);
     match column.filling() {
-        None => Ok(retyped),
+        // What is computed is computed again.
+        None | Some(Filling::Computed(_)) => Ok(retyped),
         Some(Filling::Written(value, written)) => {
             let as_it_is = preset(value, written, kind, catalog);
             let preset = as_it_is.or_else(|_| preset(&cast(value, kind), written, kind, catalog));

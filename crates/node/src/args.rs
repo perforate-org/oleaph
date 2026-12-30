@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -20,6 +20,7 @@
 //! oleaph follow <app> --key <dir> --repository <url> --folder <dir> [--branch <name>] [--signers <file>] [--preview] [--settings <file>] [--every <minutes> | --once] -- <program>...
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph logs <app> [--follow] [--level <level>] [--since <15m|2h|7d|moment>] [--request <number>] [--where <field>=<value>]... [--text <text>] [--last <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
 //! oleaph mcp --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
@@ -33,7 +34,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>]) [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -65,6 +66,12 @@
 //! operator names with the console's `controllers`, by the keys they join
 //! with; they change its apps, their grants and who writes it, and the
 //! console the rest.
+//!
+//! `oleaph logs` shows what the calls of an app printed and came to, on every
+//! node that ran them, as one of the space's controllers: the last 100, or as
+//! many as `--last` says. `--request` takes the number that the header
+//! `oleaph-request` of a response tells, `--where` a field of lines that are
+//! JSON, and `--follow` goes on with what comes.
 //!
 //! `oleaph deploy` puts an app in place with the files it answers from, as
 //! one of the space's controllers too: what a build left in a folder,
@@ -159,6 +166,9 @@
 //! a Redis server at `<addr>`, port 0 standing for any free one, and its URL
 //! in `REDIS_URL`. What it writes as it handles an event is stored once,
 //! however often it starts over.
+//! `--serve` hands the program what the apps of its space ask of it, one
+//! request after the other. It takes them with an HTTP server of its own at
+//! the port in `PORT`. A program that only does this needs no chat service.
 //! `--app` lets the program call an app of the same space, by requests to
 //! `http://<app>.oleaph.internal/`. What it changes there as it handles an
 //! event is changed once, however often it starts over.
@@ -208,7 +218,10 @@
 //! sixth version: more than what it takes by itself ([`oleaph_doors`]) where
 //! many clients share one, as behind a proxy on another machine.
 //! `--unanswered` is how much memory it uses for what clients sent over TCP
-//! and it has not answered: 512 MiB unless said otherwise.
+//! and it has not answered: 512 MiB unless said otherwise. `--proxies` are
+//! the addresses, or blocks of them such as `10.0.0.0/8`, of the proxies in
+//! front of the node: it believes what they say in `X-Forwarded-For`, and
+//! nobody else.
 //!
 //! `--founding` lets the node found so many shards beside those it keeps, that
 //! many spaces share, as their directories ask it to: without it, none.
@@ -403,6 +416,7 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
+use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -418,8 +432,9 @@ use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
-use crate::args::keeping::{Assigning, Bringing, Rounds, Showing};
-use crate::args::platform::Platform;
+use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
+use crate::args::looking::Looking;
+use crate::args::platform::Work;
 use crate::args::project::deploying::Deploying;
 use crate::args::project::following::Following;
 use crate::args::project::linking::Linking;
@@ -433,7 +448,7 @@ mod doors;
 pub mod installation;
 mod inviting;
 pub mod keeping;
-mod offer;
+pub mod looking;
 pub mod platform;
 pub mod project;
 pub mod seating;
@@ -445,7 +460,6 @@ pub use doors::{
 };
 pub(crate) use doors::{Held, Kept};
 pub use inviting::Inviting;
-use offer::Offer;
 
 /// What the process was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -505,6 +519,8 @@ pub enum Invocation {
     Radicle(Radicle),
     /// Have the CI jobs of a repository deploy an app.
     Link(Box<(Joining, Linking)>),
+    /// Show what an app of a space logged, as one of the space's controllers.
+    Logs(Looking),
     /// Open or erase a space that shares its shard with others.
     Space(Lodger),
     /// Serve a space of a cluster to Redis clients.
@@ -793,13 +809,13 @@ impl Gateway {
     }
 }
 
-/// A resident program, a Discord or Telegram bot or Slack app, and how it joins the
-/// cluster that keeps its state.
+/// A resident program, such as a bot in a chat, and how it joins the cluster
+/// that keeps its state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resident {
     joining: Joining,
     daemon: DaemonName,
-    platform: Platform,
+    work: Work,
     redis: Option<SocketAddr>,
     apps: BTreeSet<AppName>,
     program: String,
@@ -819,10 +835,10 @@ impl Resident {
         &self.daemon
     }
 
-    /// The service whose events the program handles.
+    /// What the program handles.
     #[must_use]
-    pub const fn platform(&self) -> &Platform {
-        &self.platform
+    pub const fn work(&self) -> &Work {
+        &self.work
     }
 
     /// Where the program finds a Redis server that keeps its data in the
@@ -933,11 +949,13 @@ struct Callers {
     /// How many MiB of what they sent it holds until it answers, if not as
     /// many as by itself.
     unanswered: Option<NonZeroUsize>,
+    /// The proxies in front of it.
+    proxies: Proxies,
 }
 
 impl Callers {
     /// Notes the `value` of `option`, `--client`, `--guests`,
-    /// `--connections-each` or `--unanswered`.
+    /// `--connections-each`, `--unanswered` or `--proxies`.
     fn note(
         &mut self,
         option: &str,
@@ -962,6 +980,9 @@ impl Callers {
                     text.parse().ok()
                 })?;
                 self.unanswered = Some(most);
+            }
+            "--proxies" => {
+                self.proxies = read("--proxies", &value("--proxies")?, |text| text.parse().ok())?;
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1115,6 +1136,13 @@ impl Settings {
         self.callers.unanswered.map(|most| most.saturating_mul(mib))
     }
 
+    /// The proxies in front of it, whom it believes when they say whom a
+    /// request comes from.
+    #[must_use]
+    pub const fn proxies(&self) -> &Proxies {
+        &self.callers.proxies
+    }
+
     /// How many shards it founds beside those it keeps, as the directories of
     /// the spaces there ask it to.
     #[must_use]
@@ -1233,7 +1261,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token | --slack-tokens | --telegram-token) <file> -- <program>`"
+        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1338,6 +1366,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("follow") => Following::parse(args).map(Invocation::Follow),
         Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
+        Some("logs") => Looking::parse(args).map(Invocation::Logs),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),
         Some("mcp") => mcp(args).map(Invocation::Mcp),
@@ -1386,7 +1415,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" | "--guests" | "--connections-each" | "--unanswered" => {
+            "--client" | "--guests" | "--connections-each" | "--unanswered" | "--proxies" => {
                 callers.note(&arg, value)?;
             }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
@@ -1734,7 +1763,7 @@ fn daemon(mut args: impl Iterator<Item = String>) -> Result<Resident, UsageError
     Ok(Resident {
         joining: joins.joining()?,
         daemon,
-        platform: given.platform()?,
+        work: given.work()?,
         redis,
         apps,
         program: args.next().ok_or(UsageError::Missing("--"))?,

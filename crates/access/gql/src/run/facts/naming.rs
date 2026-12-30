@@ -9,7 +9,7 @@ use leaph_gql::{Value, value_to_index_key_bytes};
 use oleaph_data::{PropertyId, Record};
 
 use crate::catalog::by::By;
-use crate::catalog::index::entry::Unordered;
+use crate::catalog::index::part::Unordered;
 use crate::catalog::table::Rows;
 
 /// Values as they compare: those that are alike have the same.

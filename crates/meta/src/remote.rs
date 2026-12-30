@@ -1433,6 +1433,15 @@ impl<'client, A: Ask> Outside<'client, A> {
         told(follow(Some(leader), |node| self.ask_on(node, &call)).await?)
     }
 
+    /// Who controls the space called `name`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Outside::install`].
+    pub async fn controllers(&self, name: SpaceName) -> Result<Controlling> {
+        Ok(self.found(&Call::Controllers(name)).await?.1)
+    }
+
     /// As [`Meta::steer`], as a controller.
     ///
     /// # Errors

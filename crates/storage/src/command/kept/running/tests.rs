@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use oleaph_codec::{Order, Reader};
 use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
+use oleaph_logs::RequestId;
 use proptest::prelude::*;
 
 use super::{
@@ -459,6 +460,33 @@ fn a_call_reaches_and_fits_the_keys_of_its_names() {
         "b and the body lie outside"
     );
     assert_eq!(Call::new(digest(1), Vec::new(), Vec::new()).reach(), None);
+}
+
+#[test]
+fn a_call_carries_the_number_of_its_request() {
+    let shop = || {
+        Call::app(
+            "shop".parse().unwrap(),
+            "buy".into(),
+            Vec::new(),
+            Vec::new(),
+        )
+    };
+    let number = RequestId::hashed([3; 16]);
+    let numbered = shop().numbered(number);
+    assert_eq!(numbered.request(), Some(number));
+    let now = Deadline::from_millis(5);
+    assert_eq!(numbered.number(now), number);
+    let mut out = Vec::new();
+    numbered.encode(&mut out).unwrap();
+    assert_eq!(Call::decode(&mut Reader::new(&out)).unwrap(), numbered);
+
+    assert_eq!(shop().request(), None);
+    let made = shop().number(now);
+    assert_eq!(made, shop().number(now), "every replica makes the same");
+    assert_ne!(made, shop().number(Deadline::from_millis(6)));
+    let by_digest = call(&["a"], None);
+    assert_eq!(by_digest.clone().numbered(number), by_digest);
 }
 
 fn bytes() -> impl Strategy<Value = Vec<u8>> {

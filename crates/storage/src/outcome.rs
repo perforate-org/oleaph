@@ -115,7 +115,9 @@ const UNSTARTED: u8 = 39;
 /// The tag of [`Abort::Outdated`].
 const OUTDATED: u8 = 40;
 /// The tag of [`Abort::Parting`].
-const PARTING: u8 = 41;
+const PARTING: u8 = 42;
+/// The tag of [`Abort::Overposted`].
+const OVERPOSTED: u8 = 41;
 
 const WRITTEN: u8 = 1;
 const STALE_UNREADABLE: u8 = 2;
@@ -567,6 +569,11 @@ pub enum Abort {
          could run again after it. If that is meant, install it with `leaving {0}`"
     )]
     Parting(Format),
+    /// The shard keeps as much that its apps ask of daemons as it may, and
+    /// the call asked for more: it wrote nothing. Making it again once
+    /// daemons did some of that may succeed.
+    #[error("the shard keeps as much that its apps ask of daemons as it may")]
+    Overposted,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not
     /// ([`GraphRefusal::Absent`]). Running it again fails the same way
@@ -669,15 +676,10 @@ impl Abort {
             Self::Crowded => out.push(CROWDED),
             Self::Starting => out.push(STARTING),
             Self::Unstarted(reason) => put_told(out, UNSTARTED, reason)?,
-            Self::Outdated(format) => {
-                out.push(OUTDATED);
-                out.extend_from_slice(&format.get().to_le_bytes());
-            }
+            Self::Outdated(format) => put_format(out, OUTDATED, *format),
             Self::Overcalled => out.push(OVERCALLED),
-            Self::Parting(format) => {
-                out.push(PARTING);
-                out.extend_from_slice(&format.get().to_le_bytes());
-            }
+            Self::Parting(format) => put_format(out, PARTING, *format),
+            Self::Overposted => out.push(OVERPOSTED),
             Self::Unhanded(why) => {
                 out.push(UNHANDED);
                 why.encode(out);
@@ -764,6 +766,7 @@ impl Abort {
             OUTDATED => Self::Outdated(Format::new(reader.read()?)),
             OVERCALLED => Self::Overcalled,
             PARTING => Self::Parting(Format::new(reader.read()?)),
+            OVERPOSTED => Self::Overposted,
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
@@ -850,6 +853,12 @@ fn put_told(out: &mut Vec<u8>, tag: u8, told: &[u8]) -> io::Result<()> {
 fn put_txn(out: &mut Vec<u8>, tag: u8, id: TxnId) {
     out.push(tag);
     id.encode(out);
+}
+
+/// Appends `tag | format u32` for what is about a format of an app's data.
+fn put_format(out: &mut Vec<u8>, tag: u8, format: Format) {
+    out.push(tag);
+    out.extend_from_slice(&format.get().to_le_bytes());
 }
 
 fn put_version(out: &mut Vec<u8>, tag: u8, version: Version) {
@@ -1179,6 +1188,7 @@ mod tests {
             any::<u32>().prop_map(|number| Abort::Outdated(Format::new(number))),
             Just(Abort::Overcalled),
             any::<u32>().prop_map(|number| Abort::Parting(Format::new(number))),
+            Just(Abort::Overposted),
             Just(Abort::Unrecalled),
             Just(Abort::Delivered),
             Just(Abort::Barred(Barred::Unallowed)),

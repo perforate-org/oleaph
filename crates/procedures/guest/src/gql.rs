@@ -76,7 +76,9 @@ impl From<Refusal> for Cause {
             Refusal::Mistyped => Self::Mistyped,
             Refusal::Taken => Self::Taken,
             Refusal::Crowded => Self::Failed,
-            Refusal::Unkept | Refusal::Reserved | Refusal::Misnamed => Self::Unfit,
+            Refusal::Unkept | Refusal::Reserved | Refusal::Misnamed | Refusal::TooLarge => {
+                Self::Unfit
+            }
             Refusal::ReadOnly
             | Refusal::Declined
             | Refusal::Undeclared
@@ -323,7 +325,7 @@ fn change(changes: &Changes) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>,
     let placed = host::change(&outline).map_err(|refusal| {
         let refusal = Refusal::from(refusal);
         if refusal == Refusal::Taken {
-            Broken::from(Fault::Taken)
+            Broken::from(Fault::Taken(None))
         } else {
             Broken::Unread(refusal)
         }
