@@ -10,6 +10,7 @@ use crate::alone::Alone;
 use crate::apps::bodies::tests::of_app;
 use crate::apps::controllers::Installer;
 use crate::apps::data::starting::tests::set_up;
+use crate::apps::data::tests::misfits;
 use crate::apps::history::Entry;
 use crate::registry::space_key;
 use crate::remote::client::{
@@ -54,13 +55,15 @@ pub(crate) fn rollings(
         tally: format!("{turn}/7").parse().unwrap(),
         others: Others::Worse,
     });
-    (spaces, names, rollouts, 0..7_u8).prop_map(|(space, name, rollout, which)| match which {
+    let which = (0..8_u8, misfits());
+    (spaces, names, rollouts, which).prop_map(|(space, name, rollout, which)| match which.0 {
         0 => Rolling::Settled(space, rollout.live),
         1 => Rolling::Underway(space, rollout),
         2 => Rolling::Overtaken(space),
         3 => Rolling::Unkept(space),
         4 => Rolling::Uncontrolled(space),
         5 => Rolling::Unrecorded(space),
+        6 => Rolling::Misfit(space, which.1),
         _ => Rolling::Unknown(name),
     })
 }

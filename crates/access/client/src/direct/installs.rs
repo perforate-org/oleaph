@@ -73,7 +73,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             ));
         }
         match install {
-            Install::App { app, body } => {
+            Install::App { app, body } | Install::Leaving { app, body, .. } => {
                 let kept = self.kept(space, app).await?;
                 if kept.iter().any(|(_, _, left)| *left != Left::Nothing) {
                     // One shard may have done with a format of before that
@@ -129,16 +129,11 @@ impl<'shards, S: Shards> Controller<'shards, S> {
 
     /// Has every shard of `space` install `install`.
     async fn on_each(&self, space: SpaceId, install: &Install) -> Result<(), Error> {
-        let mut shipment = match install {
-            Install::App { app, body } => Some(((app, Debut::Live), Shipment::of(body))),
-            Install::Trial { app, body } => Some(((app, Debut::Trial), Shipment::of(body))),
-            Install::Removal(_) | _ => None,
-        };
+        let version = install.version();
+        let mut shipment = version.map(|(app, body, debut)| ((app, debut), Shipment::of(body)));
         // An app is set up as it is installed on the shard of its first key.
-        let area = match install {
-            Install::App { app, .. } => Some(app.area()),
-            Install::Removal(_) | _ => None,
-        };
+        let begun = version.filter(|(_, _, debut)| debut.is_live());
+        let area = begun.map(|(app, _, _)| app.area());
         let mut told = BTreeSet::new();
         let mut set_up = None;
         // A shard that split meanwhile may have done so before it was told:
@@ -155,7 +150,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
                 break;
             };
             match &mut shipment {
-                Some((version, shipment)) => self.ship(shard, *version, shipment).await?,
+                Some((named, shipment)) => self.ship(shard, *named, shipment).await?,
                 None => self.tell(shard, install).await?,
             }
             let _first = told.insert(shard);

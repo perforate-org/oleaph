@@ -96,6 +96,7 @@ pub(crate) fn landed(
         Rolling::Unkept(_) => Err(Unrecorded::Unkept(space.clone())),
         Rolling::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(space.clone())),
         Rolling::Unrecorded(_) => Err(Unrecorded::Chartered(space.clone())),
+        Rolling::Misfit(_, misfit) => Err(Unrecorded::Misfit(misfit)),
         Rolling::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
@@ -105,7 +106,7 @@ pub(crate) fn landed(
 /// brings or switches to, for whoever asked for it to know.
 #[must_use]
 pub(crate) fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+    let (app, digest) = if let Some((app, body, _)) = install.version() {
         (app, Digest::component(body))
     } else if let Install::Switch { app, digest } = install {
         (app, *digest)
