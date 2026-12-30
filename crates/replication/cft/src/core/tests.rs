@@ -1728,15 +1728,17 @@ fn a_forgetful_replica_says_it_forgot_to_a_pre_candidate() {
     cluster.crash(node(2));
     cluster.handle(node(2), Event::Tick(Time::from_millis(5000)));
     cluster.flight.clear();
-    let ask = |index| Event::Received {
+    let ask = |term| Event::Received {
         from: node(3),
         message: Message::PreVote {
-            term: Term::new(9),
-            last: Position::new(Index::new(index), Term::new(1)),
+            term: Term::new(term),
+            last: Position::new(Index::ZERO, Term::new(1)),
         },
     };
     // n2 holds nothing: a pre-candidate holds no less.
-    cluster.handle(node(2), ask(0));
+    cluster.handle(node(2), ask(9));
+    // It has seen this term.
+    cluster.handle(node(2), ask(1));
     let verdicts: Vec<_> = std::mem::take(&mut cluster.flight)
         .into_iter()
         .filter_map(|(_, _, message)| {
@@ -1747,7 +1749,11 @@ fn a_forgetful_replica_says_it_forgot_to_a_pre_candidate() {
             }
         })
         .collect();
-    assert_eq!(verdicts, [Verdict::Forgot], "{verdicts:?}");
+    assert_eq!(
+        verdicts,
+        [Verdict::Forgot, Verdict::Refused],
+        "{verdicts:?}"
+    );
 }
 
 #[test]

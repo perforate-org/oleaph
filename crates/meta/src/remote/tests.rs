@@ -234,8 +234,8 @@ fn installings() -> impl Strategy<Value = Installing> {
         crate::apps::bodies::tests::lacked().prop_map(Installing::Lacking),
         (spaces(), any::<u32>())
             .prop_map(|(space, format)| Installing::Returning(space, Format::new(format))),
-        (spaces(), crate::apps::data::tests::unreadable())
-            .prop_map(|(space, why)| Installing::Unreadable(space, why)),
+        (spaces(), crate::apps::data::tests::misfits())
+            .prop_map(|(space, why)| Installing::Misfit(space, why)),
         (spaces(), ".{0,8}").prop_map(|(space, says)| Installing::Unadmitted(
             space,
             oleaph_storage::Unadmitted::Unfit(says)

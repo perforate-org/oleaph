@@ -15,7 +15,8 @@ use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;
@@ -755,6 +756,10 @@ impl<M: Keys> KvStateOn<M> {
                 (prepare.transaction().writes(), drawn),
             )
         {
+            return Ok(Err(abort));
+        }
+        let left = prepare.part().leaves();
+        if let Err(abort) = left.map_or(Ok(()), |left| self.procedures.holds(left)) {
             return Ok(Err(abort));
         }
         // An edge is missing, or a read another, only once no part on its

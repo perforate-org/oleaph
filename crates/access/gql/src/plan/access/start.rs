@@ -155,12 +155,7 @@ fn turn(steps: &mut [Step], slot: Slot, first: Option<Slot>) {
             return;
         };
         hop.to = Landing::Fill(std::mem::replace(&mut hop.from, at));
-        hop.along = match hop.along {
-            Along::Out => Along::In,
-            Along::In => Along::Out,
-            Along::Either => Along::Either,
-            Along::Neither => Along::Neither,
-        };
+        hop.along = hop.along.back();
         at = match hop.to {
             Landing::Fill(before) | Landing::Meet(before) => before,
         };
@@ -199,7 +194,7 @@ fn fills(step: &Step) -> Vec<Slot> {
     let mut fills = Vec::new();
     fills.extend(hop.to.filled());
     fills.extend(hop.edge.and_then(Landing::filled));
-    if let Reach::Many(walks) = &hop.reach {
+    if let Some(walks) = hop.reach.walks() {
         fills.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
     }
     fills
