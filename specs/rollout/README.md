@@ -70,6 +70,7 @@ though some members lie. In the code, the ledger's part is
 | `careful` | a shard takes no step by itself before every other shard had the last one, before its time is over, or while a controller holds it |
 | `settled` | once every shard gave the version to everybody, none stops it |
 | `told` | a shard that gave it to everybody, while another stopped it, has members who can tell it so |
+| `lasting` | once a shard writes the new format, everybody has the version in every shard, and none stops it |
 
 - **A ledger acts on what one more member than may lie says**, so an honest one is among them.
 - **A member checks the other shards itself**, by what their committees certified. So a shard needs
@@ -79,6 +80,9 @@ though some members lie. In the code, the ledger's part is
   it. The first then goes back, unless a controller chose another version since.
 - **That it fails counts only until everybody has it.** Otherwise a shard could stop it after the
   members of the others looked for the last time.
+- **The new format comes last.** When a shard gave the version to everybody, another may still stop
+  it. So the app goes on to a format that the version before cannot read only once `f + 1` members
+  say that every other shard gave it to everybody too.
 - **A shard that no controller reached holds the others** at their step.
 
 Instance `four` has two shards, whose committees have four members. One of each lies.

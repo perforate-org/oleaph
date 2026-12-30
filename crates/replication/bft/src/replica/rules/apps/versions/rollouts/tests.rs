@@ -1,9 +1,10 @@
 //! The scenarios of `specs/rollout/ledgers.qnt`, on a ledger.
 
+use oleaph_data::Format;
 use oleaph_shard::Applied;
-use oleaph_storage::{Command, Debut, Digest, Manifest, Outcome, Packed};
+use oleaph_storage::{Command, Debut, Manifest, Outcome, Packed};
 
-use super::super::super::super::fixture::{controlled, shop};
+use super::super::super::super::fixture::{ANEW, FOR_GOOD, controlled, shop};
 use super::*;
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, ingress, key, order, vouchers};
@@ -45,14 +46,36 @@ impl Space {
             body: LIVE.to_vec(),
         });
         for body in [NEXT, OTHER] {
-            space.installs(Install::Part(Packed::plain(body)));
-            space.installs(Install::Assembly {
-                app: shop(),
-                debut: Debut::Trial,
-                manifest: Manifest::of(body).0,
-            });
+            space.tries(body);
         }
         space
+    }
+
+    /// One where everybody has `ANEW`, some of them first.
+    fn through() -> Self {
+        let mut space = Self::new();
+        space.tries(ANEW);
+        space.steers(begin(1, ANEW));
+        for nth in [0, 1] {
+            space.steers(Steer::Next { turn: 1, nth });
+        }
+        assert_eq!(space.phase(), Phase::Through);
+        space
+    }
+
+    /// Keeps `body` to try.
+    fn tries(&mut self, body: &[u8]) {
+        self.installs(Install::Part(Packed::plain(body)));
+        self.installs(Install::Assembly {
+            app: shop(),
+            debut: Debut::Trial,
+            manifest: Manifest::of(body).0,
+        });
+    }
+
+    /// The number of the format that the app writes its data in.
+    fn writes(&self) -> Format {
+        self.editions().writing().format()
     }
 
     /// What becomes of `order` at the next height, in the same second.
@@ -254,6 +277,83 @@ fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     assert!(switched.runs(OTHER), "a controller chose it since");
 }
 
+//= docs/apps.md#in-a-bft-space
+//# a shard writes the new format
+//# only once every shard gave the version to everybody.
+#[test]
+fn an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it() {
+    let second = Format::new(2);
+    let mut begun = Space::new();
+    begun.tries(ANEW);
+    begun.steers(begin(1, ANEW));
+    let early = begun.reports(1, Finding::Everywhere);
+    assert!(matches!(early, Settled::Disallowed(_)), "{early:?}");
+
+    let mut space = Space::through();
+    assert_eq!(space.writes(), Format::FIRST);
+    assert_eq!(space.reports(1, Finding::Everywhere), Settled::Reported);
+    assert_eq!(space.ledger.errand(&committee()), None);
+    space.passes(0);
+    assert_eq!(space.writes(), Format::FIRST, "one alone may lie");
+    let report = |finding| Report::new(shop(), 1, finding);
+    let knows = |of: &Space, member, finding| {
+        let rollouts = of.ledger.rollouts();
+        rollouts.knows(NodeId::new(member), &report(finding))
+    };
+    assert!(!knows(&space, 3, Finding::Everywhere));
+    assert_eq!(space.reports(2, Finding::Everywhere), Settled::Reported);
+    assert_eq!(space.ledger.errand(&committee()), Some(Deadline::ZERO));
+    space.passes(0);
+    assert_eq!(space.writes(), second);
+    assert!(space.runs(ANEW));
+    assert_eq!(space.ledger.errand(&committee()), None, "it is done");
+
+    // The others need not say so, and none has it go back any more.
+    assert!(knows(&space, 3, Finding::Everywhere));
+    assert!(!knows(&space, 3, Finding::Stopped));
+    for finding in [Finding::Everywhere, Finding::Stopped] {
+        let late = space.reports(3, finding);
+        assert!(matches!(late, Settled::Disallowed(_)), "{late:?}");
+    }
+}
+
+#[test]
+fn a_version_that_goes_back_leaves_the_format_as_it_was() {
+    let mut space = Space::through();
+    assert_eq!(space.reports(1, Finding::Everywhere), Settled::Reported);
+    space.agrees(Finding::Stopped);
+    assert!(space.runs(LIVE));
+    assert_eq!(space.writes(), Format::FIRST);
+
+    let mut switched = Space::through();
+    let (app, digest) = (shop(), digest(OTHER));
+    switched.installs(Install::Switch { app, digest });
+    switched.agrees(Finding::Everywhere);
+    assert!(switched.runs(OTHER));
+    assert_eq!(switched.writes(), Format::FIRST, "that says itself");
+}
+
+#[test]
+fn some_people_get_no_version_that_does_not_go_with_the_other() {
+    let mut before = Space::new();
+    before.tries(FOR_GOOD);
+    before.refuses(begin(1, FOR_GOOD));
+
+    let mut space = Space::through();
+    let format = |with| Install::Format {
+        app: shop(),
+        with: digest(with),
+    };
+    space.steers(begin(2, NEXT));
+    let refused = Outcome::Aborted(Abort::Outdated(Format::FIRST));
+    let settled = space.asks(format(ANEW));
+    assert_eq!(settled, Settled::Applied(Applied::Data(refused)));
+    space.steers(Steer::Stop(2));
+    space.installs(format(ANEW));
+    assert_eq!(space.writes(), Format::new(2));
+    space.refuses(begin(3, NEXT));
+}
+
 #[test]
 fn what_failed_at_one_step_counts_at_the_next() {
     let mut space = Space::new();
@@ -372,6 +472,10 @@ fn rollouts_and_reports_read_as_they_are_written() {
     let _failing = space.reports(2, Finding::Failing);
     let _stopped = space.reports(3, Finding::Stopped);
     let mut rollouts = space.ledger.apps().rollouts.clone();
+    let mut settled = rollouts.0[&shop()].clone();
+    let _new = settled.said.everywhere.insert(NodeId::new(4));
+    settled.outlook = Outlook::Settled;
+    let _none = rollouts.0.insert("other".parse().unwrap(), settled);
     for _phase in 0..2 {
         let mut out = Vec::new();
         rollouts.encode(&mut out).unwrap();
@@ -383,7 +487,12 @@ fn rollouts_and_reports_read_as_they_are_written() {
         }
         let _was = rollouts.0.get_mut(&shop()).unwrap().rollout.stop();
     }
-    for finding in [Finding::Onward(3), Finding::Failing, Finding::Stopped] {
+    for finding in [
+        Finding::Onward(3),
+        Finding::Failing,
+        Finding::Stopped,
+        Finding::Everywhere,
+    ] {
         let report = Report::new(shop(), 7, finding);
         assert_eq!(Report::decode(&report.encode()), Ok(report.clone()));
         let longer = [report.encode(), vec![0]].concat();

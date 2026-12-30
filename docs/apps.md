@@ -133,7 +133,11 @@ s4 rewrites
 
 - **To go back**, use `switch` or `rollback` as [below](#try-a-version-and-go-back). If the data is
   already in a format that the older version cannot read, the shards first rewrite it with `down`, and
-  then change the version. Without `down` there is no way back.
+  then change the version.
+- **Without `down` there is no way back**: the new version cannot write what the one before reads. So
+  installing it is refused at first, with a reason that names the format the data would leave. To go
+  on all the same, name that format: `oleaph deploy shop --leaving 1`, or
+  `install <space> <app> <file> leaving 1` at the console. The number holds for this change alone.
 - **When a migration throws**, that shard stops rewriting and `migrations` tells the key and the
   reason. The app keeps running. Install a version that handles the value, and it goes on.
 - **A version that cannot read all the data is refused**, for example one that lacks a migration. Remove
@@ -143,7 +147,8 @@ s4 rewrites
   parts, as does one in plots. Name any of them: `change(views.of("any"), …)` is of every page's.
   `place.of` tells `each` which part a value is of, for example `["lobby"]`.
 - What `each` writes must be on the shard of the value, as keys of the same plot are.
-- Migrations change the app's own keys, not the vertices and edges of a graph.
+- Migrations change maps, sets and cells. What a journal, a queue or a volume holds stays as it was
+  written, and so do the vertices and edges of a graph: have the new version read both forms.
 
 ## Deploy a site
 
@@ -534,6 +539,12 @@ people failed so far: 1 with it, 9 with the other
 At the console of a `cft` space it is `rollout <space> <app> …`. One version can be on its way at a
 time: another one takes its place.
 
+The people with the old version and those with the new one use the same data, so the new one must
+write it as the old one reads it until everybody has it. A version whose
+[migrations](#change-the-data-an-app-keeps) lack `down` cannot, and is refused here. Give it to
+everybody at once with `--leaving`. The data goes on to the new format once everybody has the new
+version.
+
 ### In the shadow
 
 While a plan is at `shadow`, which can only be its first step, everybody gets the old version. Once
@@ -592,6 +603,9 @@ version on or back alone.
   believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
 - When one shard goes back, the others follow within seconds, also those that gave the version to
   everybody already.
+- When the new version has a [migration](#change-the-data-an-app-keeps), a shard writes the new
+  format only once every shard gave the version to everybody. Until then the version before can read
+  all that is written.
 - What a controller says, such as `next` or `abort`, goes to every shard in turn. Say it again if a
   shard did not answer. `rollout` tells how far the hindmost shard is.
 
