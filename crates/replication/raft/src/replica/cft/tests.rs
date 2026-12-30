@@ -550,6 +550,22 @@ fn a_replica_asked_to_writes_an_image_however_little_changed() {
     });
 }
 
+/// Moves the keys of `replica` a step towards keeping none in memory.
+fn cramped(replica: &Replica<Test>) -> Restrata {
+    replica.restrata(&Spans::default(), Room::Bytes(0)).unwrap()
+}
+
+/// Waits until `replica` keeps none in memory.
+async fn emptied(replica: &Replica<Test>) {
+    for _ in 0..500 {
+        if cramped(replica) == Restrata::Settled {
+            return;
+        }
+        SimRuntime::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("its keys never settled");
+}
+
 /// What a write changed leaves memory once an image holds it.
 #[test]
 fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
@@ -557,23 +573,13 @@ fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
         let cluster = Cluster::founded(&[1]);
         let _started = cluster.start(1);
         let leader = cluster.leader().await;
-        let step = || leader.restrata(&Spans::default(), Room::Bytes(0)).unwrap();
-        let settled = async || {
-            for _ in 0..500 {
-                if step() == Restrata::Settled {
-                    return;
-                }
-                SimRuntime::sleep(Duration::from_millis(10)).await;
-            }
-            panic!("its keys never settled");
-        };
-        let _put = leader.replicate(put("a")).await.unwrap();
-        settled().await;
+        let _first = leader.replicate(put("a")).await.unwrap();
+        emptied(&leader).await;
         // Whatever it was asked for so far is done.
         SimRuntime::sleep(Duration::from_millis(50)).await;
-        let _put = leader.replicate(put("b")).await.unwrap();
-        assert_eq!(step(), Restrata::Unsettled, "no image holds it yet");
-        settled().await;
+        let _second = leader.replicate(put("b")).await.unwrap();
+        assert_eq!(cramped(&leader), Restrata::Unsettled, "no image yet");
+        emptied(&leader).await;
         assert_eq!(keys(&leader).len(), 2);
     });
 }
