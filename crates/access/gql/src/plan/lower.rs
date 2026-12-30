@@ -1056,10 +1056,10 @@ mod tests {
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Ending, Lower, Purpose, Speech, Terms, each_step, lower};
+    use super::{Ending, Lower, Lowered, Purpose, Speech, Terms, each_step, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::ranked::sliced;
-    use crate::plan::{Slot, Step, Unnested};
+    use crate::plan::{Asked, Landing, Reach, Slot, Step, Unnested};
 
     #[test]
     fn each_condition_of_an_edge_is_asked_as_that_is_taken() {
@@ -1074,19 +1074,44 @@ mod tests {
         assert!(lower.was_asked().is_err(), "nothing else was asked");
     }
 
-    /// The places of the columns that `query` comes to.
-    fn places(query: &str) -> Vec<Slot> {
+    #[test]
+    fn what_is_asked_of_each_edge_has_places_of_its_own() {
+        let query = "MATCH (a)((u)-[k:KNOWS]->(v) WHERE u.x < v.x){1,2}(b)-[l:KNOWS]->(c) \
+                     RETURN a, k, b, l, c";
+        let plan = lowered(query).plan;
+        let (mut asked, mut there) = (Vec::new(), Vec::new());
+        for step in &plan.steps {
+            let Step::Hop(hop) = step else {
+                continue;
+            };
+            let ends = [Some(hop.to), hop.edge].into_iter().flatten();
+            there.extend(ends.filter_map(Landing::filled));
+            if let Reach::Many(walks) = &hop.reach {
+                let own = |one: &Asked| [one.near, Some(one.edge), one.far];
+                asked.extend(walks.asked.iter().flat_map(own).flatten());
+            }
+        }
+        assert_eq!([asked.len(), there.len()], [3, 4]);
+        assert!(!asked.iter().any(|slot| there.contains(slot)), "{plan:?}");
+    }
+
+    /// What is done for `query`.
+    fn lowered(query: &str) -> Lowered {
         let program = parser::parse(query).unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(
+        lower(
             &plan,
             (Purpose::Read(Ending::Result), Speech::Sql),
             &Catalog::default(),
             &BTreeMap::new(),
         )
-        .unwrap();
-        let columns = lowered.plan.columns.into_iter();
+        .unwrap()
+    }
+
+    /// The places of the columns that `query` comes to.
+    fn places(query: &str) -> Vec<Slot> {
+        let columns = lowered(query).plan.columns.into_iter();
         columns.map(|(_, slot)| slot).collect()
     }
 

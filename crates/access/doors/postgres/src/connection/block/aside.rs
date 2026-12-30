@@ -163,8 +163,8 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         if side == Side::Shared {
             return self.found(Temporary::before(text), &none).await;
         }
-        if self.company == Company::Alone && self.block.open.is_none() {
-            // It reads all of them as of one moment.
+        if self.block.open.is_none() {
+            // It comes alone, and reads all of them as of one moment.
             let at = (self.block.space, self.moment);
             let asked = self.block.queries.read_at(at, text, &none);
             return self.entry.unless_stopped(asked).await;
