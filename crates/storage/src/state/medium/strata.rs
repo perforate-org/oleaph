@@ -152,8 +152,8 @@ impl Strata {
         Self {
             pages,
             count: memory.count(),
+            changed: Changed::all(&memory),
             memory,
-            changed: Changed::all(),
             awaited: None,
             resident: Spans::from(Span::FULL),
             paged: Spans::default(),
@@ -708,8 +708,8 @@ impl Medium for Strata {
     fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), PagedError> {
         self.pages.sweep(newest, |_, _| Swept::Gone)?;
         self.count = keys.count();
+        self.changed = Changed::all(&keys);
         self.memory = keys;
-        self.changed = Changed::all();
         self.awaited = None;
         self.resident = Spans::from(Span::FULL);
         self.cache = Cache::default();
