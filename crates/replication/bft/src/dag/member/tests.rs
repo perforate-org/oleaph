@@ -4,6 +4,7 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use oleaph_allowance::Allowance;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command as Write, Span, WriteBatch};
@@ -30,7 +31,7 @@ use crate::fixture::{
 };
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Allowance, Claim, KeysIn, Ledger, Parted, Settled, Slack};
+use crate::replica::{Claim, KeysIn, Ledger, Parted, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Digest;

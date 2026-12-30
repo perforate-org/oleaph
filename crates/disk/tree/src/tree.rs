@@ -145,6 +145,17 @@ impl Tree {
         })
     }
 
+    /// A copy that holds what this one holds now and goes on apart from it,
+    /// in memory alone: it costs the same however large the tree is, and
+    /// takes no checkpoint; see [`Pages::share`].
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            space: self.space.share(),
+            nodes: Box::default(),
+        }
+    }
+
     /// The store the tree is kept in, its head written, to checkpoint
     /// it.
     ///
@@ -231,11 +242,7 @@ impl Tree {
     /// # Errors
     ///
     /// When a page cannot be read or does not decode.
-    pub fn tally_between(
-        &self,
-        from: Bound<&[u8]>,
-        to: Bound<&[u8]>,
-    ) -> Result<Tally, TreeError> {
+    pub fn tally_between(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Result<Tally, TreeError> {
         tally_between(&self.space, self.tally(), (from, to))
     }
 

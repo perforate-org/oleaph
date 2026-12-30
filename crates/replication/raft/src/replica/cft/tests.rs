@@ -21,8 +21,8 @@ use oleaph_crypto::NodeSecret;
 use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{
-    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Revision, TxnId,
-    WriteBatch,
+    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Restrata, Revision,
+    Room, Span, Spans, TxnId, WriteBatch,
 };
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -332,14 +332,18 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         .await
         .unwrap();
         assert_eq!(read, Some(b"k".to_vec()));
-        let machine = Arc::clone(&leader);
-        let apart = Replicated::read_apart(&*leader, move |state| {
-            // The state itself is free for writes meanwhile.
-            assert!(machine.machine.is_free(), "none waits for it");
-            let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
-            (state.source(), value)
-        });
-        assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
+        // From memory, then from pages.
+        for paged in [Spans::default(), Spans::from(Span::FULL)] {
+            while leader.restrata(&paged, Room::All).unwrap() == Restrata::Going {}
+            let machine = Arc::clone(&leader);
+            let apart = Replicated::read_apart(&*leader, move |state| {
+                // The state itself is free for writes meanwhile.
+                assert!(machine.machine.is_free(), "none waits for it");
+                let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
+                (state.source(), value)
+            });
+            assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
+        }
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
         assert_eq!(leader.route(), Route::Here);

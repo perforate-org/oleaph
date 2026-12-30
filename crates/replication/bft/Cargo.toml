@@ -15,6 +15,7 @@ blake3.workspace = true
 futures-channel.workspace = true
 lz4_flex.workspace = true
 memchr.workspace = true
+oleaph-allowance.workspace = true
 oleaph-codec.workspace = true
 oleaph-cow.workspace = true
 oleaph-hands.workspace = true

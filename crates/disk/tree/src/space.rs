@@ -212,6 +212,15 @@ impl Space {
         Ok(space)
     }
 
+    /// A copy that shares its pages, in memory alone; see
+    /// [`Pages::share`].
+    pub(crate) fn share(&self) -> Self {
+        Self {
+            pages: self.pages.share(),
+            ..*self
+        }
+    }
+
     /// The pages, their head written.
     pub(crate) fn into_pages(mut self) -> Result<Pages, PagesError> {
         self.save()?;

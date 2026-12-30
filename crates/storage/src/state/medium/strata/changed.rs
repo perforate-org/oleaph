@@ -98,7 +98,7 @@ const _: () = assert!(HEAD == size_of::<u64>(), "a count of bytes is a head");
 /// The keys whose versions the pages do not hold as they are, each with
 /// what they hold; and, while keys in memory alone are put in pages, every
 /// one from a key on, of which the pages hold none.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct Changed {
     keys: CowMap<Held>,
     from: Option<Vec<u8>>,

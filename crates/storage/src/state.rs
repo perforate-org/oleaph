@@ -242,14 +242,25 @@ impl KvStateOn<Fielded> {
 }
 
 impl KvStateOn<AnyMedium> {
-    /// A copy as it is now, that shares its keys if they are in memory
-    /// alone ([`AnyMedium::share`]): `None` for keys in pages. The copy
-    /// holds no version for a reader, and knows as this does which keys have
-    /// versions to forget: it need not look at all of them.
+    /// A copy as it is now, that shares its keys ([`AnyMedium::share`]).
+    /// The copy holds no version for a reader, and knows as this does which
+    /// keys have versions to forget: it need not look at all of them.
     #[must_use]
-    pub fn share(&self) -> Option<Self> {
-        Some(Self {
-            keys: self.keys.share()?,
+    pub fn share(&self) -> Self {
+        self.over(self.keys.share())
+    }
+
+    /// The same, for keys in memory alone
+    /// ([`AnyMedium::share_in_memory`]).
+    #[must_use]
+    pub fn share_in_memory(&self) -> Option<Self> {
+        Some(self.over(self.keys.share_in_memory()?))
+    }
+
+    /// A copy of all but its keys, over `keys`, a copy of them.
+    fn over(&self, keys: AnyMedium) -> Self {
+        Self {
+            keys,
             version: self.version,
             lookback: self.lookback.clone(),
             clock: self.clock.clone(),
@@ -258,7 +269,7 @@ impl KvStateOn<AnyMedium> {
             transit: self.transit.clone(),
             held: None,
             due: self.due.clone(),
-        })
+        }
     }
 }
 
@@ -1810,12 +1821,9 @@ impl<M: Keys> KvStateOn<M> {
     }
 
     /// The checkpoints of the store the keys are kept in, if they are
-    /// kept in one; see [`Medium::checkpoints`].
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails to keep a key in the store.
-    pub fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, M::Error>
+    /// kept in one; see [`Medium::checkpoints`]. One holds the keys as they
+    /// were last [settled](Self::settle_keys).
+    pub fn checkpoints(&mut self) -> Option<Checkpoints<'_>>
     where
         M: Medium,
     {

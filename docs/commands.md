@@ -93,10 +93,11 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 | Option | What it does |
 | --- | --- |
 | `--split-above <bytes>` | the size at which a shard splits (128 MiB) |
-| `--split-above-in-pages <bytes>` | the same for a shard that keeps its keys [in pages](#move-keys) (8 GiB) |
+| `--split-above-in-pages <bytes>` | the same for a shard with keys that were [moved to pages](#move-keys) (8 GiB) |
 | `--split-busier <writes>,<reads>` | the requests a second above which a shard splits (5000 and 20000) |
 | `--lost-after <seconds>` | how long a node may be silent before [others take its replicas over](cluster.md#where-replicas-are) (1800) |
 | `--keep-free <percent>` | how much of its disk the node keeps free: it takes in no replica that would leave less (20) |
+| `--memory <MiB>` | how much [memory the keys of its shards](cluster.md#memory) take together before some stay on disk alone (half of what the node may use) |
 | `--room <GiB>` | disk space to offer for the pieces of [large files](storage.md) |
 | `--place <region>/<data center>` | where the node stands |
 | `--archive <archive>` | sends what is committed to an [archive](backup.md). `--archive-days <n>` says how far it goes back (7) |
@@ -165,13 +166,13 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 
 ### Move keys
 
-A `cft` space keeps its keys in memory. Its operator can keep a range on disk instead, so that it
-may be larger than memory, or move a range to another space:
+A `cft` space keeps its keys in memory as far as [there is room](cluster.md#memory). Its operator can
+keep a range on disk alone, or move a range to another space:
 
 | Command | What it does |
 | --- | --- |
 | `operator` | makes this node's caller key the operator, whose node signs the moves. With a key, hands that to someone else |
-| `move <name> <range> to pages` | keeps the range in pages on disk. `to memory` takes it back |
+| `move <name> <range> to pages` | keeps the range on disk alone, in pages. `to memory` lets it back into memory |
 | `move <name> <range> into <name>` | moves the range into a `bft` space |
 | `move <name> <range> flush <name>` | writes the range into another `cft` space now and then: `every <ms>` or `above <bytes>` |
 | `flush <serial>`, `stop <serial>` | run a round of that now, and stop it |

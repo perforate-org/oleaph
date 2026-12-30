@@ -52,13 +52,23 @@ impl From<Paged> for AnyMedium {
 }
 
 impl AnyMedium {
-    /// A copy that shares its keys, for what keeps them in memory alone:
-    /// it costs a reference count, and each copies only what the other
-    /// changes after. `None` for keys in pages.
+    /// A copy that shares its keys: it costs the same however many there
+    /// are, and each copies only what the other changes after. A copy of
+    /// keys in pages goes on in memory alone, and takes no checkpoint.
     #[must_use]
-    pub fn share(&self) -> Option<Self> {
+    pub fn share(&self) -> Self {
         match self {
-            Self::Memory(memory) => Some(Self::Memory(memory.clone())),
+            Self::Memory(memory) => Self::Memory(memory.clone()),
+            Self::Strata(strata) => Self::Strata(Box::new(strata.share())),
+        }
+    }
+
+    /// The same, for keys in memory alone; `None` for keys in pages, whose
+    /// snapshot is a checkpoint of those.
+    #[must_use]
+    pub fn share_in_memory(&self) -> Option<Self> {
+        match self {
+            Self::Memory(_) => Some(self.share()),
             Self::Strata(_) => None,
         }
     }
@@ -264,9 +274,9 @@ impl Medium for AnyMedium {
         }
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
         match self {
-            Self::Memory(memory) => Ok(memory.checkpoints().sure()),
+            Self::Memory(memory) => memory.checkpoints(),
             Self::Strata(paged) => paged.checkpoints(),
         }
     }

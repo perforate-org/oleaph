@@ -1,6 +1,7 @@
 //! Which keys were read of late.
 
 use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The bits of a word of [`Marks`], as a power of two.
@@ -14,11 +15,11 @@ const MOST: usize = 1 << 21;
 ///
 /// A key has one bit of each by its hash, so a key may seem read when
 /// another was. Readers mark at once, side by side, and a mark made twice
-/// writes nothing.
-#[derive(Debug)]
+/// writes nothing. A copy marks the same until either turns.
+#[derive(Debug, Clone)]
 pub(super) struct Touches {
-    now: Marks,
-    before: Marks,
+    now: Arc<Marks>,
+    before: Arc<Marks>,
 }
 
 /// Whether a key had been read of late when it was read.
@@ -31,8 +32,8 @@ pub(super) enum Seen {
 impl Default for Touches {
     fn default() -> Self {
         Self {
-            now: Marks::for_keys(0),
-            before: Marks::for_keys(0),
+            now: Arc::new(Marks::for_keys(0)),
+            before: Arc::new(Marks::for_keys(0)),
         }
     }
 }
@@ -59,7 +60,7 @@ impl Touches {
     /// Turns: forgets what was read before the last turn, and starts
     /// afresh with room to tell about `keys` keys apart.
     pub(super) fn turn(&mut self, keys: usize) {
-        self.before = std::mem::replace(&mut self.now, Marks::for_keys(keys));
+        self.before = std::mem::replace(&mut self.now, Arc::new(Marks::for_keys(keys)));
     }
 }
 
@@ -127,6 +128,8 @@ mod tests {
         assert_eq!(touches.touch(b"a"), Seen::First, "read anew");
         touches.turn(0);
         assert_eq!(touches.touch(b"a"), Seen::Again, "read on both sides");
+        assert_eq!(touches.clone().touch(b"c"), Seen::First, "read of a copy");
+        assert_eq!(touches.seen(b"c"), Seen::Again, "seen by both");
     }
 
     #[test]

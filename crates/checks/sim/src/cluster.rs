@@ -27,7 +27,7 @@ use oleaph_raft::{
 use oleaph_shard::{Halves, Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_storage::{
     Allowance, AnyMedium, AppName, Command, Deadline, Digest, Editions, Install, KvOp, KvStateOn,
-    Lock, Restrata, Spans, TxnId, WriteBatch,
+    Lock, Restrata, Room, Spans, TxnId, WriteBatch,
 };
 use oleaph_wal::disk::power_loss;
 use openraft_rt_sim::SimRuntime;
@@ -886,8 +886,8 @@ impl Cluster {
 
     /// Moves the keys of every replica that is up, of every shard but the
     /// meta shard, a few steps towards keeping the keys of `paged` in
-    /// pages and the rest in memory, as the node does with the operator's
-    /// moves: where each replica's last step left it, by node and shard.
+    /// pages alone and the rest in memory as far as each has `room`, as the
+    /// node does with the operator's moves and the memory it has: where each replica's last step left it, by node and shard.
     /// It takes no simulated time and draws nothing at random.
     ///
     /// # Errors
@@ -896,6 +896,7 @@ impl Cluster {
     pub fn restrata(
         &self,
         paged: &Spans,
+        room: Room,
     ) -> Result<BTreeMap<(NodeId, ShardId), Restrata>, SimError> {
         let replicas = self.up.iter().flat_map(|(id, store)| {
             store
@@ -908,8 +909,10 @@ impl Cluster {
         for (id, replica) in replicas {
             let last = (0..RESTRATA_STEPS)
                 .try_fold(Restrata::Going, |last, _| match last {
-                    Restrata::Going => replica.restrata(paged),
-                    settled @ (Restrata::Settled | Restrata::Unpaged | _) => Ok(settled),
+                    Restrata::Going => replica.restrata(paged, room),
+                    settled @ (Restrata::Settled | Restrata::Unpaged | Restrata::Unsettled | _) => {
+                        Ok(settled)
+                    }
                 })
                 .map_err(|source| SimError::Replica { node: id, source })?;
             let _again: Option<Restrata> = placed.insert((id, replica.shard_id()), last);
