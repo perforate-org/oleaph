@@ -298,7 +298,7 @@ Nested Loop
         Beside: person
         Edges: 1..
         Path Mode: TRAIL
-        Path Search: SHORTEST 2
+        Shortest: 2 paths
         Edge Filter: (knows.since > 3) AND (knows.near.age < knows.far.age)
 
 SELECT a, b FROM GRAPH_TABLE (MATCH ALL SHORTEST (p:person)-[k:knows]->*(q:person) COLUMNS (p.id AS a, q.id AS b))
@@ -309,7 +309,7 @@ Nested Loop
         Direction: Forward
         Beside: person
         Edges: 0..
-        Path Search: SHORTEST 1 GROUP
+        Shortest: all
 
 SELECT a, b FROM GRAPH_TABLE (MATCH SIMPLE (p:person)-[k:knows]->{2,3}(q)-[l:knows]->(r) COLUMNS (p.id AS a, r.id AS b))
 Nested Loop

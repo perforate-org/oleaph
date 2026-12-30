@@ -2,6 +2,7 @@
 //! replicas.
 
 mod hold;
+mod log;
 mod route;
 mod run;
 mod search;
@@ -9,6 +10,7 @@ mod tell;
 
 pub(crate) use self::hold::shared;
 pub use self::hold::{Holding, Offer};
+pub use self::log::{Asker, Logging};
 pub use self::route::Routing;
 pub use self::run::Running;
 pub(crate) use self::run::ran;

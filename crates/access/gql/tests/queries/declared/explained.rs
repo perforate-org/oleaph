@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use leaph_gql::Value;
+use oleaph_gql::Text;
 
 use crate::graph::asked::Asked;
 
@@ -35,6 +36,43 @@ fn a_query_is_explained_as_a_tree() {
     });
     let wrong: Vec<String> = wrong.collect();
     assert!(wrong.is_empty(), "plans.txt:\n{}", wrong.join("\n\n"));
+}
+
+#[test]
+fn what_only_gql_says_of_a_graph_is_explained_too() {
+    let asked = asked();
+    let two = "MATCH (a:person {id: 1}), (b:person {id: 2})";
+    let explained = |rest: &str| {
+        let text = format!("{two} {rest}");
+        asked.explained_as(&Text::gql(&text), &BTreeMap::new())
+    };
+    for (which, edges, shortest) in [
+        ("ANY SHORTEST (a)-[:knows]->*(b)", "0..", "one"),
+        ("ALL SHORTEST (a)-[:knows]->{1,3}(b)", "1..3", "all"),
+        ("SHORTEST 2 (a)-[:knows]->{0,4}(b)", "0..4", "2 paths"),
+        (
+            "SHORTEST 3 GROUPS (a)-[:knows]->{2,4}(b)",
+            "2..4",
+            "3 lengths",
+        ),
+    ] {
+        let told = explained(&format!("MATCH p = {which} RETURN p"));
+        let hop = format!("Edges: {edges}\n        Shortest: {shortest}");
+        assert!(told.contains(&hop), "{which}\n{told}");
+    }
+    let merged = explained("CALL merge_nodes(a, b)");
+    assert!(
+        merged.starts_with("Merge Nodes on person, person_1\n"),
+        "{merged}"
+    );
+    let refused = explained(
+        "OPTIONAL MATCH p = ANY SHORTEST (b)-[:knows]->*(a) CALL refuse_cycle(p) \
+         INSERT (a)-[:knows]->(b)",
+    );
+    assert!(
+        refused.contains("Refused If: knows.path IS NOT NULL"),
+        "{refused}"
+    );
 }
 
 #[test]

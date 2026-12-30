@@ -18,7 +18,7 @@ use oleaph_codec::put_bytes;
 use oleaph_data::Format;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_jobs::{Grant, Issuer, Publisher, Source};
-use oleaph_meta::{Enrolment, Installing, Space, Unreadable};
+use oleaph_meta::{Enrolment, Installing, Misfit, Space};
 use oleaph_objects::Memory;
 use oleaph_storage::{Digest, Lacked, Manifest, Unadmitted};
 use parking_lot::Mutex;
@@ -429,9 +429,9 @@ async fn a_job_learns_what_came_of_its_version() {
         (Ok(Installing::Unadmitted(founding, unfit)), 422, "no app"),
         (Ok(Installing::Unkept(founding)), 409, "no such app"),
         (
-            Ok(Installing::Unreadable(
+            Ok(Installing::Misfit(
                 founding,
-                Unreadable::new(Format::new(2)),
+                Misfit::Unreadable(Format::new(2)),
             )),
             409,
             "the format 2",

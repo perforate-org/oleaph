@@ -19,7 +19,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use glev_general_router::{OperationCard, ParameterSpec, extract_slots};
-use glev_student::{HybridError, frozen_hybrid};
 use oleaph_client::Routed;
 use oleaph_infer::Embedder;
 use oleaph_storage::{Access, Digest, Kind};
@@ -66,18 +65,6 @@ const fn type_of(kind: Kind) -> &'static str {
     }
 }
 
-/// Why the router could not be made: its models did not load.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unloaded(HybridError);
-
-impl std::fmt::Display for Unloaded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "the router's models did not load: {}", self.0)
-    }
-}
-
-impl std::error::Error for Unloaded {}
-
 /// Routes questions among the cards of the apps installed where they are
 /// asked.
 #[derive(Debug)]
@@ -87,16 +74,11 @@ pub struct Router {
 }
 
 impl Router {
-    /// The router that judges with the hybrid that ships with glev, its
-    /// models checked as they load.
-    ///
-    /// # Errors
-    ///
-    /// When a model that ships with glev does not check out.
-    pub fn new() -> Result<Self, Unloaded> {
-        frozen_hybrid()
-            .map(|hybrid| Self::judging(judge::Judge::Glev(hybrid)))
-            .map_err(Unloaded)
+    /// The router that judges with the hybrid that ships with glev, whose
+    /// models are loaded once a question needs them.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::judging(judge::Judge::Glev)
     }
 
     /// The router that judges with `model`: a card answers a question that
@@ -154,6 +136,12 @@ impl Router {
         };
         let extraction = extract_slots(question, &operation(chosen));
         args::fill(chosen, &extraction, question)
+    }
+}
+
+impl Default for Router {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

@@ -30,7 +30,7 @@ const SHOP: &[u8] = include_bytes!(concat!(
 ));
 
 /// A shard that has both apps.
-fn cluster() -> Cluster {
+pub(super) fn cluster() -> Cluster {
     let wasm = Arc::new(Wasm::new(Limits::default()).unwrap());
     let _already = oleaph_storage::interpret_with(Language::Wasm, wasm);
     let cluster = Cluster::new();

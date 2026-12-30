@@ -9,7 +9,8 @@
 
 use oleaph_data::Format;
 
-use crate::command::install::{AppName, Install, Start};
+use crate::command::app::AppName;
+use crate::command::install::{Install, Start};
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::Spans;
@@ -82,7 +83,8 @@ pub(super) fn begun_by<'install>(
     install: &'install Install,
     held: Option<&Spans>,
 ) -> Option<&'install AppName> {
-    let app = if let Install::App { app, .. } = install {
+    let given = install.version().filter(|(_, _, debut)| debut.is_live());
+    let app = if let Some((app, _, _)) = given {
         app
     } else if let Install::Setup { app, editions, .. } = install
         && matches!(editions.start(), Start::Starting(_))

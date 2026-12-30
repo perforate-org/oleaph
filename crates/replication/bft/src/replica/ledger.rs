@@ -13,9 +13,9 @@ use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Decision, Fielded, FieldedState, KvState, Lacked,
-    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request,
-    SpaceId, Span, Tried, TxnId, Version,
+    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, LogEntry,
+    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Request, SpaceId, Span,
+    Tried, TxnId, Version,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -41,7 +41,7 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    self, Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -51,13 +51,14 @@ use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, 
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{AmendmentCertificate, Taking, Terms};
 use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
-use crate::committee::{Committee, Endorsement, Vouchers};
+use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod brought;
 mod course;
 mod group;
 mod parting;
@@ -459,6 +460,7 @@ impl Ledger {
             self.touched.import(id);
         }
         self.callers.sit(vouchers, self.receipts.now());
+        self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
@@ -583,6 +585,26 @@ impl Ledger {
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(self)
+    }
+
+    /// Gives the new versions of apps to more people, to everybody or to
+    /// nobody any more, as the members of `committee` have it.
+    fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
+        let now = moment(self.receipts.now());
+        let installs = self.apps.roll(self.state.kv(), committee, now);
+        if installs.is_empty() {
+            return Ok(());
+        }
+        for install in installs {
+            let _applied: Option<Applied> = self.write(Command::Install(install))?;
+        }
+        self.apps.installed(self.state.kv());
+        Ok(())
+    }
+
+    /// The last version of each app that some people got before everybody did.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        self.apps.rollouts()
     }
 
     /// Hands `outcalled` to the handler that awaits it, here, or has the
@@ -971,12 +993,6 @@ impl Ledger {
         (self.height, self.state, self.apps)
     }
 
-    /// What it keeps for its apps.
-    #[cfg(test)]
-    pub(super) const fn apps(&self) -> &Apps {
-        &self.apps
-    }
-
     /// The state it holds, its keys and its graph.
     pub(crate) const fn state(&self) -> &FieldedShard {
         &self.state
@@ -1283,11 +1299,24 @@ impl Ledger {
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                self.answered(answer, by, vouchers)
+                let on = (self.state.kv(), vouchers, self.receipts.now());
+                brought::answered(&mut self.apps, (answer, by), on)
+            }
+            Order::Report(report, by) => {
+                self.write_gathered()?;
+                brought::reported(&mut self.apps, (report, by), vouchers)
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
+            }
+            Order::Seen(sighting, by) => {
+                let on = (vouchers, self.receipts.now());
+                brought::saw(&mut self.apps, (sighting, by), on)
+            }
+            Order::Deliver(delivery) => {
+                self.write_gathered()?;
+                self.place(delivery, vouchers)?
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1479,26 +1508,17 @@ impl Ledger {
         self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
-    /// Whether `asked` aborts, at its primary here, a transaction across
-    /// shards whose deadline passed, or which is decided already: whoever
-    /// runs into its locks may, so that none holds them for good once its
-    /// coordinator is gone.
+    /// Whether `asked` only [ends](grounds::frees) a transaction across shards
+    /// whose locks nobody else is to let go.
     fn resolves(&self, asked: &Asked) -> bool {
         if self.commands != Commands::KeyValue {
             return false;
         }
-        let Some(decide) = asked.decides() else {
-            return false;
-        };
-        let (here, kv) = (self.state.shard(), self.state.kv());
-        let primary = decide.primary();
-        let at_primary = here.space() == primary.space() && here.keys().contains(primary.key());
         let now = moment(self.receipts.now());
-        let expired = kv
-            .prepared(decide.id())
-            .is_some_and(|prepared| prepared.deadline().has_passed(now));
-        let decided = kv.decided(decide.id()).is_some();
-        decide.decision() == Decision::Abort && at_primary && (expired || decided)
+        let on = (self.state.shard(), self.state.kv());
+        asked
+            .decides()
+            .is_some_and(|decide| grounds::frees(on, decide, now))
     }
 
     /// What becomes of the command `wanted` of an ingress that asks `asked`,
@@ -1549,7 +1569,11 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let whole = match self.apps.read(command, self.receipts.now()) {
+        let whole = match self.apps.read(
+            self.state.kv(),
+            command,
+            (self.trust.callers(), self.receipts.now()),
+        ) {
             Ok(command) => command,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1577,19 +1601,16 @@ impl Ledger {
         Ok(Settled::Applied(applied))
     }
 
-    /// What becomes of `answer`, which a member of the committee of
-    /// `vouchers` gives to a request of an app, if `by` signs it.
-    fn answered(&mut self, answer: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Settled {
-        let statement = apps::statement(answer, vouchers.domain());
-        let member = by.signer();
-        let signed = vouchers.committee();
-        if let Err(rejection) = signed.check(member, &statement, by.signature()) {
-            return Settled::Refused(rejection);
-        }
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        self.apps
-            .answered(on, member, answer)
-            .map_or_else(Settled::Disallowed, |()| Settled::Answered)
+    /// What becomes of `delivery`, a step in putting a version of an app.
+    fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
+        let on = (vouchers, self.receipts.now());
+        let version = match brought::version(&mut self.apps, delivery, on) {
+            Ok(version) => version,
+            Err(settled) => return Ok(settled),
+        };
+        let applied = self.write(version)?;
+        self.apps.installed(self.state.kv());
+        Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
     /// What becomes of `carried`, a proof from another shard: messages for
@@ -1920,6 +1941,11 @@ impl Ledger {
             .transpose()
             .map_err(Disallowed::new)?;
         self.commands.shows(self.kv(), guest, spans)
+    }
+
+    /// What it keeps for its apps.
+    pub(crate) const fn apps(&self) -> &Apps {
+        &self.apps
     }
 
     /// Which of `parts`, those of the next version of `app` in their order,

@@ -12,8 +12,9 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::{Cohort, Person, Share};
+use oleaph_data::Format;
 
-use super::AppName;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Release, Writing};
 
 /// The bytes of a version's digest that name it.
@@ -179,20 +180,42 @@ pub enum Debut {
     Live,
     /// It is kept beside the one the app runs, to be tried.
     Trial,
+    /// It is the one the app runs from now on, also when it cannot write this
+    /// format, which the app wrote until now: none of before runs again then.
+    Leaving(Format),
 }
 
 /// The tag of [`Debut::Live`].
 const LIVE: u8 = 0;
 /// The tag of [`Debut::Trial`].
 const TRIAL: u8 = 1;
+/// The tag of [`Debut::Leaving`].
+const LEAVING: u8 = 2;
 
 impl Debut {
-    /// Appends its tag.
+    /// Whether the app runs it from now on.
+    #[must_use]
+    pub const fn is_live(self) -> bool {
+        matches!(self, Self::Live | Self::Leaving(_))
+    }
+
+    /// Whether an app that wrote `format` until now may go on to a version that
+    /// cannot write that.
+    #[must_use]
+    pub fn leaves(self, format: Format) -> bool {
+        self == Self::Leaving(format)
+    }
+
+    /// Appends its tag, and the format that it leaves.
     pub fn encode(self, out: &mut Vec<u8>) {
-        out.push(match self {
-            Self::Live => LIVE,
-            Self::Trial => TRIAL,
-        });
+        match self {
+            Self::Live => out.push(LIVE),
+            Self::Trial => out.push(TRIAL),
+            Self::Leaving(format) => {
+                out.push(LEAVING);
+                out.extend_from_slice(&format.get().to_le_bytes());
+            }
+        }
     }
 
     /// Reads what [`Debut::encode`] wrote off the front of `reader`.
@@ -204,6 +227,7 @@ impl Debut {
         match reader.read::<u8>()? {
             LIVE => Ok(Self::Live),
             TRIAL => Ok(Self::Trial),
+            LEAVING => Ok(Self::Leaving(Format::new(reader.read()?))),
             other => Err(DecodeError::Tag(other)),
         }
     }
@@ -449,7 +473,7 @@ impl Editions {
     /// ran before. A candidate is one no more once another runs.
     pub fn take(&mut self, digest: Digest, debut: Debut) {
         match debut {
-            Debut::Live => self.run(digest),
+            Debut::Live | Debut::Leaving(_) => self.run(digest),
             Debut::Trial if self.all().any(|kept| kept == digest) => {}
             Debut::Trial => self.try_first(digest),
         }

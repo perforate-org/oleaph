@@ -289,6 +289,11 @@ fn nests_change(step: &mut Step) -> bool {
     changes_within(step)
 }
 
+/// Whether `op`, which the planner takes for one that reads, changes the graph.
+pub(crate) fn changes(op: &PlanOp) -> bool {
+    change::is_call(op)
+}
+
 /// Whether a list of steps within `step` changes anything.
 fn changes_within(step: &mut Step) -> bool {
     let mut within = step.within().into_iter().flatten();
@@ -311,6 +316,8 @@ struct Expansion<'q> {
     src: &'q str,
     edge: Option<&'q str>,
     dst: &'q str,
+    /// Where that is, if a search has it already.
+    met: Option<Slot>,
     direction: EdgeDirection,
     label: Option<&'q EdgeLabelRef>,
     label_expr: Option<&'q LabelExpr>,
@@ -409,7 +416,7 @@ impl<'q> Lower<'q> {
                     steps.push(Step::Let(scope.bind(&binding.variable), value));
                 }
             }
-            PlanOp::CallProcedure { .. } => steps.extend(self.draws().steps(op, scope)?),
+            PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => steps.push(walking::trail(edges, scope)),
             PlanOp::DistinctNodes { .. } => steps.extend(walking::apart(op, scope)?),
@@ -490,6 +497,21 @@ impl<'q> Lower<'q> {
         Ok(())
     }
 
+    /// Calls the procedure that `op` names.
+    fn call(
+        &mut self,
+        op: &PlanOp,
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        if change::is_call(op) && matches!(self.purpose, Purpose::Change(_)) {
+            scope.close(steps);
+            return change::call(&mut self.terms, op, scope, steps);
+        }
+        steps.extend(self.draws().steps(op, scope)?);
+        Ok(())
+    }
+
     /// The rows before a set operation and those of `right`, which begins
     /// in the second scope of `scopes` where the rows before end in the
     /// first.
@@ -531,6 +553,7 @@ impl<'q> Lower<'q> {
             src: &edge.src,
             edge: Some(&edge.variable),
             dst: &edge.dst,
+            met: None,
             direction: edge.direction,
             label: edge.label.as_ref(),
             label_expr: edge.label_expr.as_ref(),
@@ -683,6 +706,7 @@ impl<'q> Lower<'q> {
                 src,
                 edge: emit_edge_binding.then_some(edge.as_ref()),
                 dst,
+                met: None,
                 direction: *direction,
                 label: label.as_ref(),
                 label_expr: label_expr.as_ref(),
@@ -702,12 +726,9 @@ impl<'q> Lower<'q> {
         }
     }
 
-    /// The hop `expansion`.
-    fn hop(&mut self, expansion: &Expansion<'_>, scope: &mut Scope) -> Result<Hop, Refused> {
-        let from = scope
-            .slot(expansion.src)
-            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
-        let taken = match (expansion.label, expansion.label_expr) {
+    /// The edges that a hop takes that names `label`, or wants `labels`.
+    fn taken(&mut self, label: Option<&EdgeLabelRef>, labels: Option<&LabelExpr>) -> Taken {
+        match (label, labels) {
             (Some(label), _) => match self.terms.label(label) {
                 Labels::Is(_, Some(label)) => Taken::Of(label),
                 // A name comes to nothing but `Is`.
@@ -719,7 +740,15 @@ impl<'q> Lower<'q> {
             },
             (None, Some(labels)) => Taken::Fitting(self.terms.labels(labels)),
             (None, None) => Taken::Fitting(Labels::Any),
-        };
+        }
+    }
+
+    /// The hop `expansion`.
+    fn hop(&mut self, expansion: &Expansion<'_>, scope: &mut Scope) -> Result<Hop, Refused> {
+        let from = scope
+            .slot(expansion.src)
+            .ok_or_else(|| Refused::Unbound(expansion.src.to_owned()))?;
+        let taken = self.taken(expansion.label, expansion.label_expr);
         // The hop's own names are bound only after the one it sets out from
         // is read, and the edge first: `(a)-[a]->(b)` is refused before.
         let before = scope.clone();
@@ -730,7 +759,7 @@ impl<'q> Lower<'q> {
         };
         Ok(Hop {
             from,
-            to: scope.land(expansion.dst),
+            to: (expansion.met).map_or_else(|| scope.land(expansion.dst), Landing::Meet),
             edge,
             along: along(expansion.direction),
             taken,

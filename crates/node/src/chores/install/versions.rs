@@ -5,7 +5,7 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oleaph_meta::{Rolling, Rollout, SpaceName, Steering};
-use oleaph_rollout::Evidence;
+use oleaph_rollout::{Evidence, Underway};
 use oleaph_storage::{AppName, Deadline, Digest, Edition, Editions, Install, Others, Share};
 
 use super::Unrecorded;
@@ -69,13 +69,12 @@ fn rolled(
     };
     match rolling {
         Rolling::Underway(_, rollout) => Ok(going(app, &rollout, now())),
-        Rolling::Settled(_, version) => {
-            Ok(format!("ok: everybody gets version {version} of {app}"))
-        }
+        Rolling::Settled(_, version) => Ok(settled(app, version)),
         Rolling::Overtaken(_) => Err(Unrecorded::Moved(of().1)),
         Rolling::Unkept(_) => Err(Unrecorded::Unkept(of().0)),
         Rolling::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(of().0)),
-        Rolling::Unrecorded(_) => Err(Unrecorded::Hurried(of().0)),
+        Rolling::Unrecorded(_) => Err(Unrecorded::Chartered(of().0)),
+        Rolling::Misfit(_, misfit) => Err(Unrecorded::Misfit(misfit)),
         Rolling::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
@@ -85,7 +84,7 @@ fn rolled(
 /// brings or switches to, for whoever asked for it to know.
 #[must_use]
 pub(crate) fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+    let (app, digest) = if let Some((app, body, _)) = install.version() {
         (app, Digest::component(body))
     } else if let Install::Switch { app, digest } = install {
         (app, *digest)
@@ -105,7 +104,8 @@ pub(crate) fn listed(kept: &Editions) -> String {
         .join("\n")
 }
 
-fn now() -> Deadline {
+/// The moment, by this machine's clock.
+pub(crate) fn now() -> Deadline {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     let nanos = u64::try_from(since.unwrap_or_default().as_nanos());
     Deadline::from_nanos(nanos.unwrap_or(u64::MAX))
@@ -113,20 +113,35 @@ fn now() -> Deadline {
 
 /// How far the version of `app` is that `rollout` tells of, at `now`.
 fn going(app: &AppName, rollout: &Rollout, now: Deadline) -> String {
-    let underway = rollout.underway();
+    let versions = (rollout.version(), rollout.live());
+    let way = on_its_way(app, versions, rollout.underway(), now);
+    format!("{way}\n{}", seen(rollout))
+}
+
+/// Who gets the first of two versions of `app` at `now`, and who the other, and
+/// when that changes, by how far it is `underway`.
+pub(crate) fn on_its_way(
+    app: &AppName,
+    (version, live): (Edition, Edition),
+    underway: &Underway,
+    now: Deadline,
+) -> String {
     let (share, next) = (underway.step().share(), underway.told(now));
-    let (version, live) = (rollout.version(), rollout.live());
-    let seen = seen(rollout);
     if share == Share::NOBODY {
         return format!(
             "ok: nobody gets version {version} of {app} yet, everybody {live}: \
-             it is tried in the shadow\n{next}\n{seen}"
+             it is tried in the shadow\n{next}"
         );
     }
     format!(
         "ok: {share} of the people get version {version} of {app}, the others {live}\n\
-         {next}\n{seen}"
+         {next}"
     )
+}
+
+/// That everybody gets `version` of `app`.
+pub(crate) fn settled(app: &AppName, version: Edition) -> String {
+    format!("ok: everybody gets version {version} of {app}")
 }
 
 /// Whom the version that `rollout` tells of failed, and whom the one before,
@@ -181,7 +196,7 @@ mod tests {
             (Some(Rolling::Overtaken(founding)), "shop has moved on"),
             (Some(Rolling::Unkept(founding)), "default has no such app"),
             (Some(Rolling::Uncontrolled(founding)), "controller"),
-            (Some(Rolling::Unrecorded(founding)), "at once"),
+            (Some(Rolling::Unrecorded(founding)), "its controllers'"),
             (Some(Rolling::Unknown(nowhere)), "nowhere"),
         ] {
             let said = rolled(of, rolling).unwrap_err().to_string();

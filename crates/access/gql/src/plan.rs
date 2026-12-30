@@ -193,6 +193,19 @@ impl Along {
             Self::Either | Self::Neither => self,
         }
     }
+
+    /// The ways to take an edge between `ends`: the one that each sets out from
+    /// and the one that it leads to. A loop is taken once.
+    pub(crate) fn ways<V: Copy + PartialEq>(self, ends: (V, V)) -> impl Iterator<Item = (V, V)> {
+        let (from, to) = ends;
+        let ways = match self {
+            Self::Out => [Some((from, to)), None],
+            Self::In => [None, Some((to, from))],
+            Self::Either => [Some((from, to)), (to != from).then_some((to, from))],
+            Self::Neither => [None, None],
+        };
+        ways.into_iter().flatten()
+    }
 }
 
 /// Which edges a hop takes.
@@ -309,7 +322,24 @@ pub(crate) struct Walks {
     pub walk: Option<Slot>,
 }
 
+impl Reach {
+    /// What it says of walks, if it takes some.
+    pub(crate) fn walks(&self) -> Option<&Walks> {
+        match self {
+            Self::One => None,
+            Self::Many(walks) => Some(walks),
+        }
+    }
+}
+
 impl Walks {
+    /// Whether they are simply the shortest that there are, which can be looked
+    /// for from both ends: such a one comes to nothing twice but where it began.
+    pub(crate) const fn are_shortest(&self) -> bool {
+        let is_first = matches!(self.chosen, Chosen::Paths(1) | Chosen::Lengths(1));
+        is_first && self.least <= 1 && self.asked.is_empty()
+    }
+
     /// The places that it reads of a row for what it asks of an edge.
     pub(crate) fn reads(&self) -> BTreeSet<Slot> {
         let mut read = BTreeSet::new();
@@ -946,7 +976,7 @@ impl Step {
             | Self::Page(hop, ..) => {
                 let mut places = vec![hop.from, landed(hop.to)];
                 places.extend(hop.edge.map(landed).into_iter().chain(hop.toward));
-                if let Reach::Many(walks) = &hop.reach {
+                if let Some(walks) = hop.reach.walks() {
                     places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
                     places.extend(walks.asked.iter().flat_map(Asked::places));
                 }
@@ -1010,7 +1040,8 @@ mod tests {
     use super::change::Drawing;
 
     use super::{
-        Around, Beside, Branch, Fixpoint, Leading, Listed, Repeats, Slot, Step, Unmatched,
+        Along, Around, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
+        Reach, Repeats, Slot, Step, Taken, Told, Unmatched, Walks,
     };
 
     /// What makes a step of the steps of its two parts.
@@ -1068,6 +1099,34 @@ mod tests {
             assert!(of([Vec::new(), drawing()]).draws());
             assert!(!of([Vec::new(), Vec::new()]).draws());
         }
+    }
+
+    #[test]
+    fn the_places_of_a_hop_are_those_of_its_walks_too() {
+        let walks = Walks {
+            least: 0,
+            most: None,
+            once: Once::Edges,
+            chosen: Chosen::All,
+            asked: Vec::new(),
+            told: Told::Each,
+            near: Some(Slot(2)),
+            far: Some(Slot(3)),
+            walk: Some(Slot(4)),
+        };
+        let hop = |reach| Hop {
+            from: Slot(0),
+            to: Landing::Meet(Slot(1)),
+            edge: None,
+            along: Along::Out,
+            taken: Taken::None,
+            reach,
+            toward: None,
+            closing: Vec::new(),
+        };
+        let places = |reach| Step::Hop(hop(reach)).places().len();
+        assert_eq!(places(Reach::One), 2);
+        assert_eq!(places(Reach::Many(Box::new(walks))), 5);
     }
 
     #[test]

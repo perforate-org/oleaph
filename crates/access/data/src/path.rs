@@ -68,6 +68,8 @@ pub enum Standard {
     Journal,
     /// A queue: values that leave in the order they came.
     Queue,
+    /// A limit: when it was last taken of.
+    Limit,
 }
 
 impl Standard {
@@ -80,6 +82,7 @@ impl Standard {
             Self::Volume => 0x13,
             Self::Journal => 0x14,
             Self::Queue => 0x15,
+            Self::Limit => 0x16,
         }
     }
 }
