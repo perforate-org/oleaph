@@ -528,7 +528,7 @@ mod tests {
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
+    use oleaph_storage::{Abort, Deadline, Settling, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
     use super::untold::Untold;
