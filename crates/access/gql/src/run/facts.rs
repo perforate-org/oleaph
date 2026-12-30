@@ -1,6 +1,7 @@
 //! What a query has read of the graph so far, all as of one moment, so that
 //! nothing is read twice.
 
+pub(crate) mod afar;
 mod beside;
 pub(crate) mod changed;
 pub(crate) mod claims;
@@ -24,6 +25,7 @@ use oleaph_graph::{
     Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
 };
 
+use self::afar::Afar;
 use self::beside::Beside;
 use self::changed::{Changed, Changes, Keeping, is_new};
 use self::claims::{Claimed, Claims, Holding};
@@ -87,6 +89,8 @@ pub(crate) struct Facts {
     lore: Option<Arc<dyn Lore>>,
     /// What is known of the graph at another time, if the query looks at two.
     beside: Beside<Self>,
+    /// What other parts of the graph told of theirs.
+    afar: Arc<Afar>,
     /// What the query did.
     deeds: Deeds,
 }
@@ -145,6 +149,16 @@ impl Facts {
     /// These, for a query whose parameters have the values `given`.
     pub(super) fn for_given(self, given: Given) -> Self {
         Self { given, ..self }
+    }
+
+    /// These, and what is known `afar`.
+    pub(super) fn with_afar(self, afar: Arc<Afar>) -> Self {
+        Self { afar, ..self }
+    }
+
+    /// What other parts of the graph told of theirs.
+    pub(super) fn afar(&self) -> &Afar {
+        &self.afar
     }
 
     /// The value of the query's parameter `name`.
