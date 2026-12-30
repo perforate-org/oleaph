@@ -10,10 +10,10 @@ use super::{Carried, Incoming, Letter, Letters, Unbrought, run};
 use crate::fixture::{Tick, committee, vouchers};
 use crate::order::Conveyance;
 use crate::order::Order;
+use crate::replica::Parted;
 use crate::replica::certified::{Certified, Claim};
 use crate::replica::feeds::Feeds;
 use crate::replica::ledger::{Ledger, Settled, reunite};
-use crate::replica::listing::Parted;
 use crate::replica::rules::apps::Turn;
 use crate::replica::rules::fixture::{
     apply, controlling, peer, proving, seated, shop, side, sided, signed_for, vouched,
