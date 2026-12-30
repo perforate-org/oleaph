@@ -435,6 +435,7 @@ mod tests {
                 | Call::Query(_)
                 | Call::Face(_)
                 | Call::Editions(_)
+                | Call::Rollout(_)
                 | Call::Readiness(_)
                 | Call::Parting(_)
                 | Call::Run(_)
@@ -1049,13 +1050,30 @@ mod tests {
     }
 
     #[test]
+    fn a_client_asked_for_every_shard_of_a_bft_space_finds_it_again() {
+        let split_client = split_since();
+        let spans = |client: &Client<Members, Now>, space| {
+            let spanning = client.refresh_of(space).now_or_never().unwrap()?;
+            Some(spanning.iter().map(Shard::id).collect::<Vec<_>>())
+        };
+        let ledger = SpaceId::new(5);
+        let known = Shard::whole(ledger, SPLIT);
+        assert_eq!(split_client.shards().last(), Some(&known), "before");
+        assert_eq!(spans(&split_client, ledger), Some(vec![SPLIT, RIGHT]));
+        assert_eq!(spans(&split_client, SpaceId::new(6)), None);
+        let mut silent = split_since();
+        silent.reach = Members::default();
+        assert_eq!(spans(&silent, ledger), None, "it may have split since");
+    }
+
+    #[test]
     fn a_client_finds_a_bft_space_again_once_a_shard_of_it_split() {
         let split_client = split_since();
         let (shard, right) = (SPLIT, RIGHT);
         let ledger = SpaceId::new(5);
         assert_eq!(split_client.locate(ledger, b"z"), Some(shard), "before");
         let told = split_client.refresh_of(ledger).now_or_never().unwrap();
-        let told: Vec<_> = told.iter().map(Shard::id).collect();
+        let told: Vec<_> = told.iter().flatten().map(Shard::id).collect();
         assert_eq!(told, [shard, right], "found again");
         assert_eq!(split_client.locate(ledger, b"z"), Some(right), "after");
         assert_eq!(split_client.locate(ledger, b"a"), Some(shard), "the left");

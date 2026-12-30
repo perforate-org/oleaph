@@ -401,6 +401,8 @@ module rollout {
     stopped.keys().contains(ran[i].version.turn) implies
       ran[i].stamp < stopped.get(ran[i].version.turn))
 
+  //= docs/apps.md#who-gets-it
+  //# Whoever has it keeps it at the next step
   /// Whoever got a version from a shard gets no older one there, unless it
   /// was stopped: neither as more people get it, nor once everybody does.
   val steady: bool = ran.indices().forall(i => ran.indices().forall(j => or {

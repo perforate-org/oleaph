@@ -17,6 +17,7 @@ use crate::shards::{Error, Shards};
 
 mod readying;
 mod shipment;
+mod steering;
 
 use self::shipment::Shipment;
 
@@ -143,15 +144,14 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         // A shard that split meanwhile may have done so before it was told:
         // the shards are learned until none is new.
         loop {
-            let shards = self.listed(space).await;
+            let shards = self.shards_of(space).await?;
             let holder = area
                 .as_deref()
                 .and_then(|area| self.shards.locate(space, area));
             // The others let the app take calls at once, so that shard goes
             // first; and last, where the key went to another meanwhile.
             let first = holder.filter(|_| holder != set_up);
-            let mut untold = shards.into_iter().filter(|shard| !told.contains(shard));
-            let Some(shard) = first.or_else(|| untold.next()) else {
+            let Some(shard) = first.or_else(|| untold(&shards, &told)) else {
                 break;
             };
             match &mut shipment {
@@ -162,9 +162,6 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             if first.is_some() {
                 set_up = first;
             }
-        }
-        if told.is_empty() {
-            return Err(Error::Unmapped(space));
         }
         Ok(())
     }
@@ -188,6 +185,12 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         }
     }
 
+    /// Every shard of `space`, as learned afresh.
+    async fn shards_of(&self, space: SpaceId) -> Result<Vec<Shard>, Error> {
+        let shards = self.shards.refresh_of(space).await;
+        shards.ok_or(Error::Unmapped(space))
+    }
+
     /// The versions of `app` that each shard of `space` keeps which has it, and
     /// what that has left of the app's data in a format of before, as they tell.
     ///
@@ -201,21 +204,16 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
         let direct = Direct::new(self.shards);
         let mut kept = Vec::new();
-        for shard in self.listed(space).await {
-            let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        for shard in self.shards_of(space).await? {
+            let call = Call::Editions(app.clone());
+            let reply = direct.call(shard.id(), call).await?;
             if let Reply::Editions(editions, left) = reply {
-                kept.push((shard, *editions, left));
+                kept.push((shard.id(), *editions, left));
             } else if !matches!(reply, Reply::Refused(Abort::Uninstalled)) {
                 return Err(Error::of(reply));
             }
         }
         Ok(kept)
-    }
-
-    /// The shards of `space`, as learned afresh.
-    async fn listed(&self, space: SpaceId) -> Vec<ShardId> {
-        let shards = self.shards.refresh_of(space).await;
-        shards.iter().map(Shard::id).collect()
     }
 
     /// Has `shard` apply `install`, again when the client did not learn
@@ -329,4 +327,10 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             Some(other) => Err(Error::of(other)),
         }
     }
+}
+
+/// The first of `shards` that is not among those `told`.
+fn untold(shards: &[Shard], told: &BTreeSet<ShardId>) -> Option<ShardId> {
+    let mut shards = shards.iter().map(Shard::id);
+    shards.find(|shard| !told.contains(shard))
 }
