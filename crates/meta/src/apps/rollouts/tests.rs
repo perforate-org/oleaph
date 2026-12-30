@@ -133,7 +133,22 @@ fn does(meta: &Alone, text: &str, after: u64) -> Rolling {
     let by = (Installer::Operator, NOW.checked_add(after).unwrap());
     let steering = text.parse().unwrap();
     let done = steered(meta, (&space(), &shop()), &steering, by).now_or_never();
-    done.unwrap().unwrap()
+    let rolling = done.unwrap().unwrap();
+    // The shard's replicas read the same of their own.
+    if let Rolling::Underway(_, rollout) = &rolling {
+        assert_eq!(read(meta).as_slice(), std::slice::from_ref(rollout));
+    } else if matches!(rolling, Rolling::Settled(..)) {
+        assert_eq!(read(meta), []);
+    }
+    rolling
+}
+
+/// The version of the shop on its way that a replica of the meta shard reads
+/// of, if one is.
+fn read(meta: &Alone) -> Vec<Rollout> {
+    let (id, kept) = (Space::founding().id(), kept(meta));
+    let read = meta.read(|state| Rollout::read(state.kv(), (id, &shop()), &kept).unwrap());
+    read.now_or_never().unwrap().unwrap().into_iter().collect()
 }
 
 /// How it says that something is on its way: its turn, and the step it is at.

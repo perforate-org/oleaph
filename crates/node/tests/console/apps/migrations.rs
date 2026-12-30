@@ -29,7 +29,7 @@ fn version(dir: &std::path::Path, name: &str, (from, to): (&str, &str)) -> Strin
 
 /// The guest as it was before its data changed its format, which it does not
 /// say then.
-pub(super) fn unchanged(dir: &std::path::Path) -> String {
+pub(in super::super) fn unchanged(dir: &std::path::Path) -> String {
     let without = ("oleaph:migrations", "oleaph:unspecific");
     version(dir, "old.wasm", without)
 }

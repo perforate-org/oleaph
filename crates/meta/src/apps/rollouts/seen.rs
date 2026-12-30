@@ -110,6 +110,14 @@ impl Seen {
         }
     }
 
+    /// What `record` says of the version of `turn`: nothing yet, when it is of
+    /// another or there is none.
+    pub(super) fn of(record: Option<&[u8]>, turn: u64) -> std::result::Result<Self, DecodeError> {
+        let seen = record.map(Self::decode).transpose()?;
+        let seen = seen.filter(|seen| seen.failing.turn() == turn);
+        Ok(seen.unwrap_or_else(|| Self::new(turn)))
+    }
+
     /// Adds what one more replica saw.
     pub(super) fn join(&mut self, sighting: &Sighting) {
         self.failing.join(&sighting.failing);
@@ -178,9 +186,7 @@ pub(super) fn seen(
     turn: u64,
 ) -> Result<Seen> {
     let record = txn.get(&seen_key(space, app))?;
-    let seen = record.map(|record| Seen::decode(&record)).transpose()?;
-    let seen = seen.filter(|seen| seen.failing.turn() == turn);
-    Ok(seen.unwrap_or_else(|| Seen::new(turn)))
+    Ok(Seen::of(record.as_deref(), turn)?)
 }
 
 /// Records in `txn` what was `seen` of a version of an app.
@@ -193,6 +199,6 @@ pub(super) fn forget(txn: &mut impl Transaction, space: SpaceId, app: &AppName) 
     txn.delete(seen_key(space, app));
 }
 
-fn seen_key(space: SpaceId, app: &AppName) -> Vec<u8> {
+pub(super) fn seen_key(space: SpaceId, app: &AppName) -> Vec<u8> {
     crate::apps::named_key(SEEN, space, app)
 }
