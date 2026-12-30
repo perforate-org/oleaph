@@ -62,7 +62,7 @@ pub use command::install::{
     BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb, Debut,
     Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap, Install,
     Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Revision, Role,
-    Searchable, Shown, Sizes, Start, Unmade, Unpacked, Writers, is_label,
+    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::area::Installed;
 pub use command::kept::area::timers::Timer;

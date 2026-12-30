@@ -501,8 +501,8 @@ themselves.
 
 ## Give a new version to some people first
 
-In a `cft` space, a new version can be tried without anybody noticing, then go to a few people, then
-to more, and stop by itself when it fails too many of them:
+A new version can be tried without anybody noticing, then go to a few people, then to more, and stop
+by itself when it fails too many of them:
 
 ```toml
 [deploy.shop]
@@ -530,8 +530,8 @@ people failed so far: 1 with it, 9 with the other
 | `abort` | go back to the version before |
 | `begin <version> [<steps>]` | give some people a version that the space keeps, such as one that was tried |
 
-At the console it is `rollout <space> <app> …`. One version can be on its way at a time: another one
-takes its place.
+At the console of a `cft` space it is `rollout <space> <app> …`. One version can be on its way at a
+time: another one takes its place.
 
 ### In the shadow
 
@@ -556,6 +556,10 @@ way. The number decides who gets the new version. Whoever has it keeps it at the
 next version starts with other people. A client that keeps no cookies can send a name of its own in
 the header `oleaph-person`.
 
+A [signed request](../crates/access/http/js/README.md) in a `cft` space goes by the cookie too. In a
+`bft` space it goes by what the signature covers: the header, which `@oleaph/signer` sets from the
+page's cookie, or else who signed it.
+
 ### When it stops by itself
 
 A person counts as failed once the app answered them with a status of 500 or more, or with nothing
@@ -575,6 +579,20 @@ for an app with few users, look at it yourself. Errors that happen only in the b
 
 Going back changes the version alone. What the new version wrote stays, so keep it something that
 the old version can read.
+
+### In a `bft` space
+
+A controller signs the plan once, and the committees do the rest: no node and no operator can move a
+version on or back alone.
+
+- Each member judges by the people whom it answered itself, and by the requests that it tried in the
+  shadow. A shard takes a step, or goes back, once `f + 1` of its members say so.
+- Before a member speaks for the next step, it asks the committees of the space's other shards, and
+  believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
+- When one shard goes back, the others follow within seconds, also those that gave the version to
+  everybody already.
+- What a controller says, such as `next` or `abort`, goes to every shard in turn. Say it again if a
+  shard did not answer. `rollout` tells how far the hindmost shard is.
 
 ## Try a version, and go back
 

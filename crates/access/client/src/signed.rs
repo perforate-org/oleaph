@@ -405,6 +405,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
+        Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
         apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_)) => {
             told_of(replica, apps).await
         }
