@@ -87,6 +87,9 @@ below are covered so far.
 | good for one version and its files | Model: [`once`](../specs/publish/publish.qnt); Test: [`a_job_puts_its_version_once`](../crates/meta/src/apps/publications/tests.rs) |
 | A job is refused when the live version changed after the job looked, so a slow job does not undo a newer one or a rollback. | Model: [`meant`](../specs/publish/publish.qnt); Test: [`a_job_that_knew_of_fewer_changes_changes_nothing`](../crates/meta/src/apps/publications/tests.rs) |
 | The node keeps a file only if it is what its name says | Test: [`the_entrance_takes_no_file_that_is_not_what_it_says`](../crates/host/publish/src/tests/files.rs) |
+| reads the service's keys from the service | Test: [`a_key_counts_once_a_quorum_saw_it_lately`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
+| its version waits until a controller makes it live, which signs for exactly that version. | Test: [`a_job_puts_a_candidate_that_a_controller_makes_live`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
+| A quantum computer could forge the signature of such a service, so `live` is for | Test: [`a_shard_registers_only_whom_it_can_take_at_their_word`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs) |
 | lack `down` cannot, and is refused here. | Test: [`some_people_get_first_what_writes_the_format_of_the_others`](../crates/meta/src/apps/data/tests.rs) |
 | The data goes on to the new format once everybody has the new version. | Test: [`a_change_waits_for_the_version_that_some_people_get`](../crates/meta/src/apps/data/tests.rs) |
 | Once requests of 3 people do, the new version is taken back. | Test: [`one_that_fails_in_the_shadow_is_stopped_before_anybody_gets_it`](../crates/meta/src/apps/rollouts/tests.rs); Test: [`three_in_the_shadow_stop_one`](../crates/procedures/rollout/src/evidence.rs) |
@@ -120,6 +123,7 @@ below are covered so far.
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
+| with the values of the spans that it is in | Test: [`what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans`](../crates/procedures/wasm/src/tests/logs.rs) |
 | Saying something costs a call a unit of fuel for each byte. | Test: [`what_a_call_says_costs_it_fuel_for_each_byte`](../crates/procedures/wasm/src/tests/logs.rs) |
 | `oleaph logs` asks every node, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
 | `--follow` goes on with what comes. | Test: [`what_comes_later_is_shown_once`](../crates/node/src/client/watch/said.rs) |
@@ -552,7 +556,9 @@ below are covered so far.
 | Anyone may call the apps of a space over HTTP, at a node that has the directory's charter, and need not sign. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
 | An app reads and writes the keys of its own space only. | Test: [`an_app_of_an_area_reaches_no_key_outside_its_own`](../crates/storage/src/command/kept/running/tests/area.rs) |
 | A signed call that may write runs once, however often the request is sent. | Test: [`a_signed_request_is_to_the_space_by_its_name`](../crates/replication/bft/src/replica/rules/shared/housed.rs) |
-| When a space moves to another shard, its apps move with it. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs) |
+| When a space moves to another shard, its apps move with it, and so do their timers. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs); Test: [`a_space_takes_its_timers_along`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| A timer counts as stored until it fires, and firing it costs what a call does. | Test: [`a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run. | Test: [`a_timer_waits_for_the_share_of_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |

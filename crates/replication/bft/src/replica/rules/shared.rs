@@ -31,6 +31,7 @@ mod roll;
 mod standing;
 mod strain;
 mod tenant;
+pub(crate) mod timetable;
 mod trail;
 mod usage;
 

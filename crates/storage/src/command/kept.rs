@@ -15,7 +15,6 @@
 pub(crate) mod area;
 pub(crate) mod modules;
 mod outbox;
-pub(crate) mod receipts;
 mod received;
 pub(crate) mod rewriting;
 pub(crate) mod running;
@@ -34,9 +33,10 @@ use oleaph_cohort::Share;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
+use self::area::receipts::Receipts;
+use self::area::timers::Timers;
 use self::modules::{Held, Library, Modules};
 use self::outbox::Outbox;
-use self::receipts::Receipts;
 use self::received::Received;
 use self::rewriting::{Rewriting, Rewritings, Stopped};
 use self::running::leaving::Leaving;
@@ -266,7 +266,8 @@ impl Procedures {
     /// `touched` the graph, asks of the shard besides its writes, `writes`: the outcalls among
     /// `asked`, the body it carried, which the shard keeps beside its keys
     /// from now on, and that it ran, if it is to run once. Returns the
-    /// messages it publishes, which the shard does not keep.
+    /// messages it publishes, which the shard does not keep, and the timers it
+    /// sets, if keys of its area are to say so ([`Procedures::timers`]).
     ///
     /// # Errors
     ///
@@ -275,16 +276,17 @@ impl Procedures {
     /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's area,
-    /// [`Abort::Unanswerable`] when a call of no app, or of one of an
-    /// area, asks for outcalls or publishes, and [`Abort::Overposted`] when it
-    /// asks more of daemons than there is room for. Nothing changes then.
+    /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
+    /// publishes, or one of an area for more than timers, and
+    /// [`Abort::Overposted`] when it asks more of daemons than there is room
+    /// for. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
         call: &Call,
         (reply, writes, touched): (&Interpreted, &WriteBatch, &Touched),
         asked: Asked,
-    ) -> Result<Vec<Published>, Abort> {
+    ) -> Result<(Vec<Published>, Vec<Sent>), Abort> {
         if self.oversteps(call, writes) {
             return Err(Abort::Ungranted);
         }
@@ -302,20 +304,28 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        if (by_app.is_none() || self.area.is_some()) && !asked.is_empty() {
+        let is_kept = match (by_app, &self.area) {
+            (None, _) => asked.is_empty(),
+            (Some(_), Some(_)) => asked.is_for_timers(),
+            (Some(_), None) => true,
+        };
+        if !is_kept {
             return Err(Abort::Unanswerable);
         }
         self.outbox.admits(asked.outcalls())?;
         let (outcalls, published) = asked.into_parts();
-        if let Some(app) = by_app {
+        let sent = by_app.into_iter().flat_map(|app| {
+            let each = outcalls.iter().cloned();
+            each.map(|outcall| Sent::new(app.clone(), outcall).of_person(call.person()))
+        });
+        let timers = if self.area.is_some() {
+            sent.collect()
+        } else {
             let home = call.home();
-            let sent = outcalls.into_iter();
-            let sent = sent.map(|outcall| {
-                let by_call = Sent::new(app.clone(), outcall).of_person(call.person());
-                (home.clone(), by_call)
-            });
-            self.outbox.put((at, now), sent);
-        }
+            self.outbox
+                .put((at, now), sent.map(|one| (home.clone(), one)));
+            Vec::new()
+        };
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
             self.keep(digest, body);
         }
@@ -323,7 +333,13 @@ impl Procedures {
         if let Some(ran) = call.once(reply).filter(|_| self.area.is_none()) {
             self.note(ran, (at, now));
         }
-        Ok(published)
+        Ok((published, timers))
+    }
+
+    /// The timers that calls of the apps set, if they are an area's: its keys
+    /// say so.
+    pub(crate) fn timers(&self) -> Option<Timers<'_>> {
+        self.area.as_ref().map(Timers::of)
     }
 
     /// Which messages calls of the apps took, if they are an area's: its keys
