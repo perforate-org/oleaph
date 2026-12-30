@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::plan::access::{Clues, extent, labeled};
+use super::{Clues, extent, labeled};
 use crate::plan::early::mentions;
 use crate::plan::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 

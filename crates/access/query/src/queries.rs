@@ -15,8 +15,9 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Catalog, Defining, Fault, Heeded, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Sequence, Shape, Statement, SubGraph, Text, USER, Unfit, Value, numbered,
+    Answer, Catalog, Defining, Explained, Fault, Heeded, IndexChange, Occasion, Pace, Parsed,
+    Permission, Permitting, Query, Sequence, Shape, Statement, SubGraph, Text, USER, Unfit, Value,
+    numbered,
 };
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
@@ -378,6 +379,23 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// are.
     pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
         self.access.shape(space, parsed).await
+    }
+
+    /// How `text` with `parameters` is answered by what `space` declares now.
+    /// It is not asked: nothing is read or changed for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::gql`], for one that means nothing over the tables there
+    /// are, or declares some.
+    pub async fn explain(
+        &self,
+        space: SpaceId,
+        text: &Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Explained, Unanswered> {
+        let parsed = Parsed::of(text)?;
+        self.access.explain(space, (&parsed, parameters)).await
     }
 
     /// The sequence that `names` name, as [`Catalog::sequence_by`], of those

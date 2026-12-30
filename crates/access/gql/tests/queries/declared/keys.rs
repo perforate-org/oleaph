@@ -82,6 +82,18 @@ fn a_row_meets_another_by_all_of_a_key() {
 }
 
 #[test]
+fn a_key_that_all_rows_have_settles_the_other_columns() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE t (k INTEGER PRIMARY KEY, u INTEGER UNIQUE, v INTEGER)");
+    asked.changes("INSERT INTO t VALUES (1, 1, 7), (2, NULL, 8)");
+    asked.agrees(&[(
+        "SELECT v, count(*) FROM t GROUP BY k ORDER BY k",
+        "7 | 1 ; 8 | 1",
+    )]);
+    asked.change_fails("SELECT v, count(*) FROM t GROUP BY u", "GROUP BY");
+}
+
+#[test]
 fn a_key_is_called_as_said_or_after_its_columns() {
     let mut asked = Asked::default();
     asked.does(LINE);
@@ -291,7 +303,14 @@ fn a_column_of_texts_may_have_an_index_of_its_words() {
         "CREATE INDEX ON likes USING bm25 (why)",
         "the words of edges",
     );
-    asked.sql_fails("CREATE INDEX other ON p USING bm25 (says)", "words");
+    for of in ["(lower(says))", "(says) WHERE id > 1"] {
+        asked.sql_fails(
+            &format!("CREATE INDEX ON p USING bm25 {of}"),
+            "not supported",
+        );
+    }
+    asked.does("CREATE INDEX other ON p USING bm25 (says)");
+    asked.does("DROP INDEX other");
     asked.does("DROP INDEX words");
     asked.does("ALTER TABLE p DROP COLUMN name");
     assert_eq!(named(&asked), ["p_pkey", "p_says_idx"]);

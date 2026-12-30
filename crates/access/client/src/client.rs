@@ -221,9 +221,18 @@ impl Known {
         }
         #[cfg(feature = "bft")]
         if let Some(anchor) = self.anchors.get(&shard) {
-            return Some(anchor.standing().peers());
+            return Some(anchor.peers());
         }
         (!self.claimed.contains(&shard)).then_some(&self.peers)
+    }
+
+    /// The [keepers](Known::keepers) of every shard of `space`.
+    fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
+        let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        shards
+            .filter_map(|shard| self.keepers(shard.id()))
+            .flat_map(BTreeMap::clone)
+            .collect()
     }
 
     /// Whether a region meta's word on `space`, named `name`, counts:
@@ -271,7 +280,7 @@ impl Known {
         let mut everyone: BTreeMap<_, _> = self
             .anchors
             .values()
-            .flat_map(|anchor| anchor.standing().peers().clone())
+            .flat_map(|anchor| anchor.peers().clone())
             .collect();
         #[cfg(not(feature = "bft"))]
         let mut everyone = BTreeMap::new();
@@ -559,6 +568,14 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[must_use]
     pub fn peers(&self) -> BTreeMap<NodeId, Peer> {
         self.known.lock().peers.clone()
+    }
+
+    /// The nodes that may keep shards of `space`, and where each listens: the
+    /// members of its shards' committees, as this client believes them, or
+    /// every node of the cluster if it has none.
+    #[must_use]
+    pub fn keepers(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
+        self.known.lock().keepers_of(space)
     }
 
     /// Asks one node after another where the shards are and which
@@ -949,6 +966,18 @@ impl<R: Reach, T: Time> Client<R, T> {
     #[cfg(feature = "bft")]
     fn anchor(&self, shard: ShardId) -> Option<Anchor> {
         self.known.lock().anchors.get(&shard).cloned()
+    }
+
+    /// Whether the node beside this client keeps up with the committee of
+    /// `shard`, by what it showed lately.
+    #[cfg(feature = "bft")]
+    fn keeps_up(&self, shard: ShardId) -> bool {
+        let now = moment(self.time.now());
+        let known = self.known.lock();
+        known
+            .anchors
+            .get(&shard)
+            .is_some_and(|anchor| anchor.keeps_up(now))
     }
 
     /// Proofs of the keys of `registry` that each of `windows` asks for, all
@@ -1780,12 +1809,19 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     #[cfg(feature = "bft")]
     async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
         let (id, peer) = self.keeper(shard, self.beside?)?;
-        let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
-        let reply = self.ask_member(id, peer.clone(), &attested).await?;
-        let certified = proved::shown(reply)?;
-        let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
-        if !proved::is_fresh(&vouched, moment(self.time.now())) {
-            return None;
+        // What it showed for one read stands for those that follow, for as
+        // long as it would do for them.
+        if !self.keeps_up(shard) {
+            let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
+            let reply = self.ask_member(id, peer.clone(), &attested).await?;
+            let certified = proved::shown(reply)?;
+            let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
+            if !proved::is_fresh(&vouched, moment(self.time.now())) {
+                return None;
+            }
+            if let Some(anchor) = self.known.lock().anchors.get_mut(&shard) {
+                anchor.showed(vouched.time());
+            }
         }
         let begin = Request::Shard(shard, Call::Begin);
         let newest = self.ask_member(id, peer, &begin).await?;

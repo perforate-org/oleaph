@@ -27,33 +27,38 @@ mod row;
 mod run;
 mod spread;
 
-pub use catalog::bond::{Bond, Numbered};
 pub use catalog::by::{By, Direction, Nulls, Sorted, Unsorted};
 pub use catalog::columns::Laying;
-pub use catalog::index::entry::{Place, Seen, Sought, Stretch, Unordered, Upkeep};
+pub use catalog::index::entry::{Doubled, Place, Seen, Sought, Stretch, Upkeep};
+pub use catalog::index::part::{Extent as IndexExtent, Part as IndexPart, Unordered};
 pub use catalog::index::{
     Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
 pub use catalog::layout::Unlaid;
+pub use catalog::layout::{Bond, Numbered};
 pub use catalog::mark::Mark;
 pub use catalog::name::{BadName, Name};
 pub use catalog::permit::condition::{
     Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
 pub use catalog::permit::criterion::Criterion;
+pub use catalog::permit::recalled::Recall;
 pub use catalog::permit::rule::Fact;
 pub use catalog::permit::sub_graph::SubGraph;
 pub use catalog::permit::writable::Act;
 pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
+pub use catalog::source::Clause;
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
-pub use catalog::table::alteration::Alteration;
+pub use catalog::table::alteration::{Alteration, Moving};
 pub use catalog::table::comment::Subject;
-pub use catalog::table::condition::{Clause, Condition};
+pub use catalog::table::condition::Condition;
 pub use catalog::table::enumeration::Enumerated;
 pub use catalog::table::key::{Key, Rank};
 pub use catalog::table::preset::{Filling, Giving, Occasion, Uuids};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};
+pub use catalog::table::renaming::{recalls, unenumerated};
+pub use catalog::table::rules::{About, Blamed};
 pub use catalog::table::rules::{Breach, Why};
 pub use catalog::table::sequence::{Resume, Separate, Sequence, Unsequenced};
 pub use catalog::table::view::{Instead, Regard, Virtual};
@@ -67,10 +72,11 @@ pub use leaph_gql::value::uuid::Uuid;
 pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
+pub use parsed::defining::renames::Renaming;
 pub use parsed::defining::types::Relabelling;
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
 pub use parsed::explaining::Explaining;
-pub use parsed::indexing::{Dependents, IndexChange, Labeled, Otherwise, Wanted};
+pub use parsed::indexing::{Dependents, IndexChange, Key as IndexKey, Labeled, Otherwise, Wanted};
 pub use parsed::permitting::granting::{Granting, Whom};
 pub use parsed::permitting::{Permission, Permitting};
 pub use parsed::shape::{Asks, Shape};
@@ -89,6 +95,7 @@ pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
 pub use query::recalled::{Memory, Recalled};
+pub use query::statement::explained::{Explained, Telling};
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;
 pub use query::writer::{Ran, Writer};
@@ -96,11 +103,12 @@ pub use query::{Found, Query};
 pub use run::Broken;
 pub use run::batch::Effort;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
-pub use run::change::fill::{fill, fill_edges, numbered_edges};
+pub use run::change::fill::{fill, fill_edges, numbered_edges, places};
 pub use run::change::outline::Outline;
 pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Settled, Unkept};
 pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
+pub use run::facts::claims::Claimed;
 pub use run::fault::Fault;
 pub use run::graph::{
     Among, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf,

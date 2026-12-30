@@ -33,6 +33,8 @@ const EDGES: [(usize, &str, usize); 8] = [
 
 /// Queries, and their rows in the order of the text they come to.
 const ANSWERS: &[(&str, &str)] = &[
+    // It is asked for nothing.
+    ("MATCH (n:Person) FINISH", ""),
     // What to begin with.
     ("RETURN 1 + 2 AS three", "3"),
     ("MATCH (n) RETURN n.name", "Ada; Bob; Cyd; Dan; Oslo; Rome"),

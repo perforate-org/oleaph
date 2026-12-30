@@ -42,12 +42,13 @@ use crate::catalog::name::Name;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::sequence::Unsequenced;
 use crate::catalog::{Catalog, Named};
+use crate::plan::access::Reads;
+use crate::plan::access::seek::seek;
+use crate::plan::access::toward::toward;
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
 use crate::plan::ranked::ranked;
-use crate::plan::seek::seek;
-use crate::plan::seek::toward::toward;
 use crate::plan::told::Told;
 use crate::plan::{
     Along, Aside, Branch, Chosen, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot,
@@ -130,7 +131,7 @@ impl Lowered {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Purpose {
     /// What it finds. A plan that changes anything is refused.
-    Read,
+    Read(Ending),
     /// What it changes, and what it finds after that.
     Change(Ending),
 }
@@ -146,6 +147,16 @@ pub(crate) enum Ending {
     Counted,
 }
 
+/// What a cast to a list has of lists that are within a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Nested {
+    /// They are no entries of the type that it says, as in GQL.
+    Refused,
+    /// They are its other dimensions, as in SQL, where the type of an array
+    /// does not say how many there are.
+    Kept,
+}
+
 /// The steps of `plan`, for `purpose`, its names read in `catalog` and its parameters in
 /// `parameters`.
 ///
@@ -154,33 +165,40 @@ pub(crate) enum Ending {
 /// [`Refused`].
 pub(crate) fn lower(
     plan: &PhysicalPlan,
-    purpose: Purpose,
+    (purpose, nested): (Purpose, Nested),
     catalog: &Catalog,
     parameters: &BTreeMap<String, Value>,
 ) -> Result<Lowered, Refused> {
     let mut lower = Lower {
-        terms: Terms::new(catalog, parameters)?.heard(match purpose {
-            Purpose::Read => Hearing::Later,
-            Purpose::Change(_) => Hearing::Now,
-        }),
+        terms: Terms::new(catalog, parameters)?
+            .nesting(nested)
+            .heard(match purpose {
+                Purpose::Read(_) => Hearing::Later,
+                Purpose::Change(_) => Hearing::Now,
+            }),
         purpose,
         sequences: BTreeSet::new(),
     };
     let mut scope = Scope::default();
-    let mut steps = beside(seek(lower.steps(plan.ops(), &mut scope)?, catalog));
-    steps = toward(steps, catalog, scope.free());
+    let indexes: (_, Reads) = (catalog, |of| clause(of).ok());
+    let mut steps = lower.steps(plan.ops(), &mut scope)?;
+    lower.terms.settle_conditions(&mut steps);
+    steps = beside(seek(steps, indexes));
+    steps = toward(steps, indexes, scope.free());
     lower.terms.learned()?;
     if steps.iter_mut().any(nests_change) {
         return Err(Refused::unsupported("a change within a query"));
     }
     let columns = match purpose {
-        Purpose::Change(Ending::Silent | Ending::Counted) => Vec::new(),
-        Purpose::Read | Purpose::Change(Ending::Result) => scope.visible(),
+        Purpose::Read(ending) | Purpose::Change(ending) => match ending {
+            Ending::Silent | Ending::Counted => Vec::new(),
+            Ending::Result => scope.visible(),
+        },
     };
     let sequences = std::mem::take(&mut lower.sequences);
     let (known, unknown, settled) = lower.terms.into_parts();
     let Declared { steps, told } = match purpose {
-        Purpose::Read => {
+        Purpose::Read(_) => {
             let slots: Vec<_> = columns.iter().map(|(_, slot)| *slot).collect();
             let Declared { steps, told } = declared(steps, catalog);
             Declared {
@@ -202,8 +220,7 @@ pub(crate) fn lower(
             steps,
             columns,
             ending: match purpose {
-                Purpose::Read => Ending::Result,
-                Purpose::Change(ending) => ending,
+                Purpose::Read(ending) | Purpose::Change(ending) => ending,
             },
         },
         layouts: catalog.layouts(),
@@ -427,11 +444,11 @@ impl<'q> Lower<'q> {
                 matcher,
                 on_match,
                 on_create,
-            } if self.purpose != Purpose::Read => {
+            } if !matches!(self.purpose, Purpose::Read(_)) => {
                 scope.close(steps);
                 steps.push(self.merge((by, matcher), [on_match, on_create], scope)?);
             }
-            other if other.is_dml() && self.purpose != Purpose::Read => {
+            other if other.is_dml() && !matches!(self.purpose, Purpose::Read(_)) => {
                 scope.close(steps);
                 change::change(&mut self.terms, other, scope, steps)?;
             }
@@ -447,7 +464,7 @@ impl<'q> Lower<'q> {
         scope: &mut Scope,
         steps: &mut Vec<Step>,
     ) -> Result<(), Refused> {
-        if change::is_call(op) && self.purpose != Purpose::Read {
+        if change::is_call(op) && matches!(self.purpose, Purpose::Change(_)) {
             scope.close(steps);
             return change::call(&mut self.terms, op, scope, steps);
         }
@@ -1129,7 +1146,7 @@ mod tests {
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Purpose, each_step, lower};
+    use super::{Ending, Nested, Purpose, each_step, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::ranked::sliced;
     use crate::plan::{Slot, Step, Unnested};
@@ -1139,7 +1156,13 @@ mod tests {
         let program = parser::parse(query).unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &Catalog::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let columns = lowered.plan.columns.into_iter();
         columns.map(|(_, slot)| slot).collect()
     }
@@ -1161,7 +1184,13 @@ mod tests {
         let program = parser::parse("MATCH (a:Person)-[:KNOWS]->(b:Ghost) RETURN b").unwrap();
         let block = program.transaction_activity.unwrap().body.unwrap();
         let plan = build_block_plan(&block, None).unwrap();
-        let lowered = lower(&plan, Purpose::Read, &catalog, &BTreeMap::new()).unwrap();
+        let lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &catalog,
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(lowered.unknown, ["Ghost"]);
     }
 
@@ -1170,8 +1199,13 @@ mod tests {
         let query = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5) \
                      SELECT n FROM t";
         let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
-        let mut lowered =
-            lower(&plan, Purpose::Read, &Catalog::default(), &BTreeMap::new()).unwrap();
+        let mut lowered = lower(
+            &plan,
+            (Purpose::Read(Ending::Result), Nested::Kept),
+            &Catalog::default(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         let (mut newest, mut left) = (Vec::new(), Vec::new());
         each_step(&mut lowered.plan.steps, &mut |step| {
             if let Step::Fixpoint(fixpoint) = step {
@@ -1191,7 +1225,13 @@ mod tests {
         let plan = leaph_sql::plan(query, &NoSchema, None).unwrap();
         let numbers = [-1, 4].map(|most| {
             let given = BTreeMap::from([("1".to_owned(), Value::Int64(most))]);
-            let mut lowered = lower(&plan, Purpose::Read, &Catalog::default(), &given).unwrap();
+            let mut lowered = lower(
+                &plan,
+                (Purpose::Read(Ending::Result), Nested::Kept),
+                &Catalog::default(),
+                &given,
+            )
+            .unwrap();
             let mut numbers = Vec::new();
             each_step(&mut lowered.plan.steps, &mut |step| {
                 numbers.extend(sliced(step));

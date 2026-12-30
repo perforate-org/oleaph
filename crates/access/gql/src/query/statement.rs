@@ -4,6 +4,7 @@
 //! So a program's graph and a query's are one, whichever changes it: what a
 //! label is, what a property keeps, which entries an index has.
 
+pub(crate) mod explained;
 mod frame;
 
 use std::collections::BTreeMap;

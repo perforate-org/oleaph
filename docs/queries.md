@@ -79,6 +79,7 @@ CALL merge_nodes(a, b)
   two. If those two differ in a property that she lacks, she gets one of the two values: to choose,
   set it in the same statement. A group in which no node, or more than one, is to be kept is an
   error, and nothing changes.
+- A [computed column](tables.md) follows the values that Alice has in the end.
 - A statement moves up to 16,384 edges. `mergeNodes` of the clients (`merge_nodes` in Python and
   Rust) moves those of a larger node too, some at a time.
 - Someone with [permissions](#permissions) moves what they can see. As with `DETACH DELETE`, the

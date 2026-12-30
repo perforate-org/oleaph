@@ -128,7 +128,7 @@ impl<E> Broken<E> {
         match self {
             Self::Unread(error) => unread(error),
             Self::Graph(refusal) => refusal.into(),
-            Self::Fault(Fault::Taken) => Cause::Taken,
+            Self::Fault(Fault::Taken(_)) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
             Self::Fault(Fault::Cycle | Fault::Outside(_)) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
@@ -175,7 +175,7 @@ mod tests {
     fn what_a_query_comes_to_has_a_cause() {
         for (broken, cause) in [
             (Broken::Unread(()), Cause::Full),
-            (Fault::Taken.into(), Cause::Taken),
+            (Fault::Taken(None).into(), Cause::Taken),
             (Fault::NotAList.into(), Cause::Failed),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),

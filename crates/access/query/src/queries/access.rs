@@ -9,8 +9,8 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Moment, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Edit, Found, Graph, Heeded, Mark, Named, Parsed, Query, Refused,
-    Sequence, Shape, SystemQuery, Unfit, Value, Viewed, tell,
+    Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Query,
+    Refused, Sequence, Shape, SystemQuery, Unfit, Value, Viewed, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_meta::Assurance;
@@ -182,6 +182,22 @@ impl<'shards, S: Shards> Access<'shards, S> {
         let newest = self.catalog(space).await?;
         self.known.shaped(space, parsed.text());
         Ok(shape(newest)?)
+    }
+
+    /// How `parsed` with `parameters` is answered, as [`Queries::explain`]
+    /// says.
+    ///
+    /// [`Queries::explain`]: super::Queries::explain
+    pub(crate) async fn explain(
+        &self,
+        space: SpaceId,
+        (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
+    ) -> Result<Explained, Unanswered> {
+        let parameters = &*parsed.timed(parameters, || self.now());
+        let grants = self.settled(space).await?;
+        // An index that was made since may be read.
+        let sight = Sight::of(&self.asking, &grants, self.catalog(space).await?);
+        Ok(Explained::of(parsed, sight.names(), parameters)?)
     }
 
     /// The sequence that `names` name, as [`Queries::sequence`] says.

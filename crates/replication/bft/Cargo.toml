@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 futures-channel.workspace = true
+futures-util.workspace = true
 lz4_flex.workspace = true
 memchr.workspace = true
 oleaph-codec.workspace = true
@@ -42,7 +43,6 @@ lara-graph.workspace = true
 oleaph-data.workspace = true
 oleaph-graph = { workspace = true, features = ["testing"] }
 criterion.workspace = true
-futures-util.workspace = true
 oleaph-itf.workspace = true
 oleaph-wal = { workspace = true, features = ["power-loss"] }
 proptest.workspace = true

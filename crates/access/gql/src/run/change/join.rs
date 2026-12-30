@@ -6,6 +6,7 @@ use leaph_gql::Value;
 use oleaph_data::Record;
 use oleaph_graph::{EdgeValue, Ends, GlobalVertexId};
 
+use super::reckon::Reckoner;
 use super::{Doomed, Outcome, Rewriting, of_edge, recorded};
 use crate::plan::expr::Labels;
 use crate::plan::{Along, Slot, Taken};
@@ -219,9 +220,10 @@ fn outcomes(
     for (other, keep) in into {
         all.entry(*keep).or_default().push(*other);
     }
+    let reckoner = Reckoner::default();
     let outcomes = all.iter().map(|(keep, others)| {
         let rewriting = Rewriting::inheriting(sight, *keep, others)?;
-        rewriting.outcome(sight, Owner::Node(*keep))
+        rewriting.outcome((sight, &reckoner), Owner::Node(*keep))
     });
     outcomes.collect()
 }
