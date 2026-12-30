@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_codec::{Reader, put_bytes};
-use oleaph_consensus::{FastId, GivenUp, NodeId};
+use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
@@ -547,13 +547,17 @@ fn an_app_s_call_on_a_byzantine_space_waits_for_another_height() {
 fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::Face;
     let app = crate::fixture::shop();
+    // The space moved to another shard since.
     let faced = |reply: Reply| {
-        let shards = Scripted::new([reply]);
+        let shards = Scripted::new([misrouted(), reply]);
         let face = Direct::new(&shards)
             .face(SpaceId::DEFAULT, &app.clone().into())
             .now_or_never()
             .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone().into())]);
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![Call::Face(app.clone().into()); 2]
+        );
         face
     };
     let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);

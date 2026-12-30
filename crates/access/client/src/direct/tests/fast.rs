@@ -1,18 +1,7 @@
-//! Writes on the fast path, which witnesses record beside the leader.
+//! Writes on the fast path: what the witnesses record decides whether they are
+//! done in one round.
 
-use std::collections::BTreeMap;
-use std::time::Duration;
-
-use futures_util::FutureExt as _;
-use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
-use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Command, Deadline, Lifetime, Outcome, Stamp, Version, WriteBatch};
-
-use super::super::Direct;
-use super::{Scripted, conflict, misrouted};
-use crate::remote::{Call, Reply};
-use crate::shards::pauses::TRIES;
-use crate::shards::{Ended, Error};
+use super::*;
 
 /// Shards whose space takes writes on the fast path: the replicas on
 /// nodes 1 to 3, of which 2 and 3 give `answers`, and whose leader
