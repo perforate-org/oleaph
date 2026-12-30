@@ -8,27 +8,32 @@
 
 use std::collections::BTreeSet;
 
-use super::met;
+use super::seek::met;
+use super::{Access, Clues, Extent, Reads};
 use crate::catalog::Catalog;
-use crate::plan::access::{Access, Clues, Extent};
 use crate::plan::early::mentions;
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Slot, Step, Taken, Untold};
 
-/// `steps`, in which each hop to the one vertex that an index in `catalog`
+/// `steps`, in which each hop to the one vertex that one of the indexes
 /// tells of, by what the rows have before it, goes [toward](Hop::toward) that.
 /// No place from `free` on is in use.
-pub(in crate::plan) fn toward(mut steps: Vec<Step>, catalog: &Catalog, free: Slot) -> Vec<Step> {
+pub(in crate::plan) fn toward(
+    mut steps: Vec<Step>,
+    indexes: (&Catalog, Reads),
+    free: Slot,
+) -> Vec<Step> {
     let mut used = BTreeSet::from([free]);
     for step in &mut steps {
         mentions(step, &mut used);
     }
     let free = used.last().map_or(free, |last| last.next());
-    Aimed { catalog, free }.within(steps, &BTreeSet::new())
+    Aimed { indexes, free }.within(steps, &BTreeSet::new())
 }
 
 /// What finds out where hops lead.
 struct Aimed<'c> {
-    catalog: &'c Catalog,
+    /// The indexes, and what reads what they go by.
+    indexes: (&'c Catalog, Reads),
     /// The first place that is not in use.
     free: Slot,
 }
@@ -75,7 +80,7 @@ impl Aimed<'_> {
             return None;
         };
         let clues = Clues {
-            catalog: self.catalog,
+            indexes: self.indexes,
             held,
             met: &met(after, &[]),
             scores: &[],

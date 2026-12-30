@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use oleaph_client::{Basis, Direct, Next, Shards};
 use oleaph_codec::DecodeError;
-use oleaph_gql::{Allowed, Changes, Permission};
+use oleaph_gql::{Allowed, Changes, Permission, Recall};
 use oleaph_grants::{Grants, Mistaken};
 use oleaph_shard::SpaceId;
 use oleaph_storage::group;
@@ -30,10 +30,15 @@ pub enum Ungranted {
     Mistaken(#[from] Mistaken),
 }
 
-/// Who may do what of a space once a transaction comes to pass, if that is
-/// another than now.
+/// Who may do what of a space once a transaction comes to pass.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Regranted(Option<Grants>);
+pub(crate) struct Regranted {
+    /// All of that, if the transaction says so itself.
+    now: Option<Grants>,
+    /// What is called otherwise than where that is kept, in the order that it
+    /// came to be, as long as it does not.
+    recalled: Vec<Recall>,
+}
 
 impl Regranted {
     /// Who may do what in the transaction over `basis`.
@@ -41,11 +46,12 @@ impl Regranted {
         &self,
         basis: &Basis<'_, S>,
     ) -> Result<Cow<'_, Grants>, Ungranted> {
-        if let Some(grants) = &self.0 {
+        if let Some(grants) = &self.now {
             return Ok(Cow::Borrowed(grants));
         }
         let held = basis.value(&group::grants()).await;
-        Ok(Cow::Owned(Grants::decode(held?.as_deref())?))
+        let grants = Grants::decode(held?.as_deref())?;
+        Ok(Cow::Owned(recalled(grants, &self.recalled)))
     }
 
     /// Does as `permission` says as well, in the transaction over `basis`.
@@ -55,24 +61,43 @@ impl Regranted {
         permission: &Permission,
     ) -> Result<(), Ungranted> {
         let after = after(&*self.held(basis).await?, permission)?;
-        self.0 = Some(after);
+        self.now = Some(after);
         Ok(())
     }
 
-    /// Has `changes`, those of the transaction over `basis`, say so, and be
-    /// made only if nobody else said so meanwhile.
-    pub(crate) fn beside<S: Shards>(
+    /// Has it go by other names, as each of `recalls` says.
+    pub(crate) fn recall(&mut self, recalls: Vec<Recall>) {
+        match self.now.take() {
+            Some(grants) => self.now = Some(recalled(grants, &recalls)),
+            None => self.recalled.extend(recalls),
+        }
+    }
+
+    /// Has `changes`, those of the transaction over `basis`, say so if they
+    /// have to, and be made only if nobody else said so meanwhile.
+    pub(crate) async fn beside<S: Shards>(
         &self,
         basis: &Basis<'_, S>,
         changes: &mut Changes,
     ) -> Result<(), Ungranted> {
-        if let Some(grants) = &self.0 {
-            basis.rely(&group::grants())?;
-            let bytes = grants.encode()?;
-            changes.beside.push((group::grants(), bytes));
+        if self.now.is_none() && self.recalled.is_empty() {
+            return Ok(());
+        }
+        let key = group::grants();
+        basis.rely(&key)?;
+        let kept = basis.value(&key).await?;
+        let bytes = self.held(basis).await?.encode()?;
+        if bytes != kept {
+            changes.beside.push((key, bytes));
         }
         Ok(())
     }
+}
+
+/// `grants` by the names that `recalls` say, one after another.
+fn recalled(grants: Grants, recalls: &[Recall]) -> Grants {
+    let recalls = recalls.iter();
+    recalls.fold(grants, |held, recall| held.recalled(recall))
 }
 
 /// What `asker` is told of who may do what by `grants`.

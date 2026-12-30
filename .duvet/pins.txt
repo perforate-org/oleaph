@@ -98,7 +98,7 @@ b3d6922106565b9e crates/access/gql/tests/queries/declared/views.rs a_view_may_ta
 71c3cb8c33e1f07c crates/access/gql/tests/queries/declared/views.rs a_view_means_what_it_did_after_its_tables_have_more_columns
 d5a889c77b14c3c5 crates/access/gql/tests/queries/declared/views.rs a_view_that_looks_for_one_value_goes_by_the_index
 d7d8a3e9b11ad12f crates/access/gql/tests/queries/declared/views.rs what_a_view_reads_stays_as_long_as_it_does
-92b47f9c188ee91a crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
+927c88e52ede7137 crates/access/gql/tests/queries/edits.rs a_value_that_has_no_place_in_an_index_is_not_kept
 84ef14e546a57226 crates/access/gql/tests/queries/lookups.rs edges_of_a_value_are_found_in_their_index_with_both_ends
 3c079b4e94ee0389 crates/access/gql/tests/queries/lookups/beside.rs a_few_edges_of_a_node_are_read_and_no_others
 67d7fa523cc5c5e9 crates/access/gql/tests/queries/made_up/viewed.rs a_vertex_shows_only_the_labels_that_are_seen
@@ -161,7 +161,7 @@ eeac0941b85beba7 crates/access/query/tests/queries/granted/tabled.rs a_transacti
 8712029fd44d3225 crates/access/query/tests/queries/granted/tabled.rs what_is_revoked_is_all_that_it_covers
 8ba59b3d26f8eeb4 crates/access/query/tests/queries/granted/written.rs what_is_signed_is_done_once
 91e535a0c0952dfd crates/access/query/tests/queries/granted/written.rs who_was_granted_nothing_of_the_kind_changes_nothing
-6a0ffbed0061b343 crates/access/query/tests/queries/indexes.rs a_value_that_only_one_may_have_is_given_once
+4cb73ccab241df34 crates/access/query/tests/queries/indexes.rs a_value_that_only_one_may_have_is_given_once
 b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_and_dropped_while_others_write
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
