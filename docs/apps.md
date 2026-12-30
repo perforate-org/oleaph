@@ -692,8 +692,28 @@ Astro adapter says so of files whose names hold their hash.
 
 ### Read its logs
 
-Every node keeps what the calls it ran printed, and how each ended: with `console.log` in JavaScript,
-with `println!` and `eprintln!` in Rust. `oleaph logs` asks all of them, as a controller of the space:
+Every node keeps what the calls it ran said, and how each ended. An app says it at one of four levels:
+
+```js
+console.debug("asked for the cart");
+console.log("paying order", 71); // or console.info
+console.warn({ message: "sold out", user: 5, left: 0 });
+console.error(new Error("card declined"));
+```
+
+```rust
+use oleaph_procedure::log::{debug, error, info, warn};
+
+debug!("asked for the cart");
+info!("paying order {}", 71);
+warn!(user = 5, left = 0; "sold out"); // a line of JSON, as above
+error!("card declined");
+```
+
+What an app prints on its standard output counts as `info`, and on its standard error as `error`.
+Saying something costs a call a unit of fuel for each byte.
+
+`oleaph logs` asks every node, as a controller of the space:
 
 ```sh
 oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since 1h

@@ -116,7 +116,8 @@ below are covered so far.
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
-| `oleaph logs` asks all of them, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
+| Saying something costs a call a unit of fuel for each byte. | Test: [`what_a_call_says_costs_it_fuel_for_each_byte`](../crates/procedures/wasm/src/tests/logs.rs) |
+| `oleaph logs` asks every node, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
 | `--follow` goes on with what comes. | Test: [`what_comes_later_is_shown_once`](../crates/node/src/client/watch/said.rs) |
 | `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls. | Test: [`lines_are_found_by_level_and_text`](../crates/disk/logs/src/query.rs); Test: [`lines_of_json_are_found_by_their_fields`](../crates/disk/logs/src/query.rs) |
 | An answer over HTTP tells the number of its request in the header `oleaph-request` | Test: [`an_answer_tells_the_number_that_the_call_was_given`](../crates/access/http/src/tests/numbered.rs) |

@@ -4,7 +4,7 @@ use super::{WEB_GUEST, committee_of_one, controlled_from, http, http_until, on_l
 use crate::{ask_for, key_of, once};
 
 //= docs/apps.md#read-its-logs
-//# `oleaph logs` asks all of them, as a controller of the space
+//# `oleaph logs` asks every node, as a controller of the space
 //= docs/apps.md#read-its-logs
 //# `--request <number>` shows what was logged for it.
 #[test]
@@ -74,7 +74,7 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
 }
 
 //= docs/apps.md#read-its-logs
-//# `oleaph logs` asks all of them, as a controller of the space
+//# `oleaph logs` asks every node, as a controller of the space
 #[test]
 fn only_a_controller_of_a_bft_space_reads_what_its_apps_logged() {
     let (dir, ours) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

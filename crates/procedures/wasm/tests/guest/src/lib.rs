@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When, log};
 
 struct Guest;
 
@@ -715,6 +715,23 @@ impl Procedures for Guest {
                 Ok(lines.join(&b"\n"[..]))
             }
             // Runs until its fuel ends.
+            // Says something at each level, the first argument beside one.
+            "say" => {
+                log::trace!("not kept");
+                log::debug!("a detail\nof two lines");
+                log::info!("it happened");
+                log::warn!(user = call.text(0)?.as_str(), left = 0; "sold out");
+                log::error!("it failed");
+                Ok(Vec::new())
+            }
+            // Says 256 KiB as often as the first argument tells.
+            "shout" => {
+                let text = "x".repeat(256 << 10);
+                for _ in 0..integer(&call, 0, 1) {
+                    log::info!("{text}");
+                }
+                Ok(Vec::new())
+            }
             "spin" => loop {
                 core::hint::black_box(());
             },

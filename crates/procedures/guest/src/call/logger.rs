@@ -1,0 +1,182 @@
+//! What a call says through the crate `log`, handed to the node that runs it.
+
+use std::fmt::{self, Write as _};
+
+use log::kv::{self, Key, Value, VisitSource, VisitValue};
+use log::{Level, LevelFilter, Log, Metadata, Record};
+
+use crate::__bindings::oleaph::db::log as node;
+
+/// Has what the call says from now on logged by the node, unless the app set
+/// a logger of its own.
+pub(crate) fn install() {
+    if log::set_logger(&Node).is_ok() {
+        log::set_max_level(LevelFilter::Debug);
+    }
+}
+
+/// The node that runs the call.
+struct Node;
+
+impl Log for Node {
+    fn enabled(&self, metadata: &Metadata<'_>) -> bool {
+        metadata.level() <= Level::Debug
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        let level = match record.level() {
+            Level::Error => node::Level::Error,
+            Level::Warn => node::Level::Warn,
+            Level::Info => node::Level::Info,
+            Level::Debug => node::Level::Debug,
+            Level::Trace => return,
+        };
+        node::print(level, &worded(record));
+    }
+
+    fn flush(&self) {}
+}
+
+/// A record's message; as JSON, with the values that stand beside it, when
+/// there are any.
+fn worded(record: &Record<'_>) -> String {
+    let message = record.args().to_string();
+    let values = record.key_values();
+    if values.count() == 0 {
+        return message;
+    }
+    let mut line = Line(format!("{{\"message\":{}", quoted(&message)));
+    if values.visit(&mut line).is_err() {
+        return message;
+    }
+    line.0.push('}');
+    line.0
+}
+
+/// `text` as a string of JSON. By hand: `serde_json` would add its size to
+/// every app, also those that log nothing.
+fn quoted(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len().saturating_add(2));
+    quoted.push('"');
+    for letter in text.chars() {
+        match letter {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\n' => quoted.push_str("\\n"),
+            control @ '\0'..='\u{1f}' => {
+                let _written = write!(quoted, "\\u{:04x}", u32::from(control));
+            }
+            other => quoted.push(other),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// An object of JSON that is being written, without its end.
+struct Line(String);
+
+impl<'kvs> VisitSource<'kvs> for Line {
+    fn visit_pair(&mut self, key: Key<'kvs>, value: Value<'kvs>) -> Result<(), kv::Error> {
+        self.0.push(',');
+        self.0.push_str(&quoted(key.as_str()));
+        self.0.push(':');
+        value.visit(Written(&mut self.0))
+    }
+}
+
+/// Writes one value as JSON: what JSON has no word for as text.
+struct Written<'line>(&'line mut String);
+
+impl Written<'_> {
+    /// Writes what reads the same in JSON as in Rust.
+    fn bare(&mut self, value: impl fmt::Display) {
+        self.0.push_str(&value.to_string());
+    }
+
+    fn text(&mut self, value: impl fmt::Display) {
+        self.0.push_str(&quoted(&value.to_string()));
+    }
+}
+
+impl VisitValue<'_> for Written<'_> {
+    fn visit_any(&mut self, value: Value<'_>) -> Result<(), kv::Error> {
+        self.text(value);
+        Ok(())
+    }
+
+    fn visit_null(&mut self) -> Result<(), kv::Error> {
+        self.bare("null");
+        Ok(())
+    }
+
+    fn visit_u64(&mut self, value: u64) -> Result<(), kv::Error> {
+        self.bare(value);
+        Ok(())
+    }
+
+    fn visit_i64(&mut self, value: i64) -> Result<(), kv::Error> {
+        self.bare(value);
+        Ok(())
+    }
+
+    fn visit_f64(&mut self, value: f64) -> Result<(), kv::Error> {
+        if value.is_finite() {
+            self.bare(value);
+        } else {
+            self.text(value);
+        }
+        Ok(())
+    }
+
+    fn visit_bool(&mut self, value: bool) -> Result<(), kv::Error> {
+        self.bare(value);
+        Ok(())
+    }
+
+    fn visit_str(&mut self, value: &str) -> Result<(), kv::Error> {
+        self.text(value);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use log::Record;
+    use log::kv::Value;
+
+    use super::worded;
+
+    fn said(beside: &[(&str, Value<'_>)]) -> String {
+        worded(
+            &Record::builder()
+                .args(format_args!("sold \"{}\"", "out"))
+                .key_values(&beside)
+                .build(),
+        )
+    }
+
+    #[test]
+    fn a_message_alone_stands_as_it_is() {
+        assert_eq!(said(&[]), "sold \"out\"");
+    }
+
+    #[test]
+    fn values_beside_it_make_it_json() {
+        let line = said(&[
+            ("user", Value::from(5_u64)),
+            ("left", Value::from(-1_i64)),
+            ("share", Value::from(0.5)),
+            ("rate", Value::from(f64::NAN)),
+            ("paid", Value::from(false)),
+            ("na\"me", Value::from("a\n\t\\b")),
+            ("at", Value::from_debug(&Some(1))),
+            ("none", Value::null()),
+        ]);
+        let shown = concat!(
+            r#"{"message":"sold \"out\"","user":5,"left":-1,"share":0.5,"rate":"NaN","#,
+            r#""paid":false,"na\"me":"a\n\u0009\\b","at":"Some(1)","none":null}"#,
+        );
+        assert_eq!(line, shown);
+    }
+}
