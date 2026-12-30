@@ -58,7 +58,7 @@ use oleaph_storage::{
 
 use self::data::stand_ins::{Leaving, STANDS, STANDS_END};
 use self::data::starting::{CONFIGS, CONFIGS_END, FAILED, FAILED_END};
-use self::data::{DATA, DATA_END, Data, Unreadable, stand_ins, starting};
+use self::data::{DATA, DATA_END, Data, Misfit, stand_ins, starting};
 use self::history::{Act, Change};
 use self::spending::{
     SPENT, SPENT_END, WINDOWS, WINDOWS_END, Window, spent_by, spent_of, window_key,
@@ -710,9 +710,9 @@ pub enum Installing {
     /// The app of that name stands in for another one for a pull request, or
     /// did lately. Nothing changed.
     Lent(Space),
-    /// The version does not read all of the data that the app has. Nothing
-    /// changed.
-    Unreadable(Space, Unreadable),
+    /// The version does not go with the format of the data that the app has, as
+    /// this says. Nothing changed.
+    Misfit(Space, Misfit),
     /// The app goes back to the version once the one that runs has rewritten its
     /// data in this format, which both know.
     Returning(Space, Format),
@@ -730,7 +730,7 @@ const RESERVED: u8 = 6;
 const LACKING: u8 = 7;
 const UNKEPT: u8 = 8;
 const LENT: u8 = 9;
-const UNREADABLE: u8 = 10;
+const MISFIT: u8 = 10;
 const RETURNING: u8 = 11;
 const LED: u8 = 12;
 
@@ -741,8 +741,8 @@ pub(crate) enum Turned {
     Made,
     /// It keeps no such version, or is not installed or set up yet.
     Unkept,
-    /// The version does not read all of the app's data.
-    Unreadable(Unreadable),
+    /// The version does not go with the format of the app's data.
+    Misfit(Misfit),
     /// It goes back to it once its data is in this format.
     Returning(Format),
 }
@@ -753,7 +753,7 @@ impl Turned {
         match self {
             Self::Made => Installing::Installed(space),
             Self::Unkept => Installing::Unkept(space),
-            Self::Unreadable(unreadable) => Installing::Unreadable(space, unreadable),
+            Self::Misfit(misfit) => Installing::Misfit(space, misfit),
             Self::Returning(format) => Installing::Returning(space, format),
         }
     }
@@ -772,7 +772,7 @@ impl Installing {
     /// 3 unknown bytes(name) | 4 unadmitted bytes(space) unadmitted
     /// 5 uncontrolled bytes(space) | 6 reserved bytes(space)
     /// 7 lacking count u32 lacked* | 8 unkept bytes(space)
-    /// 9 lent bytes(space) | 10 unreadable bytes(space) format u32
+    /// 9 lent bytes(space) | 10 misfit bytes(space) misfit
     /// 11 returning bytes(space) format u32 | 12 led bytes(space)
     /// ```
     ///
@@ -801,7 +801,7 @@ impl Installing {
             Self::Reserved(space) => (RESERVED, space),
             Self::Unkept(space) => (UNKEPT, space),
             Self::Lent(space) => (LENT, space),
-            Self::Unreadable(space, _) => (UNREADABLE, space),
+            Self::Misfit(space, _) => (MISFIT, space),
             Self::Returning(space, _) => (RETURNING, space),
             Self::Led(space) => (LED, space),
         };
@@ -811,8 +811,8 @@ impl Installing {
         put_bytes(out, &encoded)?;
         match self {
             Self::Unadmitted(_, unadmitted) => unadmitted.encode(out).map_err(io::Error::other),
-            Self::Unreadable(_, unreadable) => {
-                unreadable.encode(out);
+            Self::Misfit(_, misfit) => {
+                misfit.encode(out);
                 Ok(())
             }
             Self::Returning(_, format) => {
@@ -852,7 +852,7 @@ impl Installing {
             UNKEPT => Self::Unkept(space(reader)?),
             LENT => Self::Lent(space(reader)?),
             LED => Self::Led(space(reader)?),
-            UNREADABLE => Self::Unreadable(space(reader)?, Unreadable::decode(reader)?),
+            MISFIT => Self::Misfit(space(reader)?, Misfit::decode(reader)?),
             RETURNING => Self::Returning(space(reader)?, Format::new(reader.read()?)),
             other => return Err(DecodeError::Tag(other)),
         })
@@ -884,22 +884,24 @@ pub(crate) fn record_version(
     let taken = match (kept.clone(), debut) {
         (Some(mut editions), _) if editions.start() == Start::Running => {
             editions.take(digest, debut);
-            match debut {
-                Debut::Live => data::turned(txn, of, editions)?,
-                Debut::Trial => data::reads(txn, of, digest)?.map(|()| editions),
+            if debut.is_live() {
+                data::turned(txn, of, editions, debut)?
+            } else {
+                data::reads(txn, of, digest)?.map(|()| editions)
             }
         }
-        (_, Debut::Live) => starting::begin(txn, of, (kept.as_ref(), digest))?,
+        (_, Debut::Live | Debut::Leaving(_)) => starting::begin(txn, of, (kept.as_ref(), digest))?,
         (_, Debut::Trial) => return Ok(Turned::Unkept),
     };
     let taken = match taken {
         Ok(taken) => taken,
-        Err(unreadable) => return Ok(Turned::Unreadable(unreadable)),
+        Err(misfit) => return Ok(Turned::Misfit(misfit)),
     };
     bodies::record(txn, manifest)?;
-    let change = match debut {
-        Debut::Live => Change::Live,
-        Debut::Trial => Change::Tried,
+    let change = if debut.is_live() {
+        Change::Live
+    } else {
+        Change::Tried
     };
     turn(txn, of, (kept.as_ref(), &taken), (change, digest), act)?;
     Ok(Turned::Made)
@@ -928,12 +930,13 @@ pub(crate) fn switch_version(
     if !switched.switch(digest) {
         return Ok(Turned::Unkept);
     }
-    let switched = match data::turned(txn, of, switched)? {
+    let switched = match data::turned(txn, of, switched, Debut::Live)? {
         Ok(switched) => switched,
-        Err(unreadable) => {
+        Err(misfit @ Misfit::Unreadable(_)) => {
             let back = data::go_back(txn, of, (&kept, digest), act)?;
-            return Ok(back.map_or(Turned::Unreadable(unreadable), Turned::Returning));
+            return Ok(back.map_or(Turned::Misfit(misfit), Turned::Returning));
         }
+        Err(misfit) => return Ok(Turned::Misfit(misfit)),
     };
     turn(
         txn,

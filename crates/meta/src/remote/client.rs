@@ -434,7 +434,7 @@ pub(crate) async fn install_as(
     install: &Install,
     installer: Installer<'_>,
 ) -> Result<Installing> {
-    if let Some(version) = Consignment::version(install) {
+    if let Some(version) = install.version() {
         let by = (installer, seconds(SystemTime::now()));
         let send = |sent| async move { deliver(meta, name, &sent, by).await };
         let fetch = |digest| part(meta, name, digest, installer);
@@ -582,7 +582,10 @@ async fn try_publish(
     if came.is_recorded() {
         if let Some(plan) = publication.plan() {
             let (app, digest) = consignment.names();
-            rollouts::begin(&mut txn, (id, app), (digest, plan), &act)?;
+            let begun = rollouts::begin(&mut txn, (id, app), (digest, plan), &act)?;
+            if let Err(misfit) = begun {
+                return Ok(Published::Installing(Installing::Misfit(space, misfit)));
+            }
         }
         publications::spend(&mut txn, id, publication)?;
         let _version = txn.commit().await?;

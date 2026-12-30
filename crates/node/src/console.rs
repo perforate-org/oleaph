@@ -30,6 +30,9 @@
 //! install <name> <app> <file>
 //!                          install in a cft space the app <app> as the Wasm component <file> holds, or its new version;
 //!                          each shard switches at one place in its log
+//! install <name> <app> <file> leaving <n>
+//!                          the same for a version that cannot write the format <n> its data is in, which is refused
+//!                          otherwise: no version before can come back
 //! try <name> <app> <file>  keep the Wasm component <file> holds beside the version the app runs, to be tried: a node
 //!                          that serves apps at origins of their own shows it at `0<version>-<app>.<name>.<base>`,
 //!                          where it reads the app's keys and writes none. The last three are kept
