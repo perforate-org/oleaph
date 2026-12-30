@@ -561,6 +561,14 @@ const ANSWERS: &[(&str, &str)] = &[
         "Ada; Cyd",
     ),
     (
+        "MATCH (a:Admin)((u)-[e:KNOWS WHERE e IS LABELED KNOWS]->(v) WHERE u.age < v.age){1,3}(b) RETURN b.name",
+        "Cyd",
+    ),
+    (
+        "MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c)-[:KNOWS]->(a), TRAIL (d:Admin)-[:KNOWS]->+(b) RETURN count(*) AS n",
+        "8",
+    ),
+    (
         "MATCH (a:Admin)(()-[]->(:Person)){1}(b) RETURN b.name",
         "Bob; Cyd",
     ),
@@ -808,6 +816,10 @@ const FAILING: &[(&str, &str)] = &[
     ("RETURN 'a'[0]", "invalid operand"),
     (
         "MATCH (a:Admin)-[e:LIVES]->(c), (b:Person {name: 'Dan'}) RETURN PATH[b, e, c]",
+        "invalid operand",
+    ),
+    (
+        "MATCH (a:Admin)-[e:LIVES]->(c) RETURN PATH[a, e, a]",
         "invalid operand",
     ),
     (

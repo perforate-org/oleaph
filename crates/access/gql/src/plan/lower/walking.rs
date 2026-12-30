@@ -5,7 +5,7 @@ use leaph_gql::ast::{self, CmpOp, PathMode};
 use leaph_gql_planner::plan::{PathEnds, PlanOp, ShortestMode, ShortestPathCost, Str, VarLenSpec};
 
 use super::names::Scope;
-use super::{Expansion, Lower, Refused, refused, times_read};
+use super::{Expansion, Lower, Refused, times_read};
 use crate::plan::access::labeled;
 use crate::plan::expr::{Expr, Function};
 use crate::plan::{Asked, Chosen, Landing, Listed, Once, Reach, Slot, Step, Told, Walks};
@@ -222,9 +222,7 @@ impl Lower<'_> {
             far_group_var,
         }) = rest.first()
         else {
-            return Err(rest
-                .first()
-                .map_or_else(|| Refused::unsupported("a path at a cost"), refused));
+            return Err(Refused::unsupported("a path at a cost"));
         };
         let one = VarLenSpec {
             min: 1,

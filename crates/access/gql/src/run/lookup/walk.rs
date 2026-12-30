@@ -40,10 +40,13 @@ pub(in crate::run) async fn hop<G: Graph>(
                 onward((graph, facts), hop, starts).await?
             }
         }
-        Reach::Many(many) if many.are_shortest() => {
-            shortest((graph, facts), (hop, many), &starts).await?
+        Reach::Many(many) => {
+            if many.are_shortest() {
+                shortest((graph, facts), (hop, many), &starts).await?
+            } else {
+                walks(known, (hop, many), starts).await?
+            }
         }
-        Reach::Many(many) => walks(known, (hop, many), starts).await?,
     };
     if landed.is_empty() {
         look_for_another(known, hop, near).await?;
