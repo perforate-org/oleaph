@@ -64,7 +64,7 @@ fn a_shared_state_holds_the_shard_and_its_keys() {
     let mut state = ShardState::default();
     let _applied = state.apply(Version::new(1), put("apple")).sure();
     let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-    let shared = any.share().unwrap();
+    let shared = any.share();
     assert_eq!(shared.shard(), state.shard());
     assert_eq!(
         shared.kv().get(b"apple").unwrap().as_deref(),
@@ -471,14 +471,14 @@ fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
         "a partition it gave away"
     );
     let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-    let mut graphed = any.share().unwrap();
+    let mut graphed = any.share();
     assert!(
         graphed.graph().held().next().is_none(),
         "a new state has no graph"
     );
     graphed.graph = state.graph().clone();
     assert_eq!(
-        graphed.share().unwrap().graph(),
+        graphed.share().graph(),
         state.graph(),
         "a copy shares the graph"
     );

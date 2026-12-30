@@ -457,6 +457,14 @@ impl<O> Handle<O> {
         self.0.compact();
     }
 
+    /// As [`Handle::compact`], but even if its last snapshot holds every
+    /// entry it applied: its machine is to put its state somewhere else. It
+    /// does nothing while another replica fetches the last, unless much was
+    /// logged since.
+    pub fn renew(&self) {
+        self.0.renew();
+    }
+
     /// Asks to read from this replica's machine. The ticket answers
     /// [`Outcome::Readable`] once the machine holds every write committed
     /// before the ask, and every write it answered as appended in its
@@ -591,6 +599,7 @@ trait Inbox<O>: Send + Sync {
     fn keep(&self, syncs: Syncs);
     fn protect(&self, protection: Protection);
     fn compact(&self);
+    fn renew(&self);
     fn deliver(&self, from: NodeId, mail: Mail);
     fn inquire(&self, others: BTreeSet<NodeId>);
     fn status(&self) -> Option<Status>;
@@ -1188,6 +1197,10 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
         self.work(Driver::compact);
     }
 
+    fn renew(&self) {
+        self.work(Driver::renew);
+    }
+
     fn deliver(&self, from: NodeId, mail: Mail) {
         match mail {
             // A snapshot comes with its image, as an offer.
@@ -1658,15 +1671,25 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Whether enough entries are applied for a snapshot, and no replica
     /// is fetching the last.
     fn due(&self) -> bool {
-        let imaged = self.held.as_ref().map_or(0, Held::size);
-        let growth = (self.logged, imaged);
-        let now = self.clock.now();
-        let fetching = self.fetched.is_some_and(|at| now < at.after(FETCHES));
-        let put_off = fetching && self.compaction.put_off(growth);
-        !put_off
+        !self.puts_off()
             && self
                 .compaction
-                .due(self.core.snapshotted(), self.applied, growth)
+                .due(self.core.snapshotted(), self.applied, self.growth())
+    }
+
+    /// The bytes of commands logged since the last snapshot, and those of
+    /// its image.
+    fn growth(&self) -> (u64, u64) {
+        let imaged = self.held.as_ref().map_or(0, Held::size);
+        (self.logged, imaged)
+    }
+
+    /// Whether the next image waits for a replica that is fetching the
+    /// last, which would begin again.
+    fn puts_off(&self) -> bool {
+        let now = self.clock.now();
+        let fetching = self.fetched.is_some_and(|at| now < at.after(FETCHES));
+        fetching && self.compaction.put_off(self.growth())
     }
 
     /// Has the machine take an image of the entries applied, if the core
@@ -1678,6 +1701,28 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if !self.imager.idle() || self.core.compactable(self.applied).is_err() {
             return Ok(());
         }
+        self.take_image()
+    }
+
+    /// As [`Driver::compact`], but takes an image in place of the last
+    /// snapshot's too, if that holds every entry applied; and none while a
+    /// replica is fetching the last, unless much was logged since.
+    fn renew(&mut self) -> Result<(), Stopped> {
+        if self.puts_off() {
+            return Ok(());
+        }
+        if self.applied > Index::ZERO
+            && self.imager.idle()
+            && self.applied == self.core.snapshotted()
+        {
+            self.take_image()
+        } else {
+            self.compact()
+        }
+    }
+
+    /// Has the machine take an image of the entries applied.
+    fn take_image(&mut self) -> Result<(), Stopped> {
         let imaging = self.machine.hold(self.applied).map_err(Stopped::Machine)?;
         match self.imager.hand(imaging)? {
             Handed::Taken(imaged) => self.imaged(imaged),
@@ -1686,12 +1731,16 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Puts a snapshot in place of the entries `imaged` holds, if the
-    /// core still lets it.
+    /// core still lets it; or the image in place of the last snapshot's.
     fn imaged(&mut self, imaged: Imaged<Named<M::Image>>) -> Result<(), Stopped> {
         self.imager.done();
         let Imaged::At(at, named) = imaged else {
             return Ok(());
         };
+        if at == self.core.snapshotted() {
+            self.held = Some(named.at(self.core.base()));
+            return Ok(());
+        }
         let Ok(step) = self.core.compact(at) else {
             return Ok(());
         };

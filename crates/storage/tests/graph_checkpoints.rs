@@ -26,7 +26,7 @@ fn partitions(vgps: &[u16]) -> Partitions {
 
 /// Checkpoints `keys` and `graph` with `meta`; installs it unless `crash`.
 fn checkpoint(keys: &mut Paged, meta: &[u8], graph: &Partitions, crash: Crash) {
-    let mut checkpoints = keys.checkpoints().unwrap().unwrap();
+    let mut checkpoints = keys.checkpoints().unwrap();
     let written = checkpoints
         .freeze(meta.to_vec(), graph)
         .unwrap()
@@ -170,7 +170,7 @@ fn the_files_of_the_keys_and_of_the_graph_are_merged() {
             .unwrap();
         assert!(matches!(applied, Applied::Added(_)), "a vertex added");
         checkpoint(&mut keys, b"round", &graph, Crash::Never);
-        let mut checkpoints = keys.checkpoints().unwrap().unwrap();
+        let mut checkpoints = keys.checkpoints().unwrap();
         if let Some(merging) = checkpoints.merging() {
             checkpoints.install_merge(merging.write().unwrap()).unwrap();
         }

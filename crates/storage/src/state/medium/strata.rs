@@ -41,9 +41,7 @@ mod touches;
 ///   never looks at the pages;
 /// - the keys that changed since the pages took them ([`Changed`]). A
 ///   write changes memory alone. The pages take what changed before each
-///   of their checkpoints, a few keys at a time ([`Medium::settle`]), so
-///   that a checkpoint holds every key, and a replica opened from one
-///   reads what it read;
+///   of their checkpoints, a few keys at a time ([`Medium::settle`]);
 /// - outside its resident spans, copies of keys read of late ([`Cache`]).
 ///
 /// When memory is to hold less, [`Stratified::restrata`] sweeps over the
@@ -60,7 +58,8 @@ pub struct Strata {
     changed: Changed,
     /// The spans of which memory holds every key there is.
     resident: Spans,
-    /// The spans whose keys lie in pages alone once they are settled.
+    /// The spans whose keys lie in pages alone once they are settled: all
+    /// it opens with, until it is told.
     paged: Spans,
     cache: Cache,
     /// How many keys it keeps.
@@ -85,6 +84,11 @@ struct Hand {
 /// as cold.
 const ROUNDS: u8 = 60;
 
+/// How many changed keys call for a checkpoint of the pages, however
+/// little memory holds: until the checkpoint is written, each may take a
+/// page of its own in memory once it is settled, 256 MiB together.
+const CROWD: usize = 1 << 16;
+
 impl From<Paged> for Strata {
     /// Every key in pages, none in memory.
     fn from(pages: Paged) -> Self {
@@ -94,7 +98,7 @@ impl From<Paged> for Strata {
             memory: Memory::default(),
             changed: Changed::default(),
             resident: Spans::default(),
-            paged: Spans::default(),
+            paged: Spans::from(Span::FULL),
             cache: Cache::default(),
             sweep: Hand::default(),
         }
@@ -138,6 +142,21 @@ impl Strata {
             resident: Spans::from(Span::FULL),
             paged: Spans::default(),
             cache: Cache::default(),
+            sweep: Hand::default(),
+        }
+    }
+
+    /// A copy that shares its keys, wherever they lie: see
+    /// [`AnyMedium::share`].
+    fn share(&self) -> Self {
+        Self {
+            pages: self.pages.share(),
+            memory: self.memory.clone(),
+            changed: self.changed.clone(),
+            resident: self.resident.clone(),
+            paged: self.paged.clone(),
+            cache: self.cache.clone(),
+            count: self.count,
             sweep: Hand::default(),
         }
     }
@@ -387,9 +406,12 @@ impl Strata {
         Ok(Restrata::Going)
     }
 
-    /// Nothing is left to do in this round: once in [`ROUNDS`] of them,
+    /// No key is left to move in this round: once in [`ROUNDS`] of them,
     /// forgets the older half of what was read of late.
     fn rest(&mut self) -> Restrata {
+        if self.changed.len() > CROWD {
+            return Restrata::Unsettled;
+        }
         self.sweep.rounds = self.sweep.rounds.checked_sub(1).unwrap_or_else(|| {
             let keys = self.in_memory_keys();
             self.cache.turn(keys);
@@ -530,7 +552,11 @@ impl Keys for Strata {
     }
 
     fn keeping(&self) -> Keeping {
-        Keeping::InPages
+        if self.paged.is_empty() {
+            Keeping::InMemory
+        } else {
+            Keeping::InPages
+        }
     }
 
     fn count(&self) -> u64 {
@@ -670,6 +696,18 @@ impl Medium for Strata {
         Ok(Some(tells))
     }
 
+    /// Memory takes them as they are; the pages, once they settle.
+    fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), PagedError> {
+        self.pages.sweep(newest, |_, _| Swept::Gone)?;
+        self.count = keys.count();
+        self.memory = keys;
+        self.changed = Changed::all();
+        self.resident = Spans::from(Span::FULL);
+        self.cache = Cache::default();
+        self.sweep = Hand::default();
+        Ok(())
+    }
+
     /// Splits what memory holds as it is, over the forked pages: the keys
     /// that changed are settled by each half later.
     fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, PagedError> {
@@ -695,18 +733,19 @@ impl Medium for Strata {
     fn settle(&mut self, most: Budget) -> Result<Settled, PagedError> {
         let most = most.get();
         let seeded = self.seed(most)?;
-        let left = most.saturating_sub(seeded);
-        let settled = self.settle_within((Bound::Unbounded, Bound::Unbounded), left)?;
-        Ok(if settled < left {
-            Settled::All
-        } else {
-            Settled::Left(self.changed.len())
-        })
+        let budget = most.saturating_sub(seeded);
+        let settled = self.settle_within((Bound::Unbounded, Bound::Unbounded), budget)?;
+        if settled < budget {
+            return Ok(Settled::All);
+        }
+        let unseeded = self.changed.from().map_or(0, |from| {
+            let from = (Bound::Included(from), Bound::Unbounded);
+            usize::try_from(self.memory.weigh(from).keys()).unwrap_or(usize::MAX)
+        });
+        Ok(Settled::Left(self.changed.len().saturating_add(unseeded)))
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
-        let _seeded = self.seed(usize::MAX)?;
-        let _settled = self.settle_within((Bound::Unbounded, Bound::Unbounded), usize::MAX)?;
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
         self.pages.checkpoints()
     }
 

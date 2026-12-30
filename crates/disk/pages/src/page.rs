@@ -2,6 +2,8 @@
 
 use std::fmt;
 
+use oleaph_cow::Id;
+
 /// How many bytes a page holds.
 pub const PAGE: usize = 4096;
 
@@ -20,6 +22,16 @@ impl PageId {
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
+    }
+}
+
+impl Id for PageId {
+    fn key(&self) -> impl AsRef<[u8]> {
+        self.0.to_be_bytes()
+    }
+
+    fn of(key: &[u8]) -> Option<Self> {
+        Some(Self(u64::from_be_bytes(key.try_into().ok()?)))
     }
 }
 

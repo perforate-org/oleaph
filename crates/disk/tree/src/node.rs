@@ -623,11 +623,7 @@ enum Tie {
 
 /// The tally of the entries before `key`, and with [`Tie::Counted`] its
 /// own.
-fn tally_before(
-    space: &(impl Source + ?Sized),
-    key: &[u8],
-    tie: Tie,
-) -> Result<Tally, TreeError> {
+fn tally_before(space: &(impl Source + ?Sized), key: &[u8], tie: Tie) -> Result<Tally, TreeError> {
     let mut id = space.top();
     let mut before = Tally::ZERO;
     for _ in 0..=DEPTH {

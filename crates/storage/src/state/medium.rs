@@ -51,14 +51,13 @@ mod versions;
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
 
-/// Where a medium keeps its keys.
+/// Where a medium is told to keep its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Keeping {
-    /// In memory alone: a snapshot encodes them all.
+    /// In memory, as far as it has room.
     InMemory,
-    /// In pages on disk, some perhaps in memory too: a snapshot is a
-    /// checkpoint of the pages.
+    /// In pages on disk, some or all of them.
     InPages,
 }
 
@@ -387,21 +386,9 @@ fn first_holding_of_all<'k, K: Keys + ?Sized>(
     Ok(None)
 }
 
-/// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
-/// by walking them: for a medium that keeps no tally of its parts.
-///
-/// # Errors
-///
-/// When a key cannot be read.
-pub(super) fn reaching_of_all<K: Keys + ?Sized>(
-    keys: &K,
-    bytes: u64,
-    newest: Version,
-) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
-    reaching_from(keys, (Bound::Unbounded, 0), bytes, newest)
-}
-
-/// The same, where those before `start` come to `before`, less than `bytes`.
+/// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, where
+/// those before `start` come to `before`, less than `bytes`: found by walking
+/// them from there.
 ///
 /// # Errors
 ///
@@ -566,8 +553,8 @@ pub trait Medium: Keys {
     }
 
     /// Has the store it keeps its keys in, if it keeps them in one, hold
-    /// at most `most` more of those that changed as they are now: what
-    /// [`Medium::checkpoints`] does with all that are left at once.
+    /// at most `most` more of those that changed as they are now. A
+    /// checkpoint of the store holds the keys as they were last settled.
     ///
     /// # Errors
     ///
@@ -578,14 +565,9 @@ pub trait Medium: Keys {
 
     /// The checkpoints of the store it keeps its keys in, if it keeps them
     /// in one: what a checkpoint holds survives a restart. In memory,
-    /// `None`. The store holds every key as it is now first, so that a
-    /// checkpoint frozen at once holds them.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot keep a key in the store.
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, Self::Error> {
-        Ok(None)
+    /// `None`.
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        None
     }
 
     /// The owner's bytes of its store's newest checkpoint, if it keeps

@@ -31,7 +31,8 @@ use crate::state::{Footprint, Version, Versions};
 #[derive(Debug)]
 pub struct Paged {
     tree: Tree,
-    graph: StoredGraph,
+    /// `None` in a copy, which takes no checkpoint.
+    graph: Option<StoredGraph>,
 }
 
 /// The directory, in that of the keys' pages, of the graph's.
@@ -52,7 +53,21 @@ impl Paged {
             Some(meta) => split(meta).ok_or(PagedError::Unpaired)?.1,
         };
         let graph = StoredGraph::open_at(&dir.join(GRAPH), seq)?;
-        Ok(Self { tree, graph })
+        Ok(Self {
+            tree,
+            graph: Some(graph),
+        })
+    }
+
+    /// A copy that shares its keys and goes on apart from it in memory
+    /// alone, at a cost that does not grow with them: it takes no
+    /// checkpoint and has no graph beside it.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            tree: self.tree.share(),
+            graph: None,
+        }
     }
 
     /// Keeps `versions` as the versions of `key`.
@@ -397,11 +412,9 @@ impl Medium for Paged {
         })
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
-        Ok(Some(Checkpoints::new(
-            self.tree.checkpoints(),
-            &mut self.graph,
-        )))
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        let graph = self.graph.as_mut()?;
+        Some(Checkpoints::new(self.tree.checkpoints(), graph))
     }
 
     fn checkpointed(&self) -> Option<&[u8]> {
@@ -409,7 +422,7 @@ impl Medium for Paged {
     }
 
     fn read_graph(&mut self) -> Result<Option<Partitions>, PagedError> {
-        Ok(Some(self.graph.read()?))
+        Ok(self.graph.as_mut().map(StoredGraph::read).transpose()?)
     }
 
     fn checkpointed_keys(&self) -> Result<Option<Checkpointed>, TreeError> {

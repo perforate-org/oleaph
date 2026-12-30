@@ -20,7 +20,9 @@ use oleaph_cft::{
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
-use oleaph_storage::{Abort, AnyMedium, Deadline, Outcome, Restrata, Span, Spans, Version, group};
+use oleaph_storage::{
+    Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
+};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -373,16 +375,16 @@ impl ShardMachine {
     }
 
     /// Moves its keys a step towards keeping the keys of the spans
-    /// `paged` in pages and the rest in memory (see
-    /// [`restrata`](crate::keys::restrata)).
+    /// `paged` in pages alone and of the rest as many in memory as `room`
+    /// holds (see [`restrata`](crate::keys::restrata)).
     ///
     /// # Errors
     ///
     /// When the pages cannot be made, or the keys cannot be read or kept.
-    pub(crate) fn restrata(&self, paged: &Spans) -> Result<Restrata> {
+    pub(crate) fn restrata(&self, layers: (&Spans, Room)) -> Result<Restrata> {
         let mut inner = self.0.write();
         let Inner { state, home, .. } = &mut *inner;
-        let restrata = restrata(state, home, paged);
+        let restrata = restrata(state, home, layers);
         drop(inner);
         restrata
     }
@@ -719,7 +721,7 @@ impl Machine for ShardMachine {
         inner.held.applied = at;
         // Keys in memory alone are copied in an instant, sharing what
         // neither changes, and cut from the copy without the state's lock.
-        let shared = inner.state.share().map(|state| Frozen {
+        let shared = inner.state.share_in_memory().map(|state| Frozen {
             state,
             held: inner.held.clone(),
         });

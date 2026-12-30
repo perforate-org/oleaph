@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 
@@ -23,12 +24,13 @@ const WAITING: usize = 1 << 14;
 ///
 /// A key that a point read finds in pages comes into the cache when it was
 /// read shortly before too: a scan, or a key read once, pushes nothing
-/// out.
-#[derive(Debug, Default)]
+/// out. A clone shares the keys as they are, and what is read of it counts
+/// for both.
+#[derive(Debug, Clone, Default)]
 pub(super) struct Cache {
     keys: Memory,
     touches: Touches,
-    waiting: Mutex<Vec<Vec<u8>>>,
+    waiting: Arc<Mutex<Vec<Vec<u8>>>>,
 }
 
 impl Cache {
@@ -58,10 +60,11 @@ impl Cache {
     }
 
     /// At most `most` of the keys that wait, which no longer do.
-    pub(super) fn wanted(&mut self, most: usize) -> Vec<Vec<u8>> {
-        let waiting = self.waiting.get_mut();
-        let rest = waiting.split_off(most.min(waiting.len()));
-        std::mem::replace(waiting, rest)
+    pub(super) fn wanted(&self, most: usize) -> Vec<Vec<u8>> {
+        let mut waiting = self.waiting.lock();
+        let most = most.min(waiting.len());
+        let rest = waiting.split_off(most);
+        std::mem::replace(&mut *waiting, rest)
     }
 
     /// Keeps `versions` of `key`, as the pages hold them.

@@ -1328,6 +1328,37 @@ fn a_replica_takes_a_snapshot_when_told_to() {
 }
 
 #[test]
+fn a_replica_told_to_renews_the_image_of_a_snapshot_that_holds_all_it_applied() {
+    let cluster = Cluster::new();
+    let handle = cluster.handles.lock().unwrap()[&node(1)].clone();
+    let images = || cluster.machines[&node(1)].images.load(Ordering::SeqCst);
+    let mut attempts = 0..ATTEMPTS;
+    let at = loop {
+        assert!(attempts.next().is_some(), "n1 never took a snapshot");
+        let at = cluster.commit(b"one");
+        handle.compact();
+        if handle.status().unwrap().snapshotted() == at {
+            break at;
+        }
+    };
+    let taken = images();
+    handle.compact();
+    assert_eq!(images(), taken, "it holds every entry applied");
+    while images() == taken {
+        assert!(attempts.next().is_some(), "n1 never took another image");
+        handle.renew();
+        std::thread::yield_now();
+    }
+    assert_eq!(handle.status().unwrap().snapshotted(), at, "the same");
+    let next = cluster.commit(b"two");
+    while handle.status().unwrap().snapshotted() < next {
+        assert!(attempts.next().is_some(), "n1 takes no more snapshots");
+        handle.renew();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn a_replica_whose_machine_lost_its_snapshot_does_not_start() {
     let mut cluster = Cluster::compacting(Compaction::every(2));
     let lost = node(3);
@@ -1980,6 +2011,7 @@ fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
         "nothing applied"
     );
     driver.compact().unwrap();
+    driver.renew().unwrap();
     assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
 }
 

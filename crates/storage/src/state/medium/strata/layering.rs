@@ -45,8 +45,8 @@ impl<'a> Layering<'a> {
     /// The bytes of keys from which a medium keeps them in pages beside
     /// memory, unless told otherwise: a snapshot of keys in memory alone
     /// writes them all, one of keys in pages too only those that changed.
-    /// So many are written in about a second.
-    pub const BESIDE: u64 = 128 << 20;
+    /// So many are written in about two seconds.
+    pub const BESIDE: u64 = 256 << 20;
 
     /// The keys of `paged` in pages alone and the rest in memory,
     /// `budget` keys a step.
@@ -129,6 +129,9 @@ impl Budget {
         None => Self(NonZeroUsize::MIN),
     };
 
+    /// Every key at once.
+    pub const ALL: Self = Self(NonZeroUsize::MAX);
+
     /// `keys` keys a step.
     #[must_use]
     pub const fn new(keys: NonZeroUsize) -> Self {
@@ -141,7 +144,8 @@ impl Budget {
         self.0.get()
     }
 
-    /// As many again as `keys` twice, if that is more.
+    /// This many, or twice `keys` if that is more: a step that goes on at
+    /// this pace while `keys` more come with each comes to an end.
     #[must_use]
     pub fn at_least_twice(self, keys: usize) -> Self {
         NonZeroUsize::new(keys.saturating_mul(2)).map_or(self, |twice| Self(self.0.max(twice)))
@@ -159,8 +163,9 @@ pub enum Restrata {
     /// Some keys go into pages, and the medium has none: give it some
     /// with [`Layering::with_pages`].
     Unpaged,
-    /// Memory holds more than its room, but mostly keys that changed since
-    /// the pages' last checkpoint: they leave once the pages have another.
+    /// Many keys changed since the pages' last checkpoint, for the room
+    /// there is or on the whole: have the pages take another, with which
+    /// they need memory no more.
     Unsettled,
 }
 

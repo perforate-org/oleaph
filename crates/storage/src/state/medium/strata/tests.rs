@@ -54,7 +54,8 @@ where
 fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
-    let mut checkpoints = state.checkpoints().unwrap().unwrap();
+    let _settled = state.settle_keys(Budget::ALL).unwrap();
+    let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())
         .unwrap()
@@ -84,6 +85,8 @@ enum Step {
     Checkpoint,
     /// Checkpoints the pages, and opens the state from them again.
     Reopen,
+    /// Copies the state, to look at once the script is over.
+    Share,
 }
 
 fn steps() -> impl Strategy<Value = Step> {
@@ -98,6 +101,7 @@ fn steps() -> impl Strategy<Value = Step> {
         1 => (1..5_usize).prop_map(Step::Settle),
         1 => Just(Step::Checkpoint),
         1 => Just(Step::Reopen),
+        1 => Just(Step::Share),
     ]
 }
 
@@ -209,6 +213,8 @@ proptest! {
         let mut memory = KvState::new(retention(kept));
         let mut moving = Moving::new(kept);
         let mut version = 0_u64;
+        // Copies, and what each is to hold whatever comes after.
+        let mut copies: Vec<(KvStateOn<AnyMedium>, KvState)> = Vec::new();
         for step in script {
             match step {
                 Step::Write(writes) => {
@@ -243,6 +249,7 @@ proptest! {
                     }
                 }
                 Step::Reopen => moving.reopen(),
+                Step::Share => copies.push((moving.state.share(), memory.clone())),
             }
             prop_assert_eq!(everything(&moving.state), everything(&memory), "state at {}", version);
             prop_assert_eq!(moving.state.footprint().unwrap(), memory.footprint().sure(), "footprint at {}", version);
@@ -298,6 +305,15 @@ proptest! {
             step => step == Restrata::Settled,
         });
         prop_assert!(settled.is_some(), "settles");
+        for (mut copy, mut memory) in copies {
+            prop_assert_eq!(everything(&copy), everything(&memory), "a copy as it was");
+            prop_assert!(copy.checkpoints().is_none(), "it takes no checkpoint");
+            let next = Version::new(memory.version().get().checked_add(1).unwrap());
+            let command = Command::Kv(batch(&[(split, Some(1))]));
+            let expected = memory.apply(next, command.clone()).sure();
+            prop_assert_eq!(copy.apply(next, command).unwrap(), expected, "it goes on");
+            prop_assert_eq!(everything(&copy), everything(&memory), "apart");
+        }
         prop_assert_eq!(everything(&moving.state), everything(&memory), "settled");
         prop_assert!(moving.room.holds(moving.state.in_memory()), "in its room");
         prop_assert_eq!(moving.state.middle().unwrap(), memory.middle().sure(), "settled middle");
@@ -346,7 +362,7 @@ fn ten_settled(dir: &Path) -> Strata {
         memory.keep(&[key], one_version(key));
     }
     let mut strata = Strata::over(pages(dir), memory);
-    assert_eq!(strata.settle(budget(4)).unwrap(), Settled::Left(0), "some");
+    assert_eq!(strata.settle(budget(4)).unwrap(), Settled::Left(6), "some");
     assert_eq!(strata.settle(budget(7)).unwrap(), Settled::All, "the rest");
     strata
 }
@@ -452,7 +468,7 @@ fn changed_keys_wait_for_a_checkpoint() {
         Restrata::Unsettled,
         "in no page"
     );
-    let _checkpoints = strata.checkpoints().unwrap();
+    assert_eq!(strata.settle(Budget::ALL).unwrap(), Settled::All, "settled");
     strata
         .write(&[2], NEWEST, |kept| *kept = one_version(2))
         .unwrap();
@@ -463,7 +479,7 @@ fn changed_keys_wait_for_a_checkpoint() {
     );
     drop(steps);
     assert_eq!(in_memory(&strata), [2], "the changed one");
-    let _checkpoints = strata.checkpoints().unwrap();
+    assert_eq!(strata.settle(Budget::ALL).unwrap(), Settled::All, "settled");
     let mut steps = std::iter::repeat_with(|| step(&mut strata, empty()));
     assert_eq!(
         steps.find(|step| *step != Restrata::Going),

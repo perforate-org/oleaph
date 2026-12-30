@@ -302,6 +302,24 @@ impl<V: Pack> CowMap<V> {
         }
     }
 
+    /// The value of `key`, if it holds it apart, to change to one that is
+    /// kept apart too and weighs the same.
+    pub(crate) fn apart_mut(&mut self, key: &[u8]) -> Option<&mut V> {
+        let mut node = Arc::make_mut(&mut self.root);
+        loop {
+            match node {
+                Node::Leaf(leaf) => {
+                    let at = leaf.find(key).ok()?;
+                    return leaf.values.apart_mut(at);
+                }
+                Node::Branch(branch) => {
+                    let at = branch.child_for(key);
+                    node = Arc::make_mut(branch.children.get_mut(at)?);
+                }
+            }
+        }
+    }
+
     /// Changes the value of `key` by `prune`, if it holds it and `due`
     /// holds for the value, and takes it out if `prune` says so: one walk
     /// down the map, where a read, a change and then a removal would take

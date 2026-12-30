@@ -12,7 +12,7 @@
 //! [`keep`]. The meta shard itself syncs each write, whatever it records.
 //! So it reads where the operator's moves keep each space's keys, in
 //! memory or in pages, and moves each replica's keys there a step at a
-//! time, with [`Placing`].
+//! time, with [`placing`].
 //!
 //! The meta shard takes the space's id and its first shard's id in
 //! one transaction, which also records the shard on its voters, so that
@@ -77,11 +77,13 @@ use oleaph_net::{Founding, Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Footprint, Restrata, Span, Spans};
+use oleaph_storage::{Footprint, Span, Spans};
 
 use oleaph_join::Anchors;
 
 use crate::chores::balance::homes::{self, Unchanged};
+
+pub mod placing;
 
 /// Why a space was not made, or not started.
 #[derive(Debug, thiserror::Error)]
@@ -316,88 +318,6 @@ fn held(store: &Store) -> impl Iterator<Item = Arc<Replica>> {
         .replicas()
         .into_iter()
         .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
-}
-
-/// Rounds of moving the keys of the replicas a node holds between memory
-/// and pages, as the operator's moves say, each off the node's loop.
-#[derive(Debug, Default)]
-pub struct Placing {
-    round: Option<tokio::task::JoinHandle<()>>,
-}
-
-impl Placing {
-    /// Starts the next round, unless the last one goes on: it reads where
-    /// the keys go, and moves them there a step at a time.
-    /// What a round leaves where it was moves in the next.
-    pub fn next(&mut self, store: &Store) {
-        if self
-            .round
-            .as_ref()
-            .is_some_and(|round| !round.is_finished())
-        {
-            return;
-        }
-        if let Ok(layered) = layered(store) {
-            self.round = Some(tokio::task::spawn_blocking(move || {
-                drop(place(&layered));
-            }));
-        }
-    }
-}
-
-/// The replicas `store` holds, each with the spans of its space whose
-/// keys go into pages.
-///
-/// They are as this node's replica of the meta shard last applied the
-/// operator's moves: what [`place`] moves the keys of each to. A replica
-/// that holds no state yet does not know its space, and is left to a
-/// later call.
-///
-/// # Errors
-///
-/// [`Unkept::NoMeta`] and [`Unkept::Unread`].
-fn layered(store: &Store) -> Result<Vec<(Arc<Replica>, Spans)>, Unkept> {
-    let meta = store.inbox().replica(ShardId::META).ok_or(Unkept::NoMeta)?;
-    let (registry, moves) = meta.read_local(|state| {
-        Ok::<_, Unkept>((Registry::read(state.kv())?, Moves::read(state.kv())?))
-    })?;
-    let names: BTreeMap<SpaceId, &SpaceName> = registry
-        .spaces()
-        .map(|(name, space)| (space.id(), name))
-        .collect();
-    Ok(held(store)
-        .map(|replica| {
-            let space = replica.read_local(|state| state.shard().space());
-            let paged = names
-                .get(&space)
-                .map(|name| moves.paged(name))
-                .unwrap_or_default();
-            (replica, paged)
-        })
-        .collect())
-}
-
-/// The most steps [`place`] takes with one replica: what bounds it even
-/// if a replica never settled. What is left goes on at the next call.
-const MOST_STEPS: usize = 1 << 16;
-
-/// Moves the keys of each replica of `layered` a step at a time, as
-/// [`layered`] says, until every key is where it goes: entries apply
-/// between steps. It blocks while it moves them.
-///
-/// # Errors
-///
-/// [`Unkept::Log`] when a replica's pages cannot be made or its keys read
-/// or kept; the replicas before it are placed.
-fn place(layered: &[(Arc<Replica>, Spans)]) -> Result<(), Unkept> {
-    for (replica, paged) in layered {
-        for _ in 0..MOST_STEPS {
-            if replica.restrata(paged)? != Restrata::Going {
-                break;
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Why a round of a flush did not run, or was not recorded.

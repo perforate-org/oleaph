@@ -16,11 +16,11 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
+    Abort, AnyMedium, Budget, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
     Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering,
     Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError, PagesError,
-    Passage, Piece, Restrata, Shelf, Shelved, Shelving, Span, Spans, Stratified, Sure as _,
-    TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
+    Passage, Piece, Restrata, Settled, Shelf, Shelved, Shelving, Span, Spans, Stratified,
+    Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way, WriteBatch, Writers,
 };
 
 /// Whether a write would apply to a shard's state as it is.
@@ -202,8 +202,7 @@ impl From<Unsplit> for Applied {
 ///
 /// It keeps its keys on a [`Medium`]: [`ShardState`] in memory. Its graph
 /// is in memory, in pages that a copy shares, and is sent in chunks of
-/// them after the keys. A replica that keeps its keys in pages does not
-/// keep its graph across a restart yet.
+/// them after the keys.
 #[derive(Debug, Clone)]
 pub struct ShardStateOn<M> {
     shard: Shard,
@@ -278,16 +277,28 @@ impl<M: Gathers> Gathers for ShardStateOn<M> {
 }
 
 impl ShardStateOn<AnyMedium> {
-    /// A copy as it is now, that shares its keys if they are in memory
-    /// alone, see [`KvStateOn::share`], and the pages of its graph.
+    /// A copy as it is now, that shares its keys, see [`KvStateOn::share`],
+    /// and the pages of its graph.
     #[must_use]
-    pub fn share(&self) -> Option<Self> {
-        Some(Self {
+    pub fn share(&self) -> Self {
+        self.on(self.kv.share())
+    }
+
+    /// The same, for keys in memory alone: what a snapshot of them is cut
+    /// from; see [`KvStateOn::share_in_memory`].
+    #[must_use]
+    pub fn share_in_memory(&self) -> Option<Self> {
+        Some(self.on(self.kv.share_in_memory()?))
+    }
+
+    /// A copy of all but its keys, over `kv`, a copy of them.
+    fn on(&self, kv: KvStateOn<AnyMedium>) -> Self {
+        Self {
             shard: self.shard.clone(),
-            kv: self.kv.share()?,
+            kv,
             graph: self.graph.clone(),
             past: self.past.clone(),
-        })
+        }
     }
 }
 
@@ -1069,10 +1080,12 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Takes the state as it is, to be sent while entries go on applying.
     ///
-    /// When its keys are kept in pages, they are checkpointed as of now,
-    /// and the checkpoint is what comes back: the pages are written
-    /// outside the lock that `lock` takes on what keeps the state, and
-    /// the checkpoint is made the newest under it. Else the state is held
+    /// When its keys are kept in pages, they are checkpointed, and the
+    /// checkpoint is what comes back: the pages take what changed of the
+    /// keys a few at a time, each time under the lock that `lock` takes on
+    /// what keeps the state, so that entries apply between; the last few
+    /// and `taken` go under it together, the pages are written outside
+    /// it, and the checkpoint is made the newest under it. Else the state is held
     /// as it is and cut into the chunks [`ShardState::chunks_after`] cuts, a
     /// chunk at a time, each under the lock alone, so entries apply
     /// between chunks; when the shard splits or the state is replaced
@@ -1097,6 +1110,7 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
+        Self::settle(&mut lock)?;
         loop {
             let mut guard = lock();
             let (kept, meta) = taken(&guard);
@@ -1119,6 +1133,40 @@ impl<M: Keys> ShardStateOn<M> {
             if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
                 return Ok((kept, Taken::Chunks(chunks)));
             }
+        }
+    }
+
+    /// Has the pages of its keys, if they are kept in pages, hold all that
+    /// changed but a few, a few at a time, each time under the lock that
+    /// `lock` takes.
+    ///
+    /// However fast keys change meanwhile, it comes to an end: each time
+    /// takes twice as many as changed since the one before.
+    ///
+    /// # Errors
+    ///
+    /// When the pages cannot keep a key.
+    fn settle<G>(lock: &mut impl FnMut() -> G) -> io::Result<()>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        let mut most = Budget::STEP;
+        let mut before: Option<usize> = None;
+        loop {
+            let settled = lock().as_mut().kv.settle_keys(most);
+            let Settled::Left(left) = settled.map_err(io::Error::other)? else {
+                return Ok(());
+            };
+            if left <= Budget::STEP.get() {
+                return Ok(());
+            }
+            let came = before.map_or(0, |before| {
+                left.saturating_add(most.get()).saturating_sub(before)
+            });
+            most = Budget::STEP.at_least_twice(came);
+            before = Some(left);
         }
     }
 
@@ -1219,7 +1267,8 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         let head = self.head()?;
-        let Some(mut checkpoints) = self.kv.checkpoints().map_err(io::Error::other)? else {
+        let _settled = self.kv.settle_keys(Budget::ALL).map_err(io::Error::other)?;
+        let Some(mut checkpoints) = self.kv.checkpoints() else {
             return Ok(Start::Held(self.hold()?));
         };
         meta.extend_from_slice(&head);
@@ -1251,10 +1300,7 @@ impl<M: Keys> ShardStateOn<M> {
         let written = freezing.write()?;
         let mut guard = lock();
         let kv = &mut guard.as_mut().kv;
-        let mut checkpoints = kv
-            .checkpoints()
-            .map_err(io::Error::other)?
-            .ok_or(PagesError::Stale)?;
+        let mut checkpoints = kv.checkpoints().ok_or(PagesError::Stale)?;
         checkpoints.install(written)?;
         let merging = checkpoints.merging();
         let keys = kv.checkpointed_keys()?.ok_or(PagesError::Stale)?;
@@ -1265,7 +1311,7 @@ impl<M: Keys> ShardStateOn<M> {
         };
         let merged = merging.write()?;
         let mut again = lock();
-        if let Some(mut folding) = again.as_mut().kv.checkpoints().map_err(io::Error::other)? {
+        if let Some(mut folding) = again.as_mut().kv.checkpoints() {
             folding.install_merge(merged)?;
         }
         drop(again);
@@ -1372,6 +1418,15 @@ impl<M: Keys> ShardStateOn<M> {
         M: Stratified,
     {
         self.kv.restrata(layering)
+    }
+
+    /// How many bytes of keys it holds in memory: see
+    /// [`KvStateOn::in_memory`].
+    pub fn in_memory(&self) -> u64
+    where
+        M: Stratified,
+    {
+        self.kv.in_memory()
     }
 
     /// The head chunk, the first [`ShardState::chunks_after`] cuts: `shard | kv
