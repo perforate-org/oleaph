@@ -24,6 +24,10 @@
 //! ([`Waits::to_ask`]). Nor does a member that is slower than the others ask
 //! for what came to its node and waits for it to take in: it asks for what
 //! it lacks once it took in all that had come when it first lacked it.
+//! One further behind asks for none of the blocks of now, nor for those they
+//! refer to one round after another back to where it is: these come to it in
+//! bursts, from the earliest on. It asks by name for what it lacks next when
+//! no burst brings it on.
 //!
 //! A member far behind lacks more than a message carries, and the others
 //! make more meanwhile. Once it took in a whole burst of one's blocks it
@@ -686,6 +690,12 @@ pub struct Waits {
     flows: BTreeSet<NodeId>,
     /// How many beats on end it caught up while such blocks came.
     beats: u8,
+    /// How far its DAG took blocks in at the beat before the last.
+    stood: Option<Round>,
+    /// The same, at the last beat.
+    stands: Option<Round>,
+    /// How many beats it was far behind while its DAG took more in.
+    climbs: u8,
 }
 
 /// How many beats on end a member that catches up lets others send what is
@@ -693,7 +703,26 @@ pub struct Waits {
 /// blocks come ever later, and hold up what refers to them.
 const PATIENCE: u8 = 10;
 
+/// How many beats a member far behind goes by the blocks it is sent alone, as
+/// long as they bring it on: faulty members may send it those that the others
+/// let go, a few at a time, and it would never be abreast.
+const CLIMB: u8 = 60;
+
+/// How many rounds on from those its DAG takes in a member far behind asks
+/// for blocks by name: as many as a burst of one author's may bring.
+const NEXT: u64 = 64;
+
 impl Waits {
+    /// Those of a member that starts again at a state it took: the blocks
+    /// after it are to come.
+    pub(super) fn leapt() -> Self {
+        Self {
+            stood: Some(Round::FIRST),
+            stands: Some(Round::FIRST),
+            ..Self::default()
+        }
+    }
+
     /// Notes that `from` sent the block of `header`: if it is the first of a
     /// round after all those that came, the member asks at `due` for the
     /// blocks of the round it then lacks.
@@ -747,6 +776,12 @@ impl Waits {
     /// Notes whose blocks came since the last beat, and whether `core`'s
     /// member still catches up on them.
     fn beat(&mut self, core: &Core) {
+        self.climbs = match (core.lags(), self.goes_on(core)) {
+            (true, true) => self.climbs.saturating_add(1),
+            (true, false) => self.climbs,
+            (false, _) => 0,
+        };
+        self.stood = self.stands.replace(core.reach());
         let before = std::mem::replace(&mut self.before, self.came.clone());
         let flows = |(author, round): &(&NodeId, &Round)| {
             before.get(author).is_none_or(|then| then.lt(round))
@@ -777,12 +812,38 @@ impl Waits {
         core.catches_up() && !self.flows.is_empty() && self.beats.lt(&PATIENCE)
     }
 
+    /// Whether the DAG of `core`'s member took more in since the beat before
+    /// the last.
+    fn goes_on(&self, core: &Core) -> bool {
+        self.stood.is_some_and(|stood| stood.lt(&core.reach()))
+    }
+
+    /// Whether the blocks that `core`'s member is sent bring it on, so that
+    /// it needs no state of the others.
+    pub(super) fn is_brought_on(&self, core: &Core) -> bool {
+        self.climbs.lt(&CLIMB) && self.goes_on(core)
+    }
+
+    /// Whether the block `to`, which `core`'s member lacks, comes with the
+    /// bursts it is sent while it is far behind: they still bring it on, or
+    /// the block is further on than the next of them.
+    ///
+    /// The others say what they made last as well, and those blocks name the
+    /// ones before them. To ask for these leads back from the last round one
+    /// round a time, and keeps those that answer from sending the bursts.
+    fn follows(&self, core: &Core, to: Cited) -> bool {
+        let reach = core.reach();
+        let next = reach.get().saturating_add(NEXT);
+        core.lags() && (self.goes_on(core) || next.lt(&to.round().get()))
+    }
+
     /// Those of the blocks `wanted` that `core`'s member is to ask for.
     pub(super) fn to_ask(&self, core: &Core, wanted: &BTreeSet<Cited>) -> BTreeSet<BlockId> {
         let takes_in = self.takes_in(core);
         let asked = wanted
             .iter()
-            .filter(|to| !(takes_in && self.nears(to.author(), to.round())));
+            .filter(|to| !(takes_in && self.nears(to.author(), to.round())))
+            .filter(|to| !self.follows(core, **to));
         asked.map(|to| to.id()).collect()
     }
 }

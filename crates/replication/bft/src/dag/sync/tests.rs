@@ -452,6 +452,129 @@ fn a_member_that_catches_up_asks_for_nothing_on_its_way_for_a_while() {
     assert!(!waits.takes_in(&table.cores[0]));
 }
 
+/// The first three members made blocks of `rounds` rounds, and the fourth holds
+/// those of the first three rounds.
+fn left_behind(rounds: u64) -> Table {
+    let mut table = Table::new();
+    table.run(&[0, 1, 2], rounds);
+    for round in 1..=3 {
+        bring(&mut table, round);
+    }
+    table
+}
+
+/// Brings the fourth member the blocks the others made in `round`.
+fn bring(table: &mut Table, round: u64) {
+    for seat in 0..3 {
+        let block = block_of(&table.cores[0], seat, Round::new(round)).unwrap();
+        let received = Event::Received(Box::new(block.clone()));
+        let _step = table.cores[3].handle(received);
+    }
+}
+
+#[test]
+fn a_member_far_behind_asks_by_name_for_what_comes_next_once_no_burst_brings_it_on() {
+    let mut table = left_behind(110);
+    // It is sent a block of the first and the second of each of these rounds:
+    // those of the round before are what it lacks.
+    let later = [30, 69, 71, 100];
+    let blocks = later.into_iter().flat_map(|round| {
+        let of = |seat| block_of(&table.cores[0], seat, Round::new(round)).unwrap();
+        [0, 1].map(|seat| Event::Received(Box::new(of(seat).clone())))
+    });
+    let blocks: Vec<_> = blocks.collect();
+    let step = table.cores[3].handle_all(blocks);
+    let named = |waits: &Waits, core: &Core| -> BTreeSet<u64> {
+        let asked = waits.to_ask(core, step.wanted());
+        let lacked = step.wanted().iter();
+        let asked = lacked.filter(|cited| asked.contains(&cited.id()));
+        asked.map(|cited| cited.round().get()).collect()
+    };
+    let beat = |waits: &mut Waits, core: &Core| {
+        let _asks = waits.late(core, Time::ZERO, Time::ZERO);
+    };
+    // Its DAG reaches the fifth round: a burst brings it to the 69th.
+    let next = BTreeSet::from([29, 68]);
+    assert_eq!(table.cores[3].reach(), Round::new(5));
+    let mut waits = Waits::default();
+    assert_eq!(named(&waits, &table.cores[3]), next);
+    assert!(!waits.is_brought_on(&table.cores[3]));
+    for _ in 0..2 {
+        beat(&mut waits, &table.cores[3]);
+    }
+    assert_eq!(named(&waits, &table.cores[3]), next, "it stands");
+    // While its DAG goes on it asks for none, and for a beat after.
+    for round in [4, 5] {
+        bring(&mut table, round);
+    }
+    for _ in 0..2 {
+        assert_eq!(named(&waits, &table.cores[3]), BTreeSet::new());
+        assert!(waits.is_brought_on(&table.cores[3]));
+        beat(&mut waits, &table.cores[3]);
+    }
+    assert_eq!(named(&waits, &table.cores[3]), BTreeSet::from([29, 68, 70]));
+    assert!(!waits.is_brought_on(&table.cores[3]));
+    // One that keeps up goes on too, and asks for what it lacks.
+    let mut abreast = Waits::leapt();
+    assert_eq!(
+        named(&abreast, &table.cores[0]),
+        BTreeSet::from([29, 68, 70, 99])
+    );
+    assert!(abreast.is_brought_on(&table.cores[0]));
+    beat(&mut abreast, &table.cores[0]);
+    assert!(abreast.is_brought_on(&table.cores[0]));
+    beat(&mut abreast, &table.cores[0]);
+    assert!(!abreast.is_brought_on(&table.cores[0]));
+}
+
+#[test]
+fn blocks_that_bring_a_member_on_too_slowly_do_so_for_so_long_only() {
+    let mut table = left_behind(150);
+    let far = [0, 1].map(|seat| {
+        let block = block_of(&table.cores[0], seat, Round::new(145)).unwrap();
+        Event::Received(Box::new(block.clone()))
+    });
+    let _step = table.cores[3].handle_all(far);
+    let mut waits = Waits::leapt();
+    let beat = |of: &mut Waits, core: &Core| {
+        let _asks = of.late(core, Time::ZERO, Time::ZERO);
+    };
+    for round in 4..64 {
+        assert!(waits.is_brought_on(&table.cores[3]), "round {round}");
+        bring(&mut table, round);
+        beat(&mut waits, &table.cores[3]);
+    }
+    assert!(!waits.is_brought_on(&table.cores[3]), "a round a beat");
+    // To stand for a while does not start it over.
+    for _ in 0..3 {
+        beat(&mut waits, &table.cores[3]);
+    }
+    bring(&mut table, 64);
+    assert!(!waits.is_brought_on(&table.cores[3]));
+    // Once it is near the others it does.
+    for round in 65..=114 {
+        bring(&mut table, round);
+    }
+    assert!(!table.cores[3].lags());
+    beat(&mut waits, &table.cores[3]);
+    bring(&mut table, 115);
+    assert!(waits.is_brought_on(&table.cores[3]));
+}
+
+#[test]
+fn a_member_lags_thirty_two_rounds_behind_as_many_as_include_an_honest_one() {
+    for (round, lags) in [(36, false), (37, true)] {
+        let mut table = left_behind(40);
+        for (seat, is_enough) in [(0, false), (1, true)] {
+            let block = block_of(&table.cores[0], seat, Round::new(round)).unwrap();
+            let received = Event::Received(Box::new(block.clone()));
+            let _step = table.cores[3].handle(received);
+            assert_eq!(table.cores[3].lags(), lags && is_enough, "{round}");
+        }
+        assert!(table.cores[3].catches_up());
+    }
+}
+
 #[test]
 fn a_block_that_another_passes_on_tells_nothing_of_its_authors_own() {
     let mut table = Table::new();
