@@ -73,6 +73,15 @@ impl Anchor {
         (until >= now).then_some(self)
     }
 
+    /// This, once the members `seated` said at `now` that they sit in the
+    /// epoch: it counts if they are enough.
+    fn told_by(mut self, seated: &BTreeSet<NodeId>, now: Time) -> Self {
+        if seated.len() >= self.enough() {
+            self.checked = Some(now);
+        }
+        self
+    }
+
     /// Notes that the node beside the client showed that the committee
     /// attests a state of `time`.
     pub(super) fn showed(&mut self, time: Time) {
@@ -117,9 +126,14 @@ impl Anchor {
         self.vouchers().committee().members().collect()
     }
 
+    /// Where each member of that committee listens.
+    pub(super) const fn peers(&self) -> &BTreeMap<NodeId, Peer> {
+        self.standing.peers()
+    }
+
     /// Where `id`, a member of that committee, listens.
     pub(super) fn peer(&self, id: NodeId) -> Option<&Peer> {
-        self.standing.peers().get(&id)
+        self.peers().get(&id)
     }
 
     /// Whether it followed the shard further than `other` did.
@@ -283,12 +297,7 @@ impl Following {
 
     /// Where it led.
     fn into_anchor(self) -> Anchor {
-        let settled = self.is_settled();
-        let mut anchor = self.anchor;
-        if settled {
-            anchor.checked = Some(self.now);
-        }
-        anchor
+        self.anchor.told_by(&self.seated, self.now)
     }
 }
 

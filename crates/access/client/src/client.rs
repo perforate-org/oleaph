@@ -221,7 +221,7 @@ impl Known {
         }
         #[cfg(feature = "bft")]
         if let Some(anchor) = self.anchors.get(&shard) {
-            return Some(anchor.standing().peers());
+            return Some(anchor.peers());
         }
         (!self.claimed.contains(&shard)).then_some(&self.peers)
     }
@@ -271,7 +271,7 @@ impl Known {
         let mut everyone: BTreeMap<_, _> = self
             .anchors
             .values()
-            .flat_map(|anchor| anchor.standing().peers().clone())
+            .flat_map(|anchor| anchor.peers().clone())
             .collect();
         #[cfg(not(feature = "bft"))]
         let mut everyone = BTreeMap::new();
