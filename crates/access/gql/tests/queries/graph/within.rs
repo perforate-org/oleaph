@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use oleaph_gql::{
-    Answer, Answered, By, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, Key,
-    Name, Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared,
+    Answer, Answered, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, IndexExtent,
+    Key, Name, Named, Parsed, Phase, Piece, Refused, Rows, Sharing, TableChange, Text, Undeclared,
     Unfit, Whereabouts, Written,
 };
 
@@ -110,11 +110,12 @@ impl Within<'_> {
                 of,
                 by,
                 beside,
+                only,
                 finds,
                 ..
             }) => {
                 let (of, by) = numbered(&self.catalog, &of, (&by, &beside));
-                self.index(&name, (of, &by), finds)
+                self.index(&name, (of, IndexExtent::from(by).only(only)), finds)
             }
             TableChange::Show(name, view, instead) => {
                 self.catalog = self.catalog.show(&name, &view, instead)?;
@@ -129,6 +130,8 @@ impl Within<'_> {
                 Ok(())
             }
             TableChange::Relabel(_)
+            | TableChange::Rename(_)
+            | TableChange::Empty(..)
             | TableChange::Unenumerate(..)
             | TableChange::Count(..)
             | TableChange::Own(..)
@@ -157,7 +160,11 @@ impl Within<'_> {
     /// Has the table of `rows` hold, whose `keys` are new.
     fn settle(&mut self, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
         for key in keys {
-            self.index(key.name(), (rows.carriers(), key.by()), Sharing::One)?;
+            self.index(
+                key.name(),
+                (rows.carriers(), key.by().clone()),
+                Sharing::One,
+            )?;
         }
         while let Some((names, reference)) = self.unserved() {
             let (catalog, id) = self.catalog.serve(names, &reference)?;
@@ -180,10 +187,10 @@ impl Within<'_> {
     fn index(
         &mut self,
         name: &Name,
-        (of, by): (Carriers, &By),
+        (of, extent): (Carriers, impl Into<IndexExtent>),
         finds: impl Into<Finds>,
     ) -> Result<(), Failed> {
-        let (catalog, id) = self.catalog.index(name, (of, by.clone()), finds)?;
+        let (catalog, id) = self.catalog.index(name, (of, extent), finds)?;
         self.catalog = catalog;
         self.fill(of, id)
     }

@@ -1,0 +1,480 @@
+SELECT * FROM person WHERE id = 7
+Index Scan using person_pkey on person
+  Index Cond: (id = 7)
+  Filter: (person.id = 7)
+
+SELECT name FROM person WHERE age > 3 AND name IS NOT NULL ORDER BY age DESC, name NULLS FIRST LIMIT 3 OFFSET 1
+Limit
+  Limit: 3
+  Offset: 1
+  ->  Sort
+        Sort Key: person.age DESC, person.name NULLS FIRST
+        ->  Seq Scan on person
+              Filter: ((person.age > 3) AND (person.name IS NOT NULL))
+
+SELECT id FROM person WHERE lower(name) = 'ada' AND age > 20
+Index Scan using lows on person
+  Index Cond: (lower(name) = 'ada')
+  Filter: ((lower(person.name) = 'ada') AND (person.age > 20))
+
+SELECT id FROM person WHERE city = 3 AND age >= 3 AND age < 9
+Index Scan using towns on person
+  Index Cond: ((city = 3) AND (age >= 3) AND (age < 9))
+  Filter: (((person.city = 3) AND (person.age >= 3)) AND (person.age < 9))
+
+SELECT p.name, c.name FROM person p JOIN city c ON c.id = p.city
+Nested Loop
+  Filter: (city.id = person.city)
+  ->  Seq Scan on person
+  ->  Index Scan using city_pkey on city
+        Index Cond: (id = person.city)
+
+SELECT p.name, q.name FROM person p LEFT JOIN person q ON q.age = p.age
+Hash Left Join
+  Hash Cond: (person.age = person_1.age)
+  ->  Seq Scan on person
+  ->  Seq Scan on person person_1
+
+SELECT city, count(*), sum(DISTINCT age) FILTER (WHERE age > 1) FROM person GROUP BY city HAVING count(*) > 1
+HashAggregate
+  Group Key: person.city
+  Filter: (count(*) > 1)
+  ->  Seq Scan on person
+
+SELECT count(*) FROM person
+Aggregate
+  ->  Count Scan on person
+
+SELECT DISTINCT age FROM person
+HashAggregate
+  Group Key: person.age
+  ->  Seq Scan on person
+
+SELECT age FROM person UNION ALL SELECT id FROM city
+Append
+  ->  Seq Scan on person
+  ->  Seq Scan on city
+
+SELECT age FROM person EXCEPT SELECT id FROM city
+HashSetOp Except
+  ->  Seq Scan on person
+  ->  Seq Scan on city
+
+SELECT k.since FROM knows k JOIN person p ON k.src = p.id WHERE p.id = 3
+Nested Loop
+  Filter: (person.id = 3)
+  ->  Index Scan using person_pkey on person
+        Index Cond: (id = 3)
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+
+SELECT since FROM knows WHERE since > 2000
+Edge Index Scan using years on knows
+  Direction: Forward
+  Index Cond: (since > 2000)
+  Filter: (knows.since > 2000)
+
+SELECT rank() OVER (PARTITION BY city ORDER BY age) FROM person
+WindowAgg
+  Partition Key: person.city
+  Sort Key: person.age
+  ->  Seq Scan on person
+
+SELECT x FROM unnest(ARRAY[1, 2]) AS x
+Function Scan on unnest
+  Function Call: unnest(ARRAY[1, 2])
+
+SELECT 1
+Result
+
+SELECT age FROM person GROUP BY ROLLUP (age)
+MixedAggregate
+  Grouping Sets: (person.age), ()
+  ->  Seq Scan on person
+
+WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9) SELECT i FROM n
+Recursive Union
+  ->  Result
+  ->  WorkTable Scan on newest
+        Filter: (newest.?column? < 9)
+
+WITH d AS (DELETE FROM city RETURNING id) SELECT count(*) FROM d
+Aggregate
+  ->  Nested Loop
+        ->  Append
+              ->  CTE
+                    ->  Delete on city
+                          ->  Seq Scan on city
+        ->  CTE Scan on changed
+
+SELECT name FROM person p WHERE EXISTS (SELECT 1 FROM city c WHERE c.id = p.city)
+Nested Loop
+  Filter: (count(*) > 0)
+  ->  Seq Scan on person
+  ->  Aggregate
+        ->  Limit
+              Limit: 1
+              ->  Index Scan using city_pkey on city
+                    Index Cond: (id = person.city)
+                    Filter: (city.id = person.city)
+
+SELECT CASE WHEN age IN (1, 2) THEN 'a''b' ELSE CAST(age AS TEXT) END AS c FROM person ORDER BY c
+Sort
+  Sort Key: CASE WHEN (person.age IN (1, 2)) THEN 'a''b' ELSE (person.age)::text END
+  ->  Seq Scan on person
+
+INSERT INTO city VALUES (1, 'a')
+Insert on city
+
+INSERT INTO city VALUES (1, 'a') ON CONFLICT (id) DO UPDATE SET name = excluded.name
+Insert on city
+  Conflict Resolution: UPDATE
+  ->  Index Scan using city_pkey on city
+        Index Cond: (id = 1)
+        Filter: (city.id = 1)
+
+UPDATE city SET name = 'b' WHERE id = 1
+Update on city
+  ->  Index Scan using city_pkey on city
+        Index Cond: (id = 1)
+        Filter: (city.id = 1)
+
+DELETE FROM city WHERE id = 1
+Delete on city
+  ->  Index Scan using city_pkey on city
+        Index Cond: (id = 1)
+        Filter: (city.id = 1)
+
+SELECT relname FROM pg_class WHERE relkind = 'r'
+Seq Scan on pg_catalog.pg_class
+  Filter: (pg_class.relkind = 'r')
+
+SELECT id FROM person WHERE (age > 1 OR age IS NULL) AND NOT (name LIKE 'a%') AND (age + 1) * 2 <> 3 AND (age > 2) IS NOT TRUE AND name || 'x' = 'ax'
+Seq Scan on person
+  Filter: ((((((person.name || 'x') = 'ax') AND (NOT ((person.age > 2) IS TRUE))) AND ((person.age > 1) OR (person.age IS NULL))) AND (NOT (person.name LIKE 'a%'))) AND (((person.age + 1) * 2) <> 3))
+
+SELECT id FROM person WHERE coalesce(age, 1) = 1 AND -age < 0 AND upper(name) IN ('A', 'B') AND length(name) > 2 AND round(age::numeric, 1) > 1.5 AND name = 'b'::text
+Seq Scan on person
+  Filter: ((((((COALESCE(person.age, 1) = 1) AND (person.name = ('b')::text)) AND ((- person.age) < 0)) AND (upper(person.name) IN ('A', 'B'))) AND (char_length(person.name) > 2)) AND (round((person.age)::numeric, 1) > 1.5))
+
+SELECT id FROM person WHERE age = ANY (ARRAY[1,2,3,4,5,6,7,8,9,10,11,12]) AND (age, city) = (1, 2)
+Index Scan using towns on person
+  Index Cond: ((city = 2) AND (age = 1))
+  Filter: (((person.age = 1) AND (person.city = 2)) AND any(entry IN ARRAY[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, …] WHERE (person.age = entry)))
+
+SELECT id FROM person WHERE age IN (1,2,3,4,5,6,7,8,9,10,11,12) AND name IS DISTINCT FROM 'a'
+Seq Scan on person
+  Filter: ((person.age IN (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, …)) AND (person.name IS DISTINCT FROM 'a'))
+
+SELECT count(*) c, count(age) n, array_agg(name ORDER BY age DESC NULLS LAST, id) a, stddev(age), variance(age), bool_and(age > 1), string_agg(name, ',') FROM person HAVING count(*) > 1 AND count(age) > 1 AND array_agg(name ORDER BY age DESC NULLS LAST, id) IS NOT NULL AND stddev(age) > 1 AND variance(age) > 1 AND bool_and(age > 1) AND string_agg(name, ',') = 'a'
+Aggregate
+  Filter: ((((count(*) > 1) AND (count(person.age) > 1)) AND ((array_agg(ARRAY[person.name] ORDER BY person.age DESC NULLS LAST, person.id) IS NOT NULL) AND (stddev(person.age) > 1))) AND (((variance(person.age) > 1) AND min((person.age > 1))) AND (joined(array_agg(person.name), ',') = 'a')))
+  ->  Seq Scan on person
+
+SELECT * FROM (SELECT id, sum(age) OVER (PARTITION BY city) s, lag(age, 2) OVER (ORDER BY id) l FROM person) x WHERE s > 1 AND l > 2
+WindowAgg
+  Sort Key: person.id
+  Filter: ((sum(person.age) OVER (…) > 1) AND (lag(person.age, 2) OVER (…) > 2))
+  ->  WindowAgg
+        Partition Key: person.city
+        ->  Seq Scan on person
+
+SELECT * FROM (SELECT id, row_number() OVER (PARTITION BY city ORDER BY age) n FROM person) x WHERE n <= 3
+WindowAgg
+  Partition Key: person.city
+  Sort Key: person.age
+  Run Condition: (rank <= 3)
+  Filter: (row_number() OVER (…) <= 3)
+  ->  Seq Scan on person
+
+SELECT p.id FROM person p JOIN person q ON p.age = q.age AND p.name = q.name JOIN person r ON r.age = q.age
+Hash Join
+  Hash Cond: (person_1.age = person_2.age)
+  ->  Hash Join
+        Hash Cond: ((person.age = person_1.age) AND (person.name = person_1.name))
+        ->  Seq Scan on person
+        ->  Seq Scan on person person_1
+  ->  Seq Scan on person person_2
+
+SELECT p.id FROM person p CROSS JOIN city c
+Nested Loop
+  ->  Seq Scan on person
+  ->  Seq Scan on city
+
+SELECT p.id, (SELECT max(q.age) FROM person q WHERE q.name = p.name) m FROM person p
+Hash Left Join
+  Hash Cond: (person.name = person_1.name)
+  ->  Seq Scan on person
+  ->  Aggregate
+        ->  Seq Scan on person person_1
+
+SELECT p.id, m FROM person p FULL JOIN (SELECT age, max(id) m FROM person GROUP BY age) q ON q.age = p.age
+Append
+  ->  Hash Left Join
+        Hash Cond: (person.age = person_1.age)
+        ->  Seq Scan on person
+        ->  HashAggregate
+              Group Key: person_1.age
+              ->  Seq Scan on person person_1
+  ->  Hash Join
+        Hash Cond: (person_1.age = person.age)
+        Filter: (count(*) = 0)
+        ->  HashAggregate
+              Group Key: person_1.age
+              ->  Seq Scan on person person_1
+        ->  Aggregate
+              ->  Limit
+                    Limit: 1
+                    ->  Seq Scan on person
+
+SELECT a, b FROM GRAPH_TABLE (MATCH (p:person)-[k:knows]->{1,3}(q:person) WHERE p.id = 1 COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: (knows.to IS LABELED person)
+  ->  Index Scan using person_pkey on person
+        Index Cond: (id = 1)
+        Filter: (person.id = 1)
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..3
+
+SELECT a, b FROM GRAPH_TABLE (MATCH (p:person)<-[k:knows]-(q:person)-[l:knows]->(p) COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Edge Scan on knows
+              Direction: Backward
+              Beside: person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: knows.from
+        Joined To: person
+
+SELECT a, b FROM GRAPH_TABLE (MATCH (p:person)-[k:knows]-(q) WHERE k.since > 3 COLUMNS (p.id AS a, k.since AS b))
+Edge Index Scan using years on knows
+  Direction: Either
+  Index Cond: (since > 3)
+  Filter: ((knows.vertex IS LABELED person) AND (knows.since > 3))
+
+SELECT a FROM GRAPH_TABLE (MATCH (p) WHERE p IS LABELED person|city COLUMNS (p.id AS a))
+Seq Scan on vertices
+  Filter: (vertices IS LABELED (person|city))
+
+SELECT id FROM person WHERE id IN (SELECT id FROM city)
+Nested Loop
+  Filter: (count(*) > 0)
+  ->  Seq Scan on person
+  ->  Aggregate
+        ->  Limit
+              Limit: 1
+              ->  Index Scan using city_pkey on city
+                    Index Cond: (id = person.id)
+                    Filter: (city.id = person.id)
+
+INSERT INTO person (id, name) SELECT id, name FROM city
+Insert on person
+  ->  Seq Scan on city
+
+INSERT INTO city VALUES (1, 'a') ON CONFLICT DO NOTHING
+Insert on city
+  Conflict Resolution: NOTHING
+  ->  Index Scan using city_pkey on city
+        Index Cond: (id = 1)
+        Filter: (city.id = 1)
+
+INSERT INTO knows (src, dst, since) VALUES (1, 2, 3)
+Insert on knows
+  ->  Nested Loop
+        Filter: (person.id = 1)
+        ->  Index Scan using person_pkey on person
+              Index Cond: (id = 1)
+        ->  Index Scan using person_pkey on person person_1
+              Index Cond: (id = 2)
+              Filter: (person_1.id = 2)
+
+UPDATE knows SET since = 1 WHERE since = 2
+Update on knows
+  ->  Edge Index Scan using years on knows
+        Direction: Forward
+        Index Cond: (since = 2)
+        Filter: (knows.since = 2)
+
+DELETE FROM knows WHERE since = 2
+Delete on knows
+  ->  Edge Index Scan using years on knows
+        Direction: Forward
+        Index Cond: (since = 2)
+        Filter: (knows.since = 2)
+
+SELECT DISTINCT ON (city) city, id FROM person ORDER BY city, age DESC
+Sort
+  Sort Key: person.city, person.age DESC
+  ->  WindowAgg
+        Partition Key: person.city
+        Sort Key: person.city, person.age DESC
+        Run Condition: (rank <= 1)
+        Filter: (row_number() OVER (…) = 1)
+        ->  Seq Scan on person
+
+SELECT age FROM person INTERSECT ALL SELECT id FROM city ORDER BY 1 LIMIT 2
+Limit
+  Limit: 2
+  ->  Sort
+        Sort Key: person.age
+        ->  HashSetOp Intersect All
+              ->  Seq Scan on person
+              ->  Seq Scan on city
+
+SELECT p.age, q.i FROM person p, LATERAL generate_series(1, p.age) WITH ORDINALITY q(i, n)
+Nested Loop
+  ->  Seq Scan on person
+  ->  Function Scan on unnest
+        Function Call: unnest(generate_series(1, person.age))
+
+UPDATE city SET name = p.name FROM person p WHERE p.city = city.id
+Update on city
+  ->  WindowAgg
+        Partition Key: city
+        Run Condition: (rank <= 1)
+        Filter: (row_number() OVER (…) = 1)
+        ->  Nested Loop
+              Filter: (person.city = city.id)
+              ->  Seq Scan on person
+              ->  Index Scan using city_pkey on city
+                    Index Cond: (id = person.city)
+
+SELECT k.since FROM knows k WHERE k.src = 3 ORDER BY k.since DESC LIMIT 2
+Limit
+  Limit: 2
+  ->  Sort
+        Sort Key: knows.since DESC
+        ->  Nested Loop
+              ->  Index Scan using person_pkey on person
+                    Index Cond: (id = 3)
+                    Filter: (person.id = 3)
+              ->  Edge Scan on knows
+                    Direction: Forward
+                    Beside: person
+
+SELECT id FROM person WHERE name ILIKE 'a%' ESCAPE 'x' AND name IS NOT DISTINCT FROM 'b' AND CASE WHEN age = 1 THEN 'a' END IS NULL
+Seq Scan on person
+  Filter: (((person.name ILIKE 'a%' ESCAPE 'x') AND (CASE WHEN (person.age = 1) THEN 'a' ELSE NULL END IS NULL)) AND (NOT (person.name IS DISTINCT FROM 'b')))
+
+SELECT id FROM person WHERE name = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' || name
+Seq Scan on person
+  Filter: (person.name = ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' || person.name))
+
+SELECT s FROM (SELECT name || 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' s FROM person LIMIT 3) x WHERE s <> ''
+Limit
+  Limit: 3
+  Filter: ((person.name || 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… <> '')
+  ->  Seq Scan on person
+
+SELECT _id FROM person WHERE age >= 1 AND age < 2 OR age BETWEEN 5 AND 6
+Seq Scan on person
+  Filter: (((person.age >= 1) AND (person.age < 2)) OR ((person.age >= 5) AND (person.age <= 6)))
+
+SELECT id FROM person ORDER BY age NULLS FIRST, id DESC NULLS LAST, name DESC
+Sort
+  Sort Key: person.age NULLS FIRST, person.id DESC NULLS LAST, person.name DESC
+  ->  Seq Scan on person
+
+SELECT id FROM person WHERE DATE '2020-01-01' = TIMESTAMP '2020-01-01 00:00:00'::date AND age > 1.5 AND age <> 2.5::float8 AND name = ''''
+Seq Scan on person
+  Filter: ((((('2020-01-01')::date = (('2020-01-01 00:00:00')::timestamp without time zone)::date) AND (person.name = '''')) AND (person.age > 1.5)) AND (person.age <> (2.5)::double precision))
+
+SELECT city FROM person GROUP BY city HAVING sum(DISTINCT age) FILTER (WHERE age > 1) > 2
+HashAggregate
+  Group Key: person.city
+  Filter: (sum(DISTINCT person.age) FILTER (WHERE (person.age > 1)) > 2)
+  ->  Seq Scan on person
+
+SELECT count(*) FROM knows
+Aggregate
+  ->  Nested Loop
+        ->  Seq Scan on vertices
+        ->  Edge Count Scan on knows
+              Direction: Forward
+              Beside: vertices
+
+SELECT count(*) FROM person HAVING count(*) > 1
+Aggregate
+  Filter: (count(*) > 1)
+  ->  Count Scan on person
+
+SELECT p.id, (SELECT count(*) FROM knows WHERE src = p.id) FROM person p
+Nested Loop Left Join
+  ->  Seq Scan on person
+  ->  Aggregate
+        ->  Nested Loop
+              Filter: (person_1.id = person.id)
+              ->  Index Scan using person_pkey on person person_1
+                    Index Cond: (id = person.id)
+              ->  Edge Scan on knows
+                    Direction: Forward
+                    Beside: person_1
+
+SELECT name, count(k.dst) FROM person p JOIN knows k ON k.src = p.id GROUP BY name
+HashAggregate
+  Group Key: person.name
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Edge Scan on knows
+              Direction: Forward
+              Beside: person
+
+SELECT count(*) FROM person p JOIN knows k ON k.src = p.id WHERE p.id = 3
+Aggregate
+  ->  Nested Loop
+        ->  Index Scan using person_pkey on person
+              Index Cond: (id = 3)
+              Filter: (person.id = 3)
+        ->  Edge Count Scan on knows
+              Direction: Forward
+              Beside: person
+
+SELECT id FROM city WHERE text_score(name, 'a b') > 0
+Index Scan using said on city
+  Index Cond: (text_score(city.name, 'a b') > 0)
+  Filter: ((city IS LABELED city) AND (text_score(city.name, 'a b') > 0))
+
+SELECT id, text_score(name, 'a') FROM city ORDER BY text_score(name, 'a') DESC LIMIT 3
+Limit
+  Limit: 3
+  ->  Sort
+        Sort Key: text_score(city.name, 'a') DESC
+        ->  Limit
+              Limit: 3
+              ->  Incremental Sort
+                    Sort Key: text_score(city.name, 'a') DESC
+                    ->  Index Scan using said on city
+                          Order By: text_score(city.name, 'a') DESC
+                          Filter: (city IS LABELED city)
+
+SELECT id, text_score(name, 'a') FROM city WHERE id = 1
+Index Scan using city_pkey on city
+  Index Cond: (id = 1)
+  Filter: (city.id = 1)
+
+SELECT id FROM city WHERE text_score(name, 'a') > 0 ORDER BY text_score(name, 'a') DESC LIMIT 3
+Limit
+  Limit: 3
+  ->  Sort
+        Sort Key: text_score(city.name, 'a') DESC
+        ->  Limit
+              Limit: 3
+              ->  Incremental Sort
+                    Sort Key: text_score(city.name, 'a') DESC
+                    ->  Index Scan using said on city
+                          Index Cond: (text_score(city.name, 'a') > 0)
+                          Order By: text_score(city.name, 'a') DESC
+                          Filter: ((city IS LABELED city) AND (text_score(city.name, 'a') > 0))
+
+SELECT m FROM (SELECT 3 AS x) v JOIN (SELECT age, max(id) m FROM person GROUP BY age) q ON q.age = v.x
+Hash Join
+  Hash Cond: (3 = person.age)
+  ->  Result
+  ->  HashAggregate
+        Group Key: person.age
+        ->  Seq Scan on person

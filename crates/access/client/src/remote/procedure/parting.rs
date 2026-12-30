@@ -11,7 +11,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{AppName, Digest, Lacked, Packed};
 
-use super::utf8;
+use super::spelled;
 use crate::remote::{PARTED, PARTING, put_count};
 
 const LACKING: u8 = 1;
@@ -66,7 +66,7 @@ impl Parting {
             LACKING => {
                 let app = match reader.read::<u8>()? {
                     0 => None,
-                    1 => Some(utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?),
+                    1 => Some(spelled(reader)?),
                     other => return Err(DecodeError::Tag(other)),
                 };
                 let parts = read_all(reader, Digest::decode)?;

@@ -41,7 +41,8 @@ npx oleaph-js build app.ts app.wasm
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
-  the call, `fetch` is refused (send an outcall with `db.callOut`), and a
+  the call, `fetch` is refused (send an outcall with `db.callOut`,
+  or ask a daemon with `db.callDaemon`), and a
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:
   `Math.random()` draws from a fixed sequence, `performance.now()` stands at
@@ -115,12 +116,12 @@ db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
 
 A later `put` without it has the value last. `add` leaves a value the end it had.
 
-## Sets, cells, journals, queues, volumes and types of your own
+## Sets, cells, journals, queues, limits, volumes and types of your own
 
 `defineSet` declares a set, `defineCell` one value, `defineJournal` records
-that are only ever added, `defineQueue` values in line, `defineVolume` bytes
-that an app lays out itself, and `defineType` a type that an app makes of these
-and maps. `of` gives one for each key:
+that are only ever added, `defineQueue` values in line, `defineLimit` how
+often something may be done, `defineVolume` bytes that an app lays out itself,
+and `defineType` a type that an app makes of these and maps. `of` gives one for each key:
 
 ```ts
 const likes = defineSet("likes", t.text);

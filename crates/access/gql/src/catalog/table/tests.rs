@@ -8,20 +8,24 @@ use oleaph_codec::{Reader, put_bytes, put_count};
 
 use leaph_sql::schema::Steps;
 
+use super::comment::Subject;
 use super::enumeration::Enumerations;
 use super::kind::Kind;
 use super::preset::Occasion;
+use super::renaming::renamed;
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
 use crate::catalog::Catalog;
 use crate::catalog::by::By;
-use crate::catalog::index::{IndexId, Phase, Sharing};
+use crate::catalog::index::{Index, IndexId, Phase, Sharing};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::numbers::Named;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
+use crate::catalog::source::Clause;
 use crate::parsed::{Parsed, Unfit};
-use crate::{Definition, Pace, Query, TableChange, Text};
+use crate::{Definition, IndexChange, IndexExtent, Pace, Query, TableChange, Text};
 
 /// When columns are added, and by whom.
 fn later() -> Occasion {
@@ -75,6 +79,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Enumerate(..)
         | TableChange::Relabel(..)
         | TableChange::Unenumerate(..)
+        | TableChange::Rename(..)
+        | TableChange::Empty(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
 }
@@ -357,9 +363,7 @@ fn a_table_is_declared_once() {
     assert_eq!(begun(&settled, PERSON).0, Err(Undeclared::Exists(person())));
     let edges = "CREATE EDGE TABLE person (FROM person TO person)";
     assert_eq!(begun(&settled, edges).0, Err(Undeclared::Exists(person())));
-    let foreign = settled
-        .call(7, &crate::Named::NodeLabel(name("mine")))
-        .unwrap();
+    let foreign = settled.call(7, &Named::NodeLabel(name("mine"))).unwrap();
     let mine = "CREATE TABLE mine (id INTEGER)";
     assert_eq!(begun(&foreign, mine).0, Err(Undeclared::Foreign(7)));
 }
@@ -419,9 +423,7 @@ fn a_table_gets_a_column_at_a_time() {
     let no_column = Err(Undeclared::NoColumn(name("mail")));
     assert_eq!(narrow.narrow(rows, mail), no_column);
     let missing = Err(Undeclared::Missing(name("knows")));
-    let learnt = narrow
-        .learn([&crate::Named::EdgeLabel(name("knows"))])
-        .unwrap();
+    let learnt = narrow.learn([&Named::EdgeLabel(name("knows"))]).unwrap();
     let knows = Rows::Edges(learnt.edge_label(&name("knows")).unwrap());
     assert_eq!(learnt.narrow(knows, mail), missing);
     assert_eq!(learnt.leave(knows), missing);
@@ -514,8 +516,11 @@ fn the_indexes_of_a_table_go_with_it() {
     assert!(!is_unique(&building, "id"));
     let (some, id) = settled.index(&name("i"), by("id"), Sharing::Many).unwrap();
     assert!(!is_unique(&some.advance(id, Phase::Ready).unwrap(), "id"));
-    assert_eq!(two.is_free(key), Err(Undeclared::Kept(name("person"))));
-    assert_eq!(two.is_free(mine), Ok(()));
+    assert_eq!(
+        two.is_free(key, &name("person_pkey")),
+        Err(Undeclared::Kept(name("person")))
+    );
+    assert_eq!(two.is_free(mine, &name("mine")), Ok(()));
     let narrow = two.narrow(rows, property("id")).unwrap();
     assert_eq!(
         (phase(&narrow, key), phase(&narrow, mine)),
@@ -551,8 +556,8 @@ fn the_indexes_of_edges_go_with_their_table() {
 
 #[test]
 fn what_never_came_to_hold_leaves_the_indexes_that_were_there() {
-    let label = crate::Named::NodeLabel(name("person"));
-    let columns = ["id", "name"].map(|column| crate::Named::Property(name(column)));
+    let label = Named::NodeLabel(name("person"));
+    let columns = ["id", "name"].map(|column| Named::Property(name(column)));
     let bare = Catalog::default().learn([&label]).unwrap();
     let bare = bare.learn(&columns).unwrap();
     let rows = Rows::Nodes(bare.node_label(&name("person")).unwrap());
@@ -618,7 +623,7 @@ fn a_query_that_heeds_tables_is_sure_of_a_graph_since_they_held() {
 }
 
 /// `catalog` with the sequence that `sql` makes.
-fn counting(catalog: &Catalog, sql: &str) -> Catalog {
+pub(crate) fn counting(catalog: &Catalog, sql: &str) -> Catalog {
     match defined(catalog, sql) {
         (TableChange::Count(name, separate, _), catalog) => {
             catalog.count(&name, &separate).unwrap()
@@ -795,6 +800,233 @@ fn a_view_keeps_the_version_that_its_name_came_with() {
     let again = shown(&views, "A", 9);
     let since = |all: &Virtuals| -> Vec<_> { all.iter().map(|(_, v)| v.since()).collect() };
     assert_eq!([since(&views), since(&again)], [[7, 8], [7, 8]]);
+}
+
+#[test]
+fn a_sequence_of_a_column_is_found_whatever_the_case() {
+    let (catalog, pay) = done(&Catalog::default(), "CREATE TABLE pay (id SERIAL)");
+    let own = first(&catalog, pay).sequence(pay);
+    assert!(own.is_some());
+    for called in ["pay_id_seq", "PAY_id_SEQ"] {
+        assert_eq!(catalog.sequence(called), own, "{called}");
+    }
+    assert_eq!(catalog.sequence("pays_id_seq"), None);
+}
+
+#[test]
+fn a_new_name_is_heard_of_as_far_as_anyone_goes_by_the_old_one() {
+    let sql = "CREATE TABLE person (id SERIAL, mail TEXT, CONSTRAINT mails UNIQUE (mail))";
+    let (catalog, _) = done(&Catalog::default(), "CREATE TABLE letter (post TEXT)");
+    let (catalog, rows) = done(&catalog, sql);
+    let (catalog, id) = indexed(&catalog, "mails", rows, "mail");
+    let named = |subject: &Subject, now: &str| {
+        let restate = |_: &Catalog, _, clause: &Clause| Some(clause.clone());
+        renamed(&catalog, (subject, &name(now)), restate).unwrap()
+    };
+    // Nobody has a sequence in what they write.
+    let counted = named(&Subject::Sequence(name("person_id_seq")), "nr");
+    assert_eq!(counted.sequence("nr"), catalog.sequence("person_id_seq"));
+    assert_eq!(counted.sequence("person_id_seq"), None);
+    assert_eq!(counted.mark(), catalog.mark());
+    let bound = named(&Subject::Rule(rows, name("mails")), "posts");
+    assert_eq!(bound.index_of(id).map(Index::name), Some(&name("posts")));
+    assert!(bound.table(rows).unwrap().key(&name("posts")).is_some());
+    assert!(bound.mark() > catalog.mark());
+    let (catalog, plain) = indexed(&catalog, "ids", rows, "id");
+    let told = renamed(
+        &catalog,
+        (&Subject::Index(plain), &name("nrs")),
+        |_, _, _| None,
+    );
+    let told = told.unwrap();
+    assert_eq!(told.index_of(plain).map(Index::name), Some(&name("nrs")));
+    assert_eq!(told.table(rows), catalog.table(rows));
+    let [mail, post] = ["mail", "post"].map(|column| catalog.property(&name(column)).unwrap());
+    let sent = named(&Subject::Column(rows, mail), "post");
+    let columns = sent.table(rows).unwrap().columns();
+    assert_eq!(columns.last().map(Column::property), Some(post));
+}
+
+/// `catalog` with the index that `sql` declares.
+fn with_index(catalog: &Catalog, sql: &str) -> (Catalog, IndexId) {
+    let (change, catalog) = defined(catalog, sql);
+    let TableChange::Index(IndexChange::Make {
+        name, of, by, only, ..
+    }) = change
+    else {
+        panic!("{sql} is of no index");
+    };
+    let by = by.iter().map(|one| one.sorted(&catalog).unwrap());
+    let extent = IndexExtent::from(By::new(by).unwrap()).only(only);
+    let extent = (of.carriers(&catalog).unwrap(), extent);
+    catalog.index(&name, extent, Sharing::Many).unwrap()
+}
+
+#[test]
+fn an_index_without_a_name_goes_on_by_that_of_the_same_alone() {
+    let (letters, _) = done(
+        &Catalog::default(),
+        "CREATE TABLE letter (post TEXT, at INT)",
+    );
+    let (catalog, _) = done(&letters, "CREATE TABLE city (post TEXT)");
+    let called = |held: &Catalog, sql: &str| {
+        let (change, _) = defined(held, sql);
+        let TableChange::Index(IndexChange::Make { name, .. }) = change else {
+            panic!("{sql} is of no index");
+        };
+        name.to_string()
+    };
+    let own = "CREATE INDEX ON letter (post) WHERE at > 3";
+    let (begun, id) = with_index(&catalog, own);
+    assert_eq!(called(&catalog, own), "letter_post_idx");
+    assert_eq!(called(&begun, own), "letter_post_idx");
+    let ready = begun.advance(id, Phase::Ready).unwrap();
+    assert_eq!(called(&ready, own), "letter_post_idx1");
+    for other in [
+        "CREATE INDEX ON letter (post)",
+        "CREATE UNIQUE INDEX ON letter (post) WHERE at > 3",
+    ] {
+        assert_eq!(called(&begun, other), "letter_post_idx1", "{other}");
+    }
+    for other in ["city (post)", "letter (at)"] {
+        let made = format!("CREATE INDEX letter_post_idx ON {other}");
+        let (foreign, _) = with_index(&catalog, &made);
+        let plain = called(&foreign, "CREATE INDEX ON letter (post)");
+        assert_eq!(plain, "letter_post_idx1", "{other}");
+    }
+}
+
+#[test]
+fn an_index_goes_by_what_is_said_again_of_a_column_called_otherwise() {
+    let sql = "CREATE TABLE letter (post TEXT, at INT)";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    let made = "CREATE INDEX late ON letter (lower(post)) WHERE at > 3";
+    let (catalog, id) = with_index(&catalog, made);
+    let (catalog, same) = with_index(&catalog, &made.replace("late", "later"));
+    assert_eq!(id, same, "it is there by both names");
+    let (_, other) = begun(&catalog, "CREATE TABLE city (id INTEGER)");
+    let mail = catalog.learn(&[Named::Property(name("mail"))]).unwrap();
+    let post = catalog.property(&name("post")).unwrap();
+    let restate = |_: &Catalog, of, clause: &Clause| (of != other).then(|| clause.clone());
+    let subject = Subject::Column(rows, post);
+    let sent = renamed(&mail, (&subject, &name("mail")), restate).unwrap();
+    let written = |of: &Catalog| {
+        let each = of.each_index().map(|(_, index)| {
+            let told = |clause: &Clause| (clause.called().to_owned(), clause.written().to_owned());
+            let clauses: Vec<_> = index.clauses().map(told).collect();
+            (index.name().to_string(), clauses)
+        });
+        each.collect::<Vec<_>>()
+    };
+    let told = |lower: &str| {
+        let clauses = [("lower", lower), ("expr", "at > 3")];
+        clauses.map(|(called, says)| (called.to_owned(), says.to_owned()))
+    };
+    for (held, lower) in [(&catalog, "lower(post)"), (&sent, "lower(mail)")] {
+        let wanted = ["late", "later"].map(|name| (name.to_owned(), told(lower).to_vec()));
+        assert_eq!(written(held), wanted);
+    }
+}
+
+#[test]
+fn an_index_is_told_of_by_each_of_its_names_alone() {
+    let sql = "CREATE TABLE person (id INT, mail TEXT)";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    let (one, _) = indexed(&catalog, "mails", rows, "mail");
+    let (both, _) = indexed(&one, "more", rows, "mail");
+    let each = |of: &Catalog| of.each_index().collect::<Vec<_>>();
+    let [alone, each] = [&one, &both].map(each);
+    assert_eq!(each.len(), 2);
+    assert_eq!(each[0], alone[0], "the other name is not told of");
+    assert_eq!(each[1].1.name(), &name("more"));
+}
+
+#[test]
+fn a_view_called_otherwise_leaves_all_else() {
+    let (catalog, rows) = done(&Catalog::default(), "CREATE TABLE letter (post TEXT)");
+    let (change, catalog) = defined(&catalog, "CREATE VIEW sent AS SELECT post FROM letter");
+    let TableChange::Show(called, view, instead) = change else {
+        panic!("no view");
+    };
+    let catalog = catalog.show(&called, &view, instead).unwrap();
+    let restate = |_: &Catalog, _, _: &Clause| None;
+    let subject = Subject::View(name("sent"));
+    let next = renamed(&catalog, (&subject, &name("gone")), restate).unwrap();
+    assert!(next.view(&name("sent")).is_none());
+    let shown = |of: &Catalog, sought| {
+        of.view(&name(sought))
+            .map(|(_, one)| one.columns().to_vec())
+    };
+    assert_eq!(shown(&next, "gone"), shown(&catalog, "sent"));
+    assert!(shown(&next, "gone").is_some());
+    assert_eq!(next.table(rows), catalog.table(rows));
+}
+
+#[test]
+fn a_table_may_not_be_called_as_another_is() {
+    let (catalog, letters) = done(&Catalog::default(), "CREATE TABLE letter (post TEXT)");
+    let (catalog, cities) = done(&catalog, "CREATE TABLE city (id INTEGER)");
+    let to = |now: &str| {
+        let restate = |_: &Catalog, _, clause: &Clause| Some(clause.clone());
+        renamed(&catalog, (&Subject::Table(letters), &name(now)), restate)
+    };
+    let mail = to("mail").unwrap();
+    assert_eq!(mail.called(letters), name("mail"));
+    assert_eq!(mail.table(cities), catalog.table(cities));
+    assert_eq!(mail.labelled(&name("MAIL")), [Some(letters), None]);
+    assert_eq!(mail.labelled(&name("letter")), [None; 2]);
+    assert!(to("CITY").is_err());
+}
+
+#[test]
+fn a_key_keeps_the_name_that_it_goes_by() {
+    let sql = "CREATE TABLE person (mail TEXT, CONSTRAINT mails UNIQUE (mail))";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    let (catalog, id) = indexed(&catalog, "mails", rows, "mail");
+    let (catalog, same) = indexed(&catalog, "more", rows, "mail");
+    assert_eq!(same, id, "they are one");
+    let kept = Err(Undeclared::Kept(name("person")));
+    assert_eq!(catalog.is_free(id, &name("mails")), kept);
+    assert_eq!(catalog.is_free(id, &name("more")), Ok(()));
+}
+
+#[test]
+fn what_is_told_apart_only_among_some_is_told_from_what_always_is() {
+    let (letters, rows) = done(
+        &Catalog::default(),
+        "CREATE TABLE letter (post TEXT, at INT)",
+    );
+    let (catalog, others) = done(&letters, "CREATE TABLE city (id INTEGER)");
+    let (catalog, _) = indexed(&catalog, "posts", rows, "post");
+    let sql = "CREATE UNIQUE INDEX late ON letter (post) WHERE at > 3";
+    let (change, catalog) = defined(&catalog, sql);
+    let TableChange::Index(IndexChange::Make { only, .. }) = change else {
+        panic!("{sql} is of no index");
+    };
+    let extent = |of| {
+        let post = catalog.property(&name("post")).unwrap();
+        (of, IndexExtent::from(post).only(only.clone()))
+    };
+    let begun = |called, of: Rows, sharing| {
+        let index = catalog.index(&name(called), extent(of.carriers()), sharing);
+        index.unwrap()
+    };
+    let arbiters = |held: &Catalog| {
+        let arbiters = held.arbiters(rows.carriers());
+        arbiters
+            .map(|index| index.name().to_string())
+            .collect::<Vec<_>>()
+    };
+    let (building, late) = begun("late", rows, Sharing::One);
+    assert_eq!(arbiters(&building).len(), 0, "nothing sees to it yet");
+    let whole = building.advance(late, Phase::Ready).unwrap();
+    assert_eq!(arbiters(&whole), ["late"]);
+    assert_eq!(whole.unique(rows.carriers()).count(), 1);
+    for (of, sharing) in [(rows, Sharing::Many), (others, Sharing::One)] {
+        let (some, other) = begun("other", of, sharing);
+        let ready = some.advance(other, Phase::Ready).unwrap();
+        assert_eq!(arbiters(&ready).len(), 0, "{sharing:?}");
+    }
 }
 
 #[test]

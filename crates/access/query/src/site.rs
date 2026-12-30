@@ -9,11 +9,11 @@
 mod live;
 mod within;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use oleaph_gql::{Carriers, Catalog, IndexId, Rows, Sequence};
+use oleaph_gql::{Carriers, Catalog, IndexId, Renaming, Rows, Sequence};
 
 pub(crate) use self::live::Live;
 pub(crate) use self::within::{Own, Within};
@@ -31,6 +31,15 @@ pub(crate) enum Pass {
     Look,
     /// It is made to keep to the table.
     Adapt,
+}
+
+/// What a transaction does to all rows of tables at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Whole {
+    /// Has none be left of all these.
+    Emptied(BTreeSet<Rows>),
+    /// Has something be called otherwise, and what rows have lie where that says.
+    Renamed(Renaming),
 }
 
 /// A space, as its tables and indexes are changed.
@@ -71,8 +80,11 @@ pub(crate) trait Site: Send {
         pass: Pass,
     ) -> impl Future<Output = Result<Greatest, Unanswered>> + Send;
 
-    /// Whether anything is of the table of `rows`.
+    /// Whether anything has the label of `rows`.
     fn is_occupied(&mut self, rows: Rows) -> impl Future<Output = Result<bool, Unanswered>> + Send;
+
+    /// Does `work`, of which nobody may see a part.
+    fn whole(&mut self, work: Whole) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
     /// Adds each of `carriers` to index `id`, which is being built in
     /// `catalog`.

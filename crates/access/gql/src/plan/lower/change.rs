@@ -8,7 +8,8 @@ use leaph_gql::Value;
 use leaph_gql::ast::{ExprKind, PropertyMapWrite};
 use leaph_gql::types::EdgeDirection;
 use leaph_gql_planner::plan::{
-    MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, SetPlanItem,
+    KeyPart, MergeBy, OnConflict, Overriding, PlanOp, PropertyAssignment, RemovePlanItem, RowKey,
+    SetPlanItem, Str,
 };
 use oleaph_data::PropertyId;
 
@@ -156,19 +157,13 @@ pub(super) fn merge(
             Apart::Whole { ends, with }
         }
         MergeBy::Keys { keys, met } => {
-            let value = |part| {
-                let mut with = with.iter();
-                let (_, value) = with.find(|(name, _)| *name == part)?;
-                Some(value.clone())
-            };
-            let keys = keys
-                .iter()
-                .map(|key| key.iter().filter_map(value).collect());
+            let keys = keys.iter().map(|key| apart(terms, key, &with, &mut before));
+            let keys = keys.collect::<Result<_, _>>()?;
             let met = match (met, made.last()) {
                 (OnConflict::Update, Some((slot, _))) => Met::Written(*slot, conditions),
                 (OnConflict::Skip | OnConflict::Update, _) => Met::Dropped,
             };
-            Apart::Keys(keys.collect(), met)
+            Apart::Keys(keys, met)
         }
     };
     Ok(Merge {
@@ -177,6 +172,35 @@ pub(super) fn merge(
         on_match,
         on_create: written(terms, rest, scope)?,
     })
+}
+
+/// What tells a row by `key`, which has these values `with` it. It is NULL, and so
+/// shared with none, where the key is not of the row.
+fn apart(
+    terms: &mut Terms<'_>,
+    key: &RowKey,
+    with: &[(&Str, Expr)],
+    scope: &mut Scope,
+) -> Result<Vec<Expr>, Refused> {
+    let mut parts = Vec::new();
+    for part in &key.parts {
+        let value = match part {
+            KeyPart::Property(property) => {
+                let mut with = with.iter();
+                let value = with.find(|(name, _)| *name == property);
+                value.map(|(_, value)| value.clone())
+            }
+            KeyPart::Computed(value) => Some(terms.expr(value, scope)?),
+        };
+        parts.extend(value);
+    }
+    if let Some(among) = &key.among {
+        let is_among = terms.expr(among, scope)?;
+        let null = || Box::new(Expr::Constant(Value::Null));
+        let only = |part| Expr::Case(vec![(is_among.clone(), part)], null());
+        parts = parts.into_iter().map(only).collect();
+    }
+    Ok(parts)
 }
 
 /// What `ops`, each a `SET`, write.
@@ -284,6 +308,14 @@ fn with_presets(
             said.retain(|(given, _)| numbered.iter().all(|(preset, _)| preset != given));
         }
     }
+    // `DEFAULT` is nothing where the column is computed.
+    let is_nothing = |value: &Expr| matches!(value, Expr::Constant(Value::Null));
+    for table in tables {
+        let mut computed = terms.presets(*table)?;
+        computed.retain(|(_, filler)| matches!(filler, Filler::Computed));
+        let is_computed = |given| computed.iter().any(|(preset, _)| *preset == given);
+        said.retain(|(given, value)| !(is_nothing(value) && is_computed(*given)));
+    }
     // Of a column that two tables have, the second has what the first gives.
     let given: BTreeSet<_> = said.iter().map(|(given, _)| *given).collect();
     for table in tables {
@@ -291,21 +323,24 @@ fn with_presets(
             if given.contains(&property) {
                 may_be_given(terms, property, (&filler, overriding))?;
             } else if presets.iter().all(|(other, _)| *other != property) {
-                presets.push((property, filled(filler, &mut mints, scope)));
+                let filled = filled(filler, &mut mints, scope);
+                presets.extend(filled.map(|filled| (property, filled)));
             }
         }
     }
     Ok((Fresh { said, presets }, mints))
 }
 
-/// What `filler` is of a row that has `mints`, which get what it needs.
-fn filled(filler: Filler, mints: &mut Mints, scope: &mut Scope) -> Expr {
+/// What `filler` is of a row that has `mints`, which get what it needs; `None` for
+/// what is computed once the rest is there.
+fn filled(filler: Filler, mints: &mut Mints, scope: &mut Scope) -> Option<Expr> {
     match filler {
-        Filler::Value(value) => value,
+        Filler::Computed => None,
+        Filler::Value(value) => Some(value),
         Filler::Mint(mint, _) => {
             let slot = scope.fresh();
             mints.push((slot, mint));
-            Expr::Bound(slot)
+            Some(Expr::Bound(slot))
         }
     }
 }
@@ -318,9 +353,8 @@ fn may_be_given(
     (filler, overriding): (&Filler, Overriding),
 ) -> Result<(), Refused> {
     match (filler, overriding) {
-        (Filler::Mint(_, Giving::Refused), Overriding::Unsaid | Overriding::User) => {
-            Err(terms.numbered_already(property))
-        }
+        (Filler::Mint(_, Giving::Refused), Overriding::Unsaid | Overriding::User)
+        | (Filler::Computed, _) => Err(terms.numbered_already(property)),
         (Filler::Mint(..) | Filler::Value(_), _) => Ok(()),
     }
 }
@@ -366,7 +400,9 @@ fn presets(
             if presets.iter().any(says) {
                 continue;
             }
-            let preset = filled(filler, &mut mints, scope);
+            let Some(preset) = filled(filler, &mut mints, scope) else {
+                continue;
+            };
             // Nothing is left of what it had where all is written anew.
             let value = if written.iter().any(is_whole) {
                 preset

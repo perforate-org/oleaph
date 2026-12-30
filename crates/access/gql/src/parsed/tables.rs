@@ -9,7 +9,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ExprKind, Keyword, ObjectName, StatementBlock, ValueType};
 use leaph_gql::postgres::Drawn;
 use leaph_gql::token::Span;
-use leaph_gql::type_check::PropertySchema;
+use leaph_gql::type_check::{Arbiter, PropertySchema};
 use leaph_gql_planner::{
     PhysicalPlan, PlannerError, build_block_plan_with_schema, build_statement_plan_with_schema,
 };
@@ -18,10 +18,17 @@ use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
+use crate::catalog::by::By;
+use crate::catalog::index::Index;
+use crate::catalog::index::part::Part;
 use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
+use crate::catalog::source::Source as Spelled;
 use crate::catalog::table::preset::{Filling, Uuids};
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
+use crate::plan::access::implied::is_implied;
+use crate::plan::lower::clause as clause_of;
 
 /// SQL that has a plan.
 #[derive(Debug)]
@@ -116,6 +123,8 @@ impl<'catalog> Named<'catalog> {
                 Filling::Uuid(Uuids::Random) => call(Drawn::RandomUuid, Vec::new()),
                 Filling::Uuid(Uuids::Timely) => call(Drawn::TimelyUuid, Vec::new()),
                 Filling::Next(sequence) => self.next(sequence)?,
+                // The planner is told of it otherwise.
+                Filling::Computed(_) => return None,
                 Filling::Number(_) => self.next(self.0.sequence_of(rows, property)?)?,
             };
             Some((self.0.property_name(property)?.to_string(), value))
@@ -125,7 +134,7 @@ impl<'catalog> Named<'catalog> {
 
     /// The call that draws the next number of `sequence`.
     fn next(&self, sequence: Sequence) -> Option<Expr> {
-        let name = Value::Text(quoted(&self.0.sequence_called(sequence)?));
+        let name = Value::Text(quoted(self.0.sequence_called(sequence)?.as_str()));
         let names = ExprKind::ListLiteral(vec![Expr::new(ExprKind::Literal(name))]);
         Some(call(Drawn::Next, vec![Expr::new(names)]))
     }
@@ -138,6 +147,33 @@ impl<'catalog> Named<'catalog> {
             let name = self.0.property_name(column.property())?;
             Some((name.to_string(), column.kind().clone(), false))
         })
+    }
+
+    /// Whether `wanted`, if anything, is true of all rows of the table of `rows` for
+    /// which `stated` is.
+    fn is_among(&self, rows: Rows, stated: Option<&Expr>, wanted: Option<&Expr>) -> bool {
+        let Some(wanted) = wanted else {
+            return true;
+        };
+        let table = self.0.table(rows);
+        let columns = table.into_iter().flat_map(Table::columns);
+        let reads = columns.filter_map(|column| {
+            let property = column.property();
+            Some((self.0.property_name(property)?.clone(), property))
+        });
+        let reads: Vec<_> = reads.collect();
+        let read = |expr: &Expr| {
+            let clause = Clause::new(Spelled::new(expr)?, String::new(), reads.clone());
+            clause_of(&clause).ok().map(|(says, _)| says)
+        };
+        let both = stated.and_then(read).zip(read(wanted));
+        both.is_some_and(|(known, sought)| is_implied(&[known], &sought))
+    }
+
+    /// The names of what an index is `by`.
+    fn names(&self, by: &By) -> Option<Vec<String>> {
+        let name = |property| Some(self.0.property_name(property)?.to_string());
+        by.properties().map(name).collect()
     }
 
     /// The table of the vertices that carry `label`.
@@ -180,6 +216,19 @@ impl PropertySchema for Named<'_> {
         rows.flat_map(|rows| self.defaults(rows)).collect()
     }
 
+    fn node_steady_defaults(&self, labels: &[String]) -> Vec<(String, Expr)> {
+        let rows = labels.iter().filter_map(|label| self.nodes(label));
+        let tables = rows.filter_map(|rows| self.0.table(rows));
+        let steady = tables.flat_map(Table::columns).filter_map(|column| {
+            let Filling::Written(value, _) = column.filling()? else {
+                return None;
+            };
+            let name = self.0.property_name(column.property())?;
+            Some((name.to_string(), value.clone()))
+        });
+        steady.collect()
+    }
+
     fn edge_property_defaults(&self, label: &str) -> Vec<(String, Expr)> {
         let table = self.edges(label);
         table.map_or_else(Vec::new, |(rows, _)| self.defaults(rows))
@@ -217,11 +266,72 @@ impl PropertySchema for Named<'_> {
             return Vec::new();
         };
         let unique = self.0.unique(rows.carriers());
-        let name = |property| Some(self.0.property_name(property)?.to_string());
-        unique
-            .filter_map(|by| by.properties().map(name).collect())
-            .collect()
+        unique.filter_map(|by| self.names(&by)).collect()
     }
+
+    /// Only of a table of which each row was looked at.
+    fn node_whole_keys(&self, label: &str) -> Vec<Vec<String>> {
+        let nodes = self.nodes(label);
+        let table = nodes.and_then(|rows| Some((rows, self.0.table(rows)?)));
+        let Some((rows, table)) = table.filter(|(_, table)| table.is_settled()) else {
+            return Vec::new();
+        };
+        let whole = self.0.unique(rows.carriers());
+        let whole = whole.filter(|by| table.needs(by));
+        whole.filter_map(|by| self.names(&by)).collect()
+    }
+
+    fn node_property_formulas(&self, label: &str) -> Vec<(String, Expr)> {
+        let table = self.nodes(label).and_then(|rows| self.0.table(rows));
+        let columns = table.into_iter().flat_map(Table::columns);
+        let computed = columns.filter_map(|column| {
+            let name = self.0.property_name(column.property())?;
+            Some((name.to_string(), said(column.computed()?)))
+        });
+        computed.collect()
+    }
+
+    fn node_arbiters(&self, label: &str) -> Vec<Arbiter> {
+        let Some(rows) = self.nodes(label) else {
+            return Vec::new();
+        };
+        let arbiters = self.0.arbiters(rows.carriers());
+        let arbiter = |index: &Index| {
+            let parts = index.by().parts().map(|part| match part {
+                Part::Property(property) => {
+                    let name = self.0.property_name(*property)?;
+                    Some(Expr::new(ExprKind::Variable(name.to_string())))
+                }
+                Part::Computed(clause) => Some(said(clause)),
+            });
+            Some(Arbiter {
+                name: index.name().to_string(),
+                parts: parts.collect::<Option<_>>()?,
+                among: index.among(said),
+            })
+        };
+        arbiters.filter_map(arbiter).collect()
+    }
+
+    fn node_arbiter(&self, label: &str, parts: &[Expr], among: Option<&Expr>) -> Option<Arbiter> {
+        let rows = self.nodes(label)?;
+        self.node_arbiters(label).into_iter().find(|arbiter| {
+            arbiter.parts.iter().all(|part| parts.contains(part))
+                && parts.iter().all(|part| arbiter.parts.contains(part))
+                && self.is_among(rows, among, arbiter.among.as_ref())
+        })
+    }
+
+    fn node_constraint(&self, label: &str, name: &str) -> Option<Vec<String>> {
+        let table = self.0.table(self.nodes(label)?)?;
+        self.names(table.key(&Name::new(name).ok()?)?.by())
+    }
+}
+
+/// What `clause` says of a row, in which each column is a variable of its name now.
+fn said(clause: &Clause) -> Expr {
+    let (says, _) = clause.over(|_| ());
+    says.clone()
 }
 
 /// `name`, as `nextval` reads the name of a sequence.

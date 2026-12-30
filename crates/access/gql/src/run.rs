@@ -49,6 +49,7 @@ use crate::plan::{
 };
 use crate::row::Row;
 use crate::row::element::Element;
+use crate::run::change::reckon::Reckoner;
 use crate::run::graph::Graph;
 use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
@@ -217,7 +218,7 @@ impl<'run, G: Graph> Run<'run, G> {
     /// What it has changed, now that all is over.
     pub(crate) async fn conclude(mut self) -> Result<Changes, Broken<G::Error>> {
         change::refer::conclude(&mut self.known).await?;
-        Ok(self.known.facts().changes()?)
+        Ok(self.known.facts().changes(&Reckoner::default())?)
     }
 
     /// The graph that it reads.

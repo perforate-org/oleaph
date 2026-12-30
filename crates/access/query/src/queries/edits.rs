@@ -83,7 +83,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 let _newer = self.access.catalog(space).await?;
                 fitted = self.edits(space, asked).await?;
             }
-            tries.again(self.access.shards(), unmade).await?;
+            let again = tries.again(self.access.shards(), unmade).await;
+            again.map_err(|why| fitted.hand.told(why))?;
         }
     }
 
@@ -260,7 +261,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             Unmade::Failed(Uncertain) => Some(Report::Unknown),
             Unmade::Alike => Some(Report::Alike),
             // It is to come to the same where it was asked.
-            Unmade::Taken | Unmade::Failed(_) => None,
+            Unmade::Taken(_) | Unmade::Failed(_) => None,
         }
     }
 
