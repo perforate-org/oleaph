@@ -5,7 +5,6 @@ use oleaph_gql::{Sheet, Value};
 
 use super::system::{company, views};
 use crate::cell::Cell as _;
-use crate::home::Home;
 use crate::said::Naming;
 use crate::schema::Schema;
 use crate::schema::index::Index;
@@ -29,12 +28,14 @@ pub(super) fn rows(
             let indexes = indexes(schema);
             let rows = indexes.map(|(relation, index, table)| {
                 [
-                    ("schemaname", Home::Public.name().cell()),
+                    ("schemaname", relation.home().name().cell()),
                     ("tablename", table.cell()),
                     ("indexname", relation.name().cell()),
                     (
                         "indexdef",
-                        index.definition(relation.name(), Naming::Whole).cell(),
+                        index
+                            .definition(relation.name(), Naming::Whole, schema.searched())
+                            .cell(),
                     ),
                 ]
             });
@@ -46,7 +47,7 @@ pub(super) fn rows(
                 [
                     ("relid", index.table().cell()),
                     ("indexrelid", relation.id().cell()),
-                    ("schemaname", Home::Public.name().cell()),
+                    ("schemaname", relation.home().name().cell()),
                     ("relname", table.cell()),
                     ("indexrelname", relation.name().cell()),
                 ]
@@ -60,7 +61,7 @@ pub(super) fn rows(
             let rows = relations.filter_map(|relation| match relation.shape() {
                 Shape::Sequence(sequence) => {
                     let names = [
-                        ("schemaname", Home::Public.name().cell()),
+                        ("schemaname", relation.home().name().cell()),
                         ("sequencename", relation.name().cell()),
                         ("sequenceowner", roles.owner().cell()),
                     ];
@@ -84,10 +85,11 @@ pub(super) fn rows(
         "pg_policies" => {
             let policies = schema.privileges().policies();
             let rows = policies.map(|(table, policy)| {
-                let table = schema.relation(table).map(Relation::name);
+                let table = schema.relation(table);
+                let home = table.map(|table| table.home().name());
                 let place = [
-                    ("schemaname", Home::Public.name().cell()),
-                    ("tablename", table.cell()),
+                    ("schemaname", home.cell()),
+                    ("tablename", table.map(Relation::name).cell()),
                 ];
                 place.into_iter().chain(policy.told())
             });

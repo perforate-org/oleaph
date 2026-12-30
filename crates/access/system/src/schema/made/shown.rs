@@ -4,7 +4,7 @@ use leaph_sql::Column as Returned;
 use oleaph_gql::{Catalog, Name, Parsed, Regard, Virtual};
 
 use super::Ground;
-use crate::home::Home;
+use crate::home::Placed;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::said::quoted;
@@ -30,7 +30,7 @@ pub(super) fn shown(
     } else {
         let names = made.columns().iter().map(|column| quoted(column.as_str()));
         let names: Vec<_> = names.collect();
-        let (query, called) = (made.query(), quoted(name.as_str()));
+        let (query, called) = (made.query(), quoted(&ground.own(name)));
         format!("SELECT * FROM ({query}) AS {called} ({})", names.join(", "))
     };
     let columns = made.columns().iter().zip(columns(&shape.columns, ground));
@@ -46,9 +46,9 @@ pub(super) fn shown(
         }
         reads.extend(numbers.into_iter().map(|number| (of, number)));
     }
-    let known = (Oid::since(made.since())?, name.as_str().to_owned());
+    let known = (Oid::since(made.since())?, ground.placed(name));
     let view = Shape::View(View::new(ground.searched.asked(query), reads));
-    Some(Relation::new(known, Home::Public, columns.collect(), view))
+    Some(Relation::new(known, columns.collect(), view))
 }
 
 /// The columns of what `query` returns, over what the catalog of `ground` declares.
@@ -77,9 +77,8 @@ fn numbered(
         let numbers = columns.map(|(number, _)| number);
         return Some((Oid::since(view.since())?, numbers.collect()));
     }
-    let table = tables
-        .iter()
-        .find(|table| table.name() == source.as_str())?;
+    let placed = Placed::of(source, catalog);
+    let table = tables.iter().find(|table| *table.placed() == placed)?;
     let columns = table.columns().iter();
     let columns = columns.filter(|column| read.contains(&column.name()));
     Some((table.id(), columns.map(Column::number).collect()))

@@ -50,6 +50,25 @@ const ANSWERS: &[(&str, &str)] = &[
          SELECT p.age FROM person p JOIN t ON p.age = t.n + 6) SELECT n FROM t",
         "25; 31",
     ),
+    // Whichever is named first.
+    (
+        "WITH RECURSIVE b(id, n) AS (SELECT 1, 0 UNION ALL SELECT t.up, b.n + 1 \
+         FROM (VALUES (1, 2), (2, 3), (3, 0)) AS t(id, up) JOIN b ON b.id = t.id) \
+         SELECT id, n FROM b ORDER BY n",
+        "1, 0; 2, 1; 3, 2; 0, 3",
+    ),
+    (
+        "WITH RECURSIVE t(n) AS (SELECT 25 UNION ALL \
+         SELECT p.age FROM person p, t WHERE p.age = t.n + 6 AND p.name < 'B') SELECT n FROM t",
+        "25; 31",
+    ),
+    // Beside rows that are drawn, which stay in their order, too.
+    (
+        "WITH RECURSIVE t(n) AS (SELECT 25 UNION ALL \
+         SELECT p.age FROM (SELECT age, random() AS r FROM person) AS p, \
+         (SELECT n + 6 AS n FROM t) AS b WHERE p.age = b.n AND p.r < 2) SELECT n FROM t",
+        "25; 31",
+    ),
     // One for each row that it is asked for.
     (
         "SELECT name, (WITH RECURSIVE t(n) AS (SELECT age UNION ALL \

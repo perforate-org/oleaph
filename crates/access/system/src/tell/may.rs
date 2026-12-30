@@ -4,7 +4,6 @@ use oleaph_gql::{Untold, Value};
 
 use super::named::Asked;
 use super::{integer, object};
-use crate::home::Home;
 use crate::object::Oid;
 use crate::schema::Schema;
 use crate::schema::column::Column;
@@ -41,7 +40,7 @@ pub(super) fn may(
         // It is a schema or the like, or nobody has any there.
         return Ok(privileges.all(|privilege| Privilege::named(privilege).is_none()));
     };
-    if who == roles.owner() || table.home() != Home::Public {
+    if who == roles.owner() || !table.home().is_open() {
         return Ok(true);
     }
     let holders = |id| {

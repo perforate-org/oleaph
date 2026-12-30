@@ -75,13 +75,19 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
 - `data['size']` reads inside a `jsonb` column as `data->'size'` does. It cannot be assigned to.
-- `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
+- Tables can be in [schemas](tables.md#schemas), which `search_path` names. `"$user"` in it stands for
+  none, and a prepared statement keeps the one that it was prepared by.
+- `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers. A statement may
+  read these beside your own tables, and call their functions there, such as `'t'::regclass` or
+  `current_setting`, with values that are the same for every row.
 
 ## Errors
 
 An error has the code of PostgreSQL's, and where a row broke a rule, its message says which: the
 schema, table, column and constraint are in the fields that drivers and ORMs read. The detail of a
-duplicate is `Key (mail)=(a@b.example) already exists.`
+duplicate is `Key (mail)=(a@b.example) already exists.`, that of a reference names the key that is
+not there or is still referenced, and that of `NOT NULL` or a `CHECK` is the whole row. Who may not
+see all of a table is not told of it.
 
 ## EXPLAIN
 

@@ -3,9 +3,7 @@
 use std::collections::BTreeMap;
 
 use leaph_sql::Setting;
-use oleaph_gql::Value;
-
-use crate::home::Searched;
+use oleaph_gql::{Path, Value};
 
 /// The parameter that says what a connection is set to: a record of texts, by
 /// the names of the settings in lower case.
@@ -64,9 +62,9 @@ impl Session {
     }
 
     /// Where names are looked for that do not say their schema.
-    pub(crate) fn searched(&self) -> Searched {
+    pub(crate) fn path(&self) -> Path {
         self.setting("search_path")
-            .map_or_else(Searched::default, Searched::of)
+            .map_or_else(Path::default, Path::of)
     }
 
     /// All that is set.

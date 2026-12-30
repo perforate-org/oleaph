@@ -9,7 +9,7 @@ use futures_util::future::join_all;
 use oleaph_client::Snapshot;
 use oleaph_gql::Parsed;
 use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query, RequestId};
-use oleaph_query::{Known, Queries, State, Text, Transaction};
+use oleaph_query::{Known, Queries, State, Text};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_statements::{Noted, Statements};
 use openraft_rt_sim::SimRuntime;
@@ -112,8 +112,8 @@ fn what_a_statement_read_is_told_however_it_is_asked() {
             "MATCH (n:Person) WHERE n.age = 3 SET n.name = 'c'",
         ]
         .map(Text::gql);
-        let mut within = Transaction::new(&queries, HERE);
-        let mut own = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
+        let mut own = queries.begin(HERE);
         let table = Text::sql("CREATE TABLE t (k INT)");
         let _own = own.ask(table, &none).await.unwrap();
         for (text, told) in [
@@ -205,7 +205,7 @@ fn a_statement_has_the_number_of_the_request_that_asks_it() {
         let none = BTreeMap::new();
         let _answer = queries.ask(HERE, look.clone(), &none).await.unwrap();
         assert_eq!(noting.newest().request(), number);
-        let mut within = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
         let _inside = within.ask(look, &none).await.unwrap();
         assert_eq!(noting.newest().request(), number, "within a transaction");
     });
@@ -252,7 +252,7 @@ fn a_query_is_counted_once_however_it_is_asked() {
             assert_eq!(was.is_err(), failed, "{was:?}");
             and(text, failed);
         }
-        let mut within = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
         for (text, failed) in [(&look, false), (&wrong, true)] {
             assert_eq!(within.ask(text.clone(), &none).await.is_err(), failed);
             and(text, failed);
@@ -278,7 +278,7 @@ fn a_statement_that_fits_no_table_is_counted_before_it_is_asked() {
             .map(|text| Parsed::of(&Text::sql(text)).unwrap());
         assert!(queries.shape(HERE, &fits).await.is_ok());
         assert!(queries.shape(HERE, &wrong).await.is_err());
-        let mut within = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
         let own = Text::sql("CREATE TABLE u (k INT)");
         for one in 1..3 {
             assert!(within.shape(&fits).await.is_ok());

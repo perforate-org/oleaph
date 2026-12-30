@@ -6,12 +6,14 @@ mod binary;
 mod numeric;
 mod text;
 
+use leaph_gql::ast::ValueType;
+use leaph_gql::type_check::types::{Type, exact_scale};
 use leaph_gql_eval::postgres::SessionZone;
-use oleaph_gql::{Value, json};
+use oleaph_gql::{Column, Value, json};
 
 use self::array::Array;
 use crate::frame::Format;
-use crate::kind::{Kind, Scalar, declared};
+use crate::kind::{Extent, Kind, Scalar, declared};
 use crate::refusal::{Refusal, State};
 
 /// Whether a value of a row was written.
@@ -62,11 +64,27 @@ fn unreadable(kind: Kind, format: Format, bytes: &[u8]) -> Refusal {
         }
         Format::Binary => format!("incorrect binary data format of type {kind}"),
     };
-    Refusal::new(State::Unreadable, said)
+    let (scalar, _) = kind.plain();
+    let is_time = matches!(
+        scalar,
+        Scalar::Date
+            | Scalar::Time
+            | Scalar::TimeTz
+            | Scalar::Timestamp
+            | Scalar::TimestampTz
+            | Scalar::Interval
+    );
+    let state = if is_time {
+        State::UnreadableTime
+    } else {
+        State::Unreadable
+    };
+    Refusal::new(state, said)
 }
 
 /// Appends `value` as a client reads it, a decimal with `scale` digits after
-/// the point at least.
+/// the point at least, and an interval as one whose session goes by `zone` has
+/// it written.
 ///
 /// # Errors
 ///
@@ -76,12 +94,13 @@ pub(crate) fn write(
     kind: Kind,
     format: Format,
     (value, scale): (&Value, u8),
+    zone: Option<&SessionZone>,
     out: &mut Vec<u8>,
 ) -> Result<Filled, Refusal> {
     if *value == Value::Null {
         return Ok(Filled::Null);
     }
-    if let (Kind::Many(_), Value::List(parts)) = (kind, value) {
+    if let (Extent::Many, Value::List(parts)) = (kind.plain().1, value) {
         let array = Array::of(parts)?;
         for entry in array.entries() {
             fits(kind, entry)?;
@@ -99,6 +118,9 @@ pub(crate) fn write(
         // is in it.
         (Format::Binary, None) if kind != Kind::TEXT => binary::write(kind, value, out),
         (Format::Text | Format::Binary, shown) => {
+            let styled = zone.filter(|_| kind.plain().0 == Scalar::Interval);
+            let styled = styled.and_then(|session| session.written(value.clone()).ok());
+            let value = styled.as_ref().unwrap_or(value);
             let shown = shown.unwrap_or_else(|| text::write(kind, value));
             out.extend_from_slice(shown.as_bytes());
             Some(())
@@ -110,10 +132,28 @@ pub(crate) fn write(
     })
 }
 
+/// The type of what is declared as `declared`.
+fn of(declared: &ValueType) -> Type {
+    if let ValueType::List { element_type, .. } = declared {
+        return Type::TypedList(Box::new(of(element_type)));
+    }
+    Type::Scalar(declared.clone())
+}
+
+/// `value` in words, as `column` has it, if it is of one.
+pub(crate) fn told(column: Option<&Column>, value: &Value) -> String {
+    let declared = column.map(Column::kind);
+    let kind = declared.and_then(|kind| Kind::of_type(&of(kind)));
+    let kind = kind.unwrap_or_else(|| Kind::of_values([value].into_iter()));
+    let scale = declared.and_then(exact_scale);
+    let scale = scale.and_then(|scale| u8::try_from(scale).ok());
+    decimal(kind, (value, scale.unwrap_or(0))).unwrap_or_else(|| text::write(kind, value))
+}
+
 /// That `kind` has room for `value`, if that is an integer: GQL computes with
 /// as many bits as it takes, and SQL with those of the type.
 fn fits(kind: Kind, value: &Value) -> Result<(), Refusal> {
-    let (Kind::One(scalar) | Kind::Many(scalar)) = kind;
+    let (scalar, _) = kind.plain();
     let (is_within, name) = match (scalar, value) {
         (Scalar::Int2, Value::Int32(number)) => (i16::try_from(*number).is_ok(), "smallint"),
         (Scalar::Int2, Value::Int64(number)) => (i16::try_from(*number).is_ok(), "smallint"),

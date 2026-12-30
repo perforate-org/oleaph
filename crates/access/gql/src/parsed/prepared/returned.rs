@@ -11,19 +11,19 @@ use leaph_gql::ast::StatementBlock;
 use leaph_gql::type_check::infer_statement_block_output_types_with_parameters;
 use leaph_gql::type_check::types::{infer_literal, shown_scale};
 
-use super::tables::Named;
 use crate::catalog::Catalog;
+use crate::parsed::tables::Named;
 use crate::plan::Plan;
 use crate::plan::column::ResultColumn;
 
 /// The columns that a query returns by their names, and how many digits after
 /// the point the decimals of each are shown with at least.
-pub(super) struct Scales(Vec<(String, u32)>);
+pub(in crate::parsed) struct Scales(Vec<(String, u32)>);
 
 impl Scales {
     /// Those of `block`, over the tables that `catalog` declares and for the
     /// values of `parameters`.
-    pub(super) fn of(
+    pub(in crate::parsed) fn of(
         block: &StatementBlock,
         catalog: &Catalog,
         parameters: &BTreeMap<String, Value>,
@@ -42,7 +42,7 @@ impl Scales {
 
     /// The columns of `plan`. They stand in the same places, but for those of
     /// a `RETURN *`, whose names are all different.
-    pub(super) fn columns(&self, plan: &Plan) -> Vec<ResultColumn> {
+    pub(in crate::parsed) fn columns(&self, plan: &Plan) -> Vec<ResultColumn> {
         let columns = plan.columns.iter().enumerate();
         let columns = columns.map(|(at, (name, _))| {
             let is_it = |known: &&(String, u32)| known.0 == *name;
