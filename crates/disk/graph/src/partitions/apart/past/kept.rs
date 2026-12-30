@@ -113,16 +113,17 @@ impl Kept {
         last.map(|run| run.newest())
     }
 
-    /// What was done past the version `until`, and maybe before: of each
-    /// vertex, the newest first.
+    /// What was done past the version `until`: of each vertex, the newest
+    /// first.
     pub(super) fn latest(&self, until: u64) -> impl Iterator<Item = Thing> {
         let runs = self.past(until).iter().rev();
         let settled = runs.flat_map(|run| run.all().into_iter().rev());
-        self.young.iter().rev().copied().chain(settled)
+        let all = self.young.iter().rev().copied().chain(settled);
+        all.filter(move |(_, version, _)| *version > until)
     }
 
-    /// What was done at `vertex` past the version `until`, and maybe before,
-    /// the oldest first, each with its version.
+    /// What was done at `vertex` past the version `until`, the oldest first,
+    /// each with its version.
     pub(super) fn at(
         &self,
         vertex: GlobalVertexId,
@@ -134,6 +135,7 @@ impl Kept {
         settled
             .chain(young)
             .map(|(_, version, done)| (version, done))
+            .filter(move |(version, _)| *version > until)
     }
 
     /// The runs that hold something done past the version `until`.
@@ -175,7 +177,6 @@ mod tests {
     /// All of it past `until`, by vertex, and those of each the newest first.
     fn latest(kept: &Kept, until: u64) -> Vec<Thing> {
         let mut all: Vec<Thing> = kept.latest(until).collect();
-        all.retain(|(_, version, _)| *version > until);
         all.sort_by_key(|(vertex, ..)| *vertex);
         all
     }
@@ -218,7 +219,7 @@ mod tests {
                     for (vertex, ..) in list.iter().take(9) {
                         let there = list.iter().filter(|(there, by, _)| there == vertex && *by > until);
                         let there = there.map(|(_, by, done)| (*by, *done));
-                        let held = kept.at(*vertex, until).filter(|(by, _)| *by > until);
+                        let held = kept.at(*vertex, until);
                         prop_assert!(held.eq(there));
                     }
                 }
