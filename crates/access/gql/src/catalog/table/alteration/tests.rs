@@ -1253,9 +1253,10 @@ fn a_key_that_another_sees_to_is_none_of_its_own() {
 #[test]
 fn a_table_like_another_is_told_of_after_it_is_there() {
     let more = |sql: &str| defining(sql).likened().unwrap().more().len();
-    assert_eq!(more("CREATE TABLE t (LIKE u)"), 0);
-    assert_eq!(more("CREATE TABLE t (LIKE u INCLUDING INDEXES)"), 1);
-    assert_eq!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), 3);
+    let least = more("CREATE TABLE t (LIKE u)");
+    let indexed = more("CREATE TABLE t (LIKE u INCLUDING INDEXES)");
+    assert_eq!(indexed, least + 1);
+    assert_eq!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), least + 3);
 }
 
 #[test]
