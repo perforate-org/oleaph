@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 
 use oleaph_client::Shards as _;
 use oleaph_data::{Beside, Record};
-use oleaph_graph::{Failure, Refusal};
+use oleaph_graph::{Failure, Refusal, Vgp};
 use oleaph_query::{Queries, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sdk::{
@@ -19,7 +19,7 @@ use oleaph_sdk::{
 };
 use oleaph_shard::SpaceId;
 use oleaph_sim::{Cluster, Faults, Outcome};
-use oleaph_storage::group::{self, Slot};
+use oleaph_storage::group::{self, beside};
 use openraft_rt_sim::SimRuntime;
 
 const PERSON: NodeLabel = NodeLabel::new(0);
@@ -32,7 +32,7 @@ const ADMIN: NodeLabel = NodeLabel::new(1);
 const AGE: Property<u32> = Property::new(0);
 
 /// The first partition of the second shard: half the slots before it.
-const MIDDLE: u16 = 8_192;
+const MIDDLE: u32 = 8_192;
 
 /// Adds nodes until each shard holds one, and one more: two on the first
 /// shard and one on the second.
@@ -436,7 +436,7 @@ fn a_graph_reads_and_changes_across_a_split() {
     SimRuntime::with_seed(7).block_on(async {
         let mut cluster = Cluster::start(7, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let middle = Slot::new(MIDDLE).unwrap().start();
+        let middle = beside(Vgp::new(MIDDLE));
         assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let db = Db::new(&cluster);
@@ -568,29 +568,26 @@ fn a_node_removed_by_its_number_takes_what_goes_by_names_with_it() {
     });
 }
 
-/// `oleaph-data`, which procedures share, spells the slot's key out rather
+/// `oleaph-data`, which procedures share, spells a partition's key out rather
 /// than depend on the storage: this holds the two together.
 #[test]
 fn what_is_kept_beside_a_node_moves_with_its_partition() {
-    for (partition, index) in [(0, 0), (MIDDLE, 7), (Slot::LAST.get(), u32::MAX)] {
-        let slot = Slot::new(partition).unwrap();
+    for (partition, index) in [(0, 0), (MIDDLE, 7), (Vgp::LAST.get(), u32::MAX)] {
+        let start = beside(Vgp::new(partition));
         let node = NodeId::new(partition, index);
         let number = index.to_be_bytes();
         let records = Beside::<Record>::records();
         assert_eq!(
             records.key(node),
-            group::reserved(slot, &[b"R".as_slice(), &number].concat()),
+            [&start, b"R".as_slice(), &number].concat(),
             "a record"
         );
         let notes = Beside::<String>::named("notes");
         assert_eq!(
             notes.key(node),
-            group::reserved(slot, &[b"Nnotes\x00\x01".as_slice(), &number].concat()),
+            [&start, b"Nnotes\x00\x01".as_slice(), &number].concat(),
             "a named one"
         );
-        assert_eq!(
-            group::start(&notes.key(node)),
-            Some(slot.start().as_slice())
-        );
+        assert_eq!(group::whole(&notes.key(node)), Some(start.as_slice()));
     }
 }

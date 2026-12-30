@@ -61,7 +61,7 @@ mod tests {
     use super::*;
     use crate::change::Change;
 
-    fn add(partitions: &mut Partitions, vgp: u16) {
+    fn add(partitions: &mut Partitions, vgp: u32) {
         let _applied = partitions
             .apply(&Change::AddNode {
                 vgp: Vgp::new(vgp),
@@ -71,7 +71,7 @@ mod tests {
     }
 
     /// The count `seen` tells of `vgp` in `now`, and the pages it names.
-    fn changes(seen: &Seen, now: &Partitions, vgp: u16) -> (Option<u32>, Vec<u32>) {
+    fn changes(seen: &Seen, now: &Partitions, vgp: u32) -> (Option<u32>, Vec<u32>) {
         let mut pages = Vec::new();
         let count = seen.changes(now, Vgp::new(vgp), |page, _| pages.push(page));
         (count, pages)

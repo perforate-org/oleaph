@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_client::{Direct, Error};
-use oleaph_gql::Statement;
+use oleaph_gql::{Catalog, Statement};
 use oleaph_graph::GlobalVertexId;
 use oleaph_query::{Queries, Text, Value, frame};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -12,7 +12,7 @@ use oleaph_storage::{Call, Interpreted};
 use openraft_rt_sim::SimRuntime;
 
 use super::{ENGINES, app, cluster, refused};
-use crate::graph::HERE;
+use crate::graph::{self, HERE, Node};
 
 /// What a call of the app's `procedure` that asks `frames`, and may write,
 /// comes to.
@@ -55,17 +55,8 @@ async fn answered(cluster: &Cluster, frame: &[u8]) -> Interpreted {
 
 /// Two nodes, on two shards.
 async fn apart(cluster: &Cluster) -> [GlobalVertexId; 2] {
-    let mut nodes = Vec::new();
-    for _ in 0..2 {
-        let add = Statement::add_node(&[], &BTreeMap::new(), &[]);
-        let (text, parameters) = add.query();
-        let added = Queries::new(cluster).ask(HERE, text, parameters).await;
-        let added = added.unwrap();
-        let [Value::Uint64(bits)] = added.rows()[0].as_slice() else {
-            panic!("{added:?}")
-        };
-        nodes.push(GlobalVertexId::from_bits(*bits).unwrap());
-    }
+    let nodes = [Node::default(), Node::default()];
+    let nodes = graph::add(cluster, &Catalog::default(), &nodes, &[]).await;
     let nodes: [_; 2] = nodes.try_into().unwrap();
     assert_ne!(nodes[0].vgp(), nodes[1].vgp(), "on two shards");
     nodes

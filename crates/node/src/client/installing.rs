@@ -30,7 +30,7 @@ use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
 use crate::chores::install::versions::{listed, naming, steered};
-use crate::chores::install::{Unrecorded, enlisted, recounted, told};
+use crate::chores::install::{Unrecorded, enlisted, recordable, recounted, told};
 
 use checkout::Untraced;
 
@@ -86,6 +86,7 @@ impl<'a> Joined<'a> {
         let begun = given.map(|(app, _, _)| app.clone());
         if self.client.assurance(self.id) == Some(Assurance::Cft) {
             let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
+            let install = recordable(self.name, install)?;
             let recorded = Outside::new(&nodes, &ask)
                 .install(self.name.clone(), install)
                 .await?;

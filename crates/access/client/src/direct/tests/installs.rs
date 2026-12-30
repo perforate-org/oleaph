@@ -16,7 +16,7 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::{Scripted, TRIES};
+use super::{Scripted, TRIES, misrouted};
 use crate::direct::installs::{Controller, SHARES};
 use crate::remote::{Call, Noted, Parted, Publishing, Reply};
 use crate::shards::Error;
@@ -518,16 +518,55 @@ fn what_a_bft_shard_would_not_heed_is_not_told() {
     }
 }
 
+/// What the shards keep of the shop as they answer `replies` in turn, by a
+/// look each time that finds two, and how often the controller waited.
+fn keeping(replies: Vec<Reply>) -> (Result<Vec<Left>, Error>, usize) {
+    let shards = Scripted {
+        data: Some(Data {
+            kept: Mutex::new(replies.into()),
+            ..Data::default()
+        }),
+        ..committees(&[[1, 2].as_slice(); TRIES], Vec::new())
+    };
+    let kept = Controller::new(&shards)
+        .kept(SpaceId::DEFAULT, &crate::fixture::shop())
+        .now_or_never()
+        .expect("ready");
+    let left = kept.map(|kept| kept.into_iter().map(|(_, _, left)| left).collect());
+    (left, shards.pauses.into_inner().len())
+}
+
+#[test]
+fn a_controller_asks_every_shard_again_when_one_gave_the_space_away() {
+    let editions = Editions::new(Digest::component(b"shop 1"));
+    let told = || Reply::Editions(Box::new(editions.clone()), Left::Some);
+    assert_eq!(
+        keeping(vec![told(), misrouted(), told()]),
+        (Ok(vec![Left::Some; 2]), 1)
+    );
+    assert_eq!(
+        keeping(vec![misrouted()]),
+        (Err(Error::of(misrouted())), TRIES - 1),
+        "gives up"
+    );
+    assert_eq!(
+        keeping(vec![Reply::NoReplica]),
+        (Err(Error::of(Reply::NoReplica)), 0),
+        "no other shard would say more"
+    );
+}
+
 #[test]
 fn a_controller_learns_which_versions_of_an_app_are_kept() {
     let app = crate::fixture::shop();
+    // The space moved to another shard since.
     let kept = |reply: Reply| {
-        let shards = Scripted::new([reply]);
+        let shards = Scripted::new([misrouted(), reply]);
         let kept = Controller::new(&shards)
             .versions(SpaceId::DEFAULT, &app)
             .now_or_never()
             .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone())]);
+        assert_eq!(*shards.calls.lock(), vec![Call::Editions(app.clone()); 2]);
         kept
     };
     let editions = Editions::new(Digest::component(b"shop 1"));
@@ -711,6 +750,17 @@ fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
 }
 
 mod steering;
+
+#[test]
+fn a_client_gives_up_on_a_space_that_does_not_arrive() {
+    let shards = Scripted::new(std::iter::repeat_n(misrouted(), TRIES + 1));
+    let versions = Controller::new(&shards)
+        .versions(SpaceId::DEFAULT, &crate::fixture::shop())
+        .now_or_never();
+    assert_eq!(versions, Some(Err(Error::of(misrouted()))));
+    assert_eq!(shards.calls.lock().len(), TRIES);
+    assert_eq!(shards.pauses.lock().len(), TRIES - 1);
+}
 
 #[test]
 fn the_live_version_changed_as_often_as_the_shard_that_knows_of_most_says() {
