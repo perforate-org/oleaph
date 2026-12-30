@@ -30,7 +30,28 @@ defaults:
     shell: bash
 
 jobs:
+  # The console's page, which every node carries. It is the same on all, and
+  # what draws it is not made for each of them.
+  console:
+    name: the console's web app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: crates/host/console/web/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: console
+          path: crates/host/console/web/dist
+          if-no-files-found: error
+
   build:
+    needs: console
     name: build (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -75,6 +96,10 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-about@0.9.3
+      - uses: actions/download-artifact@v4
+        with:
+          name: console
+          path: crates/host/console/web/dist
       - run: cargo build --release --locked -p oleaph-node
       - run: crates/node/pack.sh target/release/oleaph ${{ matrix.triple }} archives
       - uses: actions/upload-artifact@v4

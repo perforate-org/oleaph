@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Packs a built node with its licenses, as it is downloaded. Prints the archive,
-# `oleaph-<version>-<target>.tar.gz`. Needs cargo-about.
+# `oleaph-<version>-<target>.tar.gz`. Needs cargo-about, and the console's web
+# app, which `crates/host/console/web/build.sh` makes before the node is built.
 #
 #     crates/node/pack.sh target/release/oleaph <target> <directory>
 set -euo pipefail
@@ -20,18 +21,12 @@ mkdir "$room/$name"
 cp "$binary" LICENSE-APACHE LICENSE-MIT "$room/$name"
 
 # What it links, and then what it carries that is no crate of its own.
-web=crates/host/console/web
 licenses=$room/$name/THIRD-PARTY-LICENSES.txt
 cargo about generate --fail --locked -c crates/node/about.toml -m crates/node/Cargo.toml about.hbs > "$licenses"
-while read -r file what; do
-  printf '\n%s\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$what" "$(printf '=%.0s' {1..80})"
-  cat "$file"
-done >> "$licenses" << END
-crates/node/LICENSE-lua Lua
-$web/fonts/LICENSE Geist, the console's typeface
-$web/components/console/LICENSE-lucide Lucide, the console's icons
-$web/lib/ui/LICENSE The console's components
-END
+{
+  printf '\n%s\nLua\n%s\n\n' "$(printf '=%.0s' {1..80})" "$(printf '=%.0s' {1..80})"
+  cat crates/node/LICENSE-lua crates/host/console/web/dist/LICENSES
+} >> "$licenses"
 
 tar czf "$to/$name.tar.gz" -C "$room" "$name"
 echo "$to/$name.tar.gz"

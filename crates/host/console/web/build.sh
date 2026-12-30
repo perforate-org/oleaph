@@ -65,3 +65,20 @@ find dist -mindepth 1 ! -name .gitignore -delete
 cp -r "$made"/*/. dist/
 # What highlights code and sets formulas, which the console shows none of.
 rm -f dist/nsh-syntaxes.* dist/nsh-math.*
+
+# The licenses of what is in there, for whoever passes the node on: a file
+# that is no part of the site, by its name.
+while read -r file what; do
+  printf '\n%s\n%s\n%s\n\n' "$(printf '=%.0s' {1..80})" "$what" "$(printf '=%.0s' {1..80})"
+  cat "$file"
+done > dist/LICENSES << END
+fonts/LICENSE Geist, the console's typeface
+components/console/LICENSE-lucide Lucide, the console's icons
+lib/ui/LICENSE The console's components
+../../../../LICENSE-APACHE NSH $VERSION, which draws the console
+$(echo dist/browser.*/LICENSES.txt) What NSH carries
+$(for file in ../../../access/http/js/node_modules/@noble/*/LICENSE; do
+  package="$(dirname "$file")"
+  echo "$file @noble/$(basename "$package"), with which the console signs"
+done)
+END
