@@ -291,7 +291,7 @@ dependencies = [
 [[package]]
 name = "lara-graph"
 version = "0.1.0"
-source = "git+https://github.com/perforate-org/lara?rev=b1889aaa69ec95a14fdf28f569705d2f1a3224b9#b1889aaa69ec95a14fdf28f569705d2f1a3224b9"
+source = "git+https://github.com/perforate-org/lara?rev=b0862d3467f42426513c3da49bbe4fccd56eded5#b0862d3467f42426513c3da49bbe4fccd56eded5"
 
 [[package]]
 name = "leaph-decimal"
@@ -479,6 +479,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-paths",
  "thiserror",
  "unicode-normalization",
 ]
@@ -504,6 +505,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-paths"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+]
+
+[[package]]
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
@@ -513,6 +521,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-paths",
  "thiserror",
  "wit-bindgen",
 ]

@@ -24,7 +24,7 @@ pub enum Cause {
     Missing,
     /// What the graph keeps there, or is to by a table, is of another type.
     Mistyped,
-    /// It does not keep to what is declared.
+    /// It does not keep to what is declared, or asked of what is to be added.
     Undeclared,
     /// The graph, or a part of it, holds no more.
     Full,
@@ -131,6 +131,7 @@ impl<E> Broken<E> {
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken(_)) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
+            Self::Fault(Fault::Cycle | Fault::Outside(_)) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
                 Cause::Failed
             }

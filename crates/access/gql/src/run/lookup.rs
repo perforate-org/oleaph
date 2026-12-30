@@ -6,6 +6,7 @@ mod gathered;
 pub(super) mod near;
 pub(super) mod paged;
 pub(super) mod scored;
+mod shortest;
 pub(super) mod walk;
 mod walks;
 mod wanted;

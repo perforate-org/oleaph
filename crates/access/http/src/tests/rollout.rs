@@ -46,7 +46,7 @@ fn person(apps: &Echo) -> Person {
 fn given(response: &str) -> Option<&str> {
     let (_, name) = response.split_once("set-cookie: oleaph-person=")?;
     let (name, says) = name.split_once(';')?;
-    assert!(says.starts_with(" Path=/; Max-Age=2592000; HttpOnly; SameSite=Lax\r\n"));
+    assert!(says.starts_with(" Path=/; Max-Age=2592000; SameSite=Lax\r\n"));
     Some(name)
 }
 
@@ -108,16 +108,37 @@ async fn a_request_says_whom_it_is_of() {
     assert!(given(&greeted).is_some(), "no name is none");
 }
 
+//= docs/apps.md#who-gets-it
+//# In a `bft` space it goes by what the signature covers: the header, which
+//# `@oleaph/signer` sets from the page's cookie, or else who signed it.
 #[tokio::test]
-async fn where_only_the_caller_is_believed_no_call_says_whom_it_is_of() {
+async fn where_only_the_caller_is_believed_a_signature_says_whom_a_call_is_of() {
     let apps = Arc::new(Echo::default());
     apps.witness.set(Witness::Caller).unwrap();
     let _some = widen(&apps, "site", "50%");
     let ann = headers(&[(COOKIE, "oleaph-person=ann")]);
+    let bob = headers(&[(HeaderName::from_static(PERSON), "bob")]);
+    let (signer, principal) = signer_of(1);
     for target in ["/games/site/notes", "/games/shop/buy"] {
-        let told = exchange(&apps, &request_with("POST", target, "", &ann)).await;
-        assert_eq!(given(&told), None);
-        assert_ne!(person(&apps), Person::named(b"ann"), "{target}");
+        let unsigned = exchange(&apps, &request_with("POST", target, "", &ann)).await;
+        assert_eq!(given(&unsigned), None);
+        assert_eq!(person(&apps), Person::named(b"ann"), "{target}");
+        let none = HeaderMap::new();
+        for (covered, beside, whom) in [
+            (&none, &ann, principal.as_bytes()),
+            (&none, &bob, principal.as_bytes()),
+            (&bob, &bob, b"bob"),
+        ] {
+            let asked = (&Method::POST, "x", target);
+            let mut headers = signer.covering(covered, asked, b"", soon()).unwrap();
+            headers.extend(beside.clone());
+            let _answer = exchange(&apps, &request_with("POST", target, "", &headers)).await;
+            assert_eq!(
+                person(&apps),
+                Person::named(whom),
+                "{target} {covered:?} {beside:?}"
+            );
+        }
     }
 }
 
@@ -161,6 +182,36 @@ async fn files_of_the_other_version_are_found_too() {
         let editions: Vec<_> = called(&apps).iter().map(Call::edition).collect();
         assert_eq!(editions, asked, "{share}");
     }
+}
+
+#[tokio::test]
+async fn where_only_the_caller_is_believed_files_are_not_looked_for_by_the_cookie() {
+    let [three, two, one] = objects::earlier();
+    let live = Edition::of(running());
+    let (signer, principal) = signer_of(1);
+    let half = Cohort::new(1, "50%".parse().unwrap());
+    let gets = |name: &[u8]| half.holds(Person::named(name));
+    let theirs = gets(principal.as_bytes());
+    let other = ["ann", "bob", "eve", "joe", "kim", "lee", "max", "sue"];
+    let other = other
+        .into_iter()
+        .find(|name| gets(name.as_bytes()) != theirs);
+    let cookie = format!("oleaph-person={}", other.expect("half of them do"));
+
+    let apps = hosted();
+    apps.witness.set(Witness::Caller).unwrap();
+    let _some = widen(&apps, "site", "50%");
+    let host = "site.games.apps.example";
+    let asked = (&Method::GET, host, "/left/never");
+    let mut sent = signer.headers(asked, b"", soon()).unwrap();
+    sent.extend(headers(&[(COOKIE, &cookie)]));
+    let request = request_with("GET", "/left/never", "", &sent);
+    let request = String::from_utf8(request).unwrap();
+    let at_home = request.replacen("host: x", &format!("host: {host}"), 1);
+    let _never = exchange(&apps, at_home.as_bytes()).await;
+    let editions: Vec<_> = called(&apps).iter().map(Call::edition).collect();
+    let before = if theirs { live } else { three };
+    assert_eq!(editions, [None, Some(before), Some(two), Some(one)]);
 }
 
 #[test]

@@ -2,7 +2,7 @@
 
 /// Who puts a new version of an app on a BFT shard, when it is a job of a
 /// CI service that asks for it and no one keeps a key for it there. The
-/// design: no code has it yet.
+/// code: `crates/replication/bft/src/replica/rules/apps/versions/publishing.rs`.
 ///
 /// A CI service (GitHub Actions, GitLab CI) signs a short-lived token that
 /// says which repository a job runs for, on what event, and one string the

@@ -5,8 +5,8 @@
 
 use std::collections::BTreeSet;
 
-use super::know;
 use super::meet::meet;
+use super::{Owner, know};
 use crate::catalog::table::Orphan;
 use crate::catalog::table::rules::Breach;
 use crate::plan::expr::Labels;
@@ -32,7 +32,7 @@ pub(in crate::run) async fn conform<G: Graph>(
         let beside = held.edges(graph, &stripped, Along::Either, &every).await?;
         let beside: BTreeSet<_> = beside.into_values().flatten().collect();
         let orphans = known.settle(|sight| orphans(sight, &beside)).await?;
-        know(known, &orphans).await?;
+        know(known, orphans.iter().copied().map(Owner::Edge)).await?;
         for edge in orphans {
             known.facts_mut().remove_edge(edge);
         }

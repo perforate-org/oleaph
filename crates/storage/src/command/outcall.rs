@@ -26,12 +26,15 @@ pub(crate) mod daemon;
 pub(crate) mod inbound;
 pub(crate) mod journal;
 pub(crate) mod keeping;
+pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
 
+use self::caller::DaemonName;
+use self::mail::{Mail, MailId};
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;
@@ -198,6 +201,11 @@ impl Request {
         self.limit
     }
 
+    /// Whether whoever sent it takes `response`, whose body may be too long.
+    pub(crate) fn takes(&self, response: &Response) -> bool {
+        u32::try_from(response.body.len()).is_ok_and(|len| len <= self.limit)
+    }
+
     /// Appends `method u8 | url | count u32 | (name | value)* | body |
     /// limit u32`, the url, each name and value, and the body length
     /// prefixed.
@@ -232,6 +240,8 @@ pub enum Recipient {
     /// An app of the same space, whose procedure the shard's leader
     /// calls.
     App(Message),
+    /// A daemon of the same space, whose program answers an HTTP request.
+    Daemon(Mail),
     /// The app's own handler, once the shard's clock reaches this moment:
     /// a timer.
     Later(Deadline),
@@ -243,6 +253,9 @@ const TO_WEB: u8 = 0;
 const TO_APP: u8 = 1;
 /// The tag of [`Recipient::Later`].
 const TO_LATER: u8 = 2;
+
+/// The tag of [`Recipient::Daemon`].
+const TO_DAEMON: u8 = 3;
 
 /// What an app asks to reach outside the call that asks, and the
 /// procedure of the app that takes the answer.
@@ -297,7 +310,7 @@ impl Outcall {
     pub const fn due(&self) -> Option<Deadline> {
         match &self.to {
             Recipient::Later(due) => Some(*due),
-            Recipient::Web(_) | Recipient::App(_) => None,
+            Recipient::Web(_) | Recipient::App(_) | Recipient::Daemon(_) => None,
         }
     }
 
@@ -306,8 +319,39 @@ impl Outcall {
     fn delivering(&self) -> Option<(Delivery, Handing)> {
         match &self.to {
             Recipient::App(message) => message.delivering(),
-            Recipient::Web(_) | Recipient::Later(_) => None,
+            Recipient::Web(_) | Recipient::Daemon(_) | Recipient::Later(_) => None,
         }
+    }
+
+    /// The mail, if it goes to a daemon.
+    #[must_use]
+    pub const fn mail(&self) -> Option<&Mail> {
+        match &self.to {
+            Recipient::Daemon(mail) => Some(mail),
+            Recipient::Web(_) | Recipient::App(_) | Recipient::Later(_) => None,
+        }
+    }
+
+    /// It numbered as [`Mail::numbered`] does, if it is a mail.
+    fn numbered<'l>(
+        self,
+        asked: (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
+        match self.to {
+            Recipient::Daemon(mail) => Self {
+                to: Recipient::Daemon(mail.numbered(asked, last)),
+                ..self
+            },
+            Recipient::Web(_) | Recipient::App(_) | Recipient::Later(_) => self,
+        }
+    }
+
+    /// Whether a procedure is to be told what came of it: none is when the
+    /// handler has no name.
+    #[must_use]
+    pub const fn is_followed(&self) -> bool {
+        !self.handler.is_empty()
     }
 
     /// The call of its handler, of `app`, given what `args` makes of its
@@ -326,11 +370,11 @@ impl Outcall {
                 to: Recipient::App(message.stamped(home, at, now)),
                 ..self
             },
-            Recipient::Web(_) | Recipient::Later(_) => self,
+            Recipient::Web(_) | Recipient::Daemon(_) | Recipient::Later(_) => self,
         }
     }
 
-    /// Appends `0 | request`, `1 | message` or `2 | due u64`, then
+    /// Appends `0 | request`, `1 | message`, `2 | due u64` or `3 | mail`, then
     /// `handler | count u32 | prefix* | context`, each handler, prefix and
     /// context length prefixed.
     fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -347,6 +391,10 @@ impl Outcall {
                 out.push(TO_LATER);
                 due.encode(out);
             }
+            Recipient::Daemon(mail) => {
+                out.push(TO_DAEMON);
+                mail.encode(out)?;
+            }
         }
         put_bytes(out, &self.handler).map_err(Error::too_large)?;
         put_each(out, &self.prefixes)?;
@@ -359,6 +407,7 @@ impl Outcall {
             TO_WEB => Recipient::Web(Request::decode(reader)?),
             TO_APP => Recipient::App(Message::decode(reader)?),
             TO_LATER => Recipient::Later(Deadline::decode(reader)?),
+            TO_DAEMON => Recipient::Daemon(Mail::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         let handler = reader.bytes()?.into();
@@ -557,10 +606,13 @@ pub enum Unanswered {
     /// The members of a BFT shard's committee each sent the request, and
     /// too few of them were answered alike.
     Disagreed,
+    /// The daemon asked tried as often as it may, and its program never
+    /// answered: it may have done a part of the work.
+    GivenUp,
 }
 
 impl Unanswered {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::TimedOut,
         Self::Forbidden,
         Self::TooLarge,
@@ -569,6 +621,7 @@ impl Unanswered {
         Self::Expired,
         Self::Unknown,
         Self::Disagreed,
+        Self::GivenUp,
     ];
 
     /// Why a message whose delivery was aborted for `abort` is never
@@ -608,6 +661,7 @@ impl Unanswered {
             Self::Expired => 6,
             Self::Unknown => 10,
             Self::Disagreed => 11,
+            Self::GivenUp => 12,
         }
     }
 
@@ -826,6 +880,20 @@ impl Sent {
     pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
         Self {
             outcall: self.outcall.stamped(home, at, now),
+            ..self
+        }
+    }
+
+    /// It numbered after the `last` mail to its daemon, if it is a mail, as
+    /// a call `asked` for it whose first key it says, applied at a place and
+    /// on a clock: `last` is that mail from then on.
+    pub(crate) fn numbered<'l>(
+        self,
+        asked: (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
+        Self {
+            outcall: self.outcall.numbered(asked, last),
             ..self
         }
     }

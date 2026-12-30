@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use futures_util::FutureExt as _;
 use lara_graph::Direction;
-use oleaph_graph::{GlobalVertexId, Step, Vgp};
+use oleaph_graph::{Common, GlobalVertexId, Step, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use proptest::collection::vec;
@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use super::Scripted;
 use super::rows::Halves;
 use crate::Snapshot;
-use crate::remote::{AsOf, Call, Common, Look, Reply, Sight, Walk, Walked};
+use crate::remote::{AsOf, Call, Look, Reply, Sight, Walk, Walked};
 use crate::shards::Error;
 
 fn step(halves: &Halves, direction: Direction) -> Step {
