@@ -115,6 +115,17 @@ class Notices(unittest.TestCase):
         )
         self.assertIn("| Nobody waits. | **Nothing yet.** Not proved. |", listed)
 
+    def test_a_block_of_code_is_listed_once_as_a_span(self):
+        block = "```text\nMAY\nwait\n```\n"
+        page = Path("docs/bft.md")
+        page.write_text(page.read_text() + "\n" + block)
+        spec = f'\n[[spec]]\ntarget = "docs/bft.md#keys"\nquote = """\n{block}"""\n'
+        todo = spec.replace("spec", "todo") + 'reason = "Not proved."\n'
+        with Path(".duvet/requirements/bft.toml").open("a") as promised:
+            promised.write(spec * 2 + todo)
+        self.assertEqual(self.run_with(update=True), "")
+        self.assertEqual(Path("docs/promises.md").read_text().count("| `MAY wait` |"), 1)
+
     def test_a_page_that_says_something_else(self):
         self.assertIn("could not find text", self.after("docs/bft.md", "one epoch", "two epochs"))
 

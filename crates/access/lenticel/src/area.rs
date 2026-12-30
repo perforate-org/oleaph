@@ -17,13 +17,15 @@ use parking_lot::{Mutex, MutexGuard};
 use tokio::sync::Notify;
 use tokio::time::timeout;
 
-use crate::guard::Fence;
+use crate::claim::Fence;
 use crate::names::Names;
 use crate::owned::{FirstRun, Seen};
 use crate::reached::Reached;
 
+mod redis;
 mod view;
 
+pub(crate) use self::redis::Redis;
 use self::view::{Placed, View};
 
 /// A value and how long it lives, or nothing.

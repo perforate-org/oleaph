@@ -13,8 +13,8 @@ use std::time::Instant;
 use oleaph_logs::{Entry, Lines, Logs, Moment, Outcome, Owner, RequestId, Trigger, Work};
 
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::AppName;
 use crate::outcome::Interpreted;
 use crate::span::SpaceId;
 

@@ -147,6 +147,13 @@ def words(promise: Promise) -> str:
     return " ".join(page[start:end].decode().split())
 
 
+def cell(promise: Promise) -> str:
+    """The promise in a table, where a block of code is a span."""
+    said = words(promise)
+    code = re.fullmatch(r"```\w* (?P<code>[^`]*) ```", said)
+    return f"`{code['code']}`" if code else said
+
+
 def letters(text: str) -> str:
     """All of a text but how it is spaced and broken into lines."""
     return "".join(text.split())
@@ -167,7 +174,7 @@ def row(promise: Promise, backed: list[Backing], reason: str | None) -> str:
     order = list(Strength)
     backed = sorted(backed, key=lambda by: (order.index(by.strength), by.path, by.name))
     shown = [f"{by.strength.value}: [`{by.name}`](../{by.path})" for by in backed]
-    return f"| {words(promise)} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
+    return f"| {cell(promise)} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
 
 
 def title(page: str) -> str:
@@ -182,7 +189,7 @@ class Quotes:
         annotations = report["annotations"]
         self.linked = report["sources"][f"{SCHEMA}sources.json#linked"]
         promised = annotations[f"{SCHEMA}annotations.json#requirement"].values()
-        self.promises = sorted(places(report, promise["origin"]) for promise in promised)
+        self.promises = sorted({places(report, promise["origin"]) for promise in promised})
         self.backed: dict[Promise, list[Backing]] = defaultdict(list)
         self.reasons: dict[Promise, str] = {}
         self.wrong: list[str] = []

@@ -24,7 +24,7 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
-use super::install::{AppName, Config, Edition, Editions, Shown};
+use super::install::{Config, Edition, Editions, Shown};
 use super::outcall::caller::{Caller, DaemonName};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -35,6 +35,7 @@ use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Interpreted};
@@ -566,8 +567,10 @@ impl Call {
     }
 
     /// The call of the handler `sent` names, given nothing: where the
-    /// keys it touches lie. The shard makes it.
-    pub(crate) fn handling(sent: &Sent) -> Self {
+    /// keys it touches lie. The shard makes it, and the one that holds its
+    /// [`home`](Self::home) awaits the answer.
+    #[must_use]
+    pub fn handling(sent: &Sent) -> Self {
         let (app, handler, prefixes, args) = sent.handing();
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }

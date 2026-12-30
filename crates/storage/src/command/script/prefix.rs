@@ -120,6 +120,7 @@ impl Prefix {
             | Abort::Held { .. }
             | Abort::Unreadable(_)
             | Abort::Outdated(_)
+            | Abort::Parting(_)
             | Abort::Unlisted(_)
             | Abort::Unfounded(_)
             | Abort::Withheld
@@ -147,6 +148,7 @@ impl Prefix {
             | Abort::Starting
             | Abort::Unstarted(_)
             | Abort::Overcalled
+            | Abort::Overposted
             | Abort::Graph(_)
             | Abort::Unhanded(_)
             | Abort::Barred(_) => return Some(abort),

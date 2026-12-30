@@ -81,7 +81,7 @@ pub(super) fn due(
                 None => refused(id),
             },
             Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
-            _ => refused(id),
+            Recipient::Daemon(_) | _ => refused(id),
         })
     });
     let rewrite = rewriting(kv).cloned().map(Errand::Rewrite);
