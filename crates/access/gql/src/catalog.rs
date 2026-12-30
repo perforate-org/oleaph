@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_sql::catalog::name_parts;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
@@ -556,31 +555,18 @@ impl Catalog {
         };
         match names {
             [name] => {
-                let found = self.spoken(name.as_ref());
+                let found = self.schemas.spoken(name.as_ref());
                 let found = found.and_then(|spoken| self.sequence(spoken.as_str()));
                 found.map(Some).ok_or_else(none)
             }
             [table, column] => {
-                let of = self.spoken(table.as_ref());
+                let of = self.schemas.spoken(table.as_ref());
                 let of = of.zip(Name::new(column.as_ref()).ok());
                 let of = of.and_then(|(of, part)| self.column_called(&of, &part));
                 let (rows, property) = of.ok_or_else(none)?;
                 Ok(self.sequence_of(rows, property))
             }
             _ => Err(none()),
-        }
-    }
-
-    /// The whole name that `text` says as SQL writes it, maybe with its schema.
-    fn spoken(&self, text: &str) -> Option<Name> {
-        match name_parts(text)?.as_slice() {
-            [name] => Name::new(name).ok(),
-            [schema, name] if schema == PUBLIC => Name::new(name).ok(),
-            [schema, name] => {
-                let schema = self.schemas.called(&Name::new(schema).ok()?)?;
-                schema.over(name).ok()
-            }
-            _ => None,
         }
     }
 
