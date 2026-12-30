@@ -1,7 +1,7 @@
 //! How often a query is tried until its changes are made.
 
 use oleaph_gql::{Carrying, Doubled, Unkept};
-use oleaph_storage::{Settling, Unsettled};
+use oleaph_storage::{Abort, Settling, Unsettled};
 
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
@@ -54,7 +54,8 @@ impl From<Error> for Unmade {
 #[derive(Debug)]
 pub struct Tries {
     pauses: Pauses,
-    settling: Settling,
+    /// Where vertices go since a run was outrun.
+    settling: Option<Settling>,
     carrying: Carrying,
 }
 
@@ -62,7 +63,7 @@ impl Default for Tries {
     fn default() -> Self {
         Self {
             pauses: pauses(),
-            settling: Settling::default(),
+            settling: None,
             carrying: Carrying::Properties,
         }
     }
@@ -70,8 +71,8 @@ impl Default for Tries {
 
 impl Tries {
     /// Where the vertices that the next one adds go.
-    pub(super) const fn settling(&self) -> Settling {
-        self.settling
+    pub(super) fn settling(&self, shards: &impl Shards) -> Settling {
+        self.settling.unwrap_or_else(|| shards.settling(None))
     }
 
     /// What the edges that the next one adds carry.
@@ -100,8 +101,28 @@ impl Tries {
         }
         let pause = self.pauses.next().ok_or(Unmade::Outrun(error))?;
         // Others may add to the same partitions all the time.
-        self.settling = Settling::Around;
+        let settling = shards.settling(Some((self.settling(shards), &Abort::Redrawn)));
+        self.settling = Some(settling);
         shards.pause(pause).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_storage::Settling;
+
+    use super::{Tries, Unmade};
+    use crate::direct::tests::Scripted;
+
+    #[test]
+    fn a_query_that_was_outrun_has_its_vertices_go_elsewhere() {
+        let shards = Scripted::default();
+        let mut tries = Tries::default();
+        assert_eq!(tries.settling(&shards), Settling::Beside);
+        let again = tries.again(&shards, Unmade::Outdated).now_or_never();
+        assert_eq!(again, Some(Ok(())));
+        assert_eq!(tries.settling(&shards), Settling::Around);
     }
 }

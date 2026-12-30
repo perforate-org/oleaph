@@ -4,10 +4,11 @@
 /// everyone changes the graph by catalogs that may be old.
 ///
 /// A table says what is kept of each vertex that carries its label. It is
-/// declared first, and each partition is marked with a catalog that says so,
-/// as for an index (`specs/indexes`): a transaction that changes a vertex
-/// reads the mark of its partition, and is refused if that is newer than the
-/// catalog it goes by. So from the mark on nobody makes a row that does not
+/// declared first, and each partition that anyone changed is marked with a
+/// catalog that says so, as for an index (`specs/indexes`): a transaction that
+/// changes a vertex reads the mark of its partition, and is refused if that is
+/// newer than the catalog it goes by, or if there is none and the catalog is
+/// not the newest. So from the mark on nobody makes a row that does not
 /// keep to the table, and one look at what was there before is enough. The
 /// table is settled once all of it was looked at and made to keep to it.
 ///
@@ -44,7 +45,7 @@
 ///
 /// A transaction that declares tables among other things does all of it in one
 /// step, `once`: it looks at what is there, makes it keep to the table, and
-/// marks every partition as it commits. A label that has no name yet is one
+/// marks every partition that was changed as it commits. A label that has no name yet is one
 /// that nobody can give, so that nothing is to be marked for its table: whoever
 /// gives it has read a catalog with its name, and that one says of the table.
 ///
@@ -109,17 +110,32 @@ module tables {
   var known: str -> int
   /// The mark of each partition.
   var marks: int -> int
+  /// The partitions that anyone changed, which alone have a mark.
+  var open: Set[int]
   /// What each vertex is.
   var is: str -> int
   /// The version by which each vertex that has the label got it.
   var gotBy: str -> int
   /// Where each vertex has a value.
   var lies: str -> Set[str]
-  /// The version that began what each client is at, 0 for nothing; the
-  /// partitions it looked at for it, and the vertices it made keep to it.
-  var tasks: str -> { begun: int, seen: Set[int], made: Set[str] }
+  /// What each client is at.
+  var tasks: str -> Task
 
-  pure val Idle = { begun: 0, seen: Set(), made: Set() }
+  /// The version that began it, 0 for nothing; the partitions that were found
+  /// changed since, if they were looked for; those that were looked at, and the
+  /// vertices that were made to keep to the table.
+  type Task = { begun: int, found: Found, seen: Set[int], made: Set[str] }
+  type Found = Unsought | Places(Set[int])
+
+  pure def at(version: int): Task =
+    { begun: version, found: Unsought, seen: Set(), made: Set() }
+  pure val Idle = at(0)
+
+  /// Whether what was found is all `within` what was done.
+  pure def isAll(found: Found, within: Set[int]): bool = match found {
+    | Unsought => false
+    | Places(places) => places.subseteq(within)
+  }
 
   /// The version of the catalog, and what it says.
   val catalog = catalogs.length() - 1
@@ -155,6 +171,7 @@ module tables {
     catalogs' = [said],
     known' = Clients.mapBy(_ => 0),
     marks' = Partitions.mapBy(_ => 0),
+    open' = Vertices.filter(v => first.get(v) != Other).map(v => PartitionOf.get(v)),
     is' = first,
     gotBy' = Vertices.mapBy(_ => 0),
     lies' = Vertices.mapBy(_ => Set(Record)),
@@ -172,6 +189,7 @@ module tables {
     known' = known.set(c, catalog),
     catalogs' = catalogs,
     marks' = marks,
+    open' = open,
     is' = is,
     gotBy' = gotBy,
     lies' = lies,
@@ -184,8 +202,10 @@ module tables {
     val by = known.get(c)
     all {
       marks.get(p) <= by,
+      open.contains(p) or by == catalog,
       allows(catalogs[by], is.get(v), turned),
       marks' = marks.set(p, by),
+      open' = open.union(Set(p)),
       is' = is.set(v, turned),
       gotBy' = if (is.get(v) == Other) gotBy.set(v, by) else gotBy,
       lies' = lies.set(v, written(by, lies.get(v))),
@@ -195,10 +215,25 @@ module tables {
     }
   }
 
+  /// `c` finds the partitions that anyone changed, for what it is at.
+  action find(c: str): bool = all {
+    tasks.get(c).begun > 0,
+    tasks' = tasks.set(c, tasks.get(c).with("found", Places(open))),
+    catalogs' = catalogs,
+    known' = known,
+    marks' = marks,
+    open' = open,
+    is' = is,
+    gotBy' = gotBy,
+    lies' = lies,
+  }
+
   /// `c` marks a partition with the version it knows.
   action mark(c: str, p: int): bool = all {
+    open.contains(p),
     marks.get(p) < known.get(c),
     marks' = marks.set(p, known.get(c)),
+    open' = open,
     catalogs' = catalogs,
     known' = known,
     is' = is,
@@ -221,6 +256,7 @@ module tables {
       catalogs' = catalogs,
       known' = known,
       marks' = marks,
+      open' = open,
       is' = is,
       gotBy' = gotBy,
       lies' = lies,
@@ -237,6 +273,7 @@ module tables {
       marks.get(p) <= known.get(c),
       is.get(v) != Broken,
       marks' = marks.set(p, known.get(c)),
+      open' = open,
       is' = is.set(v, if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
       lies' = if (is.get(v) == Loose) lies.set(v, written(known.get(c), lies.get(v)))
@@ -258,7 +295,9 @@ module tables {
         phase == Declared,
         said == Settled,
         isAt(c),
-        tasks.get(c).made == Vertices,
+        isAll(tasks.get(c).found, tasks.get(c).seen),
+        Vertices.filter(v => tasks.get(c).seen.contains(PartitionOf.get(v)))
+          .subseteq(tasks.get(c).made),
       },
       // Something is not as declared, or the declaring is given up.
       phase == Declared and said == Absent,
@@ -269,14 +308,15 @@ module tables {
         phase == Leaving,
         said == Absent,
         isAt(c),
-        tasks.get(c).seen == Partitions,
+        isAll(tasks.get(c).found, tasks.get(c).seen),
       },
     },
     catalogs' = catalogs.append(said),
     known' = known.set(c, catalog + 1),
     tasks' = tasks.set(c, if (Set(Declared, Leaving).contains(said))
-      { begun: catalog + 1, seen: Set(), made: Set() } else Idle),
+      at(catalog + 1) else Idle),
     marks' = marks,
+    open' = open,
     is' = is,
     gotBy' = gotBy,
     lies' = lies,
@@ -303,7 +343,9 @@ module tables {
       },
       catalogs' = catalogs.append(said),
       known' = known.set(c, coming),
-      marks' = if (phase == Nameless) marks else Partitions.mapBy(_ => coming),
+      marks' = if (phase == Nameless) marks
+        else Partitions.mapBy(p => if (open.contains(p)) coming else marks.get(p)),
+      open' = open,
       is' = is.keys().mapBy(v => if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
       // Something keeps to it from now on only if it is a table, with a column.
@@ -319,10 +361,11 @@ module tables {
     not(isAt(c)),
     nondet begun = catalogs.indices().filter(n => n > 0 and isSince(n)
       and catalogs[n - 1] != phase).oneOf()
-    tasks' = tasks.set(c, { begun: begun, seen: Set(), made: Set() }),
+    tasks' = tasks.set(c, at(begun)),
     catalogs' = catalogs,
     known' = known,
     marks' = marks,
+    open' = open,
     is' = is,
     gotBy' = gotBy,
     lies' = lies,
@@ -335,6 +378,7 @@ module tables {
     catalogs' = catalogs.append(phase),
     known' = known.set(c, catalog + 1),
     marks' = marks,
+    open' = open,
     is' = is,
     gotBy' = gotBy,
     lies' = lies,
@@ -350,6 +394,7 @@ module tables {
     any {
       learn(c),
       write(c, v, turned),
+      find(c),
       mark(c, p),
       look(c, p),
       adapt(c, v),
@@ -371,7 +416,7 @@ module tables {
   //# `DROP TABLE` needs an empty table.
   /// A table that is about to go has no rows.
   val noneIsLeft = Clients.forall(c =>
-    (phase == Leaving and isAt(c) and tasks.get(c).seen == Partitions) implies
+    (phase == Leaving and isAt(c) and isAll(tasks.get(c).found, tasks.get(c).seen)) implies
       Vertices.forall(v => is.get(v) == Other))
 
   /// The number of the label by `version`: one that goes with its table is
@@ -398,6 +443,8 @@ module tables {
   /// Marks and what clients know are of catalogs that were.
   val noneIsAhead = and {
     Partitions.forall(p => marks.get(p) <= catalog),
+    // There is a mark wherever something is.
+    Vertices.forall(v => is.get(v) != Other implies open.contains(PartitionOf.get(v))),
     Clients.forall(c => known.get(c) <= catalog),
   }
 
@@ -419,10 +466,13 @@ module many {
   import tables(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0, "v" -> 0, "w" -> 1),
     Most = 8).*
 
-
+  /// Something was changed in both partitions.
+  run changed(first: str -> int): bool = start(first)
+    .then(write("A", "u", first.get("u"))).then(write("A", "w", first.get("w")))
   /// "A" has declared the table and marked both partitions.
-  run begun(first: str -> int): bool = start(first)
+  run begun(first: str -> int): bool = changed(first)
     .then(advance("A", Declared))
+    .then(find("A"))
     .then(mark("A", 0)).then(mark("A", 1))
   /// It looked at all, and made it keep to the table.
   run settled(first: str -> int): bool = begun(first)
@@ -432,6 +482,7 @@ module many {
   /// It is to go.
   run leaving(first: str -> int): bool = settled(first)
     .then(advance("A", Leaving))
+    .then(find("A"))
     .then(mark("A", 0)).then(mark("A", 1))
 
   pure val None = Map("u" -> 0, "v" -> 0, "w" -> 0)
@@ -461,14 +512,29 @@ module many {
     .then(write("B", "u", Broken))
     .expect(safety)
 
+  /// Where nobody changed anything there is no mark, and only who knows of the
+  /// table is the first to.
+  run anOldWriterIsNotTheFirstTest = start(Map("u" -> 1, "v" -> 0, "w" -> 0))
+    .then(advance("A", Declared))
+    .then(find("A")).then(mark("A", 0))
+    .then(look("A", 0)).then(adapt("A", "u")).then(adapt("A", "v"))
+    .then(advance("A", Settled))
+    .expect(safety and marks.get(1) == 0)
+    .then(write("B", "w", Broken))
+    .fail()
+  run aTableIsSettledOnlyWhereAllWasFoundTest = start(None)
+    .then(advance("A", Declared))
+    .then(advance("A", Settled))
+    .fail()
+
   /// What was written before the mark is found.
-  run whatWasWrittenBeforeTheMarkIsFoundTest = start(None)
+  run whatWasWrittenBeforeTheMarkIsFoundTest = changed(None)
     .then(advance("A", Declared))
     .then(write("B", "v", Broken))
     .then(mark("A", 0))
     .then(look("A", 0))
     .fail()
-  run aPartitionIsMarkedFirstTest = start(None)
+  run aPartitionIsMarkedFirstTest = changed(None)
     .then(advance("A", Declared))
     .then(look("A", 0))
     .fail()
@@ -480,7 +546,7 @@ module many {
 
   /// Another goes on where one stopped, and looks for itself.
   run anotherGoesOnTest = begun(Some)
-    .then(learn("B")).then(join("B"))
+    .then(learn("B")).then(join("B")).then(find("B"))
     .then(look("B", 0)).then(look("B", 1))
     .then(adapt("B", "u")).then(adapt("B", "v")).then(adapt("B", "w"))
     .then(advance("B", Settled))
@@ -547,6 +613,7 @@ module many {
     .fail()
   /// Whoever knows no name of the label gives it to nothing.
   run aLabelWithoutANameIsNobodysTest = begin(Nameless, None)
+    .then(write("B", "u", Other))
     .then(once("A", Settled))
     .expect(marks.get(0) == 0)
     .then(write("B", "v", Other))

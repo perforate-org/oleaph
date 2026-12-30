@@ -459,6 +459,10 @@ fn a_controller_installs_the_apps_of_a_cft_space_from_afar() {
         reserved.contains("only default's operator says that"),
         "{reserved}"
     );
+    let daemon = format!("bot={}", principal_of(dir.path()));
+    let (let_in, unguarded) = installs(&["daemons", &daemon]);
+    assert!(!let_in, "its nodes believe each other: {unguarded}");
+    assert!(unguarded.contains("only a byzantine fault"), "{unguarded}");
     let (recounted, history) = installs(&["history", "shop"]);
     assert!(recounted, "{history}");
     let (at, what) = history.trim().split_once(' ').unwrap();

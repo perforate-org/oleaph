@@ -29,7 +29,7 @@ use oleaph_graph::{
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{End, Span};
 use openraft_rt_sim::SimRuntime;
 
@@ -39,9 +39,9 @@ const STEPS: u64 = 50;
 const MEANWHILE: usize = 4;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(1);
 /// The slot the second shard starts at.
-const MIDDLE: u16 = 8;
+const MIDDLE: u32 = 8;
 /// The partition of each vertex: half on each shard.
-const PARTITIONS: [u16; 6] = [1, 2, 2, 9, 10, 10];
+const PARTITIONS: [u32; 6] = [1, 2, 2, 9, 10, 10];
 /// The longest gap between two steps, in milliseconds of simulated time.
 const MAX_GAP_MS: u64 = 200;
 
@@ -129,7 +129,7 @@ impl Run {
     async fn start(seed: u64) -> Self {
         let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
-        let middle = Slot::new(MIDDLE).unwrap().start();
+        let middle = beside(Vgp::new(MIDDLE));
         assert_eq!(cluster.split(&middle).await, Outcome::Acked, "split");
         cluster.settle().await.unwrap();
         let mut vertices = Vec::new();
@@ -156,8 +156,8 @@ impl Run {
 
     /// Hands a partition over from the shard that holds it to the other:
     /// whether it went, as far as the carrier was told.
-    async fn hand_over(&self, vgp: u16) -> bool {
-        let slot = |at| Slot::new(at).unwrap().start().to_vec();
+    async fn hand_over(&self, vgp: u32) -> bool {
+        let slot = |at| beside(Vgp::new(at)).to_vec();
         let span = Span::new(slot(vgp), End::Before(slot(vgp + 1))).unwrap();
         // The client knows a shard that changed from the registry.
         let shards = self.cluster.refresh().await;
@@ -514,7 +514,7 @@ fn place_past_a_split(seed: u64) {
             };
             neighbors.push(vertex);
         }
-        let middle = Slot::new(MIDDLE).unwrap().start();
+        let middle = beside(Vgp::new(MIDDLE));
         let mut added = Vec::new();
         for step in 0..3 {
             if step == 1 {

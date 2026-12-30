@@ -12,9 +12,10 @@ categories.workspace = true
 
 [dependencies]
 blake3.workspace = true
+bytes.workspace = true
 lara-graph.workspace = true
+leb128fmt.workspace = true
 oleaph-codec.workspace = true
-oleaph-cow.workspace = true
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-pages = { workspace = true, optional = true }
 thiserror.workspace = true

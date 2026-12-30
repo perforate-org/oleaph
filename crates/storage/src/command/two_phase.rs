@@ -1611,10 +1611,10 @@ mod tests {
 
     #[test]
     fn a_part_touches_what_it_decides_writes_or_reaches_in_the_graph() {
-        let slot = |at: u16| crate::group::Slot::new(at).unwrap().start();
+        let slot = |at| crate::group::beside(Vgp::new(at));
         let span = Span::new(slot(10), End::Before(slot(20).into())).unwrap();
         let within = [slot(10).to_vec(), b"k".to_vec()].concat();
-        let touches = |decided: &[u8], written: &[u8], vgp: u16| {
+        let touches = |decided: &[u8], written: &[u8], vgp: u32| {
             let writes = WriteBatch::new().put(written, "v");
             let transaction = Transaction::new(Version::new(1), ReadSet::default(), writes);
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());

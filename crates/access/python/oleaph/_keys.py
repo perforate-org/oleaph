@@ -128,20 +128,27 @@ class _Bool(KeyPart[bool]):
 
 
 class _Node(KeyPart[NodeId]):
-    """A node: two zero bytes, which a later format may give meaning, then
-    its partition and its number there.
+    """A node: zero bits, which a later format may give meaning, then its
+    partition and its number there.
     """
 
     @override
     def encode(self, value: NodeId) -> bytes:
-        return nodes.at(nodes.partition(value), nodes.index(value)).to_bytes(8, "big")
+        return _node(value).to_bytes(8, "big")
 
     @override
     def read(self, data: bytes, at: int) -> tuple[NodeId, int]:
         taken, end = _take(data, at, 8)
-        if not taken.startswith(b"\x00\x00"):
-            raise DecodeError("not a node")
-        return NodeId(int.from_bytes(taken, "big")), end
+        try:
+            return _node(int.from_bytes(taken, "big")), end
+        except ValueError as error:
+            raise DecodeError("not a node") from error
+
+
+def _node(number: int) -> NodeId:
+    """The node that ``number`` is, if it is one."""
+    node = NodeId(number)
+    return nodes.at(nodes.partition(node), nodes.index(node))
 
 
 class _Tuple(KeyPart[tuple[Any, ...]]):

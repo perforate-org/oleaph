@@ -14,7 +14,7 @@ use oleaph_graph::{Change, Ends, GlobalVertexId, Vgp};
 use oleaph_shard::{
     Applied, Manifest, Missing, Shard, ShardId, ShardState, SpaceId, Split, Unjoined, settle,
 };
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Command, Deadline, Decide, Decided, Decision, Draft, End, Hand, KvState, Lifetime, Memory,
     Outcome, Passage, Piece, Prepare, Primary, Span, Sure as _, TxnId, Version, WriteBatch,
@@ -25,11 +25,11 @@ use thiserror as _;
 
 const SPACE: SpaceId = SpaceId::DEFAULT;
 const FOLLOWS: EdgeLabel = EdgeLabel::new(3);
-const SLOTS: u16 = 6;
+const SLOTS: u32 = 6;
 
 /// Key `rest` of slot `slot`.
-fn key(slot: u16, rest: u8) -> Vec<u8> {
-    [Slot::new(slot).unwrap().start().as_slice(), &[rest]].concat()
+fn key(slot: u32, rest: u8) -> Vec<u8> {
+    [beside(Vgp::new(slot)).as_slice(), &[rest]].concat()
 }
 
 fn apply(state: &mut ShardState, now: u64, command: Command) -> Outcome {
@@ -44,8 +44,8 @@ fn apply(state: &mut ShardState, now: u64, command: Command) -> Outcome {
 }
 
 /// `state` split before `slot`: the new shard.
-fn split(state: &mut ShardState, slot: u16, right: u64) -> ShardState {
-    let at = Slot::new(slot).unwrap().start();
+fn split(state: &mut ShardState, slot: u32, right: u64) -> ShardState {
+    let at = beside(Vgp::new(slot));
     let split = Split::new(at, ShardId::new(right), state.shard().epoch());
     let (_halves, born) = state.split(&split, Memory::default()).sure().unwrap();
     born
@@ -66,17 +66,17 @@ fn whole() -> ShardState {
 }
 
 /// The vertex of slot `slot`.
-fn vertex(slot: u16) -> GlobalVertexId {
+fn vertex(slot: u32) -> GlobalVertexId {
     GlobalVertexId::new(Vgp::new(slot), NodeId::new(0))
 }
 
 /// One change of what the shards hold.
 #[derive(Debug, Clone)]
 enum Step {
-    Put(u16, u8, u8),
-    Lasting(u16, u8, u64),
-    Delete(u16, u8),
-    Link(u16),
+    Put(u32, u8, u8),
+    Lasting(u32, u8, u64),
+    Delete(u32, u8),
+    Link(u32),
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
@@ -92,7 +92,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 }
 
 impl Step {
-    const fn slot(&self) -> u16 {
+    const fn slot(&self) -> u32 {
         let (Self::Put(slot, ..)
         | Self::Lasting(slot, ..)
         | Self::Delete(slot, _)
@@ -153,7 +153,7 @@ proptest! {
     #[test]
     fn joined_shards_hold_what_one_would(
         steps in steps(),
-        cuts in (1..3_u16, 3..SLOTS),
+        cuts in (1..3_u32, 3..SLOTS),
         first in 0..3_usize,
     ) {
         let mut one = whole();
@@ -271,7 +271,7 @@ fn a_shard_in_the_middle_of_a_handover_is_joined() {
     for state in [&mut low, &mut one] {
         let _put = apply(state, 1, Command::Kv(WriteBatch::new().put(key(2, 1), "a")));
     }
-    let [start, end] = [2, 3].map(|slot| Slot::new(slot).unwrap().start().to_vec());
+    let [start, end] = [2, 3].map(|slot| beside(Vgp::new(slot)).to_vec());
     let span = Span::new(start, End::Before(end)).unwrap();
     let passage = Passage::new(
         TxnId::new(7),
