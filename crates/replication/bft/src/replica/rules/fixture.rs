@@ -203,10 +203,12 @@ impl Interpret for Shop {
         Interpreted::Replied(Vec::new())
     }
 
-    /// The body `asks anew` says that its values under `m` changed once.
+    /// The bodies `asks anew` and `asks for good` say that their values under `m`
+    /// changed once, the latter without a way back.
     fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
         let says = match body.bytes() {
             ANEW => "map 6d 1 2",
+            FOR_GOOD => "map 6d 1 2!",
             _ => "",
         };
         says.parse().map_err(|bad: BadFormats| bad.to_string())
@@ -265,6 +267,9 @@ pub(crate) fn called(procedure: &str, arg: &str) -> Command {
 
 /// The body of a version of the app whose data changed its format.
 pub(crate) const ANEW: &[u8] = b"asks anew";
+
+/// The body of an app that cannot write the first format.
+pub(crate) const FOR_GOOD: &[u8] = b"asks for good";
 
 /// Installs the app.
 pub(crate) fn install() -> Command {
