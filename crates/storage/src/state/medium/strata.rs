@@ -715,8 +715,7 @@ impl Medium for Strata {
         let changed = self.changed.split_off(at);
         self.awaited = None;
         self.sweep = Hand::default();
-        let left = self.layers().weigh((Bound::Unbounded, Bound::Unbounded))?;
-        self.count = left.keys();
+        self.count = self.layers().count()?;
         Ok(Self {
             pages,
             memory,

@@ -12,7 +12,8 @@ use super::range::{Piece, bounds, pieces};
 use crate::state::medium::{Measure, PagedError};
 
 impl<'a> Layers<'a> {
-    /// What the keys between two bounds weigh.
+    /// The bytes and values of the keys between two bounds; how many keys
+    /// there are [`Layers::count`] tells.
     ///
     /// Memory alone tells for a resident span. Elsewhere it is what the
     /// pages hold, less what they hold of the keys that changed, and those
@@ -25,6 +26,21 @@ impl<'a> Layers<'a> {
             if matches!(piece, Piece::Pages(_)) {
                 let kept = self.pages.weigh(within)?;
                 sum = sum.plus(kept.minus(self.changed.weigh(within)));
+            }
+        }
+        Ok(sum)
+    }
+
+    /// How many keys there are, with a value or not: a walk over those that
+    /// changed, as only they tell which the pages hold.
+    pub(super) fn count(self) -> Result<u64, PagedError> {
+        let mut sum = 0_u64;
+        for piece in pieces(self.resident, (Bound::Unbounded, Bound::Unbounded)) {
+            let within = bounds(piece.keys());
+            sum = sum.saturating_add(self.memory.weigh(within).keys());
+            if matches!(piece, Piece::Pages(_)) {
+                let kept = self.pages.weigh(within)?.keys();
+                sum = sum.saturating_add(kept.saturating_sub(self.changed.held(within)));
             }
         }
         Ok(sum)
