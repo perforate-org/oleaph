@@ -9,8 +9,8 @@ import { ChevronRight, Icon } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import type { App, Apps, Author, Change, Overview } from "./api";
 import { Rollout } from "./rollout";
-import { counted } from "./spaces";
-import { apps, space, turnTo } from "./state";
+import { counted, healthOfAll, keepsApps } from "./spaces";
+import { apps, has, space, turnTo } from "./state";
 import {
   ago,
   authorOf,
@@ -59,13 +59,45 @@ function From(props: { by: Author }) {
   );
 }
 
+/** Leads to the page that links a repository to `app`, where a space has one. */
+function LinkButton(props: { app: string | null; variant?: "outline" }) {
+  return (
+    <If when={has(space(), "link")}>
+      <Button variant={props.variant ?? "default"} size="sm" onPress={() => turnTo("link", props.app)}>
+        Link repository
+      </Button>
+    </If>
+  );
+}
+
+/** Whose word it is, of a space whose members each keep the apps themselves. */
+function Teller(props: { seen: Overview }) {
+  const member = () => (space()?.assurance === "bft" ? space() : null);
+  return (
+    <If when={member()}>
+      {(of) => (
+        <>
+          <If when={healthOfAll(of()).tone === "warn"}>
+            <Status tone="warn">{healthOfAll(of()).word}</Status>
+          </If>
+          <Chip>{`Node ${props.seen.node.id}`}</Chip>
+        </>
+      )}
+    </If>
+  );
+}
+
 /** What the node knows of the space's apps, once it said. */
 function Told(props: { seen: Overview; children: (apps: () => Apps) => JSX.Element }) {
+  const keeps = () => {
+    const of = space();
+    return of !== null && keepsApps(props.seen, of);
+  };
   return (
     <If
       when={apps()}
       else={
-        <If when={props.seen.cluster === null} else={<Spinner tint={colors.foreground} accessibilityLabel="Asking the node" />}>
+        <If when={!keeps()} else={<Spinner tint={colors.foreground} accessibilityLabel="Asking the node" />}>
           <Small>{`Not known to node ${props.seen.node.id}`}</Small>
         </If>
       }
@@ -114,9 +146,8 @@ export function AppsPage(props: { seen: Overview }) {
     <View class="gap-6 max-md:gap-4">
       <PageHeader title="Apps">
         <If when={apps()}>{(all) => <Chip>{counted(listed(all()).length, "app")}</Chip>}</If>
-        <Button size="sm" onPress={() => turnTo("link")}>
-          Link repository
-        </Button>
+        <Teller seen={props.seen} />
+        <LinkButton app={null} />
       </PageHeader>
       <Told seen={props.seen}>
         {(all) => (
@@ -225,6 +256,7 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
         state={<Status tone={standing(props.app).tone}>{standing(props.app).word}</Status>}
       >
         <If when={props.app.live}>{(live) => <Chip>{live()}</Chip>}</If>
+        <Teller seen={props.seen} />
       </PageHeader>
       <If when={space()}>{(of) => <Rollout space={of()} app={props.name} now={props.seen.asOf} />}</If>
       <Panel title="Versions">
@@ -238,11 +270,7 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
       </Panel>
       <Panel
         title="Publishers"
-        action={
-          <Button variant="outline" size="sm" onPress={() => turnTo("link", props.name)}>
-            Link repository
-          </Button>
-        }
+        action={<LinkButton app={props.name} variant="outline" />}
       >
         <If when={suppliers().length > 0} else={<Small>None</Small>}>
           <View class="gap-6">

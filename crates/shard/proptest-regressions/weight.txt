@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ef057f4534111ca36cc786733564a59ae9afc61a01e9c728b5c9d23075358482 # shrinks to contents = Contents { keys: {}, partitions: {0: 1, 1: 1} }

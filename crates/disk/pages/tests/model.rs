@@ -30,6 +30,11 @@ enum Op {
         page: u64,
         byte: u8,
     },
+    /// All of a page's bytes, whatever it held.
+    Replace {
+        page: u64,
+        byte: u8,
+    },
     /// Freezes, writes and installs a checkpoint.
     Checkpoint,
     /// Freezes now; the overlay is written and installed at the next
@@ -63,6 +68,7 @@ enum Op {
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     let op = prop_oneof![
         8 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Write { page, byte }),
+        2 => (0..SPAN, any::<u8>()).prop_map(|(page, byte)| Op::Replace { page, byte }),
         3 => Just(Op::Checkpoint),
         1 => Just(Op::Freeze),
         1 => Just(Op::Install),
@@ -141,6 +147,11 @@ impl Run<'_> {
 
     fn apply(&mut self, op: &Op) -> Result<(), PagesError> {
         match *op {
+            Op::Replace { page, byte } => {
+                self.pages
+                    .replace(PageId::new(page), Box::new([byte; PAGE]));
+                let _before = self.model.insert(page, vec![byte; PAGE]);
+            }
             Op::Write { page, byte } => {
                 write((&mut self.pages, &mut self.model), page, byte)?;
             }
@@ -573,4 +584,25 @@ fn opening_removes_the_files_current_does_not_name() {
 #[test]
 fn a_page_number_shows_as_p_and_the_number() {
     assert_eq!(PageId::new(7).to_string(), "p7");
+}
+
+#[test]
+fn pages_read_from_files_stay_in_memory_as_far_as_they_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    for id in 0..3 {
+        pages.write(PageId::new(id)).unwrap()[0] = 7;
+    }
+    checkpoint(&mut pages);
+    let page = u64::try_from(PAGE).unwrap();
+    let read = |of: &Pages| {
+        for id in 0..3 {
+            assert_eq!(of.read(PageId::new(id)).unwrap()[0], 7);
+        }
+        of.cached()
+    };
+    assert_eq!(read(&pages), 3 * page);
+    pages.cache_at_most(2 * page);
+    assert_eq!(pages.cached(), 2 * page);
+    assert_eq!(read(&pages), 2 * page, "no more from then on");
 }
