@@ -13,7 +13,7 @@
 //! wait for one another: each then finds what the one before it left.
 
 use std::collections::BTreeMap;
-use std::ops::{Bound, RangeBounds as _};
+use std::ops::{Bound, RangeBounds};
 use std::sync::{PoisonError, RwLock};
 
 use lara_graph::NodeLabel;
@@ -251,7 +251,7 @@ impl<H> Asking<'_, H> {
         let written = self.written.read().unwrap_or_else(PoisonError::into_inner);
         if written
             .keys()
-            .any(|key| (start, end).contains(key.as_slice()))
+            .any(|key| RangeBounds::<[u8]>::contains(&(start, end), key.as_slice()))
         {
             return Err(Untold);
         }

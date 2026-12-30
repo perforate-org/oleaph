@@ -16,7 +16,8 @@ use oleaph_graph::{
     Change, EdgeValue, Ends, GlobalVertexId, GraphRead, Neighbors, Partitions, Vgp,
 };
 use {
-    blake3 as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _, thiserror as _,
+    blake3 as _, bytes as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _,
+    thiserror as _,
 };
 #[cfg(feature = "replica")]
 use {oleaph_crypto as _, oleaph_pages as _};

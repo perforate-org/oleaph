@@ -3441,6 +3441,7 @@ name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "bytes",
  "criterion",
  "lara-graph",
  "leb128fmt",
