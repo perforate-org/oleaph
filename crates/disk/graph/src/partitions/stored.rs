@@ -332,8 +332,9 @@ impl Stored {
         let result = memory.since(last).try_for_each(|index| {
             let page = u32::try_from(index).map_err(|_| StoredError::Full)?;
             if let (Some(bytes), Some(id)) = (memory.glance(index), place.page(page)) {
-                let bytes = bytes.as_ref().try_into().map_err(|_| StoredError::Full)?;
-                self.pages.set(id, bytes);
+                let bytes = Box::<[u8]>::from(bytes.as_ref());
+                let bytes = bytes.try_into().map_err(|_| StoredError::Full)?;
+                self.pages.replace(id, bytes);
             }
             Ok(())
         });

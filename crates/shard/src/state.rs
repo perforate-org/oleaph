@@ -11,16 +11,16 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
+    Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping, PAGE,
     Partitions, Past, Removal, StoredError, Swap, Tract, Vgp, Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
     Abort, Adopted, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing,
-    Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes,
-    Layering, Medium, Memory, Merged, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
-    PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span, Spans,
-    Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
+    Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory, Interpreted, Keys, KvStateOn,
+    Lanes, Layering, Medium, Memory, Merged, Modules, Noted, Notes, Outcome, PagedCheckpoint,
+    PagedError, PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span,
+    Spans, Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
     WriteBatch, Writers,
 };
 
@@ -1549,26 +1549,21 @@ impl<M: Keys> ShardStateOn<M> {
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        // A read at the same time takes some back: it lets go of no more
-        // than there were.
-        let mut left = u64::MAX;
-        while left > 0 {
-            let mut guard = lock();
-            let state = guard.as_mut();
-            left = left.min(state.graph_in_memory().saturating_sub(room));
-            let shed = state.graph.shed(swap, room, SHED_STEP)?;
-            drop(guard);
+        // Reads at the same time take some back: it takes no more steps for
+        // those.
+        let over = lock().as_mut().graph_in_memory().saturating_sub(room);
+        let pages = over.div_ceil(u64::try_from(PAGE).unwrap_or(u64::MAX));
+        for _ in 0..pages.div_ceil(u64::try_from(SHED_STEP).unwrap_or(u64::MAX)) {
+            let shed = lock().as_mut().graph.shed(swap, room, SHED_STEP)?;
             if shed == 0 {
                 break;
             }
-            left = left.saturating_sub(shed);
         }
         Ok(())
     }
 
-    /// How many bytes of keys it holds in memory: see
-    /// [`KvStateOn::in_memory`].
-    pub fn in_memory(&self) -> u64
+    /// How many bytes it holds in memory: see [`KvStateOn::in_memory`].
+    pub fn in_memory(&self) -> InMemory
     where
         M: Stratified,
     {

@@ -1,16 +1,16 @@
 //! Walking the tree's entries in key order, or back.
 
-use std::collections::VecDeque;
 use std::ops::Bound;
 
 use oleaph_codec::{Cursor, DecodeError, Order};
 use oleaph_pages::PageId;
 
 use crate::TreeError;
-use crate::node::{Branch, DEPTH, Entry, Node, descend, find, load_branch};
+use crate::node::DEPTH;
 use crate::space::Source;
 use crate::tally::Tally;
 use crate::value::Value;
+use crate::view::{Branch, Leaf, View, down};
 
 /// The entries of a [`Tree`](crate::Tree) between two bounds, in key order from
 /// [`Tree::range`](crate::Tree::range), or either way from
@@ -24,9 +24,9 @@ pub struct Range<'t> {
     order: Order,
     /// The branches above the current leaf, each with the walk's place
     /// among its children.
-    stack: Vec<(Branch, Cursor)>,
-    /// The current leaf's entries not yielded yet.
-    entries: VecDeque<Entry>,
+    stack: Vec<(Branch<'t>, Cursor)>,
+    /// The current leaf, and the walk's place among its entries.
+    leaf: Option<(Leaf<'t>, Cursor)>,
     /// Where to stop.
     last: Bound<Vec<u8>>,
     passed: Passed,
@@ -72,41 +72,33 @@ impl<'t> Range<'t> {
             space,
             order,
             stack: Vec::new(),
-            entries: VecDeque::new(),
+            leaf: None,
             last: last.map(<[u8]>::to_vec),
             passed: Passed::None,
             state: State::Start(first.map(<[u8]>::to_vec)),
         }
     }
 
-    /// Goes down to the leaf where the walk starts, at `first`, and drops
-    /// its entries ahead of that.
+    /// Goes down to the leaf where the walk starts, at `first`, and to its
+    /// place there.
     fn start(&mut self, first: &Bound<Vec<u8>>) -> Result<(), TreeError> {
         let (Bound::Included(key) | Bound::Excluded(key)) = first else {
             return self.enter(self.space.top());
         };
-        let mut path = Vec::new();
-        let (_, entries) = descend(self.space, key, &mut path)?;
-        self.stack = path
-            .into_iter()
-            .map(|(id, slot)| {
-                let branch = load_branch(self.space, id)?;
-                Ok((branch, Cursor::past(self.order, slot)))
-            })
-            .collect::<Result<_, TreeError>>()?;
-        self.entries = entries.into();
+        let (order, space) = (self.order, self.space);
+        let stack = &mut self.stack;
+        let leaf = down(space, key, |branch, slot| {
+            stack.push((branch, Cursor::past(order, slot)));
+        })?;
         // How many of its entries lie before the first the walk comes to,
         // or up to it when it walks back.
-        let found = find(self.space, self.entries.make_contiguous(), key)?;
-        let before = match (found, first, self.order) {
+        let found = leaf.find(space, key)?;
+        let before = match (found, first, order) {
             (Ok(index), Bound::Excluded(_), Order::Ascending)
             | (Ok(index), Bound::Included(_), Order::Descending) => index.saturating_add(1),
             (Ok(index) | Err(index), ..) => index,
         };
-        let after = self.entries.split_off(before);
-        if self.order == Order::Ascending {
-            self.entries = after;
-        }
+        self.leaf = Some((leaf, Cursor::at(order, before)));
         Ok(())
     }
 
@@ -116,9 +108,12 @@ impl<'t> Range<'t> {
         if !(0..=DEPTH).contains(&self.stack.len()) {
             return Err(TreeError::damaged(id)(DecodeError::Invalid));
         }
-        match Node::load(self.space, id)? {
-            Node::Leaf(entries) => self.entries = entries.into(),
-            Node::Branch(branch) => {
+        match View::read(self.space, id)? {
+            View::Leaf(leaf) => {
+                let cursor = Cursor::start(self.order, leaf.len());
+                self.leaf = Some((leaf, cursor));
+            }
+            View::Branch(branch) => {
                 let cursor = Cursor::start(self.order, branch.children());
                 self.stack.push((branch, cursor));
             }
@@ -126,33 +121,35 @@ impl<'t> Range<'t> {
         Ok(())
     }
 
-    /// The next of this leaf's entries that it stops at.
-    fn next_of_leaf(&mut self) -> Option<Entry> {
-        let Self {
-            order,
-            entries,
-            passed,
-            ..
-        } = self;
-        std::iter::from_fn(|| match order {
-            Order::Ascending => entries.pop_front(),
-            Order::Descending => entries.pop_back(),
-        })
-        .find(|entry| passed.stops_at(entry.tally()))
+    /// Whether this leaf has another entry that the walk stops at, and its
+    /// index.
+    fn next_of_leaf(&mut self) -> Result<Option<usize>, TreeError> {
+        let Some((leaf, cursor)) = &mut self.leaf else {
+            return Ok(None);
+        };
+        while let Some(index) = cursor.next(leaf.len()) {
+            let entry = leaf.entry(index)?;
+            if entry.is_some_and(|entry| self.passed.stops_at(entry.tally())) {
+                return Ok(Some(index));
+            }
+        }
+        Ok(None)
     }
 
-    /// The next entry of those it comes to, from this leaf or the ones after
-    /// it. A child with none of them below it is not read.
-    fn entry(&mut self) -> Result<Option<Entry>, TreeError> {
+    /// Goes to the next leaf with an entry that the walk stops at, unless
+    /// this one has more: the index of the next there. A child with none of
+    /// them below it is not read.
+    fn advance(&mut self) -> Result<Option<usize>, TreeError> {
         loop {
-            if let Some(entry) = self.next_of_leaf() {
-                return Ok(Some(entry));
+            if let Some(index) = self.next_of_leaf()? {
+                return Ok(Some(index));
             }
             let Some((branch, cursor)) = self.stack.last_mut() else {
                 return Ok(None);
             };
             let next = cursor.next(branch.children());
-            match next.and_then(|index| branch.child(index)) {
+            let child = next.map(|index| branch.child(index)).transpose()?.flatten();
+            match child {
                 Some(child) if self.passed.stops_at(child.tally()) => self.enter(child.id())?,
                 Some(_) => {}
                 None => {
@@ -194,7 +191,14 @@ impl<'t> Range<'t> {
         if let State::Start(first) = std::mem::replace(&mut self.state, State::Going) {
             self.start(&first)?;
         }
-        let Some(entry) = self.entry()? else {
+        let next = self.advance()?;
+        let leaf = self.leaf.as_ref().map(|(leaf, _)| leaf);
+        let Some(entry) = next
+            .zip(leaf)
+            .map(|(index, leaf)| leaf.entry(index))
+            .transpose()?
+            .flatten()
+        else {
             return Ok(None);
         };
         let space = self.space;

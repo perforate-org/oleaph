@@ -21,7 +21,6 @@
 //! name are what a crash cut short, or what a merge replaced: opening the
 //! space removes them.
 
-use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::mem;
@@ -35,8 +34,8 @@ use oleaph_wal::disk;
 use crate::cache::{Cache, DEFAULT_PAGES};
 use crate::layer::{Base, Overlay};
 use crate::merge::{self, Plan};
-use crate::page::{Bytes, ZEROS};
-use crate::{PageId, PagesError};
+use crate::page::{Bytes, Page, ZEROS};
+use crate::{PAGE, PageId, PagesError};
 
 /// The name of the file that names the checkpoint's files.
 const CURRENT: &str = "CURRENT";
@@ -60,23 +59,21 @@ enum Standing {
     Copy,
 }
 
-/// Page `id` as `base` and `overlays` over it hold it.
-fn read_files<'a>(
+/// Page `id` as `base` and `overlays` over it hold it: `None` when neither
+/// does.
+fn read_files(
     base: Option<&Arc<Numbered<Base>>>,
     overlays: &[Arc<Numbered<Overlay>>],
     id: PageId,
-) -> Result<Cow<'a, Bytes>, PagesError> {
+) -> Result<Option<Arc<Bytes>>, PagesError> {
     for overlay in overlays.iter().rev() {
         if let Some(page) = overlay.file.read(id)? {
-            return Ok(Cow::Owned(page));
+            return Ok(Some(Arc::new(page)));
         }
     }
     match base {
-        Some(base) => Ok(base
-            .file
-            .read(id)?
-            .map_or(Cow::Borrowed(&ZEROS), Cow::Owned)),
-        None => Ok(Cow::Borrowed(&ZEROS)),
+        Some(base) => Ok(base.file.read(id)?.map(Arc::new)),
+        None => Ok(None),
     }
 }
 
@@ -100,8 +97,9 @@ impl Pinned {
     /// # Errors
     ///
     /// When a file cannot be read, or the page in it is damaged.
-    pub fn read(&self, id: PageId) -> Result<Cow<'static, Bytes>, PagesError> {
-        read_files(self.base.as_ref(), &self.overlays, id)
+    pub fn read(&self, id: PageId) -> Result<Page<'static>, PagesError> {
+        let page = read_files(self.base.as_ref(), &self.overlays, id)?;
+        Ok(page.map_or_else(|| Page::lent(&ZEROS), Page::shared))
     }
 }
 
@@ -259,26 +257,21 @@ impl Pages {
     /// # Errors
     ///
     /// When a file cannot be read, or the page in it is damaged.
-    pub fn read(&self, id: PageId) -> Result<Cow<'_, Bytes>, PagesError> {
+    pub fn read(&self, id: PageId) -> Result<Page<'_>, PagesError> {
         if let Some(page) = self.delta.get(&id) {
-            return Ok(Cow::Borrowed(page));
+            return Ok(Page::lent(page));
         }
         if let Some(page) = self.frozen.as_ref().and_then(|(_, frozen)| frozen.get(&id)) {
-            return Ok(Cow::Borrowed(page));
+            return Ok(Page::lent(page));
         }
         if let Some(page) = self.cache.get(id) {
-            return Ok(Cow::Owned(page));
+            return Ok(Page::shared(page));
         }
-        let page = self.read_files(id)?;
-        if let Cow::Owned(page) = &page {
-            self.cache.put(id, page);
-        }
-        Ok(page)
-    }
-
-    /// Page `id` as the files of the newest checkpoint hold it.
-    fn read_files(&self, id: PageId) -> Result<Cow<'_, Bytes>, PagesError> {
-        read_files(self.base.as_ref(), &self.overlays, id)
+        let Some(page) = read_files(self.base.as_ref(), &self.overlays, id)? else {
+            return Ok(Page::lent(&ZEROS));
+        };
+        self.cache.put(id, &page);
+        Ok(Page::shared(page))
     }
 
     /// The newest checkpoint's pages, to read as they are while the space
@@ -293,6 +286,20 @@ impl Pages {
         }
     }
 
+    /// How many bytes of pages read from the files it keeps in memory, to
+    /// read them again. Pages changed since the last checkpoint are not
+    /// among them.
+    #[must_use]
+    pub fn cached(&self) -> u64 {
+        self.cache.bytes()
+    }
+
+    /// Keeps no more than `most` bytes of such pages from now on: it starts
+    /// with 16 MiB. A copy or a fork starts with what this one may keep.
+    pub fn cache_at_most(&mut self, most: u64) {
+        self.cache.bound(most);
+    }
+
     /// Page `id`, to change: the change is in memory until the next
     /// checkpoint is installed.
     ///
@@ -301,7 +308,7 @@ impl Pages {
     /// When the page is not in memory yet and cannot be read.
     pub fn write(&mut self, id: PageId) -> Result<&mut Bytes, PagesError> {
         if self.delta.get(&id).is_none() {
-            let page = Box::new(self.read(id)?.into_owned());
+            let page = Box::new(*self.read(id)?);
             let _new = self.delta.insert(&id, page);
         }
         self.delta
@@ -310,10 +317,10 @@ impl Pages {
             .ok_or(PagesError::Stale)
     }
 
-    /// Has page `id` be `page`, whatever it held, which is not read: in memory
-    /// until the next checkpoint is installed.
-    pub fn set(&mut self, id: PageId, page: &Bytes) {
-        let _old = self.delta.insert(&id, Box::new(*page));
+    /// Has page `id` hold `page`, whatever it held, which is not read: the
+    /// change is in memory until the next checkpoint is installed.
+    pub fn replace(&mut self, id: PageId, page: Box<[u8; PAGE]>) {
+        let _before = self.delta.insert(&id, page);
     }
 
     /// One past the highest page written: 0 when none was.
@@ -391,7 +398,7 @@ impl Pages {
             checkpoint: Checkpoint::default(),
             prior: None,
             next: self.next,
-            cache: Cache::new(DEFAULT_PAGES),
+            cache: self.cache.empty(),
         })
     }
 
@@ -411,7 +418,7 @@ impl Pages {
             checkpoint: self.checkpoint.clone(),
             prior: self.prior.clone(),
             next: self.next,
-            cache: Cache::new(DEFAULT_PAGES),
+            cache: self.cache.empty(),
         }
     }
 

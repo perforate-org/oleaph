@@ -2,6 +2,7 @@
 
 use oleaph_codec::DecodeError;
 use oleaph_storage::Sure as _;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -17,10 +18,12 @@ use oleaph_storage::{
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
-    Tract, Vgp,
+    PAGE, Swap, Tract, Vgp,
 };
 
-use super::{Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Unsplit};
+use super::{
+    Admission, Applied, Cursor, Mark, Reading, SHED_STEP, ShardState, ShardStateOn, Taken, Unsplit,
+};
 use crate::id::{Epoch, ShardId, SpaceId};
 use crate::shard::{Shard, Split};
 
@@ -84,7 +87,7 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(state.shard().clone(), kv);
     let all = any.kv().footprint().unwrap().bytes();
     assert!(all > 1, "{all} bytes");
-    assert_eq!(any.in_memory(), all, "in memory alone");
+    assert_eq!(any.in_memory().total(), all, "in memory alone");
     let copy = any.share_in_memory().unwrap();
     assert_eq!(
         copy.kv().get(b"apple").unwrap(),
@@ -98,7 +101,7 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     assert_eq!(any.restrata(layering).unwrap(), Restrata::Going);
     assert!(any.share_in_memory().is_none(), "over pages");
 
-    let machine = std::cell::RefCell::new(Machine(any));
+    let machine = RefCell::new(Machine(any));
     let (mut locks, mut begun) = (0, 0);
     let lock = || {
         locks += 1;
@@ -157,7 +160,7 @@ fn a_state_of_many_chunks_is_cut_into_them_all() {
     }
     let chunks = chunks(&state);
     assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
-    let machine = std::cell::RefCell::new(Machine(state));
+    let machine = RefCell::new(Machine(state));
     let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
     assert!(
         matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
@@ -180,7 +183,7 @@ fn a_state_that_splits_while_it_is_copied_is_copied_again() {
     for (version, key) in (1..).zip(["apple", "zebra"]) {
         let _applied = state.apply(Version::new(version), put(key)).sure();
     }
-    let machine = std::cell::RefCell::new(Machine(state));
+    let machine = RefCell::new(Machine(state));
     let mut takes = 0;
     let copied = ShardState::copy(
         || machine.borrow_mut(),
@@ -425,6 +428,34 @@ fn vertex(state: &mut ShardState, version: u64, vgp: u32) -> GlobalVertexId {
         panic!("a vertex is added: {applied:?}");
     };
     vertex
+}
+
+#[test]
+fn a_graph_leaves_memory_a_few_pages_at_a_time() {
+    let mut state = ShardState::default();
+    for version in 1..60_000 {
+        let _vertex = vertex(&mut state, version, 1);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let swap = Arc::new(Swap::new(dir.path()).unwrap());
+    let whole = state.graph_in_memory();
+    let step = u64::try_from(SHED_STEP * PAGE).unwrap();
+    assert!(whole > 2 * step, "{whole} takes more than one step");
+    let machine = RefCell::new(Machine(state));
+    let shed = |room| {
+        let mut locked = 0;
+        let lock = || {
+            locked += 1;
+            machine.borrow_mut()
+        };
+        ShardState::shed_graph(lock, (&swap, room)).unwrap();
+        (locked, machine.borrow().0.graph_in_memory())
+    };
+    assert_eq!(shed(whole), (1, whole), "it has room");
+    assert_eq!(shed(0), (2, whole), "what was looked at of late stays");
+    let (locked, left) = shed(0);
+    assert!(left < step, "{left} of {whole}");
+    assert!(locked > 2, "locked {locked} times");
 }
 
 #[test]

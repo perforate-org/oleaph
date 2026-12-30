@@ -81,7 +81,7 @@ use oleaph_net::{BftReplica, Founding, Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
 use oleaph_shard::{Shard, ShardId, ShardMap, ShardStateOn, SpaceId};
-use oleaph_storage::{Footprint, Restrata, Room, Span, Spans, Version};
+use oleaph_storage::{Footprint, InMemory, Restrata, Room, Span, Spans, Version};
 use parking_lot::Mutex;
 
 use oleaph_join::Anchors;
@@ -497,14 +497,15 @@ impl Place {
                 all: all.bytes(),
             })
         })?;
-        self.room = holds.room(self.share.note(holds.memory), (self.room, spare));
+        let standing = self.share.note(holds.memory.total());
+        self.room = holds.room(standing, (self.room, spare));
         for _ in 0..MOST_STEPS {
             if replica.restrata(paged, self.room)? != Restrata::Going {
                 break;
             }
         }
         let memory = replica.read_local(ShardStateOn::in_memory);
-        let _standing = self.share.note(memory);
+        let _standing = self.share.note(memory.total());
         Ok(())
     }
 }
@@ -542,17 +543,17 @@ impl Shed for Swapped<'_> {
     }
 }
 
-/// How many bytes of keys a replica holds.
+/// How many bytes a replica holds.
 #[derive(Debug, Clone, Copy)]
 struct Holds {
     /// In memory.
-    memory: u64,
-    /// Wherever they lie.
+    memory: InMemory,
+    /// Of keys, wherever they lie.
     all: u64,
 }
 
 impl Holds {
-    /// How much memory they may take from now on where they had `before`, as
+    /// How much memory it may take from now on where they had `before`, as
     /// they are `standing`, and `spare` bytes are to be left.
     ///
     /// Between letting keys go and taking all back lies an eighth of the
@@ -561,16 +562,18 @@ impl Holds {
         match standing {
             Standing::Within(left) => {
                 let left = left.saturating_sub(spare);
-                let away = self.all.saturating_sub(self.memory);
+                let away = self.all.saturating_sub(self.memory.keys());
                 if away == 0 || away.saturating_add(spare) <= left {
                     return Room::All;
                 }
                 // Others may take what is left at the same time.
-                Room::Bytes(self.memory.saturating_add(left >> 1))
+                Room::Bytes(self.memory.total().saturating_add(left >> 1))
             }
-            Standing::Owes(over) => {
-                Room::Bytes(self.memory.saturating_sub(over.saturating_add(spare)))
-            }
+            Standing::Owes(over) => Room::Bytes(
+                self.memory
+                    .total()
+                    .saturating_sub(over.saturating_add(spare)),
+            ),
             Standing::Beyond | _ => before,
         }
     }
@@ -1122,7 +1125,7 @@ mod tests {
     use oleaph_meta::{After, Cadence, Destination, Durability, Flow, Medium, Period};
     use oleaph_raft::Flush;
     use oleaph_shard::ShardId;
-    use oleaph_storage::{End, Footprint, Room, Span};
+    use oleaph_storage::{End, Footprint, InMemory, Room, Span};
 
     use super::{Asked, Holds, Place, Region, flush, forget_all_but, insisted, ripe};
 
@@ -1270,7 +1273,10 @@ mod tests {
     //# or all together once there is room for all.
     #[test]
     fn keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit() {
-        let holds = |memory, all| Holds { memory, all };
+        let holds = |keys, all| Holds {
+            memory: InMemory::new(keys, 0),
+            all,
+        };
         let room = |held: Holds, standing| held.room(standing, (Room::Bytes(7), 100));
         assert_eq!(room(holds(900, 900), Within(700)), Room::All, "all in it");
         assert_eq!(room(holds(900, 900), Within(0)), Room::All, "still");
@@ -1292,5 +1298,12 @@ mod tests {
         );
         assert_eq!(room(holds(700, 1000), Within(500)), Room::All, "all fit");
         assert_eq!(room(holds(700, 1000), Within(90)), Room::Bytes(700));
+        let read = Holds {
+            memory: InMemory::new(700, 100),
+            all: 1000,
+        };
+        assert_eq!(room(read, Within(499)), Room::Bytes(999), "pages as well");
+        assert_eq!(room(read, Owes(50)), Room::Bytes(650), "of all it takes");
+        assert_eq!(room(read, Within(500)), Room::All, "the keys alone return");
     }
 }
