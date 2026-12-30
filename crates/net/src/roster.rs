@@ -97,7 +97,7 @@ impl Roster {
             .map(Caller::Node)
             .or_else(|| {
                 let committees = self.committees.as_ref()?;
-                holder(&committees.keys(), key).map(Caller::Member)
+                committees.holder(key).map(Caller::Member)
             })
             .or_else(|| self.clients.contains(key).then_some(Caller::Client))
             .or(match self.strangers {
@@ -113,18 +113,10 @@ impl Roster {
     pub(crate) fn identify_again(&self, last: Caller, key: &VerifyingKey) -> Option<Caller> {
         match last {
             Caller::Node(id) if self.memberships.lists(id, key) => Some(last),
-            // Unless it became a node.
-            Caller::Member(id) if self.node(key).is_none() && self.seats(id, key) => Some(last),
             Caller::Node(_) | Caller::Member(_) | Caller::Client | Caller::Guest => {
                 self.identify(key)
             }
         }
-    }
-
-    /// Whether a committee lists the member `id` with `key`.
-    fn seats(&self, id: NodeId, key: &VerifyingKey) -> bool {
-        let committees = self.committees.as_ref();
-        committees.is_some_and(|committees| committees.lists(id, key))
     }
 
     /// The node that holds `key`, if it is trusted.
@@ -143,11 +135,8 @@ impl Roster {
 
 /// Those a node trusts as members of its BFT shards' committees.
 pub(crate) trait Members: Debug + Send + Sync {
-    /// The transport key of each, as it stands now.
-    fn keys(&self) -> BTreeMap<NodeId, VerifyingKey>;
-
-    /// Whether `node` is among them, with `key`.
-    fn lists(&self, node: NodeId, key: &VerifyingKey) -> bool;
+    /// The one that holds the transport key `key`, as they stand now.
+    fn holder(&self, key: &VerifyingKey) -> Option<NodeId>;
 }
 
 /// The node `keys` lists with `key`.

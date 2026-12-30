@@ -31,7 +31,7 @@ use std::time::Duration;
 use oleaph_bft::dag::{Applying, Host, Member, Message, Parting, Round, Standing};
 use oleaph_bft::{Pace, Parted, Posted};
 use oleaph_client::{Admitted, Call, Reply};
-use oleaph_consensus::{Error, NodeId, Peer, Replicated as _};
+use oleaph_consensus::{Error, NodeId, Peer};
 use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{ShardId, SpaceId};
@@ -522,28 +522,12 @@ pub enum Taken {
 }
 
 impl Members for Replicas {
-    fn lists(&self, node: NodeId, key: &VerifyingKey) -> bool {
-        self.replicas
-            .read()
-            .values()
-            .any(|served| served.replica.lists(node, key))
-    }
-
-    /// The transport key of every member of every committee each replica
-    /// knows.
-    fn keys(&self) -> BTreeMap<NodeId, VerifyingKey> {
-        self.replicas
-            .read()
-            .values()
-            .flat_map(|served| {
-                served
-                    .replica
-                    .members()
-                    .peers()
-                    .map(|(node, peer)| (node, peer.key().clone()))
-                    .collect::<Vec<_>>()
-            })
-            .collect()
+    /// Whoever has it in a committee that a replica knows.
+    fn holder(&self, key: &VerifyingKey) -> Option<NodeId> {
+        let replicas = self.replicas.read();
+        let holder = replicas.values().find_map(|it| it.replica.holder(key));
+        drop(replicas);
+        holder
     }
 }
 

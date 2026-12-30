@@ -484,12 +484,12 @@ impl<H: Host> Replica<H> {
         self.members.read().peer(node).is_some()
     }
 
-    /// Whether `node` is one of its [members](Replicated::members) under the
-    /// transport key `key`, as [`Replica::knows`].
+    /// The one of its [members](Replicated::members) that has the transport
+    /// key `key`, found as [`Replica::knows`] does.
     #[must_use]
-    pub fn lists(&self, node: NodeId, key: &VerifyingKey) -> bool {
-        let members = self.members.read();
-        members.peer(node).is_some_and(|peer| peer.key() == key)
+    pub fn holder(&self, key: &VerifyingKey) -> Option<NodeId> {
+        let holds = |(node, peer): (NodeId, &Peer)| (peer.key() == key).then_some(node);
+        self.members.read().peers().find_map(holds)
     }
 
     /// The votes `member` gave in the epoch so far ([`Member::votes`]).
