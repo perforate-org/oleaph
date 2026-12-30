@@ -6,7 +6,8 @@ use std::str::FromStr;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Bodies, Fuel, ReadFuel};
+use super::Bodies;
+use crate::command::install::{Fuel, ReadFuel};
 
 /// How much memory the call of an app may hold, a whole number of MiB from
 /// [`Heap::LEAST`] to [`Heap::MOST`].
@@ -70,12 +71,12 @@ impl Heap {
     }
 
     /// Appends the MiB, 2 bytes little-endian.
-    pub(super) fn encode(self, out: &mut Vec<u8>) {
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.0.to_le_bytes());
     }
 
     /// Reads what [`Heap::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::new(reader.read()?).map_err(|_| DecodeError::Invalid)
     }
 }
@@ -195,7 +196,7 @@ impl Allowance {
     }
 
     /// Appends the fuel, that of reads, the heap, then the bodies.
-    pub(super) fn encode(self, out: &mut Vec<u8>) {
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
         self.fuel.encode(out);
         self.read_fuel.encode(out);
         self.heap.encode(out);
@@ -203,7 +204,7 @@ impl Allowance {
     }
 
     /// Reads what [`Allowance::encode`] wrote off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             fuel: Fuel::decode(reader)?,
             read_fuel: ReadFuel::decode(reader)?,

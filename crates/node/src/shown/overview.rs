@@ -16,8 +16,10 @@ use oleaph_console::{Folder, Measures, Watched};
 use oleaph_crypto::Principal;
 use oleaph_fetch::Authorities;
 use oleaph_net::Quic;
+use oleaph_shard::SpaceId;
 use serde::Serialize;
 use tokio::net::TcpListener;
+use tokio::runtime::Handle;
 use tokio::task::JoinSet;
 
 use super::apps::{self, Apps};
@@ -25,7 +27,10 @@ use super::cluster::Cluster;
 use super::github::{Errand, Ran, Sources};
 use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
+use crate::args::looking::Wanted;
 use crate::chores::balance::fare::{Fare, Witness, now};
+use crate::client::watch::Paged;
+use crate::client::watch::logs::gathered;
 
 /// The console a node serves. It stops when dropped.
 #[derive(Debug)]
@@ -62,6 +67,9 @@ impl Desk {
 #[derive(Debug)]
 pub struct View {
     node: Me,
+    /// The node itself, as others reach it.
+    here: (NodeId, Peer),
+    quic: Quic,
     witness: Arc<Witness>,
     others: Others,
     linker: Linker,
@@ -86,7 +94,9 @@ impl View {
                 doors,
             },
             linker: Linker::new(quic.clone(), authorities, Sources::at(dir)),
-            others: Others::start(Arc::clone(&witness), quic),
+            here: (id, peer.clone()),
+            others: Others::start(Arc::clone(&witness), quic.clone()),
+            quic,
             witness,
         }
     }
@@ -120,6 +130,24 @@ impl Watched for View {
 
     async fn link(&self, link: Link) -> Result<Linked, String> {
         self.linker.link(self.witness.meta(), link).await
+    }
+
+    type Logs = Paged;
+
+    fn logs(&self, space: u64, options: Vec<(String, String)>) -> Option<Paged> {
+        let space = SpaceId::new(u32::try_from(space).ok()?);
+        let (apps, options): (Vec<_>, Vec<_>) =
+            options.into_iter().partition(|(name, _)| name == "app");
+        let app = match apps.last() {
+            Some((_, app)) => Some(app.parse().ok()?),
+            None => None,
+        };
+        let wanted = Wanted::named(&options)?;
+        let mut nodes = self.witness.others();
+        nodes.extend([self.here.clone()]);
+        let gathering = gathered(self.quic.clone(), nodes, (space, app), &wanted);
+        let gathered = Handle::current().block_on(gathering);
+        Some(Paged::from(&gathered))
     }
 
     type Errand = Errand;

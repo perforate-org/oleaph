@@ -18,6 +18,7 @@ lz4_flex.workspace = true
 memchr.workspace = true
 oleaph-codec.workspace = true
 oleaph-cow.workspace = true
+oleaph-cohort.workspace = true
 oleaph-hands.workspace = true
 oleaph-consensus.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.
@@ -25,6 +26,7 @@ oleaph-field.workspace = true
 oleaph-crypto = { workspace = true, features = ["ic"] }
 oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-jobs.workspace = true
+oleaph-rollout.workspace = true
 oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
