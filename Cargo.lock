@@ -3137,6 +3137,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
  "oleaph-rollout",
