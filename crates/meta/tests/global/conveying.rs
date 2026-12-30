@@ -221,7 +221,7 @@ fn prepare(conveyance: &Conveyance, giver: &mut Party, taker: &mut Party) {
     }
     let state = giver.ledger.reading();
     let manifest = Manifest::of((state.kv(), state.graph()), &span());
-    let contents = manifest.unwrap().unwrap().contents();
+    let contents = manifest.unwrap().unwrap().unwrap().contents();
     let part = |way| part(way, contents);
     let parts = [Way::Give, Way::Take].map(|way| part(way).digest().unwrap());
     let outline = Outline::of(parts).unwrap();

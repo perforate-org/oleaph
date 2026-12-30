@@ -604,7 +604,12 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
             "{added:?}"
         );
     }
-    let used: Vec<_> = side.state.graph().held().map(Vgp::get).collect();
+    let used: Vec<_> = side
+        .state
+        .graph()
+        .footprints()
+        .map(|(vgp, _)| vgp.get())
+        .collect();
     let quarter = 1 << 19;
     assert_eq!(
         used,

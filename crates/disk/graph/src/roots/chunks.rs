@@ -5,8 +5,8 @@
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::{Dense, Digest};
 
-use crate::id::Vgp;
 use crate::partitions::chunks::{CHUNK_PAGES, Keeping, Mark, Pages};
+use crate::partitions::sheet::Sheet;
 
 /// The context of a chunk's digest.
 const CHUNK: &str = "oleaph 2026-12 graph chunk of a tree";
@@ -19,7 +19,7 @@ const _: () = assert!(CHUNK_PAGES == 1 << HEIGHT, "a chunk is a subtree");
 /// The digest of the chunk that begins `from`, whose subtree has the hash
 /// `subtree`.
 fn digest(from: Mark, subtree: Digest) -> Digest {
-    let mut told = Vec::with_capacity(40);
+    let mut told = Vec::with_capacity(41);
     from.encode(&mut told);
     told.extend_from_slice(subtree.as_bytes());
     Digest::new(blake3::derive_key(CHUNK, &told))
@@ -30,8 +30,8 @@ fn digest(from: Mark, subtree: Digest) -> Digest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Listed {
     from: Mark,
-    /// How many pages its partition has. The digest does not tell that, so
-    /// that a partition that grew keeps those of its other chunks.
+    /// How many pages its memory has. The digest does not tell that, so that
+    /// a memory that grew keeps those of its other chunks.
     pages: u32,
     /// Whether its partition is held, or on its way in.
     keeping: Keeping,
@@ -39,13 +39,16 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// Each chunk of partition `vgp`, whose tree is `tree`, in order.
-    pub(super) fn each((vgp, keeping): (Vgp, Keeping), tree: &Dense) -> impl Iterator<Item = Self> {
+    /// Each chunk of `sheet`, whose tree is `tree`, in order.
+    pub(super) fn each(
+        (sheet, keeping): (Sheet, Keeping),
+        tree: &Dense,
+    ) -> impl Iterator<Item = Self> {
         let pages = tree.count();
         let starts = (0..pages).step_by(1 << HEIGHT);
         let subtrees = starts.zip(tree.subtrees(HEIGHT));
         subtrees.map(move |(first, subtree)| {
-            let from = Mark::new(vgp, first);
+            let from = Mark::new(sheet, first);
             Self {
                 from,
                 pages,
@@ -63,7 +66,7 @@ impl Listed {
         self.from
     }
 
-    /// How many pages its partition has.
+    /// How many pages its memory has.
     pub(super) const fn pages(&self) -> u32 {
         self.pages
     }
@@ -73,7 +76,7 @@ impl Listed {
         self.keeping
     }
 
-    /// Whether `other` holds the same pages, though its partition may have
+    /// Whether `other` holds the same pages, though its memory may have
     /// others besides.
     pub(super) fn alike(&self, other: &Self) -> bool {
         (self.from, self.digest) == (other.from, other.digest)
@@ -94,7 +97,7 @@ impl Listed {
                 .is_some_and(|subtree| digest(self.from, subtree) == self.digest)
     }
 
-    /// Appends `vgp u32 | page u32 | pages u32 | keeping u8 | digest [32]`,
+    /// Appends `vgp u32 | layer u8 | page u32 | pages u32 | keeping u8 | digest [32]`,
     /// `keeping` 0 for held and 1 for on its way in.
     pub fn encode(&self, out: &mut Vec<u8>) {
         self.from.encode(out);
@@ -129,6 +132,8 @@ impl Listed {
 mod tests {
     use super::*;
     use crate::change::Change;
+    use crate::id::{Tract, Vgp};
+    use crate::partitions::sheet::Layer;
     use crate::partitions::{Applied, Partitions};
     use crate::roots::Roots;
 
@@ -165,6 +170,7 @@ mod tests {
     #[test]
     fn the_trees_list_each_chunk() {
         let mut graph = Partitions::default();
+        graph.cover(Vec::new());
         // More than a chunk of pages, and less.
         add(&mut graph, 3, 150_000);
         add(&mut graph, 5, 1);
@@ -174,15 +180,16 @@ mod tests {
         assert!(first.len() > 2, "more than one of the first: {first:?}");
 
         let mut other = Partitions::default();
+        other.cover(Vec::new());
         add(&mut other, 4, 1);
-        assert_eq!(graph.stage(&cut(&other)[0]), Ok(Vgp::new(4)));
+        assert_eq!(graph.stage(&cut(&other)[0]), Ok(Tract::of(Vgp::new(4))));
         let coming = trees.chunks(&graph);
         assert!(lists(&coming, &graph), "on its way in, between them");
         let kept: Vec<_> = coming.iter().rev().take(3).map(Listed::keeping).collect();
         assert_eq!(kept, [Keeping::Held, Keeping::Arriving, Keeping::Held]);
         assert_eq!(trees.root(), root, "which no root names");
         add(&mut other, 4, 1);
-        assert_eq!(graph.stage(&cut(&other)[0]), Ok(Vgp::new(4)));
+        assert_eq!(graph.stage(&cut(&other)[0]), Ok(Tract::of(Vgp::new(4))));
         let newer = trees.chunks(&graph);
         assert!(lists(&newer, &graph), "as it was staged last");
         assert_ne!(newer, coming);
@@ -209,11 +216,13 @@ mod tests {
         let chunk = graph.chunk_after(None).unwrap().0;
         let listed = Roots::of(&graph).chunks(&graph)[0];
         assert!(listed.is(&chunk));
-        // Its partition, how many pages that has, and what is on them.
+        // Its partition, which of its memories, how many pages that has, and what is on them.
         for (at, byte) in [
             (0, 4),
-            (5, 9),
-            (16, chunk[16] ^ 1),
+            (4, 9),
+            (8, 1),
+            (10, 9),
+            (21, chunk[21] ^ 1),
             (9_000, chunk[9_000] ^ 1),
         ] {
             let mut forged = chunk.clone();
@@ -222,10 +231,10 @@ mod tests {
         }
         // Fewer pages than it is cut into, and those from another on.
         let mut short = chunk.clone();
-        short[12..16].copy_from_slice(&1_u32.to_le_bytes());
-        short.truncate(16 + 4096);
+        short[17..21].copy_from_slice(&1_u32.to_le_bytes());
+        short.truncate(21 + 4096);
         assert!(!listed.is(&short), "short");
-        short[8..12].copy_from_slice(&1_u32.to_le_bytes());
+        short[13..17].copy_from_slice(&1_u32.to_le_bytes());
         assert!(!listed.is(&short), "within");
         assert!(!listed.is(&chunk[1..]), "none");
     }
@@ -234,7 +243,7 @@ mod tests {
     fn a_listed_chunk_is_read_as_it_was_written() {
         for keeping in [Keeping::Held, Keeping::Arriving] {
             let listed = Listed {
-                from: Mark::new(Vgp::new(70_000), 256),
+                from: Mark::new(Sheet::new(Tract::of(Vgp::new(70_000)), Layer::Own), 256),
                 pages: 512,
                 keeping,
                 digest: Digest::of(b"it"),
@@ -244,7 +253,7 @@ mod tests {
             let mut reader = Reader::new(&bytes);
             assert_eq!(Listed::decode(&mut reader), Ok(listed));
             reader.finish().unwrap();
-            bytes[12] = 2;
+            bytes[17] = 2;
             let forged = Listed::decode(&mut Reader::new(&bytes));
             assert_eq!(forged, Err(DecodeError::Tag(2)));
         }

@@ -52,10 +52,6 @@ pub(super) fn part(
                 let (key, _) = record.faulty()?;
                 touched.key(&key, None);
             }
-            // The partitions the right half took are gone from this one.
-            for vgp in right.graph().held() {
-                touched.partition(vgp);
-            }
             Ok(Some(right))
         }
         Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),

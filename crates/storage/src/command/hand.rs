@@ -107,7 +107,7 @@ pub enum Piece {
     },
     /// Every decision made on transactions whose primary key is in the span.
     Decisions(Decisions),
-    /// Pages of a partition that goes with the span, as
+    /// Pages of the graph that goes with the span, as
     /// [`oleaph_graph::Partitions::chunk_from`] cuts them.
     Pages(Vec<u8>),
 }
@@ -124,13 +124,19 @@ pub enum Hand {
     Open(Passage),
     /// The taker stages a piece of the span the handover opened.
     Stage(TxnId, Piece),
+    /// The giver keeps the partitions of the graph that go with the span in
+    /// graphs apart from those of the partitions that stay, or gets there a
+    /// little further. The pieces of them can be told only then: taken again
+    /// until they can.
+    Apart(Passage),
     /// The giver holds the span still until the handover is decided: it
     /// takes no write there and prepares nothing, and goes on answering
     /// reads. Whoever finds it still past its deadline has the handover
     /// aborted at its primary, as any transaction.
     Still(Passage),
     /// The shard clears a little of what is left of spans it gave away, or
-    /// did not take after all.
+    /// did not take after all, and goes a little further with a graph that
+    /// it writes afresh since its partitions were cut from others.
     Sweep,
 }
 
@@ -138,6 +144,7 @@ const OPEN: u8 = 1;
 const STAGE: u8 = 2;
 const STILL: u8 = 3;
 const SWEEP: u8 = 4;
+const APART: u8 = 5;
 
 const KEYS: u8 = 1;
 const EMPTY: u8 = 2;
@@ -150,13 +157,13 @@ impl Hand {
     pub(crate) fn fits(&self, held: &Spans) -> bool {
         match self {
             Self::Open(passage) => Way::Take.fits(passage.span(), held),
-            Self::Still(passage) => Way::Give.fits(passage.span(), held),
+            Self::Apart(passage) | Self::Still(passage) => Way::Give.fits(passage.span(), held),
             Self::Stage(..) | Self::Sweep => true,
         }
     }
 
-    /// Appends `step u8 | body`: open 1 and still 3 a passage, stage 2
-    /// `id u128 | piece`, sweep 4 nothing.
+    /// Appends `step u8 | body`: open 1, still 3 and apart 5 a passage,
+    /// stage 2 `id u128 | piece`, sweep 4 nothing.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.put(out).map_err(Error::too_large)
     }
@@ -171,6 +178,10 @@ impl Hand {
                 out.push(STAGE);
                 id.encode(out);
                 piece.encode(out)
+            }
+            Self::Apart(passage) => {
+                out.push(APART);
+                passage.encode(out)
             }
             Self::Still(passage) => {
                 out.push(STILL);
@@ -189,6 +200,7 @@ impl Hand {
             OPEN => Ok(Self::Open(Passage::decode(reader)?)),
             STAGE => Ok(Self::Stage(TxnId::decode(reader)?, Piece::decode(reader)?)),
             STILL => Ok(Self::Still(Passage::decode(reader)?)),
+            APART => Ok(Self::Apart(Passage::decode(reader)?)),
             SWEEP => Ok(Self::Sweep),
             other => Err(DecodeError::Tag(other)),
         }

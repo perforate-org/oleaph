@@ -1,15 +1,15 @@
 //! A graph brought to what another replica's is, by the chunks of it that
 //! differ.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use lara_graph::Graph;
 use lara_graph::memory::Memory as _;
 
-use crate::id::Vgp;
+use crate::id::Tract;
 use crate::partitions::Partitions;
 use crate::partitions::chunks::{CHUNK_PAGES, Keeping, Mark, Pages};
 use crate::partitions::memory::{PAGE, SharedMemory};
+use crate::partitions::sheet::{Layer, Layers, Sheet};
 use crate::roots::Roots;
 use crate::roots::chunks::Listed;
 
@@ -47,8 +47,8 @@ pub struct Renewal {
     roots: Roots,
     /// Each chunk of the graph it is on its way to, in order.
     list: Vec<Listed>,
-    /// The partitions listed, with their pages so far.
-    pages: BTreeMap<Vgp, (Keeping, SharedMemory)>,
+    /// The memories listed, with their pages so far.
+    pages: BTreeMap<Sheet, (Keeping, SharedMemory)>,
     missing: BTreeMap<Mark, Listed>,
 }
 
@@ -63,11 +63,11 @@ impl Renewal {
     pub fn new(graph: &Partitions, roots: &Roots, list: Vec<Listed>) -> Result<Self, Unrenewed> {
         let mut roots = roots.clone();
         let mut pages = BTreeMap::new();
-        for chunks in list.chunk_by(|one, other| one.from().vgp() == other.from().vgp()) {
-            let (vgp, keeping, count) = partition(chunks).ok_or(Unrenewed::List)?;
-            let mut memory = graph.memory(vgp).cloned().unwrap_or_default();
+        for chunks in list.chunk_by(|one, other| one.from().sheet() == other.from().sheet()) {
+            let (sheet, keeping, count) = memory(chunks).ok_or(Unrenewed::List)?;
+            let mut memory = graph.memory(sheet).cloned().unwrap_or_default();
             memory.resize(count);
-            if pages.insert(vgp, (keeping, memory)).is_some() {
+            if pages.insert(sheet, (keeping, memory)).is_some() {
                 return Err(Unrenewed::List);
             }
         }
@@ -102,7 +102,7 @@ impl Renewal {
         let pages = Pages::read(chunk).map_err(|_| Unrenewed::Chunk)?;
         let from = pages.from();
         let listed = self.missing.get(&from).ok_or(Unrenewed::Chunk)?;
-        let (_, memory) = self.pages.get_mut(&from.vgp()).ok_or(Unrenewed::Chunk)?;
+        let (_, memory) = self.pages.get_mut(&from.sheet()).ok_or(Unrenewed::Chunk)?;
         if !listed.is_of(&pages) {
             return Err(Unrenewed::Chunk);
         }
@@ -131,33 +131,34 @@ impl Renewal {
         }
         let (mut graph, mut roots) = (self.graph, self.roots);
         // Each may come, go, or come to be held from being on its way in.
-        let mut changed: Vec<Vgp> = graph.held().collect();
-        changed.extend(self.pages.keys());
+        let mut changed: BTreeSet<Tract> = graph.held().collect();
+        changed.extend(self.pages.keys().map(|sheet| sheet.tract()));
         graph.turn_back();
-        for vgp in &changed {
-            let stays = self.pages.get(vgp).is_some_and(|(keeping, pages)| {
-                // Taken in anew it would be the same, only later.
-                matches!(keeping, Keeping::Held)
-                    && graph.memory(*vgp).is_some_and(|now| now == pages)
-            });
-            if !stays {
-                let _old = graph.release(*vgp);
+        let (mut held, mut arriving) = (BTreeMap::new(), Vec::new());
+        for (sheet, (keeping, pages)) in self.pages {
+            match keeping {
+                Keeping::Held => drop(held.insert(sheet, pages)),
+                Keeping::Arriving => arriving.push((sheet, pages)),
             }
         }
-        for (vgp, (keeping, pages)) in self.pages {
-            if graph.graph(vgp).is_some() {
-                continue;
-            }
-            let kept = match keeping {
-                Keeping::Held => {
-                    let opened = Graph::open_checked(pages).map_err(|_| Unrenewed::Graph)?;
-                    graph.take(vgp, opened)
-                }
-                Keeping::Arriving => graph.expect_in(vgp, pages),
-            };
+        // One taken in anew would be the same, only later.
+        let same = |tract: Tract| {
+            let mut sheets = Layer::ALL.into_iter().map(|layer| Sheet::new(tract, layer));
+            sheets.all(|sheet| graph.memory(sheet) == held.get(&sheet))
+        };
+        let stays: BTreeSet<_> = changed.iter().copied().filter(|of| same(*of)).collect();
+        for tract in changed.difference(&stays) {
+            graph.drop_exactly(*tract);
+        }
+        held.retain(|sheet, _| !stays.contains(&sheet.tract()));
+        for (tract, layers) in Layers::of(held) {
+            graph.open(tract, layers).map_err(|_| Unrenewed::Graph)?;
+        }
+        for (sheet, pages) in arriving {
+            let kept = graph.expect_in(sheet, pages);
             kept.map_err(|_| Unrenewed::Graph)?;
         }
-        roots.update(&graph, changed);
+        roots.update(&graph, changed.into_iter().map(Tract::first));
         if roots.chunks(&graph) != self.list {
             return Err(Unrenewed::Graph);
         }
@@ -165,18 +166,18 @@ impl Renewal {
     }
 }
 
-/// The partition whose chunks are `chunks`: how it is kept, and how many
+/// The memory whose chunks are `chunks`: how its partition is kept, and how many
 /// pages it has. `None` when they are not all of one.
-fn partition(chunks: &[Listed]) -> Option<(Vgp, Keeping, usize)> {
+fn memory(chunks: &[Listed]) -> Option<(Sheet, Keeping, usize)> {
     let first = chunks.first()?;
-    let (vgp, keeping, count) = (first.from().vgp(), first.keeping(), first.pages());
+    let (sheet, keeping, count) = (first.from().sheet(), first.keeping(), first.pages());
     let mut starts = (0..count).step_by(usize::try_from(CHUNK_PAGES).ok()?);
     let whole = chunks.iter().all(|chunk| {
         let alike = (chunk.keeping(), chunk.pages()) == (keeping, count);
         alike && Some(chunk.from().page()) == starts.next()
     });
     let whole = whole && starts.next().is_none() && count.is_multiple_of(PAGES_PER_GROWTH);
-    whole.then_some((vgp, keeping, usize::try_from(count).ok()?))
+    whole.then_some((sheet, keeping, usize::try_from(count).ok()?))
 }
 
 #[cfg(test)]
@@ -186,7 +187,7 @@ mod tests {
 
     use super::*;
     use crate::change::Change;
-    use crate::id::{Ends, GlobalVertexId};
+    use crate::id::{Ends, GlobalVertexId, Vgp};
 
     /// Adds a vertex to partition `vgp`, and an edge from one of `far`.
     fn grow(graph: &mut Partitions, vgp: u32, far: u32) {
@@ -199,14 +200,16 @@ mod tests {
         let _linked = graph.apply(&Change::AddEdge(Ends::new(from, EdgeLabel::new(0), to)));
     }
 
-    /// Stages partition `vgp`, of `count` vertices, on its way into `graph`.
+    /// Stages partition `vgp`, of `count` vertices, on its way into `graph`, as
+    /// a tract of its own.
     fn stage(graph: &mut Partitions, vgp: u32, count: u32) {
         let mut other = Partitions::default();
+        other.cover(Vec::new());
         for _ in 0..count {
             grow(&mut other, vgp, vgp);
         }
         let (chunk, _) = other.chunk_after(None).unwrap();
-        assert_eq!(graph.stage(&chunk), Ok(Vgp::new(vgp)));
+        assert_eq!(graph.stage(&chunk), Ok(Tract::of(Vgp::new(vgp))));
     }
 
     /// Brings `old` to `new`, a chunk at a time, the last first: how many it
@@ -234,8 +237,22 @@ mod tests {
         took
     }
 
+    /// Cuts `graph` before partition 2, and writes `most` of each side afresh.
+    fn cut(graph: &mut Partitions, most: u32) {
+        graph.cut(Vgp::new(2)).unwrap();
+        write(graph, most);
+    }
+
+    /// Writes `most` of each tract that is written afresh.
+    fn write(graph: &mut Partitions, most: u32) {
+        let writing: Vec<_> = graph.writing().collect();
+        for tract in writing {
+            let _on = graph.write(tract.first(), most).unwrap();
+        }
+    }
+
     proptest! {
-        #![proptest_config(ProptestConfig::with_cases(32))]
+        #![proptest_config(ProptestConfig::with_cases(64))]
 
         /// Whatever two graphs hold, one is brought to the other.
         #[test]
@@ -244,12 +261,19 @@ mod tests {
             old in proptest::collection::vec((0_u32..6, 0_u32..6), 0..20),
             new in proptest::collection::vec((0_u32..6, 0_u32..6), 0..20),
             staged in proptest::collection::vec((any::<bool>(), 4_u32..9, 1_u32..4), 0..4),
+            (first, more) in (proptest::option::of(0_u32..30), 0_u32..30),
+            last in proptest::option::of(0_u32..30),
         ) {
             let mut before = Partitions::default();
+            before.cover(Tract::new(Vgp::FIRST, Vgp::new(3)).into_iter().collect());
             for (vgp, far) in common {
                 grow(&mut before, vgp, far);
             }
+            if let Some(most) = first {
+                cut(&mut before, most);
+            }
             let mut after = before.clone();
+            write(&mut after, more);
             for (graph, grown) in [(&mut before, old), (&mut after, new)] {
                 for (vgp, far) in grown {
                     grow(graph, vgp, far);
@@ -261,7 +285,11 @@ mod tests {
                     stage(graph, vgp, count);
                 }
             }
+            if first.is_none() && let Some(most) = last {
+                cut(&mut after, most);
+            }
             let _took = renew(&before, &after);
+            let _back = renew(&after, &before);
             prop_assert_eq!(renew(&after, &after), 0, "it has all of itself");
         }
     }
@@ -286,6 +314,7 @@ mod tests {
     #[test]
     fn a_list_of_no_graph_is_refused() {
         let mut graph = Partitions::default();
+        graph.cover(Vec::new());
         for _ in 0..60_000 {
             grow(&mut graph, 3, 9);
         }
@@ -304,7 +333,7 @@ mod tests {
         twice.extend(&list);
         assert_eq!(of(twice), Some(Unrenewed::List), "twice");
         // One of another count of pages, and one kept otherwise.
-        for (at, byte) in [(8, 1), (12, 1)] {
+        for (at, byte) in [(13, 1), (17, 1)] {
             let mut bytes = Vec::new();
             list[0].encode(&mut bytes);
             bytes[at] ^= byte;
