@@ -592,6 +592,7 @@ fn ten_in_pages(dir: &Path, read: &[u8]) -> Strata {
         "all go"
     );
     assert_eq!(in_memory(&strata), Vec::<u8>::new(), "at once");
+    assert_eq!(strata.in_memory(), 0, "no byte is left");
     for key in read.iter().chain(read) {
         assert!(is_read(&strata, *key), "key {key}");
     }
@@ -680,12 +681,12 @@ fn a_sweep_changes_each_key_once_wherever_it_lies() {
     assert_eq!(read(&strata, 5), one_version(77));
 
     let other = tempfile::tempdir().unwrap();
-    let mut strata = ten_in_pages(other.path(), &[4, 5, 6]);
-    strata.sweep(NEWEST, forget(4, 5)).unwrap();
-    assert_eq!(strata.count(), 9, "one went from pages");
-    assert_eq!(in_memory(&strata), [6], "whose copy holds still");
-    assert!(!is_read(&strata, 4), "gone");
-    assert_eq!(read(&strata, 5), one_version(77));
+    let mut paged = ten_in_pages(other.path(), &[4, 5, 6]);
+    paged.sweep(NEWEST, forget(4, 5)).unwrap();
+    assert_eq!(paged.count(), 9, "one went from pages");
+    assert_eq!(in_memory(&paged), [6], "whose copy holds still");
+    assert!(!is_read(&paged, 4), "gone");
+    assert_eq!(read(&paged, 5), one_version(77));
 }
 
 /// While pages are refreshed nothing goes into those of the keys, and what
@@ -798,4 +799,6 @@ fn memory_takes_pages_as_it_grows() {
         let step = any.restrata(layering(beside, room), NEWEST).unwrap();
         assert_eq!(step, moved, "pages from {beside} bytes on, {room:?}");
     }
+    let step = any.restrata(Layering::new(&none, budget(1)), NEWEST);
+    assert_eq!(step.unwrap(), Restrata::Settled, "few, unless told");
 }

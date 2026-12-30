@@ -116,7 +116,26 @@ impl Cache {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cache, WAITING};
+    use std::ops::Bound::Unbounded;
+
+    use super::{Cache, Memory, Version, Versions, WAITING};
+
+    #[test]
+    fn copies_are_split_with_their_keys() {
+        let mut low = Cache::default();
+        let mut memory = Memory::default();
+        for key in [b"b", b"n"] {
+            let mut versions = Versions::default();
+            versions.write(Version::new(1), Some([1].into()));
+            low.keep(key, versions.clone());
+            memory.keep(key, versions);
+        }
+        assert_eq!(low.bytes(), memory.bytes(), "as many bytes as in memory");
+        let high = low.split_off(b"m");
+        let keys = |cache: &Cache| cache.first((Unbounded, Unbounded), 9);
+        assert_eq!(keys(&low), [b"b"]);
+        assert_eq!(keys(&high), [b"n"]);
+    }
 
     #[test]
     fn only_so_many_keys_wait() {
