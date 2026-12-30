@@ -2,14 +2,19 @@
 //!
 //! It gives [`metrics`] to what gathers them, an [`overview`] to the browsers
 //! of its operators, and how it [fares](crate::chores::balance::fare) to the
-//! other nodes that ask. The [`logs`] are those of the apps.
+//! other nodes that ask. What it [`Kept`] is what the apps logged, and the
+//! statements it was asked.
 
 mod apps;
 mod cluster;
 mod github;
+mod kept;
 mod linking;
-pub mod logs;
+mod logs;
 pub mod metrics;
 mod others;
 pub mod overview;
+mod statements;
 mod steering;
+
+pub use self::kept::Kept;

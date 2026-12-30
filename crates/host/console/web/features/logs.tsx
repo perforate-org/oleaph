@@ -12,7 +12,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChevronDown, ChevronRight, Icon } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import type { Call, Level } from "./api";
-import { byDay, duration, gist, type Keyed, older, outcomeOf, type Part, partsOf, toneOf } from "./calls";
+import { byDay, duration, gist, type Keyed, nameOf, older, outcomeOf, type Part, partsOf, toneOf } from "./calls";
 import { clock, counted } from "./spaces";
 import { logs, overview, seek, sought } from "./state";
 
@@ -32,22 +32,29 @@ const TRIGGERS: { readonly [by in Call["trigger"]]: string } = {
   procedure: "Procedure",
   answer: "Answer to a call",
   message: "Message",
+  sql: "SQL",
+  gql: "GQL",
+  redis: "Redis",
 };
 
 /** What a choice of all is called in a menu, as no app is. */
 const EVERY = "";
 
 function AppMenu() {
+  const chosen = () => {
+    const { app } = sought();
+    return app === null ? null : nameOf(app);
+  };
   return (
     <Menu>
-      <MenuTrigger variant="outline" accessibilityLabel={`App: ${sought().app ?? "all"}`} icon={glyphs.box}>
-        {sought().app ?? "All apps"}
+      <MenuTrigger variant="outline" accessibilityLabel={`App: ${chosen() ?? "all"}`} icon={glyphs.box}>
+        {chosen() ?? "All logs"}
       </MenuTrigger>
       <MenuContent>
         <MenuRadioGroup value={sought().app ?? EVERY} onValueChange={(app) => seek({ app: app === EVERY ? null : app })}>
-          <MenuRadioItem value={EVERY}>All apps</MenuRadioItem>
+          <MenuRadioItem value={EVERY}>All logs</MenuRadioItem>
           <Each of={logs()?.apps ?? []} key={(app) => app}>
-            {(app) => <MenuRadioItem value={app()}>{app()}</MenuRadioItem>}
+            {(app) => <MenuRadioItem value={app()}>{nameOf(app())}</MenuRadioItem>}
           </Each>
         </MenuRadioGroup>
       </MenuContent>
@@ -116,8 +123,12 @@ function Detail(props: { call: Call }) {
       <Facts>
         <Fact label="Called by" value={TRIGGERS[call.trigger]} />
         <Fact label={call.nodes.length === 1 ? "Node" : "Nodes"} value={call.nodes.join(", ")} />
-        <Fact label="Shard" value={call.shard} />
-        <Fact label="Version" value={call.version} />
+        <If when={call.shard !== null}>
+          <Fact label="Shard" value={call.shard ?? ""} />
+        </If>
+        <If when={call.version !== null}>
+          <Fact label="Version" value={call.version ?? ""} />
+        </If>
       </Facts>
       <Copyable title="Request" code={call.request} />
     </View>
@@ -127,7 +138,7 @@ function Detail(props: { call: Call }) {
 function CallRow(props: { of: Keyed }) {
   const { key, call } = props.of;
   const shown = () => open().has(key);
-  const name = `${call.app} ${call.asked}, ${outcomeOf(call)}, ${clock(call.at)}`;
+  const name = `${nameOf(call.app)} ${call.asked}, ${outcomeOf(call)}, ${clock(call.at)}`;
   return (
     <View>
       <View
@@ -147,7 +158,7 @@ function CallRow(props: { of: Keyed }) {
         <View class="min-w-0 flex-1">
           <View class="flex-row gap-2">
             <Text class="shrink truncate text-[14px] leading-[20px] font-medium text-foreground">{call.asked}</Text>
-            <Small class="truncate">{call.app}</Small>
+            <Small class="truncate">{nameOf(call.app)}</Small>
           </View>
           <If when={gist(call)}>
             <Text class="truncate font-mono text-[12px] leading-[20px] text-muted-foreground">{gist(call) ?? ""}</Text>

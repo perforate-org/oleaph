@@ -454,6 +454,14 @@ below are covered so far.
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
 | A value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
+| Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
+| Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
+| Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`. | Test: [`those_past_the_room_are_counted_together_until_the_hour_ends`](../crates/disk/statements/src/statements.rs) |
+| SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on. | Test: [`a_slow_one_is_noted_without_its_values`](../crates/disk/statements/src/remarks.rs) |
+| Those of the same statement for the same reason that follow within a minute show as one, with their number and the time of the longest. | Test: [`those_that_fail_alike_are_noted_together`](../crates/disk/statements/src/remarks.rs) |
+| It holds no value | Test: [`a_log_tells_why_without_what_the_client_gave`](../crates/access/doors/resp/src/refusal.rs) |
+| A statement that is misspelt is not shown here. | Test: [`what_is_slow_or_fails_is_in_the_logs_of_the_database`](../crates/disk/statements/src/statements.rs) |
 | What someone may not see is answered as if it did not exist | Test: [`what_is_hidden_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed.rs); Test: [`one_is_answered_as_if_there_were_what_they_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | A node is seen by anyone who may see one of its labels, and shows only those labels. | Test: [`a_vertex_shows_only_the_labels_that_are_seen`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
 | An edge is seen when its label and both of its ends are. | Test: [`an_edge_is_seen_with_both_of_its_ends`](../crates/access/gql/tests/queries/made_up/viewed.rs) |

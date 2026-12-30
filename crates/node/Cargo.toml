@@ -64,6 +64,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-search.workspace = true
 oleaph-shard.workspace = true
+oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 oleaph-tls.workspace = true
 rustls.workspace = true

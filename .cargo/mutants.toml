@@ -398,6 +398,9 @@ exclude_re = [
     # Whoever wants a change done as a whole has a transaction for it, so a
     # site outside of one is never asked for that: it is there to refuse.
     "replace <impl Site for Live<.*>>::whole",
+    # To add nothing to a count, or to raise the longest to what it is, changes
+    # nothing: it is passed over only to leave the count to other cores.
+    "replace > with >= in Tally::add_(all|rows)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

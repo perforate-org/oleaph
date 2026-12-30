@@ -146,14 +146,14 @@ impl Watched for View {
         let space = SpaceId::new(u32::try_from(space).ok()?);
         let (apps, options): (Vec<_>, Vec<_>) =
             options.into_iter().partition(|(name, _)| name == "app");
-        let app = match apps.last() {
+        let source = match apps.last() {
             Some((_, app)) => Some(app.parse().ok()?),
             None => None,
         };
         let wanted = Wanted::named(&options)?;
         let mut nodes = self.witness.others();
         nodes.extend([self.here.clone()]);
-        let gathering = gathered(self.quic.clone(), nodes, (space, app), &wanted);
+        let gathering = gathered(self.quic.clone(), nodes, (space, source), &wanted);
         let gathered = Handle::current().block_on(gathering);
         Some(Paged::from(&gathered))
     }
