@@ -795,8 +795,8 @@ mod tests {
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::source::Spoken as _;
+    use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::kind::Kind;
-    use crate::catalog::table::tests::done;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);
