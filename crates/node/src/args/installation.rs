@@ -9,8 +9,8 @@ use oleaph_jobs::PublisherId;
 use oleaph_meta::{Enrolling, Enrolment};
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
-    AppName, BadConfig, Bodies, Config, Destinations, Edition, Editions, Fuel, Grants, Heap,
-    Install, Limits, ReadFuel, Reads, Role, Searchable, Sizes, Writers,
+    AppName, BadConfig, Bodies, Config, Daemons, Destinations, Edition, Editions, Fuel, Grants,
+    Heap, Install, Limits, ReadFuel, Reads, Role, Searchable, Sizes, Writers,
 };
 
 /// What to install could not be told from what an installation says.
@@ -89,6 +89,8 @@ pub enum Installation {
     Bodies(Bodies),
     /// Where the space's apps may call out to.
     Destinations(Destinations),
+    /// The daemons of other spaces that may call the space's apps.
+    Daemons(Daemons),
     /// Whether the space's replicas index its values for search.
     Searchable(Searchable),
     /// What the app of this name may reach outside its area.
@@ -125,6 +127,7 @@ impl Installation {
             ("memory", [heap]) => Self::Heap(heap.parse().ok()?),
             ("http", bodies) => Self::Bodies(bodies.join(" ").parse().ok()?),
             ("outcalls", places) => Self::Destinations(places.join(" ").parse().ok()?),
+            ("daemons", daemons) => Self::Daemons(daemons.join(" ").parse().ok()?),
             ("grant", [app, grants @ ..]) if !grants.is_empty() => {
                 Self::Grants(app.parse().ok()?, granted(grants)?)
             }
@@ -193,6 +196,7 @@ impl Installation {
             Self::Heap(heap) => Install::Heap(heap),
             Self::Bodies(bodies) => Install::Bodies(bodies),
             Self::Destinations(destinations) => Install::Destinations(destinations),
+            Self::Daemons(daemons) => Install::Daemons(daemons),
             Self::Searchable(searchable) => Install::Searchable(searchable),
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },

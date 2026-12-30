@@ -1,6 +1,6 @@
 //! Merkle trees over the partitions: a [`Dense`] tree over each
 //! partition's pages, each leaf a page's number and bytes, and a [`Tree`]
-//! of their roots, under each partition's number, `u16` big-endian. A
+//! of their roots, under each partition's number, `u32` big-endian. A
 //! partition's root follows from its pages alone, wherever it is held,
 //! and a read of it is proved by the pages it reads.
 
@@ -26,7 +26,7 @@ use crate::roots::seen::Seen;
 
 /// The label of partition `vgp` in the tree of roots: its number,
 /// big-endian.
-const fn label(vgp: Vgp) -> [u8; 2] {
+const fn label(vgp: Vgp) -> [u8; 4] {
     vgp.get().to_be_bytes()
 }
 
@@ -315,7 +315,7 @@ mod tests {
     use super::*;
 
     /// Adds a vertex to partition `vgp`.
-    fn add(graph: &mut Partitions, vgp: u16) -> GlobalVertexId {
+    fn add(graph: &mut Partitions, vgp: u32) -> GlobalVertexId {
         let added = graph.apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: Vec::new(),
@@ -327,7 +327,7 @@ mod tests {
     }
 
     /// The root `trees` keeps of partition `vgp`'s tree.
-    fn root_of(trees: &Roots, vgp: u16) -> Option<Digest> {
+    fn root_of(trees: &Roots, vgp: u32) -> Option<Digest> {
         trees.partitions.get(&Vgp::new(vgp)).map(Dense::root)
     }
 

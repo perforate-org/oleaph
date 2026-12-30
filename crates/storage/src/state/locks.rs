@@ -14,7 +14,7 @@ use crate::command::outcall::cause::Cause;
 use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
 use crate::command::two_phase::{Decisions, Record, split_off};
 use crate::command::txn::{KvOp, ReadSet, WriteBatch};
-use crate::group::Slot;
+use crate::group::meets;
 use crate::outcome::{Abort, Outcome};
 use crate::span::{Span, Spans};
 
@@ -292,8 +292,9 @@ impl Locks {
         let mut prepared = self.prepared.values().map(Arc::as_ref);
         let contends = |held: &&Held| touched.contends(held.prepare.part().edges());
         prepared.find(contends).map(Held::in_the_way).or_else(|| {
-            let mut slots = touched.vgps().filter_map(|vgp| Slot::new(vgp.get()));
-            slots.find_map(|slot| self.shuts(&slot.start()))
+            let is_reached = |span| touched.reached().any(|vgps| meets(span, &vgps));
+            let mut shut = self.shut(None);
+            shut.find_map(|(span, abort)| is_reached(span).then_some(abort))
         })
     }
 

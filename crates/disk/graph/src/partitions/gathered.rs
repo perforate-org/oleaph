@@ -193,12 +193,12 @@ mod tests {
     use crate::id::{GlobalVertexId, Vgp};
     use crate::read::{GraphRead, Roster};
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
     /// The first two vertices of partitions `first` to `last`.
-    fn roster(first: u16, last: u16) -> Roster {
+    fn roster(first: u32, last: u32) -> Roster {
         Roster::new(None, Vgp::new(first)..=Vgp::new(last), 2)
     }
 
@@ -211,11 +211,11 @@ mod tests {
     }
 
     /// The read of the labels of a vertex in `vgp`, which has none.
-    fn read(vgp: u16) -> GraphRead {
+    fn read(vgp: u32) -> GraphRead {
         GraphRead::Labels(vertex(vgp, 1))
     }
 
-    fn gathered(vgps: &[u16]) -> Gathered {
+    fn gathered(vgps: &[u32]) -> Gathered {
         let mut gathered = Gathered::default();
         for vgp in vgps {
             gathered.note(read(*vgp), Ok(Found::Labels(Vec::new())));
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn a_roster_goes_on_where_the_pages_end() {
-        let of = |nodes: &[(u16, u32)]| -> Vec<_> {
+        let of = |nodes: &[(u32, u32)]| -> Vec<_> {
             nodes
                 .iter()
                 .map(|(vgp, node)| vertex(*vgp, *node))
@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn sightings_of_both_are_those_of_each() {
-        let seen = |vgps: &[u16]| gathered(vgps).sightings().unwrap();
+        let seen = |vgps: &[u32]| gathered(vgps).sightings().unwrap();
         assert_eq!(seen(&[1]).and(seen(&[2])), seen(&[1, 2]));
         assert_eq!(seen(&[1]).and(Sightings::NONE), seen(&[1]));
         let listed = listing(&[(roster(1, 2), &[vertex(1, 0)])]);

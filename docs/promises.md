@@ -340,11 +340,15 @@ below are covered so far.
 | When that machine dies, another continues from the same point within seconds. | **Nothing yet.** A trial that is run by hand measures how long it takes (crates/access/lenticel/trials/discord), and no test does. |
 | another continues from the same point | Test: [`only_the_holder_of_the_lease_claims`](../crates/access/lenticel/tests/plot/main.rs) |
 | What it writes while it handles one message is stored once, when it is done, so a counter does not count twice after a crash. | Test: [`a_turn_reaches_the_shard_as_it_ends`](../crates/access/lenticel/tests/plot/redis.rs); Test: [`a_turn_that_runs_again_gets_the_same_replies`](../crates/access/lenticel/tests/plot/redis.rs) |
-| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/client/daemon/resident.rs) |
+| The address is `http://`, the app's name, then `.oleaph.internal`. | Test: [`an_app_is_at_a_host_of_its_own`](../crates/node/src/args/platform.rs) |
 | The app sees which daemon called | Test: [`a_request_reaches_an_app_as_over_http`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_hono_app_reads_who_called_and_the_calls_moment`](../crates/procedures/wasm/tests/js.rs) |
 | The app does not run it a second time: the program gets the first reply. | Test: [`a_call_whose_reply_the_runner_took_with_it_runs_once`](../crates/access/lenticel/tests/plot/apps.rs); Test: [`a_daemon_s_call_runs_once_until_its_next_turn`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call that only reads is not kept, and reads again. | Test: [`a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | The replies of the calls that write may take 16 MiB for one message. | Test: [`a_turn_has_its_bytes`](../crates/storage/src/command/outcall/heard.rs) |
+| Every machine that runs the daemon signs as the same one | Test: [`a_daemon_signs_as_the_same_one_forever`](../crates/access/lenticel/src/secret.rs) |
+| Calls run once here too, and the app sees the daemon by its name. | Test: [`a_daemon_calls_once_where_its_principal_is_let_in`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| Until the daemon is let in, the app's space refuses its calls. | Test: [`no_one_else_calls_as_a_daemon`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
+| replaces the whole list, of 64 at most | Test: [`a_space_lets_in_so_many`](../crates/storage/src/command/install/daemons.rs) |
 | What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer. | **Nothing yet.** The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests. |
 | the app gets one answer | Test: [`a_mail_answered_unnoticed_is_forgotten_too`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Requests come one at a time, those of one shard in the order the app sent them. | Test: [`many_mails_come_in_order_and_while_answers_are_lost`](../crates/access/lenticel/tests/plot/courier.rs) |

@@ -2,7 +2,7 @@
 //! together from them.
 //!
 //! ```text
-//! chunk = vgp u16 | pages u32 | first u32 | count u32 | page*count
+//! chunk = vgp u32 | pages u32 | first u32 | count u32 | page*count
 //! ```
 //!
 //! `pages` is how many pages the partition holds, `first` the first page
@@ -12,6 +12,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::ops::RangeInclusive;
 
 use lara_graph::Graph;
 use lara_graph::low_level::LowLevel;
@@ -60,9 +61,9 @@ impl Mark {
         self.vgp
     }
 
-    /// Appends `vgp u16 | page u32`.
+    /// Appends `vgp u32 | page u32`.
     pub fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.vgp.get().to_le_bytes());
+        self.vgp.encode(out);
         out.extend_from_slice(&self.page.to_le_bytes());
     }
 
@@ -72,7 +73,7 @@ impl Mark {
     ///
     /// When the input ends early.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(Vgp::new(reader.read()?), reader.read()?))
+        Ok(Self::new(Vgp::decode(reader)?, reader.read()?))
     }
 }
 
@@ -168,8 +169,8 @@ impl Partitions<SharedMemory> {
             return None;
         }
         let bytes = usize::try_from(count).ok()?.checked_mul(PAGE)?;
-        let mut chunk = Vec::with_capacity(bytes.checked_add(14)?);
-        chunk.extend_from_slice(&vgp.get().to_le_bytes());
+        let mut chunk = Vec::with_capacity(bytes.checked_add(16)?);
+        vgp.encode(&mut chunk);
         chunk.extend_from_slice(&pages.to_le_bytes());
         chunk.extend_from_slice(&first.to_le_bytes());
         chunk.extend_from_slice(&count.to_le_bytes());
@@ -234,12 +235,11 @@ impl Partitions<SharedMemory> {
         self.arriving = Arriving::default();
     }
 
-    /// The digest of each chunk of the partitions from `first` to `last`,
-    /// held or on their way in, with where [`Self::chunk_from`] cuts it.
+    /// The digest of each chunk of the partitions among `vgps`, held or on their way in, with where [`Self::chunk_from`] cuts it.
     #[must_use]
-    pub fn digests(&self, first: Vgp, last: Vgp) -> Vec<(Mark, [u8; 32])> {
-        let vgps = self.memories().map(|(vgp, _)| vgp);
-        vgps.filter(|vgp| (first..=last).contains(vgp))
+    pub fn digests(&self, vgps: RangeInclusive<Vgp>) -> Vec<(Mark, [u8; 32])> {
+        let here = self.memories().map(|(vgp, _)| vgp);
+        here.filter(|vgp| vgps.contains(vgp))
             .flat_map(|vgp| {
                 let mut page = 0_u32;
                 std::iter::from_fn(move || {
@@ -310,7 +310,7 @@ impl<'c> Pages<'c> {
     /// Reads `chunk`, whole.
     fn read(chunk: &'c [u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(chunk);
-        let vgp = Vgp::new(reader.read::<u16>()?);
+        let vgp = Vgp::decode(&mut reader)?;
         let of = reader.read::<u32>()?;
         let first = reader.read::<u32>()?;
         let count = reader.read::<u32>()?;
@@ -456,5 +456,22 @@ impl Arriving {
             }
             Entry::Occupied(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_codec::Reader;
+
+    use super::{Mark, Vgp};
+
+    #[test]
+    fn a_mark_is_read_as_it_was_written() {
+        let mark = Mark::new(Vgp::new(70_000), 9);
+        let mut written = Vec::new();
+        mark.encode(&mut written);
+        assert_eq!(written, [0x70, 0x11, 1, 0, 9, 0, 0, 0]);
+        assert_eq!(Mark::decode(&mut Reader::new(&written)), Ok(mark));
+        assert!(Mark::decode(&mut Reader::new(&written[..7])).is_err());
     }
 }

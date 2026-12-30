@@ -38,7 +38,7 @@ use crate::shards::{Ended, Error, Shards, Witnesses};
 /// One shard of the default space, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
 #[derive(Default)]
-struct Scripted {
+pub(in crate::direct) struct Scripted {
     assurance: Option<Assurance>,
     /// Where a second shard starts, if there is one.
     second: Option<&'static [u8]>,
@@ -105,7 +105,22 @@ impl Shards for Scripted {
     }
 
     fn located(&self, _space: SpaceId, key: &[u8]) -> Option<Shard> {
-        self.map.as_ref().map(|map| map.locate(key).clone())
+        if let Some(map) = &self.map {
+            return Some(map.locate(key).clone());
+        }
+        let second = self.second?;
+        let (id, span) = if key >= second {
+            (
+                ShardId::new(2),
+                oleaph_storage::Span::new(second, oleaph_storage::End::Unbounded),
+            )
+        } else {
+            (
+                ShardId::FIRST,
+                oleaph_storage::Span::new("", oleaph_storage::End::Before(second.into())),
+            )
+        };
+        Some(Shard::new(SpaceId::DEFAULT, id, span?, Epoch::ZERO))
     }
 
     fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
@@ -537,13 +552,17 @@ fn an_app_s_call_on_a_byzantine_space_waits_for_another_height() {
 fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     use oleaph_storage::Face;
     let app = crate::fixture::shop();
+    // The space moved to another shard since.
     let faced = |reply: Reply| {
-        let shards = Scripted::new([reply]);
+        let shards = Scripted::new([misrouted(), reply]);
         let face = Direct::new(&shards)
             .face(SpaceId::DEFAULT, &app.clone().into())
             .now_or_never()
             .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone().into())]);
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![Call::Face(app.clone().into()); 2]
+        );
         face
     };
     let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);

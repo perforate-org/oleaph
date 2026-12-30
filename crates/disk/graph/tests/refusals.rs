@@ -50,7 +50,7 @@ impl Memory for Capped {
     }
 }
 
-fn add<M: Memory + Default + Clone>(partitions: &mut Partitions<M>, vgp: u16) -> GlobalVertexId {
+fn add<M: Memory + Default + Clone>(partitions: &mut Partitions<M>, vgp: u32) -> GlobalVertexId {
     let applied = partitions
         .apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
@@ -80,7 +80,7 @@ fn a_vertex_goes_to_the_emptier_partition_of_two_as_near() {
     );
 }
 
-fn ghosts<M: Memory + Clone>(partitions: &Partitions<M>, vgp: u16) -> usize {
+fn ghosts<M: Memory + Clone>(partitions: &Partitions<M>, vgp: u32) -> usize {
     partitions
         .graph(Vgp::new(vgp))
         .map_or(0, |graph| graph.nodes_with_label(GHOST).count())
