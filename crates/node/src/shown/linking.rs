@@ -4,7 +4,6 @@
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use oleaph_crypto::Principal;
 use oleaph_fetch::Authorities;
@@ -15,17 +14,12 @@ use oleaph_storage::{AppName, BucketName};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::github::{Errand, Ran, Sources};
+use super::steering::{patiently, timely};
 use crate::NodeError;
 use crate::args::project::job::Origin;
 use crate::args::project::settings::Settings;
 use crate::chores::install::asked::Operated;
 use crate::client::installing::SETTINGS;
-
-/// How long an operator waits: a shard with no majority adds nothing.
-const PATIENCE: Duration = Duration::from_secs(30);
-
-/// What an operator is told who waited that long.
-const LATE: &str = "it took too long: try again";
 
 /// What an operator asks for.
 #[derive(Deserialize)]
@@ -142,22 +136,17 @@ impl Linker {
 
     /// Does the `errand` of the operator `by` at GitHub.
     pub(super) async fn github(&self, by: &Principal, errand: Errand) -> Result<Ran, String> {
-        let running = tokio::time::timeout(PATIENCE, self.sources.run(by, errand));
-        running.await.map_err(|_late| LATE.to_owned())?
+        timely(self.sources.run(by, errand)).await
     }
 
-    /// Does what `link` says, by `meta`, the node's replica of the meta shard,
+    /// Does what `link` says, by `held`, the node's replica of the meta shard,
     /// if it has one.
     pub(super) async fn link(
         &self,
-        meta: Option<Arc<Replica>>,
+        held: Option<Arc<Replica>>,
         link: Link,
     ) -> Result<Linked, String> {
-        let meta = meta.ok_or("this node holds no replica of the meta shard: ask one that does")?;
-        let linking = tokio::time::timeout(PATIENCE, self.linked(&meta, link));
-        let linked = linking.await;
-        let linked = linked.map_err(|_late| LATE.to_owned())?;
-        linked.map_err(|error| error.to_string())
+        patiently(held, async |meta: &Replica| self.linked(meta, link).await).await
     }
 
     async fn linked(&self, meta: &Replica, link: Link) -> Result<Linked, NodeError> {
