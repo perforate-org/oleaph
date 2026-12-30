@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_cohort::{Failed, Failing, Person};
-use oleaph_logs::{Level, Lines};
+use oleaph_logs::{Level, Lines, RequestId, plain};
 use oleaph_metrics::Histogram;
 use parking_lot::Mutex;
 
@@ -112,16 +112,22 @@ pub(crate) struct Asked<'call> {
     target: &'call str,
     version: Digest,
     at: Deadline,
+    request: RequestId,
 }
 
 impl<'call> Asked<'call> {
     /// A request for the path and query `target`, given to the version
-    /// `version` of the app at `at`.
-    pub(crate) const fn new(target: &'call str, version: Digest, at: Deadline) -> Self {
+    /// `version` of the app at `at`, of the number `request`.
+    pub(crate) const fn new(
+        target: &'call str,
+        version: Digest,
+        (at, request): (Deadline, RequestId),
+    ) -> Self {
         Self {
             target,
             version,
             at,
+            request,
         }
     }
 }
@@ -184,7 +190,7 @@ fn routed(response: &mut Response) -> Option<String> {
     let at = headers.iter().position(is_route)?;
     let (_, value) = headers.swap_remove(at);
     headers.retain(|header| !is_route(header));
-    String::from_utf8(value).ok().map(|route| shown(&route))
+    String::from_utf8(value).ok().map(|route| plain(&route))
 }
 
 /// What the app printed, then why the call failed, as one text, which moves
@@ -192,21 +198,9 @@ fn routed(response: &mut Response) -> Option<String> {
 fn joined(printed: &str, reason: &str) -> String {
     match (printed.trim(), reason) {
         ("", "") => "the app answered with an error, and printed nothing".to_owned(),
-        ("", why) | (why, "") => shown(why),
-        (printed, reason) => shown(&format!("{printed}\n{reason}")),
+        ("", why) | (why, "") => plain(why),
+        (printed, reason) => plain(&format!("{printed}\n{reason}")),
     }
-}
-
-/// `text` with what is not to be seen in it, but the ends of its lines,
-/// replaced.
-fn shown(text: &str) -> String {
-    let show = |character: char| match character {
-        '\n' => '\n',
-        '\t' => ' ',
-        hidden if hidden.is_control() => char::REPLACEMENT_CHARACTER,
-        seen => seen,
-    };
-    text.chars().map(show).collect()
 }
 
 /// What one app answered.
@@ -297,13 +291,11 @@ impl Diary {
             count: 0,
             first: asked.at,
             last: asked.at,
+            request: asked.request,
             path: String::new(),
             why: String::new(),
         });
-        fault.count = fault.count.saturating_add(1);
-        fault.last = fault.last.max(asked.at);
-        cut(asked.target, MOST_PATH).clone_into(&mut fault.path);
-        fault.why = why;
+        fault.happened(asked, why);
     }
 
     fn told(&self) -> Told {
@@ -428,6 +420,15 @@ impl Told {
     pub fn others(&self) -> Others {
         self.others.unwrap_or_default()
     }
+
+    /// Whom it failed in the rollout of `turn`, and how those fared who did not
+    /// get the new version then: `None` while that failed nobody here, when the
+    /// other two tell of the one before.
+    #[must_use]
+    pub fn of_turn(&self, turn: u64) -> Option<(&Failing, Others)> {
+        let failing = self.failing().filter(|failing| failing.turn() == turn)?;
+        Some((failing, self.others()))
+    }
 }
 
 /// A kind of failure of an app to answer a request.
@@ -438,11 +439,21 @@ pub struct Fault {
     count: u64,
     first: Deadline,
     last: Deadline,
+    request: RequestId,
     path: String,
     why: String,
 }
 
 impl Fault {
+    /// Counts that it happened once more, on `asked`, for the reason `why`.
+    fn happened(&mut self, asked: Asked<'_>, why: String) {
+        self.count = self.count.saturating_add(1);
+        self.last = self.last.max(asked.at);
+        self.request = asked.request;
+        cut(asked.target, MOST_PATH).clone_into(&mut self.path);
+        self.why = why;
+    }
+
     /// The version of the app that failed.
     #[must_use]
     pub const fn version(&self) -> Edition {
@@ -471,6 +482,13 @@ impl Fault {
     #[must_use]
     pub const fn last(&self) -> Deadline {
         self.last
+    }
+
+    /// The number of the request that failed the last time, by which what the
+    /// app logged of it is found.
+    #[must_use]
+    pub const fn request(&self) -> RequestId {
+        self.request
     }
 
     /// The path and query that were asked for the last time.
@@ -512,6 +530,7 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_cohort::{Cohort, Person, Share};
+    use oleaph_logs::{Moment, RequestId};
 
     use super::{
         Asked, Candidate, Digest, Journal, Lines, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told,
@@ -542,7 +561,8 @@ mod tests {
         printed: &str,
     ) -> Result<Response, Vec<u8>> {
         let at = Deadline::from_millis(at.saturating_mul(1000));
-        let asked = Asked::new(target, Digest::component(version), at);
+        let number = RequestId::issued(Moment::from_millis(at.millis()), [0; 10]);
+        let asked = Asked::new(target, Digest::component(version), (at, number));
         let took = Duration::from_millis(3);
         journal
             .of(&shop())
@@ -599,6 +619,8 @@ mod tests {
         let twice = told.faults().get(1).unwrap();
         assert_eq!(twice.first(), Deadline::from_millis(1000));
         assert_eq!(twice.last(), Deadline::from_millis(3000));
+        let number = twice.request().at();
+        assert_eq!(number, Some(Moment::from_millis(3000)), "the last's");
         assert_eq!(twice.version(), crate::Edition::of(Digest::component(b"a")));
     }
 
@@ -607,7 +629,11 @@ mod tests {
         let journal = Journal::default();
         let two = Candidate::new(Digest::component(b"two"), Cohort::new(3, Share::NOBODY));
         let run = |person: &[u8], status| {
-            let asked = Asked::new("/", Digest::component(b"two"), Deadline::from_millis(1));
+            let asked = Asked::new(
+                "/",
+                Digest::component(b"two"),
+                (Deadline::from_millis(1), RequestId::hashed([1; 16])),
+            );
             let noting = journal.of(&shop());
             let noting = noting.shadowing(two, Person::named(person));
             let mut visited = Ok(answered(status, None));

@@ -54,6 +54,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::{Left, Registry};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
@@ -78,7 +79,7 @@ pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
 pub use self::answering::{answer, answer_indexed};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Common, Look, Sight, Walk, Walked};
+pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};
@@ -143,6 +144,7 @@ pub(in crate::remote) const LOCKED: u8 = 40;
 const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
 const WORDS: u8 = 43;
+const ROLLOUT: u8 = 44;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -192,6 +194,7 @@ const PARTED: u8 = 46;
 const KEPT: u8 = 47;
 const TOO_LARGE: u8 = 48;
 const WORDED: u8 = 49;
+const ROLLED: u8 = 50;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -460,6 +463,10 @@ pub enum Call {
     /// Which versions of an app the shard keeps, and which of its data is in a
     /// format of before there: a [`Reply::Editions`].
     Editions(AppName),
+    /// How far the last version of an app is that some people got first: a
+    /// [`Reply::Rollout`]. A member of a Byzantine fault tolerant shard
+    /// answers, by its state; of another space, the meta shard keeps it.
+    Rollout(AppName),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -641,6 +648,8 @@ pub enum Reply {
     Face(Digest, Faced),
     /// The answer to [`Call::Editions`].
     Editions(Box<Editions>, Left),
+    /// The answer to [`Call::Rollout`]: `None` when the app had none.
+    Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -839,6 +848,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -909,6 +919,7 @@ impl Call {
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
+            Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
@@ -960,18 +971,7 @@ impl Call {
                 given_up,
                 batch,
                 wait,
-            } => {
-                put_fast(out, ACCEPT, *id, batch)?;
-                out.push(match wait {
-                    Wait::Appended => APPENDED_FIRST,
-                    Wait::Applied | _ => APPLIED_FIRST,
-                });
-                let seqs: Vec<u64> = given_up.clone().into_iter().collect();
-                put_count(out, seqs.len())?;
-                for seq in seqs {
-                    out.extend_from_slice(&seq.to_le_bytes());
-                }
-            }
+            } => put_accept(out, (*id, batch), given_up, *wait)?,
             Self::Witness { id, batch } => put_fast(out, WITNESS, *id, batch)?,
         }
         Ok(())
@@ -1015,6 +1015,7 @@ impl Call {
             | Self::Query(_)
             | Self::Face(_)
             | Self::Editions(_)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Run(_)
@@ -1071,10 +1072,8 @@ impl Call {
             CARDS => Ok(Self::Procedures),
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
-            EDITIONS => procedure::utf8(reader)?
-                .parse()
-                .map(Self::Editions)
-                .map_err(|_| DecodeError::Invalid),
+            EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
             PARTING => Parting::decode(reader).map(Self::Parting),
@@ -1179,6 +1178,7 @@ impl Reply {
             | Self::Procedures(_)
             | Self::Face(..)
             | Self::Editions(..)
+            | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Ran(_)
@@ -1227,15 +1227,7 @@ impl Reply {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         let mut out = Vec::new();
         match self {
-            Self::Map { registry, peers } => {
-                out.push(MAPPED);
-                registry.encode(&mut out)?;
-                put_count(&mut out, peers.len())?;
-                for (node, peer) in peers {
-                    out.extend_from_slice(&node.get().to_le_bytes());
-                    peer.encode(&mut out);
-                }
-            }
+            Self::Map { registry, peers } => put_map(&mut out, registry, peers)?,
             Self::Begun { shard, at } => {
                 out.push(BEGUN);
                 shard.encode(&mut out)?;
@@ -1295,6 +1287,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
+            Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
@@ -1393,6 +1386,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
+            ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
                 Self::Face(digest, face)
@@ -1656,6 +1650,27 @@ impl Status {
     }
 }
 
+/// Writes a [`Call::Accept`]: the write, how long the leader waits, then the
+/// writes given up on as `count u32 (seq u64)*`.
+fn put_accept(
+    out: &mut Vec<u8>,
+    (id, batch): (FastId, &WriteBatch),
+    given_up: &GivenUp,
+    wait: Wait,
+) -> io::Result<()> {
+    put_fast(out, ACCEPT, id, batch)?;
+    out.push(match wait {
+        Wait::Appended => APPENDED_FIRST,
+        Wait::Applied | _ => APPLIED_FIRST,
+    });
+    let seqs: Vec<u64> = given_up.clone().into_iter().collect();
+    put_count(out, seqs.len())?;
+    for seq in seqs {
+        out.extend_from_slice(&seq.to_le_bytes());
+    }
+    Ok(())
+}
+
 /// Writes `tag`, then the write `id` on the fast path: its gateway and
 /// number, `u64` each, then `batch` as a command.
 fn put_fast(out: &mut Vec<u8>, tag: u8, id: FastId, batch: &WriteBatch) -> io::Result<()> {
@@ -1766,6 +1781,22 @@ fn read_digests(reader: &mut Reader<'_>) -> Result<Vec<ParcelDigest>, DecodeErro
         digests.push(ParcelDigest::new(reader.read()?));
     }
     Ok(digests)
+}
+
+/// Writes a [`Reply::Map`]: the registry, then `count u32 (node u64 peer)*`.
+fn put_map(
+    out: &mut Vec<u8>,
+    registry: &Registry,
+    peers: &BTreeMap<NodeId, Peer>,
+) -> io::Result<()> {
+    out.push(MAPPED);
+    registry.encode(out)?;
+    put_count(out, peers.len())?;
+    for (node, peer) in peers {
+        out.extend_from_slice(&node.get().to_le_bytes());
+        peer.encode(out);
+    }
+    Ok(())
 }
 
 /// Reads `count u32 (node u64 peer)*`, each node once.
