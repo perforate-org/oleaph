@@ -10,8 +10,8 @@ use super::{
     Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
 };
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::command::call::{Call, Target};
-use crate::command::install::AppName;
 use crate::outcome::Interpreted;
 use crate::version::Version;
 

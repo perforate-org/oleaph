@@ -11,7 +11,7 @@ use crate::command::body::Digest;
 use crate::command::body::Writing;
 use crate::command::call::Call;
 use crate::command::hand::{Hand, Passage};
-use crate::command::install::{Curb, Install};
+use crate::command::install::{Curb, Debut, Install};
 use crate::command::kept::modules;
 use crate::command::script::graphing::Bare;
 use crate::command::two_phase::{Contents, Decide, Decision, Handing, Prepare, Way};
@@ -22,7 +22,7 @@ use crate::outcome::{Abort, Outcome};
 use crate::span::{End, SpaceId, Span, Spans};
 use crate::state::{KvState, Memory, Sure as _};
 use crate::version::Version;
-use crate::{Editions, Snag};
+use crate::{Candidate, Cohort, Editions, Snag};
 
 /// A version whose map of the keys that begin with `n` changed once.
 const NEW: &str = "formats map 6e 1 2\necho";
@@ -568,11 +568,58 @@ fn a_version_that_lacks_a_format_kept_here_is_not_taken() {
 fn a_version_with_no_way_back_writes_its_format_at_once() {
     let mut state = holding(&[("n1", b"a")]);
     let only = "formats map 6e 1 2!\necho";
-    assert_eq!(install(&mut state, 3, version(only)), committed(3));
+    let parting = Outcome::Aborted(Abort::Parting(format(1)));
+    let before = writes(&state);
+    assert_eq!(install(&mut state, 3, version(only)), parting);
+    let leaving = |number| Install::Leaving {
+        app: shop(),
+        body: only.as_bytes().to_vec(),
+        format: format(number),
+    };
+    assert_eq!(install(&mut state, 3, leaving(2)), parting, "not that one");
+    assert_eq!(writes(&state), before);
+    assert_eq!(install(&mut state, 3, leaving(1)), committed(3));
     assert_eq!((writes(&state), left(&state)), (2, Some(1)));
     finish(&mut state, 4);
     let none = Outcome::Aborted(Abort::Outdated(format(2)));
     assert_eq!(install(&mut state, 10, with("echo")), none);
+}
+
+/// Some people get a version for as long as each of the two reads what the
+/// other writes.
+#[test]
+fn a_version_that_some_people_get_goes_with_the_other() {
+    let mut state = holding(&[("n1", b"a")]);
+    let (only, later) = ("formats map 6e 1 2!\necho", "formats map 6e 2 3\necho");
+    let digest = |body: &str| {
+        let digest = Digest::component(body.as_bytes());
+        modules::keep(digest, body.as_bytes().into());
+        digest
+    };
+    let fits = |body| state.fits_beside(&shop(), digest(body));
+    assert_eq!(fits("echo"), Ok(()));
+    assert_eq!(fits(NEW), Ok(()));
+    assert_eq!(fits(only), Err(Abort::Parting(format(1))));
+    assert_eq!(fits(later), Err(Abort::Outdated(format(1))));
+
+    let mut changes = 0;
+    let mut beside = |of: &mut KvState, candidate| {
+        changes += 1;
+        let mut editions = Editions::new(digest(NEW));
+        editions.take(digest("echo"), Debut::Trial);
+        let cohort = Cohort::new(changes, "5%".parse().unwrap());
+        assert!(editions.begin(Candidate::new(digest(candidate), cohort)));
+        let version = changes + 2;
+        let listed = install(of, version, listing(changes, editions));
+        assert_eq!(listed, committed(version));
+    };
+    let outdated = Outcome::Aborted(Abort::Outdated(format(1)));
+    beside(&mut state, "echo");
+    assert_eq!(install(&mut state, 9, with(NEW)), outdated, "it reads none");
+    beside(&mut state, only);
+    assert_eq!(install(&mut state, 9, with("echo")), outdated, "or writes");
+    assert_eq!(install(&mut state, 9, with(NEW)), committed(9));
+    assert_eq!(writes(&state), 2);
 }
 
 /// The interpreter keeps when a value goes away for these alone.

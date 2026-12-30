@@ -2,6 +2,7 @@
 //! kind of command.
 
 pub(crate) mod ahead;
+pub(crate) mod app;
 pub(crate) mod body;
 pub(crate) mod call;
 pub(crate) mod hand;

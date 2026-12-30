@@ -15,8 +15,9 @@
 use oleaph_codec::Reader;
 
 use super::Procedures;
+use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, AppName, Editions, Fuel, Install};
+use crate::command::install::{Allowance, Editions, Fuel, Install};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
