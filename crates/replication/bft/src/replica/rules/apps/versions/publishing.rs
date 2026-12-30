@@ -36,8 +36,8 @@ use oleaph_storage::{
     AppName, BucketName, Command, Debut, Digest, FieldedState, Install, Lacked, Manifest,
 };
 
-use super::super::Disallowed;
-use super::bodies::Bodies;
+use super::super::super::Disallowed;
+use super::super::bodies::Bodies;
 use crate::committee::Committee;
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
@@ -120,7 +120,7 @@ pub(crate) struct Publishing {
 
 impl Publishing {
     /// None.
-    pub(super) const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             publishers: BTreeMap::new(),
             sightings: Sightings::new(),
@@ -132,7 +132,7 @@ impl Publishing {
 
     /// Takes over the publishers of `other`, whose shard's keys came here,
     /// and which tokens that took.
-    pub(super) fn join(&mut self, other: &Self) {
+    pub(crate) fn join(&mut self, other: &Self) {
         for (id, enrolled) in &other.publishers {
             let _kept = self
                 .publishers
@@ -145,7 +145,7 @@ impl Publishing {
     }
 
     /// Forgets what holds no more at `now`.
-    pub(super) fn advance(&mut self, now: Time) {
+    pub(crate) fn advance(&mut self, now: Time) {
         self.taken.retain(|_, until| *until > now);
         self.passes.retain(|_, pass| pass.until > now);
         let publishers = &self.publishers;
@@ -161,7 +161,7 @@ impl Publishing {
     /// # Errors
     ///
     /// Why it is not taken. Nothing changed then.
-    pub(super) fn read(
+    pub(crate) fn read(
         &mut self,
         install: Install,
         callers: Callers,
@@ -255,7 +255,7 @@ impl Publishing {
     /// Counts the changes that made the versions that `kv` keeps, one for
     /// each app at most, and forgets the apps that went, with their
     /// publishers.
-    pub(super) fn installed(&mut self, kv: &FieldedState) {
+    pub(crate) fn installed(&mut self, kv: &FieldedState) {
         let mut standings = BTreeMap::new();
         for (app, kept) in kv.apps() {
             let live = kept.live();
@@ -281,7 +281,7 @@ impl Publishing {
     /// # Errors
     ///
     /// Why it does not count. Nothing changed then.
-    pub(super) fn saw(
+    pub(crate) fn saw(
         &mut self,
         member: NodeId,
         sighting: &[u8],
@@ -322,7 +322,7 @@ impl Publishing {
     /// # Errors
     ///
     /// Why not.
-    pub(super) fn awaits(
+    pub(crate) fn awaits(
         &self,
         delivery: &Delivery,
         (committee, now): (&Committee, Time),
@@ -342,7 +342,7 @@ impl Publishing {
     ///
     /// Why it is not taken. Nothing changed then, but that a part stays held
     /// which shows that all of them make no body.
-    pub(super) fn deliver(
+    pub(in crate::replica::rules::apps) fn deliver(
         &mut self,
         bodies: &mut Bodies,
         delivery: Delivery,
@@ -471,7 +471,11 @@ impl Publishing {
 
     /// Which parts of the version of `pass` its bringer is to send, as
     /// [`Bodies::lacked`] tells; none if there is no such pass.
-    pub(super) fn lacked(&self, bodies: &Bodies, pass: Pass) -> Option<Vec<Lacked>> {
+    pub(in crate::replica::rules::apps) fn lacked(
+        &self,
+        bodies: &Bodies,
+        pass: Pass,
+    ) -> Option<Vec<Lacked>> {
         let awaited = self.passes.get(&pass)?;
         let enrolled = self.publishers.get(&awaited.publisher)?;
         let installed = self.standings.get(&enrolled.app);
@@ -485,7 +489,7 @@ impl Publishing {
     /// # Errors
     ///
     /// When there are more than a `u32` counts.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.publishers.len())?;
         for (id, enrolled) in &self.publishers {
             out.extend_from_slice(id.as_bytes());
@@ -523,7 +527,7 @@ impl Publishing {
     /// # Errors
     ///
     /// When it is not as [`Publishing::encode`] puts it.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             publishers: in_order(reader, |reader| {
                 let id = PublisherId::new(reader.read()?);

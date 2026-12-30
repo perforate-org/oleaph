@@ -19,7 +19,7 @@ use oleaph_storage::{Access, AppName, Card, Kind, Need, Parameter};
 
 pub use self::route::{Asking, Chosen, Routed};
 use self::route::{put_all, put_named, read_all, read_named, text};
-pub(super) use self::route::{read_route, utf8};
+pub(super) use self::route::{read_route, spelled, utf8};
 use super::{PROCEDURES, put_count};
 
 /// The most procedures a [`Reply::Procedures`](super::Reply::Procedures)

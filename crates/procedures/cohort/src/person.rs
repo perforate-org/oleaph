@@ -28,6 +28,13 @@ impl Person {
         Self(person)
     }
 
+    /// The person that `name` tells, as someone says it who may leave it
+    /// empty: nobody then.
+    #[must_use]
+    pub fn told(name: &[u8]) -> Option<Self> {
+        (!name.is_empty()).then(|| Self::named(name))
+    }
+
     /// The person's number, below [`Share::EVERYBODY`], in the rollout of `turn`.
     pub(crate) fn number(self, turn: u64) -> u16 {
         let mut drawn = [0; 8];
@@ -90,6 +97,12 @@ const SOMEONE: u8 = 1;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_name_tells_nobody() {
+        assert_eq!(Person::told(b""), None);
+        assert_eq!(Person::told(b"a"), Some(Person::named(b"a")));
+    }
 
     #[test]
     fn a_person_or_no_one_reads_as_it_is_written() {
