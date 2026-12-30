@@ -3,7 +3,7 @@
 
 mod certificate;
 pub(super) mod http;
-mod passing;
+pub(crate) mod passing;
 pub(super) mod postgres;
 mod redis;
 pub(super) mod standalone;

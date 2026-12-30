@@ -50,6 +50,11 @@ impl Refusal {
         }
     }
 
+    /// What came of it.
+    pub(crate) const fn state(&self) -> State {
+        self.state
+    }
+
     /// Whether the pass that a client showed did not hold.
     pub(crate) fn is_of_pass(&self) -> bool {
         self.state == State::BadPassword

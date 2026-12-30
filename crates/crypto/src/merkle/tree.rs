@@ -347,6 +347,13 @@ impl Tree {
         Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).under(prefix)
     }
 
+    /// The first key it holds after `key`: `None` when it holds none, or that
+    /// may lie inside of a plot.
+    #[must_use]
+    pub fn after(&self, key: &[u8]) -> Option<&[u8]> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).after(key)
+    }
+
     /// The subtree whose keys run from `first` to `last`, those it holds
     /// there, cut into smaller ones, side by side in the order of their
     /// keys: a subtree is cut at the branch at its top as long as `cut`,
@@ -363,6 +370,13 @@ impl Tree {
     ) -> Option<Vec<Twig>> {
         Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None)
             .twigs((first, last), cut)
+    }
+
+    /// The hashes of the smallest subtrees it keeps apart, its bunches and
+    /// plots, whose keys all lie from `first` to `last`, in their order.
+    #[must_use]
+    pub fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        Reading::new((&self.beds, &self.forks), self.now(), |_: &Plot| None).tips(first, last)
     }
 
     /// The tree cut down to what shows every key it holds in `range` and

@@ -19,7 +19,7 @@ use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::merkle::len::{put_len, read_len, width};
-use oleaph_crypto::merkle::{Digest, Known, Leaves, Stand, parting};
+use oleaph_crypto::merkle::{Digest, Known, Leaves, Stand, cut};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -67,22 +67,6 @@ fn size(before: &[u8], (key, content): Leaf<'_>) -> usize {
     [width(shared), width(rest), rest, width(content.len()), held]
         .into_iter()
         .sum()
-}
-
-/// Cuts `leaves` into the fewest subtrees of the tree over it that `fits`
-/// says are small enough, or are one leaf, in the order of their keys.
-fn cut<T>(leaves: &[T], key: impl Fn(&T) -> &[u8], fits: impl Fn(&[T]) -> bool) -> Vec<&[T]> {
-    let mut parts = Vec::new();
-    let mut pending = vec![leaves];
-    while let Some(run) = pending.pop() {
-        let halves = parting(run, &key).filter(|_| !fits(run));
-        match halves.and_then(|left| run.split_at_checked(left)) {
-            Some((left, right)) => pending.extend([right, left]),
-            None if run.is_empty() => {}
-            None => parts.push(run),
-        }
-    }
-    parts
 }
 
 /// Cuts `leaves`, all those within `bounds` in the order of their keys,
@@ -185,6 +169,11 @@ impl Long {
     pub(crate) const fn size(&self) -> usize {
         self.len
     }
+
+    /// Its digest.
+    pub(crate) const fn digest(&self) -> Digest {
+        self.digest
+    }
 }
 
 /// What a leaf of a page holds.
@@ -198,6 +187,14 @@ pub enum Held<'p> {
 }
 
 impl Held<'_> {
+    /// The content, if it lies after its page.
+    pub(crate) const fn long(&self) -> Option<Long> {
+        match self {
+            Self::Short(_) => None,
+            Self::Long(long) => Some(*long),
+        }
+    }
+
     /// The digest of the content, as `naming` makes it.
     #[must_use]
     pub fn digest(&self, naming: Naming) -> Digest {

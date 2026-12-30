@@ -321,7 +321,7 @@
 //! | 429 | the app burned the fuel its space gives it for the day |
 //! | 500 | the shard failed |
 //! | 401 | the request names its caller, but its signature does not check out, or it expired ([`Signer`]) |
-//! | 503 | no leader answered: the call did not apply |
+//! | 503 | no leader answered: the call did not apply; or nobody may ask the app for this for a while |
 //! | 504 | no leader answered once it was sent: the call may or may not have applied |
 //! | 507 | the app stores more than its space lets it, and the call writes |
 
@@ -352,6 +352,7 @@ use oleaph_coding::Taking;
 use oleaph_crypto::{Principal, Trust};
 use oleaph_doors::Load;
 use oleaph_edge::{Arriving, Asker, Entrance};
+use oleaph_logs::RequestId;
 use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
@@ -585,15 +586,16 @@ pub trait Apps: Send + Sync + 'static {
     /// it.
     fn is_open(&self, space: SpaceId, door: Door) -> bool;
 
-    /// The answer of `space` to `query` by whoever `signed` it, or `None`
+    /// The answer of `space` to what is `asked` by whoever `signed` it, or `None`
     /// when nobody did: what they may not see is not there, and it changes the
     /// graph only as they were granted to, and once, however often what was
-    /// signed comes.
+    /// signed comes. What is logged of it has the number of the request it is
+    /// `asked` with.
     fn query(
         &self,
         space: SpaceId,
         signed: Option<(Principal, Delivery)>,
-        query: Query,
+        asked: (Query, Option<RequestId>),
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
 
@@ -699,7 +701,9 @@ async fn answered<A: Apps>(
     let from = Asker::of(&parts.extensions).network();
     if let (Some(visit), Some((space, faced))) = (&visit, &met) {
         let come = visit.wish(*space, &parts.method, from);
-        if let Err(refusal) = kept.rates.come(come, faced.limits()) {
+        let let_in = come.pause(faced.pauses(), Deadline::of(apps.now()));
+        let let_in = let_in.and_then(|()| kept.rates.come(come, faced.limits()));
+        if let Err(refusal) = let_in {
             return Ok(refusal.into_response());
         }
     }
@@ -899,7 +903,11 @@ async fn called(
         Asked::Query { space, request } => match apps.space(&space).await {
             Some(id) if apps.is_open(id, Door::Queries) => {
                 match signing.map(|signing| signing.identity()).transpose() {
-                    Ok(signed) => Answer::queried(apps.query(id, signed, request).await),
+                    Ok(signed) => {
+                        let number = asked::numbered::drawn(apps.now());
+                        let answer = apps.query(id, signed, (request, number));
+                        Answer::queried(answer.await).numbered(number)
+                    }
                     Err(unasked) => Answer::unasked(unasked),
                 }
             }

@@ -7,12 +7,12 @@ mod searched;
 pub(crate) mod sought;
 mod toward;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    Answer, Broken, Carriers, End, Fault, Graph as _, Mark, Parsed, Query, Sharing, Value, fill,
-    fill_edges, numbered_edges,
+    Answer, Broken, Carriers, Edit, End, Fault, Graph as _, Mark, Name, Parsed, Query, Sharing,
+    Value, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::Vgp;
 
@@ -455,6 +455,30 @@ fn a_query_says_the_newest_mark_that_it_met() {
     let query = query.unwrap();
     let found = query.run(&held).now_or_never().unwrap().unwrap();
     assert_eq!(found.mark(), Some(newer));
+}
+
+#[test]
+fn a_query_and_an_edit_tell_which_indexes_they_look_into() {
+    let held = tied().ready();
+    for (text, looks) in [
+        ("MATCH (a:Person)", ""),
+        ("MATCH (a:Person {name: $bob})", "Person_name"),
+        (
+            "MATCH (a:Person {age: 25}) OPTIONAL MATCH (b:Person {name: $bob})",
+            "Person_age; Person_name",
+        ),
+    ] {
+        let told = |names: BTreeSet<&Name>| {
+            let names = names.into_iter().map(ToString::to_string);
+            names.collect::<Vec<_>>().join("; ")
+        };
+        let parsed = Parsed::gql(&format!("{text} RETURN a.name")).unwrap();
+        let query = Query::new(&parsed, held.catalog(), &bob()).unwrap();
+        assert_eq!(told(query.indexes()), looks, "{text}");
+        let change = Parsed::gql(&format!("{text} SET a.age = 7")).unwrap();
+        let edit = Edit::new(&change, held.catalog(), &bob()).unwrap();
+        assert_eq!(told(edit.indexes()), looks, "{text}");
+    }
 }
 
 #[test]

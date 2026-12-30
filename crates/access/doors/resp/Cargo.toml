@@ -22,9 +22,11 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "time"] }
 
 [dev-dependencies]
+oleaph-logs.workspace = true
 oleaph-meta.workspace = true
 oleaph-support-pages.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "test-util", "time"] }
 
 [lints]

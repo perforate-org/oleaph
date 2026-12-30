@@ -16,11 +16,26 @@ pub(crate) mod memory;
 
 pub use self::cluster::{Cluster, Topology};
 
+/// How commands are told of in the logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Telling {
+    /// By their names alone.
+    Names,
+    /// With all that came with them, passwords apart.
+    Values,
+}
+
 /// The keys of one space, as the commands need them. Each method
 /// touches one shard where it can.
 pub trait Keyspace: Sync {
     /// Notes that the command `name` ran on them so many `times`.
     fn ran(&self, _name: &'static str, _times: &Times) {}
+
+    /// How the commands that run are to be told now.
+    fn telling(&self) -> Telling {
+        Telling::Names
+    }
 
     /// The value of `key`, as of the newest version its shard applied.
     fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
@@ -171,6 +186,13 @@ impl<S: Shards> Keyspace for OneSpace<S> {
         }
     }
 
+    fn telling(&self) -> Telling {
+        match &self.statements {
+            Some(statements) if statements.reveals(self.space.get().into()) => Telling::Values,
+            _ => Telling::Names,
+        }
+    }
+
     async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
         self.direct().get(self.space, key).await
     }
@@ -241,14 +263,17 @@ impl<S: Shards> Keyspace for OneSpace<S> {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::time::{Duration, SystemTime};
 
     use oleaph_client::{Call, Reply, Shards};
+    use oleaph_logs::{Limits, Logs};
     use oleaph_meta::Assurance;
     use oleaph_shard::{Shard, ShardId, SpaceId};
+    use oleaph_statements::{Ended, Statements, Times};
     use oleaph_storage::{Deadline, TxnId};
 
-    use super::{Keyspace as _, OneSpace};
+    use super::{Keyspace as _, OneSpace, Telling};
 
     /// No shards.
     struct Nowhere;
@@ -285,6 +310,25 @@ mod tests {
         let past = Duration::from_secs(1_700_000_000);
         let time = OneSpace::new(Nowhere, SpaceId::DEFAULT).time();
         assert!(time > past, "{time:?}");
+    }
+
+    #[test]
+    fn commands_are_told_with_their_values_only_while_the_space_is_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+        let statements = Arc::new(Statements::open(&dir.path().join("asked"), &logs).unwrap());
+        let keys = OneSpace::new(Nowhere, SpaceId::DEFAULT);
+        assert_eq!(keys.telling(), Telling::Names, "nothing is told of them");
+        let keys = keys.counted(Arc::clone(&statements));
+        assert_eq!(keys.telling(), Telling::Names);
+        let space = SpaceId::DEFAULT.get().into();
+        statements.reveal(space, Duration::from_secs(60), "ada");
+        assert_eq!(keys.telling(), Telling::Values);
+        let mut times = Times::none(Duration::from_millis(1));
+        times.add(Ended::Answered(0));
+        keys.ran("get", &times);
+        let now = SystemTime::now();
+        assert_eq!(statements.asked(space, now..=now).unwrap().len(), 1);
     }
 
     #[tokio::test]

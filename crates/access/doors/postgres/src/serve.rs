@@ -6,6 +6,7 @@
 //! between the client and here.
 
 use std::io;
+use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -71,6 +72,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
                 databases: &*databases,
                 guard: &guard,
                 running: &running,
+                from: stream.origin(),
             };
             // A client that goes away is no fault of the server's.
             let begun = tokio::time::timeout(PATIENCE, meets.begin(stream, (privacy, ends))).await;
@@ -89,6 +91,8 @@ struct Meets<'a, D> {
     databases: &'a D,
     guard: &'a Guard,
     running: &'a Arc<Running>,
+    /// The address it comes from.
+    from: IpAddr,
 }
 
 impl<'a, D: Databases> Meets<'a, D> {
@@ -139,11 +143,15 @@ impl<'a, D: Databases> Meets<'a, D> {
         let met = (&mut line, privacy);
         let rights = match self.guard.admit(met, &startup, shards.now()).await? {
             None => return Ok(None),
-            Some(Err(refusal)) => {
+            Some(Err(turned)) => {
+                let (refusal, why) = turned.told();
                 if refusal.is_of_pass() {
                     Senders::here().count(self.network, Act::Failure);
                 }
-                return turned_away(line, refusal).await;
+                let state = refusal.state();
+                let left = turned_away(line, refusal).await;
+                self.note(&startup, (state, why)).await;
+                return left;
             }
             Some(Ok(rights)) => rights,
         };
@@ -160,6 +168,15 @@ impl<'a, D: Databases> Meets<'a, D> {
         connection.welcome(startup.set, &mut replies);
         line.send(&mut replies).await?;
         Ok(Some((line, connection)))
+    }
+
+    /// Has those who look after the database that a client began with, as
+    /// `startup` says, know `why` it was not let in. It comes after the answer,
+    /// which so takes no longer where there is such a database.
+    async fn note(&self, startup: &Startup, why: (State, &'static str)) {
+        if let Some(space) = self.databases.space(&startup.database).await {
+            self.databases.known().turned_away(space, self.from, why);
+        }
     }
 }
 

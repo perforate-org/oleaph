@@ -328,7 +328,7 @@ fn after_it_the_last_version_runs_once_all_is_written_back() {
     let mut txn = Applying::new(&mut region.kv);
     let told = history::read(&mut txn, GAMES, &shop()).unwrap();
     let last = told.iter().next().unwrap();
-    assert_eq!((last.change(), last.at()), (Change::Switched, 7));
+    assert_eq!((last.change(), last.at()), (&Change::Switched, 7));
     assert_eq!(last.version(), Edition::of(digest(ONE)));
     // What it writes then is rewritten in the next change.
     assert_eq!(region.switches(TWO), Turned::Made);

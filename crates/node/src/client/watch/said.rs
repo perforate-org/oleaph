@@ -177,9 +177,11 @@ impl Run {
     fn shown(&self, shown: &Shown) -> String {
         let at = Written::at(Deadline::from_millis(self.at.millis()));
         let nodes: Vec<String> = shown.nodes.iter().map(ToString::to_string).collect();
-        let (nodes, took) = (nodes.join(","), shown.entry.took().as_millis());
+        let nodes = nodes.join(",");
         let (called, printed) = self.said.split_once('\n').unwrap_or((&self.said, ""));
-        format!("{at:.3} {called} {took}ms on {nodes}\n{printed}")
+        let took = shown.entry.took();
+        let took = took.map_or_else(String::new, |took| format!(" {}ms", took.as_millis()));
+        format!("{at:.3} {called}{took} on {nodes}\n{printed}")
     }
 }
 

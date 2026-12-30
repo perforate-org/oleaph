@@ -3433,6 +3433,7 @@ dependencies = [
  "crc32c",
  "oleaph-codec",
  "oleaph-crypto",
+ "oleaph-hands",
  "oleaph-wal",
  "proptest",
  "tempfile",
@@ -3534,6 +3535,7 @@ dependencies = [
 name = "oleaph-hands"
 version = "0.0.1"
 dependencies = [
+ "parking_lot",
  "rayon",
 ]
 
@@ -3748,6 +3750,7 @@ name = "oleaph-logs"
 version = "0.0.1"
 dependencies = [
  "crc32c",
+ "getrandom 0.4.3",
  "oleaph-codec",
  "parking_lot",
  "proptest",
@@ -4033,11 +4036,13 @@ dependencies = [
  "oleaph-doors",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-sim",
+ "oleaph-statements",
  "oleaph-storage",
  "oleaph-support-pages",
  "oleaph-system",
@@ -4046,6 +4051,7 @@ dependencies = [
  "parking_lot",
  "proptest",
  "rcgen",
+ "tempfile",
  "thiserror",
  "tokio",
  "tokio-rustls",
@@ -4190,6 +4196,7 @@ dependencies = [
  "futures-util",
  "oleaph-client",
  "oleaph-doors",
+ "oleaph-logs",
  "oleaph-meta",
  "oleaph-shard",
  "oleaph-statements",
@@ -4197,6 +4204,7 @@ dependencies = [
  "oleaph-support-pages",
  "parking_lot",
  "proptest",
+ "tempfile",
  "thiserror",
  "tokio",
 ]

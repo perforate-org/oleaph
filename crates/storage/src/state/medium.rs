@@ -17,8 +17,8 @@ pub use self::depth::Depth;
 pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
 pub use self::fielded::{
-    Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Shelf, Shelved, Shelving,
-    StateLeaves, Stock,
+    Fielded, FieldedRange, Gathered, Gathering, Gathers, Housing, Mend, Mending, Shelf, Shelved,
+    Shelving, StateLeaves, Stock,
 };
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
@@ -455,6 +455,9 @@ impl<'a> From<Lent<'a, Versions>> for History<'a> {
 
 const _: () = assert!(HEAD == size_of::<u64>(), "a version is a head");
 
+/// A key, with when its versions are due.
+pub(super) type DueKey = (Vec<u8>, Version);
+
 /// Where a [`KvStateOn`](super::KvStateOn) keeps its keys, each with the
 /// versions of its value it still reads, and changes them.
 ///
@@ -508,6 +511,17 @@ pub trait Medium: Keys {
         newest: Version,
         sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), Self::Error>;
+
+    /// Every key whose versions are due, with when, if
+    /// it can tell without reading what every key holds. It may give a key
+    /// more than once, and earlier than it is due, but not later alone.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read them.
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, Self::Error> {
+        Ok(None)
+    }
 
     /// Passes `key` and its versions, if it keeps the key and `due` holds
     /// for them, to `sweep`, which may change them, and keeps what

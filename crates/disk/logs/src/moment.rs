@@ -1,5 +1,7 @@
 //! Moments, and the hours that files are named by.
 
+use std::time::SystemTime;
+
 /// How long an hour is, in milliseconds.
 const HOUR: u64 = 60 * 60 * 1000;
 
@@ -12,6 +14,14 @@ impl Moment {
     #[must_use]
     pub const fn from_millis(millis: u64) -> Self {
         Self(millis)
+    }
+
+    /// The moment it is.
+    #[must_use]
+    pub fn now() -> Self {
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let millis = since.unwrap_or_default().as_millis();
+        Self(u64::try_from(millis).unwrap_or(u64::MAX))
     }
 
     /// How many milliseconds after the Unix epoch it is.

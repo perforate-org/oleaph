@@ -11,6 +11,7 @@
 //! it.
 
 use std::io::{self, Write};
+use std::ops::Range;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -50,6 +51,39 @@ impl Twig {
             .map(|(key, content)| Some(Stand::leaf(key.as_ref(), digest(content.as_ref())?)))
             .collect::<Option<Vec<_>>>()?;
         Stand::over(stands).as_ref().map(Self::from)
+    }
+
+    /// The subtrees over `most` of `leaves` at most, each a key with the
+    /// digest of its content, in the order of their keys: which of them each
+    /// is over, with its hash, those below one before it. None when two beside
+    /// one another tell of one key.
+    #[must_use]
+    pub fn within<K: AsRef<[u8]>>(
+        leaves: &[(K, Digest)],
+        most: usize,
+    ) -> Vec<(Range<usize>, Digest)> {
+        let mut within = Vec::new();
+        let mut note = |of: Range<usize>, hash: Digest| {
+            if of.len() <= most {
+                within.push((of.clone(), hash));
+            }
+            (of, hash)
+        };
+        let each = leaves.iter().enumerate().map(|(at, (key, digest))| {
+            let key = key.as_ref();
+            let hash = Stand::leaf(key, *digest).hash();
+            ((key, key), (at..at.saturating_add(1), hash))
+        });
+        let each: Vec<_> = each
+            .map(|(ends, (of, hash))| (ends, note(of, hash)))
+            .collect();
+        let whole = grow(each, |at, (left, one), (right, other)| {
+            note(left.start..right.end, fork(at, one, other))
+        });
+        if whole.is_none() {
+            within.clear();
+        }
+        within
     }
 
     /// Its smallest key.
@@ -264,7 +298,7 @@ mod tests {
 
     use super::{Path, Twig};
     use crate::merkle::bits::Side;
-    use crate::merkle::{Digest, Tree};
+    use crate::merkle::{Digest, Tree, cut};
 
     type Leaf = (Vec<u8>, Vec<u8>);
 
@@ -318,6 +352,15 @@ mod tests {
     }
 
     #[test]
+    fn leaves_of_one_key_make_no_subtrees() {
+        let leaf = |key: &'static str| (key, Digest::of(b""));
+        assert_eq!(Twig::within(&[leaf("a"), leaf("b")], 2).len(), 3);
+        assert_eq!(Twig::within(&[leaf("a"), leaf("b")], 1).len(), 2);
+        assert_eq!(Twig::within(&[leaf("a"), leaf("a")], 2), []);
+        assert_eq!(Twig::within::<&str>(&[], 2), []);
+    }
+
+    #[test]
     fn a_way_is_done_once_it_leads_nowhere_further() {
         assert!(Path::TOP.is_done());
         assert!(!Path(vec![Side::Left]).is_done());
@@ -332,6 +375,34 @@ mod tests {
     }
 
     proptest! {
+        /// Each is the subtree over the leaves it says, and none is missing.
+        #[test]
+        fn the_subtrees_within_leaves_are_theirs(leaves in leaves(), most in 1_usize..70) {
+            let named: Vec<_> = leaves.iter()
+                .map(|(key, content)| (key, Digest::of(content))).collect();
+            let within = Twig::within(&named, most);
+            for (of, hash) in &within {
+                prop_assert!(of.len() <= most);
+                prop_assert_eq!(grown(&leaves[of.clone()]).unwrap().hash(), *hash);
+            }
+            let mut all = Vec::new();
+            let mut pending: Vec<_> = std::iter::once(0..leaves.len()).collect();
+            while let Some(run) = pending.pop() {
+                if let Some(left) = crate::merkle::parting(&leaves[run.clone()], |(key, _)| key) {
+                    let middle = run.start.saturating_add(left);
+                    pending.extend([run.start..middle, middle..run.end]);
+                }
+                if run.len() <= most {
+                    all.push(run);
+                }
+            }
+            let by_ends = |one: &std::ops::Range<usize>| (one.start, one.end);
+            all.sort_by_key(by_ends);
+            let mut told: Vec<_> = within.into_iter().map(|(of, _)| of).collect();
+            told.sort_by_key(by_ends);
+            prop_assert_eq!(told, all);
+        }
+
         /// However a tree is cut, its twigs make its root, and the way to
         /// each leads there from the top.
         #[test]
@@ -383,6 +454,23 @@ mod tests {
             }
             prop_assert_eq!(tree.twigs((&[9], &[9]), |_, _| false), None);
             prop_assert_eq!(Twig::root(&twigs), Some(tree.root()));
+            let near = leaves.iter().flat_map(|(key, _)| [key.clone(), [key, &[0][..]].concat()]);
+            for key in near.chain([Vec::new(), vec![9]]) {
+                let next = leaves.iter().map(|(next, _)| next.as_slice()).find(|next| key[..] < **next);
+                prop_assert_eq!(tree.after(&key), next, "after {:?}", key);
+            }
+            // Small subtrees, that all of the keys are in, and those inside
+            // of a range alone.
+            let small = cut(&leaves, |(key, _)| key, |run| run.len() <= 8);
+            let small: Vec<Twig> = small.into_iter().filter_map(grown).collect();
+            for (at, from) in small.iter().enumerate() {
+                for to in &small[at..] {
+                    let within = small.iter().filter(|twig| from.first <= twig.first && twig.last <= to.last);
+                    let within: Vec<Digest> = within.map(Twig::hash).collect();
+                    prop_assert_eq!(tree.tips(&from.first, &to.last), within);
+                }
+                prop_assert!(!tree.tips(&[from.first(), &[0]].concat(), whole.last()).contains(&from.hash()));
+            }
             for prefix in [&[][..], &[0], &[1], &[2], &[1, 0], &[2, 2], &[9]] {
                 let under = leaves.iter().map(|(key, _)| key.as_slice());
                 let mut under = under.filter(|key| key.starts_with(prefix));

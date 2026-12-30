@@ -472,6 +472,10 @@ async fn try_install(
         }
         return Ok(came);
     }
+    if let Install::Pause { app, pausing } = install {
+        let act = Act::new(author(installer), seconds(SystemTime::now()));
+        apps::history::pauses::change(&mut txn, (space.id(), app), pausing, &act)?;
+    }
     apps::record(&mut txn, space.id(), install)?;
     let _version = txn.commit().await?;
     Ok(Installing::Installed(space))

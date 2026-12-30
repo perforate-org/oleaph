@@ -85,6 +85,29 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
 //= docs/apps.md#read-its-logs
 //# `oleaph logs` asks every node, as a controller of the space
 #[test]
+fn an_operator_reads_what_happened_to_the_node() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, _, peer) = controlled_from(dir.path(), afar.path());
+    let starts = console.ask("logs @node --text starts --last 1", 1);
+    assert!(starts.contains(" node info  oleaph "), "{starts}");
+    assert!(starts.contains(" --found"), "{starts}");
+    let refused = console.ask("logs default @node", 1);
+    assert!(refused.starts_with("commands:"), "of no space: {refused}");
+    // One who controls a space has no say over its nodes.
+    let client_key = key_of(afar.path());
+    let expected = format!("ok: sp0 cft's controllers are {client_key}");
+    drop(ask_for(
+        &mut console,
+        &format!("controllers default {client_key}"),
+        1,
+        &expected,
+    ));
+    let afar = afar.path().to_str().unwrap();
+    let (is_told, why) = once("logs", &["@node", "--dir", afar, "--peer", &peer]);
+    assert!(!is_told, "{why}");
+}
+
+#[test]
 fn only_a_controller_of_a_bft_space_reads_what_its_apps_logged() {
     let (dir, ours) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let stranger = tempfile::tempdir().unwrap();

@@ -19,7 +19,7 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
     Aftermath, Beginning, Catalog, Counted, Distance, Fault, Graph, Heeded, Listing, Notice, Page,
-    Paged, Recalled, RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Uuids,
+    Paged, Recalled, RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Tallied, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -302,6 +302,8 @@ pub(crate) fn key(sequence: Sequence) -> Vec<u8> {
 pub(crate) struct Numbering<'a, 'shards, S> {
     shards: &'shards S,
     basis: &'a Basis<'shards, S>,
+    /// The graph of the basis.
+    graph: Tallied<'a, Basis<'shards, S>>,
     numbers: &'a Numbers,
     /// Those that others do not know of.
     own: Option<Counting>,
@@ -321,6 +323,7 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
         Self {
             shards,
             basis,
+            graph: Tallied::new(basis),
             numbers,
             own: None,
             recalled: Mutex::new(Vec::new()),
@@ -335,6 +338,11 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
             own: Some(Counting { base, counts }),
             ..self
         }
+    }
+
+    /// How many vertices and edges were read of it.
+    pub(crate) fn rows(&self) -> u64 {
+        self.graph.rows()
     }
 
     /// How far it counted by itself.
@@ -440,31 +448,31 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         &self,
         asks: &[A],
     ) -> Result<Vec<Result<A::Found, Refusal>>, Error> {
-        self.basis.read(asks).await
+        self.graph.read(asks).await
     }
 
     async fn records(&self, records: &[RecordOf]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        self.basis.records(records).await
+        self.graph.records(records).await
     }
 
     async fn vertices(&self, label: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Error> {
-        self.basis.vertices(label).await
+        self.graph.vertices(label).await
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
-        self.basis.listing(stretches).await
+        self.graph.listing(stretches).await
     }
 
     async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Error> {
-        self.basis.beginnings(beginnings).await
+        self.graph.beginnings(beginnings).await
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
-        self.basis.paged(pages).await
+        self.graph.paged(pages).await
     }
 
     async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {
-        self.basis.scored(scorings).await
+        self.graph.scored(scorings).await
     }
 
     async fn numbers(&self, sequence: Sequence, count: usize) -> Result<Counted<Vec<i64>>, Error> {
@@ -514,7 +522,7 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
     }
 
     fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
-        self.basis.uuids(uuids, count)
+        self.graph.uuids(uuids, count)
     }
 
     fn notify(&self, notices: Vec<Notice>) -> Heeded {

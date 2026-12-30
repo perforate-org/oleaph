@@ -17,7 +17,7 @@ use tokio::time::{Instant, sleep_until};
 use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{Malformed, Reader, Request};
 use crate::grammar::named;
-use crate::keyspace::Keyspace;
+use crate::keyspace::{Keyspace, Telling};
 use crate::refusal::Refusal;
 use crate::reply::Reply;
 
@@ -111,8 +111,15 @@ async fn run<K: Keyspace>(
     replies: &mut Vec<u8>,
 ) -> After {
     let (requests, malformed) = requests(arrived);
-    let (names, commands): (Vec<_>, Vec<_>) = requests.into_iter().map(named).unzip();
     let keys = connection.keyspace();
+    let telling = keys.telling();
+    let requests = requests.into_iter().map(|request| {
+        let said = (telling == Telling::Values).then(|| request.to_string());
+        let (name, command) = named(request);
+        let said = said.filter(|_| !name.is_some_and(|name| SECRET.contains(&name)));
+        ((name, said), command)
+    });
+    let (names, commands): (Vec<_>, Vec<_>) = requests.unzip();
     let began = Instant::now();
     let ran = connection.run_all(commands).await;
     count(keys, names.into_iter().zip(&ran), began.elapsed());
@@ -132,11 +139,18 @@ async fn run<K: Keyspace>(
 /// nothing of what they cost.
 const WAITING: [&str; 4] = ["blpop", "brpop", "blmove", "brpoplpush"];
 
+/// The name of a command, if there is such a one, and how it was said, if that
+/// is to be told.
+type Named = (Option<&'static str>, Option<String>);
+
+/// The commands that a password comes with.
+const SECRET: [&str; 2] = ["auth", "hello"];
+
 /// Counts the commands that `ran` on `keys` together, by their names, for
 /// `took` in all: each took an even share of it.
 fn count<'ran, K: Keyspace>(
     keys: &K,
-    ran: impl ExactSizeIterator<Item = (Option<&'static str>, &'ran (Reply, After))>,
+    ran: impl ExactSizeIterator<Item = (Named, &'ran (Reply, After))>,
     took: Duration,
 ) {
     let share = u32::try_from(ran.len())
@@ -145,7 +159,7 @@ fn count<'ran, K: Keyspace>(
     let share = share.unwrap_or_default();
     // A pipeline has few that differ.
     let mut counted: Vec<(&'static str, Times)> = Vec::new();
-    for (name, (reply, _)) in ran {
+    for ((name, said), (reply, _)) in ran {
         let Some(name) = name else { continue };
         let ended = if let Reply::Refused(refusal) = reply {
             refusal.ended()
@@ -153,7 +167,7 @@ fn count<'ran, K: Keyspace>(
             Ended::Answered(0)
         };
         if let Some((_, times)) = counted.iter_mut().find(|(known, _)| *known == name) {
-            times.add(ended);
+            times.add_said(ended, said);
         } else {
             let each = if WAITING.contains(&name) {
                 Duration::ZERO
@@ -161,7 +175,7 @@ fn count<'ran, K: Keyspace>(
                 share
             };
             let mut times = Times::none(each);
-            times.add(ended);
+            times.add_said(ended, said);
             counted.push((name, times));
         }
     }

@@ -24,6 +24,7 @@ oleaph-data.workspace = true
 oleaph-gql.workspace = true
 oleaph-grants.workspace = true
 oleaph-graph.workspace = true
+oleaph-logs.workspace = true
 oleaph-meta.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
@@ -40,7 +41,6 @@ gql-guest = []
 
 [dev-dependencies]
 oleaph-join.workspace = true
-oleaph-logs.workspace = true
 oleaph-net.workspace = true
 oleaph-raft.workspace = true
 oleaph-sdk.workspace = true

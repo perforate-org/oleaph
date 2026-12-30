@@ -1,12 +1,18 @@
 //! Locks that connections take by `pg_advisory_lock` and its like.
 
-use std::time::Duration;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::join_all;
+use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query};
+use oleaph_query::Known;
 use oleaph_raft::rt::AsyncRuntime as _;
+use oleaph_shard::SpaceId;
+use oleaph_statements::Statements;
 use openraft_rt_sim::SimRuntime;
 
-use super::client::{Asks, Client, over};
+use super::client::{Asks, Client, over, over_known};
 use super::{fill, follow};
 
 /// A lock that is waited for is told as an empty text of the column `l`.
@@ -172,7 +178,11 @@ fn a_connection_that_leaves_has_no_locks() {
 //# `lock_timeout` bounds the wait.
 #[test]
 fn who_waits_too_long_is_told_so() {
-    over(34, async |server| {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+    let statements = Arc::new(Statements::open(dir.path(), &logs).unwrap());
+    let known = Known::counting(Arc::clone(&statements));
+    over_known(34, known, async |server| {
         let (mut one, mut other) = (Client::of(server).await, Client::of(server).await);
         follow(&mut one, &[("SELECT pg_advisory_lock(5) AS l", TAKEN)]).await;
         let wait = "SELECT pg_advisory_lock(5) AS l";
@@ -206,6 +216,23 @@ fn who_waits_too_long_is_told_so() {
         follow(&mut one, &[("SELECT pg_advisory_unlock(5) AS l", YES)]).await;
         follow(&mut one, &[("SELECT pg_try_advisory_lock(5) AS l", YES)]).await;
     });
+    let here = SpaceId::DEFAULT.get().into();
+    let found = logs.find(&Owner::database(here), &Query::last(99)).unwrap();
+    let failed = |entry: &LogEntry| {
+        let why = entry.outcome().reason()?.to_owned();
+        Some((entry.work().asked().to_owned(), why))
+    };
+    let failed: BTreeSet<_> = found.entries().iter().filter_map(failed).collect();
+    let why = ["55P03 lock_not_available", "57014 query_canceled"];
+    let waited = "SELECT pg_advisory_lock(?) AS l";
+    assert_eq!(failed, why.map(|why| (waited.into(), why.into())).into());
+    let ever = UNIX_EPOCH..=UNIX_EPOCH + Duration::from_secs(u64::from(u32::MAX));
+    let asked = statements.asked(here, ever).unwrap();
+    let (_, summary) = asked
+        .into_iter()
+        .find(|(statement, _)| statement.text() == waited)
+        .unwrap();
+    assert_eq!((summary.count(), summary.failed()), (4, 3), "one took it");
 }
 
 //= docs/postgresql.md#locks

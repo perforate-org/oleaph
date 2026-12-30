@@ -177,4 +177,15 @@ mod tests {
         assert_eq!(all, first);
         assert!(within(&[2, 0]).is_empty());
     }
+
+    #[test]
+    fn nothing_is_read_for_what_is_compared_with_a_null() {
+        let shelf = look(&[1, 2], Sharing::Many, &[]).index.shelf(None);
+        let wanted = Wanted {
+            alike: vec![numbers(3)],
+            by: vec![Sought::Compared(CmpOp::Lt, Value::Null)],
+            holding: Vec::new(),
+        };
+        assert_eq!(wanted.valued(&shelf), Some(Vec::new()));
+    }
 }

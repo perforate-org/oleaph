@@ -1,5 +1,5 @@
 //! What a shard tells of the versions that its apps were given: when each
-//! came, by whom, and where it came from.
+//! came, by whom, and where it came from, and who paused them.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;
@@ -19,12 +19,13 @@ use crate::wire::put_count;
 /// fault tolerant space keeps on disk.
 const KEPT: usize = 32;
 
-/// What an install does to the versions of an app, if it is applied.
+/// What an install does to an app that its history tells of, if it is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Putting {
     app: AppName,
-    digest: Digest,
-    /// None if the app has the version where it is put.
+    /// The version it is about, or none for the one that runs.
+    digest: Option<Digest>,
+    /// None if the app has the version where it is put, or was paused so.
     change: Option<Change>,
     /// How often the live version had changed, as a controller approved it.
     turn: Option<u64>,
@@ -33,7 +34,7 @@ pub(crate) struct Putting {
 }
 
 impl Putting {
-    /// What `install` does, if it puts a version: `by` has it done at `at`.
+    /// What `install` does, if it puts a version or pauses an app: `by` has it done at `at`.
     pub(crate) fn of(install: &Install, by: Author, at: Time) -> Option<Self> {
         let put = |debut: Debut| {
             if debut.is_live() {
@@ -45,7 +46,7 @@ impl Putting {
         let whole = install.version();
         let whole = whole.map(|(app, body, debut)| (app, Digest::component(body), put(debut)));
         let (app, digest, change, turn) = match (whole, install) {
-            (Some((app, digest, change)), _) => (app, digest, change, None),
+            (Some((app, digest, change)), _) => (app, Some(digest), change, None),
             (
                 None,
                 Install::Assembly {
@@ -53,10 +54,13 @@ impl Putting {
                     debut,
                     manifest,
                 },
-            ) => (app, manifest.body(), put(*debut), None),
-            (None, Install::Switch { app, digest }) => (app, *digest, Change::Switched, None),
+            ) => (app, Some(manifest.body()), put(*debut), None),
+            (None, Install::Switch { app, digest }) => (app, Some(*digest), Change::Switched, None),
+            (None, Install::Pause { app, pausing }) => {
+                (app, None, Change::Pausing(pausing.clone()), None)
+            }
             (None, Install::Approval { app, digest, turn }) => {
-                (app, *digest, Change::Switched, Some(*turn))
+                (app, Some(*digest), Change::Switched, Some(*turn))
             }
             (None, Install::Removal(_) | _) => return None,
         };
@@ -72,25 +76,34 @@ impl Putting {
 
     /// What it does over what `kv` keeps, before it is applied.
     pub(crate) fn over(mut self, kv: &FieldedState) -> Self {
-        if self.is_done(kv) {
+        if self.done(kv).is_some() {
             self.change = None;
         }
         self
     }
 
-    /// Whether the app has the version where it is put.
-    fn is_done(&self, kv: &FieldedState) -> bool {
-        let kept = kv.apps().find(|(name, _)| **name == self.app);
-        kept.is_some_and(|(_, kept)| match self.change {
-            Some(Change::Tried) => kept.tried().contains(&self.digest),
-            _ => kept.live() == self.digest,
-        })
+    /// The version that it was done with, if `kv` has it done: the app has the
+    /// version where it is put, or pausing it so again would change nothing.
+    fn done(&self, kv: &FieldedState) -> Option<Digest> {
+        let (_, kept) = kv.apps().find(|(name, _)| **name == self.app)?;
+        let digest = self.digest.unwrap_or_else(|| kept.live());
+        let is_done = match &self.change {
+            Some(Change::Tried) => kept.tried().contains(&digest),
+            Some(Change::Pausing(pausing)) => {
+                let pauses = kv.pauses_of(&self.app);
+                let mut again = pauses.clone();
+                again.change(pausing.clone());
+                again == pauses
+            }
+            _ => kept.live() == digest,
+        };
+        is_done.then_some(digest)
     }
 
-    /// What is told of it once it is done, and of which app, if it changes
+    /// What is told of it, and of which app, if `kv` has it done and it changed
     /// something.
-    fn entry(&self) -> Option<(&AppName, Entry)> {
-        let step = (self.change?, self.digest);
+    fn entry(&self, kv: &FieldedState) -> Option<(&AppName, Entry)> {
+        let step = (self.change.clone()?, self.done(kv)?);
         Some((&self.app, told(step, self.by.clone(), self.at)))
     }
 
@@ -99,7 +112,7 @@ impl Putting {
     pub(super) fn turn(&self, app: &AppName, live: Digest) -> Option<u64> {
         let turn = self
             .turn
-            .filter(|_| self.app == *app && self.digest == live);
+            .filter(|_| self.app == *app && self.digest == Some(live));
         turn.map(|turn| turn.saturating_add(1))
     }
 }
@@ -130,8 +143,7 @@ impl Chronicle {
     /// Notes `putting`, if `kv` has it done, and forgets the apps that `kv`
     /// does not have.
     pub(super) fn note(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
-        let done = putting.filter(|putting| putting.is_done(kv));
-        if let Some((app, entry)) = done.and_then(Putting::entry) {
+        if let Some((app, entry)) = putting.and_then(|putting| putting.entry(kv)) {
             self.put(app, entry);
         }
         self.0

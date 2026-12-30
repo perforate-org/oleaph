@@ -971,9 +971,27 @@ impl Core {
     /// each would come too late for any leader: it costs a signature and a
     /// write each, and holds up what it takes in.
     pub(super) fn catches_up(&self) -> bool {
-        let far = Round::new(self.dag.reach().get().saturating_add(BEHIND));
+        self.is_passed(BEHIND)
+    }
+
+    /// Whether it is so far behind that the blocks it is sent of now are of
+    /// no use to it yet: as [`Core::catches_up`], 32 rounds (`LAGGING`) or
+    /// more.
+    pub(super) fn lags(&self) -> bool {
+        self.is_passed(LAGGING)
+    }
+
+    /// Whether the blocks that wait show that as many members as include one
+    /// honest one are `rounds` or more past those its DAG takes in.
+    fn is_passed(&self, rounds: u64) -> bool {
+        let far = Round::new(self.reach().get().saturating_add(rounds));
         let honest = self.config.tolerance().one_honest();
         self.waiting.authors_from(far).take(honest).count() == honest
+    }
+
+    /// The last round its DAG takes blocks in of ([`Dag::reach`]).
+    pub(super) fn reach(&self) -> Round {
+        self.dag.reach()
     }
 
     /// Whether it keeps up with the rounds the others make, when each

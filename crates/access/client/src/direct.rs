@@ -32,7 +32,7 @@ use oleaph_storage::{
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::Sent;
+use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
@@ -48,7 +48,7 @@ use crate::remote::{
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses};
+use crate::shards::{Error, Shards};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -820,22 +820,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && let Some(shard) = self.one_shard(space, batch.ops().iter().map(KvOp::key))?
             && let Some(write) = self.shards.fast(shard)
         {
-            // Given up on unless it ends otherwise, as when the caller
-            // drops it.
-            let mut finishing = Finishing {
-                shards: self.shards,
-                write,
-                end: Ended::GaveUp,
-            };
-            let sent = fast::send(self.shards, shard, &finishing.write, &batch).await;
-            match self.settle((shard, &finishing.write), &batch, sent).await {
+            let finishing = Finishing::new(self.shards, shard, write);
+            let sent = finishing.send(&batch).await;
+            match self.settle((shard, &finishing), &batch, sent).await {
                 // It changed nothing, and the shard never holds its keys
                 // again: it may go as any write now. Whether the shard
                 // took the writes it names as given up on is not told.
                 Ok(Settled::Elsewhere) => {}
                 Err(Error::Uncertain) => return Err(Error::Uncertain),
                 settled => {
-                    finishing.end = Ended::Applied;
+                    finishing.applied();
                     return settled.map(drop);
                 }
             }
@@ -847,7 +841,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
-        (shard, write): (ShardId, &Witnesses),
+        (shard, write): (ShardId, &Finishing<'_, S>),
         batch: &WriteBatch,
         mut sent: Sent,
     ) -> Result<Settled, Error> {
@@ -875,7 +869,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = fast::settle(self.shards, shard, write, batch).await;
+            sent = write.settle(batch).await;
         }
     }
 
@@ -1443,6 +1437,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
+        let barred = self.shards.paused(space, app);
+        if let Some(until) = call.paused(&barred, self.shards.now()) {
+            return Err(Error::Refused(Abort::Paused(until)));
+        }
         let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
@@ -1726,14 +1724,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if write.given_up() == &GivenUp::default() {
             return Ok(());
         }
-        let mut finishing = Finishing {
-            shards: self.shards,
-            write,
-            end: Ended::GaveUp,
-        };
-        match fast::settle(self.shards, shard, &finishing.write, &WriteBatch::new()).await {
+        let finishing = Finishing::new(self.shards, shard, write);
+        match finishing.settle(&WriteBatch::new()).await {
             Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
-                finishing.end = Ended::Applied;
+                finishing.applied();
                 Ok(())
             }
             Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
@@ -1873,20 +1867,6 @@ type Read = ((ShardId, Version), Option<Vec<u8>>);
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// A write on the fast path under way, which tells the shards how it
-/// ended once it is dropped.
-struct Finishing<'a, S: Shards> {
-    shards: &'a S,
-    write: Witnesses,
-    end: Ended,
-}
-
-impl<S: Shards> Drop for Finishing<'_, S> {
-    fn drop(&mut self) {
-        self.shards.finished(&self.write, self.end);
-    }
-}
 
 /// What became of a write on the fast path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

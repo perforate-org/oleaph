@@ -1,7 +1,7 @@
 import { expect, test } from "nsh/test";
 
 import type { Call, Level } from "./api";
-import { ALL, byDay, duration, gist, nameOf, older, optionsOf, outcomeOf, partsOf, toneOf } from "./calls";
+import { ALL, byDay, duration, factsOf, gist, nameOf, older, optionsOf, outcomeOf, partsOf, toneOf } from "./calls";
 
 const DAY = 86_400_000;
 const NOON = new Date(2026, 11, 28, 12).getTime();
@@ -9,7 +9,7 @@ const NOON = new Date(2026, 11, 28, 12).getTime();
 const line = (number: number, level: Level, text: string) => ({ number, level, text });
 const call = (more: Partial<Call> = {}): Call => ({
   at: NOON, app: "shop", trigger: "http", asked: "/pay", status: 200, rows: null, failed: null, level: "info",
-  request: "r", shard: "3", version: "ab", took: 7, times: 1, nodes: ["1"], printed: 0, lines: [], ...more,
+  request: "r", shard: "3", version: "ab", took: 7, effort: null, times: 1, nodes: ["1"], printed: 0, lines: [], ...more,
 });
 
 test("only what narrows the logs down is asked for", () => {
@@ -34,6 +34,15 @@ test("a call is as bad as the worst of it", () => {
   expect(outcomeOf(call({ status: null, rows: 1 }))).toBe("1 row");
   expect(outcomeOf(call({ status: null, rows: 0 }))).toBe("0 rows");
   expect([call(), call({ app: "@database" })].map(({ app }) => nameOf(app))).toEqual(["shop", "Database"]);
+});
+
+test("what a slow statement did is told by name", () => {
+  const read = { waited: 0, read: 48_210, indexes: [] };
+  expect(factsOf(null)).toEqual([]);
+  expect(factsOf(read)).toEqual([{ label: "Rows read", value: "48,210" }, { label: "Index", value: "None" }]);
+  expect(factsOf({ waited: 20_000, read: 1, indexes: ["ages", "since"] })).toEqual([
+    { label: "Rows read", value: "1" }, { label: "Indexes", value: "ages, since" }, { label: "Waited", value: "20 ms" },
+  ]);
 });
 
 test("lines that were not kept are counted where they were", () => {
