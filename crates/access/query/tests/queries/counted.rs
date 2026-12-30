@@ -1,6 +1,7 @@
 //! What a node counts of the queries that it is asked.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -75,6 +76,16 @@ impl Noting {
         let effort = newest.effort().map(ToString::to_string);
         effort.unwrap_or_else(|| "nothing".to_owned())
     }
+}
+
+#[test]
+fn a_client_that_is_not_let_in_is_told_of_with_the_reason() {
+    let noting = Noting::new();
+    let from = Ipv4Addr::LOCALHOST.into();
+    let why = (State::Protocol, "it speaks no TLS");
+    noting.known().turned_away(HERE, from, why);
+    let said = "login 127.0.0.1: 08P01 protocol_violation: it speaks no TLS";
+    assert_eq!(told(&noting.logs), [said.to_owned()].into());
 }
 
 //= docs/queries.md#see-each-one-that-is-slow-or-fails

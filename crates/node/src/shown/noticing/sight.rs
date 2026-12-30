@@ -107,7 +107,11 @@ fn of_other(
                 APART
             };
             let apart = ahead.unsigned_abs();
-            let side = if ahead < 0 { "behind" } else { "ahead of" };
+            let side = if ahead.is_negative() {
+                "behind"
+            } else {
+                "ahead of"
+            };
             let by = seconds(Duration::from_millis(apart));
             (apart > most).then(|| {
                 let said = format!("the clock of {node} is {by} {side} this node's");
@@ -124,5 +128,20 @@ pub(super) fn seconds(span: Duration) -> String {
     match tenths.checked_rem(10) {
         Some(tenth) if whole < 60 => format!("{whole}.{tenth}s"),
         _ => format!("{whole}s"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::seconds;
+
+    #[test]
+    fn tenths_of_a_second_are_told_for_less_than_a_minute() {
+        let told = |millis| seconds(Duration::from_millis(millis));
+        assert_eq!(told(1), "0.1s");
+        assert_eq!(told(59_900), "59.9s");
+        assert_eq!(told(60_000), "60s");
     }
 }

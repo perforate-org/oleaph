@@ -14,7 +14,7 @@ use oleaph_shard::Shard;
 use oleaph_storage::KvStateOn;
 use tokio::task::JoinSet;
 
-use crate::chores::balance::fare::lacks;
+use crate::chores::balance::fare::{SCARCE, lacks};
 use crate::complaints::complain;
 
 /// How often it is seen to.
@@ -61,7 +61,7 @@ pub(crate) fn make_room(logs: &Arc<Logs>, dir: PathBuf) -> JoinSet<()> {
         rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let _now = rounds.tick().await;
-            let lacking = lacks(&dir);
+            let lacking = lacks(&dir, SCARCE);
             if lacking == 0 {
                 continue;
             }

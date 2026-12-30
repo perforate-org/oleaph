@@ -85,7 +85,7 @@ mod tests {
 
     use tokio::time::Instant;
 
-    use super::{BLOCK, Mutex, PROBE, Probing, Write, overwrite};
+    use super::{BLOCK, EVERY, Mutex, PROBE, Probing, Write, overwrite};
 
     #[tokio::test(start_paused = true)]
     async fn a_write_that_goes_on_counts_for_as_long_as_it_does() {
@@ -99,6 +99,19 @@ mod tests {
         assert_eq!(probing.took(), long);
         *probing.last.lock() = Write::Done(long * 2);
         assert_eq!(probing.took(), long * 2);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_disk_is_written_to_as_long_as_somebody_wants_to_know() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("logs")).unwrap();
+        let _probing = Probing::of(dir.path());
+        // The clock stands still while the write goes on.
+        tokio::time::sleep(EVERY / 2).await;
+        assert_eq!(std::fs::read(dir.path().join(PROBE)).unwrap(), BLOCK);
+        std::fs::remove_file(dir.path().join(PROBE)).unwrap();
+        tokio::time::sleep(EVERY).await;
+        assert_eq!(std::fs::read(dir.path().join(PROBE)).unwrap(), BLOCK);
     }
 
     #[test]

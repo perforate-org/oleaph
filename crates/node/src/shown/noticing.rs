@@ -26,7 +26,7 @@ use self::held::Held;
 use self::sight::{Sight, seconds};
 use self::trouble::Trouble;
 use super::others::Others;
-use crate::chores::balance::fare::Witness;
+use crate::chores::balance::fare::{Witness, free};
 
 /// How often the node looks.
 const EVERY: Duration = Duration::from_secs(1);
@@ -48,7 +48,7 @@ pub fn notice(witness: Arc<Witness>, others: Arc<Others>, journal: Journal) -> J
         loop {
             let now = looks.tick().await;
             let sight = Sight::new(held(&witness), others.reached());
-            let sight = sight.on_disk(witness.free(), probing.took());
+            let sight = sight.on_disk(free(witness.dir()), probing.took());
             for (level, what) in noticed.look(now.saturating_duration_since(start), sight) {
                 journal.note(level, &what);
             }

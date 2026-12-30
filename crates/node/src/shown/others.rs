@@ -189,11 +189,19 @@ fn hear(heard: &Heeded, id: NodeId, (answer, asked): (Option<Steered>, Deadline)
 
 #[cfg(test)]
 mod tests {
-    use oleaph_net::Steered;
+    use std::collections::BTreeMap;
+
+    use oleaph_consensus::NodeId;
+    use oleaph_crypto::NodeSecret;
+    use oleaph_net::{Endpoint, Replicas, Steered, Store};
+    use oleaph_raft::{Member, Settings};
     use oleaph_storage::Deadline;
     use serde_json::json;
+    use tokio::task::JoinSet;
 
-    use super::{Heard, Other, ahead};
+    use super::{Heard, Heeded, Other, Others, Reached, ahead, hear};
+    use crate::args::upkeep::Reserve;
+    use crate::chores::balance::fare::Witness;
 
     const AT: Deadline = Deadline::from_millis(1_798_000_000_000);
 
@@ -234,6 +242,35 @@ mod tests {
         let barred = told(&barred);
         assert_eq!(barred["standing"], "answering");
         assert_eq!(barred["fare"], json!(null));
+    }
+
+    #[tokio::test]
+    async fn each_that_was_asked_is_told_of_by_what_came_of_it() {
+        let member = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let loopback = "127.0.0.1:0".parse().unwrap();
+        let endpoint = Endpoint::bind(loopback, member.secret(), BTreeMap::new()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let located = member.at(endpoint.local_addr().unwrap());
+        let quic = endpoint.transport();
+        let store = Store::open(located, dir.path(), Settings::default(), quic).unwrap();
+        let me = (NodeId::new(1), dir.path(), Reserve::DEFAULT);
+        let others = Others {
+            witness: Witness::new(me, store.inbox(), Replicas::default()).into(),
+            heard: Heeded::default(),
+            _task: JoinSet::new(),
+        };
+        assert!(others.reached().is_empty());
+        let [answers, silent, unasked] = [2, 3, 4].map(NodeId::new);
+        let barred = Steered::Failed("no".to_owned());
+        hear(&others.heard, answers, (Some(barred), AT));
+        hear(&others.heard, silent, (None, AT));
+        let _none = others.heard.lock().insert(unasked, Heard::default());
+        let expected = [
+            (answers, Reached::Answering(0)),
+            (silent, Reached::Silent),
+            (unasked, Reached::Unasked),
+        ];
+        assert_eq!(others.reached(), expected.into());
     }
 
     #[test]

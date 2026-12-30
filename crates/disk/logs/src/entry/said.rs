@@ -100,7 +100,10 @@ mod tests {
         let work = (Trigger::Sql, "SELECT ?");
         let entry = entry(work, Outcome::Rows(1), Lines::NONE);
         assert_eq!(set_in(&entry), "");
-        let entry = entry.after(Effort::reading(9).by(["title"]));
+        assert_eq!(entry.effort(), None);
+        let effort = Effort::reading(9).by(["title"]);
+        let entry = entry.after(effort.clone());
+        assert_eq!(entry.effort(), Some(&effort));
         assert_eq!(set_in(&entry), "    read   9 rows by title\n");
     }
 
