@@ -1,7 +1,7 @@
 //! Where the rows of a query came to in a part of the graph.
 //!
 //! ```text
-//! carried = mark? count u32 ((1 u32(times) | 2 u16(vgp) | 3 | 4) placed)* details afar
+//! carried = mark? count u32 ((1 u32(times) | 2 u32(vgp) | 3 | 4) placed)* details afar
 //! placed  = u32(step) owes? row
 //! owes?   = 0 | 1 u64(vertex)
 //! mark?   = 0 | 1 u64
@@ -113,7 +113,7 @@ impl Standing {
             Self::Done => out.push(DONE),
             Self::Wanting(vgp) => {
                 out.push(WANTING);
-                out.extend_from_slice(&vgp.get().to_le_bytes());
+                vgp.encode(out);
             }
             Self::Whole => out.push(WHOLE),
             Self::Left => out.push(LEFT),
@@ -123,7 +123,7 @@ impl Standing {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             DONE => Ok(Self::Done),
-            WANTING => Ok(Self::Wanting(Vgp::new(reader.read()?))),
+            WANTING => Ok(Self::Wanting(Vgp::decode(reader)?)),
             WHOLE => Ok(Self::Whole),
             LEFT => Ok(Self::Left),
             other => Err(DecodeError::Tag(other)),

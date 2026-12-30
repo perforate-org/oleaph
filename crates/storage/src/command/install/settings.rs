@@ -2,7 +2,7 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Install, Writers};
+use super::{Daemons, Install, Writers};
 use crate::error::Result;
 
 mod allowance;
@@ -16,13 +16,14 @@ pub use destinations::{BadDestination, Destination, Destinations};
 pub use searchable::{BadSearchable, Searchable};
 
 /// Who may write a shard's keys, what a call may use, where its apps
-/// may call out to and whether its replicas index its values: each the
-/// last [`Install`] that set it says, or its default.
+/// may call out to, which daemons may call them and whether its replicas index
+/// its values: each the last [`Install`] that set it says, or its default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     writers: Writers,
     allowance: Allowance,
     destinations: Destinations,
+    daemons: Daemons,
     searchable: Searchable,
 }
 
@@ -42,6 +43,11 @@ impl Settings {
         &self.destinations
     }
 
+    /// The daemons of other spaces that may call the shard's apps.
+    pub(crate) const fn daemons(&self) -> &Daemons {
+        &self.daemons
+    }
+
     /// Whether the shard's replicas index its values for search.
     pub(crate) const fn searchable(&self) -> Searchable {
         self.searchable
@@ -57,6 +63,7 @@ impl Settings {
             Install::Heap(heap) => self.allowance = self.allowance.holding(heap),
             Install::Bodies(bodies) => self.allowance = self.allowance.exchanging(bodies),
             Install::Destinations(destinations) => self.destinations = destinations,
+            Install::Daemons(daemons) => self.daemons = daemons,
             Install::Searchable(searchable) => self.searchable = searchable,
             Install::App { .. }
             | Install::Removal(_)
@@ -88,11 +95,12 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// When the destinations are too many to count.
+    /// When the destinations or the daemons are too many to count.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         self.writers.encode(out);
         self.allowance.encode(out);
         self.destinations.encode(out)?;
+        self.daemons.encode(out)?;
         self.searchable.encode(out);
         Ok(())
     }
@@ -103,6 +111,7 @@ impl Settings {
             writers: Writers::decode(reader)?,
             allowance: Allowance::decode(reader)?,
             destinations: Destinations::decode(reader)?,
+            daemons: Daemons::decode(reader)?,
             searchable: Searchable::decode(reader)?,
         })
     }

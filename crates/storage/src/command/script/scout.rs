@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
-use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster};
+use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Opening, Place, Roster};
 
 use crate::command::script::Holding;
 use crate::command::txn::{KeyRange, ReadSet};
@@ -60,24 +60,69 @@ type Entries = Vec<Entry>;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a call ran before and was refused, or it was not"
+    reason = "a call ran before and was refused, or others were, or none"
 )]
 pub enum Settling {
-    /// The one that holds most of them, while there is room.
+    /// The one that holds most of them, while there is room; without
+    /// neighbors, one of the few open.
     #[default]
     Beside,
-    /// One drawn among those close to that.
+    /// The same, but one of many without neighbors.
+    Apart,
+    /// One drawn among those close to that; one of many without neighbors.
     Around,
 }
 
 impl Settling {
-    /// Where they go when the call runs again, as `abort` refused it.
+    /// How many partitions take the vertices without neighbors at first.
     #[must_use]
-    pub const fn after(self, abort: &Abort) -> Self {
-        if matches!(abort, Abort::Redrawn) {
-            Self::Around
-        } else {
-            self
+    pub const fn opening(self) -> Opening {
+        match self {
+            Self::Beside => Opening::One,
+            Self::Apart | Self::Around => Opening::Many,
+        }
+    }
+
+    /// `place`, near the neighbors, or where else it leads.
+    #[must_use]
+    pub fn settle(self, place: Place) -> Place {
+        match self {
+            Self::Beside | Self::Apart => place,
+            Self::Around => place.around(),
+        }
+    }
+
+    /// Appends it: 0 beside, 1 around or 2 apart.
+    pub fn encode(self, out: &mut Vec<u8>) {
+        out.push(match self {
+            Self::Beside => BESIDE,
+            Self::Around => AROUND,
+            Self::Apart => APART,
+        });
+    }
+
+    /// Takes it off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it is anything else.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            BESIDE => Self::Beside,
+            AROUND => Self::Around,
+            APART => Self::Apart,
+            other => return Err(DecodeError::Tag(other)),
+        })
+    }
+
+    /// Where the vertices of a run go: the first of a call, or one after
+    /// another was `refused`, by where that one's went and why it was.
+    #[must_use]
+    pub const fn after(refused: Option<(Self, &Abort)>) -> Self {
+        match refused {
+            None => Self::Beside,
+            Some((_, Abort::Redrawn)) => Self::Around,
+            Some((settling, _)) => settling,
         }
     }
 }
@@ -354,7 +399,7 @@ impl Scout {
         ReadSet::new(self.values.keys().cloned().collect(), ranges.collect())
     }
 
-    /// Appends `settling u8 (0 beside | 1 around) | count u32 | (key | 0, or 1 | value)* | count u32 | (span |
+    /// Appends the settling, as [`Settling::encode`] writes it, then `count u32 | (key | 0, or 1 | value)* | count u32 | (span |
     /// count u32 | (key | value)*)* | gathered`, the keys in order, each key
     /// and value length prefixed, each span as [`Span::encode`] writes it and
     /// what was read of the graph as [`Gathered::encode`] does.
@@ -363,10 +408,7 @@ impl Scout {
     ///
     /// When it is too large to encode.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        out.push(match self.settling {
-            Settling::Beside => BESIDE,
-            Settling::Around => AROUND,
-        });
+        self.settling.encode(out);
         put_len(out, self.values.len())?;
         for (key, value) in &self.values {
             put_bytes(out, key).map_err(Error::too_large)?;
@@ -398,11 +440,7 @@ impl Scout {
     ///
     /// When it is anything else.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut scout = Self::new(match reader.read::<u8>()? {
-            BESIDE => Settling::Beside,
-            AROUND => Settling::Around,
-            other => return Err(DecodeError::Tag(other)),
-        });
+        let mut scout = Self::new(Settling::decode(reader)?);
         for _ in 0..reader.read::<u32>()? {
             let key = reader.bytes()?.to_vec();
             let value = match reader.read::<u8>()? {
@@ -444,6 +482,8 @@ impl Scout {
 const BESIDE: u8 = 0;
 /// The tag of [`Settling::Around`].
 const AROUND: u8 = 1;
+/// The tag of [`Settling::Apart`].
+const APART: u8 = 2;
 /// The tag of a key that held nothing.
 const NOTHING: u8 = 0;
 /// The tag of a key that held a value.
@@ -808,7 +848,7 @@ mod tests {
             let vertex = GlobalVertexId::new(Vgp::new(vgp), 1.into());
             GraphRead::Labels(vertex)
         };
-        let scouting = |vgps: &[u16]| {
+        let scouting = |vgps: &[u32]| {
             let mut scout = Scout::new(Settling::Around);
             for vgp in vgps {
                 scout.looked(looking(*vgp), Ok(Found::Labels(Vec::new())));
@@ -816,14 +856,14 @@ mod tests {
             scout
         };
         let both = scouting(&[1, 9000]);
-        let at = crate::group::Slot::new(8192).unwrap().start().to_vec();
+        let at = crate::group::beside(Vgp::new(8192)).to_vec();
         let left = held([Span::new("", End::Before(at.clone())).unwrap()]);
         let right = held([Span::new(at, End::Unbounded).unwrap()]);
         assert_eq!(both.within(&left), scouting(&[1]));
         assert_eq!(both.within(&right), scouting(&[9000]));
         assert!(!both.lies_in(&left) && !both.lies_in(&right));
         assert!(scouting(&[1]).lies_in(&left));
-        let listing = |pages: &[(u16, u16)]| {
+        let listing = |pages: &[(u32, u32)]| {
             let mut scout = Scout::default();
             for (first, last) in pages {
                 let page = Roster::new(None, Vgp::new(*first)..=Vgp::new(*last), 9);
@@ -921,11 +961,26 @@ mod tests {
 
     #[test]
     fn a_call_another_came_before_settles_around() {
-        let first = Settling::default();
-        assert_eq!(first.after(&Abort::Reinstalled), Settling::Beside);
-        let again = first.after(&Abort::Redrawn);
+        let after = |settling, abort| Settling::after(Some((settling, &abort)));
+        let first = Settling::after(None);
+        assert_eq!(first, Settling::Beside);
+        assert_eq!(after(first, Abort::Reinstalled), first);
+        let again = after(first, Abort::Redrawn);
         assert_eq!(again, Settling::Around);
-        assert_eq!(again.after(&Abort::Reinstalled), again, "from then on");
+        assert_eq!(after(again, Abort::Reinstalled), again, "from then on");
+    }
+
+    #[test]
+    fn vertices_go_near_their_neighbors_until_the_call_is_refused() {
+        use oleaph_graph::{Opening, Place, Vgp};
+        let [near, close] = [Vgp::new(3), Vgp::new(9)];
+        let place = Place::near([near], close);
+        let settled = |settling: Settling| settling.settle(place.clone());
+        assert_eq!(settled(Settling::Beside), place);
+        assert_eq!(settled(Settling::Apart), place);
+        assert_eq!(settled(Settling::Around), Place::from(close));
+        let opening = [Settling::Beside, Settling::Apart, Settling::Around].map(Settling::opening);
+        assert_eq!(opening, [Opening::One, Opening::Many, Opening::Many]);
     }
 
     #[test]
@@ -948,7 +1003,7 @@ mod tests {
         // No keys or spans, or nothing of the graph.
         let none = || count(0);
         let ungraphed = || [none(), none()].concat();
-        assert_eq!(decoded(&[2]), Err(DecodeError::Tag(2)), "nowhere");
+        assert_eq!(decoded(&[3]), Err(DecodeError::Tag(3)), "nowhere");
         let decoded = |past: &[u8]| decoded(&[&[BESIDE], past].concat());
         let twice = [count(2), key("a"), vec![0], key("a"), vec![0], none()];
         assert_eq!(decoded(&twice.concat()), Err(DecodeError::Invalid));

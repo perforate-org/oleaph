@@ -165,8 +165,9 @@ fn the_engine_an_app_carries_is_within_its_spaces_sizes() {
         within(&with("else", ASKED), least),
         "none of what else it holds"
     );
-    assert!(!within(&app(), least), "the engine has more code");
-    assert!(within(&app(), ASKED.len()));
+    let large = with("oleaph:gql", include_bytes!("../../tests/guest.wasm"));
+    assert!(!within(&large, least), "the engine has more code");
+    assert!(within(&large, large.len()));
 }
 
 #[test]
