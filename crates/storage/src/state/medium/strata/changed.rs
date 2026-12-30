@@ -56,7 +56,8 @@ impl Weigh for Held {
 /// Bytes, and in the two bits past the most a key can take, what it is.
 const LIVE: u64 = 1 << 63;
 const HELD: u64 = 1 << 62;
-const HELD_LIVE: u64 = LIVE | HELD;
+/// Both.
+const HELD_LIVE: u64 = 3 << 62;
 /// The most bytes that fit below the two.
 const MOST: u64 = HELD - 1;
 
@@ -259,6 +260,20 @@ mod tests {
         let rest = high.split_off(b"m");
         assert_eq!(high.from(), None, "nothing is left of it");
         assert_eq!(rest.from(), Some(b"m".as_slice()), "it all went");
+    }
+
+    #[test]
+    fn what_a_refresh_took_is_kept_unless_it_changed_since() {
+        let mut changed = Changed::default();
+        changed.mark(b"a", Held::Nothing);
+        changed.mark(b"b", Held::Nothing);
+        let took = changed.keys.clone();
+        changed.refresh();
+        changed.mark(b"b", Held::Nothing);
+        changed.adopt(took);
+        assert!(changed.has(b"a") && changed.has(b"b"), "{changed:?}");
+        assert!(changed.is_kept(b"a"), "the pages hold it");
+        assert!(!changed.is_kept(b"b"), "but this one as it was");
     }
 
     #[test]
