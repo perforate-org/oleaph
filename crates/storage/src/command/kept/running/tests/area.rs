@@ -370,9 +370,9 @@ fn an_app_of_an_area_rewrites_its_data_step_by_step() {
     let body = "formats map 6e 1 2\nformats once 2\nonce 2 set did it";
     let mut state = changing(&kept, body);
     let [area, _] = areas();
-    let left = |state: &KvState| {
-        let kept = state.installed(&area).unwrap();
-        kept.rewriting(&shop()).is_some()
+    let left = |held: &KvState| {
+        let apps = held.installed(&area).unwrap();
+        apps.rewriting(&shop()).is_some()
     };
     assert!(!left(&state) && moments(&state).is_empty(), "nothing yet");
     done(&mut state, 5, (&area, format_with(body)));
@@ -394,7 +394,7 @@ fn an_app_of_an_area_rewrites_its_data_step_by_step() {
         "what is done once first"
     );
     assert_eq!(fire(&mut state, 9), Outcome::Committed(Version::new(10)));
-    let ends = |state: &KvState| ["n00", "n19"].map(|n| value(state, &format!("a/app/shop/{n}")).0);
+    let ends = |held: &KvState| ["n00", "n19"].map(|n| value(held, &format!("a/app/shop/{n}")).0);
     assert_eq!(ends(&state), [2, 1], "some at a time");
     assert_eq!(fire(&mut state, 11), Outcome::Committed(Version::new(12)));
     assert_eq!(ends(&state), [2, 2]);

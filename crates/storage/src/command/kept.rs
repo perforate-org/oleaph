@@ -1157,10 +1157,8 @@ impl Procedures {
 
     /// The keys the shard holds those of `span` under, keys these apps know.
     pub(crate) fn placed(&self, span: &Span) -> Option<Span> {
-        match &self.area {
-            Some(area) => area.span(span),
-            None => Some(span.clone()),
-        }
+        let area = self.area.as_ref();
+        area.map_or_else(|| Some(span.clone()), |area| area.span(span))
     }
 
     /// `call`, which the shard makes of one of these apps.

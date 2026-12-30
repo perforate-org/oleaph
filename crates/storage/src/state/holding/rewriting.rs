@@ -265,7 +265,7 @@ fn look<'app, M: Medium>(
         let known = entry.map(|(key, value)| Some((procedures.known(&key)?.to_vec(), value)));
         known.transpose()
     });
-    let mut look = Look::over((app, formats, writing), (span.clone(), pace), entries)?;
+    let mut look = Look::over((app, formats, writing), (span, pace), entries)?;
     loop {
         // What a transaction is about to write may be of before.
         let Some(abort) = locks.conflict(&look.reads(procedures), &WriteBatch::new()) else {

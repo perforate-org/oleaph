@@ -1363,7 +1363,7 @@ fn a_replica_tells_what_an_app_of_a_space_has_left_to_rewrite() {
         body: crate::fixture::ANEW.to_vec(),
         format: oleaph_data::Format::FIRST,
     };
-    let _installed = replica.apply(within(anew));
+    let _anew = replica.apply(within(anew));
     assert_eq!(asked(), Left::Some);
 }
 

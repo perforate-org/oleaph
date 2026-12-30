@@ -60,17 +60,14 @@ fn anew(ledger: &Ledger, tenant: Tenant) -> usize {
 
 /// How many heights in `second` it takes until none is to come at once.
 fn heights(ledger: &mut Ledger, second: u64) -> usize {
-    let is_due = |ledger: &Ledger| {
+    for ran_empty in 0..20 {
         let next = ledger.errand(&committee());
-        next.is_some_and(|due| due.millis() <= second.saturating_mul(1000))
-    };
-    let mut ran_empty = 0;
-    while is_due(ledger) {
+        if next.is_none_or(|due| due.millis() > second.saturating_mul(1000)) {
+            return ran_empty;
+        }
         assert!(ran(ledger, second, Vec::new()).is_empty());
-        ran_empty += 1;
-        assert!(ran_empty < 20, "it never ends");
     }
-    ran_empty
+    panic!("it never ends");
 }
 
 //= docs/shared-shards.md#run-apps
@@ -81,7 +78,7 @@ fn the_members_rewrite_what_an_app_of_a_space_keeps() {
     let mut ledger = keeping(Quota::new(1_000_000, 0));
     assert_eq!(ledger.errand(&committee()), None);
     let stored = bytes(&ledger, SHOP);
-    let units = |ledger: &Ledger| tenancy(ledger, SHOP).usage().total();
+    let units = |held: &Ledger| tenancy(held, SHOP).usage().total();
     done(&mut ledger, vec![goes_on(SHOP)]);
     assert_eq!(anew(&ledger, SHOP), 0);
     assert!(ledger.errand(&committee()).is_some());
