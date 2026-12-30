@@ -320,18 +320,19 @@ impl Client {
         }
     }
 
-    /// The fields of the error that `sql` comes to, each after its letter, but
-    /// for those that every error has.
+    /// The fields of what `sql` fails with or has said, each after its letter,
+    /// but for those that every error has.
     pub(super) async fn fields(&mut self, sql: &str) -> Vec<String> {
         self.send(Asks::default().query(sql)).await;
         let mut fields = Vec::new();
         loop {
             let (tag, body) = soon(self.message()).await.unwrap();
             let mut body = Body(&body);
+            let common: &[u8] = if tag == b'E' { b"SVC" } else { b"SC" };
             match tag {
-                b'E' => {
+                b'E' | b'N' => {
                     let all = std::iter::from_fn(|| body.field());
-                    let own = all.filter(|(letter, _)| !b"SVC".contains(letter));
+                    let own = all.filter(|(letter, _)| !common.contains(letter));
                     fields
                         .extend(own.map(|(letter, said)| format!("{} {said}", char::from(letter))));
                 }

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_query::{Broken, Queries, Text, Transaction, Unanswered};
+use oleaph_query::{Broken, Queries, Text, Unanswered};
 use oleaph_sim::Cluster;
 
 use crate::declared::{Asked, over};
@@ -52,7 +52,7 @@ fn nobody_is_told_where_nobody_sees_to_it() {
         let add = "INSERT INTO t VALUES (1) RETURNING pg_notify('a', 'x')";
         asked.sql_fails(add, "nobody").await;
         let queries = Queries::new(cluster);
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         let within = transaction.ask(Text::sql(add), &BTreeMap::new()).await;
         let unheard = matches!(within, Err(Unanswered::Broken(Broken::Unheard)));
         assert!(unheard, "{within:?}");

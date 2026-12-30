@@ -15,9 +15,7 @@ use oleaph_client::Error::Contended;
 use oleaph_client::Shards as _;
 use oleaph_crypto::Principal;
 use oleaph_gql::Parsed;
-use oleaph_query::{
-    Denial, Mistaken, Queries, Text, Transaction, Unanswered, Unfit, Ungranted, Value,
-};
+use oleaph_query::{Denial, Mistaken, Queries, Text, Unanswered, Unfit, Ungranted, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::Deadline;
@@ -237,7 +235,7 @@ fn the_system_tells_of_the_tables_that_one_may_see() {
         };
         let public = queries.by(None);
         let seen = told(public.ask(HERE, Text::sql(columns), &none).await);
-        let mut within = Transaction::new(&public, HERE);
+        let mut within = public.begin(HERE);
         let seen_within = told(within.ask(Text::sql(columns), &none).await);
         assert_eq!(seen_within, seen);
         let all = told(queries.read(HERE, Text::sql(columns), &none).await);
@@ -318,7 +316,7 @@ fn who_may_do_what_goes_by_the_names_of_the_transaction_that_says_so() {
                 "SELECT name FROM patient",
             ),
         ] {
-            let mut within = Transaction::new(&trusted, HERE);
+            let mut within = trusted.begin(HERE);
             for text in made {
                 drop(within.ask(Text::sql(*text), &none).await.unwrap());
             }
@@ -425,6 +423,60 @@ fn the_system_tells_of_a_sequence_with_the_column_that_has_its_numbers() {
 }
 
 #[test]
+fn what_the_system_tells_beside_a_table_is_as_it_is_now() {
+    const THERE: &str = "SELECT k.name FROM kept k JOIN pg_catalog.pg_class c \
+                         ON c.relname = k.name ORDER BY 1";
+    SimRuntime::with_seed(141).block_on(async {
+        let cluster = cluster(141).await;
+        let trusted = Queries::new(&cluster);
+        let does = async |queries: &Queries<'_, Cluster>, text: &str| {
+            drop(queries.sql(HERE, text, &[]).await.unwrap());
+        };
+        for text in [
+            "CREATE TABLE kept (name TEXT)",
+            "CREATE TABLE seen (id INT)",
+            "CREATE TABLE unseen (id INT)",
+            "INSERT INTO kept VALUES ('seen'), ('unseen'), ('newer'), ('nowhere')",
+            "GRANT SELECT ON kept TO PUBLIC",
+            "GRANT SELECT ON seen TO PUBLIC",
+        ] {
+            does(&trusted, text).await;
+        }
+        let ask = async |queries: &Queries<'_, Cluster>, text: &str| {
+            let answer = queries.sql(HERE, text, &[]).await.unwrap();
+            let names = answer.rows().iter().map(|row| told(&row[0]));
+            names.collect::<Vec<_>>()
+        };
+        let anyone = trusted.by(None);
+        assert_eq!(ask(&trusted, THERE).await, ["seen", "unseen"]);
+        assert_eq!(ask(&anyone, THERE).await, ["seen"]);
+        // Nobody who asks here has heard of what is done elsewhere.
+        let elsewhere = Queries::new(&cluster);
+        does(&elsewhere, "CREATE TABLE newer (id INT)").await;
+        assert_eq!(ask(&trusted, THERE).await, ["newer", "seen", "unseen"]);
+        does(&elsewhere, "GRANT SELECT ON newer TO PUBLIC").await;
+        assert_eq!(ask(&anyone, THERE).await, ["newer", "seen"]);
+        let granted = "SELECT k.name FROM kept k JOIN pg_class c ON c.relname = k.name \
+                       WHERE array_length(c.relacl, 1) > 1 ORDER BY 1";
+        assert_eq!(ask(&trusted, granted).await, ["newer", "seen"]);
+        does(&elsewhere, "REVOKE SELECT ON newer FROM PUBLIC").await;
+        assert_eq!(ask(&trusted, granted).await, ["seen"]);
+        assert_eq!(ask(&anyone, THERE).await, ["seen"]);
+        // A change is told the same.
+        does(&elsewhere, "CREATE TABLE newest (id INT)").await;
+        let written = "INSERT INTO kept SELECT relname FROM pg_class WHERE relname = 'newest' \
+                       RETURNING name";
+        assert_eq!(ask(&trusted, written).await, ["newest"]);
+        does(&elsewhere, "GRANT SELECT ON newest TO PUBLIC").await;
+        let gone = "DELETE FROM kept WHERE name IN (SELECT relname FROM pg_class \
+                    WHERE array_length(relacl, 1) > 1) RETURNING name";
+        let mut gone = ask(&trusted, gone).await;
+        gone.sort();
+        assert_eq!(gone, ["newest", "seen"]);
+    });
+}
+
+#[test]
 fn the_system_tells_who_was_granted_what() {
     const WHO: &str = "SELECT grantee, privilege_type FROM information_schema.table_privileges \
                        WHERE table_name = 'note' ORDER BY 1, 2";
@@ -460,7 +512,7 @@ fn the_system_tells_who_was_granted_what() {
 
         let me = someone(1).to_string();
         let grant = format!("GRANT UPDATE ON note WHERE owner = current_user TO \"{me}\"");
-        let mut within = Transaction::new(&trusted, HERE);
+        let mut within = trusted.begin(HERE);
         let _granted = within.ask(Text::sql(grant), &none).await.unwrap();
         let theirs = format!("{me} UPDATE");
         let mut all = own.to_vec();
@@ -471,7 +523,7 @@ fn the_system_tells_who_was_granted_what() {
         assert_eq!(ask(&trusted).await, own, "nobody else does");
         within.commit().await.unwrap();
         assert_eq!(ask(&trusted).await, all);
-        let mut later = Transaction::new(&trusted, HERE);
+        let mut later = trusted.begin(HERE);
         assert_eq!(told(later.ask(Text::sql(WHO), &none).await), all);
 
         assert!(ask(&public).await.is_empty());

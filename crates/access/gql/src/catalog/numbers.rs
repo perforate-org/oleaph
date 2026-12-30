@@ -321,10 +321,12 @@ impl Numbers {
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::EdgeLabel;
+    use lara_graph::{EdgeLabel, NodeLabel};
     use oleaph_codec::{DecodeError, Reader};
+    use oleaph_data::PropertyId;
 
-    use super::{Form, GIVEN, Kind, Name, Numbers, Unnamed, as_named};
+    use super::{Form, GIVEN, Kind, Name, Named, Numbers, Unnamed, as_named};
+    use crate::catalog::Catalog;
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -405,5 +407,108 @@ mod tests {
         for last in [0, 4, 0x8001, 0xFFFC] {
             assert_eq!(read(last), Err(DecodeError::Invalid), "{last}");
         }
+    }
+
+    #[test]
+    fn names_are_given_numbers_from_the_upper_half() {
+        let person = Named::NodeLabel(name("Person"));
+        let city = Named::NodeLabel(name("City"));
+        let knows = Named::EdgeLabel(name("knows"));
+        let age = Named::Property(name("age"));
+        let catalog = Catalog::default()
+            .learn([&person, &city, &knows, &age])
+            .unwrap();
+        assert_eq!(catalog.version(), 1, "one change");
+        assert_eq!(
+            catalog.node_label(&name("Person")).map(NodeLabel::id),
+            Some(0x8000)
+        );
+        assert_eq!(
+            catalog.node_label(&name("City")).map(NodeLabel::id),
+            Some(0x8001)
+        );
+        assert_eq!(
+            catalog.edge_label(&name("knows")).map(EdgeLabel::id),
+            Some(0x8000),
+            "a kind apart"
+        );
+        assert_eq!(
+            catalog.property(&name("age")).map(PropertyId::get),
+            Some(0x8000)
+        );
+        let labels: Vec<_> = catalog.node_labels().collect();
+        assert_eq!(
+            labels,
+            [
+                (NodeLabel::new(0x8000), &name("Person")),
+                (NodeLabel::new(0x8001), &name("City"))
+            ]
+        );
+        let edges: Vec<_> = catalog.edge_labels().collect();
+        assert_eq!(edges, [(EdgeLabel::new(0x8000), &name("knows"))]);
+        assert_eq!(
+            catalog.node_label_name(NodeLabel::new(0x8001)),
+            Some(&name("City"))
+        );
+        assert_eq!(
+            catalog.edge_label_name(EdgeLabel::new(0x8000)),
+            Some(&name("knows"))
+        );
+        assert_eq!(
+            catalog.property_name(PropertyId::new(0x8000)),
+            Some(&name("age"))
+        );
+        assert_eq!(catalog.property_name(PropertyId::new(1)), None);
+        assert_eq!(catalog.learn([&person, &age]), Ok(catalog.clone()));
+    }
+
+    #[test]
+    fn a_programs_number_can_be_called_something() {
+        let follows = Named::EdgeLabel(name("follows"));
+        let catalog = Catalog::default().call(0, &follows).unwrap();
+        assert_eq!(
+            catalog.edge_label(&name("follows")),
+            Some(EdgeLabel::new(0))
+        );
+        assert_eq!(catalog.learn([&follows]), Ok(catalog.clone()), "known");
+        let taken = Err(Unnamed::Taken {
+            number: 0,
+            name: name("follows"),
+        });
+        assert_eq!(catalog.call(1, &follows), taken, "it has a number");
+        let blocks = Named::EdgeLabel(name("blocks"));
+        assert_eq!(catalog.call(0, &blocks), taken, "the number has a name");
+        assert!(catalog.call(0x7FFF, &blocks).is_ok(), "the last to choose");
+        assert_eq!(
+            catalog.call(0x8000, &blocks),
+            Err(Unnamed::Reserved(0x8000))
+        );
+    }
+
+    #[test]
+    fn labels_never_differ_in_case_alone_and_properties_may() {
+        let catalog = Catalog::default()
+            .learn([
+                &Named::NodeLabel(name("Person")),
+                &Named::Property(name("Age")),
+            ])
+            .unwrap();
+        assert_eq!(catalog.node_label(&name("person")), None, "as written");
+        assert_eq!(
+            catalog.learn([&Named::NodeLabel(name("PERSON"))]),
+            Err(Unnamed::Taken {
+                number: 0x8000,
+                name: name("Person"),
+            })
+        );
+        let catalog = catalog.learn([&Named::Property(name("age"))]).unwrap();
+        assert_eq!(
+            catalog.property(&name("age")),
+            Some(PropertyId::new(0x8001))
+        );
+        assert_eq!(
+            catalog.property(&name("Age")),
+            Some(PropertyId::new(0x8000))
+        );
     }
 }

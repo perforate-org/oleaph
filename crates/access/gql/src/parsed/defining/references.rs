@@ -10,7 +10,7 @@ use leaph_sql::schema::{Action as Acted, Checked as When, Constraint, Reference 
 use super::column::has_documents;
 use super::free;
 use super::keys::column;
-use super::{Unmade, name, refused};
+use super::{Unmade, name, plain, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Sorted};
 use crate::catalog::name::Name;
@@ -48,12 +48,13 @@ impl<'c> Referring<'c> {
         let names = names.chain(others.map(Reference::name));
         let conditions = held.into_iter().flat_map(Table::conditions);
         let names = names.chain(conditions.map(Condition::name));
+        let names = names.map(|name| plain(name, catalog));
         Self {
             catalog,
             rows,
             columns,
             keys,
-            taken: names.cloned().collect(),
+            taken: names.collect(),
         }
     }
 
@@ -131,7 +132,7 @@ impl<'c> Referring<'c> {
         let called = if let Some(called) = constraint.name() {
             name(called)?
         } else {
-            let own = self.catalog.called(self.rows);
+            let own = plain(&self.catalog.called(self.rows), self.catalog);
             let parts = [own.as_str(), &written.columns().join("_"), "fkey"];
             free(&parts, |name| self.taken.contains(name))?
         };

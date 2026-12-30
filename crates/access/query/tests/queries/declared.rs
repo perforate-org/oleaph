@@ -13,7 +13,7 @@ mod presets;
 mod references;
 mod renames;
 mod sequences;
-mod together;
+pub(super) mod together;
 mod views;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,9 +30,14 @@ use openraft_rt_sim::SimRuntime;
 use crate::graph::{HERE, MIDDLE, cluster, slot};
 
 /// The two languages, asked by one who knows nothing yet of the names.
-struct Asked<'c>(&'c Cluster);
+pub(super) struct Asked<'c>(&'c Cluster);
 
-impl Asked<'_> {
+impl<'c> Asked<'c> {
+    /// They, of `cluster`.
+    pub(super) const fn of(cluster: &'c Cluster) -> Self {
+        Self(cluster)
+    }
+
     async fn ask(&self, text: Text) -> Result<Vec<Vec<Value>>, Unanswered> {
         let queries = Queries::new(self.0);
         let answer = queries.ask(HERE, text, &BTreeMap::new()).await?;
@@ -40,7 +45,7 @@ impl Asked<'_> {
     }
 
     /// Has `text` in SQL done, which comes to no rows.
-    async fn does(&self, text: &str) {
+    pub(super) async fn does(&self, text: &str) {
         assert_eq!(self.sql(text).await, Vec::<Vec<Value>>::new(), "{text}");
     }
 
@@ -62,7 +67,7 @@ impl Asked<'_> {
     }
 
     /// `text` in SQL comes to nothing, as `why` says.
-    async fn sql_fails(&self, text: &str, why: &str) {
+    pub(super) async fn sql_fails(&self, text: &str, why: &str) {
         self.fails(Text::sql(text), why).await;
     }
 
@@ -85,7 +90,7 @@ fn text(text: &str) -> Value {
 }
 
 /// The texts that `question` comes to, one for each row.
-async fn told(asked: &Asked<'_>, question: &str) -> Vec<String> {
+pub(super) async fn told(asked: &Asked<'_>, question: &str) -> Vec<String> {
     let rows = asked.sql(question).await;
     let texts = rows.iter().map(|row| match &**row {
         [Value::Text(text)] => text.clone(),
@@ -95,7 +100,7 @@ async fn told(asked: &Asked<'_>, question: &str) -> Vec<String> {
 }
 
 /// Runs `test` over a graph that has nothing.
-fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -> F) {
+pub(super) fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Cluster) -> F) {
     SimRuntime::with_seed(seed).block_on(async {
         let cluster = Box::leak(Box::new(cluster(seed).await));
         test(cluster).await;

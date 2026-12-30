@@ -27,8 +27,8 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Script, Shown, Span, Stamp,
-    Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Reads, Script, Shown, Span,
+    Stamp, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -1211,11 +1211,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// Runs `call`, a script of another language, on `space`, on the
-    /// shard that holds its slot or, for a Wasm procedure, the keys it
-    /// declares, as one command: every replica runs it
-    /// as it applies it. Whether it ended well, and what it replied, in
-    /// its interpreter's form.
+    /// Runs `call`, a script of another language, on `space`, on the shard
+    /// that holds its slot or, for a Wasm procedure, the keys it declares, as
+    /// one command: every replica runs it as it applies it. Whether it ended
+    /// well, and what it replied, in its interpreter's form.
     ///
     /// # Errors
     ///
@@ -1237,12 +1236,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let ran = self.run_metered(space, call).await?;
+        let ran = self.run_metered(space, call, Reads::Agreed).await?;
         Ok(ran.into_reply())
     }
 
     /// Runs `call` as [`Direct::run_call`] does: what it replied, and the fuel
-    /// it burned as it came to that.
+    /// it burned. One of an app that only reads a Byzantine fault tolerant
+    /// space is answered as `reads` says: [`Reads::OneNode`] is for a client in
+    /// a node, and any other has the members agree all the same.
     ///
     /// # Errors
     ///
@@ -1251,8 +1252,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<Metered, Error> {
-        let (ran, _at) = self.run_told(space, call).await?;
+        let (ran, _at) = self.run_told(space, call, reads).await?;
         Ok(ran)
     }
 
@@ -1269,7 +1271,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Deadline), Error> {
-        let (ran, at) = self.run_told(space, call).await?;
+        let (ran, at) = self.run_told(space, call, Reads::Agreed).await?;
         if let Some(at) = at {
             return Ok((ran.into_reply(), at));
         }
@@ -1284,6 +1286,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<(Metered, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
@@ -1304,7 +1307,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && call.access() == Access::Read
             && is_told(call)
         {
-            return Ok((self.query(space, call).await?, None));
+            return Ok((self.query(space, call, reads).await?, None));
         }
         let mut pauses = pauses();
         loop {
@@ -1333,7 +1336,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Runs `call` of an app, which only reads, on a Byzantine fault
     /// tolerant shard of `space`: its members agree on a version, and
     /// on what the call replies as of it.
-    async fn query(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Metered, Error> {
+    async fn query(
+        self,
+        space: SpaceId,
+        call: &oleaph_storage::Call,
+        reads: Reads,
+    ) -> Result<Metered, Error> {
         let key = call.home();
         let mut pauses = pauses();
         loop {
@@ -1342,16 +1350,17 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             caught_up_on(self.shards, shard, meets).await;
             // The committee vouches for a state a little later than its
             // members apply it. A replica beside the client tells of the
-            // newest at once, and the members agree on what it is.
+            // newest at once, and the members agree on what it is, or it
+            // answers alone.
             let told = match self.shards.applied(shard).await {
-                Some(newest) => self.replied(&newest, call).await.ok(),
+                Some(newest) => self.replied(&newest, call, reads).await.ok(),
                 None => None,
             };
             let reply = if let Some(reply) = told {
                 reply
             } else {
                 let begun = self.begin(shard, meets).await?;
-                self.replied(&begun, call).await?
+                self.replied(&begun, call, Reads::Agreed).await?
             };
             let error = if let Reply::Applied(Outcome::Called { reply, burned, .. }) = reply {
                 return Ok(Metered::new(reply, burned));
@@ -1373,15 +1382,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     }
 
     /// What the members of the shard `held` agree that `call` of an app, which
-    /// only reads, comes to as of version `at`.
+    /// only reads, comes to as of version `at`, or what the node this client
+    /// runs in says, as `reads` has it.
     async fn replied(
         self,
         (held, at): &(Shard, Version),
         call: &oleaph_storage::Call,
+        reads: Reads,
     ) -> Result<Reply, Error> {
         let query = Query::new(*at, self.shards.now(), call.clone())
             .ok_or_else(|| Error::Failed("the call is no app's".to_owned()))?;
-        self.call(held.id(), Call::Query(Box::new(query))).await
+        let query = Call::Query(Box::new(query));
+        if reads == Reads::OneNode
+            && let Some(reply) = self.shards.alone(held.id(), &query).await
+        {
+            return Ok(reply);
+        }
+        self.call(held.id(), query).await
     }
 
     /// The digest of the body of the version `shown` of an app that the

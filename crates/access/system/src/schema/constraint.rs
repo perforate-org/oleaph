@@ -1,10 +1,10 @@
 //! What the rows of a table keep to.
 
-use oleaph_gql::{Action, Actions, Checked, Value};
+use oleaph_gql::{Action, Actions, Checked, Sharing, Value};
 
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
-use crate::home::{Home, Searched};
+use crate::home::{Placed, Searched};
 use crate::object::Oid;
 use crate::said::{Naming, quoted};
 
@@ -14,7 +14,7 @@ pub(crate) struct Constraint {
     id: Oid,
     name: String,
     /// The table, by its name too.
-    of: (Oid, String),
+    of: (Oid, Placed),
     columns: Vec<Column>,
     /// The index that sees to it, of the other table where it refers to one, if
     /// one does.
@@ -27,12 +27,13 @@ pub(crate) struct Constraint {
 pub(crate) enum Rule {
     /// The columns tell rows apart.
     Primary,
-    /// No two rows have the same in the columns.
-    Unique,
+    /// No two rows have the same in the columns, as an index sees to it that lets so
+    /// many have it.
+    Unique(Sharing),
     /// The columns have the key of a row of another table.
     Refers {
         /// That table, by its name too.
-        to: (Oid, String),
+        to: (Oid, Placed),
         /// The columns there, one for each of the own.
         key: Vec<Column>,
         /// The constraint that has them be a key.
@@ -76,7 +77,7 @@ impl Rule {
     const fn called(&self) -> (char, &'static str) {
         match self {
             Self::Primary => ('p', "PRIMARY KEY"),
-            Self::Unique => ('u', "UNIQUE"),
+            Self::Unique(_) => ('u', "UNIQUE"),
             Self::Refers { .. } => ('f', "FOREIGN KEY"),
             Self::Checks(_) => ('c', "CHECK"),
         }
@@ -88,7 +89,7 @@ impl Constraint {
     /// of the table that is `of`.
     pub(crate) fn new(
         (id, name): (Oid, String),
-        of: (Oid, String),
+        of: (Oid, Placed),
         columns: Vec<Column>,
         (index, rule): (Oid, Rule),
     ) -> Self {
@@ -117,7 +118,7 @@ impl Constraint {
     pub(crate) fn ties(&self, table: Oid) -> bool {
         match &self.rule {
             Rule::Refers { to, .. } => to.0 == table || self.of.0 == table,
-            Rule::Primary | Rule::Unique | Rule::Checks(_) => false,
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => false,
         }
     }
 
@@ -133,7 +134,8 @@ impl Constraint {
         let columns = listed(&self.columns);
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
-            Rule::Unique => format!("UNIQUE ({columns})"),
+            Rule::Unique(Sharing::One | Sharing::Many) => format!("UNIQUE ({columns})"),
+            Rule::Unique(Sharing::Alone) => format!("UNIQUE NULLS NOT DISTINCT ({columns})"),
             Rule::Checks(condition) => match naming {
                 Naming::Whole => format!("CHECK ({})", within(condition)),
                 Naming::Short => format!("CHECK {}", within(condition)),
@@ -145,7 +147,7 @@ impl Constraint {
                 checked,
                 ..
             } => {
-                let table = searched.spoken(Home::Public, &quoted(&to.1));
+                let table = searched.spoken(&to.1);
                 let key = listed(key);
                 let mut said = format!("FOREIGN KEY ({columns}) REFERENCES {table}({key})");
                 let does = [("UPDATE", actions.on_update), ("DELETE", actions.on_delete)];
@@ -168,7 +170,7 @@ impl Constraint {
     fn waits(&self) -> [bool; 2] {
         match self.rule {
             Rule::Refers { checked, .. } => [checked != Checked::Each, checked == Checked::Commit],
-            Rule::Primary | Rule::Unique | Rule::Checks(_) => [false; 2],
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => [false; 2],
         }
     }
 
@@ -182,13 +184,13 @@ impl Constraint {
                 let on = (updated.0, deleted.0, 's');
                 (to.0, Some(numbers(key)), on)
             }
-            Rule::Primary | Rule::Unique | Rule::Checks(_) => (Oid::NONE, None, (' ', ' ', ' ')),
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => (Oid::NONE, None, (' ', ' ', ' ')),
         };
         let [deferrable, deferred] = self.waits();
         [
             ("oid", self.id.cell()),
             ("conname", self.name.as_str().cell()),
-            ("connamespace", Home::Public.oid().cell()),
+            ("connamespace", self.of.1.home().oid().cell()),
             ("contype", self.rule.called().0.cell()),
             ("condeferrable", deferrable.cell()),
             ("condeferred", deferred.cell()),
@@ -217,7 +219,7 @@ impl Constraint {
     fn called(&self, database: &str) -> [(&'static str, Value); 3] {
         [
             ("constraint_catalog", database.cell()),
-            ("constraint_schema", Home::Public.name().cell()),
+            ("constraint_schema", self.of.1.home().name().cell()),
             ("constraint_name", self.name.as_str().cell()),
         ]
     }
@@ -226,8 +228,8 @@ impl Constraint {
     fn place(&self, database: &str) -> impl Iterator<Item = (&'static str, Value)> + use<> {
         self.called(database).into_iter().chain([
             ("table_catalog", database.cell()),
-            ("table_schema", Home::Public.name().cell()),
-            ("table_name", self.of.1.as_str().cell()),
+            ("table_schema", self.of.1.home().name().cell()),
+            ("table_name", self.of.1.name().cell()),
         ])
     }
 
@@ -236,7 +238,11 @@ impl Constraint {
         &self,
         database: &str,
     ) -> impl Iterator<Item = (&'static str, Value)> + use<> {
-        let distinct = (self.rule == Rule::Unique).then_some(YES);
+        let distinct = match self.rule {
+            Rule::Unique(Sharing::One | Sharing::Many) => Some(YES),
+            Rule::Unique(Sharing::Alone) => Some(NO),
+            Rule::Primary | Rule::Refers { .. } | Rule::Checks(_) => None,
+        };
         let place = self.place(database);
         let [deferrable, deferred] = self.waits().map(|waits| if waits { YES } else { NO });
         place.chain([
@@ -268,7 +274,7 @@ impl Constraint {
     ) -> impl Iterator<Item = impl Iterator<Item = (&'static str, Value)>> {
         let (places, columns) = match &self.rule {
             Rule::Refers { by, .. } => (by.places.as_slice(), self.columns.as_slice()),
-            Rule::Primary | Rule::Unique => (&[][..], self.columns.as_slice()),
+            Rule::Primary | Rule::Unique(_) => (&[][..], self.columns.as_slice()),
             Rule::Checks(_) => (&[][..], &[][..]),
         };
         let columns = (1_i32..).zip(columns).enumerate();
@@ -289,7 +295,7 @@ impl Constraint {
     fn about(&self, database: &str) -> ([(&'static str, Value); 6], &[Column]) {
         let (table, columns) = match &self.rule {
             Rule::Refers { to, key, .. } => (&to.1, key),
-            Rule::Primary | Rule::Unique | Rule::Checks(_) => (&self.of.1, &self.columns),
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => (&self.of.1, &self.columns),
         };
         let [catalog, schema, name] = self.called(database);
         let table = [
@@ -297,8 +303,8 @@ impl Constraint {
             schema,
             name,
             ("table_catalog", database.cell()),
-            ("table_schema", Home::Public.name().cell()),
-            ("table_name", table.as_str().cell()),
+            ("table_schema", table.home().name().cell()),
+            ("table_name", table.name().cell()),
         ];
         (table, columns)
     }
@@ -326,7 +332,10 @@ impl Constraint {
     /// Its row of `information_schema.referential_constraints`, if it refers
     /// to another table.
     pub(crate) fn reference(&self, database: &str) -> Option<[(&'static str, Value); 9]> {
-        let Rule::Refers { by, actions, .. } = &self.rule else {
+        let Rule::Refers {
+            to, by, actions, ..
+        } = &self.rule
+        else {
             return None;
         };
         let [catalog, schema, name] = self.called(database);
@@ -335,7 +344,7 @@ impl Constraint {
             schema,
             name,
             ("unique_constraint_catalog", database.cell()),
-            ("unique_constraint_schema", Home::Public.name().cell()),
+            ("unique_constraint_schema", to.1.home().name().cell()),
             ("unique_constraint_name", by.name.as_str().cell()),
             ("match_option", "NONE".cell()),
             ("update_rule", done(actions.on_update).1.cell()),

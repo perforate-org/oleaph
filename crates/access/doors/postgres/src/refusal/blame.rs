@@ -1,11 +1,12 @@
 //! What of a table a refusal is about, as `PostgreSQL` says it: programs read
 //! the names in the fields of an error, and some of them its words.
 
-use leaph_gql::spelling;
-use oleaph_gql::{About, Blamed, Name, Value, Why};
+use oleaph_gql::{About, Blamed, Name, Shown, Value, Why};
 
-/// The schema that every table is in.
-const SCHEMA: &str = "public";
+use crate::value;
+
+/// How many bytes of a value are told of a whole row.
+const MOST: usize = 64;
 
 /// Why something does not go with a table, in words and in fields.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,8 +28,26 @@ impl Blame {
 
     /// That `why` something does not keep to a table, which is `about` that.
     pub(super) fn breach(why: Why, about: &About) -> Self {
+        let detail = match (why, about.part()) {
+            (Why::Unmatched(_), Some(Blamed::Reference(_, to))) => key(about.values())
+                .map(|key| format!("Key {key} is not present in table \"{to}\".")),
+            (Why::Named(_), _) => key(about.values()).zip(about.table()).map(|(key, table)| {
+                format!("Key {key} is still referenced from table \"{table}\".")
+            }),
+            (Why::Null(_) | Why::Unmet(_), _) => {
+                row(about.values()).map(|row| format!("Failing row contains {row}."))
+            }
+            _ => None,
+        };
+        let is_of_one = !about.values().is_empty();
         let said = named(about).and_then(|(table, name)| {
             Some(match (why, about.part()) {
+                (Why::Null(_), _) if !is_of_one => {
+                    format!("column \"{name}\" of relation \"{table}\" contains null values")
+                }
+                (Why::Unmet(_), _) if !is_of_one => format!(
+                    "check constraint \"{name}\" of relation \"{table}\" is violated by some row"
+                ),
                 (Why::Null(_), _) => format!(
                     "null value in column \"{name}\" of relation \"{table}\" violates not-null \
                      constraint"
@@ -47,7 +66,7 @@ impl Blame {
                 _ => return None,
             })
         });
-        Self::new(said, None, about)
+        Self::new(said, detail, about)
     }
 
     fn new(said: Option<String>, detail: Option<String>, about: &About) -> Self {
@@ -56,7 +75,7 @@ impl Blame {
             Blamed::Constraint(name) | Blamed::Reference(name, _) => (b'n', name.to_string()),
         });
         let table = about.table().map(|table| {
-            let schema = (b's', SCHEMA.to_owned());
+            let schema = (b's', about.schema().to_owned());
             [schema, (b't', table.to_string())]
         });
         let detail = detail.map(|detail| (b'D', detail));
@@ -75,16 +94,38 @@ fn named(about: &About) -> Option<(&Name, &Name)> {
     Some((about.table()?, name))
 }
 
-/// `values` as `PostgreSQL` writes those of a key; `None` when there are none,
-/// or one has no text.
-fn key(values: &[(String, Value)]) -> Option<String> {
-    let names: Vec<_> = values.iter().map(|(name, _)| name.as_str()).collect();
-    let texts = values
-        .iter()
-        .map(|(_, value)| spelling::write_on_clock(value));
-    let texts = texts.collect::<Option<Vec<_>>>()?;
+/// `values` as `PostgreSQL` writes those of a key; `None` when there are none.
+fn key(values: &[Shown]) -> Option<String> {
+    let names: Vec<_> = values.iter().map(Shown::name).collect();
+    let texts: Vec<_> = values.iter().map(text).collect();
     let is_any = !names.is_empty();
     is_any.then(|| format!("({})=({})", names.join(", "), texts.join(", ")))
+}
+
+/// `values` as `PostgreSQL` writes those of a whole row; `None` when there are
+/// none.
+fn row(values: &[Shown]) -> Option<String> {
+    let texts = values.iter().map(|value| {
+        let text = text(value);
+        // Whole letters within so many bytes.
+        let starts = text.char_indices().map(|(at, _)| at);
+        let end = starts.take_while(|at| *at <= MOST).last().unwrap_or(0);
+        match text.get(..end) {
+            Some(start) if text.len() > MOST => format!("{start}..."),
+            _ => text,
+        }
+    });
+    let texts: Vec<_> = texts.collect();
+    let is_any = !texts.is_empty();
+    is_any.then(|| format!("({})", texts.join(", ")))
+}
+
+/// What a row has, in words.
+fn text(told: &Shown) -> String {
+    if *told.value() == Value::Null {
+        return "null".to_owned();
+    }
+    value::told(told.column(), told.value())
 }
 
 #[cfg(test)]

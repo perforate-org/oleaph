@@ -1,13 +1,18 @@
 //! What someone asks, as they wrote it.
 
+mod typed;
+
 use std::collections::BTreeMap;
 use std::io;
 
 use super::kept::Key;
 use leaph_gql::Value;
+use leaph_gql::ast::ValueType;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::typed::Types;
 use super::said;
+use crate::catalog::name::Path;
 
 /// The text of a query, and the language it is in.
 ///
@@ -20,12 +25,14 @@ use super::said;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Text {
     language: Language,
-    text: String,
+    words: String,
+    path: Path,
+    types: Types,
 }
 
 impl Key for Text {
     fn length(&self) -> usize {
-        self.text.len()
+        self.words.len()
     }
 }
 
@@ -44,6 +51,10 @@ pub(crate) enum Language {
 const GQL: u8 = 1;
 const SQL: u8 = 2;
 const COUNTED: u8 = 3;
+/// What is added to the language of a text whose names are looked for elsewhere.
+const ELSEWHERE: u8 = 0x80;
+/// The same of one whose parameters have types that are said.
+const TYPED: u8 = 0x40;
 
 impl Text {
     /// `text`, which is GQL.
@@ -51,7 +62,9 @@ impl Text {
     pub fn gql(text: impl Into<String>) -> Self {
         Self {
             language: Language::Gql,
-            text: text.into(),
+            words: text.into(),
+            path: Path::default(),
+            types: Types::default(),
         }
     }
 
@@ -60,7 +73,9 @@ impl Text {
     pub fn sql(text: impl Into<String>) -> Self {
         Self {
             language: Language::Sql,
-            text: text.into(),
+            words: text.into(),
+            path: Path::default(),
+            types: Types::default(),
         }
     }
 
@@ -70,7 +85,52 @@ impl Text {
     pub fn counted(text: impl Into<String>) -> Self {
         Self {
             language: Language::Counted,
-            text: text.into(),
+            words: text.into(),
+            path: Path::default(),
+            types: Types::default(),
+        }
+    }
+
+    /// It, whose names are looked for in the schemas of `path` where they do not
+    /// say theirs: in GQL a name is whole as it is.
+    #[must_use]
+    pub fn within(self, path: Path) -> Self {
+        let path = if self.is_sql() { path } else { self.path };
+        Self { path, ..self }
+    }
+
+    /// It, whose parameter `$1` is of the first of `types`, `$2` of the second and
+    /// so on, where the client says one: in SQL what is asked may go by them. That one
+    /// is a text says nothing.
+    #[must_use]
+    pub fn typed(self, types: impl IntoIterator<Item = Option<ValueType>>) -> Self {
+        let types = if self.is_sql() {
+            Types::new(types)
+        } else {
+            self.types
+        };
+        Self { types, ..self }
+    }
+
+    /// It, whose parameters are of the types of these `values`, unless some are
+    /// said already.
+    #[must_use]
+    pub fn typed_by(self, values: &BTreeMap<String, Value>) -> Self {
+        let types = if self.is_sql() && self.types.is_empty() {
+            Types::of(values)
+        } else {
+            self.types
+        };
+        Self { types, ..self }
+    }
+
+    /// `words` in its language, whose names and parameters are as its own.
+    pub(crate) fn saying(&self, words: impl Into<String>) -> Self {
+        Self {
+            language: self.language,
+            words: words.into(),
+            path: self.path.clone(),
+            types: self.types.clone(),
         }
     }
 
@@ -84,16 +144,28 @@ impl Text {
     }
 
     /// Whether it may ask about the session, as with `version()`: if not, it
-    /// needs no [`USER`](crate::USER), nor what `leaph_sql::Setting` names.
+    /// needs no [`USER`](crate::USER), nor what `leaph_sql::Setting` names: of
+    /// these, that of the schema is where names are looked for, as `search_path`
+    /// says it.
     #[must_use]
     pub fn may_ask_the_session(&self) -> bool {
-        said::asks_the_session(&self.text)
+        self.path != Path::default() || said::asks_the_session(&self.words)
     }
 
     /// It without its language.
     #[must_use]
     pub fn as_str(&self) -> &str {
-        &self.text
+        &self.words
+    }
+
+    /// Where its names are looked for that do not say their schema.
+    pub(crate) const fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The type of the parameter `name`, without its `$`, if that is said.
+    pub(crate) fn type_of(&self, name: &str) -> Option<ValueType> {
+        self.types.get(name)
     }
 
     /// The language.
@@ -101,19 +173,29 @@ impl Text {
         self.language
     }
 
-    /// Appends it: `1 | 2 | 3 u8, bytes(text)`, 1 for GQL, 2 for SQL
-    /// and 3 for SQL whose rows are counted.
+    /// Appends it: `language u8 | text | path | types`, 1 for GQL, 2 for SQL and 3 for
+    /// SQL whose rows are counted. The path is there only when it is not the usual one,
+    /// and 128 is added to the language then. So are the types of its parameters only
+    /// when some are said, and 64 is added.
     ///
     /// # Errors
     ///
     /// When it is too long for its prefix.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        out.push(match self.language {
+        let language = match self.language {
             Language::Gql => GQL,
             Language::Sql => SQL,
             Language::Counted => COUNTED,
-        });
-        put_bytes(out, self.text.as_bytes())
+        };
+        let path = Some(&self.path).filter(|path| **path != Path::default());
+        let types = Some(&self.types).filter(|types| !types.is_empty());
+        let elsewhere = path.map_or(0, |_| ELSEWHERE);
+        out.push(language | elsewhere | types.map_or(0, |_| TYPED));
+        put_bytes(out, self.words.as_bytes())?;
+        if let Some(path) = path {
+            path.encode(out)?;
+        }
+        types.map_or(Ok(()), |types| types.encode(out))
     }
 
     /// Reads what [`Self::encode`] wrote.
@@ -122,17 +204,22 @@ impl Text {
     ///
     /// [`DecodeError`].
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let language = match reader.read::<u8>()? {
-            GQL => Language::Gql,
-            SQL => Language::Sql,
-            COUNTED => Language::Counted,
-            tag => return Err(DecodeError::Tag(tag)),
+        let tag = reader.read::<u8>()?;
+        let make: fn(String) -> Self = match (tag & !(ELSEWHERE | TYPED), tag) {
+            (GQL, GQL) => Self::gql,
+            (SQL, _) => Self::sql,
+            (COUNTED, _) => Self::counted,
+            _ => return Err(DecodeError::Tag(tag)),
         };
         let text = str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
-        Ok(Self {
-            language,
-            text: text.to_owned(),
-        })
+        let mut text = make(text.to_owned());
+        if tag & ELSEWHERE != 0 {
+            text.path = Path::decode(reader)?;
+        }
+        if tag & TYPED != 0 {
+            text.types = Types::decode(reader)?;
+        }
+        Ok(text)
     }
 }
 
@@ -145,15 +232,35 @@ pub fn numbered(values: impl IntoIterator<Item = Value>) -> BTreeMap<String, Val
 
 #[cfg(test)]
 mod tests {
+    use leaph_gql::ast::ValueType;
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::Text;
+    use leaph_gql::Value;
+
+    use super::{Text, numbered};
+    use crate::catalog::name::Path;
 
     #[test]
     fn a_text_comes_back_in_its_language() {
         let sql = Text::sql("SELECT 1");
         assert_ne!(sql, Text::counted("SELECT 1"));
-        for text in [Text::gql("RETURN 1"), sql, Text::sql(""), Text::counted("")] {
+        let within = |text: Text| text.within(Path::of("shop"));
+        assert_ne!(sql, within(sql.clone()));
+        assert_eq!(within(Text::gql("RETURN 1")), Text::gql("RETURN 1"));
+        let typed = |text: Text| text.typed([None, Some(ValueType::Date)]);
+        assert_ne!(sql, typed(sql.clone()));
+        assert_eq!(typed(sql.clone()).type_of("2"), Some(ValueType::Date));
+        assert_eq!(typed(Text::gql("RETURN 1")), Text::gql("RETURN 1"));
+        for text in [
+            Text::gql("RETURN 1"),
+            typed(sql.clone()),
+            typed(within(Text::counted(""))),
+            within(sql.clone()),
+            within(Text::counted("")),
+            sql,
+            Text::sql(""),
+            Text::counted(""),
+        ] {
             let mut bytes = Vec::new();
             text.encode(&mut bytes).unwrap();
             let mut reader = Reader::new(&bytes);
@@ -163,7 +270,31 @@ mod tests {
         }
         let read = |bytes: &[u8]| Text::decode(&mut Reader::new(bytes));
         assert_eq!(read(&[4, 0, 0, 0, 0]), Err(DecodeError::Tag(4)));
+        for tag in [0x81, 0x41] {
+            assert_eq!(read(&[tag, 0, 0, 0, 0]), Err(DecodeError::Tag(tag)));
+        }
         let broken = [1, 1, 0, 0, 0, 255];
         assert_eq!(read(&broken), Err(DecodeError::Invalid), "no UTF-8");
+    }
+
+    #[test]
+    fn the_types_that_are_said_come_before_those_of_the_values() {
+        let values = numbered([Value::Bool(true)]);
+        let sql = || Text::sql("SELECT $1");
+        let of = |text: Text| text.typed_by(&values).type_of("1");
+        assert!(matches!(of(sql()), Some(ValueType::Bool { .. })));
+        assert_eq!(
+            of(sql().typed([Some(ValueType::Date)])),
+            Some(ValueType::Date)
+        );
+        assert_eq!(of(Text::gql("RETURN $1")), None);
+    }
+
+    #[test]
+    fn a_text_whose_path_is_not_the_usual_one_asks_what_it_is() {
+        let plain = Text::sql("SELECT 1");
+        assert!(!plain.may_ask_the_session());
+        assert!(plain.within(Path::of("shop")).may_ask_the_session());
+        assert!(Text::sql("SELECT version()").may_ask_the_session());
     }
 }
