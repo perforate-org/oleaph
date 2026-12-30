@@ -5,7 +5,7 @@
 
 import { forget, keep, recall, SessionKey, Signer } from "@oleaph/signer";
 
-import type { Answer, Apps, GitHub, Linked, Linking, Logs, Overview, Sources, Track, Wish } from "../features/api.ts";
+import type { Answer, Apps, GitHub, Linked, Linking, Logs, Overview, Refused, Sources, Steer, Steering, Track, Wish } from "../features/api.ts";
 
 /** What this browser's key is kept as. */
 const OPERATOR = "operator";
@@ -138,18 +138,26 @@ class Session {
     }
   }
 
-  /** Has the jobs of the repository that `wish` names put versions of its app. */
-  async link(wish: Wish): Promise<Linking> {
+  /** Has the node do at `path` what `wanted` says: what came of it, as `done` tells, or why nothing did. */
+  async #work<T>(path: string, wanted: unknown, done: (answer: unknown) => T): Promise<T | Refused> {
     this.#signer ??= remembered();
     const signer = await this.#signer;
     try {
-      const answer = await signer.fetch("/api/links", { method: "POST", body: JSON.stringify(wish) });
-      return answer.ok
-        ? { state: "linked", linked: (await answer.json()) as Linked }
-        : { state: "refused", why: await reason(answer) };
+      const answer = await signer.fetch(path, { method: "POST", body: JSON.stringify(wanted) });
+      return answer.ok ? done(await answer.json()) : { state: "refused", why: await reason(answer) };
     } catch {
       return { state: "refused", why: "the node did not answer" };
     }
+  }
+
+  /** Has the jobs of the repository that `wish` names put versions of its app. */
+  async link(wish: Wish): Promise<Linking> {
+    return await this.#work("/api/links", wish, (linked) => ({ state: "linked", linked: linked as Linked }));
+  }
+
+  /** Has a version of an app on its way do what `wanted` says. */
+  async steer(wanted: Steer): Promise<Steering> {
+    return await this.#work("/api/rollouts", wanted, () => ({ state: "steered" }));
   }
 
   /** Has the node do `what` with its GitHub App: what it answered, unless it did not. */
@@ -240,6 +248,7 @@ export function createHost(): { call(name: string, data?: unknown): Promise<unkn
     ["history", (space) => session.read<Track>(`/api/history/${encodeURIComponent(String(space))}`)],
     ["apps", (space) => session.read<Apps>(`/api/apps/${encodeURIComponent(String(space))}`)],
     ["link", (wish) => session.link(wish as Wish)],
+    ["steer", (wanted) => session.steer(wanted as Steer)],
     // What the apps of a space logged.
     [
       "logs",
