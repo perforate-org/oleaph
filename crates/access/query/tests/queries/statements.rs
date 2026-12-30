@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::slice::from_ref;
 
 use oleaph_client::Snapshot;
-use oleaph_gql::{Hop, Statement, Way};
+use oleaph_gql::{Catalog, Hop, Statement, Way};
 use oleaph_graph::GlobalVertexId;
 use oleaph_query::{Name, Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -13,7 +13,7 @@ use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
 
 use crate::edits::ask;
-use crate::graph::{HERE, cluster, name};
+use crate::graph::{self, HERE, Node, cluster, name};
 
 /// The rows that `statement` comes to.
 async fn rows(cluster: &Cluster, statement: &Statement) -> Vec<Vec<Value>> {
@@ -128,13 +128,11 @@ fn a_node_goes_near_those_a_program_says() {
     SimRuntime::with_seed(82).block_on(async {
         let cluster = cluster(82).await;
         let none = record([]);
-        let mut nodes = Vec::new();
-        for _ in 0..4 {
-            nodes.push(add(&cluster, &[], &none, &[]).await);
-        }
-        let gone = nodes.pop().unwrap();
+        let nodes = [Node::default(), Node::default()];
+        let nodes = graph::add(&cluster, &Catalog::default(), &nodes, &[]).await;
+        let gone = add(&cluster, &[], &none, &[]).await;
         assert_eq!(count(&cluster, &Statement::remove_node(gone)).await, 1);
-        let [one, two, ..] = nodes.as_slice() else {
+        let [one, two] = nodes.as_slice() else {
             panic!("{nodes:?}")
         };
         assert_ne!(one.vgp(), two.vgp());
@@ -295,9 +293,8 @@ pub(crate) async fn crowd(cluster: &Cluster) -> [GlobalVertexId; 2] {
     let likes = Statement::add_edge([hub, other], &name("LIKES"), &record([]));
     assert_eq!(count(cluster, &likes).await, 1, "both are there");
     let [from, to] = [hub, other].map(|vertex| {
-        let [_, _, high, low, a, b, c, d] = vertex.to_bits().to_be_bytes();
-        let partition = u16::from_be_bytes([high, low]);
-        NodeId::new(partition, u32::from_be_bytes([a, b, c, d]))
+        let [_, _, _, _, number @ ..] = vertex.to_bits().to_be_bytes();
+        NodeId::new(vertex.vgp().get(), u32::from_be_bytes(number))
     });
     let met = EdgeLabel::new(1);
     let more = std::iter::repeat_n((from, to, met), 1 << 15);

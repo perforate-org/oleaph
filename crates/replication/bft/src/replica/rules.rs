@@ -336,12 +336,13 @@ impl Wanted {
         (asker, now): (Asker, Deadline),
         proofs: &Proofs<'_>,
     ) -> Result<Command, Unread> {
-        let vouched = |call: &Call| credence.vouches(kv, call, now);
+        let signed = (asker.principal(), now);
+        let vouched = |call: &Call| credence.takes(kv, call, signed);
         let wanted = match self {
             Self::Garbled => return Err(Unread::Garbled),
             Self::Ruled(rules, command) => {
                 let read = if proofs.is_empty() {
-                    rules.read(kv, (asker.principal(), now), &command)
+                    rules.read(kv, signed, &command)
                 } else {
                     rules.shown(kv, proofs, &command)
                 };
@@ -358,7 +359,7 @@ impl Wanted {
             (Command::Install(install), Asker::Controller(_)) => calls::install(install),
             (Command::Call(call), _) => calls::call(call, asker.principal(), vouched),
             (Command::Ahead(ahead), _) => {
-                let apart = |call: &Call| credence.vouches_apart(kv, call, now);
+                let apart = |call: &Call| credence.vouches_apart(kv, call, signed);
                 calls::ahead(ahead, asker.principal(), apart)
             }
             (other @ (Command::Kv(_) | _), _) => ordinary(other, passing, now),

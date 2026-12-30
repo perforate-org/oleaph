@@ -3465,10 +3465,11 @@ name = "oleaph-graph"
 version = "0.0.1"
 dependencies = [
  "blake3",
+ "bytes",
  "criterion",
  "lara-graph",
+ "leb128fmt",
  "oleaph-codec",
- "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
  "proptest",
@@ -3655,6 +3656,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "oleaph-client",
+ "oleaph-crypto",
  "oleaph-http",
  "oleaph-lua",
  "oleaph-meta",
@@ -3843,6 +3845,7 @@ dependencies = [
  "oleaph-fetch",
  "oleaph-filecoin",
  "oleaph-follow",
+ "oleaph-graph",
  "oleaph-http",
  "oleaph-index",
  "oleaph-infer",

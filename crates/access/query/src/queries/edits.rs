@@ -13,11 +13,11 @@ use oleaph_gql::{
     Value, Writer,
 };
 use oleaph_grants::Grants;
-use oleaph_graph::{GlobalVertexId, Vgp};
+use oleaph_graph::GlobalVertexId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
 use oleaph_storage::Lifetime;
-use oleaph_storage::group::{self, Slot};
+use oleaph_storage::group;
 
 use super::access::Access;
 use super::hand::Hand;
@@ -181,8 +181,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     ) -> Result<Option<Done>, Unanswered> {
         let home = edits.iter().find_map(Edit::heading);
         let once = self.access.asker().delivery();
-        let beside = || Some(Vgp::new(Slot::of(once?.id().bytes()).get()));
-        let home = home.map(GlobalVertexId::vgp).or_else(beside);
+        let home = home.map(GlobalVertexId::vgp);
         let errand = Errand::new(self.access.shards(), space, home, tries);
         let Ok(encoded) = sent::encode(&errand, self.access.asking(), asked) else {
             return Ok(None);

@@ -14,7 +14,7 @@ use oleaph_graph::{
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
 
-fn add(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+fn add(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
     let Applied::Added(vertex) = partitions
         .apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
@@ -85,8 +85,8 @@ fn partitions_come_back_from_their_chunks() {
         panic!("partition 3 takes several chunks")
     };
     let mut astray = second.clone();
-    if let Some(vgp) = astray.get_mut(0..2) {
-        vgp.copy_from_slice(&9_u16.to_le_bytes());
+    if let Some(vgp) = astray.get_mut(0..4) {
+        vgp.copy_from_slice(&9_u32.to_le_bytes());
     }
     let mut partial = Assembly::default();
     assert!(
@@ -97,7 +97,7 @@ fn partitions_come_back_from_their_chunks() {
     // The second chunk without the first, of a partition said to hold
     // more pages than it does, so that the chunk is not its last.
     let mut alone = second.clone();
-    if let Some(count) = alone.get_mut(2..6) {
+    if let Some(count) = alone.get_mut(4..8) {
         let held = u32::from_le_bytes(count.try_into().unwrap());
         count.copy_from_slice(&(held + 16).to_le_bytes());
     }
@@ -110,8 +110,8 @@ fn partitions_come_back_from_their_chunks() {
     );
     // The second chunk's header alone, carrying no page.
     let mut bare = second.clone();
-    bare.truncate(14);
-    if let Some(count) = bare.get_mut(10..14) {
+    bare.truncate(16);
+    if let Some(count) = bare.get_mut(12..16) {
         count.copy_from_slice(&0_u32.to_le_bytes());
     }
     let mut waiting = Assembly::default();
@@ -183,9 +183,9 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     cut.truncate(cut.len() - 1);
     assert!(partial.take(&cut).is_err(), "a chunk cut short");
     assert!(partial.is_idle());
-    // The header's magic, past the 14 bytes of the chunk's own header.
+    // The header's magic, past the 16 bytes of the chunk's own header.
     let mut damaged = chunks.first().unwrap().clone();
-    if let Some(byte) = damaged.get_mut(14) {
+    if let Some(byte) = damaged.get_mut(16) {
         *byte ^= 0xFF;
     }
     assert_eq!(
@@ -194,8 +194,8 @@ fn chunks_out_of_order_or_damaged_are_refused() {
         "a graph that does not open"
     );
     let mut empty = chunks.first().unwrap().clone();
-    empty.truncate(14);
-    if let Some(count) = empty.get_mut(10) {
+    empty.truncate(16);
+    if let Some(count) = empty.get_mut(12) {
         *count = 0;
     }
     assert_eq!(
@@ -212,7 +212,7 @@ fn chunks_out_of_order_or_damaged_are_refused() {
 fn raw(of: u32, first: u32, count: u32) -> Vec<u8> {
     let head = [of, first, count].map(u32::to_le_bytes).concat();
     let pages = vec![0_u8; 4096].repeat(usize::try_from(count).unwrap());
-    [1_u16.to_le_bytes().as_slice(), &head, &pages].concat()
+    [1_u32.to_le_bytes().as_slice(), &head, &pages].concat()
 }
 
 #[test]
@@ -239,10 +239,10 @@ fn a_chunk_of_more_pages_than_its_partition_or_of_another_size_is_refused() {
 /// same as in `from`: only the chunks whose digests differ. How many that
 /// took.
 fn stage(into: &mut Partitions, from: &Partitions) -> usize {
-    let all = (Vgp::new(0), Vgp::new(100));
-    let staged = into.digests(all.0, all.1);
+    let all = Vgp::new(0)..=Vgp::new(100);
+    let staged = into.digests(all.clone());
     let missing: Vec<_> = from
-        .digests(all.0, all.1)
+        .digests(all.clone())
         .into_iter()
         .filter(|chunk| !staged.contains(chunk))
         .collect();
@@ -251,8 +251,8 @@ fn stage(into: &mut Partitions, from: &Partitions) -> usize {
         assert_eq!(into.stage(&chunk), Ok(from_page.vgp()), "staged");
     }
     assert_eq!(
-        into.digests(all.0, all.1),
-        from.digests(all.0, all.1),
+        into.digests(all.clone()),
+        from.digests(all),
         "nothing is missing"
     );
     missing.len()

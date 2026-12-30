@@ -1,10 +1,12 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use hyper::StatusCode;
+use hyper::http::request;
 use oleaph_client::Reply;
+use oleaph_crypto::{Algorithm, Chain, SigningKey};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Allowance, Bodies, Deadline, Editions, TxnId};
+use oleaph_storage::{Allowance, Bodies, Caller, Deadline, Editions, TxnId};
 
 use super::*;
 
@@ -91,6 +93,38 @@ async fn a_handler_gets_bodies_as_long_as_the_space_lets_them_be() {
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     let asked = app.shards.asked.load(Ordering::Relaxed);
     assert_eq!(asked, 1, "how it meets the web stays the same");
+}
+
+/// The call that `app` makes of `request`.
+async fn made(app: &Inside<Known>, request: request::Builder) -> Call {
+    let mut made = None;
+    let run = |call: Call| {
+        made = Some(call);
+        async { Err(Error::Failed("only looked at".to_owned())) }
+    };
+    let _failed = app.ask(request.body(Bytes::new()).unwrap(), run).await;
+    made.unwrap()
+}
+
+#[tokio::test]
+async fn whoever_signs_shows_what_it_reads() {
+    let key = SigningKey::from_seed(Algorithm::Ed25519, [7; 32]);
+    let signer = Signer::new(Chain::direct(key.verifying_key()), key);
+    let whose = Caller::Principal(signer.principal());
+    for face in [Face::Procedures, Face::Handler] {
+        let app = inside(face).signing("market", signer.clone());
+        let read = made(&app, Request::get("/add?key=n")).await;
+        assert!(read.proof().is_some(), "{face:?} {read:?}");
+        assert_eq!(read.caller(), whose, "{face:?}");
+        let asked = Request::get("/add?key=n").header("host", "shop");
+        let traced = made(&app, asked.header("x-trace", "7")).await;
+        let (_, _, _, covered) = traced.proof().unwrap().parts();
+        let trace = ("x-trace".into(), b"7".to_vec());
+        assert_eq!(covered, [trace], "{face:?}: the host is apart");
+        let write = made(&app, Request::post("/add?key=n")).await;
+        assert!(write.proof().is_none(), "{face:?} {write:?}");
+        assert_ne!(write.caller(), whose, "{face:?}");
+    }
 }
 
 #[tokio::test]

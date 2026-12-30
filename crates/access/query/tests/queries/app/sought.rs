@@ -10,7 +10,7 @@ use oleaph_storage::{Call, End, Interpreted, Span, WriteBatch};
 use openraft_rt_sim::SimRuntime;
 
 use super::{ENGINES, app, asked, call, cluster, market};
-use crate::graph::HERE;
+use crate::graph::{HERE, MIDDLE, slot};
 
 /// Queries that indexes answer.
 const SOUGHT: [&str; 4] = [
@@ -90,10 +90,8 @@ async fn emptied(cluster: &Cluster, lie: impl Fn(&[u8]) -> bool) {
     let client = Direct::new(cluster);
     let mut keys = Vec::new();
     // Each is of one of the two shards.
-    for (from, to) in [
-        (&b"\xFF"[..], &b"\xFF\0\x08"[..]),
-        (b"\xFF\0\x08", b"\xFF\xFFY"),
-    ] {
+    let middle = slot(MIDDLE);
+    for (from, to) in [(&b"\xFF"[..], middle.as_slice()), (&middle, b"\xFF\xFFY")] {
         let span = Span::new(from, End::Before(to.to_vec())).unwrap();
         let entries = client.range(HERE, &span).await.unwrap();
         keys.extend(entries.into_iter().map(|(key, _)| key));
@@ -124,7 +122,10 @@ fn an_app_finds_the_newest_edges_of_a_node_by_the_index_beside_it() {
         let cluster = cluster(90, "read-graph").await;
         followed(&cluster).await;
         same(&cluster, BESIDE, |found| found > 0).await;
-        emptied(&cluster, |key| key.get(3..6) == Some(b"\0\0X")).await;
+        emptied(&cluster, |key| {
+            key.starts_with(b"\xFF\xFE") && key.get(6) == Some(&b'X')
+        })
+        .await;
         same(&cluster, BESIDE, |found| found == 0).await;
     });
 }

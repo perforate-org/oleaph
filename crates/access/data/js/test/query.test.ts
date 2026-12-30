@@ -38,7 +38,7 @@ test("bytes lie after their length, however many there are", () => {
 });
 
 test("a node crosses as 64 bits, whichever half is large", () => {
-  for (const node of [NodeId.at(0, 0), NodeId.at(7, 42), NodeId.at(2 ** 16 - 1, 2 ** 32 - 1)]) {
+  for (const node of [NodeId.at(0, 0), NodeId.at(7, 42), NodeId.at(2 ** 21 - 1, 2 ** 32 - 1)]) {
     assert.equal(new Reader(new Writer().node(node).frame).node(), node);
   }
   assert.deepEqual(new Writer().node(NodeId.at(7, 42)).frame, bytes(42, 0, 0, 0, 7, 0, 0, 0));
