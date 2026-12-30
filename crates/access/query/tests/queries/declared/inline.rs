@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use futures_util::future::join_all;
 use oleaph_client::Snapshot;
-use oleaph_query::{Queries, Text, Transaction, Value};
+use oleaph_query::{Queries, Text, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use openraft_rt_sim::SimRuntime;
@@ -82,7 +82,7 @@ fn edges_alike_are_as_many_as_were_added() {
         let each = clients.iter().zip([1, 2, 2]);
         let _all = join_all(each.map(|(client, day)| does(client, meet(day)))).await;
         assert_eq!(met(&queries).await, [5, 5]);
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         for day in [1, 3, 3] {
             let answer = transaction.ask(meet(day), &BTreeMap::new()).await;
             assert!(answer.unwrap().rows().is_empty());
@@ -221,7 +221,7 @@ fn whoever_changes_a_column_saw_what_was_there() {
         let _all = join_all(clients.iter().map(more)).await;
         let rows = asked(&queries, Text::sql("SELECT much FROM item ORDER BY no")).await;
         assert_eq!(rows, [9, 18, 7].map(|much| [Value::Int64(much)]));
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         for (text, much) in [
             ("UPDATE item SET much = 1 WHERE no = 1 RETURNING much", 1),
             (
@@ -276,7 +276,7 @@ fn what_a_transaction_read_before_there_was_a_column_is_not_lost() {
         let queries = Queries::new(cluster);
         let towns = "INSERT (:town {no: 1, high: 5, name: 'x'}), (:town {no: 2, high: 6})";
         does(&queries, Text::gql(towns)).await;
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         for text in [
             Text::gql("MATCH (t:town {no: 1}) SET t.high = 7"),
             Text::gql("MATCH (t:town {no: 2}) SET t.name = 'A'"),

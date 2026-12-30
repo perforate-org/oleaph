@@ -6,6 +6,7 @@ mod comments;
 mod copying;
 mod cursors;
 mod documented;
+mod doing;
 mod enums;
 mod explained;
 mod guarded;
@@ -13,6 +14,7 @@ mod locks;
 mod notices;
 mod numbers;
 mod prepared;
+mod schemas;
 
 use self::client::{Asks, Client, over};
 
@@ -237,9 +239,10 @@ fn a_query_sets_what_the_connection_is_set_to() {
                     "gives [set_config:25 current_schema:25], ( public), SELECT 1, idle",
                 ),
                 (
-                    "SELECT 't'::regclass, current_schema()",
+                    "SELECT 'public.t'::regclass, current_schema()",
                     "gives [regclass:25 current_schema:25], (public.t -), SELECT 1, idle",
                 ),
+                ("SELECT 't'::regclass", "error 42P01, idle"),
                 (
                     "SET TIME ZONE INTERVAL '+00:00' HOUR TO MINUTE",
                     "TimeZone = <+00>-00, SET, idle",
@@ -282,6 +285,86 @@ fn rows_name_rows_of_other_tables() {
                 ),
                 ("ALTER TABLE u DROP CONSTRAINT to_t", "ALTER TABLE, idle"),
                 ("DELETE FROM t WHERE k = 9", "DELETE 1, idle"),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn a_transaction_says_when_it_checks_what_may_wait() {
+    over(145, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                (
+                    "CREATE TABLE u (k INT PRIMARY KEY, t INT, CONSTRAINT to_t \
+                     FOREIGN KEY (t) REFERENCES t (k) DEFERRABLE)",
+                    "CREATE TABLE, idle",
+                ),
+                (
+                    "BEGIN; SET CONSTRAINTS ALL DEFERRED; INSERT INTO u VALUES (1, 9); \
+                     INSERT INTO t VALUES (9, 'x'); SET CONSTRAINTS to_t IMMEDIATE; COMMIT",
+                    "BEGIN, SET CONSTRAINTS, INSERT 0 1, INSERT 0 1, SET CONSTRAINTS, COMMIT, idle",
+                ),
+                (
+                    "BEGIN; SET CONSTRAINTS to_t DEFERRED; INSERT INTO u VALUES (2, 8)",
+                    "BEGIN, SET CONSTRAINTS, INSERT 0 1, within",
+                ),
+                ("SET CONSTRAINTS ALL IMMEDIATE", "error 23503, failed"),
+                ("SET CONSTRAINTS ALL DEFERRED", "error 25P02, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                // Several statements at once are one transaction.
+                (
+                    "SET CONSTRAINTS ALL DEFERRED; INSERT INTO u VALUES (2, 7); \
+                     INSERT INTO t VALUES (7, 'y')",
+                    "SET CONSTRAINTS, INSERT 0 1, INSERT 0 1, idle",
+                ),
+                (
+                    "SET CONSTRAINTS ALL DEFERRED",
+                    "note 25P01, SET CONSTRAINTS, idle",
+                ),
+                ("SET CONSTRAINTS none DEFERRED", "error 42704, idle"),
+                ("SET CONSTRAINTS u_pkey DEFERRED", "error 42809, idle"),
+                (
+                    "BEGIN READ ONLY; SET CONSTRAINTS to_t DEFERRED; COMMIT",
+                    "BEGIN, SET CONSTRAINTS, COMMIT, idle",
+                ),
+                (
+                    "BEGIN READ ONLY; SET CONSTRAINTS none DEFERRED; COMMIT",
+                    "BEGIN, error 42704, failed",
+                ),
+                ("ROLLBACK", "ROLLBACK, idle"),
+                (
+                    "DO $$ BEGIN SET CONSTRAINTS to_t DEFERRED; INSERT INTO u VALUES (3, 6); \
+                     INSERT INTO t VALUES (6, 'z'); ANALYZE t; END $$",
+                    "DO, idle",
+                ),
+            ],
+        )
+        .await;
+    });
+}
+
+#[test]
+fn what_is_stored_needs_no_looking_after() {
+    over(146, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        follow(
+            &mut client,
+            &[
+                ("ANALYZE", "ANALYZE, idle"),
+                ("ANALYZE VERBOSE t (k)", "ANALYZE, idle"),
+                ("ANALYZE none", "error 42P01, idle"),
+                ("VACUUM (ANALYZE, FULL) t", "VACUUM, idle"),
+                ("VACUUM none", "error 42P01, idle"),
+                ("BEGIN; ANALYZE t", "BEGIN, ANALYZE, within"),
+                ("VACUUM", "error 25001, failed"),
+                ("ANALYZE", "error 25P02, failed"),
+                ("ROLLBACK", "ROLLBACK, idle"),
             ],
         )
         .await;
@@ -784,12 +867,12 @@ fn a_column_of_no_known_type_is_told_of_once_a_query_ran() {
         let mut client = Client::of(server).await;
         fill(&mut client).await;
         let asked = |sql: &str| {
-            let asks = Asks::default().parse("", sql, &[20]);
+            let asks = Asks::default().parse("", sql, &[26]);
             asks.bind(("", ""), &[Some("9")]).describe("P")
         };
         let query = asked("SELECT $1 AS a").execute("", 0);
         let told = client.told(query.sync()).await;
-        assert_eq!(told, "parsed, bound, gives [a:20], (9), SELECT 1, idle");
+        assert_eq!(told, "parsed, bound, gives [a:26], (9), SELECT 1, idle");
         // One that changes rows does not run: it may never be asked to.
         let change = asked("UPDATE t SET v = 'new' WHERE k = 1 RETURNING $1 AS a");
         let untouched = "parsed, bound, gives [a:25], idle";
@@ -1110,5 +1193,161 @@ fn moments_are_found_by_the_clocks_of_the_zone_that_is_set() {
             let ask = "SELECT at, at::date AS d FROM z WHERE at = '2026-01-01 03:00Z'";
             come_to(&mut client, &[(ask, told)]).await;
         }
+    });
+}
+
+#[test]
+fn intervals_are_told_in_the_style_that_is_set() {
+    over(147, async |server| {
+        let mut client = Client::of(server).await;
+        let set = client.sql("SET intervalstyle = iso_8601").await;
+        assert_eq!(set, "IntervalStyle = iso_8601, SET, idle");
+        let of = "SELECT v, v::text AS t, 'in ' || v AS c, to_json(v) AS j, ARRAY[v, NULL] AS a, \
+                  now() + v > now() AS l FROM (SELECT INTERVAL '-1 mon 1 day 02:00') AS i (v)";
+        for (to, told) in [
+            (
+                "SHOW IntervalStyle",
+                "(P-1M1DT2H P-1M1DT2H in P-1M1DT2H \"P-1M1DT2H\" {P-1M1DT2H,NULL} f)",
+            ),
+            (
+                "SET IntervalStyle = sql_standard",
+                "(-0-1 +1 +2:00:00 -0-1 +1 +2:00:00 in -0-1 +1 +2:00:00 \"-0-1 +1 +2:00:00\" \
+                 {\"-0-1 +1 +2:00:00\",NULL} f)",
+            ),
+            (
+                "RESET IntervalStyle",
+                "(-1 mons +1 day 02:00:00 -1 mons +1 day 02:00:00 in -1 mons +1 day 02:00:00 \
+                 \"-1 mons +1 day 02:00:00\" {\"-1 mons +1 day 02:00:00\",NULL} f)",
+            ),
+        ] {
+            let _set = client.sql(to).await;
+            come_to(&mut client, &[(of, told)]).await;
+        }
+        let wrong = client.sql("SET IntervalStyle = short").await;
+        assert_eq!(wrong, "error 22023, idle");
+    });
+}
+
+#[test]
+fn a_time_has_as_many_digits_of_a_second_as_its_column() {
+    over(148, async |server| {
+        let mut client = Client::of(server).await;
+        for sql in [
+            "CREATE TABLE z (k INT PRIMARY KEY, at timestamp(3), of time(0) with time zone, \
+             made timestamptz(6) DEFAULT CURRENT_TIMESTAMP(6))",
+            "INSERT INTO z VALUES (1, '2026-01-02 03:04:05.6785', '10:20:30.5+09')",
+            "INSERT INTO z (k, at) SELECT 2, at + interval '700 us' FROM z",
+        ] {
+            let told = client.sql(sql).await;
+            assert!(!told.contains("error"), "{sql}: {told}");
+        }
+        let all = [
+            (
+                "SELECT k, at, of FROM z ORDER BY k",
+                "(1 2026-01-02 03:04:05.679 10:20:31+09), (2 2026-01-02 03:04:05.68 -)",
+            ),
+            // The text is not cut to what the column keeps.
+            (
+                "SELECT k FROM z WHERE at > '2026-01-02 03:04:05.6785' ORDER BY k",
+                "(1), (2)",
+            ),
+            (
+                "SELECT k FROM z WHERE at > '2026-01-02 03:04:05.6792' ORDER BY k",
+                "(2)",
+            ),
+            (
+                "SELECT format_type(atttypid, atttypmod) AS f FROM pg_attribute \
+                 WHERE attrelid = 'z'::regclass AND attnum > 1 ORDER BY attnum",
+                "(timestamp(3) without time zone), (time(0) with time zone), \
+                 (timestamp(6) with time zone)",
+            ),
+            (
+                "SELECT datetime_precision AS d FROM information_schema.columns \
+                 WHERE table_name = 'z' AND column_name IN ('at', 'of') ORDER BY 1",
+                "(0), (3)",
+            ),
+        ];
+        come_to(&mut client, &all).await;
+        let less = client
+            .sql("ALTER TABLE z ALTER COLUMN at TYPE timestamp(1)")
+            .await;
+        assert_eq!(less, "ALTER TABLE, idle");
+        let kept = "(2026-01-02 03:04:05.7), (2026-01-02 03:04:05.7)";
+        come_to(&mut client, &[("SELECT at FROM z ORDER BY k", kept)]).await;
+    });
+}
+
+#[test]
+fn what_is_missing_is_told_of_without_its_quotes() {
+    over(149, async |server| {
+        let mut client = Client::of(server).await;
+        for (sql, said) in [
+            (
+                "SELECT '\"teams\"'::regclass",
+                "relation \"teams\" does not exist",
+            ),
+            (
+                "SELECT '\"x\".\"Teams\"'::regclass",
+                "relation \"x.Teams\" does not exist",
+            ),
+        ] {
+            let fields = client.fields(sql).await;
+            assert!(fields.contains(&format!("M {said}")), "{sql}: {fields:?}");
+        }
+    });
+}
+
+#[test]
+fn a_transaction_follows_another() {
+    over(150, async |server| {
+        let mut client = Client::of(server).await;
+        for (sql, told) in [
+            ("COMMIT AND CHAIN", "error 25P01, idle"),
+            ("ROLLBACK AND CHAIN", "error 25P01, idle"),
+            ("CREATE TABLE z (k INT PRIMARY KEY)", "CREATE TABLE, idle"),
+            ("BEGIN", "BEGIN, within"),
+            ("INSERT INTO z VALUES (1)", "INSERT 0 1, within"),
+            ("COMMIT AND CHAIN", "COMMIT, within"),
+            ("INSERT INTO z VALUES (2)", "INSERT 0 1, within"),
+            ("ROLLBACK AND CHAIN", "ROLLBACK, within"),
+            ("INSERT INTO z VALUES (1)", "error 23505, failed"),
+            ("COMMIT AND CHAIN", "ROLLBACK, within"),
+            ("INSERT INTO z VALUES (3)", "INSERT 0 1, within"),
+            ("END", "COMMIT, idle"),
+            (
+                "SELECT k FROM z ORDER BY k",
+                "gives [k:23], (1), (3), SELECT 2, idle",
+            ),
+            // It may do what the one before it might.
+            ("BEGIN READ ONLY", "BEGIN, within"),
+            ("COMMIT AND CHAIN", "COMMIT, within"),
+            (
+                "SELECT count(*) AS n FROM z",
+                "gives [n:20], (2), SELECT 1, within",
+            ),
+            ("ROLLBACK AND CHAIN", "ROLLBACK, within"),
+            ("INSERT INTO z VALUES (4)", "error 25006, failed"),
+            ("ROLLBACK", "ROLLBACK, idle"),
+        ] {
+            assert_eq!(client.sql(sql).await, told, "{sql}");
+        }
+    });
+}
+
+#[test]
+fn a_parameter_beside_what_may_be_missing_is_a_number() {
+    over(151, async |server| {
+        let mut client = Client::of(server).await;
+        for sql in [
+            "CREATE TABLE z (k INT PRIMARY KEY, n INT)",
+            "INSERT INTO z VALUES (1, NULL)",
+        ] {
+            let told = client.sql(sql).await;
+            assert!(!told.contains("error"), "{sql}: {told}");
+        }
+        let more = "UPDATE z SET n = COALESCE(z.n, 0) + $1 WHERE k = $2 RETURNING n";
+        let asks = Asks::default().run(more, &[Some("7"), Some("1")]).sync();
+        let told = client.told(asks).await;
+        assert!(told.contains("(7)"), "{told}");
     });
 }

@@ -37,7 +37,8 @@ pub(crate) enum Preset {
         /// What it is called.
         called: Name,
     },
-    /// The next number of this, which is there by itself.
+    /// The next number of this, which is there by itself or is that of another
+    /// column.
     Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
@@ -54,7 +55,8 @@ pub enum Filling<'c> {
     Written(&'c Expr, &'c str),
     /// The next number of the column's own.
     Number(Giving),
-    /// The next number of this, which is there by itself.
+    /// The next number of this, which is there by itself or is that of another
+    /// column.
     Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
@@ -230,7 +232,7 @@ impl Preset {
             }
             Self::Next(sequence) => {
                 out.push(3);
-                sequence.encode(out)?;
+                sequence.encode(out);
             }
             Self::Computed(clause) => {
                 out.push(4);

@@ -181,7 +181,8 @@ same members only change their keys.
 - `<per region>` and `<per data center>` limit the seats in one place: a number, `any`, or `faults`
   for as many as the committee survives.
 - The next three say when a member counts as stopped or lagging (50, 8 and 3 unless given).
-- `<split above>` is the size at which shards split, such as `128MiB` (the default).
+- `<split above>` is the size at which shards split, such as `1GiB` (the default). A shard also splits
+  once its graph alone takes more than 128 MiB, as the graph stays in memory.
 - `<key period>` is how long a committee keeps its vote keys, such as `12h` or `7d` (the default).
 
 ### Replacing members automatically

@@ -345,7 +345,10 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         let filled = Box::pin(draft.fill((id, carriers), extent)).await;
         filled.map_err(|broken| self.own.told(broken))?;
         let written = draft.into_written();
-        if catalog.sharing(id) == Some(Sharing::One) {
+        if catalog
+            .sharing(id)
+            .is_some_and(|sharing| sharing != Sharing::Many)
+        {
             // Whether two have the same is seen once all entries are there.
             let _changes = written.changes().map_err(Broken::from)?;
         }

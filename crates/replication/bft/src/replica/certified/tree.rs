@@ -6,7 +6,7 @@ use std::mem;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
-use oleaph_field::{FieldError, Fields, cut as cut_tree, plant, replant, tend};
+use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, tend};
 use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
@@ -119,14 +119,6 @@ impl Touched {
     /// now on, or is gone.
     pub(crate) fn taken(&mut self, id: MessageId, content: Option<Vec<u8>>) {
         let _before = self.taken.insert(id, content);
-    }
-
-    /// `key`'s leaf, which holds `versions` now, however many.
-    pub(crate) fn whole(&mut self, key: Vec<u8>, versions: Option<&History<'_>>) {
-        let digest = versions.map(History::digest);
-        let _before = self
-            .keys
-            .insert(key, digest.map_or(Known::Gone, Known::Digest));
     }
 
     /// Every leaf there is over `kv`, `receipts` and `imports`, but those
@@ -367,10 +359,32 @@ impl StateTree {
             .unwrap_or_default()
     }
 
+    /// The root of the tree over the keys alone.
+    pub(crate) fn whole(&self) -> Option<Digest> {
+        Twig::root(&self.keys(|_, _| false))
+    }
+
     /// The subtree of all its labels from `first` to `last`, if they make
     /// one.
     pub(crate) fn twig(&self, first: &[u8], last: &[u8]) -> Option<Twig> {
         self.tree.twigs((first, last), |_, _| false)?.pop()
+    }
+
+    /// Whether the subtree `twig` is one of its own.
+    pub(crate) fn holds(&self, twig: &Twig) -> bool {
+        self.twig(twig.first(), twig.last()).as_ref() == Some(twig)
+    }
+
+    /// The hashes of the small subtrees it keeps apart among its labels from
+    /// `first` to `last`.
+    pub(crate) fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        self.tree.tips(first, last)
+    }
+
+    /// Whether it is sure to have no label after `before` and before `first`,
+    /// which it has.
+    pub(crate) fn adjoins(&self, before: &[u8], first: &[u8]) -> bool {
+        self.tree.after(before) == Some(first)
     }
 
     /// Makes it the tree of `state`, `receipts` and `imports`, which another
@@ -396,19 +410,19 @@ impl StateTree {
     }
 
     /// Names the files `gathered` in place of the keys they took, once they
-    /// are installed in `kv`, whose tree it is: it holds the same.
+    /// are installed: `now` is what the keys whose tree it is say
+    /// [since](Fielded::since). It holds the same.
     ///
     /// # Errors
     ///
-    /// When a key cannot be read, or they do not hold what `kv` did.
+    /// When a key cannot be read, or they do not hold what the keys did.
     pub(crate) fn replant(
         &mut self,
         gathered: &Gathered,
-        kv: &FieldedState,
+        now: Option<(&Fields, Vec<Written>)>,
     ) -> Result<(), PagedError> {
         let merged = gathered.merged();
-        let fields = kv.fields().ok_or(FieldError::Stale)?;
-        let since = kv.ungathered(Some(merged.bounds()));
+        let (fields, since) = now.ok_or(FieldError::Stale)?;
         Ok(replant(
             &mut self.tree,
             merged,
@@ -803,9 +817,23 @@ impl StateTree {
         let pages = pages.into_iter();
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
-        match kv.fields() {
-            Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
-            None => write(&mut self.tree, &written, oleaph_hands::most()),
+        self.write(&written, kv.fields())
+    }
+
+    /// Brings the leaves `written` names, in order, up to date: `fields` are
+    /// those of the keys it is the tree of.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn write(
+        &mut self,
+        written: &[Written],
+        fields: Option<&Fields>,
+    ) -> Result<(), PagedError> {
+        match fields {
+            Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
+            None => write(&mut self.tree, written, oleaph_hands::most()),
         }
         Ok(())
     }

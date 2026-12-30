@@ -1,8 +1,8 @@
 //! The graph as tables: SQL whose answers are written out.
 
 mod aggregates;
-mod asides;
 mod beside;
+mod changing;
 mod compared;
 mod documents;
 mod drawn;
@@ -12,7 +12,6 @@ mod joins;
 mod kinds;
 mod operators;
 mod recursive;
-mod returned;
 mod spoken;
 mod windows;
 

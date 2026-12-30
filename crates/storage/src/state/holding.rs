@@ -1,7 +1,8 @@
 //! A state's keys as a script that applies to it runs on them, and how
 //! scripts apply: those of operations, and those of another language, on
-//! one shard or across several.
+//! one shard or across several, in one thread or in several at once.
 
+mod lanes;
 mod reading;
 mod rewriting;
 mod setup;
@@ -18,6 +19,7 @@ use oleaph_data::Format;
 use oleaph_graph::Touched;
 use oleaph_logs::Entry as LogEntry;
 
+pub use self::lanes::Notes;
 use self::rewriting::Turn;
 use self::setup::Mark;
 pub use self::trial::{Trials, Tried};

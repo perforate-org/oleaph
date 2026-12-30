@@ -70,6 +70,7 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+pub(crate) use self::near::{Between, Near};
 use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
@@ -84,6 +85,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod near;
 mod olders;
 mod outgoing;
 mod tree;

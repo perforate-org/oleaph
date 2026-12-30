@@ -129,9 +129,9 @@ fn a_sequence_stays_as_long_as_a_column_counts_by_it() {
     // The one that a column has of its own is told to it once more.
     asked.does("CREATE TABLE own (id SERIAL, no BIGINT DEFAULT 5)");
     asked.does("ALTER TABLE own ALTER COLUMN id SET DEFAULT nextval('own_id_seq')");
-    let another = "a default by the sequence that another column has";
-    let default = "ALTER TABLE own ALTER COLUMN no SET DEFAULT nextval('own_id_seq')";
-    asked.sql_fails(default, another);
+    asked.does("ALTER TABLE own ALTER COLUMN no SET DEFAULT nextval('own_id_seq')");
+    asked.changes("INSERT INTO own DEFAULT VALUES");
+    assert_eq!(listed(&asked.sql("SELECT id, no FROM own")), ["1 | 2"]);
     asked.sql_fails(
         "ALTER TABLE own ALTER COLUMN no SET DEFAULT nextval('none')",
         "there is no sequence called none",

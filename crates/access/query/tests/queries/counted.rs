@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use oleaph_client::Snapshot;
 use oleaph_gql::Parsed;
 use oleaph_logs::{Limits, Logs, Owner, Query};
-use oleaph_query::{Known, Queries, Text, Transaction};
+use oleaph_query::{Known, Queries, Text};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_statements::Statements;
 use openraft_rt_sim::SimRuntime;
@@ -79,7 +79,7 @@ fn a_query_is_counted_once_however_it_is_asked() {
             assert_eq!(was.is_err(), failed, "{was:?}");
             and(text, failed);
         }
-        let mut within = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
         for (text, failed) in [(&look, false), (&wrong, true)] {
             assert_eq!(within.ask(text.clone(), &none).await.is_err(), failed);
             and(text, failed);
@@ -105,7 +105,7 @@ fn a_statement_that_fits_no_table_is_counted_before_it_is_asked() {
             .map(|text| Parsed::of(&Text::sql(text)).unwrap());
         assert!(queries.shape(HERE, &fits).await.is_ok());
         assert!(queries.shape(HERE, &wrong).await.is_err());
-        let mut within = Transaction::new(&queries, HERE);
+        let mut within = queries.begin(HERE);
         let own = Text::sql("CREATE TABLE u (k INT)");
         for one in 1..3 {
             assert!(within.shape(&fits).await.is_ok());

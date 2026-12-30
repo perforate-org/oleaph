@@ -10,9 +10,7 @@ use oleaph_client::Error::Contended;
 use oleaph_client::Shards;
 use oleaph_crypto::Principal;
 use oleaph_gql::Memory;
-use oleaph_query::{
-    Answer, Broken, Denial, Fault, Known, Queries, Text, Transaction, Unanswered, Unfit, Value,
-};
+use oleaph_query::{Answer, Broken, Denial, Fault, Known, Queries, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::Delivery;
@@ -145,7 +143,7 @@ fn who_was_granted_nothing_of_the_kind_changes_nothing() {
             Text::gql(read),
         ] {
             let none = BTreeMap::new();
-            let mut transaction = Transaction::new(&theirs, HERE);
+            let mut transaction = theirs.begin(HERE);
             for refused in [
                 theirs.ask(HERE, text.clone(), &none).await,
                 transaction.ask(text.clone(), &none).await,
@@ -203,7 +201,7 @@ fn a_transaction_is_of_whoever_asks() {
         let made = |text| Text::gql(format!("INSERT (:Note {{text: '{text}', owner: '{ada}'}})"));
         let changed = Text::gql("MATCH (n:Note) SET n.text = n.text || '!'");
 
-        let mut transaction = Transaction::new(&theirs, HERE);
+        let mut transaction = theirs.begin(HERE);
         let made_and_told = Text::gql(format!(
             "INSERT (n:Note {{text: 'a', owner: '{ada}'}}) RETURN ELEMENT_ID(n) AS id"
         ));
@@ -220,7 +218,7 @@ fn a_transaction_is_of_whoever_asks() {
         assert_eq!(notes(&cluster).await, ["a!"]);
 
         // What they may do is as it is when all is done.
-        let mut late = Transaction::new(&theirs, HERE);
+        let mut late = theirs.begin(HERE);
         let _late = late.ask(made("b"), &none).await.unwrap();
         let revoked = NOTES[2]
             .replacen("GRANT", "REVOKE", 1)
@@ -229,10 +227,10 @@ fn a_transaction_is_of_whoever_asks() {
         let told = late.commit().await;
         let is_contended = matches!(told, Err(Unanswered::Broken(Broken::Unread(Contended))));
         assert!(is_contended, "{told:?}");
-        let mut anew = Transaction::new(&theirs, HERE);
+        let mut anew = theirs.begin(HERE);
         let refused = anew.ask(made("b"), &none).await;
         assert!(is_forbidden(&refused), "{refused:?}");
-        let mut other = Transaction::new(&theirs, HERE);
+        let mut other = theirs.begin(HERE);
         let _other = other.ask(changed, &none).await.unwrap();
         other.commit().await.unwrap();
         assert_eq!(notes(&cluster).await, ["a!!"]);
@@ -438,7 +436,7 @@ fn numbers_are_for_whoever_may_make_what_has_them() {
         let seen = theirs.sequence(HERE, &["mine", "id"]).await.unwrap();
         assert!(seen.is_some_and(|seen| memory.current(&seen) == Some(2)));
 
-        let mut within = Transaction::new(&theirs, HERE);
+        let mut within = theirs.begin(HERE);
         let next = Text::sql("INSERT INTO mine (a) VALUES ('y') RETURNING id");
         let answer = within.ask(next, &none).await.unwrap();
         memory.keep(answer.recalled());

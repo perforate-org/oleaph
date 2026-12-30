@@ -10,6 +10,7 @@ use leaph_gql_eval::scalar::eval_compare_expr;
 use crate::plan::Beside;
 use crate::row::Row;
 use crate::run::branch::beside as each;
+use crate::run::eval::function::comparable;
 use crate::run::fault::Fault;
 use crate::run::{Broken, is_within_bounds, within_bounds};
 
@@ -27,6 +28,7 @@ struct Keys {
 impl Keys {
     /// `values`; `None` where one is NULL, which is equal to nothing.
     fn of(values: Vec<Value>) -> Option<Self> {
+        let values: Vec<_> = values.into_iter().map(comparable).collect();
         let is_known = !values.contains(&Value::Null);
         is_known.then(|| Self {
             kinds: values.iter().map(kind).collect(),

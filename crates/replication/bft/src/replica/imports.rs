@@ -66,8 +66,8 @@ use super::terms::Terms;
 use crate::view::Time;
 
 /// The most bytes of keys and values the imports of a shard stage at
-/// once, as much as a shard holds before it splits by default.
-pub const STAGED_BYTES: u64 = oleaph_shard::Ceiling::BFT.bytes().get();
+/// once: 128 MiB. What comes in larger is staged a part at a time.
+pub const STAGED_BYTES: u64 = 128 << 20;
 
 /// Which import a step is of: its sender names it, once per shard while
 /// it is open.
