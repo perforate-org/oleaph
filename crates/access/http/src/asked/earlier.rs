@@ -5,6 +5,7 @@ use hyper::{HeaderMap, Method};
 use oleaph_shard::SpaceId;
 
 use super::Visit;
+use super::rates::Tab;
 use crate::Apps;
 use crate::answer::Answer;
 use crate::asked::numbered::called;
@@ -13,10 +14,10 @@ use crate::asked::numbered::called;
 /// `head`, comes to, as [`Visit::sent`] says. When it says that an earlier
 /// version may have what it does not ([`EARLIER`](crate::EARLIER)), and the
 /// request only reads, that is the answer of the last of those that are kept
-/// that has it.
+/// that has it. What they burn is put on `tab`.
 pub(crate) async fn sent<A: Apps>(
     visit: &Visit,
-    (apps, space): (&A, SpaceId),
+    (apps, space, tab): (&A, SpaceId, &Tab),
     head: (&Method, &HeaderMap),
     answer: Answer,
 ) -> Answer {
@@ -31,7 +32,7 @@ pub(crate) async fn sent<A: Apps>(
             let Ok(call) = visit.clone().call(head.0, head.1, Vec::new()) else {
                 break;
             };
-            let earlier = Answer::visited(called(apps, space, call).await);
+            let earlier = Answer::visited(called(apps, (space, call), tab).await);
             if earlier.succeeds() {
                 return visit.sent(apps, space, head, earlier).await;
             }

@@ -26,9 +26,9 @@ use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
 use oleaph_storage::group::beside;
 use oleaph_storage::{
-    Abort, Command, Deadline, Graphing as _, Holding, Interpreted, KvOp, KvStateOn, Leaving,
-    Lifetime, Limit, Medium, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version,
-    View, Window, run_apart,
+    Abort, Command, Deadline, Graphing as _, Holding, KvOp, KvStateOn, Leaving, Lifetime, Limit,
+    Medium, Metered, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version, View,
+    Window, run_apart,
 };
 
 use super::held_apart;
@@ -172,6 +172,7 @@ impl Rehearse {
             Err(Stopped::Full) => return Ok(too_much(MOST_READ, "")),
             Err(Stopped::Medium(error)) => return Err(error),
         };
+        let burned = ran.burned();
         let (reply, writes, asked, stopped) = ran.into_parts();
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
@@ -181,7 +182,7 @@ impl Rehearse {
             Some(abort) => aborted(abort),
             None => Reply::Rehearsed(Box::new(Rehearsed::Ran(Rehearsal {
                 release,
-                reply,
+                came: Metered::new(reply, burned),
                 read: home.read,
                 written: writes
                     .ops()
@@ -214,27 +215,22 @@ pub enum Rehearsed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rehearsal {
     release: Release,
-    reply: Interpreted,
+    came: Metered,
     read: Scout,
     written: Vec<Vec<u8>>,
 }
 
 impl Rehearsal {
-    /// A call of `release` of its app, that replied `reply`,
+    /// A call of `release` of its app, that came to `came`,
     /// read `read` and wrote the keys `written`: for a partition of the
     /// graph it changed, the first of the slot it goes with, and for what
     /// else it leaves on a shard, the key that goes with
     /// ([`Leaving::homes`]).
     #[must_use]
-    pub const fn new(
-        release: Release,
-        reply: Interpreted,
-        read: Scout,
-        written: Vec<Vec<u8>>,
-    ) -> Self {
+    pub const fn new(release: Release, came: Metered, read: Scout, written: Vec<Vec<u8>>) -> Self {
         Self {
             release,
-            reply,
+            came,
             read,
             written,
         }
@@ -252,10 +248,10 @@ impl Rehearsal {
         &self.read
     }
 
-    /// The version of the app that ran, what it replied, and all it read.
+    /// The version of the app that ran, what it came to, and all it read.
     #[must_use]
-    pub fn into_parts(self) -> (Release, Interpreted, Scout) {
-        (self.release, self.reply, self.read)
+    pub fn into_parts(self) -> (Release, Metered, Scout) {
+        (self.release, self.came, self.read)
     }
 }
 
@@ -292,7 +288,8 @@ impl Rehearsed {
                 rehearsal.release.encode(out);
                 let called = Outcome::Called {
                     at: Stamp::new(Version::ZERO, Deadline::ZERO),
-                    reply: rehearsal.reply.clone(),
+                    reply: rehearsal.came.clone().into_reply(),
+                    burned: rehearsal.came.burned(),
                 };
                 called.encode(out)?;
                 rehearsal.read.encode(out).map_err(io::Error::other)?;
@@ -341,7 +338,7 @@ impl Rehearsed {
             LACKS_LISTED => Self::Lacks(Missing::Listed(Roster::decode(reader)?)),
             RAN => {
                 let release = Release::decode(reader)?;
-                let Outcome::Called { reply, .. } = Outcome::decode(reader)? else {
+                let Outcome::Called { reply, burned, .. } = Outcome::decode(reader)? else {
                     return Err(DecodeError::Invalid);
                 };
                 let read = Scout::decode(reader)?;
@@ -349,7 +346,12 @@ impl Rehearsed {
                 for _ in 0..reader.read::<u32>()? {
                     written.push(reader.bytes()?.to_vec());
                 }
-                Self::Ran(Rehearsal::new(release, reply, read, written))
+                Self::Ran(Rehearsal::new(
+                    release,
+                    Metered::new(reply, burned),
+                    read,
+                    written,
+                ))
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -564,7 +566,7 @@ mod tests {
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{
         Abort, Call, Command, Deadline, Delivery, Digest, End, Holding as _, Interpreted, Limit,
-        MessageId, Missing, Outcome, Scout, Span, Version, Window, WriteBatch,
+        MessageId, Metered, Missing, Outcome, Scout, Span, Version, Window, WriteBatch,
     };
 
     use lara_graph::NodeLabel;
@@ -606,9 +608,10 @@ mod tests {
         Reply::Rehearsed(Box::new(Rehearsed::Lacks(missing)))
     }
 
-    fn ran(reply: &str, read: Scout, written: &[&str]) -> Reply {
+    /// It replied `reply`, and burned `burned`.
+    fn ran((reply, burned): (&str, u64), read: Scout, written: &[&str]) -> Reply {
         let written = written.iter().map(|key| key.as_bytes().to_vec()).collect();
-        let reply = Interpreted::Replied(reply.as_bytes().to_vec());
+        let reply = Metered::new(Interpreted::Replied(reply.as_bytes().to_vec()), burned);
         let ran = Rehearsal::new(Digest::component(b"shop").into(), reply, read, written);
         Reply::Rehearsed(Box::new(Rehearsed::Ran(ran)))
     }
@@ -622,7 +625,7 @@ mod tests {
         let copy = ("copy", ["app/shop/a", "app/shop/z"].as_slice());
         assert_eq!(
             rehearsed(&replica, copy, Scout::default()),
-            ran("1", read, &["app/shop/z"])
+            ran(("1", 2), read, &["app/shop/z"])
         );
         let back = ("copy", ["app/shop/z", "app/shop/a"].as_slice());
         assert_eq!(
@@ -634,7 +637,7 @@ mod tests {
         others.read(b"app/shop/z".to_vec(), Some(b"26".to_vec()));
         assert_eq!(
             rehearsed(&replica, back, others.clone()),
-            ran("26", others, &["app/shop/a"])
+            ran(("26", 4), others, &["app/shop/a"])
         );
         assert_eq!(applied(&replica), before, "nothing is written");
     }
@@ -656,7 +659,7 @@ mod tests {
         read.scanned(&own, vec![entry("app/shop/a", "1")]);
         assert_eq!(
             rehearsed(&replica, ("all", &[]), others),
-            ran("126", read, &[])
+            ran(("126", 203), read, &[])
         );
     }
 
@@ -883,7 +886,7 @@ mod tests {
         read.read(b"app/shop/a".to_vec(), Some(b"1".to_vec()));
         assert_eq!(
             at_moment(NOW + 9),
-            ran(&format!("1@{}", NOW + 9), read, &[])
+            ran((&format!("1@{}", NOW + 9), 1), read, &[])
         );
         assert!(matches!(at_moment(0), Reply::Failed(why) if why.contains("clock")));
         let ahead = (Version::new(at.get() + 1), Deadline::from_millis(NOW));

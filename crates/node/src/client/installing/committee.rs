@@ -7,7 +7,7 @@ use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
 use oleaph_rollout::{Pace, Phase, Plan, Rollout, Underway};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{AppName, Edition, Editions, Steer as Told};
+use oleaph_storage::{AppName, Edition, Steer as Told};
 
 use crate::NodeError;
 use crate::args::installation::Steer;
@@ -89,21 +89,12 @@ impl<'a> Committee<'a> {
         Ok(match hindmost(&rollouts) {
             Some((rollout, underway)) => {
                 let version = Edition::of(rollout.version());
-                let versions = (version, before(&kept, version));
+                let versions = (version, Edition::of(rollout.base()));
                 on_its_way(self.app, versions, underway, now())
             }
             None => settled(self.app, live),
         })
     }
-}
-
-/// The version that those get who do not get `version` yet, as a shard that
-/// keeps `kept` has it: that shard may be ahead, and give `version` to
-/// everybody already.
-fn before(kept: &Editions, version: Edition) -> Edition {
-    let live = Edition::of(kept.live());
-    let last = kept.before().first().filter(|_| live == version);
-    last.map_or(live, |last| Edition::of(*last))
 }
 
 /// The last version that set out on any of the shards that have `rollouts`, as
@@ -120,28 +111,17 @@ fn hindmost(rollouts: &[Option<Rollout>]) -> Option<(&Rollout, &Underway)> {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Deadline, Debut, Digest};
+    use oleaph_storage::{Deadline, Digest};
 
     use super::*;
 
     const NOW: Deadline = Deadline::from_millis(5_000);
 
-    #[test]
-    fn the_others_get_the_version_of_before() {
-        let [old, live, new] = [b"old", b"now", b"new"].map(|body| Digest::component(body));
-        let mut kept = Editions::new(old);
-        kept.take(live, Debut::Live);
-        assert_eq!(before(&kept, Edition::of(new)), Edition::of(live));
-        kept.take(new, Debut::Live);
-        assert_eq!(before(&kept, Edition::of(new)), Edition::of(live), "ahead");
-        let first = Editions::new(new);
-        assert_eq!(before(&first, Edition::of(new)), Edition::of(new));
-    }
-
     /// The one of `turn`, `steps` after its first.
     fn at(turn: u64, steps: u8) -> Rollout {
         let underway = Underway::new("5% 1m, 50% 1m".parse().unwrap(), NOW).unwrap();
-        let mut rollout = Rollout::new(turn, Digest::component(b"new"), underway);
+        let versions = (Digest::component(b"new"), Digest::component(b"old"));
+        let mut rollout = Rollout::new(turn, versions, underway);
         for nth in 0..steps {
             assert!(rollout.go_on(nth, NOW).is_ok());
         }

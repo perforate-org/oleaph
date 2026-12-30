@@ -14,10 +14,25 @@ fn digest() -> Digest {
     Digest::component(b"new")
 }
 
+/// The version that it sets out from.
+fn old() -> Digest {
+    Digest::component(b"old")
+}
+
+/// Those of `shards`, where everybody gets `lives`, one on each.
+fn running(mut shards: Scripted, lives: &[Digest]) -> Scripted {
+    let runs = |live: &Digest| Reply::Editions(Box::new(Editions::new(*live)), Left::Nothing);
+    shards.data = Some(Data {
+        kept: Mutex::new(lives.iter().map(runs).collect()),
+        ..Data::default()
+    });
+    shards
+}
+
 /// The version of the number `turn`, at the step `nth`.
 fn at(turn: u64, nth: u8) -> Rollout {
     let underway = Underway::new(plan(), Deadline::ZERO).unwrap();
-    let mut rollout = Rollout::new(turn, digest(), underway);
+    let mut rollout = Rollout::new(turn, (digest(), old()), underway);
     for before in 0..nth {
         assert!(rollout.go_on(before, Deadline::ZERO).is_ok());
     }
@@ -59,6 +74,7 @@ fn a_version_sets_out_on_every_shard_as_one_later_than_any() {
     let begin = Steer::Begin {
         turn: 8,
         digest: digest(),
+        base: old(),
         plan: plan(),
     };
     let replies = vec![
@@ -70,7 +86,9 @@ fn a_version_sets_out_on_every_shard_as_one_later_than_any() {
         has(Some(at(7, 1))),
         applied(),
     ];
-    let shards = committees(&[[1, 2].as_slice(); 4], replies);
+    let shards = committees(&[[1, 2].as_slice(); 5], replies);
+    // One gave the last one to everybody, and the other not yet.
+    let shards = running(shards, &[digest(), old()]);
     let turn = Controller::new(&shards)
         .begin(SpaceId::DEFAULT, &shop(), (digest(), plan()))
         .now_or_never()
@@ -82,7 +100,7 @@ fn a_version_sets_out_on_every_shard_as_one_later_than_any() {
 
 #[test]
 fn the_first_version_of_a_space_that_is_not_there_does_not_set_out() {
-    let shards = committees(&[&[], &[1]], vec![has(None), applied()]);
+    let shards = committees(&[&[], &[1]], Vec::new());
     let turn = Controller::new(&shards)
         .begin(SpaceId::DEFAULT, &shop(), (digest(), plan()))
         .now_or_never()

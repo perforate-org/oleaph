@@ -7,8 +7,8 @@ use std::time::Duration;
 use oleaph_procedure::{
     Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired,
     GraphMut, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures,
-    Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, SubGraph,
-    Timer, Upload, Volume, Voucher, When, log,
+    Property, Queue, Raw, Refusal, Reply, Request, RequestLimit, Returned, Scope, Set, Setup,
+    Shared, SubGraph, Timer, Upload, Volume, Voucher, When, log,
 };
 
 struct Guest;
@@ -150,6 +150,11 @@ impl Procedures for Guest {
             }
             Ok(())
         }))
+    }
+
+    fn limits() -> Vec<RequestLimit> {
+        let minute = Duration::from_secs(60);
+        vec![RequestLimit::per_address("/hammered", 1, minute)]
     }
 
     fn migrations() -> Migrations {
@@ -679,7 +684,11 @@ impl Procedures for Guest {
                 let within = call.text(3).ok().and_then(|text| text.parse().ok());
                 let within = within.map(core::time::Duration::from_millis);
                 let mut update = call.update();
-                replied(update.call_daemon(&daemon, request, within).map(|()| b"asked".to_vec()))
+                replied(
+                    update
+                        .call_daemon(&daemon, request, within)
+                        .map(|()| b"asked".to_vec()),
+                )
             }
             // Sends the procedure named by the second argument of the app
             // named by the first, on the call's prefixes, the rest of the

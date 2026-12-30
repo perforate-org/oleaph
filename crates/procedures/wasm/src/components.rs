@@ -7,8 +7,9 @@ mod parted;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use oleaph_rates::Rules;
 use oleaph_storage::{Digest, Readiness};
 use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Engine, Module};
@@ -117,6 +118,8 @@ struct Apart {
 pub(crate) struct Linked {
     procedures: Option<Procedural>,
     web: Option<ProxyPre<Visitor>>,
+    /// How often each may ask it for something, once it said that.
+    limits: Arc<OnceLock<Rules>>,
     /// The bytes of its own compiled code.
     image: usize,
 }
@@ -135,6 +138,11 @@ impl Linked {
     /// Its procedures, if it exports them.
     pub(crate) const fn procedures(&self) -> Option<&Procedural> {
         self.procedures.as_ref()
+    }
+
+    /// How often each may ask it for something: empty until it said that.
+    pub(crate) fn limits(&self) -> &OnceLock<Rules> {
+        &self.limits
     }
 
     /// Its HTTP handler, if it exports one.
@@ -210,6 +218,7 @@ impl Linkers {
             (procedures, web) => Ok(Linked {
                 procedures: procedures.ok(),
                 web: web.ok(),
+                limits: Arc::default(),
                 image: bytes(component.image_range()),
             }),
         }

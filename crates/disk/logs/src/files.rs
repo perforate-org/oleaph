@@ -74,7 +74,7 @@ pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
         let id = space.file_name().to_str().and_then(|id| id.parse().ok());
         let Some(id) = id else { continue };
         let apps = listed(&space.path())?.into_iter();
-        owners.extend(apps.filter_map(|app| Owner::new(id, app.file_name().to_str()?)));
+        owners.extend(apps.filter_map(|app| Owner::within(id, app.file_name().to_str()?)));
     }
     Ok(owners)
 }

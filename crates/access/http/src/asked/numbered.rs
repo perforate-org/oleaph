@@ -7,17 +7,20 @@ use oleaph_logs::{Moment, RequestId};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Call, Deadline, Interpreted};
 
+use super::rates::Tab;
 use crate::Apps;
 
 /// What `call` of an app of `space` came to, and the number of the request it
-/// was made for, as [`numbered`] gives it.
+/// was made for, as [`numbered`] gives it. What it burned is put on `tab`.
 pub(crate) async fn called(
     apps: &impl Apps,
-    space: SpaceId,
-    call: Call,
+    (space, call): (SpaceId, Call),
+    tab: &Tab,
 ) -> (Option<RequestId>, Result<Interpreted, Error>) {
     let call = numbered(call, apps.now());
-    (call.request(), apps.call(space, call).await)
+    let request = call.request();
+    let ran = apps.call(space, call).await;
+    (request, ran.map(|ran| tab.put(ran)))
 }
 
 /// `call`, made for a request that came in at `now`. When it has no number of
