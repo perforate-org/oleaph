@@ -2,7 +2,7 @@ import { expect, test } from "nsh/test";
 
 import type { Bft, Cft } from "./api";
 import { bft, raft, seen, shard } from "./fakes";
-import { counted, healthOfAll, isRegistryStuck, sized, spacesOf } from "./spaces";
+import { counted, healthOfAll, isRegistryStuck, keepsApps, sized, spacesOf } from "./spaces";
 
 test("a space is told of by its name, and by its id where the node has no registry", () => {
   const cluster = {
@@ -29,6 +29,20 @@ test("a space is as well as its worst shard", () => {
   expect(word(raft(), raft({ leader: null, role: "candidate" }))).toBe("Partly stopped");
   expect(word(bft())).toBe("Running");
   expect(word(bft(), bft({ standing: "behind" }))).toBe("Catching up");
+});
+
+test("the apps of a space are known where its registry is, or its own shards", () => {
+  const cluster = {
+    spaces: [
+      { id: "1", name: "a", assurance: "cft" as const },
+      { id: "2", name: "b", assurance: "bft" as const },
+    ],
+    shards: [],
+  };
+  const known = seen([], { cluster });
+  expect(spacesOf(known).map((space) => keepsApps(known, space))).toEqual([true, false]);
+  const alone = seen([shard("4", "1", raft()), shard("7", "2", bft())]);
+  expect(spacesOf(alone).map((space) => keepsApps(alone, space))).toEqual([false, true]);
 });
 
 test("the registry is no space's, and is told of on its own", () => {
