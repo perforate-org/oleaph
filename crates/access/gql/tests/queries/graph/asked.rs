@@ -66,9 +66,14 @@ impl Asked {
 
     /// The same where its parameters are `given`.
     pub(crate) fn explained_for(&self, text: &str, given: &BTreeMap<String, Value>) -> String {
-        let parsed = Parsed::sql(text).unwrap();
+        self.explained_as(&Text::sql(text), given)
+    }
+
+    /// What `text` does, as it is explained where its parameters are `given`.
+    pub(crate) fn explained_as(&self, text: &Text, given: &BTreeMap<String, Value>) -> String {
+        let parsed = Parsed::of(text).unwrap();
         let explained = Explained::of(&parsed, self.0.catalog(), given);
-        let explained = explained.unwrap_or_else(|error| panic!("{text}: {error}"));
+        let explained = explained.unwrap_or_else(|error| panic!("{text:?}: {error}"));
         explained.to_string()
     }
 

@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hyper::body::Bytes;
 use hyper::header::AUTHORIZATION;
 use hyper::{Method, Request, Response, StatusCode};
+use oleaph_data::Format;
 use oleaph_deploy::{
     Built, Deployed, Destination, Families, FileName, Misplaced, Unbuilt, Version, deploy,
 };
@@ -19,7 +20,7 @@ use oleaph_jobs::{Ask, Contents, Errand, Machine, PublisherId, Right};
 use oleaph_meta::{Consignment, SpaceName, stand_in};
 use oleaph_objects::ObjectKey;
 use oleaph_rollout::Plan;
-use oleaph_storage::{AppName, Digest, Edition, Editions, Lacked};
+use oleaph_storage::{AppName, Debut, Digest, Edition, Editions, Lacked};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Mutex;
@@ -161,28 +162,58 @@ struct Lacking {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
     right: Right,
-    plan: Option<Plan>,
+    spread: Spread,
+}
+
+/// How a version that goes live comes to everybody.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Spread {
+    /// At once.
+    #[default]
+    AtOnce,
+    /// By these steps: some people get it first.
+    Gradually(Plan),
+    /// At once, also when it cannot write this format, which the app wrote until
+    /// now: none of before could run again.
+    Leaving(Format),
 }
 
 impl From<Right> for Wanted {
     /// As `right` says, for everybody at once.
     fn from(right: Right) -> Self {
-        Self { right, plan: None }
+        Self {
+            right,
+            spread: Spread::AtOnce,
+        }
     }
 }
 
 impl Wanted {
-    /// Live, by the steps of `plan`: some people get it before everybody does.
+    /// Live, as `spread` says.
     #[must_use]
-    pub const fn by(plan: Plan) -> Self {
+    pub const fn live(spread: Spread) -> Self {
         Self {
             right: Right::Live,
-            plan: Some(plan),
+            spread,
         }
     }
 
-    fn into_parts(self) -> (Right, Option<Plan>) {
-        (self.right, self.plan)
+    /// How a version that `wish` is for comes there: `None` when it is for none.
+    fn debut(&self, wish: &Wish) -> Option<Debut> {
+        let debut = wish.debut()?;
+        Some(match self.spread {
+            Spread::Leaving(format) => Debut::Leaving(format),
+            Spread::AtOnce | Spread::Gradually(_) => debut,
+        })
+    }
+
+    /// The steps by which it goes live, if it does by some.
+    fn plan(&self) -> Option<Plan> {
+        match &self.spread {
+            Spread::Gradually(plan) => Some(plan.clone()),
+            Spread::AtOnce | Spread::Leaving(_) => None,
+        }
     }
 }
 
@@ -227,7 +258,7 @@ impl<W: Line> Courier<W> {
     /// When the node has no such publisher, or it is not for that, or `built`
     /// changed.
     pub async fn ask(&self, built: &Built, app: &AppName, wanted: Wanted) -> Result<Ask, Unsent> {
-        Ok(self.parcel(built, app, wanted).await?.0.ask(self.id))
+        Ok(self.parcel(built, app, &wanted).await?.0.ask(self.id))
     }
 
     /// All that the job asks for to remove what stands in for the publisher's
@@ -261,9 +292,9 @@ impl<W: Line> Courier<W> {
         (app, wanted): (&AppName, Wanted),
         pass: Pass,
     ) -> Result<Deployed, Unsent> {
-        let (wish, list) = self.parcel(built, app, wanted).await?;
+        let (wish, list) = self.parcel(built, app, &wanted).await?;
         let right = wish.right;
-        let debut = wish.debut().ok_or(Unsent::Unread(NODE))?;
+        let debut = wanted.debut(&wish).ok_or(Unsent::Unread(NODE))?;
         let delivery = self.delivery(wish, list, pass);
         let to = match right {
             Right::PullRequest(number) => {
@@ -290,7 +321,7 @@ impl<W: Line> Courier<W> {
         &self,
         built: &Built,
         app: &AppName,
-        wanted: Wanted,
+        wanted: &Wanted,
     ) -> Result<(Wish, Vec<u8>), Unsent> {
         let request = request(Method::GET, &self.at, None, Bytes::new())?;
         let stands: Standing = told(NODE, self.line.send(request).await)?;
@@ -303,13 +334,12 @@ impl<W: Line> Courier<W> {
         let list = built.list()?;
         let body = built.digest()?;
         let body = body.bytes().try_into().map_err(|_| Unsent::Unread(NODE))?;
-        let (right, plan) = wanted.into_parts();
         let wish = Wish {
-            right,
+            right: wanted.right,
             turn: stands.turn,
             contents: Contents::new(body, Sha256::digest(&list).into()),
             // The first version has none before it that the others could get.
-            plan: plan.filter(|_| stands.turn > 0),
+            plan: wanted.plan().filter(|_| stands.turn > 0),
         };
         Ok((wish, list))
     }

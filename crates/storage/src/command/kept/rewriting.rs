@@ -14,7 +14,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::Format;
 
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::span::{End, Span, Spans};
 
 /// How many values the app is given at first.

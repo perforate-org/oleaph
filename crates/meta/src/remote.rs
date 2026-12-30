@@ -1300,7 +1300,7 @@ async fn install_by<F>(
 where
     F: Future<Output = Result<Answer>> + Send,
 {
-    if let Some(version) = Consignment::version(&install) {
+    if let Some(version) = install.version() {
         let send = |sent| {
             let asked = ask(Call::Deliver(name.clone(), sent));
             async move { asked.await.and_then(installing) }
