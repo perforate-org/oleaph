@@ -2,6 +2,7 @@ mod edits;
 mod engine;
 mod fuel;
 mod graph;
+mod logs;
 mod packed;
 
 use std::borrow::Cow;

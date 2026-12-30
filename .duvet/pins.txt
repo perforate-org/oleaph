@@ -229,6 +229,7 @@ daee2ce2eb2665dd crates/host/console/src/origin.rs a_console_is_opened_where_a_b
 d2cf0f67f9a01aae crates/host/console/src/tests.rs a_browser_signs_in_with_a_link_and_then_with_its_key
 78a7225cfe541a47 crates/host/console/src/tests.rs an_invitation_lasts_ten_minutes
 89ed30b154bdb766 crates/host/console/src/tests.rs an_operator_links_a_repository_and_nobody_else
+8069f9a2a2f8a722 crates/host/console/src/tests.rs an_operator_steers_a_version_on_its_way
 72e078c615348051 crates/host/console/src/tests.rs an_operator_whose_file_is_removed_is_none
 f267fc4a8569bb52 crates/host/doors/src/load.rs only_what_keeps_coming_is_waited_for
 0b21da1eb2f01e99 crates/host/doors/src/load.rs those_from_one_network_leave_more_than_this_machine
@@ -403,6 +404,7 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_shard_has_a_leader
 22d8b819719c27a8 crates/node/tests/console/browser.rs an_operator_links_a_repository_and_sees_what_it_deploys
 0cc94ef7a662784a crates/node/tests/console/browser.rs an_operator_s_browser_reads_what_apps_logged
+fb4a70bb42ac06ca crates/node/tests/console/browser.rs an_operator_steers_a_version_on_its_way
 c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates_made_for_the_names_it_serves
 83530f90fca5b592 crates/node/tests/console/doors/edge.rs nodes_that_a_name_leads_to_share_its_certificate
 be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
@@ -474,6 +476,7 @@ b1375fc5c5e62c13 crates/procedures/wasm/src/tests/edits.rs a_call_draws_the_same
 82cd1d848552a18b crates/procedures/wasm/src/tests/fuel.rs a_call_burns_a_unit_for_each_byte_it_writes_or_reads
 36cb7a407f9a2b8c crates/procedures/wasm/src/tests/fuel.rs a_call_stops_at_the_read_that_takes_it_past_its_fuel
 1c92d8ec813d9d0a crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_it_writes_too
+e712b966250db131 crates/procedures/wasm/src/tests/logs.rs what_a_call_says_costs_it_fuel_for_each_byte
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket
 691ae3babd3d8241 crates/procedures/wasm/src/tests/setup.rs an_app_whose_setup_fails_is_not_installed
 d016358e727c4b5a crates/procedures/wasm/src/tests/web.rs a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment
