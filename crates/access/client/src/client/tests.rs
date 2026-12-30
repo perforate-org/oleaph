@@ -1303,6 +1303,25 @@ fn a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts() {
 
 #[cfg(feature = "bft")]
 #[test]
+fn what_a_node_showed_once_stands_for_as_long_as_it_would_do_again() {
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::Proves(proof()))).collect();
+    let client = committee(&nodes).beside(NodeId::new(2));
+    let shard = ledger().id();
+    let asked = || {
+        let before = client.reach.calls().len();
+        let told = ready(client.applied(shard)).flatten().is_some();
+        (told, client.reach.calls().split_off(before).len())
+    };
+    assert_eq!(asked(), (true, 2), "for a proof, and for the newest");
+    assert_eq!(asked(), (true, 1), "for the newest");
+    // The fixture's state was attested after 1,000 s.
+    client.time.move_on(Duration::from_secs(1_021));
+    assert!(!client.keeps_up(shard));
+    assert_eq!(asked().0, false, "the others may be further on");
+}
+
+#[cfg(feature = "bft")]
+#[test]
 fn a_client_reads_nothing_older_than_it_saw() {
     let latest = |at| Reply::Values(Version::new(at), vec![None]);
     let newest = || Call::Latest(vec![b"k".to_vec()]);
