@@ -81,6 +81,8 @@ pub struct Query {
     text: String,
     conditions: Vec<Condition>,
     most: usize,
+    /// The most bytes that the entries may take.
+    bytes: u64,
 }
 
 impl Query {
@@ -95,6 +97,7 @@ impl Query {
             text: String::new(),
             conditions: Vec::new(),
             most,
+            bytes: u64::MAX,
         }
     }
 
@@ -157,6 +160,13 @@ impl Query {
         }
     }
 
+    /// The same, of the last entries that take no more than about `bytes` in
+    /// all, which is for whoever looks to say: it is not encoded.
+    #[must_use]
+    pub fn within(self, bytes: u64) -> Self {
+        Self { bytes, ..self }
+    }
+
     /// Appends it to `out`, for [`Query::decode`]:
     /// `since u64 | until u64 | level u8 | most u32 | 0`, or
     /// `1 | request` in place of that 0, then `text | count u32 |
@@ -217,6 +227,7 @@ impl Query {
             text: said,
             conditions,
             most,
+            bytes: u64::MAX,
         })
     }
 
@@ -309,21 +320,6 @@ impl Found {
         self.dropped
     }
 
-    /// The last of the entries that take no more than about `bytes` in all.
-    #[must_use]
-    pub fn within(mut self, bytes: u64) -> Self {
-        let mut left = bytes;
-        let fitting = |entry: &&Entry| {
-            let fits = entry.size() <= left;
-            left = left.saturating_sub(entry.size());
-            fits
-        };
-        let kept = self.entries.iter().rev().take_while(fitting).count();
-        let over = self.entries.len().saturating_sub(kept);
-        drop(self.entries.drain(..over));
-        self
-    }
-
     /// Appends `dropped u64 | count u32 | entries` to `out`, for
     /// [`Found::decode`].
     ///
@@ -358,26 +354,46 @@ type Place = (Moment, Name, u64, usize);
 struct Finding<'query> {
     query: &'query Query,
     last: BTreeMap<Place, Entry>,
+    /// The bytes that they take.
+    size: u64,
+    /// The last one for which there was no room.
+    over: Option<Place>,
     dropped: u64,
 }
 
 impl Finding<'_> {
-    /// Whether there are as many as were asked for, and all began at a moment
-    /// that is `later`.
-    fn is_done(&self, later: impl FnOnce(Moment) -> bool) -> bool {
-        let first = self.last.first_key_value();
-        self.last.len() >= self.query.most && first.is_none_or(|((oldest, ..), _)| later(*oldest))
+    /// Whether there are as many as were asked for, or as there is room for,
+    /// and all began at a moment that is `later`.
+    fn is_done(&self, later: impl Fn(Moment) -> bool) -> bool {
+        let mut first = self.last.keys().next().into_iter();
+        let is_full = self.last.len() >= self.query.most;
+        (is_full && first.all(|(oldest, ..)| later(*oldest)))
+            || self.over.is_some_and(|(newest, ..)| later(newest))
+    }
+
+    /// Takes in `entry`, which lies at `place`, and lets go of the first for
+    /// which there is no room.
+    fn add(&mut self, place: Place, entry: Entry) {
+        // What came before one that had no room has none either.
+        if self.over.is_some_and(|over| place < over) {
+            return;
+        }
+        self.size = self.size.saturating_add(entry.size());
+        let _new = self.last.insert(place, entry);
+        while self.last.len() > self.query.most || self.size > self.query.bytes {
+            let Some((first, gone)) = self.last.pop_first() else {
+                return;
+            };
+            self.size = self.size.saturating_sub(gone.size());
+            self.over = Some(first);
+        }
     }
 
     /// Takes in what is asked for of `block` of the file `name`.
     fn take(&mut self, name: Name, block: &Placed, file: &mut BufReader<File>) -> io::Result<()> {
         for (nth, entry) in block.entries(file)?.into_iter().enumerate() {
             if let Some(entry) = self.query.picked(entry) {
-                let place = (entry.at(), name, block.at(), nth);
-                let _new = self.last.insert(place, entry);
-            }
-            if self.last.len() > self.query.most {
-                drop(self.last.pop_first());
+                self.add((entry.at(), name, block.at(), nth), entry);
             }
         }
         Ok(())
@@ -385,11 +401,19 @@ impl Finding<'_> {
 }
 
 /// What `query` asks for of the logs of `owner` in `dir`: the last files are
-/// read first, and no more than it takes.
-pub(crate) fn find(dir: &Path, owner: &Owner, query: &Query) -> io::Result<Found> {
+/// read first, and no more than it takes. It ends with what `asked` fails with,
+/// which it calls before it reads a block.
+pub(crate) fn find(
+    dir: &Path,
+    owner: &Owner,
+    query: &Query,
+    asked: impl Fn() -> io::Result<()>,
+) -> io::Result<Found> {
     let mut finding = Finding {
         query,
         last: BTreeMap::new(),
+        size: 0,
+        over: None,
         dropped: 0,
     };
     let (since, until) = query.window();
@@ -407,6 +431,7 @@ pub(crate) fn find(dir: &Path, owner: &Owner, query: &Query) -> io::Result<Found
             file => BufReader::new(file?),
         };
         for block in blocks(&mut file)?.into_iter().rev() {
+            asked()?;
             let summary = block.summary();
             if finding.is_done(|oldest| oldest > summary.last()) {
                 continue;
@@ -427,8 +452,9 @@ pub(crate) fn find(dir: &Path, owner: &Owner, query: &Query) -> io::Result<Found
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::fs;
-    use std::io::Cursor;
+    use std::io::{self, Cursor, ErrorKind};
     use std::path::Path;
 
     use oleaph_codec::Reader;
@@ -460,8 +486,12 @@ mod tests {
         }
     }
 
+    fn sought(dir: &Path, query: &Query) -> io::Result<Found> {
+        find(dir, &owner(), query, || Ok(()))
+    }
+
     fn millis(dir: &Path, query: &Query) -> Vec<u64> {
-        let found = find(dir, &owner(), query).unwrap();
+        let found = sought(dir, query).unwrap();
         found
             .entries()
             .iter()
@@ -470,7 +500,9 @@ mod tests {
     }
 
     fn texts(dir: &Path, query: &Query) -> Vec<String> {
-        let found = find(dir, &owner(), query).unwrap().into_entries();
+        let found = find(dir, &owner(), query, || Ok(()))
+            .unwrap()
+            .into_entries();
         let lines = found.iter().flat_map(|entry| entry.lines().iter());
         lines.map(|line| line.text().to_owned()).collect()
     }
@@ -519,7 +551,11 @@ mod tests {
             let last = &all[all.len().saturating_sub(most)..];
             assert_eq!(millis(dir.path(), &Query::last(most)), last, "{most}");
         }
-        let dropped = |query: &Query| find(dir.path(), &owner(), query).unwrap().dropped();
+        let dropped = |query: &Query| {
+            find(dir.path(), &owner(), query, || Ok(()))
+                .unwrap()
+                .dropped()
+        };
         assert_eq!(dropped(&Query::last(100)), 5);
         assert_eq!(dropped(&between(0, 2)), 1);
         assert_eq!(dropped(&between(5, HOUR)), 2);
@@ -561,9 +597,8 @@ mod tests {
     #[test]
     fn what_was_found_is_told_as_far_as_it_fits() {
         let entries: Vec<Entry> = [1, 2, 3].map(|at| said(at, &[(Level::Info, "a")])).into();
-        let size = entries[0].size();
         let found = Found {
-            entries: entries.clone(),
+            entries,
             dropped: 4,
         };
         let mut out = Vec::new();
@@ -575,11 +610,55 @@ mod tests {
         assert_eq!(again, out);
         assert_eq!(read.entries().len(), 3);
         assert!(reader.finish().is_ok());
-        for (bytes, kept) in [(0, 0), (size, 1), (3 * size - 1, 2), (3 * size, 3)] {
-            let fitting = found.clone().within(bytes);
-            assert_eq!(fitting.entries(), &entries[3 - kept..], "the last {kept}");
-            assert_eq!(fitting.dropped(), 4);
+    }
+
+    #[test]
+    fn the_last_are_found_for_which_there_is_room() {
+        let dir = tempfile::tempdir().unwrap();
+        let of = |at| said(at, &[(Level::Info, "a")]);
+        let long = said(3, &[(Level::Info, "as long as all the others together")]);
+        let blocks = [&[of(1), long.clone()][..], &[of(5), of(4)], &[of(6)]];
+        write(dir.path(), &blocks, 0);
+        let size = of(1).size();
+        let most = 3 * size + long.size();
+        let all = [1, 3, 4, 5, 6];
+        let cases = [
+            (0, 0),
+            (size - 1, 0),
+            (size, 1),
+            (3 * size, 3),
+            (most - 1, 3),
+        ];
+        for (bytes, kept) in cases.into_iter().chain([(most, 4), (most + size, 5)]) {
+            let found = millis(dir.path(), &Query::last(100).within(bytes));
+            assert_eq!(found, all[5 - kept..], "in {bytes} bytes");
         }
+        let two = Query::last(2).within(most);
+        assert_eq!(millis(dir.path(), &two), [5, 6]);
+    }
+
+    #[test]
+    fn no_more_is_looked_for_than_there_is_room_for_or_someone_asks_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocks = [1, 2, 3].map(|at| [said(at, &[])]);
+        write(
+            dir.path(),
+            &blocks.each_ref().map(<[Entry; 1]>::as_slice),
+            0,
+        );
+        let read = |query: &Query| {
+            let read = Cell::new(0);
+            let asked = || {
+                read.set(read.get() + 1);
+                Ok(())
+            };
+            let _found = find(dir.path(), &owner(), query, asked).unwrap();
+            read.get()
+        };
+        assert_eq!(read(&Query::last(3)), 3);
+        let gone = || Err(ErrorKind::Interrupted.into());
+        let ended = find(dir.path(), &owner(), &Query::last(3), gone);
+        assert_eq!(ended.unwrap_err().kind(), ErrorKind::Interrupted);
     }
 
     #[test]
@@ -614,7 +693,7 @@ mod tests {
         let at = |millis| said(millis, &[]);
         write(dir.path(), &[&[at(3)]], 5);
         write(dir.path(), &[&[at(7)], &[at(7)]], 1);
-        let found = find(dir.path(), &owner(), &Query::last(1)).unwrap();
+        let found = sought(dir.path(), &Query::last(1)).unwrap();
         assert_eq!(found.dropped(), 2, "one before each call of the moment 7");
     }
 
@@ -635,7 +714,7 @@ mod tests {
         write(dir.path(), &[&[said(5 * HOUR + 1, &[])], &of[2..]], 0);
         // A file that cannot be opened.
         link(dir.path(), "4-0", "4-0");
-        let asked = |query: &Query| find(dir.path(), &owner(), query);
+        let asked = |query: &Query| sought(dir.path(), query);
         assert!(asked(&Query::last(9)).is_err(), "all are read");
         assert_eq!(
             millis(dir.path(), &Query::last(2)),

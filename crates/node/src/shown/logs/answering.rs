@@ -2,7 +2,7 @@
 //! cluster's nodes, and the controllers of the apps' spaces.
 
 use std::future::Future;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::SystemTime;
@@ -66,7 +66,16 @@ impl Answering {
             return Told::Failed("the node stops".to_owned());
         };
         let query = query.at_most(MOST);
-        let found = tokio::task::spawn_blocking(move || find(&logs, (place, of), &query)).await;
+        // Dropped when no one waits for the answer any more.
+        let waits = Arc::new(());
+        let waiting = Arc::downgrade(&waits);
+        let goes_on = move || match waiting.strong_count() {
+            0 => Err(io::Error::from(ErrorKind::Interrupted)),
+            _ => Ok(()),
+        };
+        let finding = move || find(&logs, (place, of), &query, goes_on);
+        let found = tokio::task::spawn_blocking(finding).await;
+        drop(waits);
         match found {
             Ok(Ok(found)) => Told::Found(found),
             Ok(Err(error)) => Told::Failed(error.to_string()),
@@ -117,8 +126,9 @@ impl Answering {
         Some(Standing::of(controls))
     }
 
-    /// What whoever `chain` speaks for is to the space `tenant` of `shard`, as the node's replica of the shard keeps it: one
-    /// that gave the space away knows whose it was until it erases it.
+    /// What whoever `chain` speaks for is to the space `tenant` of `shard`, as
+    /// the node's replica of the shard keeps it: one that gave the space away
+    /// knows whose it was until it erases it.
     async fn housed(
         &self,
         (shard, tenant): (ShardId, Option<Tenant>),
@@ -159,7 +169,13 @@ impl Answering {
 }
 
 /// What `logs` has of what `query` asks for of the logs `of` apps of `place`.
-fn find(logs: &Logs, (place, of): (Place, Of), query: &Query) -> io::Result<Vec<(AppName, Found)>> {
+/// It goes on for as long as `asked` does not fail.
+fn find(
+    logs: &Logs,
+    (place, of): (Place, Of),
+    query: &Query,
+    asked: impl Fn() -> io::Result<()>,
+) -> io::Result<Vec<(AppName, Found)>> {
     let logged = || -> io::Result<Vec<AppName>> {
         let owners = logs.owners()?.into_iter();
         let here = owners.filter(|owner| *owner.place() == place);
@@ -172,6 +188,7 @@ fn find(logs: &Logs, (place, of): (Place, Of), query: &Query) -> io::Result<Vec<
     };
     let each = u64::try_from(apps.len()).ok();
     let each = each.and_then(|count| MOST_BYTES.checked_div(count));
+    let query = query.clone().within(each.unwrap_or(MOST_BYTES));
     let nothing = |app| (app, Found::default());
     let mut all: Vec<_> = others.into_iter().map(nothing).collect();
     for app in apps {
@@ -179,8 +196,7 @@ fn find(logs: &Logs, (place, of): (Place, Of), query: &Query) -> io::Result<Vec<
         let Some(owner) = Owner::new(place.clone(), app.as_str()) else {
             continue;
         };
-        let found = logs.find(&owner, query)?;
-        all.push((app, found.within(each.unwrap_or(MOST_BYTES))));
+        all.push((app, logs.find_while(&owner, &query, &asked)?));
     }
     Ok(all)
 }

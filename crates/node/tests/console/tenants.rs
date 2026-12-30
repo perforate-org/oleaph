@@ -491,6 +491,48 @@ fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#run-apps
+//# The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
+//# spaces, and nobody else does but the operator of a node, at its console.
+#[test]
+fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    for (who, name) in [(&ann, "shop"), (&bob, "bank")] {
+        assert!(lodge(who.path(), &charters, &["open", name]).0, "opened");
+        installs(who.path(), &charters, (name, "till", GUEST));
+        let target = format!("/{name}/till/say?arg={name}-visitor");
+        let said = http(&addr, "POST", &target, "");
+        assert!(said.starts_with("HTTP/1.1 200 "), "{said}");
+    }
+    let looks = |who: &Path, name: &str| {
+        let args = joins(who, &charters, &["--space", name]);
+        let args = args.iter().map(String::as_str);
+        once(
+            "logs",
+            &std::iter::once("till").chain(args).collect::<Vec<_>>(),
+        )
+    };
+    let (looked, shown) = looks(ann.path(), "shop");
+    assert!(looked && shown.contains("shop-visitor"), "{shown}");
+    assert!(shown.contains(" shard 91 "), "{shown}");
+    assert!(!shown.contains("bank-visitor"), "another's: {shown}");
+    for name in ["bank", "none"] {
+        let (heard, barred) = looks(ann.path(), name);
+        assert!(!heard, "{barred}");
+        assert!(!barred.contains("bank-visitor"), "{barred}");
+    }
+    let told = console.ask("logs bank till", 5);
+    assert!(told.contains("bank-visitor"), "{told}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// Has the till of the shop, at `addr`, set a timer that is long due, and waits
 /// until it left what it says at `key`.
 fn rings(console: &mut Console, addr: &str, key: &str) {

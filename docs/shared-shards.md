@@ -77,8 +77,12 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - An app may set timers. A timer counts as stored until it fires, and firing it costs what a call
   does. One that comes due while the space has no units left, holds as much as it may, or has not been
   paid for waits until it may run.
-- Messages to other apps, calling out over HTTP and publishing do not work yet. What an app prints is
-  kept in no log yet.
+- Messages to other apps, calling out over HTTP and publishing do not work yet.
+- The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
+  spaces, and nobody else does but the operator of a node, at its console. A node keeps up to 64 MiB
+  for all the apps of such a space together, and at most 64 KiB a second. After the space moved, the
+  logs from before are left on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows
+  those from after alone.
 - [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
   members rewrite the data of an app that changed its format bit by bit, and each step costs what a
   call does. A step waits like a timer. A space that moves meanwhile goes on where it was.

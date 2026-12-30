@@ -12,9 +12,9 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use oleaph_client::{Reach, Reply, Request, Sharing};
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_crypto::{Chain, NodeSecret, VerifyingKey};
+use oleaph_crypto::{NodeSecret, VerifyingKey};
 use oleaph_meta::{Answer, Call, Meta};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
@@ -23,7 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::Inbox;
 #[cfg(feature = "bft")]
-use crate::bft::guests::{self, Guests};
+use crate::bft::guests::{self, Guests, Hosting, spoken_for};
 #[cfg(feature = "bft")]
 use crate::bft::{Replicas, Share};
 use crate::connection::losses::Tolerant;
@@ -31,7 +31,7 @@ use crate::connection::{Channel, Quic};
 use crate::frame::{self, MAX_MESSAGE};
 use crate::given::{
     Asker, Holding, Judges, Logging, Offer, Routing, Running, Scoring, Searching, Telling, Told,
-    Unsearched, ran, shared,
+    Unsearched, logged, ran, shared,
 };
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
@@ -509,8 +509,9 @@ async fn connection(
                 return cut_off(&connection);
             };
             if let Accepted::Asked((send, recv)) = accepted {
-                let committees = serving.committees.clone();
-                drop(tokio::spawn(Arc::clone(guest).host(send, recv, committees)));
+                let logging = serving.logging.get().cloned();
+                let hosting = Hosting::new(serving.committees.clone(), logging);
+                drop(tokio::spawn(Arc::clone(guest).host(send, recv, hosting)));
             }
             continue;
         }
@@ -689,11 +690,12 @@ async fn stream(
         (Some((Channel::Copy, shard)), Caller::Node(_)) => copied(shard, &serving.inbox).await,
         (Some((Channel::Client, request)), _) => client(request, &serving).await,
         (Some((Channel::Logs, question)), Caller::Node(_)) => {
-            logged(question, |_| Asker::Node, &serving).await
+            let logging = serving.logging.get().cloned();
+            logged(logging, question, |_| Asker::Node).await
         }
         (Some((Channel::Logs, question)), Caller::Client | Caller::Member(_)) => {
             let client = |word: &[u8]| Asker::Client(Arc::clone(&key), spoken_for(word, &key));
-            logged(question, client, &serving).await
+            logged(serving.logging.get().cloned(), question, client).await
         }
         (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
             controlled(call, &key, &serving.inbox).await
@@ -832,32 +834,11 @@ async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
     steered.encode().unwrap_or_default()
 }
 
-/// What this node answers about what its apps logged to what was `sent`, the
-/// word on whom the asker speaks for and the question: `asking` tells who they
-/// are by that word.
-async fn logged(sent: &[u8], asking: impl FnOnce(&[u8]) -> Asker, serving: &Serving) -> Vec<u8> {
-    let mut reader = Reader::new(sent);
-    match (reader.bytes(), serving.logging.get()) {
-        (Ok(word), Some(logging)) => {
-            let question = reader.rest().to_vec();
-            Arc::clone(logging).answer(asking(word), question).await
-        }
-        (Err(_), _) | (_, None) => Vec::new(),
-    }
-}
-
 /// The chain that `word`, an introduction of the holder of `key`, shows, if it
 /// is one: none without `bft`, where no one speaks for another.
-#[cfg_attr(
-    not(feature = "bft"),
-    expect(unused_variables, reason = "the word is read with `bft`")
-)]
-fn spoken_for(word: &[u8], key: &VerifyingKey) -> Option<Box<Chain>> {
-    #[cfg(feature = "bft")]
-    let spoken = guests::introduced(word).and_then(|(shown, _)| shown.of(key));
-    #[cfg(not(feature = "bft"))]
-    let spoken = None;
-    spoken.map(Box::new)
+#[cfg(not(feature = "bft"))]
+const fn spoken_for(_word: &[u8], _key: &VerifyingKey) -> Option<Box<oleaph_crypto::Chain>> {
+    None
 }
 
 /// Answers the client request `bytes` from this node's replicas, and

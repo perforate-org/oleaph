@@ -135,8 +135,23 @@ impl Logs {
     ///
     /// When a file cannot be read.
     pub fn find(&self, owner: &Owner, query: &Query) -> io::Result<Found> {
+        self.find_while(owner, query, || Ok(()))
+    }
+
+    /// The same, for as long as `asked`, which is called now and then, does not
+    /// fail.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read, and as `asked` does.
+    pub fn find_while(
+        &self,
+        owner: &Owner,
+        query: &Query,
+        asked: impl Fn() -> io::Result<()>,
+    ) -> io::Result<Found> {
         self.flush();
-        query::find(&self.dir, owner, query)
+        query::find(&self.dir, owner, query, asked)
     }
 
     /// Has what calls that ended handed over written.
