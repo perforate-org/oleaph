@@ -15,12 +15,12 @@ use oleaph_graph::{
 };
 use proptest::prelude::*;
 
-const PARTITIONS: u16 = 3;
+const PARTITIONS: u32 = 3;
 const LABELS: u16 = 2;
 
 #[derive(Debug, Clone)]
 enum Op {
-    AddNode { vgp: u16 },
+    AddNode { vgp: u32 },
     AddEdge { from: usize, label: u16, to: usize },
     RemoveEdge { from: usize, label: u16, to: usize },
     Reopen,
@@ -98,7 +98,10 @@ fn check(partitions: &Partitions, model: &Model) -> Result<(), TestCaseError> {
             }
         }
     }
-    prop_assert_eq!(partitions.held().count(), usize::from(PARTITIONS));
+    prop_assert_eq!(
+        partitions.held().count(),
+        usize::try_from(PARTITIONS).unwrap()
+    );
     // A ghost lives exactly while an edge crosses to its vertex.
     for vgp in partitions.held() {
         let graph = partitions.graph(vgp).unwrap();
@@ -231,7 +234,10 @@ fn an_edge_to_a_vertex_not_there_is_refused_whole() {
         partitions == before,
         "no ghost was made, and the partition it named is not held"
     );
-    assert_eq!(partitions.held().count(), usize::from(PARTITIONS));
+    assert_eq!(
+        partitions.held().count(),
+        usize::try_from(PARTITIONS).unwrap()
+    );
 }
 
 #[test]

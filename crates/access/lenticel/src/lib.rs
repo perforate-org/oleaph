@@ -91,7 +91,7 @@ mod reached;
 mod secret;
 mod value;
 
-pub use app::OleaphApp;
+pub use app::{Abroad, OleaphApp};
 pub use board::OleaphBoard;
 pub use claim::OleaphLease;
 pub use mail::{Courier, Letter, OleaphMailbox, Outbox, Round, Told};

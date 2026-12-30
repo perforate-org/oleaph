@@ -17,7 +17,7 @@ use oleaph_storage::{
 };
 use tokio::runtime::Handle;
 
-use crate::app::OleaphApp;
+use crate::app::{Abroad, OleaphApp};
 use crate::area::{Area, Redis};
 use crate::claim::{Birth, Fence, OleaphLease, Stand, Tenant, failed, unexpected};
 use crate::mail::{OleaphMailbox, Waiting};
@@ -123,6 +123,17 @@ impl<S: Shards + Send + 'static> OleaphPlot<S> {
     {
         let daemon = self.names.daemon().clone();
         OleaphApp::new(self.reached.clone(), app, (daemon, self.birth.clone()))
+    }
+
+    /// `app` of the space `abroad`, as the program may call it: as
+    /// [`OleaphPlot::app`] says.
+    #[must_use]
+    pub fn app_abroad(&self, abroad: &Abroad<S>, app: AppName) -> OleaphApp<S>
+    where
+        S: Sync,
+    {
+        let daemon = self.names.daemon().clone();
+        OleaphApp::abroad(abroad, app, (daemon, self.birth.clone()))
     }
 
     /// Does `what` with the mailbox.

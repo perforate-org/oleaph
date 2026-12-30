@@ -40,6 +40,8 @@ pub use client::Client;
 #[cfg(feature = "bft")]
 pub use client::{Carriage, Carried, Lodging, Uncarried, Unopened, Unresolved};
 pub use direct::installs::Controller;
+#[cfg(feature = "bft")]
+pub use direct::installs::bearer::{Bearer, Brought, Cargo};
 pub use direct::{
     Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
     Tries, Unmade, Watched,
@@ -51,11 +53,11 @@ pub use remote::json;
 pub use remote::{
     ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Depth, Faced, Fit,
     Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK, MOST_JUDGED,
-    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart, Part,
-    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Quality, Query, Ranked,
-    Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight,
-    Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, Wording,
-    answer, answer_indexed,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart, Noted, Part,
+    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query,
+    Ranked, Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
+    Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk,
+    Walked, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
@@ -74,7 +76,7 @@ mod fixture {
     use oleaph_graph::{
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
     };
-    use oleaph_storage::group::{Slot, reserved};
+    use oleaph_storage::group;
     use oleaph_storage::{
         AppName, Body, Call, Calling, Deadline, Digest, End, Face, Interpret, Interpreted,
         Language, Level, Library, Lines, Outcall, Published, Readiness, Recipient, Said, Unread,
@@ -361,7 +363,7 @@ mod fixture {
 
     /// A key beside the vertices of the partition `vgp`.
     pub(crate) fn beside(vgp: Vgp) -> Vec<u8> {
-        reserved(Slot::new(vgp.get()).unwrap(), b"R")
+        [&group::beside(vgp)[..], b"R"].concat()
     }
 
     /// The app's name.

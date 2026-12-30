@@ -4,15 +4,15 @@
 use std::borrow::Cow;
 
 use oleaph_graph::Partitions;
-use oleaph_storage::group::{Slot, slot, whole};
+use oleaph_storage::group::{beside, past, whole};
 use oleaph_storage::{Footprint, KvStateOn, Medium};
 
 /// What a shard holds: its keys, and the bytes each partition of its graph
-/// takes, in the order of the slots they go with, among the keys.
+/// takes, by where the keys beside it begin, in that order.
 #[derive(Debug)]
 pub(crate) struct Weight<'s, M> {
     kv: &'s KvStateOn<M>,
-    partitions: Vec<(Slot, u64)>,
+    partitions: Vec<([u8; 6], u64)>,
 }
 
 impl<'s, M: Medium> Weight<'s, M> {
@@ -20,7 +20,7 @@ impl<'s, M: Medium> Weight<'s, M> {
     pub(crate) fn of(kv: &'s KvStateOn<M>, graph: &Partitions) -> Self {
         let partitions = graph
             .footprints()
-            .filter_map(|(vgp, bytes)| Some((Slot::new(vgp.get())?, bytes)))
+            .map(|(vgp, bytes)| (beside(vgp), bytes))
             .collect();
         Self { kv, partitions }
     }
@@ -37,9 +37,9 @@ impl<'s, M: Medium> Weight<'s, M> {
     /// The key to split the shard at so that what it holds is cut in two
     /// halves as nearly even as whole keys and partitions allow, as
     /// [`KvStateOn::middle`] cuts its keys: past the key or partition with
-    /// which those up to it take half. A partition stays with the keys of
-    /// its slot, and the keys of a slot together. `None` when no split
-    /// leaves both sides something.
+    /// which those up to it take half. A partition stays with the keys beside
+    /// it, and the keys of a slot together. `None` when no split leaves both
+    /// sides something.
     pub(crate) fn middle(&self) -> Result<Option<Vec<u8>>, M::Error> {
         if self.partitions.is_empty() {
             return Ok(self.kv.middle()?.map(Cow::into_owned));
@@ -47,8 +47,7 @@ impl<'s, M: Medium> Weight<'s, M> {
         // Half rounded up, so an even cut is taken at once.
         let half = self.footprint()?.bytes().div_ceil(2);
         let mut before = 0_u64;
-        for (slot, bytes) in &self.partitions {
-            let start = slot.start();
+        for (start, bytes) in &self.partitions {
             // The key up to where the partition begins with which half is
             // reached, if `graph` bytes of partitions come before it.
             let reached = |graph: u64| -> Result<_, M::Error> {
@@ -60,7 +59,7 @@ impl<'s, M: Medium> Weight<'s, M> {
             }
             before = before.saturating_add(*bytes);
             if before >= half || reached(before)?.is_some() {
-                return self.around(*slot);
+                return self.around(start);
             }
         }
         let Some(key) = self.kv.reaching(half.saturating_sub(before))? else {
@@ -71,44 +70,39 @@ impl<'s, M: Medium> Weight<'s, M> {
 
     /// The first place past `key` to split at.
     fn past(&self, key: &[u8]) -> Result<Option<Vec<u8>>, M::Error> {
-        if let Some(slot) = slot(key) {
-            return self.around(slot);
-        }
-        let mut slots = self.partitions.iter().map(|(slot, _)| *slot);
-        let following = slots.find(|slot| slot.start().as_slice() >= key);
-        // The key where a slot starts is of no slot, but no split takes it
-        // from the slot's partition.
-        if let Some(slot) = following.filter(|slot| slot.start().as_slice() == key) {
-            return self.around(slot);
+        if let Some(start) = whole(key) {
+            return self.around(start);
         }
         let next = self.kv.after(key)?;
-        let partition = following.map(Slot::start);
-        let at = match (next.as_deref(), &partition) {
-            (Some(next), Some(start)) if next >= start.as_slice() => start.as_slice(),
+        let following = self.partitions.iter().map(|(start, _)| start);
+        let partition = following
+            .map(<[u8; 6]>::as_slice)
+            .find(|start| *start >= key);
+        let at = match (next.as_deref(), partition) {
+            (Some(next), Some(start)) if next >= start => start,
             (Some(next), _) => whole(next).unwrap_or(next),
-            (None, Some(start)) => start.as_slice(),
+            (None, Some(start)) => start,
             (None, None) => key,
         };
         Ok(self.holds_before(at)?.then(|| at.to_vec()))
     }
 
-    /// The end of `slot`, or its start when nothing is past its end.
-    fn around(&self, slot: Slot) -> Result<Option<Vec<u8>>, M::Error> {
-        if let Some(next) = slot.get().checked_add(1).and_then(Slot::new) {
-            let end = next.start();
-            let held = self.partitions.iter().any(|(other, _)| *other > slot);
-            if held || self.kv.after(&end)?.is_some() {
-                return Ok(Some(end.to_vec()));
-            }
+    /// The end of what begins at `start` and stays whole, or `start` when
+    /// nothing is past that end.
+    fn around(&self, start: &[u8]) -> Result<Option<Vec<u8>>, M::Error> {
+        let end = past(start);
+        let last = self.partitions.last();
+        let is_followed = last.is_some_and(|(last, _)| last.as_slice() >= end.as_slice());
+        if is_followed || self.kv.after(&end)?.is_some() {
+            return Ok(Some(end));
         }
-        let start = slot.start();
-        Ok(self.holds_before(&start)?.then(|| start.to_vec()))
+        Ok(self.holds_before(start)?.then(|| start.to_vec()))
     }
 
     /// Whether the shard holds anything before `at`.
     fn holds_before(&self, at: &[u8]) -> Result<bool, M::Error> {
         let first = self.partitions.first();
-        let partition = first.is_some_and(|(slot, _)| slot.start().as_slice() < at);
+        let partition = first.is_some_and(|(start, _)| start.as_slice() < at);
         Ok(partition || self.kv.holds_before(at)?)
     }
 }
@@ -118,7 +112,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use oleaph_graph::{Change, Vgp};
-    use oleaph_storage::group::{Slot, reserved, slot};
+    use oleaph_storage::group::{Slot, beside, reserved, whole};
     use oleaph_storage::{Command, Sure as _, Version, WriteBatch};
     use proptest::prelude::*;
 
@@ -130,24 +124,27 @@ mod tests {
     #[derive(Debug, Clone)]
     struct Contents {
         keys: BTreeMap<Vec<u8>, usize>,
-        partitions: BTreeMap<u16, usize>,
+        partitions: BTreeMap<u32, usize>,
     }
 
-    /// A few keys before the slots, in them and after them, and a few
-    /// partitions, the last slot's among them.
+    /// A few keys before the slots, in them, beside partitions and after them,
+    /// and a few partitions, the last among them.
     fn contents() -> impl Strategy<Value = Contents> {
         let slots = || prop_oneof![0_u16..6, Just(Slot::LAST.get())];
+        let vgps = || prop_oneof![0_u32..6, Just(Vgp::LAST.get())];
         let keys = prop_oneof![
             "[a-f]".prop_map(String::into_bytes),
             Just(vec![0]),
             (slots(), 0_u8..3)
                 .prop_map(|(number, own)| { reserved(Slot::new(number).unwrap(), &[own]) }),
+            (vgps(), 0_u8..3).prop_map(|(vgp, own)| [&beside(Vgp::new(vgp)), &[own][..]].concat()),
+            Just(vec![0xFF, 0xFF, 1]),
         ];
         // A partition takes 16 KiB and more.
         let sizes = prop_oneof![0_usize..100, 0_usize..60_000];
         (
             proptest::collection::btree_map(keys, sizes, 0..8),
-            proptest::collection::btree_map(slots(), 1_usize..800, 0..5),
+            proptest::collection::btree_map(vgps(), 1_usize..800, 0..5),
         )
             .prop_map(|(keys, partitions)| Contents { keys, partitions })
     }
@@ -175,7 +172,8 @@ mod tests {
     }
 
     /// What no split takes apart, by where it begins, with the bytes it
-    /// takes: a key of no slot, or a slot with its keys and its partition.
+    /// takes: a key that may lie alone, the keys of a slot, or a partition
+    /// with those beside it.
     fn units(contents: &Contents) -> Vec<(Vec<u8>, u64)> {
         let empty = Contents {
             keys: BTreeMap::new(),
@@ -187,7 +185,7 @@ mod tests {
         };
         let mut units = BTreeMap::<Vec<u8>, u64>::new();
         for (key, len) in &contents.keys {
-            let begins = slot(key).map_or_else(|| key.clone(), |slot| slot.start().to_vec());
+            let begins = whole(key).unwrap_or(key).to_vec();
             let mut one = empty.clone();
             let _none = one.keys.insert(key.clone(), *len);
             let unit = units.entry(begins).or_default();
@@ -196,7 +194,7 @@ mod tests {
         for (vgp, vertices) in &contents.partitions {
             let mut one = empty.clone();
             let _none = one.partitions.insert(*vgp, *vertices);
-            let begins = Slot::new(*vgp).unwrap().start().to_vec();
+            let begins = beside(Vgp::new(*vgp)).to_vec();
             let unit = units.entry(begins).or_default();
             *unit = unit.checked_add(alone(&one)).unwrap();
         }
@@ -233,8 +231,8 @@ mod tests {
     }
 
     #[test]
-    fn a_key_where_a_slot_starts_stays_with_its_partition() {
-        let start = |number| Slot::new(number).unwrap().start().to_vec();
+    fn a_key_where_a_partition_starts_stays_with_it() {
+        let start = |vgp| beside(Vgp::new(vgp)).to_vec();
         let contents = Contents {
             keys: [(start(3), 100_000), (b"a".to_vec(), 1)].into(),
             partitions: [(3, 1), (9, 1)].into(),
@@ -250,7 +248,7 @@ mod tests {
             keys: BTreeMap::new(),
             partitions: [(3, 10), (5, 10), (9, 10), (11, 10)].into(),
         };
-        let start = |number| Some(Slot::new(number).unwrap().start().to_vec());
+        let start = |vgp| Some(beside(Vgp::new(vgp)).to_vec());
         let four = state(&contents);
         assert_eq!(
             Reading::from(&four).middle().sure(),

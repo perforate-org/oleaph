@@ -18,7 +18,9 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::json;
 
-use super::apps::{GUEST, answers, built, controlled_with, edition_of, http};
+use super::apps::{
+    GUEST, WEB_GUEST, answers, built, committee_with, controlled_with, edition_of, http, on_ledger,
+};
 use super::postgres::certified;
 use super::{OLEAPH, ask_for, key_of, once};
 
@@ -338,5 +340,91 @@ fn a_linked_repository_deploys_with_no_more_said() {
     assert_eq!(std::fs::read(&settings).unwrap(), before);
     let listed = console.ask("publishers default", 2);
     assert_eq!(listed.lines().count(), 2, "{listed}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_committee_puts_what_a_job_of_a_gitlab_brings() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let its = tempfile::tempdir().unwrap();
+    let _trusting = certified(its.path());
+    let gitlab = GitLab::run(its.path());
+    let vouching = its.path().join("cert.pem");
+    let options = ["--http-publish-ca", vouching.to_str().unwrap()];
+    let clients = (afar.path(), afar.path());
+    let (mut console, web, charter) = committee_with(&options, dir.path(), clients);
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    let publisher = [
+        "publishers",
+        "add",
+        "site",
+        "bucket:pages",
+        "gitlab",
+        &gitlab.url,
+        "20",
+        "72",
+        ".gitlab-ci.yml",
+    ];
+    let apps = |rest: &[&str]| on_ledger(("apps", afar.path(), &charter), rest);
+    let adds = |right: &[&str]| apps(&[publisher.as_slice(), right].concat());
+    for (right, why) in [
+        (["pr"].as_slice(), "no apps for pull requests"),
+        (&["live", "branch:main"], "quantum computer"),
+    ] {
+        let (done, said) = adds(right);
+        assert!(!done && said.contains(why), "{said}");
+    }
+    let (added, listed) = adds(&["candidate", "branch:main"]);
+    assert!(added, "{listed}");
+    let number = listed.trim().split(' ').next().unwrap();
+
+    // Only an app that has a live version has candidates.
+    let changes = |rest: &[&str]| {
+        let (done, said) = apps(rest);
+        assert!(done, "{said}");
+    };
+    changes(&["install", "site", WEB_GUEST]);
+
+    let folder = tempfile::tempdir().unwrap();
+    let _script = built(folder.path(), GUEST, "// one");
+    let node = format!("http://{web}");
+    let page = format!("{}/my-group/my-project", gitlab.url);
+    let ca = vouching.to_str().unwrap();
+    let linking = ["link", "site", "--to", &node, "--repository", &page];
+    let joins = [
+        "--dir",
+        afar.path().to_str().unwrap(),
+        "--charter",
+        &charter,
+    ];
+    let there = ["--space", "ledger", "--ca", ca];
+    let linking = [linking.as_slice(), &joins, &there].concat();
+    let (linked, unlinked) = within(folder.path(), &linking, "");
+    assert!(
+        !linked && unlinked.contains("no apps for pull requests"),
+        "{unlinked}"
+    );
+    let from = folder.path().to_str().unwrap();
+    let named = ["site", "--space", "ledger", "--to", &node];
+    let whose = ["--publisher", number, "--preview", "--from", from];
+    let named = [named.as_slice(), &whose].concat();
+    let (told, asked) = once("deploy", &[named.as_slice(), &["--audience"]].concat());
+    assert!(told, "{asked}");
+    let elsewhere = gitlab.token(&asked, ("push", "refs/heads/other"));
+    let (put, why) = job(&named, &elsewhere);
+    assert!(!put && why.contains("answered 403"), "{why}");
+    let token = gitlab.token(&asked, ("push", "refs/heads/main"));
+    // The committee looks at the keys of the service in its own time.
+    let mut said = String::new();
+    let done = console.rounds_within("send", 300, |_| {
+        let (came, answer) = job(&named, &token);
+        said = answer;
+        came || !said.contains("too few members saw the service's key lately")
+    });
+    assert!(done && said.contains("ok: "), "{said}");
+    let edition = edition_of(GUEST).to_string();
+    changes(&["switch", "site", &edition]);
+    let site = (web.as_str(), "/ledger/site");
+    answers(&mut console, "send", site, ("echo?arg=a", "a"));
     assert!(console.quit().is_empty(), "nothing more");
 }
