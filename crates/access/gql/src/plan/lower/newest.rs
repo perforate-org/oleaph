@@ -85,3 +85,71 @@ pub(super) fn spend(slot: Slot, steps: &mut [Step]) {
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::parser;
+    use leaph_gql_planner::{PlanOp, build_block_plan};
+
+    use super::sooner;
+
+    /// What `query` does after the `LET` that it begins with.
+    fn ops(query: &str) -> Vec<PlanOp> {
+        let program = parser::parse(query).unwrap();
+        let block = program.transaction_activity.unwrap().body.unwrap();
+        let plan = build_block_plan(&block, None).unwrap();
+        plan.ops().iter().skip(1).cloned().collect()
+    }
+
+    /// Whether the first of `ops` is the second once the rows of `t` come sooner.
+    fn is_ahead(ops: &[PlanOp]) -> bool {
+        let second = ops.get(1).map(|op| format!("{op:?}"));
+        assert!(second.is_some(), "{ops:?}");
+        sooner(ops, "t").first().map(|op| format!("{op:?}")) == second
+    }
+
+    #[test]
+    fn what_goes_by_the_newest_rows_alone_comes_first() {
+        let query = |seen: &str| {
+            ops(&format!(
+                "LET t = [1] MATCH (a) CALL ({seen}) {{ FOR x IN t RETURN x }} RETURN a, x"
+            ))
+        };
+        assert!(is_ahead(&query("t")));
+        assert!(!is_ahead(&query("a, t")), "it may go by the others too");
+        assert!(is_ahead(&ops(
+            "LET t = [1] MATCH (a) FOR x IN t RETURN a, x"
+        )));
+        assert!(!is_ahead(&ops(
+            "LET t = [1] MATCH (a) FOR x IN [2] RETURN a, x"
+        )));
+    }
+
+    #[test]
+    fn a_product_with_the_newest_rows_on_either_side_comes_first() {
+        let ops = ops("LET t = [1] MATCH (a) FOR x IN t RETURN a, x");
+        let [scan, newest, ..] = ops.as_slice() else {
+            panic!("{ops:?}");
+        };
+        let product = |left: &PlanOp, right: &PlanOp| PlanOp::CartesianProduct {
+            left: vec![left.clone()],
+            right: vec![right.clone()],
+        };
+        let first = |product: PlanOp| format!("{:?}", sooner(&[scan.clone(), op], "t").first());
+        let told = format!("{:?}", Some(product(newest, scan)));
+        assert_eq!(first(product(scan, newest)), told);
+        assert_eq!(first(product(newest, scan)), told);
+        assert!(!is_ahead(&[scan.clone(), product(scan, scan)]));
+    }
+
+    #[test]
+    fn the_newest_rows_stay_after_what_leaves_rows_out() {
+        let ops = ops("LET t = [1] MATCH (a) RETURN a LIMIT 2 NEXT FOR x IN t RETURN a, x");
+        let limit = ops.iter().find(|op| matches!(op, PlanOp::Limit { .. }));
+        let newest = ops.iter().find(|op| matches!(op, PlanOp::For { .. }));
+        assert!(!is_ahead(&[
+            limit.unwrap().clone(),
+            newest.unwrap().clone()
+        ]));
+    }
+}

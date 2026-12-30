@@ -109,7 +109,7 @@ impl Term {
     /// `word` in the value of the part at `place`, or any that begins so.
     fn of_word(place: u8, word: &str, reach: Reach) -> Self {
         let begun = word.bytes().take(LONGEST);
-        let end = (reach == Reach::Whole || word.len() > LONGEST).then_some(0);
+        let end = (reach == Reach::Whole).then_some(0);
         Self(std::iter::once(place).chain(begun).chain(end).collect())
     }
 
@@ -553,7 +553,7 @@ mod tests {
         assert!(!begins(LONGEST - 1, Reach::Whole));
         // What is not kept of a word is looked at in the row.
         for reach in [Reach::Prefix, Reach::Whole] {
-            assert_eq!(Term::of_word(0, &word(LONGEST + 1), reach), long);
+            assert!(begins(LONGEST + 1, reach));
         }
     }
 }
