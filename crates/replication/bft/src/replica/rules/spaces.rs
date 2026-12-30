@@ -5,13 +5,13 @@ use std::mem;
 
 use oleaph_storage::{Command, Deadline, FieldedState, Noted, Notes as _, WriteBatch};
 
+use super::Disallowed;
+use super::shared::{Grown, Meter, Quota, Remade, Tenant, second_of};
 use crate::rejection::{Fault, Undone};
-use crate::replica::rules::Disallowed;
-use crate::replica::rules::shared::{Grown, Meter, Quota, Remade, Tenant, second_of};
 
 /// The count of both, which is empty between heights.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Spaces {
+pub(in crate::replica) struct Spaces {
     /// What they used: none before the first command that counts.
     meter: Option<Meter>,
     grown: Grown,
@@ -19,12 +19,12 @@ pub(super) struct Spaces {
 
 impl Spaces {
     /// Counts what `noted` tells of the keys of one.
-    pub(super) fn note(&mut self, noted: Noted<'_>) {
+    pub(in crate::replica) fn note(&mut self, noted: Noted<'_>) {
         self.grown.note(noted);
     }
 
     /// Counts what the bodies of the apps of one take now.
-    pub(super) fn remade(&mut self, made: Remade) {
+    pub(in crate::replica) fn remade(&mut self, made: Remade) {
         self.grown.remade(made);
     }
 
@@ -34,14 +34,14 @@ impl Spaces {
     }
 
     /// Counts what `grown` tells of too: it came after what was counted.
-    pub(super) fn grew(&mut self, grown: Grown) {
+    pub(in crate::replica) fn grew(&mut self, grown: Grown) {
         self.grown.join(grown);
     }
 
     /// Counts `command`, of `bytes`, against `quota` at `now`, for the space of
     /// the shard whose state is `kv` that it is of. What becomes of one past
     /// the quota is the inner error.
-    pub(super) fn charge(
+    pub(in crate::replica) fn charge(
         &mut self,
         (kv, now): (&FieldedState, Deadline),
         (quota, bytes): (Quota, usize),
@@ -58,7 +58,7 @@ impl Spaces {
     }
 
     /// Counts the `fuel` that apps of `tenant` burned, once they did.
-    pub(super) fn burn(
+    pub(in crate::replica) fn burn(
         &mut self,
         kv: &FieldedState,
         (tenant, fuel): (Tenant, u64),
@@ -73,7 +73,7 @@ impl Spaces {
 
     /// What writes down in `kv` what they used, if they share the shard on
     /// `quota`, what they hold after it, and when their next timers are due.
-    pub(super) fn used(
+    pub(in crate::replica) fn used(
         &mut self,
         kv: &FieldedState,
         quota: Option<Quota>,
@@ -90,7 +90,7 @@ impl Spaces {
 
     /// Goes on after what the shard keeps of them was written down: that
     /// itself counts for none of them.
-    pub(super) fn written(&mut self) {
+    pub(in crate::replica) fn written(&mut self) {
         let _kept = self.take_grown();
     }
 
@@ -99,7 +99,7 @@ impl Spaces {
     /// are due of one that came. That counts for none of
     /// them: what it erased, no space holds any more, and what it brought
     /// counts already where it came from.
-    pub(super) fn moved(
+    pub(in crate::replica) fn moved(
         &mut self,
         (kv, now): (&FieldedState, Deadline),
         quota: Option<Quota>,

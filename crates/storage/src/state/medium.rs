@@ -2,6 +2,7 @@
 //! on disk.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::ops::Bound;
 
@@ -21,14 +22,19 @@ pub use self::fielded::{
 };
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
-pub(super) use self::paged::Shift;
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
-    AnyMedium, AnyRange, Budget, Layering, Restrata, Strata, StrataRange, Stratified,
+    Adopted, AnyMedium, AnyRange, Budget, Layering, Refresh, Refreshed, Restrata, Room, Strata,
+    StrataRange, Stratified,
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;
+use crate::command::app::AppName;
+use crate::command::kept::usage::Usage;
+use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::txn::{KeyRange, is_ordered};
+use crate::group::APPS;
+use crate::span::End;
 
 mod checkpoints;
 mod depth;
@@ -45,14 +51,13 @@ mod versions;
 /// A key and its versions, as a [`Medium`] reads them.
 pub type Record<'a> = (Cow<'a, [u8]>, History<'a>);
 
-/// Where a medium keeps its keys.
+/// Where a medium is told to keep its keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Keeping {
-    /// In memory alone: a snapshot encodes them all.
+    /// In memory, as far as it has room.
     InMemory,
-    /// In pages on disk, some perhaps in memory too: a snapshot is a
-    /// checkpoint of the pages.
+    /// In pages on disk, some or all of them.
     InPages,
 }
 
@@ -184,6 +189,52 @@ pub trait Keys: Sync {
     ///
     /// When it cannot read a key.
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
+
+    /// The bytes of its keys, none of their versions newer than `newest`,
+    /// that count against each app. It walks those that may unless the
+    /// medium keeps a tally.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn areas(&self, newest: Version) -> Result<Areas, Self::Error> {
+        areas_of_all(self, newest)
+    }
+}
+
+/// The bytes that count against each app, of those that hold any: those of
+/// the keys in its area with their newest values, and those the catalog of
+/// objects charges it.
+pub(in crate::state) type Areas = BTreeMap<AppName, u64>;
+
+/// The app that `key` counts against as it holds `history`, if any, and how
+/// many bytes.
+fn area(key: &[u8], history: &History<'_>) -> Option<(AppName, u64)> {
+    let mut usage = Usage::default();
+    usage.wrote(key, None, history.value());
+    let (app, spent) = usage.iter().next()?;
+    Some((app.clone(), spent.stored()))
+}
+
+/// What the keys of `keys` count against each app, as [`Keys::areas`] says,
+/// found by walking those that may.
+///
+/// # Errors
+///
+/// When a key cannot be read.
+fn areas_of_all<K: Keys + ?Sized>(keys: &K, newest: Version) -> Result<Areas, K::Error> {
+    let mut areas = Areas::new();
+    for prefix in [APPS, OBJECTS] {
+        let past = End::past_prefix(prefix);
+        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
+            let (key, history) = record?;
+            if let Some((app, bytes)) = area(&key, &history) {
+                let held = areas.entry(app).or_default();
+                *held = held.saturating_add(bytes);
+            }
+        }
+    }
+    Ok(areas)
 }
 
 /// How many keys in a row that hold nothing a walk passes before it asks for
@@ -335,19 +386,21 @@ fn first_holding_of_all<'k, K: Keys + ?Sized>(
     Ok(None)
 }
 
-/// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, found
-/// by walking them: for a medium that keeps no tally of its parts.
+/// The key at which `keys` reach `bytes`, as [`Keys::reaching`] says, where
+/// those before `start` come to `before`, less than `bytes`: found by walking
+/// them from there.
 ///
 /// # Errors
 ///
 /// When a key cannot be read.
-pub(super) fn reaching_of_all<K: Keys + ?Sized>(
-    keys: &K,
+fn reaching_from<'k, K: Keys + ?Sized>(
+    keys: &'k K,
+    (start, before): (Bound<&[u8]>, u64),
     bytes: u64,
     newest: Version,
-) -> Result<Option<Cow<'_, [u8]>>, K::Error> {
-    let mut taken = 0_u64;
-    for record in keys.range(Bound::Unbounded, Bound::Unbounded, Depth::whole(newest)) {
+) -> Result<Option<Cow<'k, [u8]>>, K::Error> {
+    let mut taken = before;
+    for record in keys.range(start, Bound::Unbounded, Depth::whole(newest)) {
         let (key, history) = record?;
         taken = taken.saturating_add(history.footprint(&key).bytes());
         if taken >= bytes {
@@ -499,16 +552,28 @@ pub trait Medium: Keys {
         Ok(())
     }
 
-    /// The checkpoints of the store it keeps its keys in, if it keeps them
-    /// in one: what a checkpoint holds survives a restart. In memory,
-    /// `None`. The store holds every key as it is now first, so that a
-    /// checkpoint frozen at once holds them.
+    /// A copy of its keys to put into the store it keeps them in, if it
+    /// keeps them in one and changes them in memory: a checkpoint of the
+    /// store holds the keys of the last refresh it
+    /// [adopted](Self::adopt). The one before is stale from now on.
+    fn refresh(&mut self) -> Option<Refresh> {
+        None
+    }
+
+    /// Has the store hold what `refreshed` put into it, unless that is stale.
     ///
     /// # Errors
     ///
-    /// When it cannot keep a key in the store.
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, Self::Error> {
-        Ok(None)
+    /// When the store took a checkpoint since the refresh began.
+    fn adopt(&mut self, _refreshed: Refreshed) -> Result<Adopted, Self::Error> {
+        Ok(Adopted::Stale)
+    }
+
+    /// The checkpoints of the store it keeps its keys in, if it keeps them
+    /// in one: what a checkpoint holds survives a restart. In memory,
+    /// `None`.
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
+        None
     }
 
     /// The owner's bytes of its store's newest checkpoint, if it keeps
@@ -553,7 +618,11 @@ pub trait Lanes: Medium + Send {
 
     /// Takes the keys of `lanes` back, all it was last
     /// [parted](Self::part) into.
-    fn unite(&mut self, lanes: Vec<Self>)
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read a key.
+    fn unite(&mut self, lanes: Vec<Self>) -> Result<(), Self::Error>
     where
         Self: Sized;
 }
@@ -567,6 +636,25 @@ pub enum Laid {
     /// It put the version over the others. The key has versions to forget
     /// at another horizon than before, if this is one.
     Over(Option<Version>),
+}
+
+/// What to count keys by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Measure {
+    /// The bytes they take.
+    Bytes,
+    /// How many hold a value.
+    Values,
+}
+
+impl Measure {
+    /// This measure of `weight`.
+    const fn of(self, weight: Weight) -> u64 {
+        match self {
+            Self::Bytes => weight.bytes(),
+            Self::Values => weight.counted(),
+        }
+    }
 }
 
 /// What sweeping did to a key.
@@ -662,14 +750,12 @@ impl Keys for Memory {
     /// The tally of its tree: what it holds of a key is no newer than
     /// `newest`.
     fn footprint(&self, _: Version) -> Result<Footprint, Infallible> {
-        Ok(Footprint::new(self.0.bytes()))
+        Ok(Footprint::new(self.bytes()))
     }
 
     /// Found down one path of its tree.
     fn reaching(&self, bytes: u64, _: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
-        // The tree finds the key that takes the keys up to it past a count.
-        let reached = self.0.reaching(bytes.saturating_sub(1));
-        Ok(reached.map(Cow::Borrowed))
+        Ok(self.reaching_by(Measure::Bytes, bytes).map(Cow::Borrowed))
     }
 }
 
@@ -677,6 +763,43 @@ impl Memory {
     /// Takes `key` and its versions out, if it keeps them.
     pub(super) fn take(&mut self, key: &[u8]) -> Option<Versions> {
         self.0.remove(key)
+    }
+
+    /// The bytes its keys take.
+    pub(super) fn bytes(&self) -> u64 {
+        self.0.bytes()
+    }
+
+    /// How many keys it keeps.
+    pub(super) const fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// What its keys between two bounds weigh.
+    fn weigh(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>)) -> Weight {
+        self.0.weigh(start, end)
+    }
+
+    /// Its first `most` keys between two bounds.
+    fn first(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>), most: usize) -> Vec<Vec<u8>> {
+        let keys = self.0.range(start, end).take(most);
+        keys.map(|(key, _)| key.to_vec()).collect()
+    }
+
+    /// The first key with which its keys up to it measure `target`, one at
+    /// least.
+    fn reaching_by(&self, measure: Measure, target: u64) -> Option<&[u8]> {
+        // The tree finds the key that takes the keys up to it past a count.
+        let past = target.saturating_sub(1);
+        match measure {
+            Measure::Bytes => self.0.reaching(past),
+            Measure::Values => self.0.nth(Bound::Unbounded, past),
+        }
+    }
+
+    /// Its keys at or after `at`, taken out.
+    fn part_off(&mut self, at: &[u8]) -> Self {
+        Self(self.0.split_off(at))
     }
 
     /// Keeps `versions` as the versions of `key`.
@@ -728,7 +851,7 @@ impl Medium for Memory {
     }
 
     fn split_off(&mut self, at: &[u8], _: Self, _: Version) -> Result<Self, Infallible> {
-        Ok(Self(self.0.split_off(at)))
+        Ok(self.part_off(at))
     }
 
     fn refill(&mut self, keys: Self, _: Version) -> Result<(), Infallible> {
@@ -742,10 +865,11 @@ impl Lanes for Memory {
         self.0.part(cuts).into_iter().map(Self).collect()
     }
 
-    fn unite(&mut self, lanes: Vec<Self>) {
+    fn unite(&mut self, lanes: Vec<Self>) -> Result<(), Infallible> {
         for lane in lanes {
             self.0.join(lane.0);
         }
+        Ok(())
     }
 }
 

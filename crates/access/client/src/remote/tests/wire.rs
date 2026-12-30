@@ -435,9 +435,19 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
         Just(oleaph_storage::Reads::Agreed),
         Just(oleaph_storage::Reads::OneNode)
     ];
-    (face, 1..=32_u16, 1..=32_u16, reads).prop_map(|(face, request, response, reads)| {
+    let limits = prop_oneof![
+        Just(oleaph_rates::Rules::default()),
+        Just(oleaph_rates::Rules::read(
+            "5 1000 address /a\n1 9 caller POST /*"
+        )),
+        Just(oleaph_rates::Rules::Unreadable),
+    ];
+    let sizes = (1..=32_u16, 1..=32_u16);
+    (face, sizes, limits, reads).prop_map(|(face, (request, response), limits, reads)| {
         let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
-        crate::Faced::new(face, bodies).read_by(reads)
+        crate::Faced::new(face, bodies)
+            .limited(limits)
+            .read_by(reads)
     })
 }
 

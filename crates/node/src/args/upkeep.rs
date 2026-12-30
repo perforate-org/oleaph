@@ -1,16 +1,19 @@
 //! When a cluster of more nodes than hold each shard moves replicas.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use super::{UsageError, read};
+use super::{UsageError, mib, read};
 
-/// How long a node may be silent, and how much of its disk stays free.
+/// How long a node may be silent, how much of its disk stays free, and how
+/// much of its memory its keys may take.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Upkeep {
     lost_after: Duration,
     reserve: Reserve,
+    memory: Option<NonZeroU64>,
 }
 
 impl Upkeep {
@@ -19,9 +22,11 @@ impl Upkeep {
     pub const DEFAULT: Self = Self {
         lost_after: Duration::from_secs(1_800),
         reserve: Reserve::DEFAULT,
+        memory: None,
     };
 
-    /// Notes the `value` of `option`, `--lost-after` or `--keep-free`.
+    /// Notes the `value` of `option`, `--lost-after`, `--keep-free` or
+    /// `--memory`.
     pub(super) fn note(
         &mut self,
         option: &str,
@@ -34,6 +39,7 @@ impl Upkeep {
             "--keep-free" => {
                 self.reserve = read("--keep-free", &value("--keep-free")?, Reserve::percent)?;
             }
+            "--memory" => self.memory = Some(read("--memory", &value("--memory")?, mib)?),
             other => return Err(UsageError::Option(other.to_owned())),
         }
         Ok(())
@@ -49,6 +55,13 @@ impl Upkeep {
     #[must_use]
     pub const fn reserve(self) -> Reserve {
         self.reserve
+    }
+
+    /// How many bytes of memory the keys of its shards may take together, if
+    /// it is told.
+    #[must_use]
+    pub const fn memory(self) -> Option<NonZeroU64> {
+        self.memory
     }
 }
 

@@ -7,7 +7,7 @@ use oleaph_pages::{PageId, Pages, PagesError};
 
 use crate::node::{
     Added, Branch, Child, DEPTH, Entry, Fit, Keep, Kept, Node, Step, find, leads, leaf_tally,
-    load_branch, lookup, lookup_at, reaching, split_entries,
+    load_branch, lookup, lookup_at, reaching, split_entries, tally_between,
 };
 use crate::nodes::Nodes;
 use crate::payload::{Chain, Cut, Payload};
@@ -145,6 +145,32 @@ impl Tree {
         })
     }
 
+    /// A copy that holds what this one holds now and goes on apart from it,
+    /// in memory alone: it costs the same however large the tree is, and
+    /// takes no checkpoint; see [`Pages::share`].
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            space: self.space.share(),
+            nodes: Box::default(),
+        }
+    }
+
+    /// Holds what `copy` does, a [copy](Self::share) of it taken since it
+    /// last changed: what the copy went on to in memory is then the
+    /// tree's own, to be checkpointed; see [`Pages::take_over`].
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`](oleaph_pages::PagesError::Stale) when a
+    /// checkpoint was frozen, installed or merged since: it then stays as it
+    /// is.
+    pub fn take_over(&mut self, copy: Self) -> Result<(), TreeError> {
+        self.space.take_over(copy.space)?;
+        self.nodes = copy.nodes;
+        Ok(())
+    }
+
     /// The store the tree is kept in, its head written, to checkpoint
     /// it.
     ///
@@ -223,6 +249,16 @@ impl Tree {
         target: u64,
     ) -> Result<Option<Vec<u8>>, TreeError> {
         reaching(&self.space, weight, target)
+    }
+
+    /// The tally of the entries from `from` up to `to`: nothing's when
+    /// there is none between them. It reads two ways down at most.
+    ///
+    /// # Errors
+    ///
+    /// When a page cannot be read or does not decode.
+    pub fn tally_between(&self, from: Bound<&[u8]>, to: Bound<&[u8]>) -> Result<Tally, TreeError> {
+        tally_between(&self.space, self.tally(), (from, to))
     }
 
     /// The value of `key`.

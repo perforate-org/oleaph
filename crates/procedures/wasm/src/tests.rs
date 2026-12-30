@@ -10,10 +10,11 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use oleaph_rates::Rules;
 use oleaph_storage::{
     Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
     Kind, KvState, Language, Need, Noted, Outcome, Parameter, Recipient, Said, Stamp, Uncatalogued,
-    Version, catalog, interpret_with,
+    Version, catalog, interpret_with, limits,
 };
 
 use super::{Limits, Wasm};
@@ -984,6 +985,29 @@ fn a_component_says_its_procedures_cards() {
         left.prefixes(),
         [stamina.prefix().to_vec()],
         "the typed map's prefix"
+    );
+}
+
+#[test]
+fn a_component_says_how_often_each_may_ask_it() {
+    interpreting();
+    let of = |bytes: &'static [u8]| {
+        let body = Body::new(Digest::component(bytes), bytes, Allowance::DEFAULT);
+        limits(Language::Wasm, body)
+    };
+    let said = Rules::read("1 60000 address /hammered");
+    assert_eq!(of(GUEST), Ok(said));
+    // It is asked once, and what it said is kept.
+    let kept = [of(GUEST), of(GUEST)].map(|read| match read {
+        Ok(Rules::Said(rules)) => rules,
+        other => panic!("no rules: {other:?}"),
+    });
+    assert!(Arc::ptr_eq(&kept[0], &kept[1]));
+    assert_eq!(
+        of(b"none"),
+        Err(Uncatalogued::Unread(
+            "ERR the body is not a component of oleaph:db procedures".into()
+        ))
     );
 }
 

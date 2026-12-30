@@ -346,7 +346,7 @@ fn messages_taken_split_with_the_keys_of_their_calls() {
         let took = Took::new(delivery(id), home.to_vec(), reply.clone());
         low.received.took(took, (Version::new(3), Deadline::ZERO));
     }
-    let high = low.split_off(b"m", Usage::EMPTY);
+    let high = low.split_off(b"m", Usage::default());
     let taken = Some((Version::new(3), reply));
     let recalled = |half: &Procedures| [1, 2].map(|id| half.received.recall(delivery(id)));
     assert_eq!(recalled(&low), [taken.clone(), None], "below the split");
@@ -361,7 +361,7 @@ fn what_is_to_be_tried_stays_where_it_was_answered() {
     let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
     let asked = Shadowing::new(two, &call, Deadline::from_millis(5_000));
     low.shadows.offer(&shop, asked);
-    let high = low.split_off(b"m", Usage::EMPTY);
+    let high = low.split_off(b"m", Usage::default());
     assert!(high.shadowing().is_none(), "it has other keys");
     assert!(low.shadowing().is_some());
 }
@@ -404,7 +404,7 @@ fn an_outbox_keeps_each_outcall_until_answered_and_splits_by_its_handler() {
         Ok(procedures.clone())
     );
     let mut low = procedures.clone();
-    let high = low.split_off(b"app/shop/m", Usage::EMPTY);
+    let high = low.split_off(b"app/shop/m", Usage::default());
     let awaited = |half: &Procedures| half.outbox().map(|(id, _)| id).collect::<Vec<_>>();
     assert_eq!(
         awaited(&low),
