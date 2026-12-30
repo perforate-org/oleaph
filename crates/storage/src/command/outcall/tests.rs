@@ -12,8 +12,8 @@ use super::{
 };
 use crate::across::Deadline;
 use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::call::{Call, Target};
-use crate::command::install::AppName;
 use crate::outcome::Interpreted;
 use crate::version::Version;
 

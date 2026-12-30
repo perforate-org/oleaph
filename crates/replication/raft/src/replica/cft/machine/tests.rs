@@ -14,6 +14,7 @@ use oleaph_storage::{
 
 use super::herald::testing::{Heard, install, logged, say};
 use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
+use crate::config::Drive;
 use crate::layout::{Layout, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
@@ -48,7 +49,7 @@ impl Replica {
         Self {
             _root: root,
             layout,
-            nursery: Nursery::default(),
+            nursery: Nursery::driven(Drive::Runtime),
             heralds: Heralds::default(),
         }
     }
@@ -661,7 +662,7 @@ fn a_write_a_leader_dropped_never_applies() {
 #[test]
 fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     let mut replica = Replica::new(Keys::InMemory);
-    replica.nursery = Nursery::driven(crate::config::Drive::Threads);
+    replica.nursery = Nursery::driven(Drive::Threads);
     let (tell, told) = std::sync::mpsc::channel();
     replica.nursery.planting(move || tell.send(()).unwrap());
     let mut machine = filled(&replica, 4);

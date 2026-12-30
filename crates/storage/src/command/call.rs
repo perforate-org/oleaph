@@ -24,7 +24,7 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
-use super::install::{AppName, Config, DaemonName, Edition, Editions, Shown};
+use super::install::{Config, DaemonName, Edition, Editions, Shown};
 use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -35,6 +35,7 @@ use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Interpreted};

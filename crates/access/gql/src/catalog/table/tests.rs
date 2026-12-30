@@ -185,7 +185,17 @@ fn a_primary_key_alone_wants_a_value_in_each_of_its_columns() {
         let lax = named.table(rows).unwrap().lax(&key);
         let lax: Vec<_> = lax.map(|column| Some(column.property())).collect();
         assert_eq!(lax, vec![named.property(&name("a")); lacks], "{rank}");
+        // What is found of the columns is told before that no index keeps the
+        // rows apart by them.
+        let refused = if lacks > 0 {
+            Undeclared::Nullable(name("brief"))
+        } else {
+            Undeclared::Unkept(name("brief"))
+        };
+        assert_eq!(named.bind(rows, &key), Err(refused), "{rank}");
     }
+    let (bound, _) = begun(&brief, "ALTER TABLE brief ADD PRIMARY KEY (b)");
+    assert_eq!(bound, Err(Undeclared::Unkept(name("brief"))));
 }
 
 #[test]

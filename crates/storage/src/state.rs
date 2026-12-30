@@ -15,7 +15,8 @@ use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
 use crate::command::Command;
-use crate::command::install::{AppName, Install};
+use crate::command::app::AppName;
+use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::script::Graphing;
 use crate::command::script::asked::Published;

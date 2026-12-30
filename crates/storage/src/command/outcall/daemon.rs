@@ -11,7 +11,8 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::command::install::{AppName, DaemonName};
+use crate::command::app::AppName;
+use crate::command::install::DaemonName;
 use crate::error::{Error, Result};
 use crate::outcome::Interpreted;
 

@@ -82,7 +82,9 @@
 //! to be tried, as `try` does. With `--gradual` some people get it first, by the
 //! steps that `rollout` in `oleaph.toml` says or else the default ones, as
 //! `rollout begin` does, and without it too where the file says steps, unless
-//! `--now` is there. A CI job puts it there as one of the app's
+//! `--now` is there. `--leaving <n>` gives it to everybody at once though it
+//! cannot write the format `n` that the data is in, so that no version before
+//! can come back. A CI job puts it there as one of the app's
 //! publishers: it asks the node at `--to`, or the one that `oleaph.toml` in
 //! the folder it runs in says, and `--audience`
 //! prints what its token is to be for.
