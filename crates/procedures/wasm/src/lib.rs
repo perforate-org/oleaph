@@ -39,6 +39,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use oleaph_data::Formats;
+use oleaph_rates::Rules;
 use oleaph_storage::{
     Body, Call, Caller, Calling, Card, Deadline, Digest, Duty, Face, Incoming, Interpret,
     Interpreted, Library, Readiness, Response, Sizes, Unadmitted,
@@ -339,6 +340,20 @@ impl Interpret for Wasm {
                 says.parse().map_err(|_| says.to_owned())
             },
         )
+    }
+
+    fn limits(&self, body: Body<'_>) -> Result<Rules, String> {
+        let linked = self.components.get(body.digest(), body.bytes());
+        let linked = linked.map_err(|_| Refused::NotAComponent.says().to_owned())?;
+        if let Some(known) = linked.limits().get() {
+            return Ok(known.clone());
+        }
+        let cards = self.cards(body);
+        let cards = cards.map_err(|refused| refused.says().to_owned())?;
+        let said = cards.iter().find(|card| card.name() == own::LIMITS);
+        let says = said.map(Card::description).unwrap_or_default();
+        let limits = own::limits(says)?;
+        Ok(linked.limits().get_or_init(|| limits).clone())
     }
 
     fn own(
