@@ -1317,7 +1317,8 @@ fn what_a_node_showed_once_stands_for_as_long_as_it_would_do_again() {
     // The fixture's state was attested after 1,000 s.
     client.time.move_on(Duration::from_secs(1_021));
     assert!(!client.keeps_up(shard));
-    assert_eq!(asked().0, false, "the others may be further on");
+    let (told, _asked) = asked();
+    assert!(!told, "the others may be further on");
 }
 
 #[cfg(feature = "bft")]
