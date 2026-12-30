@@ -114,7 +114,7 @@ impl.Bind(ref.component("node").operation("open_bft_journal")) {
 }
 
 impl.Bind(ref.component("node").operation("keep")) {
-    code = [impl.symbol("keep", file="crates/node/src/space.rs")]
+    code = [impl.symbol("keep", file="crates/node/src/chores/balance/space.rs")]
 }
 
 impl.Bind(ref.invariant("bft_spaces_sign")) {

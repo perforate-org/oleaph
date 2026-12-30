@@ -27,5 +27,5 @@ pub use oleaph_gql::{
     Undeclared, Unfit, Unindexed, Unnamed, Value, Way, Why, ZONE, frame, numbered,
 };
 pub use oleaph_grants::Mistaken;
-pub use queries::{Known, Queries, Saved, Transaction};
+pub use queries::{Known, Locking, Queries, Saved, Transaction};
 pub use unanswered::{Broken, Denial, State, Unanswered};

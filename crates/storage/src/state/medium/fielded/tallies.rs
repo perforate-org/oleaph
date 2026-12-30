@@ -125,6 +125,9 @@ enum Counting {
     /// Beside, by the first key of its stretch: others count changes to the
     /// same one, until they [join](Tallies::join).
     Beside(BTreeMap<Vec<u8>, Shift>),
+    /// In its stretch, of which no other has a key. One that starts where
+    /// the lane does may be of none, until it [joins](Tallies::join).
+    Apart,
 }
 
 /// The tally of each stretch of keys, side by side: each ends where the
@@ -245,7 +248,7 @@ impl Tallies {
             tally.take(&shift.was);
             weight = tally.weight;
         });
-        if weight.keys() == 0 {
+        if weight.keys() == 0 && !matches!(self.counting, Counting::Apart) {
             // Its keys, if any come, are of the one before.
             let _none = self.each.remove(&start);
         }
@@ -253,27 +256,71 @@ impl Tallies {
         (bytes > self.most && weight.keys() > 1).then_some(Crowded { start, bytes })
     }
 
-    /// The same for each of `lanes` threads, to [join](Tallies::join) once
-    /// they are done.
-    pub(super) fn part(&self, lanes: usize) -> impl Iterator<Item = Self> {
-        let lane = Self {
-            each: self.each.clone(),
-            counting: Counting::Beside(BTreeMap::new()),
-            most: self.most,
-        };
-        std::iter::repeat_n(lane, lanes)
+    /// Has the lanes it is [parted](Tallies::part) into next each have
+    /// stretches of their own, which it makes two of as it goes: one is to
+    /// be [cut](Tallies::cut) at each place it is parted at first.
+    pub(super) fn apart(&mut self) {
+        self.counting = Counting::Apart;
     }
 
-    /// Takes in what `lane` counted beside: the stretches that are to
-    /// become two.
-    pub(super) fn join(&mut self, lane: Self) -> Vec<Crowded> {
-        let Counting::Beside(shifts) = lane.counting else {
-            return Vec::new();
+    /// What each lane counts by, parted before each of `cuts`, to
+    /// [join](Tallies::join) once they are done.
+    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+        let most = self.most;
+        let lane = |each, counting| Self {
+            each,
+            counting,
+            most,
         };
-        let shifts = shifts.into_iter();
-        shifts
-            .filter_map(|(start, shift)| self.count(start, &shift))
-            .collect()
+        if matches!(self.counting, Counting::Apart) {
+            self.counting = Counting::Here;
+            let lanes = self.each.part(cuts).into_iter();
+            return lanes.map(|each| lane(each, Counting::Apart)).collect();
+        }
+        let beside = lane(self.each.clone(), Counting::Beside(BTreeMap::new()));
+        vec![beside; cuts.len().saturating_add(1)]
+    }
+
+    /// Takes in what the next of the lanes, in their order, counted: the
+    /// stretches that are to become two.
+    pub(super) fn join(&mut self, lane: Self) -> Vec<Crowded> {
+        match lane.counting {
+            Counting::Here => Vec::new(),
+            Counting::Beside(shifts) => {
+                let shifts = shifts.into_iter();
+                shifts
+                    .filter_map(|(start, shift)| self.count(start, &shift))
+                    .collect()
+            }
+            Counting::Apart => {
+                self.follow(lane.each);
+                Vec::new()
+            }
+        }
+    }
+
+    /// Takes in the stretches `next`, all after its own.
+    fn follow(&mut self, mut next: CowMap<Tally>) {
+        next.retain(|_, tally| tally.weight.keys() > 0);
+        // They were cut where the lane starts: the two are one again, if
+        // that is of no more than half of what one may weigh.
+        let last = self.last();
+        let first = next.range(Bound::Unbounded, Bound::Unbounded).next();
+        let first = first.map(|(start, tally)| (start.to_vec(), tally.whole().into_owned()));
+        if let Some(((last, weight), (first, tally))) = last.zip(first)
+            && weight.plus(tally.weight).bytes() <= self.most.div_euclid(2)
+        {
+            let _taken = next.remove(&first);
+            self.each.update(&last, |stretch| stretch.add(&tally));
+        }
+        self.each.join(next);
+    }
+
+    /// The first key of the last stretch, and what it weighs.
+    fn last(&self) -> Option<(Vec<u8>, Weight)> {
+        let all = (Bound::Unbounded, Bound::Unbounded);
+        let (start, tally) = self.each.walk(Order::Descending, all.0, all.1).next()?;
+        Some((start.to_vec(), tally.whole().weight))
     }
 
     /// Has a stretch start at the cut `(at, before)`.
@@ -282,7 +329,8 @@ impl Tallies {
         if start == at {
             return;
         }
-        let is_none = before.weight.keys() == 0;
+        let is_apart = matches!(self.counting, Counting::Apart);
+        let is_none = before.weight.keys() == 0 && !is_apart;
         let mut rest = Tally::default();
         self.each.update(&start, |tally| {
             rest = std::mem::take(tally);
@@ -292,7 +340,7 @@ impl Tallies {
         if is_none {
             let _none = self.each.remove(&start);
         }
-        if rest.weight.keys() > 0 {
+        if rest.weight.keys() > 0 || is_apart {
             self.each.update(&at, |tally| *tally = rest);
         }
     }
@@ -412,7 +460,7 @@ mod tests {
     use std::ops::Bound;
 
     use super::{Crowded, Cutting, MOST, Tallies, Tally};
-    use crate::state::medium::Fielded;
+    use crate::state::medium::{Fielded, Lanes as _};
     use crate::state::{History, Version, Versions};
 
     /// What a key of one byte weighs that holds `len` bytes.
@@ -440,7 +488,7 @@ mod tests {
         let all = keys
             .iter()
             .map(|key| (key.as_slice(), Cow::Owned(held(len))));
-        let tallies = Tallies::of(all);
+        let mut tallies = Tallies::of(all);
         assert_eq!(starts(&tallies), [[0], [2], [4]], "two of them in each");
         let whole: u64 = (0..5).map(|key| tally(key, len).weight.bytes()).sum();
         assert_eq!(tallies.weight().bytes(), whole);
@@ -452,6 +500,8 @@ mod tests {
         let more = two.saturating_add(1);
         assert_eq!(tallies.reaching(more), Some((vec![2], two)));
         assert_eq!(tallies.reaching(whole.saturating_add(1)), None);
+        let _none = tallies.shift(&[4], tally(4, len), Tally::default());
+        assert_eq!(starts(&tallies), [[0], [2]], "one of no key goes");
     }
 
     #[test]
@@ -499,6 +549,49 @@ mod tests {
         assert_eq!(two.start(), [3]);
         let mut lone = Tallies::default().of_at_most(one);
         assert_eq!(lone.shift(&[0], Tally::default(), tally(0, 900)), None);
+    }
+
+    #[test]
+    fn the_stretches_of_lanes_that_grow_apart_stay_small() {
+        let most = tally(0, 100).weight.bytes().saturating_mul(4);
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = Fielded::new(dir.path()).unwrap().taking(most);
+        let set = |into: &mut Fielded, keys: std::ops::Range<u8>, versions: Option<&Versions>| {
+            for key in keys {
+                into.set(&[key], Version::new(1), versions.cloned())
+                    .unwrap();
+            }
+        };
+        set(&mut state, 20..24, Some(&held(100)));
+        // The last two start where there is no key yet, and one loses all.
+        let mut lanes = state
+            .part_apart(&[vec![10], vec![22], vec![30], vec![60]])
+            .unwrap();
+        let [first, gone, within, next, last] = lanes.as_mut_slice() else {
+            panic!("one more than there are cuts");
+        };
+        set(first, 0..10, Some(&held(100)));
+        set(gone, 20..22, None);
+        set(within, 24..30, Some(&held(100)));
+        set(within, 26..30, None);
+        set(next, 30..31, Some(&held(100)));
+        set(last, 60..61, Some(&held(100)));
+        state.unite(lanes).unwrap();
+        let tallies = &state.kept.as_ref().unwrap().tallies;
+        let each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
+        let each: Vec<_> = each.map(|(_, tally)| tally.whole().weight).collect();
+        assert!(
+            each.iter()
+                .all(|weight| weight.bytes() <= most && weight.keys() > 0)
+        );
+        assert_eq!(tallies.weight().keys(), 10 + 4 + 1 + 1);
+        assert_eq!(tallies.weight(), state.tallied().weight());
+        // The key at the end is in one with that before.
+        assert_eq!(starts(tallies).last(), Some(&vec![30]));
+        // From here on it counts as before.
+        set(&mut state, 61..70, Some(&held(100)));
+        let after = &state.kept.as_ref().unwrap().tallies;
+        assert_eq!(after.weight(), state.tallied().weight());
     }
 
     #[test]

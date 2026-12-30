@@ -1,5 +1,5 @@
-//! What the apps of a node print and come to, kept on the node's disk for
-//! some days, and searched there.
+//! What the apps of a node print and come to, and what happens to the node,
+//! kept on its disk for some days, and searched there.
 //!
 //! It is no part of any shard's state: each node keeps what it ran itself,
 //! and none of it goes through the log of a shard. Nothing waits for the
@@ -10,6 +10,7 @@
 //!
 //! ```text
 //! <dir>/<space>/<app>/<hour>-<n>    blocks, one after the other
+//! <dir>/@node/<hour>-<n>            those of the node itself
 //! ```
 //!
 //! An hour is counted from the Unix epoch, and is that in which the calls in
@@ -22,6 +23,7 @@ mod block;
 mod entry;
 mod files;
 mod gauge;
+mod journal;
 mod limits;
 mod lines;
 mod moment;
@@ -30,7 +32,8 @@ mod query;
 mod request;
 mod writer;
 
-pub use entry::{Entry, Outcome, Trigger, Work};
+pub use entry::{Effort, Entry, Outcome, Trigger, Work};
+pub use journal::{Journal, wrong};
 pub use limits::Limits;
 pub use lines::{Level, Line, Lines, plain};
 pub use moment::Moment;

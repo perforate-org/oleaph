@@ -97,7 +97,7 @@ impl Roster {
             .map(Caller::Node)
             .or_else(|| {
                 let committees = self.committees.as_ref()?;
-                holder(&committees.keys(), key).map(Caller::Member)
+                committees.holder(key).map(Caller::Member)
             })
             .or_else(|| self.clients.contains(key).then_some(Caller::Client))
             .or(match self.strangers {
@@ -135,8 +135,8 @@ impl Roster {
 
 /// Those a node trusts as members of its BFT shards' committees.
 pub(crate) trait Members: Debug + Send + Sync {
-    /// The transport key of each, as it stands now.
-    fn keys(&self) -> BTreeMap<NodeId, VerifyingKey>;
+    /// The one that holds the transport key `key`, as they stand now.
+    fn holder(&self, key: &VerifyingKey) -> Option<NodeId>;
 }
 
 /// The node `keys` lists with `key`.

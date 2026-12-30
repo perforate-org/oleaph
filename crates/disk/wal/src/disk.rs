@@ -25,6 +25,9 @@ use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
+mod scratch;
+
+pub use self::scratch::Scratch;
 
 /// What a store does to a file, recorded when the `power-loss` feature
 /// is on and a watched directory holds the file.

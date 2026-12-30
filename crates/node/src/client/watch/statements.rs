@@ -16,9 +16,9 @@ use tokio::io::{AsyncWriteExt as _, stderr};
 
 use super::asking::{Asking, Silence};
 use super::logs::now;
-use super::question::{Counted, Counting, Inquiry};
+use super::question::{Counted, Counting, Inquiry, Revealing};
 use crate::NodeError;
-use crate::args::looking::{Counting as Looking, Order, Shown};
+use crate::args::looking::{Asks, Counting as Looking, Order, Shown};
 use crate::chores::install::Unrecorded;
 
 /// What is over each column but the last, which is the statement.
@@ -38,7 +38,7 @@ pub async fn show(looking: &Looking) -> Result<String, NodeError> {
     let (endpoint, client) = entry.join().await?;
     let space = resolve(&client, name).await?;
     let asking = Asking::of(entry.introduced(&endpoint)?, &client, space);
-    let (summed, silence) = summed(&asking, (space, name.clone()), looking.shown()).await;
+    let (told, silence) = tell(&asking, (space, name.clone()), looking.asks()).await;
     if silence.is_barred() {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
     }
@@ -46,23 +46,52 @@ pub async fn show(looking: &Looking) -> Result<String, NodeError> {
         let line = format!("oleaph: {line}\n");
         stderr().write_all(line.as_bytes()).await?;
     }
-    Ok(summed.table(looking.shown()))
+    Ok(told)
 }
 
-/// The statements of the space `named` by its id and name that `shown` asks
-/// for, as every node that `client` knows of tells of them through `quic`, a
+/// What `asks` asks for of the statements of the space `named` by its id and
+/// name, as every node that `client` knows of tells of them through `quic`, a
 /// node's own.
 pub(crate) async fn look(
     quic: Quic,
     client: &Client<Quic, Wall>,
     named: (SpaceId, SpaceName),
-    shown: Shown,
+    asks: Asks,
 ) -> String {
     let asking = Asking::of(quic, client, named.0);
-    let (summed, silence) = summed(&asking, named, shown).await;
-    let lines = std::iter::once(summed.table(shown)).chain(silence.lines());
+    let (told, silence) = tell(&asking, named, asks).await;
+    let lines = std::iter::once(told).chain(silence.lines());
     let lines: Vec<String> = lines.collect();
     lines.join("\n")
+}
+
+/// What comes of `asks`, which the nodes that `asking` asks are asked of the
+/// space `named` by its id and name, and why some told nothing.
+async fn tell(
+    asking: &Asking,
+    (space, name): (SpaceId, SpaceName),
+    asks: Asks,
+) -> (String, Silence) {
+    let lasting = match asks {
+        Asks::Shown(shown) => {
+            let (summed, silence) = summed(asking, (space, name), shown).await;
+            return (summed.table(shown), silence);
+        }
+        Asks::Values(lasting) => lasting,
+    };
+    let mut silence = Silence::default();
+    let revealing = Inquiry::Values(Revealing::new((space, Some(name)), lasting));
+    for (node, told) in asking.ask::<(Statement, Summary)>(&revealing).await {
+        if let Err(untold) = told {
+            silence.add(node, untold);
+        }
+    }
+    let told = if lasting.is_zero() {
+        "ok: values are not noted".to_owned()
+    } else {
+        format!("ok: values are noted for {}s", lasting.as_secs())
+    };
+    (told, silence)
 }
 
 /// What the nodes that `asking` asks counted of the space `named` by its id and
@@ -181,7 +210,7 @@ mod tests {
     use oleaph_statements::{Ended, Language, Statements};
 
     use super::{Counted, Summed, time};
-    use crate::args::looking::Shown;
+    use crate::args::looking::{Asks, Shown};
 
     /// What a node counted that was asked `asked`, each with how it ended.
     fn counted(asked: &[(&str, Ended)]) -> Counted {
@@ -201,7 +230,11 @@ mod tests {
     }
 
     fn shown(line: &str) -> Shown {
-        Shown::parse(&line.split_whitespace().collect::<Vec<_>>()).unwrap()
+        let words: Vec<_> = line.split_whitespace().collect();
+        let Some(Asks::Shown(shown)) = Asks::parse(&words) else {
+            panic!("nothing is shown: {line}");
+        };
+        shown
     }
 
     //= docs/queries.md#see-what-costs-time

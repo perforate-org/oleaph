@@ -34,7 +34,8 @@ type Called = (Option<RequestId>, Result<Interpreted, Error>);
 pub(crate) struct Answer {
     status: StatusCode,
     body: Body,
-    /// The number of the request it answers, if an app was called for it.
+    /// The number of the request it answers, if an app was called or a query
+    /// asked for it.
     request: Option<RequestId>,
 }
 
@@ -125,7 +126,7 @@ impl Answer {
 
     /// The same, to the request of the number `request`, which the app gives
     /// no other.
-    fn numbered(self, request: Option<RequestId>) -> Self {
+    pub(crate) fn numbered(self, request: Option<RequestId>) -> Self {
         let body = match self.body {
             Body::Visited(mut headers, body) => {
                 headers.retain(|(name, _)| !name.eq_ignore_ascii_case(REQUEST.as_str()));

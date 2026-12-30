@@ -1,5 +1,5 @@
 // The calls of apps that nodes logged, as the console tells of them.
-import type { Call, Level, Printed } from "./api";
+import type { Call, Effort, Level, Printed } from "./api";
 import { counted, type Tone } from "./spaces";
 
 /** What logs are asked for. */
@@ -18,6 +18,9 @@ export interface Sought {
 const PAGE = 100;
 
 export const ALL: Sought = { app: null, level: null, text: "", last: PAGE };
+
+/** What happened to the nodes themselves, which they keep as an app's. */
+export const EVENTS: Sought = { ...ALL, app: "@node" };
 
 /** What asks for older calls too. */
 export function older(sought: Sought): Sought {
@@ -76,6 +79,19 @@ export function duration(micros: number): string {
     return "<1 ms";
   }
   return micros < 1_000_000 ? `${Math.round(micros / 1_000)} ms` : `${(micros / 1_000_000).toFixed(1)} s`;
+}
+
+/** What `effort` tells, by name. */
+export function factsOf(effort: Effort | null): readonly { readonly label: string; readonly value: string }[] {
+  if (effort === null) {
+    return [];
+  }
+  const { waited, read, indexes } = effort;
+  return [
+    { label: "Rows read", value: read.toLocaleString("en-US") },
+    { label: indexes.length > 1 ? "Indexes" : "Index", value: indexes.join(", ") || "None" },
+    ...(waited > 0 ? [{ label: "Waited", value: duration(waited) }] : []),
+  ];
 }
 
 /** What a call printed, or how many lines were not kept there. */

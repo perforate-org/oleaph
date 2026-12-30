@@ -2,6 +2,7 @@
 //! answers, as both go between them.
 
 use std::io;
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use oleaph_logs::{Found, Moment, Query};
@@ -19,6 +20,8 @@ pub enum Inquiry {
     Logs(Question),
     /// What a space was asked: it is told a [`Counted`].
     Statements(Counting),
+    /// To note the values of what a space is asked: it is told nothing.
+    Values(Revealing),
 }
 
 /// What is told of the logs of a space, by what logged it. What is not asked
@@ -30,6 +33,7 @@ pub type Counted = Vec<(Statement, Summary)>;
 
 const LOGS: u8 = 0;
 const STATEMENTS: u8 = 1;
+const VALUES: u8 = 2;
 
 impl Inquiry {
     /// It, as [`Inquiry::decode`] reads it: a tag, then what is asked.
@@ -41,6 +45,7 @@ impl Inquiry {
         let (tag, asked) = match self {
             Self::Logs(question) => (LOGS, question.encode()?),
             Self::Statements(counting) => (STATEMENTS, counting.encode()?),
+            Self::Values(revealing) => (VALUES, revealing.encode()?),
         };
         Ok([vec![tag], asked].concat())
     }
@@ -55,6 +60,7 @@ impl Inquiry {
         let read = match reader.read()? {
             LOGS => Self::Logs(Question::decode(&mut reader)?),
             STATEMENTS => Self::Statements(Counting::decode(&mut reader)?),
+            VALUES => Self::Values(Revealing::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -85,23 +91,66 @@ impl Counting {
         (self.space, self.name, self.since)
     }
 
-    /// `space u32, since u64, bytes(name)`, which is empty when there is none.
     fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = self.space.get().to_le_bytes().to_vec();
-        out.extend_from_slice(&self.since.millis().to_le_bytes());
-        let name = self.name.as_ref().map_or("", SpaceName::as_str);
-        put_bytes(&mut out, name.as_bytes())?;
-        Ok(out)
+        encode((self.space, self.name.as_ref()), self.since.millis())
     }
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let space = SpaceId::new(reader.read()?);
-        let since = Moment::from_millis(reader.read()?);
-        let name = match reader.bytes()? {
-            [] => None,
-            name => Some(spelled(name)?),
-        };
+        let (space, name, since) = decode(reader)?;
+        let since = Moment::from_millis(since);
         Ok(Self { space, name, since })
+    }
+}
+
+/// `space u32, millis u64, bytes(name)`, which is empty when there is none.
+fn encode((space, name): (SpaceId, Option<&SpaceName>), millis: u64) -> io::Result<Vec<u8>> {
+    let mut out = space.get().to_le_bytes().to_vec();
+    out.extend_from_slice(&millis.to_le_bytes());
+    put_bytes(&mut out, name.map_or("", SpaceName::as_str).as_bytes())?;
+    Ok(out)
+}
+
+/// Reads what [`encode`] wrote.
+fn decode(reader: &mut Reader<'_>) -> Result<(SpaceId, Option<SpaceName>, u64), DecodeError> {
+    let space = SpaceId::new(reader.read()?);
+    let millis = reader.read()?;
+    let name = match reader.bytes()? {
+        [] => None,
+        name => Some(spelled(name)?),
+    };
+    Ok((space, name, millis))
+}
+
+/// For how long the values of what a space is asked are to be noted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Revealing {
+    /// The space, and its name as that of a [`Counting`].
+    of: (SpaceId, Option<SpaceName>),
+    lasting: Duration,
+}
+
+impl Revealing {
+    /// Those of `space`, for as long as `lasting` from when a node is told. A
+    /// client has to control it, and tell its `name`.
+    #[must_use]
+    pub const fn new(of: (SpaceId, Option<SpaceName>), lasting: Duration) -> Self {
+        Self { of, lasting }
+    }
+
+    /// The space, its name if told, and for how long.
+    pub(crate) fn into_parts(self) -> ((SpaceId, Option<SpaceName>), Duration) {
+        (self.of, self.lasting)
+    }
+
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let millis = u64::try_from(self.lasting.as_millis()).unwrap_or(u64::MAX);
+        let (space, name) = &self.of;
+        encode((*space, name.as_ref()), millis)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let (space, name, millis) = decode(reader)?;
+        Ok(Self::new((space, name), Duration::from_millis(millis)))
     }
 }
 
@@ -282,10 +331,12 @@ impl<P: Part> Told<P> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use oleaph_logs::{Found, Moment, Query};
     use oleaph_shard::SpaceId;
 
-    use super::{Counting, Inquiry, Logged, Of, Question, Source, Told};
+    use super::{Counting, Inquiry, Logged, Of, Question, Revealing, Source, Told};
 
     fn shop() -> Of {
         Of::Named("games".parse().unwrap(), "shop".parse().unwrap())
@@ -303,6 +354,10 @@ mod tests {
             let space = (SpaceId::new(7), name);
             Inquiry::Statements(Counting::new(space, Moment::from_millis(5)))
         };
+        let revealing = |name| {
+            let space = (SpaceId::new(7), name);
+            Inquiry::Values(Revealing::new(space, Duration::from_secs(5)))
+        };
         for asked in [
             Inquiry::Logs(question(Of::Any(Some("shop".parse().unwrap())))),
             Inquiry::Logs(question(Of::Any(None))),
@@ -310,6 +365,8 @@ mod tests {
             Inquiry::Logs(question(shop())),
             counting(None),
             counting(Some("games".parse().unwrap())),
+            revealing(None),
+            revealing(Some("games".parse().unwrap())),
         ] {
             let bytes = asked.encode().unwrap();
             assert_eq!(Inquiry::decode(&bytes), Ok(asked));

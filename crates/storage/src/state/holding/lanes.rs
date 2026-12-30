@@ -23,8 +23,6 @@ use std::collections::BTreeSet;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
 
-use super::medium::{Due, Lanes};
-use super::{KvStateOn, Noted};
 use crate::across::Deadline;
 use crate::command::install::Writers;
 use crate::command::kept::Procedures;
@@ -35,6 +33,8 @@ use crate::command::{Command, OfKeys};
 use crate::group::APPS;
 use crate::outcome::Outcome;
 use crate::span::{End, Span};
+use crate::state::medium::{Due, Lanes};
+use crate::state::{KvStateOn, Noted};
 use crate::version::Version;
 
 /// The fewest commands worth a lane of their own, and the fewest keys to forget
@@ -100,7 +100,7 @@ struct Waiting<'c> {
 impl<M: Lanes> KvStateOn<M> {
     /// Applies `commands`, each at its version, which grow from above the
     /// state's, and at `moment`, in up to `hands` threads: to the same end as
-    /// [`KvState::apply_owing`](super::KvState::apply_owing) of each in turn.
+    /// [`KvState::apply_owing`](crate::state::KvState::apply_owing) of each in turn.
     /// It gives the outcome of each, and tells `notes` of the changes: of one
     /// key in the order they were made.
     ///
@@ -144,7 +144,7 @@ impl<M: Lanes> KvStateOn<M> {
         outcomes.collect()
     }
 
-    /// Forgets versions as [`KvState::forget_owed`](super::KvState::forget_owed)
+    /// Forgets versions as [`KvState::forget_owed`](crate::state::KvState::forget_owed)
     /// does, in up to `hands` threads.
     ///
     /// # Errors
@@ -157,6 +157,7 @@ impl<M: Lanes> KvStateOn<M> {
     ) -> Result<(), M::Error> {
         let forgetting = self.forgetting();
         let reached = if hands.get() > 1 {
+            self.due.learn(&self.keys)?;
             self.due.take(forgetting, FEW.saturating_mul(2))
         } else {
             Vec::new()
