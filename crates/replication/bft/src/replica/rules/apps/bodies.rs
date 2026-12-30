@@ -38,8 +38,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Backed, Command, Debut, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed,
-    Prefix, Sizes,
+    Backed, Command, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed, Prefix, Sizes,
 };
 
 use self::making::Making;
@@ -249,10 +248,7 @@ impl Bodies {
                 }
                 self.list(&manifest, &body);
                 self.sweep();
-                match debut {
-                    Debut::Live => Install::App { app, body },
-                    Debut::Trial => Install::Trial { app, body },
-                }
+                Install::of((app, body), debut)
             }
             Install::Preparation(manifest) => {
                 self.begin(&manifest)?;
@@ -263,7 +259,9 @@ impl Bodies {
                 }
                 return Ok(None);
             }
-            Install::App { ref body, .. } | Install::Trial { ref body, .. } => {
+            Install::App { ref body, .. }
+            | Install::Trial { ref body, .. }
+            | Install::Leaving { ref body, .. } => {
                 let length = u64::try_from(body.len()).unwrap_or(u64::MAX);
                 Sizes::DEFAULT
                     .admit(Measure::Body(length))

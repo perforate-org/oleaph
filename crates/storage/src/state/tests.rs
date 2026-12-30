@@ -26,6 +26,16 @@ use crate::version::{Retention, Unreadable, Version};
 use oleaph_codec::{DecodeError, Order, Reader};
 
 #[test]
+fn a_script_reads_the_newest_keys_of_a_state() {
+    use crate::command::script::Holding;
+    let state = state();
+    let all = Holding::keys_between(&mut &state, Unbounded, Unbounded).sure();
+    assert_eq!(all, [b"a", b"c"]);
+    let from = Holding::keys_between(&mut &state, Included(b"b"), Unbounded).sure();
+    assert_eq!(from, [b"c"]);
+}
+
+#[test]
 fn a_script_reads_a_view_as_the_keys_of_its_version() {
     use crate::command::script::Holding as _;
     let state = state();

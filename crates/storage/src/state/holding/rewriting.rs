@@ -15,8 +15,8 @@ use oleaph_data::{Format, Formats, unmarked};
 
 use super::reading;
 use super::setup::Mark;
+use crate::command::app::AppName;
 use crate::command::call::Call;
-use crate::command::install::AppName;
 use crate::command::kept::Procedures;
 use crate::command::kept::rewriting::{Snag, Stopped};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};

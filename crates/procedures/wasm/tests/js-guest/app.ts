@@ -306,20 +306,61 @@ export const { call, catalog } = procedures(
         followers: graph.neighbors(moss, { direction: "in" }).map(named),
         edges: graph.edges(ann).map(({ label, properties }) => [label, properties]),
         degree: graph.degree(moss, { direction: "both" }),
+        path: graph.shortestPath(ann, moss)?.nodes.map((node) => node.properties.name),
+        none: graph.shortestPath(moss, ann) === undefined,
         back: graph.traverse([ann], [{}, { direction: "in" }]).map(named),
         has: [graph.hasEdge(ann, moss, "FOLLOWS"), graph.hasEdge(moss, ann, "FOLLOWS")],
         asked: db.gql("MATCH (k:Keeper)-[:FOLLOWS]->(m) RETURN k.name AS k, m.name AS m").rows,
+        merged: [graph.mergeNodes(ann, graph.addNode({ properties: { twin: 1 } })), graph.getNode(ann)?.properties.twin],
         removed: [graph.removeEdges(ann, moss, "FOLLOWS"), graph.removeNode(moss), graph.removeNode(moss)],
         gone: graph.getNodes([moss, ann]).map((node) => node?.properties.name ?? null),
       };
       return shown(seen);
+    },
+    /** What is found and changed in a part of the graph, whose rest is not there. */
+    part() {
+      const { graph } = db;
+      const named = (name: string, open: boolean) => graph.addNode({ labels: ["Member"], properties: { name, open } });
+      const [ann, bob, cid] = [named("ann", true), named("bob", false), named("cid", true)];
+      graph.addEdge(ann, bob, "FOLLOWS");
+      graph.addEdge(ann, cid, "FOLLOWS");
+      graph.addEdge(ann, cid, "BLOCKS");
+      const open = graph.subGraph({ nodes: { Member: { open: true } }, edges: ["FOLLOWS"] });
+      const fails = (change: () => void) => {
+        try {
+          return change();
+        } catch (error) {
+          return error instanceof GraphError && error.code;
+        }
+      };
+      return shown({
+        follows: open.neighbors(ann).map((id) => open.getNode(id)?.properties.name),
+        blocks: open.hasEdge(ann, cid, "BLOCKS"),
+        members: open.gql("MATCH (m:Member) RETURN COUNT(*) AS members").rows,
+        inner: open.subGraph({ nodes: { Member: { name: { gt: "ann" } } } }).getNode(ann) === undefined,
+        refused: [
+          fails(() => open.setProperties(ann, { open: false })),
+          fails(() => open.addEdge(ann, cid, "BLOCKS")),
+          fails(() => open.addEdge(ann, bob, "FOLLOWS")),
+        ],
+        removed: [open.removeNode(bob), open.removeNode(cid)],
+        left: graph.degree(ann),
+      });
     },
     /** How a change to a node that is not there fails, and a query that does not parse. */
     failing() {
       const { graph } = db;
       const gone = graph.addNode();
       graph.removeNode(gone);
-      const failures = [() => graph.addLabels(gone, ["A"]), () => db.gql("MATCH")].map((fail) => {
+      const [outer, inner] = [graph.addNode(), graph.addNode()];
+      const within = (a: NodeId, b: NodeId) => graph.addEdge(a, b, "HAS", {}, { acyclic: true });
+      within(outer, inner);
+      const fails = [
+        () => graph.addLabels(gone, ["A"]),
+        () => db.gql("MATCH"),
+        () => within(inner, outer),
+      ];
+      const failures = fails.map((fail) => {
         try {
           return fail();
         } catch (error) {

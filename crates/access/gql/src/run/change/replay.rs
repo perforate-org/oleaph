@@ -64,6 +64,7 @@ pub(crate) async fn replay<G: Graph>(
                 edge,
                 record,
                 presets,
+                value,
             } => {
                 let said =
                     |property| record.get(property).is_some() && !presets.contains(&property);
@@ -72,7 +73,8 @@ pub(crate) async fn replay<G: Graph>(
                 let seen = Seen::Edge(edge.label(), &record);
                 let computed = known.facts().computed(seen, &reckoner())?;
                 let record = computed.unwrap_or(record);
-                if known.facts_mut().add_edge(edge.ends(), record) != *edge {
+                let facts = known.facts_mut();
+                if facts.add_edge(edge.ends(), record, *value) != *edge {
                     return Err(Broken::Lost);
                 }
             }

@@ -173,6 +173,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
     let refused = match &install {
         Install::App { .. }
         | Install::Trial { .. }
+        | Install::Leaving { .. }
         | Install::Switch { .. }
         | Install::Format { .. }
         | Install::Removal(_)
