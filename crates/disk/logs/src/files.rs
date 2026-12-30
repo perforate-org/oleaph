@@ -363,14 +363,23 @@ mod tests {
             Owner::new(Place::Area { shard: 1, prefix }, app).unwrap()
         };
         let (one, two, other) = (of(7, "one"), of(7, "two"), of(8, "one"));
+        let third = of(9, "one");
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        for (app, hour) in [(&one, 11), (&two, 12), (&other, 11), (&one, 13)] {
+        let blocks = [
+            (&one, 11),
+            (&two, 12),
+            (&other, 11),
+            (&one, 13),
+            (&third, 14),
+        ];
+        for (app, hour) in blocks {
             shelves.append(app, at(hour), &[1; 3]).unwrap();
         }
         shelves.prune(at(15)).unwrap();
         assert_eq!(names(dir.path(), &one), ["13-0"], "7 bytes for an area");
         assert_eq!(names(dir.path(), &two), ["12-0"]);
         assert_eq!(names(dir.path(), &other), ["11-0"]);
+        assert_eq!(names(dir.path(), &third), ["14-0"]);
     }
 
     #[test]
