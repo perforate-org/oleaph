@@ -30,8 +30,8 @@ pub use self::strata::{
 pub use self::versions::{Footprint, Versions};
 use super::Version;
 use crate::command::app::AppName;
-use crate::command::kept::charge::OBJECTS;
 use crate::command::kept::usage::Usage;
+use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::txn::{KeyRange, is_ordered};
 use crate::group::APPS;
 use crate::span::End;

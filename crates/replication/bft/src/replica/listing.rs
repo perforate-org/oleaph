@@ -19,17 +19,17 @@ use std::io::{self, Write};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_shard::{FieldedShard, ShardId, Split, Unsplit};
-use oleaph_storage::{Fielded, Span, Window};
+use oleaph_shard::{ShardId, Split};
+use oleaph_storage::{Span, Window};
 
-use super::certified::{Certified, Keys, Touched, Unproved};
+use super::certified::{Certified, Keys, Unproved};
 use super::rules::Disallowed;
 use super::rules::grounds::Grounds;
 use super::terms::{Granted, Peers, Terms};
 use crate::checkpoint::Succession;
 use crate::committee::{Vouchers, Weight};
 use crate::order::Order;
-use crate::rejection::{Faulty as _, Rejection, Undone};
+use crate::rejection::{Rejection, Undone};
 use crate::view::Epoch;
 use crate::wire::{put_count, read_count};
 
@@ -442,28 +442,6 @@ impl PartialEq for Directing {
 }
 
 impl Eq for Directing {}
-
-/// Splits `state` as `split` says, if its span is in the split's epoch,
-/// with the leaves it changes in `touched`, and returns the keys it hands
-/// on; a split made already, or not of this shard, changes nothing.
-pub(super) fn part(
-    state: &mut FieldedShard,
-    touched: &mut Touched,
-    split: &Split,
-) -> Result<Option<FieldedShard>, Undone<Unlisted>> {
-    match state.split(split, Fielded::default()).faulty()? {
-        Ok((_halves, right)) => {
-            touched.parted(split.at());
-            // The partitions the right half took are gone from this one.
-            for vgp in right.graph().held() {
-                touched.partition(vgp);
-            }
-            Ok(Some(right))
-        }
-        Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),
-        Err(Unsplit::Misfit(_) | _) => Ok(None),
-    }
-}
 
 #[cfg(test)]
 mod tests {
