@@ -4,10 +4,10 @@
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey, Trust};
 use oleaph_storage::{
     Access, AppName, Call, Caller, Clock, Command, Deadline, Delivery, Digest, Edition, Encoded,
-    Face, Forged, Incoming, RequestHead, Shown, SignedRequest,
+    Face, Forged, Incoming, Person, RequestHead, Shown, SignedRequest,
 };
 
-use super::{Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
+use super::{PERSON, Unasked, Unproven, asks, cookies, proven, stands, unescaped, vouched};
 
 /// The moment the tests' requests are taken in.
 const NOW: Deadline = Deadline::from_millis(1_800_000_000_000);
@@ -273,6 +273,30 @@ fn a_handler_is_told_of_what_the_signature_covers() {
             .proven(call.proof().unwrap().clone());
         assert_eq!(told(&changed, Face::Handler), Err(Unproven::Another));
     }
+}
+
+//= docs/apps.md#who-gets-it
+//# In a `bft` space it goes by what the signature covers: the header, which
+//# `@oleaph/signer` sets from the page's cookie, or else who signed it.
+#[test]
+fn a_call_is_of_whom_the_covered_header_names() {
+    let of = |headers: &[(&str, &[u8])]| {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.to_vec()))
+            .collect();
+        let head = RequestHead::new(("GET", "node", "/games/site/notes"), headers, SOON);
+        visit(signed_by(1, head, b""), b"", "site")
+            .unwrap()
+            .person()
+    };
+    let language: (&str, &[u8]) = ("accept-language", b"ann");
+    let caller = Person::named(signer().as_bytes());
+    let ann = Person::named(b"ann");
+    assert_eq!(of(&[language]), caller, "another header names nobody");
+    assert_eq!(of(&[language, (PERSON, b"ann")]), ann);
+    assert_eq!(of(&[(PERSON, b"ann"), ("x-last", b"bob")]), ann);
+    assert_eq!(of(&[(PERSON, b"")]), caller, "nobody is named");
 }
 
 #[test]

@@ -10,10 +10,12 @@ use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use super::choice;
-use super::condition::text;
 use super::sequence::{Sequence, decode_steps, encode_steps};
-use super::source::Source;
 use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
+use crate::catalog::source::Source;
+use crate::catalog::source::text;
 
 /// What the bytes that UUIDs are made of are derived for.
 const DRAWN: &str = "oleaph 2026-12 uuids of new rows";
@@ -32,11 +34,15 @@ pub(crate) enum Preset {
         /// The mark of the catalog that the column came with: a column that
         /// is gone may come again, and counts from the beginning then.
         since: Mark,
+        /// What it is called.
+        called: Name,
     },
     /// The next number of this, which is there by itself.
     Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
+    /// What this comes to for what else the row has, which may not say it.
+    Computed(Clause),
 }
 
 /// What a row has in a column that it says nothing of, for whoever tells what
@@ -52,6 +58,8 @@ pub enum Filling<'c> {
     Next(Sequence),
     /// A new UUID, by how it is made.
     Uuid(Uuids),
+    /// What this comes to for what else the row has.
+    Computed(&'c Clause),
 }
 
 /// Something that is made for each row that lacks it, and never twice.
@@ -112,12 +120,14 @@ pub enum Giving {
 }
 
 impl Preset {
-    /// The next number of a column that is still to come.
-    pub(crate) const fn number(giving: Giving, steps: Steps) -> Self {
+    /// The next number of a column that is still to come, by a sequence of its
+    /// own `called` so.
+    pub(crate) const fn number(giving: Giving, steps: Steps, called: Name) -> Self {
         Self::Number {
             giving,
             steps,
             since: Mark::NONE,
+            called,
         }
     }
 
@@ -132,26 +142,41 @@ impl Preset {
                 giving,
                 steps,
                 since,
+                called,
             } => Ok(Self::Number {
                 giving,
                 steps: steps.retyped(before, now)?,
                 since,
+                called,
             }),
-            Self::Next(_) | Self::Source(..) | Self::Uuid(_) => Ok(self),
+            Self::Next(_) | Self::Source(..) | Self::Uuid(_) | Self::Computed(_) => Ok(self),
         }
     }
 
     /// It, where a row may say another as `now` says, if it is a number of the
     /// column's own.
-    pub(crate) fn giving(self, now: Giving) -> Self {
-        match self {
-            Self::Number { steps, since, .. } => Self::Number {
-                giving: now,
-                steps,
-                since,
-            },
-            Self::Next(_) | Self::Source(..) | Self::Uuid(_) => self,
+    pub(crate) const fn giving(mut self, now: Giving) -> Self {
+        if let Self::Number { giving, .. } = &mut self {
+            *giving = now;
         }
+        self
+    }
+
+    /// It, where the column's own sequence is called `now`.
+    pub(super) fn recalled(mut self, now: &Name) -> Self {
+        if let Self::Number { called, .. } = &mut self {
+            *called = now.clone();
+        }
+        self
+    }
+
+    /// It, of a column that is to be another: the numbers of its own are those of
+    /// one that is still to come.
+    pub(super) const fn ended(mut self) -> Self {
+        if let Self::Number { since, .. } = &mut self {
+            *since = Mark::NONE;
+        }
+        self
     }
 
     /// It as it is told.
@@ -161,28 +186,25 @@ impl Preset {
             Self::Number { giving, .. } => Filling::Number(*giving),
             Self::Next(sequence) => Filling::Next(*sequence),
             Self::Uuid(uuids) => Filling::Uuid(*uuids),
+            Self::Computed(clause) => Filling::Computed(clause),
         }
     }
 
     /// It, of a column that comes with the catalog of `mark`, or that comes to
     /// number the rows with that.
-    pub(super) fn begun(self, mark: Mark) -> Self {
-        match self {
-            Self::Number {
-                giving,
-                steps,
-                since: Mark::NONE,
-            } => Self::Number {
-                giving,
-                steps,
-                since: mark,
-            },
-            Self::Number { .. } | Self::Next(_) | Self::Source(..) | Self::Uuid(_) => self,
+    pub(super) const fn begun(mut self, mark: Mark) -> Self {
+        if let Self::Number {
+            since: since @ Mark::NONE,
+            ..
+        } = &mut self
+        {
+            *since = mark;
         }
+        self
     }
 
-    /// Appends `kind u8 | (expression written | giving u8 since u64 steps | uuids u8 |
-    /// sequence)`.
+    /// Appends `kind u8 | (expression written | giving u8 since u64 steps
+    /// name | uuids u8 | sequence | clause)`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Source(source, written) => {
@@ -194,6 +216,7 @@ impl Preset {
                 giving,
                 steps,
                 since,
+                called,
             } => {
                 out.push(1);
                 out.push(match giving {
@@ -203,10 +226,15 @@ impl Preset {
                 });
                 out.extend_from_slice(&since.encode());
                 encode_steps(*steps, out);
+                called.encode(out)?;
             }
             Self::Next(sequence) => {
                 out.push(3);
                 sequence.encode(out)?;
+            }
+            Self::Computed(clause) => {
+                out.push(4);
+                clause.encode(out)?;
             }
             Self::Uuid(uuids) => {
                 out.push(2);
@@ -230,9 +258,11 @@ impl Preset {
                 giving: choice(reader, [Giving::Free, Giving::Refused, Giving::Identity])?,
                 since: Mark::read(reader)?,
                 steps: decode_steps(reader)?,
+                called: Name::decode(reader)?,
             }),
             2 => choice(reader, [Uuids::Random, Uuids::Timely]).map(Self::Uuid),
             3 => Sequence::decode(reader).map(Self::Next),
+            4 => Clause::decode(reader).map(Self::Computed),
             _ => Err(DecodeError::Invalid),
         }
     }
