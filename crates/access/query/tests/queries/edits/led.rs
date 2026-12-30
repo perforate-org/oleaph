@@ -17,10 +17,31 @@ use oleaph_statements::Statements;
 use oleaph_storage::{Deadline, Delivery, TxnId};
 use openraft_rt_sim::SimRuntime;
 
-use crate::counted::counted;
+use crate::counted::{Noting, counted};
 use crate::granted::written;
 use crate::graph::{HERE, cluster};
 use crate::statements::crowd;
+
+#[test]
+fn what_a_statement_read_elsewhere_is_told_where_it_was_asked() {
+    SimRuntime::with_seed(93).block_on(async {
+        let cluster = cluster(93).await;
+        let noting = Noting::new();
+        for (way, set) in [(Way::Clear, "1 row"), (Way::Closed, "2 rows")] {
+            let led = Led::new(&cluster, way);
+            let queries = Queries::knowing(&led, noting.known());
+            let none = BTreeMap::new();
+            for (text, read) in [
+                ("INSERT (:Person {name: 'a'})", "0 rows"),
+                ("MATCH (n:Person) SET n.age = 7", set),
+            ] {
+                let _done = queries.gql(HERE, text, &none).await.unwrap();
+                let told = noting.last();
+                assert_eq!(told, format!("{read} without an index"), "{way:?}");
+            }
+        }
+    });
+}
 
 /// What becomes of a query on its way to a leader's node and back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +184,7 @@ impl Shards for Led<'_> {
             }
             Way::Short => {
                 let _lost = self.ran(&queries).await;
-                Some(Reply::Ran(vec![1, 0, 0, 0, 0]))
+                Some(Reply::Ran(vec![1, 0, 0, 0, 0, 0, 0, 0, 0]))
             }
             Way::Long => {
                 self.late.lock().unwrap().push(queries);
@@ -456,7 +477,12 @@ fn a_query_that_cannot_be_carried_out_says_why() {
         }
         assert_eq!(count(&cluster).await, 2);
         let garbled = Queries::new(&cluster).run_sent(b"no query").await;
-        assert_eq!(garbled, [3], "it is declined");
+        let read_nothing = [0; 4];
+        assert_eq!(
+            garbled.split_first(),
+            Some((&3, &read_nothing[..])),
+            "declined"
+        );
     });
 }
 

@@ -78,6 +78,38 @@ target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
 quote = "It holds no value"
 
 [[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "A slow SQL or GQL statement tells how many rows, or nodes and edges, it read and by which indexes."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "A statement that waited a second or more for a lock of `pg_advisory_lock` or its like shows with the line `waited for a lock`."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "`oleaph logs @database --request <number>` finds what was noted of it."
+
+[[spec]]
+target = "docs/queries.md#see-each-one-that-is-slow-or-fails"
+quote = "A PostgreSQL client that is not let in shows as `login`, with the address it came from."
+
+[[spec]]
+target = "docs/queries.md#see-the-values-for-a-while"
+quote = "a controller has every node keep them for up to an hour"
+
+[[spec]]
+target = "docs/queries.md#see-the-values-for-a-while"
+quote = "A Redis command shows with its arguments, but `AUTH` and `HELLO` never do."
+
+[[spec]]
+target = "docs/queries.md#see-the-values-for-a-while"
+quote = "`--values off` ends it at once."
+
+[[spec]]
+target = "docs/queries.md#see-the-values-for-a-while"
+quote = "The logs show who asked for it, and when, as `setting`."
+
+[[spec]]
 target = "docs/queries.md#permissions"
 quote = "What someone may not see is answered as if it did not exist"
 

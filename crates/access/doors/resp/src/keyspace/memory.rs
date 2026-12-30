@@ -15,8 +15,7 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use crate::keyspace::Cluster;
-use crate::keyspace::Keyspace;
+use crate::keyspace::{Cluster, Keyspace, Telling};
 use crate::part;
 
 /// A value and how long it lives.
@@ -53,12 +52,22 @@ pub(crate) struct Memory {
     crossing: Mutex<Option<Crossing>>,
     /// What commands ran on the keys, together with those of the same name.
     ran: Mutex<Vec<(&'static str, Times)>>,
+    /// How they are told, unless by their names.
+    telling: Option<Telling>,
 }
 
 impl Memory {
     /// What commands ran since this was last asked.
     pub(crate) fn counted(&self) -> Vec<(&'static str, Times)> {
         std::mem::take(&mut *self.ran.lock())
+    }
+
+    /// Keys, of whose commands the values are told.
+    pub(crate) fn revealing() -> Self {
+        Self {
+            telling: Some(Telling::Values),
+            ..Self::default()
+        }
     }
 
     /// Keys on two shards, the second from the Redis key named `at` on.
@@ -186,6 +195,10 @@ impl Memory {
 }
 
 impl Keyspace for Memory {
+    fn telling(&self) -> Telling {
+        self.telling.unwrap_or(Telling::Names)
+    }
+
     fn ran(&self, name: &'static str, times: &Times) {
         self.ran.lock().push((name, times.clone()));
     }

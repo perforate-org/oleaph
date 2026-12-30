@@ -8,6 +8,7 @@
 //!        | 3 bytes(principal) delivery [28]
 //!        | 4 trusted, and others hear what they are told
 //! part   = 0 all of the graph | 1 sub graph
+//! ran    = report count u32 u64(rows)*
 //! report = 1 count u32 answer* | 2 outrun | 3 declined | 4 unknown
 //!        | 5 alike
 //! ```
@@ -156,6 +157,43 @@ pub(crate) enum Report {
     Unknown,
 }
 
+/// What became of queries where they were sent.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Ran {
+    pub report: Report,
+    /// How many vertices and edges each read, as far as they ran.
+    pub reads: Vec<u64>,
+}
+
+impl Ran {
+    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = self.report.encode()?;
+        put_count(&mut out, self.reads.len())?;
+        out.extend(self.reads.iter().flat_map(|rows| rows.to_le_bytes()));
+        Ok(out)
+    }
+
+    /// Reads what [`Self::encode`] wrote, all of `bytes`.
+    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(bytes);
+        let report = Report::read(&mut reader)?;
+        let reads = (0..reader.read::<u32>()?).map(|_| reader.read());
+        let reads = reads.collect::<Result<_, _>>()?;
+        reader.finish()?;
+        Ok(Self { report, reads })
+    }
+}
+
+impl From<Report> for Ran {
+    /// They did not run to their end.
+    fn from(report: Report) -> Self {
+        Self {
+            report,
+            reads: Vec::new(),
+        }
+    }
+}
+
 impl Report {
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
         Ok(match self {
@@ -177,9 +215,15 @@ impl Report {
     /// Reads what [`Self::encode`] wrote, all of `bytes`.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
-        let report = match reader.read::<u8>()? {
+        let report = Self::read(&mut reader)?;
+        reader.finish()?;
+        Ok(report)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
             DONE => {
-                let answers = (0..reader.read::<u32>()?).map(|_| Answer::decode(&mut reader));
+                let answers = (0..reader.read::<u32>()?).map(|_| Answer::decode(reader));
                 Self::Done(answers.collect::<Result<_, _>>()?)
             }
             OUTRUN => Self::Outrun,
@@ -187,9 +231,7 @@ impl Report {
             DECLINED => Self::Declined,
             UNKNOWN => Self::Unknown,
             tag => return Err(DecodeError::Tag(tag)),
-        };
-        reader.finish()?;
-        Ok(report)
+        })
     }
 }
 
@@ -213,7 +255,7 @@ mod tests {
     use oleaph_codec::DecodeError;
     use oleaph_gql::{Answer, ResultColumn, Value};
 
-    use super::{Report, decode};
+    use super::{Ran, Report, decode};
 
     #[test]
     fn a_report_comes_back_as_it_was() {
@@ -234,6 +276,16 @@ mod tests {
             assert_eq!(Report::decode(&bytes), Ok(report));
             let more = [&bytes[..], &[0]].concat();
             assert_eq!(Report::decode(&more), Err(DecodeError::Trailing));
+            for reads in [vec![], vec![0, 7]] {
+                let ran = Ran {
+                    reads,
+                    ..Ran::from(Report::decode(&bytes).unwrap())
+                };
+                let mut encoded = ran.encode().unwrap();
+                assert_eq!(Ran::decode(&encoded), Ok(ran));
+                encoded.push(0);
+                assert_eq!(Ran::decode(&encoded), Err(DecodeError::Trailing));
+            }
         }
         assert_eq!(Report::decode(&[9]), Err(DecodeError::Tag(9)));
     }
