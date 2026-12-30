@@ -24,7 +24,7 @@ use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::read;
 use super::sweeping::sweep_in_batches;
 use super::{
-    Areas, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
+    Areas, DueKey, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
     areas_of_all, first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
 };
 use crate::command::txn::is_ordered;
@@ -677,7 +677,7 @@ impl Medium for Fielded {
 
     /// The fields list theirs, and what changed since is in memory. None
     /// without fields: a sweep of keys in memory changes them where they lie.
-    fn listed(&self) -> Result<Option<Vec<(Vec<u8>, Version)>>, PagedError> {
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, PagedError> {
         let Some(kept) = self.gathered() else {
             return Ok(None);
         };
