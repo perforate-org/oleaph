@@ -77,7 +77,7 @@ use oleaph_meta::{
 use oleaph_net::{Founding, Inbox, Quic, Replica, Store, Wall};
 use oleaph_objects::{Following, Refused};
 use oleaph_raft::{Flush, NodeId, Peer, Protection};
-use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
+use oleaph_shard::{Shard, ShardId, ShardMap, ShardStateOn, SpaceId};
 use oleaph_storage::{Footprint, Restrata, Room, Span, Spans, Version};
 use parking_lot::Mutex;
 
@@ -384,6 +384,7 @@ impl Placing {
                 // One whose keys cannot be moved keeps them where they are.
                 drop(place.round((replica, paged), allowance.limit()));
             }
+            drop(places);
         }));
     }
 }
@@ -475,8 +476,8 @@ impl Place {
                 break;
             }
         }
-        let holds = replica.read_local(|state| state.in_memory());
-        let _standing = self.share.note(holds);
+        let memory = replica.read_local(ShardStateOn::in_memory);
+        let _standing = self.share.note(memory);
         Ok(())
     }
 }
@@ -496,7 +497,7 @@ impl Holds {
     ///
     /// Between letting keys go and taking all back lies an eighth of the
     /// limit, so that a shard does not go to and fro.
-    fn room(self, standing: Standing, (before, limit): (Room, u64)) -> Room {
+    const fn room(self, standing: Standing, (before, limit): (Room, u64)) -> Room {
         let spare = limit.div_euclid(16);
         match standing {
             Standing::Within(left) => {
@@ -1211,7 +1212,7 @@ mod tests {
     #[test]
     fn keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit() {
         let holds = |memory, all| Holds { memory, all };
-        let room = |holds: Holds, standing| holds.room(standing, (Room::Bytes(7), 1600));
+        let room = |held: Holds, standing| held.room(standing, (Room::Bytes(7), 1600));
         assert_eq!(room(holds(900, 900), Within(700)), Room::All, "all in it");
         assert_eq!(room(holds(900, 900), Within(0)), Room::All, "still");
         assert_eq!(
