@@ -728,7 +728,7 @@ fn pages_open_with_the_graph_their_checkpoint_held() {
     let again = replica.open();
     assert!(graph(&again) == second, "the second checkpoint");
     assert_eq!(
-        second.held().collect::<Vec<_>>(),
+        second.footprints().map(|(vgp, _)| vgp).collect::<Vec<_>>(),
         [3, 8].map(oleaph_graph::Vgp::new)
     );
 }

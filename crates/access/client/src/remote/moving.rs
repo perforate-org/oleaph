@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! asked = 1 span | 2 cutting
-//! moved = 1 manifest | 2 (0 | 1 piece)
+//! moved = 1 manifest | 2 (0 | 1 piece) | 3
 //! ```
 
 use std::io;
@@ -17,6 +17,7 @@ use super::{MOVED, MOVING, Reply, failed};
 
 const MANIFEST: u8 = 1;
 const PIECE: u8 = 2;
+const UNREADY: u8 = 3;
 
 /// A question about a span on its way from one shard to another, answered
 /// from all the shard's leader applied. The shard need not hold the span:
@@ -36,6 +37,9 @@ pub enum Moving {
 pub enum Moved {
     /// What the shard has of it.
     Manifest(Manifest),
+    /// The shard cannot tell yet: partitions of its graph that go with the
+    /// span are in a graph with others, see [`Hand::Apart`](oleaph_storage::Hand::Apart).
+    Unready,
     /// The piece, unless it has none such any more.
     Piece(Option<Piece>),
 }
@@ -71,7 +75,10 @@ impl Moving {
             Self::Manifest(span) => replica
                 .read(|state| Manifest::of((state.kv(), state.graph()), &span))
                 .await
-                .map(|manifest| manifest.map(|made| made.map(Moved::Manifest))),
+                .map(|manifest| {
+                    let moved = |made: Option<_>| made.map_or(Moved::Unready, Moved::Manifest);
+                    manifest.map(|made| made.map(moved))
+                }),
             Self::Piece(cutting) => replica
                 .read(|state| cutting.read((state.kv(), state.graph())))
                 .await
@@ -95,6 +102,10 @@ impl Moved {
                 out.push(MANIFEST);
                 manifest.encode(out)
             }
+            Self::Unready => {
+                out.push(UNREADY);
+                Ok(())
+            }
             Self::Piece(piece) => {
                 out.extend_from_slice(&[PIECE, u8::from(piece.is_some())]);
                 piece.iter().try_for_each(|piece| piece.encode(out))
@@ -106,6 +117,7 @@ impl Moved {
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             MANIFEST => Ok(Self::Manifest(Manifest::decode(reader)?)),
+            UNREADY => Ok(Self::Unready),
             PIECE => match reader.read::<u8>()? {
                 0 => Ok(Self::Piece(None)),
                 1 => Ok(Self::Piece(Some(Piece::decode(reader)?))),

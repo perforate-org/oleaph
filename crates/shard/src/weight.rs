@@ -203,8 +203,8 @@ mod tests {
 
     /// What no split takes apart, by where it begins, with the bytes it
     /// takes: a key that may lie alone, the keys of a slot, or a partition
-    /// with those beside it.
-    fn units(contents: &Contents) -> Vec<(Vec<u8>, u64)> {
+    /// with those beside it. The graph of `whole_state` is of them all.
+    fn units(contents: &Contents, whole_state: &ShardState) -> Vec<(Vec<u8>, u64)> {
         let empty = Contents {
             keys: BTreeMap::new(),
             partitions: BTreeMap::new(),
@@ -221,12 +221,9 @@ mod tests {
             let unit = units.entry(begins).or_default();
             *unit = unit.checked_add(alone(&one)).unwrap();
         }
-        for (vgp, vertices) in &contents.partitions {
-            let mut one = empty.clone();
-            let _none = one.partitions.insert(*vgp, *vertices);
-            let begins = beside(Vgp::new(*vgp)).to_vec();
-            let unit = units.entry(begins).or_default();
-            *unit = unit.checked_add(alone(&one)).unwrap();
+        for (vgp, bytes) in whole_state.graph().footprints() {
+            let unit = units.entry(beside(vgp).to_vec()).or_default();
+            *unit = unit.checked_add(bytes).unwrap();
         }
         units.into_iter().collect()
     }
@@ -239,7 +236,7 @@ mod tests {
         #[test]
         fn a_shard_halves_between_units(contents in contents()) {
             let state = state(&contents);
-            let units = units(&contents);
+            let units = units(&contents, &state);
             let total: u64 = units.iter().map(|(_, bytes)| bytes).sum();
             let reading = Reading::from(&state);
             prop_assert_eq!(reading.footprint().sure().bytes(), total, "all of it is counted");

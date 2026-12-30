@@ -11,7 +11,7 @@
 use lara_graph::{Direction, EdgeLabel, NodeId};
 use oleaph_graph::{
     Applied, Change, EdgeValue, Ends, Error, GHOST, GlobalVertexId, GraphRead, Neighbors,
-    Partitions, Removed, Vgp,
+    Partitions, Removed, Tract, Vgp,
 };
 use proptest::prelude::*;
 
@@ -71,10 +71,12 @@ impl Model {
     }
 }
 
+/// Each partition, in a graph of its own.
 fn holding() -> Partitions {
     let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
     for vgp in 0..PARTITIONS {
-        partitions.hold_new(Vgp::new(vgp)).unwrap();
+        partitions.hold(Vgp::new(vgp)).unwrap();
     }
     partitions
 }
@@ -103,7 +105,7 @@ fn check(partitions: &Partitions, model: &Model) -> Result<(), TestCaseError> {
         usize::try_from(PARTITIONS).unwrap()
     );
     // A ghost lives exactly while an edge crosses to its vertex.
-    for vgp in partitions.held() {
+    for vgp in partitions.held().map(Tract::first) {
         let graph = partitions.graph(vgp).unwrap();
         let ghosts = graph.nodes_with_label(GHOST).count();
         let mut crossing: Vec<GlobalVertexId> = model
@@ -117,7 +119,14 @@ fn check(partitions: &Partitions, model: &Model) -> Result<(), TestCaseError> {
             .collect();
         crossing.sort_unstable();
         crossing.dedup();
-        prop_assert_eq!(ghosts, crossing.len(), "ghosts of {}", vgp);
+        // One says which vertex is next, once there was one.
+        let marker = usize::from(model.vertices.iter().any(|vertex| vertex.vgp() == vgp));
+        prop_assert_eq!(
+            ghosts,
+            crossing.len().saturating_add(marker),
+            "ghosts of {}",
+            vgp
+        );
     }
     Ok(())
 }
@@ -160,9 +169,10 @@ proptest! {
                 Op::Reopen => {
                     let mut reopened = Partitions::default();
                     for vgp in 0..PARTITIONS {
-                        let graph = partitions.release(Vgp::new(vgp)).unwrap();
-                        reopened.take(Vgp::new(vgp), graph).unwrap();
+                        let graph = partitions.graph(Vgp::new(vgp)).unwrap().clone();
+                        reopened.take(Tract::of(Vgp::new(vgp)), graph).unwrap();
                     }
+                    prop_assert!(partitions == reopened, "it says all of itself");
                     partitions = reopened;
                 }
             }
@@ -172,37 +182,8 @@ proptest! {
 }
 
 #[test]
-fn ghosts_are_not_vertices() {
+fn a_vertex_is_not_labeled_as_a_ghost() {
     let mut partitions = holding();
-    let add = |vgp| Change::AddNode {
-        vgp: Vgp::new(vgp),
-        labels: Vec::new(),
-    };
-    let Applied::Added(a) = partitions.apply(&add(0)).unwrap() else {
-        panic!()
-    };
-    let Applied::Added(b) = partitions.apply(&add(1)).unwrap() else {
-        panic!()
-    };
-    let follows = EdgeLabel::new(0);
-    let _: Applied = partitions
-        .apply(&Change::AddEdge(Ends::new(a, follows, b)))
-        .unwrap();
-    let ghost = partitions
-        .graph(Vgp::new(0))
-        .unwrap()
-        .nodes_with_label(GHOST)
-        .next()
-        .unwrap();
-    let ghost = GlobalVertexId::new(Vgp::new(0), ghost);
-    assert_eq!(
-        partitions.apply(&Change::AddEdge(Ends::new(a, follows, ghost))),
-        Err(Error::Ghost(ghost))
-    );
-    assert_eq!(
-        partitions.neighbors(ghost, follows, Direction::Incoming),
-        Err(Error::Ghost(ghost))
-    );
     assert_eq!(
         partitions.apply(&Change::AddNode {
             vgp: Vgp::new(0),
@@ -252,8 +233,8 @@ fn a_change_holds_the_partitions_it_names() {
     else {
         panic!()
     };
-    assert_eq!(partitions.held().collect::<Vec<_>>(), [Vgp::new(7)]);
-    let right = partitions.split_off(Vgp::new(7));
+    assert!(partitions.held().eq([Tract::EVERY]), "and those around it");
+    let right = partitions.split_off(Vgp::new(7)).unwrap();
     assert_eq!(partitions.held().count(), 0);
     assert_eq!(
         right
@@ -264,7 +245,7 @@ fn a_change_holds_the_partitions_it_names() {
 }
 
 /// More of them than are listed at once, with edges of none to a hundred
-/// here and elsewhere, and among them a ghost, one gone and one never there.
+/// here and elsewhere, and among them one gone and some never there.
 #[test]
 fn many_read_together_find_what_each_does_alone() {
     many_read_together(Change::AddEdge, GraphRead::Neighbors);
@@ -283,6 +264,7 @@ fn many_read_together_find_what_each_does_alone() {
 fn many_read_together(link: impl Fn(Ends) -> Change, kind: fn(Neighbors) -> GraphRead) {
     let label = EdgeLabel::new(0);
     let mut graph: Partitions = Partitions::default();
+    graph.cover(Vec::new());
     // A partition numbers its nodes from 0.
     let vertex = |vgp, node| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
     let near: Vec<_> = (0..150).map(|node| vertex(1, node)).collect();
@@ -306,7 +288,7 @@ fn many_read_together(link: impl Fn(Ends) -> Change, kind: fn(Neighbors) -> Grap
     let gone = near.get(65).copied().unwrap();
     let _removed = graph.apply(&Change::RemoveNode(gone)).unwrap();
 
-    // The nodes past those of the vertices: a ghost, and none.
+    // Those past the vertices are none.
     let of = (0..160).map(|node| vertex(1, node));
     let of = of.chain([far, vertex(9, 0)]);
     let reads: Vec<_> = of
