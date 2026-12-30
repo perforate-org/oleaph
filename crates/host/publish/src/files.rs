@@ -9,7 +9,7 @@ use oleaph_edge::Arriving;
 use oleaph_jobs::Contents;
 use oleaph_meta::{Enrolment, SpaceName, stands_for};
 use oleaph_objects::{ObjectKey, Store};
-use oleaph_storage::{AppName, Debut, Digest, Edition};
+use oleaph_storage::{AppName, Debut, Digest, Edition, Editions};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
@@ -51,7 +51,7 @@ pub(crate) struct Files<'a, L> {
     debut: Debut,
 }
 
-fn unkept(error: &Unrecorded) -> Answer {
+fn unkept(error: Unrecorded) -> Answer {
     Answer::why(StatusCode::SERVICE_UNAVAILABLE, error)
 }
 
@@ -91,21 +91,21 @@ impl<'a, L: Ledger> Files<'a, L> {
             Answer::why(StatusCode::SERVICE_UNAVAILABLE, why)
         })?;
         let bucket = Bucket::open(catalog, name.clone()).await;
-        let bucket = bucket.map_err(|error| unkept(&error))?;
+        let bucket = bucket.map_err(unkept)?;
         match asked {
             Asked::List => {
                 let (body, _load) = whole(body).await?;
                 self.listed(&bucket, &body).await
             }
             Asked::Give(wanted) => {
-                let file = bucket.file(&wanted).await.map_err(|error| unkept(&error))?;
+                let file = bucket.file(&wanted).await.map_err(unkept)?;
                 let none = || Answer::why(StatusCode::NOT_FOUND, "there is no such file");
                 file.map(Answer::file).ok_or_else(none)
             }
             Asked::Take(key) => {
                 let (body, _load) = whole(body).await?;
                 let taken = bucket.take(&key, body).await;
-                match taken.map_err(|error| unkept(&error))? {
+                match taken.map_err(unkept)? {
                     Taken::Kept => Ok(Answer::good(json!({"kept": key.as_str()}))),
                     Taken::Early => {
                         let why = "the file that it is a form of is not there";
@@ -131,18 +131,16 @@ impl<'a, L: Ledger> Files<'a, L> {
         let app = self.app;
         let digest = Digest::of_component(*self.contents.body());
         let edition = Edition::of(digest);
-        let noted = async {
-            let now = SystemTime::now();
-            let before = bucket.before(app).await?;
-            bucket.record(app, edition, &list, now).await?;
-            if let Some(mut kept) = self.ledger.editions(self.space, app) {
-                kept.take(digest, self.debut);
-                let _removed = bucket.tidy(app, &kept, now).await?;
-            }
-            self.leave_stood(bucket, now).await?;
-            Ok((before, bucket.there(list.names()).await?))
-        };
-        let (before, there) = noted.await.map_err(|error: Unrecorded| unkept(&error))?;
+        let now = SystemTime::now();
+        let before = bucket.before(app).await.map_err(unkept)?;
+        let recorded = bucket.record(app, edition, &list, now).await;
+        recorded.map_err(unkept)?;
+        if let Some(mut kept) = self.editions(app).await? {
+            kept.take(digest, self.debut);
+            let _removed = bucket.tidy(app, &kept, now).await.map_err(unkept)?;
+        }
+        self.leave_stood(bucket, now).await?;
+        let there = bucket.there(list.names()).await.map_err(unkept)?;
         let there: Vec<&str> = there.iter().map(ObjectKey::as_str).collect();
         Ok(Answer::good(json!({"there": there, "before": before})))
     }
@@ -153,14 +151,19 @@ impl<'a, L: Ledger> Files<'a, L> {
         &self,
         bucket: &Bucket<S>,
         now: SystemTime,
-    ) -> Result<(), Unrecorded> {
-        let gone = |app: &AppName| {
+    ) -> Result<(), Answer> {
+        for app in &bucket.apps().await.map_err(unkept)? {
             let stood = app != self.app && stands_for(app, self.enrolment.app());
-            stood && self.ledger.editions(self.space, app).is_none()
-        };
-        for app in bucket.apps().await?.iter().filter(|app| gone(app)) {
-            let _removed = bucket.leave(app, now).await?;
+            if stood && self.editions(app).await?.is_none() {
+                let _removed = bucket.leave(app, now).await.map_err(unkept)?;
+            }
         }
         Ok(())
+    }
+
+    /// The versions of `app` that the space keeps, if it has the app.
+    async fn editions(&self, app: &AppName) -> Result<Option<Editions>, Answer> {
+        let kept = self.ledger.editions(self.space, app).await;
+        kept.map_err(|error| Answer::unasked(&error))
     }
 }

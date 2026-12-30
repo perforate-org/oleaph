@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_graph::{Mark, Partitions, Vgp};
-use oleaph_storage::group::Slots;
+use oleaph_graph::{Mark, Partitions};
+use oleaph_storage::group::partitions;
 use oleaph_storage::{Belongings, Contents, Keys, KvStateOn, ParcelDigest, Piece, Span, Tile};
 
 /// The context of a manifest's digest.
@@ -37,13 +37,10 @@ impl Manifest {
     ) -> Result<io::Result<Self>, M::Error> {
         let tiles = kv.moving().tiles(span)?;
         Ok(tiles.and_then(|tiles| {
-            let chunks = Slots::of(span).map_or_else(Vec::new, |slots| {
-                let (first, last) = (slots.first().get(), slots.last().get());
-                graph.digests(Vgp::new(first), Vgp::new(last))
-            });
+            let chunks = partitions(span).map(|vgps| graph.digests(vgps));
             Ok(Self {
                 tiles,
-                chunks,
+                chunks: chunks.unwrap_or_default(),
                 belongings: kv.moving().belongings(span)?,
             })
         }))
@@ -84,7 +81,7 @@ impl Manifest {
             .collect()
     }
 
-    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (vgp u16 | page
+    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (vgp u32 | page
     /// u32 | digest [32])* | belongings`, the digest of a tile tag 0 for
     /// none, or 1 and its 32 bytes, and the belongings as
     /// [`Belongings::encode`] does.
@@ -189,7 +186,7 @@ impl Cutting {
         })
     }
 
-    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u16 | page
+    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u32 | page
     /// u32`.
     ///
     /// # Errors

@@ -85,20 +85,25 @@ impl Pages for Web {
 
 /// A service did not say what its keys are.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Unlisted {
+#[non_exhaustive]
+pub enum Unlisted {
+    /// It did not answer.
     #[error("the CI service could not be asked for its keys: {0}")]
     Unasked(#[from] io::Error),
+    /// It names no list.
     #[error("the CI service does not say where its keys are: {0}")]
     Unplaced(#[from] InvalidConfiguration),
+    /// What it names is none.
     #[error("the CI service lists no keys: {0}")]
     Unread(#[from] InvalidKeys),
+    /// It was asked a moment ago, in vain.
     #[error("the CI service did not list its keys a moment ago")]
     Lately,
 }
 
 /// The keys of the services that were asked for them.
 #[derive(Debug)]
-pub(crate) struct Keys<P> {
+pub struct Keys<P> {
     pages: P,
     /// Each service's by itself, so that one that takes long to answer keeps
     /// no other waiting. Only services of publishers are asked, so they are
@@ -132,11 +137,41 @@ impl List {
 
 impl<P: Pages> Keys<P> {
     /// Those listed in `pages`.
-    pub(crate) fn listed_in(pages: P) -> Self {
+    #[must_use]
+    pub fn listed_in(pages: P) -> Self {
         Self {
             pages,
             lists: parking_lot::Mutex::default(),
         }
+    }
+
+    /// What `issuer` lists, as of a few minutes ago at most.
+    ///
+    /// # Errors
+    ///
+    /// When it does not say so, or did not a moment ago.
+    pub async fn current(&self, issuer: &Issuer) -> Result<Vec<ServiceKey>, Unlisted> {
+        let list = self.list_of(issuer);
+        let mut list = list.lock().await;
+        if !within(list.listed, FRESH) {
+            self.renew(issuer, &mut list).await?;
+        }
+        Ok(list.keys.clone())
+    }
+
+    fn list_of(&self, issuer: &Issuer) -> Arc<tokio::sync::Mutex<List>> {
+        Arc::clone(self.lists.lock().entry(issuer.clone()).or_default())
+    }
+
+    /// Has `list` be what `issuer` lists now, if it was not asked lately.
+    async fn renew(&self, issuer: &Issuer, list: &mut List) -> Result<(), Unlisted> {
+        if within(list.asked, AGAIN) {
+            return Err(Unlisted::Lately);
+        }
+        list.asked = Some(Instant::now());
+        list.keys = self.list(issuer).await?;
+        list.listed = Some(Instant::now());
+        Ok(())
     }
 
     /// What `issuer` lists now.
@@ -152,23 +187,15 @@ impl<P: Pages> Keyring for Keys<P> {
 
     /// The service is asked for its list if it was not lately.
     async fn key(&self, issuer: &Issuer, id: &str) -> Result<Option<ServiceKey>, Unlisted> {
-        let list = Arc::clone(self.lists.lock().entry(issuer.clone()).or_default());
+        let list = self.list_of(issuer);
         let mut list = list.lock().await;
         if let Some(key) = list.key(id) {
             return Ok(Some(key));
         }
-        if within(list.asked, AGAIN) {
-            let known = within(list.listed, FRESH);
-            return if known {
-                Ok(None)
-            } else {
-                Err(Unlisted::Lately)
-            };
+        match self.renew(issuer, &mut list).await {
+            // It listed others just now.
+            Err(Unlisted::Lately) if within(list.listed, FRESH) => Ok(None),
+            renewed => renewed.map(|()| list.key(id)),
         }
-        list.asked = Some(Instant::now());
-        let keys = self.list(issuer).await?;
-        list.listed = Some(Instant::now());
-        list.keys = keys;
-        Ok(list.key(id))
     }
 }
