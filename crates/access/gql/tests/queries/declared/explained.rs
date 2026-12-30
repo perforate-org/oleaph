@@ -60,6 +60,15 @@ fn what_only_gql_says_of_a_graph_is_explained_too() {
         let hop = format!("Edges: {edges}\n        Shortest: {shortest}");
         assert!(told.contains(&hop), "{which}\n{told}");
     }
+    let far = |condition: &str| {
+        explained(&format!(
+            "MATCH (p:person) LET x = p.age + 1 MATCH (q:person) FILTER {condition} \
+             MATCH ANY SHORTEST (p)-[:knows]->+(q) RETURN p.id"
+        ))
+    };
+    let (of_another, of_it) = (far("x = 3"), far("q.age + x = 3"));
+    assert!(!of_another.contains("Joined To"), "{of_another}");
+    assert!(of_it.contains("Joined To"), "{of_it}");
     let merged = explained("CALL merge_nodes(a, b)");
     assert!(
         merged.starts_with("Merge Nodes on person, person_1\n"),

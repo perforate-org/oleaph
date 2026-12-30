@@ -348,3 +348,90 @@ pub(super) fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<
     ];
     Some(row.with(values.into_iter().flatten()))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use lara_graph::NodeId;
+    use oleaph_graph::{GlobalVertexId, Vgp};
+
+    use super::{Origin, Search, Taken};
+    use crate::plan::{Along, Chosen, Hop, Landing, Once, Reach, Slot, Told, Walks};
+    use crate::plan::{Asked, Taken as Edges};
+
+    fn walks(least: usize, chosen: Chosen) -> Walks {
+        Walks {
+            least,
+            most: None,
+            once: Once::Nothing,
+            chosen,
+            asked: Vec::new(),
+            told: Told::Each,
+            near: None,
+            far: None,
+            walk: None,
+        }
+    }
+
+    #[test]
+    fn the_shortest_alone_are_looked_for_from_both_ends() {
+        for (least, chosen, are_shortest) in [
+            (0, Chosen::Paths(1), true),
+            (1, Chosen::Lengths(1), true),
+            (2, Chosen::Paths(1), false),
+            (1, Chosen::Paths(2), false),
+            (1, Chosen::All, false),
+        ] {
+            let of = walks(least, chosen);
+            assert_eq!(of.are_shortest(), are_shortest, "{of:?}");
+        }
+        let mut asking = walks(1, Chosen::Paths(1));
+        asking.asked.push(Asked {
+            near: None,
+            edge: Slot::FIRST,
+            far: None,
+            conditions: Vec::new(),
+        });
+        assert!(!asking.are_shortest());
+    }
+
+    #[test]
+    fn a_search_ends_once_it_came_to_all_that_it_is_for() {
+        let many = walks(1, Chosen::Paths(1));
+        let hop = Hop {
+            from: Slot::FIRST,
+            to: Landing::Meet(Slot::FIRST.next()),
+            edge: None,
+            along: Along::Out,
+            taken: Edges::None,
+            reach: Reach::Many(Box::new(many.clone())),
+            closing: Vec::new(),
+            toward: None,
+        };
+        let vertex = |local| GlobalVertexId::new(Vgp::new(0), NodeId::new(local));
+        let [near, far] = [vertex(1), vertex(2)];
+        let origin = |aims| Origin {
+            start: near,
+            read: None,
+            rows: Vec::new(),
+            aims,
+        };
+        let mut search = Search::new(&hop, &many);
+        let mut origins = [origin(Some(BTreeSet::from([near, far]))), origin(None)];
+        search.leave(&mut origins);
+        assert!(origins.iter().all(Origin::goes_on));
+        let mut taken = Taken::default();
+        assert!(!taken.is_over(&many));
+        assert!(taken.takes(&many, 1));
+        assert!(taken.is_over(&many));
+        search.taken = BTreeMap::from([((0, near), taken)]);
+        search.leave(&mut origins);
+        assert_eq!(origins[0].aims, Some(BTreeSet::from([far])));
+        let mut taken = Taken::default();
+        assert!(taken.takes(&many, 1));
+        let _none = search.taken.insert((0, far), taken);
+        search.leave(&mut origins);
+        assert_eq!(origins.each_ref().map(Origin::goes_on), [false, true]);
+    }
+}
