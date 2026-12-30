@@ -17,7 +17,7 @@ use tokio::time::Instant;
 pub(crate) use self::stored::{decode, encode};
 use super::Address;
 use crate::Apps;
-use crate::answer::{Answer, names};
+use crate::answer::{Answer, REQUEST, names};
 
 /// The most keys a page may name in [`KEPT_WHILE`]: each is read before the
 /// page is served again.
@@ -197,8 +197,10 @@ impl Saying {
     /// keeps it asks each time whether it is the newest, unless the app says
     /// otherwise.
     fn page(self, status: StatusCode, mut headers: Vec<Header>, body: Bytes) -> Page {
-        // What tells the node alone.
-        let said = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY];
+        // What tells the node alone, and the number of the request it was drawn
+        // for, which is not that of those it is served to.
+        let number = REQUEST;
+        let said = [CDN_CACHE_CONTROL, KEPT_WHILE, DRAWN_BY, number.as_str()];
         headers.retain(|(name, _)| !said.iter().any(|said| name.eq_ignore_ascii_case(said)));
         if valued(&headers, "cache-control").next().is_none() {
             headers.push(("cache-control".into(), b"no-cache".to_vec()));
