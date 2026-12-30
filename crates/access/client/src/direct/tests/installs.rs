@@ -9,13 +9,13 @@ use oleaph_data::Format;
 use oleaph_meta::{Assurance, Left};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest, Outcome,
-    Packed, Readiness, Sizes, Version, Writers,
+    Abort, Barred, Command, Debut, Digest, Editions, Fuel, Install, Lacked, Limits, Manifest,
+    Outcome, Packed, Readiness, Sizes, Version, Writers,
 };
 use parking_lot::Mutex;
 
 use super::{Scripted, TRIES};
-use crate::direct::installs::Controller;
+use crate::direct::installs::{Controller, SHARES};
 use crate::remote::{Call, Parted, Reply};
 use crate::shards::Error;
 
@@ -454,6 +454,29 @@ fn an_install_whose_end_is_never_told_is_given_up_on() {
     let (ended, told) = installing(&shards, &fuel);
     assert_eq!(ended, Err(Error::Uncertain), "given up on");
     assert_eq!(told.len(), TRIES, "tries");
+}
+
+#[test]
+fn a_space_that_used_its_share_waits_for_the_next() {
+    let install = Install::Writers(Writers::Apps);
+    let spent = Reply::Applied(Outcome::Aborted(Barred::Spent.into()));
+    let shards = committees(&[&[1]], vec![spent.clone(), spent.clone(), applied()]);
+    let (ended, told) = installing(&shards, &install);
+    assert_eq!(ended, Ok(()));
+    assert_eq!(
+        told,
+        vec![(ShardId::new(1), install.clone()); 3],
+        "until it has some"
+    );
+
+    let never = committees(&[&[1]], vec![spent; SHARES + 2]);
+    let (given_up, asked) = installing(&never, &install);
+    assert_eq!(
+        given_up,
+        Err(Error::Refused(Barred::Spent.into())),
+        "in the end"
+    );
+    assert_eq!(asked.len(), SHARES + 1, "not for ever");
 }
 
 #[test]

@@ -23,8 +23,8 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
-    Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Request, Span, Version,
-    Window, log,
+    Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Prefix, Request, Span,
+    Version, Window, log,
 };
 use parking_lot::{Mutex, MutexGuard};
 
@@ -1354,12 +1354,17 @@ impl<H: Host> Replica<H> {
         self.holding.ledger().apps().publishing().turn(app)
     }
 
-    /// Which of `parts`, those of the next version of `app` in their order,
-    /// the shard does not hold, each with one it holds to pack it over, by
-    /// the state after the last height this member applied.
+    /// Which of `parts` the shard does not hold, each with one it holds to pack
+    /// it over, if they are in their order those of the `next` version of an
+    /// app, of an area or of the shard's own. By the state after the last
+    /// height this member applied.
     #[must_use]
-    pub fn lacked(&self, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        self.holding.lacked(app, parts)
+    pub fn lacked(
+        &self,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        self.holding.lacked(next, parts)
     }
 
     /// The part of an app's body of `digest`, packed as the shard holds it.
