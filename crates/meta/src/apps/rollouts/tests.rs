@@ -10,6 +10,7 @@ use crate::alone::Alone;
 use crate::apps::bodies::tests::of_app;
 use crate::apps::controllers::Installer;
 use crate::apps::data::starting::tests::set_up;
+use crate::apps::data::tests::misfits;
 use crate::apps::history::Entry;
 use crate::registry::space_key;
 use crate::remote::client::{
@@ -54,13 +55,15 @@ pub(crate) fn rollings(
         tally: format!("{turn}/7").parse().unwrap(),
         others: Others::Worse,
     });
-    (spaces, names, rollouts, 0..7_u8).prop_map(|(space, name, rollout, which)| match which {
+    let which = (0..8_u8, misfits());
+    (spaces, names, rollouts, which).prop_map(|(space, name, rollout, which)| match which.0 {
         0 => Rolling::Settled(space, rollout.live),
         1 => Rolling::Underway(space, rollout),
         2 => Rolling::Overtaken(space),
         3 => Rolling::Unkept(space),
         4 => Rolling::Uncontrolled(space),
         5 => Rolling::Unrecorded(space),
+        6 => Rolling::Misfit(space, which.1),
         _ => Rolling::Unknown(name),
     })
 }
@@ -133,7 +136,22 @@ fn does(meta: &Alone, text: &str, after: u64) -> Rolling {
     let by = (Installer::Operator, NOW.checked_add(after).unwrap());
     let steering = text.parse().unwrap();
     let done = steered(meta, (&space(), &shop()), &steering, by).now_or_never();
-    done.unwrap().unwrap()
+    let rolling = done.unwrap().unwrap();
+    // The shard's replicas read the same of their own.
+    if let Rolling::Underway(_, rollout) = &rolling {
+        assert_eq!(read(meta).as_slice(), std::slice::from_ref(rollout));
+    } else if matches!(rolling, Rolling::Settled(..)) {
+        assert_eq!(read(meta), []);
+    }
+    rolling
+}
+
+/// The version of the shop on its way that a replica of the meta shard reads
+/// of, if one is.
+fn read(meta: &Alone) -> Vec<Rollout> {
+    let (id, kept) = (Space::founding().id(), kept(meta));
+    let read = meta.read(|state| Rollout::read(state.kv(), (id, &shop()), &kept).unwrap());
+    read.now_or_never().unwrap().unwrap().into_iter().collect()
 }
 
 /// How it says that something is on its way: its turn, and the step it is at.

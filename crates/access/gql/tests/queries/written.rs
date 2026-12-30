@@ -177,6 +177,71 @@ const ANSWERS: &[(&str, &str)] = &[
         "MATCH p = (a:Admin)-[:KNOWS]->{2}(b:Person {name: 'Dan'}) RETURN path_length(p)",
         "2",
     ),
+    // The shortest of them.
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b.name, path_length(p)",
+        "Ada, 0; Bob, 1; Cyd, 1; Dan, 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->+(b) RETURN b.name, path_length(p)",
+        "Ada, 2; Bob, 1; Cyd, 1; Dan, 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->+(b:Person) WHERE b.name = 'Dan' RETURN p",
+        "{nodes: [(Ada) (Cyd) (Dan)], edges: [KNOWS(Ada Cyd) KNOWS(Cyd Dan)]}",
+    ),
+    (
+        "MATCH ALL SHORTEST (a:Admin)-[e:KNOWS]->*(b {name: 'Dan'}) RETURN e",
+        "[KNOWS(Ada Cyd) KNOWS(Cyd Dan)]",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Person {name: 'Dan'})-[:KNOWS]->+(b:Admin) RETURN b.name",
+        "",
+    ),
+    (
+        "MATCH p = ALL SHORTEST (a:Admin)-[:KNOWS]-+(b) RETURN b.name, path_length(p)",
+        "Ada, 2; Ada, 2; Bob, 1; Cyd, 1; Cyd, 1; Dan, 2; Dan, 2",
+    ),
+    (
+        "MATCH p = ALL SHORTEST (a:Admin)-[]->*(b:City) RETURN b.name, path_length(p)",
+        "Oslo, 2; Rome, 1",
+    ),
+    (
+        "MATCH p = SHORTEST 2 (a:Admin)-[:KNOWS]->{1,4}(b {name: 'Dan'}) RETURN path_length(p)",
+        "2; 3",
+    ),
+    (
+        "MATCH p = SHORTEST 2 GROUP (a:Admin)-[:KNOWS]->{1,4}(b {name: 'Dan'}) RETURN path_length(p)",
+        "2; 3",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->{2,4}(b) RETURN b.name, path_length(p)",
+        "Ada, 2; Bob, 3; Cyd, 2; Dan, 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->{1,1}(b) RETURN b.name, path_length(p)",
+        "Bob, 1; Cyd, 1",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(a) RETURN path_length(p)",
+        "0",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->+(a) RETURN path_length(p)",
+        "2",
+    ),
+    (
+        "MATCH (a:Person), (b:Person) MATCH p = ANY SHORTEST (a)-[:KNOWS]->*(b) RETURN a.name, sum(path_length(p)) AS far",
+        "Ada, 4; Bob, 5; Cyd, 4; Dan, 0",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (:Admin)-[:KNOWS]->*(:Person) RETURN path_length(p)",
+        "0; 1; 1; 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a:Admin)-[e:KNOWS|LIVES]->*(b) RETURN b.name",
+        "Ada; Bob; Cyd; Dan; Oslo; Rome",
+    ),
     // Parts of the graph as values.
     (
         "MATCH (a:Admin)-[:LIVES]->(c) RETURN [a, c] AS both, RECORD {who: a.name, home: c} AS all",
@@ -505,6 +570,14 @@ const REFUSED: &[(&str, &str)] = &[
         "a set operation after NEXT",
     ),
     ("INSERT (:Person)", "a change"),
+    (
+        "MATCH SHORTEST 2 (a:Admin)-[:KNOWS]->*(b) RETURN b",
+        "several shortest paths, or ones of at least two edges, without a most",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->{2,}(b) RETURN b",
+        "several shortest paths, or ones of at least two edges, without a most",
+    ),
     ("MERGE (:Person)", "a change"),
     (
         "START TRANSACTION READ ONLY RETURN 1 AS x",
@@ -522,10 +595,6 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "MATCH (a) RETURN VALUE { MATCH (b) RETURN count(*) } AS c",
         "a query within an expression",
-    ),
-    (
-        "MATCH p = ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b",
-        "a shortest path",
     ),
     ("USE elsewhere MATCH (a) RETURN a", "USE"),
     (
@@ -690,6 +759,47 @@ fn a_row_goes_to_a_shard_only_for_what_the_last_one_lacks() {
     }
 }
 
+/// Nodes on two shards, every second on the same, with edges between those
+/// that `links` say.
+fn on_two_shards(count: usize, links: &[(usize, usize)]) -> Held {
+    let names = [Named::NodeLabel(name("N")), Named::EdgeLabel(name("R"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::new(),
+    };
+    let links = links.iter().map(|(from, to)| Link {
+        from: *from,
+        label: "R",
+        to: *to,
+    });
+    Held::new(&names, &vec![node; count], &links.collect::<Vec<_>>()).patient()
+}
+
+#[test]
+fn a_shard_is_told_where_a_circle_closes_that_began_on_another() {
+    // From the first node to another, on the other shard, and from there, or
+    // from the next there, to very many, of which two lead back.
+    let links = |hub| {
+        let fan = (4..44).map(move |to| (hub, to));
+        let back = [(4, 0), (5, 0)];
+        let links = [(0, 1), (1, 3)].into_iter().chain(back).chain(fan);
+        links.filter(move |link| hub == 3 || *link != (1, 3))
+    };
+    let circle = "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(a)";
+    let turned = "MATCH (a)-[:R]->(b)-[:R]->(c), (a)<-[:R]-(c)";
+    let long = "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(d)-[:R]->(a)";
+    for (pattern, hub) in [(circle, 1), (turned, 1), (long, 3)] {
+        let links: Vec<_> = links(hub).collect();
+        let held = on_two_shards(44, &links);
+        let first = held.nodes()[0].to_bits();
+        let text = format!("{pattern} WHERE ELEMENT_ID(a) = {first} RETURN count(*) AS n");
+        let answer = held.spread(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(answer.rows(), [[Value::Int64(2)]], "{text}");
+        // The first, the one after it, and the end that is not where that is.
+        assert_eq!(held.sent(), 3, "{text}");
+    }
+}
+
 #[test]
 fn a_row_goes_to_the_shard_that_has_its_properties() {
     let (held, _known) = people();
@@ -798,6 +908,19 @@ fn what_is_only_counted_is_not_looked_at_one_by_one() {
     let edges = "MATCH ()-[:KNOWS]->() RETURN count(*) AS n";
     assert_eq!(count(edges), Value::Int64(5));
     assert_eq!(held.ends(), 0, "nor any edge");
+}
+
+/// Whatever it leads to is found from where it starts.
+#[test]
+fn a_shortest_path_to_any_node_lists_none() {
+    for text in [
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b) RETURN b.name",
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b:Person) RETURN b.name",
+    ] {
+        let (held, _) = people();
+        let _answer = held.gql(text, &BTreeMap::new()).unwrap();
+        assert_eq!(held.scans(), 1, "{text}: where it starts");
+    }
 }
 
 #[test]

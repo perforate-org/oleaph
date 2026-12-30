@@ -63,17 +63,40 @@ fn rolled(
     (space, app): (&SpaceName, &AppName),
     rolling: Option<Rolling>,
 ) -> Result<String, Unrecorded> {
-    let of = || (space.clone(), app.clone());
     let Some(rolling) = rolling else {
-        return Err(Unrecorded::Still(of().0, of().1));
+        return Err(Unrecorded::Still(space.clone(), app.clone()));
     };
+    Ok(match landed((space, app), rolling)? {
+        Landed::Underway(rollout) => going(app, &rollout, now()),
+        Landed::Settled(version) => settled(app, version),
+    })
+}
+
+/// How far a new version of an app is that somebody steered.
+pub(crate) enum Landed {
+    /// Some people get it, or nobody yet.
+    Underway(Rollout),
+    /// None is on its way: everybody gets this one.
+    Settled(Edition),
+}
+
+/// Where the version of `app` of `space` landed, as `rolling` says.
+///
+/// # Errors
+///
+/// When nothing was done with it, as [`Unrecorded`] says.
+pub(crate) fn landed(
+    (space, app): (&SpaceName, &AppName),
+    rolling: Rolling,
+) -> Result<Landed, Unrecorded> {
     match rolling {
-        Rolling::Underway(_, rollout) => Ok(going(app, &rollout, now())),
-        Rolling::Settled(_, version) => Ok(settled(app, version)),
-        Rolling::Overtaken(_) => Err(Unrecorded::Moved(of().1)),
-        Rolling::Unkept(_) => Err(Unrecorded::Unkept(of().0)),
-        Rolling::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(of().0)),
-        Rolling::Unrecorded(_) => Err(Unrecorded::Chartered(of().0)),
+        Rolling::Underway(_, rollout) => Ok(Landed::Underway(rollout)),
+        Rolling::Settled(_, version) => Ok(Landed::Settled(version)),
+        Rolling::Overtaken(_) => Err(Unrecorded::Moved(app.clone())),
+        Rolling::Unkept(_) => Err(Unrecorded::Unkept(space.clone())),
+        Rolling::Uncontrolled(_) => Err(Unrecorded::Uncontrolled(space.clone())),
+        Rolling::Unrecorded(_) => Err(Unrecorded::Chartered(space.clone())),
+        Rolling::Misfit(_, misfit) => Err(Unrecorded::Misfit(misfit)),
         Rolling::Unknown(unknown) => Err(Unrecorded::Unknown(unknown)),
         other => Err(Unrecorded::Unexpected(format!("{other:?}"))),
     }
@@ -83,7 +106,7 @@ fn rolled(
 /// brings or switches to, for whoever asked for it to know.
 #[must_use]
 pub(crate) fn naming(install: &Install, done: &str) -> String {
-    let (app, digest) = if let Install::App { app, body } | Install::Trial { app, body } = install {
+    let (app, digest) = if let Some((app, body, _)) = install.version() {
         (app, Digest::component(body))
     } else if let Install::Switch { app, digest } = install {
         (app, *digest)

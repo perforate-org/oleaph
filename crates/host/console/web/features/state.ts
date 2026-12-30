@@ -1,7 +1,7 @@
 // What the console knows and shows. One place, so that every view reads the same.
 import { computed, host, signal, UrlScheme } from "nsh";
 
-import type { Answer, Apps, Linking, Logs, Overview, Sources, Track, Wish } from "./api";
+import type { Answer, Apps, Linking, Logs, Overview, Sources, Steer, Steering, Track, Wish } from "./api";
 import { ALL, optionsOf, type Sought } from "./calls";
 import { type Space, spacesOf } from "./spaces";
 
@@ -227,6 +227,13 @@ async function ask() {
 /** Has the jobs of a repository put versions of an app, as `wish` says. */
 export async function link(wish: Wish): Promise<Linking> {
   return (await host.call("link", wish)) as Linking;
+}
+
+/** Has the version of an app on its way do what `wanted` says, and looks what came of it. */
+export async function steer(wanted: Steer): Promise<Steering> {
+  const answer = (await host.call("steer", wanted)) as Steering;
+  await ask();
+  return answer;
 }
 
 /** Which logs were asked for last, and of which space: another has other apps. */

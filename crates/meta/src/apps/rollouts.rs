@@ -29,11 +29,12 @@ use oleaph_consensus::Transaction;
 use oleaph_rollout::{Next, Pace, Plan, Tally, Underway};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    AppName, Candidate, Cohort, Deadline, Digest, Edition, Editions, KvStateOn, Medium, Others,
-    Share,
+    AppName, Candidate, Cohort, Deadline, Debut, Digest, Edition, Editions, KvStateOn, Medium,
+    Others, Share,
 };
 
 use self::seen::{Seen, Sighting};
+use super::data::{self, Misfit};
 use super::history::{self, Act, Author, Change};
 use super::{editions, publications, turn};
 use crate::{Result, Space, SpaceName, Unread};
@@ -141,6 +142,29 @@ impl Rollout {
         }
     }
 
+    /// The one of `app` of `space`, whose versions are `kept`, if one is on its
+    /// way, as the meta shard's replica whose keys are `kv` applied it: it may
+    /// have gone on.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or a record in it does not decode.
+    pub fn read<M: Medium>(
+        kv: &KvStateOn<M>,
+        (space, app): (SpaceId, &AppName),
+        kept: &Editions,
+    ) -> std::result::Result<Option<Self>, Unread<M::Error>> {
+        let Some(candidate) = kept.candidate() else {
+            return Ok(None);
+        };
+        let held = |key: &[u8]| kv.get(key).map_err(Unread::Medium);
+        let underway = held(&rollout_key(space, app))?.ok_or(DecodeError::Invalid)?;
+        let underway = decoded(&underway)?;
+        let seen = held(&seen::seen_key(space, app))?;
+        let seen = Seen::of(seen.as_deref(), candidate.cohort().turn())?;
+        Ok(Some(Self::new((&candidate, kept.live()), underway, &seen)))
+    }
+
     /// Its number, which no other of the app has.
     #[must_use]
     pub const fn turn(&self) -> u64 {
@@ -225,6 +249,9 @@ pub enum Rolling {
     Unrecorded(Space),
     /// There is no space of this name. Nothing changed.
     Unknown(SpaceName),
+    /// The version does not go with the format of the data that the app has, as
+    /// this says. Nothing changed.
+    Misfit(Space, Misfit),
 }
 
 const UNDERWAY: u8 = 1;
@@ -234,6 +261,7 @@ const UNKEPT: u8 = 4;
 const UNCONTROLLED: u8 = 5;
 const UNRECORDED: u8 = 6;
 const UNKNOWN: u8 = 7;
+const MISFIT: u8 = 8;
 
 impl Rolling {
     /// Appends
@@ -242,7 +270,7 @@ impl Rolling {
     /// 1 underway bytes(space) rollout | 2 settled bytes(space) bytes(version)
     /// 3 overtaken bytes(space) | 4 unkept bytes(space)
     /// 5 uncontrolled bytes(space) | 6 unrecorded bytes(space)
-    /// 7 unknown bytes(name)
+    /// 7 unknown bytes(name) | 8 misfit bytes(space) misfit
     /// ```
     ///
     /// # Errors
@@ -260,12 +288,17 @@ impl Rolling {
             Self::Unkept(space) => (UNKEPT, space),
             Self::Uncontrolled(space) => (UNCONTROLLED, space),
             Self::Unrecorded(space) => (UNRECORDED, space),
+            Self::Misfit(space, _) => (MISFIT, space),
         };
         out.push(tag);
         space.put(out)?;
         match self {
             Self::Underway(_, rollout) => rollout.encode(out),
             Self::Settled(_, version) => put_bytes(out, version.to_string().as_bytes()),
+            Self::Misfit(_, misfit) => {
+                misfit.encode(out);
+                Ok(())
+            }
             Self::Overtaken(_)
             | Self::Unkept(_)
             | Self::Uncontrolled(_)
@@ -288,6 +321,7 @@ impl Rolling {
             UNKEPT => Self::Unkept(space),
             UNCONTROLLED => Self::Uncontrolled(space),
             UNRECORDED => Self::Unrecorded(space),
+            MISFIT => Self::Misfit(space, Misfit::decode(reader)?),
             other => return Err(DecodeError::Tag(other)),
         })
     }
@@ -316,7 +350,9 @@ pub(crate) fn steer(
             let Some(digest) = kept.shown(Some(*version)) else {
                 return Ok(Rolling::Unkept(space));
             };
-            begin(txn, of, (digest, plan), act)?;
+            if let Err(misfit) = begin(txn, of, (digest, plan), act)? {
+                return Ok(Rolling::Misfit(space, misfit));
+            }
         }
         Steering::Next(turn, nth) => {
             if named(*turn).is_none() || !go_on(txn, of, (&kept, *nth), act)? {
@@ -358,7 +394,8 @@ fn told(txn: &mut impl Transaction, space: Space, app: &AppName) -> Result<Rolli
 
 /// Has the version of `digest` of an app, which keeps it, set out by `plan`,
 /// by `act`. One that is on its way by the same plan already stays where it
-/// is, and one that the app runs for everybody stays so.
+/// is, and one that the app runs for everybody stays so. One that cannot write
+/// what the version before reads does not set out.
 ///
 /// # Errors
 ///
@@ -368,24 +405,27 @@ pub(crate) fn begin(
     of: (SpaceId, &AppName),
     (digest, plan): (Digest, &Plan),
     act: &Act,
-) -> Result<()> {
+) -> Result<std::result::Result<(), Misfit>> {
     let Some(kept) = editions(txn, of.0, of.1)? else {
-        return Ok(());
+        return Ok(Ok(()));
     };
     let has_begun = kept.candidate().is_some_and(|had| had.digest() == digest)
         && underway(txn, of)?.is_some_and(|underway| underway.goes_by(plan));
     let Some(underway) = Underway::new(plan.clone(), moment(act)).filter(|_| !has_begun) else {
-        return Ok(());
+        return Ok(Ok(()));
     };
     let share = underway.step().share();
     let turn_of_it = publications::next(txn, of)?;
     let mut begun = kept.clone();
     if begun.begin(Candidate::new(digest, Cohort::new(turn_of_it, share))) {
+        if let Err(misfit) = data::beside(txn, of, (&kept, digest))? {
+            return Ok(Err(misfit));
+        }
         let change = (Change::Shared(share), digest);
         turn(txn, of, (Some(&kept), &begun), change, act)?;
         put(txn, of, &underway);
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 /// Moves the candidate of `kept` on from the step `nth`, by `act`: whether it
@@ -408,6 +448,14 @@ fn go_on(
     };
     let mut widened = kept.clone();
     if widened.widen(share) {
+        if widened.candidate().is_none() {
+            // It could write what the app does as it set out, and no other
+            // format came since.
+            let Ok(turned) = data::turned(txn, of, widened, Debut::Live)? else {
+                return Ok(false);
+            };
+            widened = turned;
+        }
         let change = (Change::Shared(share), candidate.digest());
         turn(txn, of, (Some(kept), &widened), change, act)?;
         if next != Next::Everybody {
@@ -427,6 +475,7 @@ fn stop(
     let mut stopped = kept.clone();
     if let Some(candidate) = kept.candidate().filter(|_| stopped.stop()) {
         let change = (Change::Stopped, candidate.digest());
+        data::alone(txn, of, &stopped)?;
         turn(txn, of, (Some(kept), &stopped), change, act)?;
     }
     Ok(())
@@ -554,13 +603,16 @@ fn underway(
     txn: &mut impl Transaction,
     (space, app): (SpaceId, &AppName),
 ) -> Result<Option<Underway>> {
-    let Some(record) = txn.get(&rollout_key(space, app))? else {
-        return Ok(None);
-    };
-    let mut reader = Reader::new(&record);
+    let record = txn.get(&rollout_key(space, app))?;
+    Ok(record.map(|record| decoded(&record)).transpose()?)
+}
+
+/// What the `record` of a version on its way says.
+fn decoded(record: &[u8]) -> std::result::Result<Underway, DecodeError> {
+    let mut reader = Reader::new(record);
     let underway = Underway::decode(&mut reader)?;
     reader.finish()?;
-    Ok(Some(underway))
+    Ok(underway)
 }
 
 fn put(txn: &mut impl Transaction, (space, app): (SpaceId, &AppName), underway: &Underway) {

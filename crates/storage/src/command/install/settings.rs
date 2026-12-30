@@ -75,10 +75,12 @@ impl Settings {
             | Install::Dismissal(_)
             | Install::Approval { .. }
             | Install::Trial { .. }
+            | Install::Leaving { .. }
             | Install::Switch { .. }
             | Install::Rewriting(_)
             | Install::Format { .. }
-            | Install::Steer { .. } => {}
+            | Install::Steer { .. }
+            | Install::Within { .. } => {}
         }
     }
 

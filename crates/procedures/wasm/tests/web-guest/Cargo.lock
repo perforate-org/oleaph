@@ -265,11 +265,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-paths"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+]
+
+[[package]]
 name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
  "lara-graph",
+ "log",
  "oleaph-data",
+ "oleaph-paths",
  "thiserror",
  "wit-bindgen 0.64.1",
 ]

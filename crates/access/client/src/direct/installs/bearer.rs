@@ -314,7 +314,7 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
         let asked = Call::Editions(cargo.app.clone());
         match self.shards().call(shard, asked).await {
             Some(Reply::Editions(kept, _)) => Ok(match cargo.debut {
-                Debut::Live => kept.live() == cargo.body,
+                Debut::Live | Debut::Leaving(_) => kept.live() == cargo.body,
                 Debut::Trial => kept.live() == cargo.body || kept.tried().contains(&cargo.body),
             }),
             Some(Reply::Refused(Abort::Uninstalled)) => Ok(false),

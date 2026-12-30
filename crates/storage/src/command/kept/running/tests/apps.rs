@@ -8,9 +8,10 @@ use oleaph_crypto::Principal;
 use super::{apply, called, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Writing};
 use crate::command::call::{Call, Target};
-use crate::command::install::{AppName, Install, Writers};
+use crate::command::install::{Install, Writers};
 use crate::command::outcall::caller::{Caller, DaemonName};
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
@@ -258,9 +259,9 @@ fn a_caller_that_is_no_principal_does_not_decode() {
 fn a_call_of_an_app_that_is_no_procedure_does_not_decode() {
     let mut out = vec![1];
     shop().encode(&mut out).unwrap();
-    // No keys, no arguments, the version it runs, no shared prefixes, no delivery, no caller,
-    // no number of a request, no proof, no person, no body, a script, which may write.
-    out.extend_from_slice(&[0; 21]);
+    // No keys, no arguments, no area, the version it runs, no shared prefixes, no delivery, no
+    // caller, no number of a request, no proof, no person, no body, a script, which may write.
+    out.extend_from_slice(&[0; 22]);
     assert_eq!(
         Call::decode(&mut Reader::new(&out)),
         Err(oleaph_codec::DecodeError::Invalid)

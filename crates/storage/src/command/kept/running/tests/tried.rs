@@ -5,9 +5,10 @@ use proptest::prelude::*;
 use super::interpreting;
 use crate::across::Deadline;
 use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::command::call::Call;
-use crate::command::install::{AppName, Fuel, Install};
+use crate::command::install::{Fuel, Install};
 use crate::command::script::graphing::Graphless;
 use crate::command::txn::WriteBatch;
 use crate::outcome::{Abort, Interpreted, Outcome};
@@ -63,7 +64,7 @@ fn tried(state: &KvState, call: &Call) -> Tried {
 
 /// Whether what `tried` came to is what `call` comes to at `now`.
 fn stands(state: &KvState, tried: &Tried, (call, now): (&Call, Deadline)) -> bool {
-    let kept = state.resolve(call).unwrap();
+    let kept = state.resolve(call).unwrap().unwrap();
     let whole = Spans::from(Span::FULL);
     let on = (&mut { state }, Some(&whole));
     let ran = tried.clone().come_to((call, now), &kept, on);
@@ -168,7 +169,7 @@ fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
     };
     let _app = turn(&mut state, Command::Install(install), None);
     let come_to = |shard: &KvState, tried: &Tried, held: &Spans| {
-        let kept = shard.resolve(&call).unwrap();
+        let kept = shard.resolve(&call).unwrap().unwrap();
         let on = (&mut { shard }, Some(held));
         let ran = tried.clone().come_to((&call, NOW), &kept, on);
         ran.unwrap_or_else(|never| match never {})

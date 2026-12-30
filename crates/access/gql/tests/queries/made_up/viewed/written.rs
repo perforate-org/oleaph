@@ -13,7 +13,7 @@ use super::{Allowance, allowances, edges, left, nodes};
 use crate::graph::{Failed, Held};
 use crate::made_up::edits::{edits, sights, sorted};
 use crate::made_up::model::Drawing;
-use crate::made_up::model_of_edits::Edit;
+use crate::made_up::model_of_edits::{ComesTo, Edit, Model};
 use crate::made_up::{EDGE_LABELS, NODE_LABELS, drawings, held, held_as};
 
 /// All that there is to write in a made-up graph, by its names.
@@ -45,6 +45,11 @@ fn nodes_of(held: &Held, ids: &[i64]) -> Vec<Vec<Option<i64>>> {
 /// sees all do so in what is left of it for them.
 fn check(drawing: &Drawing, allowance: &Allowance, edit: &Edit) -> Result<(), TestCaseError> {
     let (left, places) = left(drawing, allowance);
+    let mut model = Model::of(&left);
+    let _wanted = model.edit(edit);
+    if model.comes_to() == ComesTo::OneOfSeveral {
+        return Ok(());
+    }
     let id = |place: usize| i64::try_from(place).unwrap();
     let hidden = (0..drawing.spots.len()).filter(|place| !places.contains(place));
     let hidden: Vec<_> = hidden.map(id).collect();

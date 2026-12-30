@@ -10,13 +10,17 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::Callers;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Install, Lacked, LogEntry,
-    MessageId, OutcallId, Outcalled, Packed, Published, Request, Unhanded, Way,
+    Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
+    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request,
+    Unhanded, Way, WriteBatch,
 };
 
 use super::Disallowed;
 use super::calls::Burned;
+use super::makeup::Makeup;
+use super::shared::{Remade, Tenant};
 use crate::committee::Committee;
+use crate::rejection::{Faulty as _, Undone};
 use crate::replica::imports::moment;
 use crate::replica::pieces::Piece;
 use crate::replica::terms::Terms;
@@ -242,15 +246,21 @@ impl Apps {
         self.logs.take()
     }
 
-    /// Counts `fuel` more burned at this height.
-    pub(crate) const fn burn(&mut self, fuel: u64) {
-        self.burned.burn(fuel);
+    /// Counts `fuel` more burned at this height, by an app of `area` if that is
+    /// a space's.
+    pub(crate) fn burn(&mut self, area: Option<&Prefix>, fuel: u64) {
+        self.burned.burn(area, fuel);
     }
 
     /// Counts what a call replied, `bytes` bytes, as fuel burned at this
     /// height.
-    pub(crate) fn reply(&mut self, bytes: usize) {
-        self.burned.reply(bytes);
+    pub(crate) fn reply(&mut self, area: Option<&Prefix>, bytes: usize) {
+        self.burned.reply(area, bytes);
+    }
+
+    /// Takes what the apps of `area` burned that it was not told yet.
+    pub(crate) fn take_owed(&mut self, area: &Prefix) -> u64 {
+        self.burned.take_owed(area)
     }
 
     /// How much was at this height.
@@ -331,7 +341,8 @@ impl Apps {
     /// What the shard applies for `command` on `kv` at `now`, if it takes
     /// `callers`: what becomes of a version on its way is as
     /// [`Rollouts::steer`] says, and any other as [`Publishing::read`] and
-    /// [`Bodies::read`].
+    /// [`Bodies::read`]. To put a body together burns fuel, if a space that
+    /// shares the shard has it done.
     ///
     /// # Errors
     ///
@@ -343,6 +354,10 @@ impl Apps {
         (callers, now): (Callers, Time),
     ) -> Result<Command, Disallowed> {
         let command = match command {
+            Command::Install(Install::Within { area, install }) => {
+                self.burned.make(&area, self.bodies.weigh(&install)?);
+                Command::Install(Install::Within { area, install })
+            }
             Command::Install(Install::Steer { app, steer }) => {
                 let steered = self.rollouts.steer(kv, (app, steer), moment(now));
                 return steered.map(Command::Install);
@@ -351,6 +366,27 @@ impl Apps {
             other @ (Command::Tick | _) => other,
         };
         self.bodies.read(command, now)
+    }
+
+    /// As [`Apps::read`], of a command that came with a proof. A part of an app
+    /// of a space is of one on its way here then ([`Bodies::land`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Apps::read`].
+    pub(crate) fn landed(
+        &mut self,
+        kv: &FieldedState,
+        command: Command,
+        by: (Callers, Time),
+    ) -> Result<Command, Disallowed> {
+        if let Command::Install(Install::Within { area, install }) = &command
+            && let Install::Part(packed) = &**install
+        {
+            self.bodies.land(packed.clone(), (area, by.1))?;
+            return Ok(Command::Tick);
+        }
+        self.read(kv, command, by)
     }
 
     /// The last version of each app that some people got first.
@@ -432,12 +468,23 @@ impl Apps {
         self.bodies.part(digest)
     }
 
-    /// As [`Bodies::lacked`], where `kv` has the version of `app` installed.
-    pub(crate) fn lacked(&self, kv: &FieldedState, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        let mut apps = kv.apps();
-        let installed = apps.find(|(name, _)| *name == app);
-        self.bodies
-            .lacked(parts, installed.map(|(_, kept)| kept.live()))
+    /// As [`Bodies::lacked`], where `kv` has the version of the app installed
+    /// that `next` names, one of an area or of the shard's own.
+    pub(crate) fn lacked(
+        &self,
+        kv: &FieldedState,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        let live = |(area, app): (Option<&Prefix>, &AppName)| {
+            let of = |(name, kept): (&AppName, &Editions)| (name == app).then(|| kept.live());
+            // One that cannot be read leaves the parts to be sent whole.
+            match area {
+                Some(area) => kv.installed(area).ok()?.apps().find_map(of),
+                None => kv.apps().find_map(of),
+            }
+        };
+        self.bodies.lacked(parts, next.and_then(live))
     }
 
     /// Drops the bodies of no version of an app that `kv` keeps, ends the
@@ -445,13 +492,68 @@ impl Apps {
     /// as `approved` says for one that a controller approved.
     pub(crate) fn installed(&mut self, kv: &FieldedState, approved: &Approved) {
         self.rollouts.installed(kv);
-        let versions: Vec<_> = kv
-            .apps()
-            .flat_map(|(_, kept)| kept.roles())
-            .map(|(_, digest)| digest)
-            .collect();
-        self.bodies.clear_but(&versions);
+        let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
+        self.bodies.clear_but(None, &versions);
         self.publishing.installed(kv, approved);
+    }
+
+    /// The same, once what the apps of `tenant` are has changed: what writes
+    /// down what their bodies are made of now, and what those take. `None` when they are the same.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or it does not encode.
+    pub(crate) fn installed_in(
+        &mut self,
+        kv: &FieldedState,
+        tenant: Tenant,
+    ) -> Result<Option<(WriteBatch, Remade)>, Undone<Disallowed>> {
+        let area = tenant.prefix();
+        let versions: Vec<_> = kv.installed(&area).faulty()?.versions().collect();
+        let before = self.bodies.makeup(&area);
+        self.bodies.clear_but(Some(&area), &versions);
+        let after = self.bodies.makeup(&area);
+        if before == after {
+            return Ok(None);
+        }
+        let key = Installed::made_of(&area);
+        let batch = if after.is_empty() {
+            WriteBatch::new().delete(key)
+        } else {
+            WriteBatch::new().put(key, after.to_bytes().map_err(Disallowed::new)?)
+        };
+        let bytes = (before.bytes(), after.bytes());
+        Ok(Some((batch, Remade::new(tenant, bytes))))
+    }
+
+    /// Goes by what `command`, which came with a proof, writes down of what the
+    /// bodies of the apps of a space are made of, before it applies: the space
+    /// comes to the shard, or goes. Tells what those take.
+    ///
+    /// # Errors
+    ///
+    /// When the shard does not hold all of those that come. Nothing changed
+    /// then.
+    pub(crate) fn moved(&mut self, command: &Command) -> Result<Option<Remade>, Disallowed> {
+        let Command::Kv(batch) = command else {
+            return Ok(None);
+        };
+        let of = |op: &KvOp| {
+            let (tenant, _own) = Tenant::split(op.key())?;
+            let area = tenant.prefix();
+            (Installed::made_of(&area) == op.key()).then_some((tenant, area))
+        };
+        let found = batch.ops().iter().find_map(|op| Some((of(op)?, op)));
+        let Some(((tenant, area), op)) = found else {
+            return Ok(None);
+        };
+        let after = op.value().map_or_else(
+            || Ok(Makeup::default()),
+            |bytes| Makeup::from_bytes(bytes).map_err(Disallowed::new),
+        )?;
+        let before = self.bodies.makeup(&area).bytes();
+        self.bodies.settle(&area, &after)?;
+        Ok(Some(Remade::new(tenant, (before, after.bytes()))))
     }
 
     /// As [`Answers::take`].

@@ -100,6 +100,8 @@ pub(crate) struct Held {
     entries: BTreeMap<Vec<u8>, Vec<u8>>,
     /// How many fragments were sent to a shard.
     trips: AtomicUsize,
+    /// How many rows were in them.
+    sent: AtomicUsize,
     /// How often a shard goes on with a fragment.
     turns: usize,
     /// How many vertices and records were read from outside of their shard.
@@ -146,6 +148,7 @@ impl Held {
             catalog: Catalog::default().learn(names).unwrap(),
             entries: BTreeMap::new(),
             trips: AtomicUsize::new(0),
+            sent: AtomicUsize::new(0),
             turns: TURNS,
             fetched: AtomicUsize::new(0),
             mark: Mark::default(),
@@ -200,6 +203,16 @@ impl Held {
         self.catalog = self.catalog.call(number, named).unwrap();
     }
 
+    /// Makes `change`, which a program does that numbers what it names itself.
+    pub(crate) fn number(&mut self, change: &Change) {
+        let _applied = self.partitions.apply(change).unwrap();
+    }
+
+    /// What there is where `ask` asks.
+    pub(crate) fn numbered<A: Ask>(&self, ask: A) -> A::Found {
+        A::found(self.partitions.read(&ask.read()).unwrap()).unwrap()
+    }
+
     /// Adds an edge that goes by the number of those of `label` that have
     /// properties, and carries nothing.
     pub(crate) fn link_unnumbered(&mut self, label: &str) {
@@ -234,6 +247,11 @@ impl Held {
     /// How many fragments were sent to a shard.
     pub(crate) fn trips(&self) -> usize {
         self.trips.load(Ordering::Relaxed)
+    }
+
+    /// How many rows were in them, all together.
+    pub(crate) fn sent(&self) -> usize {
+        self.sent.load(Ordering::Relaxed)
     }
 
     /// How many vertices and records were read from outside of their shard.
@@ -436,6 +454,12 @@ impl Held {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<(Vec<Answer>, Changes), Failed> {
         edited::edit_as(self, allowed, texts, parameters)
+    }
+
+    /// Carries out the edits `texts` at once in the part of the graph where all
+    /// is `allowed`.
+    pub(crate) fn edits_in(&mut self, allowed: &Allowed, texts: &[Text]) -> Result<(), Failed> {
+        edited::edit_openly(self, allowed, texts).map(|_done| ())
     }
 
     /// What `outline` comes to over this graph.
@@ -697,6 +721,7 @@ impl Held {
     fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
         let counts = [
             &self.trips,
+            &self.sent,
             &self.fetched,
             &self.looks,
             &self.found,
@@ -842,6 +867,8 @@ impl Parted for Held {
         for (shard, part) in parts {
             let wanted: BTreeSet<_> = part.partitions().map(self::shard).collect();
             assert_eq!(wanted, BTreeSet::from([shard]), "only what it has");
+            let rows = part.partitions().count();
+            let _before = self.sent.fetch_add(rows, Ordering::Relaxed);
             let sent = part.encode().unwrap();
             let trips = self.trips.fetch_add(1, Ordering::Relaxed);
             assert!(trips < MOST_TRIPS, "rows are sent for good");

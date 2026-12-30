@@ -78,6 +78,23 @@
 //! }
 //! ```
 //!
+//! [`Graph::sub_graph`] and [`GraphMut::sub_graph`] give a part of it, which is
+//! a graph too, in which nothing else is there:
+//!
+//! ```no_run
+//! use oleaph_procedure::{EdgeLabel, Graph, NodeLabel, Property, SubGraph};
+//!
+//! const PLAYER: NodeLabel = NodeLabel::new(0);
+//! const FRIEND: EdgeLabel = EdgeLabel::new(0);
+//! const LEVEL: Property<u32> = Property::new(0);
+//!
+//! /// The players of level 10 or more, and who are friends of these.
+//! fn veterans<'call>(graph: &Graph<'call>) -> Graph<'call> {
+//!     let players = SubGraph::default().nodes_where(PLAYER, LEVEL, |level| level >= 10);
+//!     graph.sub_graph(players.edges(FRIEND))
+//! }
+//! ```
+//!
 //! A call runs on the shard that holds its keys. One that reaches for a
 //! node of another runs again, across both, and does the same there. A
 //! timer, a message and an outcall's answer start calls that stay on their
@@ -126,6 +143,23 @@
 //! let hits = handling().search(&notes(), "green tea", &theirs, 20)?;
 //! ```
 //!
+//! # Logs
+//!
+//! What a call says through the crate [`log`] is kept on the nodes that ran
+//! it, at the level it was said at, for `oleaph logs` and the console. With
+//! values beside the message the line is JSON, to be searched by them
+//! (`oleaph logs shop --where user=5`):
+//!
+//! ```no_run
+//! use oleaph_procedure::log::{debug, warn};
+//!
+//! debug!("asked for the cart");
+//! warn!(user = 5, left = 0; "sold out");
+//! ```
+//!
+//! An app says it from the moment that it has its [`Call`], or first asks for
+//! [`handling`]. What it says at `trace` is not kept.
+//!
 //! # An HTTP handler
 //!
 //! An app may answer HTTP requests instead, with any framework that
@@ -171,11 +205,8 @@
 
 mod area;
 mod call;
-mod caller;
 mod card;
 mod error;
-#[cfg(feature = "gql")]
-pub mod gql;
 mod graph;
 mod kept;
 mod outcall;
@@ -206,11 +237,13 @@ pub use area::place::{Placed, Shared};
 pub use area::search::Hit;
 #[cfg(feature = "gql")]
 pub use call::ForCaller;
+pub use call::caller::{Caller, Principal};
 pub use call::{Call, Query, Update, handling};
-pub use caller::{Caller, Principal};
 pub use card::{Card, Kind};
 pub use error::{Error, Failed, Refusal};
-pub use graph::{Graph, GraphMut};
+#[cfg(feature = "gql")]
+pub use graph::gql;
+pub use graph::{Graph, GraphMut, SubGraph};
 pub use kept::cell::Cell;
 pub use kept::every::{Due, Every};
 pub use kept::limit::{Limit, Taken};
@@ -223,6 +256,7 @@ pub use kept::set::Set;
 pub use kept::setup::Setup;
 pub use kept::volume::Volume;
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
+pub use log;
 pub use oleaph_data::{
     Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, ScopeKey, ScopePart,
     Value,
