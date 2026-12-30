@@ -426,8 +426,8 @@ impl Bond {
 
 /// `vertex`, as what is kept beside it goes by it.
 pub(crate) const fn node_of(vertex: GlobalVertexId) -> NodeId {
-    let [_, _, high, low, number @ ..] = vertex.to_bits().to_be_bytes();
-    NodeId::new(u16::from_be_bytes([high, low]), u32::from_be_bytes(number))
+    let [_, _, _, _, number @ ..] = vertex.to_bits().to_be_bytes();
+    NodeId::new(vertex.vgp().get(), u32::from_be_bytes(number))
 }
 
 #[cfg(test)]

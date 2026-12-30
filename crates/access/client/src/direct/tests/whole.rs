@@ -13,7 +13,7 @@ const SUM: &str = "MATCH (a:N)-[:R]->(b) RETURN sum(a.x + 2 * b.x) AS all";
 /// A graph that the second shard holds all of: a hub, whose `x` is 1, and so
 /// many nodes with an edge from it and one back.
 fn star(spokes: usize) -> Halves {
-    let halves = Halves::cut(Slot::new(0).unwrap().start().to_vec());
+    let halves = Halves::cut(Slot::FIRST.start().to_vec());
     let hub = halves.node(1, 1);
     let spokes: Vec<_> = (0..spokes).map(|_| halves.node(9, 2)).collect();
     for spoke in spokes {

@@ -1,6 +1,6 @@
 //! What a call says to whoever looks after its app.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock};
 
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Fuel, Install, KvState, Level, LogEntry, Noted, Scribe,
@@ -18,12 +18,16 @@ impl Scribe for Forgetful {
     fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
 }
 
-#[test]
-fn what_an_app_says_through_the_crate_log_is_logged_at_its_level() {
+/// What a call of `procedure` with the argument `ann "b"` says, line by line.
+fn said(procedure: &str) -> Vec<(Level, String)> {
+    // Kept by the process: it only has to be there.
+    static SCRIBE: LazyLock<Arc<dyn Scribe>> = LazyLock::new(|| {
+        let scribe: Arc<dyn Scribe> = Arc::new(Forgetful);
+        oleaph_storage::log_with(Arc::downgrade(&scribe)).unwrap();
+        scribe
+    });
     interpreting();
-    let scribe: Arc<dyn Scribe> = Arc::new(Forgetful);
-    let weak: Weak<dyn Scribe> = Arc::downgrade(&scribe);
-    oleaph_storage::log_with(weak).unwrap();
+    let _scribe = &*SCRIBE;
     let shop: AppName = "shop".parse().unwrap();
     let mut state = KvState::default();
     let install = Install::App {
@@ -34,7 +38,7 @@ fn what_an_app_says_through_the_crate_log_is_logged_at_its_level() {
         .apply(Version::new(1), Command::Install(install))
         .unwrap_or_else(|never| match never {});
     let who = vec![b"ann \"b\"".to_vec()];
-    let say = Call::app(shop, b"say".to_vec(), Vec::new(), who);
+    let say = Call::app(shop, procedure.into(), Vec::new(), who);
     let mut told = Vec::new();
     let _said = state.apply_noting(
         Version::new(2),
@@ -47,7 +51,12 @@ fn what_an_app_says_through_the_crate_log_is_logged_at_its_level() {
             }
         },
     );
-    let said = [
+    told
+}
+
+#[test]
+fn what_an_app_says_through_the_crate_log_is_logged_at_its_level() {
+    let told = [
         (Level::Debug, "a detail"),
         (Level::Debug, "of two lines"),
         (Level::Info, "it happened"),
@@ -57,7 +66,30 @@ fn what_an_app_says_through_the_crate_log_is_logged_at_its_level() {
         ),
         (Level::Error, "it failed"),
     ];
-    assert_eq!(told, said.map(|(level, text)| (level, text.to_owned())));
+    assert_eq!(
+        said("say"),
+        told.map(|(level, text)| (level, text.to_owned()))
+    );
+}
+
+//= docs/apps.md#read-its-logs
+//# with the values of the spans that it is in
+#[test]
+fn what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans() {
+    let told = [
+        (
+            Level::Debug,
+            r#"{"message":"asked","user":"ann \"b\"","span":"buy"}"#,
+        ),
+        (
+            Level::Warn,
+            r#"{"message":"sold out","left":0,"order":71,"user":"ann \"b\"","span":"buy:pay"}"#,
+        ),
+    ];
+    assert_eq!(
+        said("trace"),
+        told.map(|(level, text)| (level, text.to_owned()))
+    );
 }
 
 //= docs/apps.md#read-its-logs

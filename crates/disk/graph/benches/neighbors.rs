@@ -16,7 +16,8 @@ use oleaph_graph::{
     Change, EdgeValue, Ends, GlobalVertexId, GraphRead, Neighbors, Partitions, Vgp,
 };
 use {
-    blake3 as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _, thiserror as _,
+    blake3 as _, bytes as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _,
+    thiserror as _,
 };
 #[cfg(feature = "replica")]
 use {oleaph_crypto as _, oleaph_pages as _};
@@ -40,9 +41,9 @@ impl Dice {
         u32::try_from(drawn).unwrap_or(0)
     }
 
-    fn vertex(&mut self, partitions: u16, each: u32) -> GlobalVertexId {
-        let vgp = self.below(u32::from(partitions));
-        let vgp = Vgp::new(u16::try_from(vgp).unwrap_or(0));
+    fn vertex(&mut self, partitions: u32, each: u32) -> GlobalVertexId {
+        let vgp = self.below(partitions);
+        let vgp = Vgp::new(vgp);
         GlobalVertexId::new(vgp, NodeId::new(self.below(each)))
     }
 }
@@ -86,7 +87,7 @@ impl Hop {
 
 /// `partitions` partitions of `each` vertices, whose edges have one of
 /// `kinds` labels.
-fn graph((partitions, each, kinds): (u16, u32, u16), hop: Hop) -> Partitions {
+fn graph((partitions, each, kinds): (u32, u32, u16), hop: Hop) -> Partitions {
     let mut graph = Partitions::default();
     let vertices = |node| (0..partitions).map(move |vgp| (Vgp::new(vgp), NodeId::new(node)));
     for (vgp, _) in (0..each).flat_map(vertices) {

@@ -442,9 +442,10 @@ impl Index {
     }
 
     /// Where the entries lie that it has as number `id`, each stretch with a
-    /// partition whose shard holds what it begins with.
-    pub(super) fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
-        entry::stretches(id, self.layout())
+    /// partition whose shard holds what it begins with: those that lie beside
+    /// vertices, for `partitions`.
+    pub(super) fn stretches(&self, id: IndexId, partitions: &[Vgp]) -> Vec<(Vgp, Stretch)> {
+        entry::stretches(id, self.layout(), partitions)
     }
 
     /// Appends `called | carriers u8 | label u16 | use u8 | purpose u8 |

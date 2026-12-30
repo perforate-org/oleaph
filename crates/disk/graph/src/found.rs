@@ -357,7 +357,7 @@ mod tests {
 
     fn findings() -> impl Strategy<Value = Finding> {
         let vertices = || {
-            (any::<u16>(), any::<u32>())
+            (0..Vgp::COUNT, any::<u32>())
                 .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)))
         };
         let edges = vec((vertices(), option::of(carried())), 0..8);
@@ -376,8 +376,8 @@ mod tests {
                 .prop_map(|found| Ok(Found::Properties(found))),
             vec(any::<u16>().prop_map(NodeLabel::new), 0..8)
                 .prop_map(|found| Ok(Found::Labels(found))),
-            any::<u16>().prop_map(|vgp| Err(Refusal::Unheld(Vgp::new(vgp)))),
-            any::<u16>().prop_map(|vgp| Err(Refusal::Failed {
+            (0..Vgp::COUNT).prop_map(|vgp| Err(Refusal::Unheld(Vgp::new(vgp)))),
+            (0..Vgp::COUNT).prop_map(|vgp| Err(Refusal::Failed {
                 vgp: Vgp::new(vgp),
                 failure: Failure::Missing,
             })),
@@ -428,7 +428,9 @@ mod tests {
 
     proptest! {
         #[test]
-        fn a_page_comes_back_as_it_went(found in vec(any::<(u16, u32)>(), 0..8)) {
+        fn a_page_comes_back_as_it_went(
+            found in vec((0..1_u32 << 21, any::<u32>()), 0..8),
+        ) {
             let of = |(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
             let page: Vec<_> = found.into_iter().map(of).collect();
             let mut out = Vec::new();
