@@ -8,7 +8,8 @@ use leaph_gql_eval::store::store;
 use leaph_sql::schema::{Action as Acted, Checked as When, Constraint, Reference as Written, Rule};
 
 use super::column::has_documents;
-use super::keys::{column, free};
+use super::free;
+use super::keys::column;
 use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Sorted};
@@ -116,6 +117,13 @@ impl<'c> Referring<'c> {
             if !are_alike(from.kind(), onto.kind()) {
                 return Err(refused("a foreign key to a column of another type").into());
             }
+            let writes = |action| matches!(action, Action::Null | Action::Default);
+            let is_written = writes(actions.on_delete)
+                || writes(actions.on_update)
+                || actions.on_update == Action::Cascade;
+            if from.computed().is_some() && is_written {
+                return Err(refused("a foreign key that writes a column that is computed").into());
+            }
             if [actions.on_delete, actions.on_update].contains(&Action::Default) {
                 self.is_known(from)?;
             }
@@ -168,7 +176,9 @@ impl<'c> Referring<'c> {
             Some(Filling::Written(preset, _)) => {
                 lower::preset(preset, self.catalog, &BTreeMap::new()).is_ok()
             }
-            Some(Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_)) => false,
+            Some(
+                Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_) | Filling::Computed(_),
+            ) => false,
         };
         if is_known {
             Ok(())

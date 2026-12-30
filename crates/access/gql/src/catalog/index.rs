@@ -13,26 +13,33 @@
 //! transaction that changes one reads and raises. `specs/indexes` has the
 //! rules, and checks that an index is trusted only while it is whole.
 
+mod called;
 pub(crate) mod entry;
 pub(crate) mod fence;
 mod id;
+pub(crate) mod part;
 pub(crate) mod readable;
 
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader, put_count};
-use oleaph_data::PropertyId;
+use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{GlobalVertexId, Vgp};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use self::entry::{Layout, Place, Seen, Stretch, Unordered, Upkeep};
+use self::called::Called;
+use self::entry::{Layout, Place, Seen, Stretch, Upkeep};
 use self::fence::Fences;
 pub use self::id::IndexId;
+use self::part::{Extent, Part, Reckons};
 use self::readable::Readable;
-use super::by::By;
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
-use crate::catalog::bond::Numbered;
+use crate::catalog::by::By;
+use crate::catalog::layout::Numbered;
+use crate::catalog::source::Clause;
 
 /// How many vertices an index lets have one value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -216,12 +223,17 @@ impl From<EdgeLabel> for Carriers {
 }
 
 /// An index of the vertices or the edges that carry a label by what they have
-/// under some properties. One that has nothing under the first is not in it.
+/// under some properties, or by what comes of those. One that has nothing under
+/// the first is not in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Index {
-    name: Name,
+    called: Called,
+    /// What else it is called, by whoever asked for one of the same: it is kept
+    /// once.
+    others: Vec<Called>,
     of: Carriers,
-    by: By,
+    /// Only those that this is true of.
+    only: Option<Clause>,
     finds: Finds,
     sought: Sought,
     purpose: Purpose,
@@ -230,14 +242,18 @@ pub struct Index {
     since: Mark,
 }
 
+/// One value for each that an index goes by, `None` for NULL.
+type Kept<'r> = Vec<Option<Cow<'r, [u8]>>>;
+
 impl Index {
     /// One of the vertices with `label` that only someone has who sees some of
     /// them, `by` some properties, which is there `since` a mark.
     fn fenced((label, by): (NodeLabel, By), since: Mark) -> Self {
         Self {
-            name: Name::numbered(0),
+            called: Called::new(IndexId::new(0), Name::numbered(0), by.into()),
+            others: Vec::new(),
             of: label.into(),
-            by,
+            only: None,
             finds: Sharing::Many.into(),
             sought: Sought::Seen,
             purpose: Purpose::Referring,
@@ -246,10 +262,44 @@ impl Index {
         }
     }
 
-    /// What it is called.
+    /// What it is called, before anything else.
     #[must_use]
     pub const fn name(&self) -> &Name {
-        &self.name
+        self.called.name()
+    }
+
+    /// All that it is called.
+    fn names(&self) -> impl Iterator<Item = &Called> {
+        std::iter::once(&self.called).chain(&self.others)
+    }
+
+    /// It once for each name, as if it had no other, with the number that tells
+    /// that one from all others.
+    fn each(&self) -> impl Iterator<Item = (IndexId, Self)> {
+        self.names()
+            .map(|called| (called.number(), self.alone(called)))
+    }
+
+    /// It, `called` that alone.
+    fn alone(&self, called: &Called) -> Self {
+        Self {
+            called: called.clone(),
+            others: Vec::new(),
+            ..self.clone()
+        }
+    }
+
+    /// It, once it goes by `name` no more; `None` where it goes by nothing
+    /// else, or not by that.
+    fn without(&self, name: &Name) -> Option<Self> {
+        let mut left = self.names().filter(|called| called.name() != name).cloned();
+        let called = left.next()?;
+        let others: Vec<_> = left.collect();
+        (others.len() < self.others.len()).then(|| Self {
+            called,
+            others,
+            ..self.clone()
+        })
     }
 
     /// What it is of.
@@ -258,10 +308,73 @@ impl Index {
         self.of
     }
 
-    /// The properties by whose values it has them in order.
+    /// By whose values it has them in order.
     #[must_use]
-    pub const fn by(&self) -> &By {
-        &self.by
+    pub const fn by(&self) -> &By<Part> {
+        self.called.by()
+    }
+
+    /// What `told` says of what is true of all that it has, where that is not all
+    /// that carries its label.
+    #[must_use]
+    pub fn among<T>(&self, told: impl FnOnce(&Clause) -> T) -> Option<T> {
+        self.only.as_ref().map(told)
+    }
+
+    /// The properties that it goes by, where it is of all that has something
+    /// under the first of them; `None` where something is computed for it.
+    #[must_use]
+    pub fn plain(&self) -> Option<By> {
+        if self.only.is_some() {
+            return None;
+        }
+        self.by().by(Part::property)
+    }
+
+    /// Whether what has the same under all of `by` lies together in it, and
+    /// whatever has something there is.
+    pub(super) fn leads(&self, by: &By) -> bool {
+        let is_whole = self.only.is_none() && self.finds != Finds::Words;
+        is_whole && self.by().leads(&by.clone().into())
+    }
+
+    /// Whether what it has of something is up to `property`.
+    pub(crate) fn has(&self, property: PropertyId) -> bool {
+        self.properties().contains(&property)
+    }
+
+    /// The properties that what it has of something is up to.
+    pub(crate) fn properties(&self) -> BTreeSet<PropertyId> {
+        let by = self.by().parts().flat_map(Part::properties);
+        let only = self.only.iter().flat_map(Clause::properties);
+        by.chain(only)
+            .chain(self.by().beside().iter().copied())
+            .collect()
+    }
+
+    /// What is computed for it.
+    pub(crate) fn clauses(&self) -> impl Iterator<Item = &Clause> {
+        let computed = self.by().parts().filter_map(Part::clause);
+        computed.chain(&self.only)
+    }
+
+    /// It, where `restate` says each clause again that it goes by; `None` where
+    /// that says nothing of one.
+    fn restated(&self, restate: impl Fn(&Clause) -> Option<Clause>) -> Option<Self> {
+        let again = |called: &Called| {
+            let by = called.by().by(|part| match part {
+                Part::Property(property) => Some(Part::Property(*property)),
+                Part::Computed(clause) => restate(clause).map(Part::Computed),
+            });
+            Some(Called::new(called.number(), called.name().clone(), by?))
+        };
+        let only = self.only.as_ref().map(&restate);
+        Some(Self {
+            called: again(&self.called)?,
+            others: self.others.iter().map(again).collect::<Option<_>>()?,
+            only: only.map_or(Some(None), |only| only.map(Some))?,
+            ..self.clone()
+        })
     }
 
     /// How many may have one value.
@@ -282,8 +395,8 @@ impl Index {
     /// Whether it can find what it is of by what it says.
     fn is_sound(&self) -> bool {
         match self.finds {
-            Finds::Values(_) => self.by.beside().is_empty(),
-            Finds::Words => matches!(self.of, Carriers::Nodes(_)) && self.by.alone().is_some(),
+            Finds::Values(_) => self.by().beside().is_empty(),
+            Finds::Words => matches!(self.of, Carriers::Nodes(_)) && self.text().is_some(),
         }
     }
 
@@ -332,13 +445,12 @@ impl Index {
         entry::stretches(id, self.layout())
     }
 
-    /// Appends `name | carriers u8 | label u16 | by | use u8 | purpose u8 |
-    /// phase u8 | since u64`.
+    /// Appends `called | carriers u8 | label u16 | use u8 | purpose u8 |
+    /// phase u8 | since u64 | is partial u8 | clause? | count u32 | called * count`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        self.name.encode(out)?;
+        self.called.encode(out)?;
         out.push(self.of.tag());
         out.extend_from_slice(&self.of.number().to_le_bytes());
-        self.by.encode(out);
         out.push(self.use_tag());
         out.push(match self.purpose {
             Purpose::Asked => 0,
@@ -346,19 +458,24 @@ impl Index {
         });
         out.push(self.phase.tag());
         out.extend_from_slice(&self.since.encode());
-        Ok(())
+        out.push(u8::from(self.only.is_some()));
+        if let Some(only) = &self.only {
+            only.encode(out)?;
+        }
+        put_count(out, self.others.len())?;
+        self.others.iter().try_for_each(|other| other.encode(out))
     }
 
     /// Reads what [`Self::encode`] wrote.
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let name = Name::decode(reader)?;
+        let called = Called::decode(reader)?;
         let of = Carriers::of(reader.read()?, reader.read()?).ok_or(DecodeError::Invalid)?;
-        let by = By::decode(reader)?;
         let (finds, sought) = Self::use_of(reader.read()?).ok_or(DecodeError::Invalid)?;
-        let index = Self {
-            name,
+        let mut index = Self {
+            called,
+            others: Vec::new(),
             of,
-            by,
+            only: None,
             finds,
             sought,
             purpose: match reader.read::<u8>()? {
@@ -369,6 +486,18 @@ impl Index {
             phase: Phase::of(reader.read()?).ok_or(DecodeError::Invalid)?,
             since: Mark::read(reader)?,
         };
+        index.only = match reader.read::<u8>()? {
+            0 => None,
+            1 => Some(Clause::decode(reader)?),
+            _ => return Err(DecodeError::Invalid),
+        };
+        for _ in 0..reader.read::<u32>()? {
+            let other = Called::decode(reader)?;
+            if index.purpose != Purpose::Asked || !other.by().is_like(index.by()) {
+                return Err(DecodeError::Invalid);
+            }
+            index.others.push(other);
+        }
         index
             .is_sound()
             .then_some(index)
@@ -416,15 +545,19 @@ impl Index {
         let Carriers::Nodes(label) = self.carriers() else {
             return None;
         };
-        if let (Finds::Words, Some(text)) = (self.finds, self.by.alone()) {
+        if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
             let has_some = visible.has_nodes(label) && visible.nodes_may_show(label, text);
-            let by = self.by.clone();
-            let by = by.showing(|property| visible.nodes_may_show(label, property));
-            let seen = self.clone();
-            return has_some.then_some(Self { by, ..seen });
+            let showing = |called: &Called| {
+                called.showing(|property| visible.nodes_may_show(label, property))
+            };
+            return has_some.then(|| Self {
+                called: showing(&self.called),
+                others: self.others.iter().map(showing).collect(),
+                ..self.clone()
+            });
         }
-        let mut by = self.by.properties();
-        let is_read = by.all(|property| visible.nodes_show(label, property));
+        let mut read = self.properties().into_iter();
+        let is_read = read.all(|property| visible.nodes_show(label, property));
         let sought = match self.sharing() {
             _ if visible.always_has_nodes(label) => self.sought,
             Sharing::One => Sought::One,
@@ -443,40 +576,72 @@ impl Index {
         }
     }
 
-    /// What it has of something that is `seen`, if that is of its label.
-    fn kept<'r>(&self, seen: Seen<'r>) -> Option<Kept<'r>> {
-        let (carries, labels, record) = match seen {
-            Seen::Node(labels, record) => {
+    /// The one property whose words it is of, where it can be of words.
+    pub(crate) fn text(&self) -> Option<PropertyId> {
+        self.plain()?.alone()
+    }
+
+    /// What is `seen`, if that is of its label.
+    fn carried<'r>(&self, seen: Seen<'r>) -> Option<Seen<'r>> {
+        let carries = match seen {
+            Seen::Node(labels, _) => {
                 let carries = |label| self.of == Carriers::Nodes(label);
-                (labels.iter().copied().any(carries), labels, record)
+                labels.iter().copied().any(carries)
             }
-            Seen::Edge(label, record) => (self.of.edges() == Some(label), &[][..], record),
+            Seen::Edge(label, _) => self.of.edges() == Some(label),
         };
-        carries.then(|| Kept {
-            by: self.by.kept(record),
-            beside: (self.finds == Finds::Words).then(|| Beside {
-                labels,
-                values: self.by.kept_beside(record).collect(),
-            }),
-        })
+        carries.then_some(seen)
     }
 
-    /// Where it has that as number `id`.
-    fn place(&self, id: IndexId, kept: &Kept<'_>) -> Result<Option<Place>, Unordered> {
-        let (Some(beside), Some(text)) = (&kept.beside, self.by.alone()) else {
-            return Place::of(id, self.layout(), &kept.by);
-        };
-        Ok(Place::of_text(id, (text, &kept.by), beside))
+    /// What it has of `record`: one value for each that it goes by, where that is
+    /// one of those that it has.
+    fn kept<'r, R: Reckons + ?Sized>(
+        &self,
+        record: &'r Record,
+        reckons: &R,
+    ) -> Result<Option<Kept<'r>>, R::Error> {
+        if let Some(only) = &self.only
+            && reckons.value(only, record)? != Value::Bool(true)
+        {
+            return Ok(None);
+        }
+        let kept = self.by().parts().map(|part| part.kept(record, reckons));
+        kept.collect::<Result<_, _>>().map(Some)
     }
-}
 
-/// What an index has of something.
-#[derive(Debug, PartialEq)]
-struct Kept<'r> {
-    /// What is under each property that it goes by.
-    by: Vec<Option<&'r [u8]>>,
-    /// What an index of words has besides.
-    beside: Option<Beside<'r>>,
+    /// Where it has what is `seen`, which is of its label, as number `id`; `None`
+    /// where it does not.
+    fn place<R: Reckons + ?Sized>(
+        &self,
+        id: IndexId,
+        seen: Seen<'_>,
+        reckons: &R,
+    ) -> Result<Option<Place>, R::Error> {
+        let record = seen.record();
+        if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
+            let beside = self.by().beside().iter();
+            let beside = Beside {
+                labels: seen.labels(),
+                values: beside
+                    .filter_map(|under| Some((*under, record.get(*under)?)))
+                    .collect(),
+            };
+            return Ok(Place::of_text(id, (text, record.get(text)), &beside));
+        }
+        let Some(kept) = self.kept(record, reckons)? else {
+            return Ok(None);
+        };
+        Ok(Place::of(id, self.layout(), &kept)?)
+    }
+
+    /// Whether it has the same of each of these, as they say the same of all that
+    /// this is up to.
+    fn is_same_of(&self, [one, other]: [Seen<'_>; 2]) -> bool {
+        let is_labelled = self.finds != Finds::Words || one.labels() == other.labels();
+        let [one, other] = [one, other].map(Seen::record);
+        let mut read = self.properties().into_iter();
+        is_labelled && read.all(|property| one.get(property) == other.get(property))
+    }
 }
 
 /// What an index of words has of a vertex besides that there is a text.
@@ -493,9 +658,6 @@ pub enum Unindexed {
     /// Another index has the name.
     #[error("there is an index called {0}")]
     Named(Name),
-    /// Another index is of the same.
-    #[error("the index {0} is of the same label and properties")]
-    Alike(Name),
     /// The program that numbers the label itself puts it on vertices and
     /// edges without a word to any index.
     #[error("the label {0} is one that a program numbered: what has it is not indexed")]
@@ -529,9 +691,13 @@ pub struct Building<'c> {
 
 impl Building<'_> {
     /// Where the index has what is `seen`; `None` where it does not.
-    pub(crate) fn place(self, seen: Seen<'_>) -> Result<Option<Place>, Unordered> {
-        let kept = self.index.kept(seen);
-        let place = kept.map(|kept| self.index.place(self.id, &kept));
+    pub(crate) fn place<R: Reckons + ?Sized>(
+        self,
+        seen: Seen<'_>,
+        reckons: &R,
+    ) -> Result<Option<Place>, R::Error> {
+        let carried = self.index.carried(seen);
+        let place = carried.map(|own| self.index.place(self.id, own, reckons));
         Ok(place.transpose()?.flatten())
     }
 
@@ -628,8 +794,95 @@ impl Indexes {
     /// The index that someone made as `name`.
     #[must_use]
     pub fn named(&self, name: &Name) -> Option<(IndexId, &Index)> {
-        let is_it = |index: &Index| index.purpose == Purpose::Asked && index.name == *name;
-        self.iter().find(|(_, index)| is_it(index))
+        self.asked(name).map(|(id, index, _)| (id, index))
+    }
+
+    /// The same, and what it has by that name.
+    fn asked(&self, name: &Name) -> Option<(IndexId, &Index, &Called)> {
+        let asked = self.iter();
+        let mut asked = asked.filter(|(_, index)| index.purpose == Purpose::Asked);
+        asked.find_map(|(id, index)| {
+            let called = index.names().find(|called| called.name() == name)?;
+            Some((id, index, called))
+        })
+    }
+
+    /// What tells the index `name` from all others that someone asked for.
+    pub(super) fn told(&self, name: &Name) -> Option<IndexId> {
+        self.asked(name).map(|(.., called)| called.number())
+    }
+
+    /// Each that someone asked for, once for each name, with what tells it from
+    /// all others.
+    pub(super) fn each(&self) -> impl Iterator<Item = (IndexId, Index)> {
+        let asked = self.held.values();
+        let asked = asked.filter(|index| index.purpose == Purpose::Asked);
+        asked.flat_map(Index::each)
+    }
+
+    /// These, once index `id` goes by `name` no more; `None` where it goes by
+    /// nothing else, and is to go with that.
+    pub(super) fn unnamed(&self, id: IndexId, name: &Name) -> Option<Self> {
+        let left = self.get(id)?.without(name)?;
+        let mut unnamed = self.clone();
+        let _before = unnamed.held.insert(id, left);
+        Some(unnamed)
+    }
+
+    /// These, where the one that someone made as `name` goes by `now` instead;
+    /// `None` when there is none.
+    pub(super) fn recalled(&self, name: &Name, now: &Name) -> Option<Self> {
+        let (id, _) = self.named(name)?;
+        let mut next = self.clone();
+        let index = next.held.get_mut(&id)?;
+        let mut names = std::iter::once(&mut index.called).chain(&mut index.others);
+        let called = names.find(|called| called.name() == name)?;
+        *called = Called::new(called.number(), now.clone(), called.by().clone());
+        Some(next)
+    }
+
+    /// Whether what one of those of what `is_of` it has is up to `property`.
+    pub(crate) fn are_by(&self, is_of: impl Fn(Carriers) -> bool, property: PropertyId) -> bool {
+        let mut indexes = self.iter();
+        indexes.any(|(_, index)| is_of(index.carriers()) && index.has(property))
+    }
+
+    /// These, by the same mark, where those of what `is_of` it go by what `under`
+    /// makes of the properties that they went by.
+    pub(super) fn moved(
+        &self,
+        is_of: impl Fn(Carriers) -> bool,
+        under: impl Fn(PropertyId) -> PropertyId,
+    ) -> Self {
+        let mut next = self.clone();
+        for index in next.held.values_mut().filter(|index| is_of(index.of)) {
+            for called in std::iter::once(&mut index.called).chain(&mut index.others) {
+                let by = By::over(called.by(), |part| match part {
+                    Part::Property(property) => Part::Property(under(*property)),
+                    Part::Computed(clause) => Part::Computed(clause.clone()),
+                });
+                *called = Called::new(called.number(), called.name().clone(), by);
+            }
+        }
+        next
+    }
+
+    /// These, by the same mark, by what `restate` says for each clause of what
+    /// each is of.
+    ///
+    /// # Errors
+    ///
+    /// What one is of, and what it is called, that it says nothing for.
+    pub(super) fn restated(
+        &self,
+        restate: impl Fn(Carriers, &Clause) -> Option<Clause>,
+    ) -> Result<Self, (Carriers, Name)> {
+        let mut next = self.clone();
+        for index in next.held.values_mut() {
+            let restated = index.restated(|clause| restate(index.of, clause));
+            *index = restated.ok_or_else(|| (index.of, index.name().clone()))?;
+        }
+        Ok(next)
     }
 
     /// The indexes that are not on their way out.
@@ -637,11 +890,12 @@ impl Indexes {
         self.iter().filter(|(_, index)| index.phase.is_staying())
     }
 
-    /// The index of `of` by some properties, both as in `like`, which `finds`
-    /// what has them so and is not on its way out: there is one at most.
-    fn alike(&self, like: (Carriers, &By), finds: Finds) -> Option<(IndexId, &Index)> {
-        let is_same =
-            |index: &Index| index.of == like.0 && index.by.is_as(like.1) && index.finds == finds;
+    /// The index of `of` that has the same `extent`, both as in `like`, which `finds` it so and is not on its way out: there is one at most.
+    fn alike(&self, like: (Carriers, &Extent), finds: Finds) -> Option<(IndexId, &Index)> {
+        let is_same = |index: &Index| {
+            let is_as = like.1.is(index.by(), index.only.as_ref());
+            index.of == like.0 && is_as && index.finds == finds
+        };
         self.staying().find(|(_, index)| is_same(index))
     }
 
@@ -649,15 +903,15 @@ impl Indexes {
     /// same under all of `by` lies together.
     pub(super) fn serving(&self, of: Carriers, by: &By) -> impl Iterator<Item = (IndexId, &Index)> {
         let staying = self.staying();
-        let of_values = staying.filter(|(_, index)| index.finds != Finds::Words);
-        of_values.filter(move |(_, index)| index.of == of && index.by.leads(by))
+        staying.filter(move |(_, index)| index.of == of && index.leads(by))
     }
 
     /// These, with index `id` made as `name` for `purpose`.
     pub(super) fn given(&self, id: IndexId, name: &Name, purpose: Purpose) -> Self {
         let mut given = self.clone();
         if let Some(index) = given.held.get_mut(&id) {
-            index.name = name.clone();
+            index.called = Called::new(index.called.number(), name.clone(), index.by().clone());
+            index.others.clear();
             index.purpose = purpose;
         }
         given
@@ -671,7 +925,7 @@ impl Indexes {
         let ready =
             of_values.filter(move |(_, index)| index.phase == Phase::Ready && index.of == carriers);
         let is_better = |(_, other): (IndexId, &Index), index: &Index| {
-            other.sought == Sought::Seen && other.of == index.of && other.by.leads(&index.by)
+            other.sought == Sought::Seen && other.of == index.of && other.by().leads(index.by())
         };
         let best = ready.filter(move |(_, index)| {
             index.sought != Sought::One || !self.iter().any(|other| is_better(other, index))
@@ -688,7 +942,7 @@ impl Indexes {
         self.iter().filter_map(move |(id, index)| {
             let is_so = index.finds == Finds::Words
                 && index.phase == Phase::Ready
-                && index.by.alone() == Some(property);
+                && index.text() == Some(property);
             if let Carriers::Nodes(label) = index.of {
                 is_so.then_some((label, id))
             } else {
@@ -714,33 +968,38 @@ impl Indexes {
     ///
     /// # Errors
     ///
-    /// [`Unordered`] when it is to have a value that an index cannot tell
-    /// of.
-    pub fn upkeep(
+    /// When it is to have a value that an index cannot tell of, or `reckons` does
+    /// not know what is computed of it.
+    pub(crate) fn upkeep<R: Reckons + ?Sized>(
         &self,
-        before: Option<Seen<'_>>,
-        after: Option<Seen<'_>>,
-    ) -> Result<Upkeep, Unordered> {
+        [before, after]: [Option<Seen<'_>>; 2],
+        reckons: &R,
+    ) -> Result<Upkeep, R::Error> {
         const NONE: &BTreeSet<IndexId> = &BTreeSet::new();
-        self.upkeep_but(NONE, before, after)
+        self.upkeep_but(NONE, [before, after], reckons)
     }
 
     /// As [`Self::upkeep`], where the indexes in `fresh` had no entry of
     /// anything before.
-    pub(crate) fn upkeep_but(
+    pub(crate) fn upkeep_but<R: Reckons + ?Sized>(
         &self,
         fresh: &BTreeSet<IndexId>,
-        before: Option<Seen<'_>>,
-        after: Option<Seen<'_>>,
-    ) -> Result<Upkeep, Unordered> {
+        [before, after]: [Option<Seen<'_>>; 2],
+        reckons: &R,
+    ) -> Result<Upkeep, R::Error> {
         let mut upkeep = Upkeep::default();
         for (id, index) in self.iter().filter(|(_, index)| index.phase.is_kept()) {
             let had = before.filter(|_| !fresh.contains(&id));
-            let [was, is] = [had, after].map(|seen| index.kept(seen?));
-            if was == is {
+            let [was, is] = [had, after].map(|seen| seen.and_then(|seen| index.carried(seen)));
+            let is_same = match (was, is) {
+                (Some(was), Some(is)) => index.is_same_of([was, is]),
+                (None, None) => true,
+                (Some(_), None) | (None, Some(_)) => false,
+            };
+            if is_same {
                 continue;
             }
-            let place = |kept: Kept<'_>| index.place(id, &kept);
+            let place = |seen| index.place(id, seen, reckons);
             // A value that no index can tell of has no entry to lose.
             let was = was.and_then(|was| place(was).ok().flatten());
             let is = is.map(place).transpose()?.flatten();
@@ -764,56 +1023,57 @@ impl Indexes {
         match index.phase {
             Phase::Building => Ok(Some(Building { id, index, mark })),
             Phase::Ready => Ok(None),
-            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name.clone())),
+            Phase::Leaving | Phase::Gone => Err(Unindexed::Untimely(index.name().clone())),
         }
     }
 
-    /// These and an index `name` for `purpose` of what `of` says, `by` some
-    /// properties, which is to be built: they alone, when it is being built
-    /// already, and with that one instead that is there for a reference, or
-    /// would do for one.
+    /// These and an index `name` for `purpose` of what `of` says, of that `extent`,
+    /// which is to be built: they alone, when it is being built
+    /// already. One that is of the same goes by that name as well, and one that
+    /// is there for a reference by that alone.
     pub(crate) fn with(
         &self,
         (name, purpose): (&Name, Purpose),
-        (of, by): (Carriers, impl Into<By>),
+        (of, extent): (Carriers, impl Into<Extent>),
         finds: impl Into<Finds>,
     ) -> Result<(Self, IndexId), Unindexed> {
-        let (by, finds) = (by.into(), finds.into());
-        let there = self.alike((of, &by), finds);
-        let named = self.named(name).filter(|_| purpose == Purpose::Asked);
-        if let Some((id, named)) = named {
-            let is_begun = named.phase == Phase::Building && named.by == by;
+        let (extent, finds) = (extent.into(), finds.into());
+        let there = self.alike((of, &extent), finds);
+        let (by, only) = extent.parts();
+        let named = self.asked(name).filter(|_| purpose == Purpose::Asked);
+        if let Some((id, named, called)) = named {
+            let is_begun = named.phase == Phase::Building && *called.by() == by;
             return if is_begun && there.is_some_and(|(there, _)| there == id) {
                 Ok((self.clone(), id))
             } else {
                 Err(Unindexed::Named(name.clone()))
             };
         }
-        if let Some((id, index)) = there {
-            return match (purpose, index.purpose) {
-                (Purpose::Referring, _) => Ok((self.clone(), id)),
-                (Purpose::Asked, Purpose::Asked) => Err(Unindexed::Alike(index.name.clone())),
-                (Purpose::Asked, Purpose::Referring) => {
-                    let mut given = self.clone();
-                    let asked = Index {
-                        name: name.clone(),
-                        by,
-                        purpose,
-                        ..index.clone()
-                    };
-                    let _before = given.held.insert(id, asked);
-                    Ok((given, id))
-                }
-            };
+        if let Some((id, _)) = there.filter(|_| purpose == Purpose::Referring) {
+            return Ok((self.clone(), id));
         }
-        let id = IndexId::new(self.next);
         let mut with = self.clone();
         with.next = self.next.checked_add(1).ok_or(Unindexed::Full)?;
+        let id = IndexId::new(self.next);
+        let called = Called::new(id, name.clone(), by);
+        if let Some((there, index)) = there {
+            let mut index = index.clone();
+            match index.purpose {
+                Purpose::Asked => index.others.push(called),
+                Purpose::Referring => {
+                    index.called = called;
+                    index.purpose = purpose;
+                }
+            }
+            let _before = with.held.insert(there, index);
+            return Ok((with, there));
+        }
         with.mark = self.mark.next();
         let index = Index {
-            name: name.clone(),
+            called,
+            others: Vec::new(),
             of,
-            by,
+            only,
             finds,
             sought: Sought::Any,
             purpose,
@@ -832,7 +1092,7 @@ impl Indexes {
         let mut next = self.clone();
         let index = next.held.get_mut(&id).ok_or(Unindexed::Missing(id))?;
         if !index.phase.leads_to(phase) {
-            return Err(Unindexed::Untimely(index.name.clone()));
+            return Err(Unindexed::Untimely(index.name().clone()));
         }
         next.mark = self.mark.next();
         index.phase = phase;
@@ -843,10 +1103,13 @@ impl Indexes {
     /// These, once each that `goes` is on its way out.
     pub(crate) fn left(&self, goes: impl Fn(&Index) -> bool) -> Self {
         let going = self.iter().filter(|(_, index)| goes(index));
-        going.fold(self.clone(), |indexes, (id, _)| {
-            let without = indexes.advanced(id, Phase::Leaving);
-            without.unwrap_or(indexes)
-        })
+        going.fold(self.clone(), |indexes, (id, _)| indexes.leaving(id))
+    }
+
+    /// These, once index `id` is on its way out.
+    pub(super) fn leaving(&self, id: IndexId) -> Self {
+        let leaving = self.advanced(id, Phase::Leaving);
+        leaving.unwrap_or_else(|_| self.clone())
     }
 
     /// These without index `id`, which is gone and has no entry left.
@@ -854,7 +1117,7 @@ impl Indexes {
         let mut next = self.clone();
         let index = next.held.remove(&id).ok_or(Unindexed::Missing(id))?;
         if index.phase != Phase::Gone {
-            return Err(Unindexed::Untimely(index.name));
+            return Err(Unindexed::Untimely(index.name().clone()));
         }
         next.mark = self.mark.next();
         Ok(next)
@@ -873,6 +1136,19 @@ impl Indexes {
         Ok(())
     }
 
+    /// Whether no name of `index` is another's, and nor is what tells it.
+    fn admit(&self, index: &Index) -> bool {
+        let others = self.each().map(|(_, other)| other.called);
+        let mut taken: Vec<_> = others.collect();
+        index.names().all(|called| {
+            let is_free =
+                |other: &Called| called.number() != other.number() && called.name() != other.name();
+            let is_new = index.purpose == Purpose::Referring || taken.iter().all(is_free);
+            taken.push(called.clone());
+            is_new && called.number().get() < self.next
+        })
+    }
+
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut indexes = Self {
@@ -886,8 +1162,7 @@ impl Indexes {
             let last = indexes.held.last_key_value();
             let ascends = last.is_none_or(|(last, _)| *last < id);
             let was = id.get() < indexes.next && index.since <= indexes.mark;
-            let is_named = index.purpose == Purpose::Asked && indexes.named(&index.name).is_some();
-            if !ascends || !was || is_named {
+            if !ascends || !was || !indexes.admit(&index) {
                 return Err(DecodeError::Invalid);
             }
             let _none = indexes.held.insert(id, index);
@@ -905,8 +1180,10 @@ mod tests {
     use proptest::collection::vec;
     use proptest::prelude::*;
 
+    use super::part::tests::Nothing;
     use super::{
-        Carriers, Finds, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing, Unindexed,
+        Called, Carriers, Finds, Index, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing,
+        Unindexed,
     };
     use crate::catalog::by::{By, Direction, Sorted};
 
@@ -1003,9 +1280,15 @@ mod tests {
         let value = Value::Int64(5).to_binary_bytes().unwrap();
         let record = Record::of([(OF.1, value)]).unwrap();
         let seen = Seen::Node(&[LABEL], &record);
-        let place = |node| building.building(id).unwrap().unwrap().place(node);
+        let place = |node| {
+            building
+                .building(id)
+                .unwrap()
+                .unwrap()
+                .place(node, &Nothing)
+        };
         let there = place(seen).unwrap().unwrap();
-        let upkeep = |by: &Indexes| by.upkeep(None, Some(seen)).unwrap();
+        let upkeep = |by: &Indexes| by.upkeep([None, Some(seen)], &Nothing).unwrap();
         assert_eq!(upkeep(&building).gained, [there]);
         assert!(upkeep(&gone).is_empty());
         let elsewhere = place(Seen::Node(&[], &record));
@@ -1026,7 +1309,7 @@ mod tests {
                 .building(id)
                 .unwrap()
                 .unwrap()
-                .place(seen)
+                .place(seen, &Nothing)
                 .unwrap()
                 .is_some()
         };
@@ -1042,12 +1325,29 @@ mod tests {
                 .building(vertices)
                 .unwrap()
                 .unwrap()
-                .place(Seen::Edge(label, &record)),
+                .place(Seen::Edge(label, &record), &Nothing),
             Ok(None)
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
         let (both, _) = edges.with(asked(&name("j")), OF, Sharing::Many).unwrap();
         assert!(both.are_of(None), "a number of each kind");
+    }
+
+    #[test]
+    fn what_changes_in_nothing_that_an_index_reads_is_not_reckoned() {
+        let (by, _) = Indexes::default()
+            .with(asked(&name("i")), OF, Sharing::Many)
+            .unwrap();
+        // It has no order, so whoever looks at it is refused.
+        let endless = Value::Float64(f64::INFINITY).to_binary_bytes().unwrap();
+        let [same, other] = [1, 2].map(|more| {
+            let more = Value::Int64(more).to_binary_bytes().unwrap();
+            Record::of([(OF.1, endless.clone()), (PropertyId::new(1), more)]).unwrap()
+        });
+        let seen = |record| Some(Seen::Node(&[LABEL], record));
+        let upkeep = |before, after| by.upkeep([before, after], &Nothing);
+        assert!(upkeep(None, seen(&other)).is_err());
+        assert!(upkeep(seen(&same), seen(&other)).unwrap().is_empty());
     }
 
     #[test]
@@ -1059,15 +1359,15 @@ mod tests {
             building.with(asked(&name("i")), other, Sharing::Many),
             named
         );
-        let alike = Err(Unindexed::Alike(name("i")));
+        let kept = |at: &Indexes, sharing| {
+            let (with, _) = at.with(asked(&name("j")), OF, sharing).unwrap();
+            with.iter().count()
+        };
         for at in [&building, &ready] {
-            assert_eq!(at.with(asked(&name("j")), OF, Sharing::Many), alike);
-            assert!(
-                at.with(asked(&name("j")), OF, Sharing::One).is_ok(),
-                "it tells more"
-            );
+            assert_eq!(kept(at, Sharing::Many), 1);
+            assert_eq!(kept(at, Sharing::One), 2, "it tells more");
         }
-        assert!(leaving.with(asked(&name("j")), OF, Sharing::Many).is_ok());
+        assert_eq!(kept(&leaving, Sharing::Many), 2);
         assert!(ready.with(asked(&name("j")), other, Sharing::One).is_ok());
         let full = Indexes {
             next: u32::MAX,
@@ -1095,8 +1395,8 @@ mod tests {
         assert_eq!(both.readable(OF.0).count(), 1, "the other");
         assert_eq!(both.serving(OF.0, &by()).count(), 1);
         assert_eq!(both.iter().count(), 2);
-        let alike = Err(Unindexed::Alike(called.clone()));
-        assert_eq!(both.with(asked(&name("x")), OF, Finds::Words), alike);
+        let (again, same) = both.with(asked(&name("x")), OF, Finds::Words).unwrap();
+        assert_eq!((same, again.iter().count()), (id, 2), "it is kept once");
         let more = [OF.1, PropertyId::new(1)].map(Sorted::from);
         let several = words(OF.0, By::new(more).unwrap());
         let edges = words(Carriers::Edges(EdgeLabel::new(LABEL.id())), by());
@@ -1105,6 +1405,81 @@ mod tests {
         let mut unsound = both;
         unsound.held.get_mut(&id).unwrap().of = Carriers::Edges(EdgeLabel::new(LABEL.id()));
         assert_eq!(decoded(&encoded(&unsound)), Err(DecodeError::Invalid));
+    }
+
+    #[test]
+    fn an_index_is_kept_once_by_all_its_names() {
+        let [i, j, k] = ["i", "j", "k"].map(name);
+        let (id, [building, ready, ..]) = life();
+        let down = Sorted {
+            direction: Direction::Descending,
+            ..OF.1.into()
+        };
+        let down = By::new([down]).unwrap();
+        let of = (OF.0, down.clone());
+        let (two, same) = ready.with(asked(&j), of.clone(), Sharing::Many).unwrap();
+        assert_eq!((same, two.mark()), (id, ready.mark()));
+        let each = |at: &Indexes| {
+            let each = at.each();
+            let each = each.map(|(told, index)| {
+                assert_eq!(at.told(index.name()), Some(told));
+                (told.get(), index.name().to_string(), index.by().clone())
+            });
+            each.collect::<Vec<_>>()
+        };
+        let first = (0, "i".to_owned(), By::from(OF.1));
+        let second = (1, "j".to_owned(), down);
+        assert_eq!(each(&two), [first.clone(), second.clone()]);
+        assert_eq!(two.named(&j), two.named(&i));
+        let taken = Err(Unindexed::Named(j.clone()));
+        assert_eq!(two.with(asked(&j), of.clone(), Sharing::Many), taken);
+        assert_eq!(decoded(&encoded(&two)), Ok(two.clone()));
+
+        assert_eq!(each(&two.unnamed(id, &i).unwrap()), [second]);
+        assert_eq!(each(&two.unnamed(id, &j).unwrap()), [first]);
+        assert_eq!(two.unnamed(id, &k), None);
+        assert_eq!(ready.unnamed(id, &i), None);
+        let nobody = two.given(id, &k, Purpose::Referring);
+        assert_eq!(each(&nobody), []);
+        assert_eq!(nobody.get(id).unwrap().name(), &k);
+        assert_eq!(nobody.with(asked(&i), OF, Sharing::Many).unwrap().1, id);
+        assert_eq!(decoded(&encoded(&nobody)), Ok(nobody));
+
+        // Whoever goes on with one that someone left half built.
+        let (begun, _) = building.with(asked(&j), of.clone(), Sharing::Many).unwrap();
+        let again = begun.with(asked(&j), of, Sharing::Many);
+        assert_eq!(again, Ok((begun.clone(), id)));
+        let other = begun.with(asked(&j), OF, Sharing::Many);
+        assert_eq!(other, Err(Unindexed::Named(j)), "it is read otherwise");
+    }
+
+    #[test]
+    fn names_that_an_index_cannot_have_do_not_decode() {
+        let (id, [_, ready, ..]) = life();
+        let (two, _) = ready.with(asked(&name("j")), OF, Sharing::Many).unwrap();
+        let broken = |change: &dyn Fn(&mut Index)| {
+            let mut broken = two.clone();
+            change(broken.held.get_mut(&id).unwrap());
+            decoded(&encoded(&broken)).is_ok()
+        };
+        let called = |number, text, property| {
+            let by = PropertyId::new(property).into();
+            Called::new(IndexId::new(number), name(text), by)
+        };
+        let of = OF.1.get();
+        assert!(broken(&|index| index.others = vec![called(1, "k", of)]));
+        for other in [
+            called(1, "i", of),
+            called(0, "k", of),
+            called(2, "k", of),
+            called(1, "k", 1),
+        ] {
+            assert!(
+                !broken(&|index| index.others = vec![other.clone()]),
+                "{other:?}"
+            );
+        }
+        assert!(!broken(&|index| index.purpose = Purpose::Referring));
     }
 
     /// Something to do to some indexes: to have another, or one go on.
@@ -1129,10 +1504,15 @@ mod tests {
                     3 => indexes.advanced(id, Phase::Ready),
                     4 => indexes.advanced(id, Phase::Leaving),
                     5 => indexes.advanced(id, Phase::Gone),
+                    6 => {
+                        let unnamed = indexes.unnamed(id, &name(&format!("i{of}")));
+                        Ok(unnamed.unwrap_or_else(|| indexes.clone()))
+                    }
                     _ => indexes.without(id),
                 };
                 if let Ok(next) = next {
-                    prop_assert!(next == indexes || next.mark() > indexes.mark());
+                    let is_named = next.next > indexes.next || what == 6;
+                    prop_assert!(next == indexes || is_named || next.mark() > indexes.mark());
                     indexes = next;
                 }
                 let bytes = encoded(&indexes);
@@ -1159,13 +1539,22 @@ mod tests {
         let late = |at: &mut Indexes| at.held.get_mut(&id).unwrap().since = two.mark().next();
         assert_eq!(broken(&late), invalid);
         assert_eq!(broken(&|at| at.next = second.get()), invalid);
-        let alike = |at: &mut Indexes| at.held.get_mut(&id).unwrap().name = name("j");
+        let ahead = |at: &mut Indexes| {
+            let index = at.held.remove(&second).unwrap();
+            let _none = at.held.insert(IndexId::new(at.next), index);
+        };
+        assert_eq!(broken(&ahead), invalid, "the next is not there yet");
+        let alike = |at: &mut Indexes| {
+            let index = at.held.get_mut(&id).unwrap();
+            index.called = Called::new(id, name("j"), index.by().clone());
+        };
         assert_eq!(broken(&alike), invalid);
         // The bytes of one index, after the 16 of what all have.
         let bytes = encoded(&building);
         let (head, one) = bytes.split_at(16);
         let mut other = one.to_vec();
-        other[8] = b'j';
+        other[4] = 1;
+        other[12] = b'j';
         let mut twice = [head, one, one].concat();
         twice[12] = 2;
         assert_eq!(decoded(&twice), invalid);
@@ -1175,7 +1564,7 @@ mod tests {
         same[16 + one.len()] = 1;
         same[8] = 2;
         assert!(decoded(&same).is_ok(), "but for that");
-        let phase = bytes.len() - 9;
+        let phase = bytes.len() - 13;
         for place in [phase, phase - 1] {
             let mut unknown = bytes.clone();
             unknown[place] = 9;

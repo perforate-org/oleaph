@@ -202,6 +202,15 @@ impl Virtuals {
         Ok(next)
     }
 
+    /// These, where the one called `name` is called `now`.
+    pub(crate) fn recalled(&self, name: &Name, now: &Name) -> Self {
+        let mut next = self.clone();
+        if let Some(view) = next.0.remove(name) {
+            let _none = next.0.insert(now.clone(), view);
+        }
+        next
+    }
+
     /// These without the one called `name`, and without those that read it, also
     /// by way of others.
     pub(crate) fn without(&self, name: &Name) -> Self {

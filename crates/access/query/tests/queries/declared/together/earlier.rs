@@ -7,7 +7,7 @@ use oleaph_client::{Moment, Snapshot};
 use oleaph_gql::{Parsed, Query};
 use oleaph_query::{Catalogs, Queries, Text, Value};
 
-use super::{Asked, over};
+use crate::declared::{Asked, over};
 use crate::graph::HERE;
 
 #[test]

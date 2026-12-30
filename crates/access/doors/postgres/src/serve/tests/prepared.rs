@@ -118,6 +118,43 @@ fn a_dump_says_whose_things_are_and_that_they_stay() {
 }
 
 #[test]
+fn a_dump_finds_what_columns_and_indexes_are_computed_by() {
+    over(130, async |server| {
+        let mut client = Client::of(server).await;
+        let indexes = "SELECT pg_get_indexdef('one'::regclass) AS d, \
+                       pg_get_expr(indpred, indrelid) AS p FROM pg_index \
+                       WHERE indexrelid = 'one'::regclass";
+        // A dump has brackets around each, and no more once it is read again.
+        let one = "gives [d:25 p:25], (CREATE UNIQUE INDEX one ON public.item USING btree \
+                   (lower(name)) WHERE (n > 1) (n > 1)), SELECT 1, idle";
+        let script = [
+            (
+                "CREATE TABLE item (name TEXT, n INT, twice INT GENERATED ALWAYS AS ((n * 2)) STORED)",
+                "CREATE TABLE, idle",
+            ),
+            (
+                "SELECT attgenerated AS g, pg_get_expr(adbin, adrelid) AS e FROM pg_attribute \
+                 JOIN pg_attrdef ON adrelid = attrelid AND adnum = attnum \
+                 WHERE attrelid = 'item'::regclass",
+                "gives [g:18 e:25], (s (n * 2)), SELECT 1, idle",
+            ),
+            (
+                "CREATE UNIQUE INDEX one ON item (lower(name)) WHERE n > 1",
+                "CREATE INDEX, idle",
+            ),
+            (indexes, one),
+            ("DROP INDEX one", "DROP INDEX, idle"),
+            (
+                "CREATE UNIQUE INDEX one ON item (lower(name)) WHERE ((n > 1))",
+                "CREATE INDEX, idle",
+            ),
+            (indexes, one),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
 fn a_dump_finds_what_is_there() {
     over(92, async |server| {
         let mut client = Client::of(server).await;

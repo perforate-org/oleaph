@@ -229,6 +229,22 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
 }
 
 #[test]
+fn values_are_read_in_the_order_of_their_keys_wherever_they_lie() {
+    let halves = Halves::cut(b"b".to_vec());
+    for key in [b"a", b"c"] {
+        halves.put(key.to_vec(), [key, &b"!"[..]].concat());
+    }
+    halves.pass();
+    let basis = Basis::now(&halves, SpaceId::DEFAULT);
+    let keys = [b"c", b"b", b"a"].map(|key| key.to_vec());
+    let read = basis.values(keys.to_vec()).now_or_never().unwrap();
+    let held = [Some(b"c!".to_vec()), None, Some(b"a!".to_vec())];
+    assert_eq!(read, Ok(held.to_vec()));
+    let one = |key: &[u8]| basis.value(key).now_or_never().unwrap();
+    assert_eq!([one(b"b"), one(b"c")], [Ok(None), Ok(held[0].clone())]);
+}
+
+#[test]
 fn nothing_is_asked_for_a_page_that_has_nothing() {
     let (_mark, [some, _other]) = index();
     let bare = Stretch::default();
