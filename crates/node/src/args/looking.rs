@@ -83,6 +83,16 @@ impl Wanted {
         Some(wanted)
     }
 
+    /// Those that `options` tell, each a name and its value.
+    #[must_use]
+    pub fn named(options: &[(String, String)]) -> Option<Self> {
+        let words: Vec<String> = options
+            .iter()
+            .flat_map(|(name, value)| [format!("--{name}"), value.clone()])
+            .collect();
+        Self::parse(&words.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
     /// Takes `arg`, with its value from `args`, if it is one of the options
     /// that tell.
     fn take(
@@ -229,6 +239,19 @@ mod tests {
         assert_eq!(asked("--since 1d"), Some(since(NOW.before(86_400_000))));
         let at = since(Moment::from_millis(1_000));
         assert_eq!(asked("--since 1970-01-01T00:00:01Z"), Some(at));
+    }
+
+    #[test]
+    fn options_with_names_tell_the_same() {
+        let named = |name: &str, value: &str| {
+            let options = [(name.to_owned(), value.to_owned())];
+            Wanted::named(&options).map(|wanted| wanted.query(NOW))
+        };
+        assert_eq!(named("level", "warn"), asked("--level warn"));
+        let dashed = Query::last(MOST).saying("--last 7".to_owned());
+        assert_eq!(named("text", "--last 7"), Some(dashed));
+        assert_eq!(named("loud", "1"), None);
+        assert_eq!(Wanted::named(&[]), Some(Wanted::default()));
     }
 
     #[test]
