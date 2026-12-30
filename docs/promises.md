@@ -263,7 +263,7 @@ below are covered so far.
 | Three of them vote, or five in a cluster of five nodes or more. | Test: [`the_meta_shard_keeps_three_or_five_voters_and_every_node`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately. | Test: [`the_one_that_holds_the_most_lets_some_go`](../crates/host/allowance/src/lib.rs) |
-| or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/space/placing.rs) |
+| or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/space.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
