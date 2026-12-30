@@ -82,6 +82,9 @@ A node counts what those from each address or network do, and remembers who does
   last 256 who did too much, until it stops.
 - Redis commands and PostgreSQL statements are not counted.
 
+An app can say how often each may ask it, and the node then turns away whoever asks more often. See
+[how often each may ask](apps.md#limit-how-often-each-may-ask).
+
 ## Behind a proxy
 
 With a proxy in front, every request comes from the proxy's address. Tell the node which addresses
@@ -97,7 +100,8 @@ oleaph run … --http 127.0.0.1:8080 --proxies 127.0.0.1,10.0.0.0/8
 - **What a client writes there itself is not believed.** It goes back from the last address in
   `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it.
 - **What this page says of one address then holds for that one:** its share of the memory for
-  requests, and how often it asks. An app then sees that one address in `x-forwarded-for`. Without
+  requests, how often it asks, and the
+  [limits of an app](apps.md#limit-how-often-each-may-ask). An app then sees that one address in `x-forwarded-for`. Without
   `--proxies`, a server at `--http` leaves the header as it came.
 - The number of connections from one address is not limited for a proxy on the list. Let the proxy
   limit how many its own clients open.

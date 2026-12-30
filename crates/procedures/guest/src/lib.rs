@@ -208,7 +208,7 @@ pub use area::search::Hit;
 pub use call::ForCaller;
 pub use call::{Call, Query, Update, handling};
 pub use caller::{Caller, Principal};
-pub use card::{Card, Kind};
+pub use card::{Card, Kind, RequestLimit};
 pub use error::{Error, Failed, Refusal};
 pub use graph::{Graph, GraphMut};
 pub use kept::cell::Cell;
@@ -256,6 +256,13 @@ pub trait Procedures {
         Migrations::new()
     }
 
+    /// How often each may ask the app for something over HTTP: as often as
+    /// they like unless it says.
+    #[must_use]
+    fn limits() -> Vec<RequestLimit> {
+        Vec::new()
+    }
+
     /// The cards of the procedures a question may be answered by: none
     /// unless it names some.
     #[must_use]
@@ -294,6 +301,10 @@ macro_rules! procedures {
                 let cards = $crate::Setup::__cards(
                     <$procedures as $crate::Procedures>::setup(),
                     <$procedures as $crate::Procedures>::catalog(),
+                );
+                let cards = $crate::RequestLimit::__cards(
+                    &<$procedures as $crate::Procedures>::limits(),
+                    cards,
                 );
                 <$procedures as $crate::Procedures>::migrations()
                     .__cards(cards)

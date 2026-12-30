@@ -4,7 +4,7 @@
 use std::ops::Bound;
 use std::time::Duration;
 
-use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When};
+use oleaph_procedure::{Answer, Bucket, Call, Caller, Card, Cell, Direction, EdgeLabel, Error, Failed, Fault, Fired, Journal, Kind, Map, Message, Method, Migrations, NodeId, NodeLabel, Procedures, Property, Queue, Raw, Refusal, Reply, Request, RequestLimit, Returned, Scope, Set, Setup, Shared, Timer, Upload, Volume, Voucher, When};
 
 struct Guest;
 
@@ -134,6 +134,11 @@ impl Procedures for Guest {
             }
             Ok(())
         }))
+    }
+
+    fn limits() -> Vec<RequestLimit> {
+        let minute = Duration::from_secs(60);
+        vec![RequestLimit::per_address("/hammered", 1, minute)]
     }
 
     fn migrations() -> Migrations {

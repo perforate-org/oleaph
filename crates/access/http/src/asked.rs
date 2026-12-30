@@ -6,6 +6,7 @@ pub(crate) mod earlier;
 mod hosted;
 mod names;
 pub(crate) mod numbered;
+pub(crate) mod rates;
 mod visitor;
 
 use std::hash::{Hash as _, Hasher};
@@ -13,6 +14,7 @@ use std::hash::{Hash as _, Hasher};
 use hyper::{HeaderMap, Method, Uri};
 use oleaph_client::{Error, Faced, Quality, Search};
 use oleaph_crypto::Principal;
+use oleaph_doors::Network;
 use oleaph_edge::target_of;
 use oleaph_query::json::Request;
 use oleaph_shard::SpaceId;
@@ -23,6 +25,7 @@ pub use self::domains::LISTED;
 pub(crate) use self::domains::{Domain, Domains, FORWARDED};
 pub use self::hosted::{Hosting, NotHosting};
 pub use self::names::Names;
+use self::rates::Wish;
 pub use self::visitor::PERSON;
 use self::visitor::Visitor;
 pub(crate) use self::visitor::{Greeting, person};
@@ -347,6 +350,17 @@ impl Visit {
             begins,
             depth: parts.count(),
         }
+    }
+
+    /// What it asks for, by `method`, of its app on `space`, and where it comes
+    /// `from`, as far as is known.
+    pub(crate) fn wish<'request>(
+        &'request self,
+        space: SpaceId,
+        method: &'request Method,
+        from: Option<Network>,
+    ) -> Wish<'request> {
+        Wish::of((space, self.app()), (method, self.target()), from)
     }
 
     /// The channel `name` of the app it visits on `space`, which its

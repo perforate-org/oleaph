@@ -3137,6 +3137,7 @@ dependencies = [
  "oleaph-graph",
  "oleaph-meta",
  "oleaph-pieces",
+ "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",
@@ -3493,6 +3494,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",
+ "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",
@@ -4073,6 +4075,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-rates"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-resp"
 version = "0.0.1"
 dependencies = [
@@ -4238,6 +4247,7 @@ dependencies = [
  "oleaph-logs",
  "oleaph-metrics",
  "oleaph-pages",
+ "oleaph-rates",
  "oleaph-tree",
  "oleaph-wal",
  "parking_lot",
@@ -4330,6 +4340,7 @@ dependencies = [
  "oleaph-grants",
  "oleaph-graph",
  "oleaph-objects",
+ "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
  "rand 0.10.4",

@@ -368,3 +368,27 @@ quote = "A commit that fails is tried again at longer and longer intervals, up t
 [[spec]]
 target = "docs/apps.md#follow-a-branch"
 quote = "a commit is only put in place if one of the SSH keys in the file signed it, and it comes after the last one."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "A request beyond a limit is answered `429 Too Many Requests`, with `retry-after`, and the app does not run for it."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps take these for `/login`."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "Where nobody signed it, its address counts."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "A new version of the app that has the same limit goes on counting."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "Each may ask `times` at once."
+
+[[spec]]
+target = "docs/apps.md#limit-how-often-each-may-ask"
+quote = "One with a limit that makes no sense is not installed."
