@@ -8,6 +8,7 @@ mod packed;
 use std::borrow::Cow;
 use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_storage::{
     Access, Allowance, Body, Call, Command, Deadline, Digest, Fuel, Heap, Install, Interpreted,
@@ -1011,6 +1012,92 @@ fn what_is_no_component_or_stalls_says_no_cards() {
             "ERR the component could not say its procedures' cards".to_owned()
         ))
     );
+}
+
+#[test]
+fn an_app_asks_a_daemon_of_its_space_and_takes_the_answer() {
+    use oleaph_storage::{
+        AppName, Install, LARGEST_MAIL, MAIL_LIFE, Method, Outcalled, Response, Sent,
+    };
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let command = |shard: &mut KvState, version: u64, command: Command| {
+        interpreting();
+        shard
+            .apply(Version::new(version), command)
+            .unwrap_or_else(|never| match never {})
+    };
+    let install = Install::App {
+        app: shop.clone(),
+        body: GUEST.to_vec(),
+    };
+    let _installed = command(&mut state, 1, Command::Install(install));
+    let mail = |daemon: &str, body: Vec<u8>| {
+        let args = vec![daemon.into(), b"/digest?day=1".to_vec(), body];
+        Call::app(shop.clone(), b"mail".to_vec(), vec![b"p".to_vec()], args)
+    };
+    let query = mail("bot", Vec::new()).with_access(Access::Read);
+    let args = ["other", "/", "", "1500"].map(|arg| arg.as_bytes().to_vec());
+    let brief = Call::app(
+        shop.clone(),
+        b"mail".to_vec(),
+        vec![b"p".to_vec()],
+        args.to_vec(),
+    );
+    let taken = "/digest?day=1".len() + "x-by".len() + "app".len();
+    let most = LARGEST_MAIL.saturating_sub(taken);
+    for (version, call, said) in [
+        (2, query, &b"refused: read-only"[..]),
+        (3, mail("no such name", Vec::new()), b"refused: misnamed"),
+        (
+            4,
+            mail("bot", vec![0; most.saturating_add(1)]),
+            b"refused: too large",
+        ),
+        (5, mail("bot", vec![0; most]), b"asked"),
+        (6, mail("bot", b"text".to_vec()), b"asked"),
+        (7, brief, b"asked"),
+    ] {
+        let outcome = command(&mut state, version, Command::Call(call));
+        let Outcome::Called { reply, .. } = outcome else {
+            panic!("not called: {outcome:?}");
+        };
+        let (Interpreted::Replied(told) | Interpreted::Failed(told)) = reply else {
+            panic!("no reply: {reply:?}");
+        };
+        assert_eq!(told, said, "{version}");
+    }
+    let sent: Vec<_> = state
+        .outbox()
+        .map(|(id, sent)| (id, sent.clone()))
+        .collect();
+    let [_, (id, sent), (_, sooner)] = sent.as_slice() else {
+        panic!("three mails: {sent:?}");
+    };
+    let until = |kept: &Sent| kept.outcall().mail().unwrap().posted().unwrap().until();
+    let least = MAIL_LIFE.saturating_sub(Duration::from_millis(1_500));
+    assert_eq!(
+        until(sent),
+        until(sooner).after(least),
+        "one waits less long"
+    );
+    let kept = sent.outcall().mail().expect("a mail");
+    assert_eq!(kept.daemon().to_string(), "bot");
+    assert_eq!(kept.posted().map(|posted| posted.id().number()), Some(2));
+    let request = kept.request();
+    assert_eq!(
+        (request.method(), request.url()),
+        (Method::Post, "/digest?day=1")
+    );
+    assert_eq!(request.headers(), [("x-by".into(), b"app".to_vec())]);
+    assert_eq!(request.body(), b"text");
+    let answer = Outcalled::new(*id, Ok(Response::new(201, Vec::new(), b"done".to_vec())));
+    assert_eq!(
+        command(&mut state, 8, Command::Outcalled(answer)),
+        called(8, b"ctx 201 done"),
+        "the handler takes the answer"
+    );
+    assert_eq!(state.outbox().count(), 2, "the others wait on");
 }
 
 #[test]
