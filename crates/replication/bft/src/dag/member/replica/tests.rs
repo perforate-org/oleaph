@@ -1678,6 +1678,13 @@ fn a_host_tells_the_time_of_its_nodes_clock() {
 }
 
 #[test]
+fn a_host_has_a_thread_wait_where_it_is() {
+    let mut waits = 0;
+    Idle::stall(&mut || waits += 1);
+    assert_eq!(waits, 1);
+}
+
+#[test]
 fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     let cluster = Cluster::new();
     let replica = cluster.replica(2);
