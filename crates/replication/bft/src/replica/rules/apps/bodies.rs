@@ -255,14 +255,12 @@ impl Bodies {
                 }
             }
             Install::Preparation(manifest) => {
-                let making = Making::begin(manifest.clone(), self.found(&manifest)?)
-                    .map_err(Disallowed::new)?;
+                self.begin(&manifest)?;
                 // Until they are put together, no app may take them along
                 // that has them in common and goes.
                 for digest in manifest.parts() {
                     self.loosen(*digest, (area, now));
                 }
-                self.making = making;
                 return Ok(None);
             }
             Install::App { ref body, .. } | Install::Trial { ref body, .. } => {
@@ -286,9 +284,52 @@ impl Bodies {
         loose.until = until;
     }
 
+    /// Begins to make the body of `manifest` ready, unless it was the last
+    /// begun on.
+    fn begin(&mut self, manifest: &Manifest) -> Result<(), Disallowed> {
+        if !self.making.is_of(manifest) {
+            let parts = self.found(manifest)?;
+            self.making = Making::begin(manifest.clone(), parts).map_err(Disallowed::new)?;
+        }
+        Ok(())
+    }
+
+    /// Waits until the body last told to be made ready is.
+    #[cfg(test)]
+    pub(super) fn wait(&self) {
+        self.making.wait();
+    }
+
+    /// Takes in a part, as [`Bodies::read`] does one of a controller, if
+    /// `manifest` names it.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken. Nothing changed then.
+    pub(super) fn take_of(
+        &mut self,
+        manifest: &Manifest,
+        packed: Packed,
+        now: Time,
+    ) -> Result<(), Disallowed> {
+        let digest = self.digest(&packed)?;
+        if !manifest.parts().contains(&digest) {
+            return Err(Disallowed::new("the version has no such part"));
+        }
+        self.admit((digest, packed), (None, now))
+    }
+
     /// Takes in a part, or keeps one it has for longer.
     fn take(&mut self, packed: Packed, of: (Option<&Prefix>, Time)) -> Result<(), Disallowed> {
-        let digest = self.digest(&packed)?;
+        self.admit((self.digest(&packed)?, packed), of)
+    }
+
+    /// Holds the part of `digest`, if there is room for one more.
+    fn admit(
+        &mut self,
+        (digest, packed): (Digest, Packed),
+        of: (Option<&Prefix>, Time),
+    ) -> Result<(), Disallowed> {
         if !self.loose.contains_key(&digest) {
             self.has_room(of.0, packed.bytes().len())?;
         }

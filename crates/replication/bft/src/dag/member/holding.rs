@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
@@ -27,8 +28,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting, Terms,
-    Turn, Unbrought, Unlisted, moment,
+    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting,
+    Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -277,6 +278,28 @@ impl Holding {
     /// Whether the shard would take `carried` now, a proof from another.
     pub(super) fn takes(&self, carried: &[u8]) -> Result<(), Unbrought> {
         self.ledger().takes(carried)
+    }
+
+    /// Whether the shard would take `delivery` in a block made at `now`.
+    pub(super) fn awaits(&self, delivery: &Delivery, now: Time) -> Result<(), Disallowed> {
+        let runner = self.runner.read();
+        let vouchers = runner.config().vouchers();
+        runner
+            .ledger()
+            .apps()
+            .awaits(delivery, (vouchers.committee(), now))
+    }
+
+    /// When the member last said that it saw `key` of `issuer`, if that still
+    /// counts.
+    pub(super) fn last_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Time> {
+        let runner = self.runner.read();
+        let node = runner.config().node();
+        runner
+            .ledger()
+            .apps()
+            .publishing()
+            .last_seen(node, issuer, key)
     }
 
     /// Checks at `now` that whoever `call` names as its caller signed the

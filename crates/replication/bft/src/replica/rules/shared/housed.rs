@@ -343,6 +343,12 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
             curb: Curb::Full,
         },
         Install::Rewriting(app()),
+        Install::Dismissal([1; 16]),
+        Install::Approval {
+            app: app(),
+            digest: Digest::component(b"one"),
+            turn: 0,
+        },
     ];
     for install in refused {
         let why = refusal(&mut ledger, within(SHOP, install.clone()));
