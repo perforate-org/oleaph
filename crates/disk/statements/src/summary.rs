@@ -353,6 +353,20 @@ pub(crate) mod tests {
         tally.add_all(&one);
     }
 
+    #[test]
+    fn the_words_of_the_first_that_failed_are_kept_or_else_of_the_first() {
+        let mut times = Times::none(Duration::ZERO);
+        let mut say = |ended: Ended, words: &str| {
+            times.add_said(ended, Some(words.to_owned()));
+            times.said().unwrap().to_owned()
+        };
+        let failed = || Ended::Failed(Cow::Borrowed("why"));
+        assert_eq!(say(Ended::Answered(1), "first"), "first");
+        assert_eq!(say(Ended::Answered(1), "second"), "first");
+        assert_eq!(say(failed(), "third"), "third");
+        assert_eq!(say(failed(), "fourth"), "third");
+    }
+
     /// What is known of some that took `micros` and gave a row each.
     pub(crate) fn told(micros: &[u64]) -> Summary {
         let tally = Tally::default();

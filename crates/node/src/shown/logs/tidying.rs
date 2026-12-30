@@ -135,7 +135,7 @@ mod tests {
     use oleaph_net::{Endpoint, Replicas, Store};
     use oleaph_raft::{Member, NodeId, Settings};
 
-    use super::{Installed, installed, round, tidy};
+    use super::{Installed, installed, make_room, round, tidy};
 
     fn owner(space: u64, app: &str) -> Owner {
         Owner::new(space, app).unwrap()
@@ -189,7 +189,9 @@ mod tests {
         assert_eq!(apps, [database], "the space of its first shard");
 
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
-        let seeing = tidy(&Arc::new(logs), store.inbox(), committees);
-        assert_eq!(seeing.len(), 1);
+        let logs = Arc::new(logs);
+        let seeing = tidy(&logs, store.inbox(), committees);
+        let shedding = make_room(&logs, dir.path().to_owned());
+        assert_eq!([seeing, shedding].map(|tasks| tasks.len()), [1, 1]);
     }
 }
