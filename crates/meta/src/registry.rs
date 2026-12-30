@@ -849,6 +849,9 @@ mod tests {
         assert_eq!(registry.next(), ShardId::new(2), "the next id");
         let first = registry.placement(ShardId::FIRST).unwrap();
         assert!(first.replicas().is_empty(), "no replicas known");
+        let alone = BTreeMap::from([(ShardId::FIRST, BTreeSet::new())]);
+        assert_eq!(registry.replicas(|_| true), alone);
+        assert_eq!(registry.replicas(|_| false), BTreeMap::new());
         assert_eq!(registry.placement(ShardId::new(2)), None, "nothing else");
     }
 

@@ -91,7 +91,7 @@ pub(super) fn due(
             Recipient::Daemon(mail) => {
                 let why = match given_up(kv, &mail) {
                     // No one was shown it yet.
-                    None if id > OutcallId::new(began, u32::MAX) => Unanswered::Refused,
+                    None if id.parts().0 > began => Unanswered::Refused,
                     Some(until) if !until.has_passed(now) => return None,
                     None | Some(_) => Unanswered::Unknown,
                 };

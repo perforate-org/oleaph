@@ -14,7 +14,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 use super::home::{Address, Home};
 use super::mailbox::{Letter, OleaphMailbox};
-use super::running::Running;
+use super::running::{Running, Turns};
 
 /// How many ends one round tells of.
 const MOST_ENDS: usize = 32;
@@ -182,7 +182,7 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
     }
 
     /// Tells the space how its mails end, for good, as soon as a turn of
-    /// `running` ends that one started.
+    /// `running` ends that one started, until none will any more.
     async fn answer(&self, mut running: Running) {
         // An earlier runner may have left some.
         let mut left = Left::Some;
@@ -191,7 +191,9 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
                 // Without an answer it goes on the next time.
                 left = self.round().await.unwrap_or(Left::Some);
             }
-            let _turn = timeout(EVERY, running.turns()).await;
+            if timeout(EVERY, running.turns()).await == Ok(Turns::Over) {
+                return;
+            }
         }
     }
 
@@ -216,14 +218,14 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
             let ends = join_all(telling).await;
             let many = ends.len();
             let told: Vec<_> = ends.into_iter().flatten().collect();
+            if told.is_empty() {
+                // It is no better with the rest, most likely.
+                return Ok(Left::Some);
+            }
             self.mailbox.forget(&told).await?;
             self.brought.lock().retain(|id, _| !told.contains(id));
             if told.len() < many {
                 left = Left::Some;
-            }
-            if told.is_empty() {
-                // It is no better with the rest, most likely.
-                break;
             }
             ended = later;
         }

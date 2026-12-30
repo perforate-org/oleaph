@@ -9,7 +9,7 @@ use super::round_trip;
 use crate::fixture::{caller, tick, vouchers};
 use crate::replica::certified::{Claim, Proof, Shows, Unproved};
 use crate::replica::ledger::Ledger;
-use crate::replica::rules::fixture::{called, installed};
+use crate::replica::rules::fixture::{called, installed, vouched};
 
 /// A ledger that lets the daemons `bot` and `bot-2` in.
 fn letting_in() -> Ledger {
@@ -52,6 +52,15 @@ fn shown(ledger: &Ledger, claim: &Claim) -> Vec<OutcallId> {
     read(ledger, &ledger.prove(claim).unwrap(), claim).unwrap()
 }
 
+/// Whether the proof that `ledger` gives of `claim` says that there is one,
+/// before anything checked it.
+fn claims(ledger: &Ledger, claim: &Claim) -> bool {
+    let Claim::Mails(daemon, after) = claim else {
+        return false;
+    };
+    vouched(ledger, 1, ledger.prove(claim).unwrap()).claims_mails(daemon, *after)
+}
+
 /// The number of the mail sent as `id`.
 fn number(ledger: &Ledger, id: OutcallId) -> MailId {
     let sent = ledger.kv().awaited(id).unwrap();
@@ -68,6 +77,7 @@ fn failed(ledger: &Ledger, id: OutcallId) -> Command {
 fn a_proof_shows_every_mail_of_one_daemon_past_one_and_no_other_s() {
     let mut ledger = letting_in();
     assert_eq!(shown(&ledger, &claim("bot", None)), []);
+    assert!(!claims(&ledger, &claim("bot", None)));
     let mails = ["bot 9", "bot-2 9", "bot 9 7"].map(|arg| called("mail", arg));
     applies(&mut ledger, 2, mails.to_vec());
     let bot: DaemonName = "bot".parse().unwrap();
@@ -76,6 +86,8 @@ fn a_proof_shows_every_mail_of_one_daemon_past_one_and_no_other_s() {
     assert_eq!(shown(&ledger, &claim("bo", None)), []);
     assert_eq!(shown(&ledger, &claim("bot", Some(at(3)))), [at(5)]);
     assert_eq!(shown(&ledger, &claim("bot", Some(at(5)))), []);
+    assert!(claims(&ledger, &claim("bot", None)));
+    assert!(!claims(&ledger, &claim("bot", Some(at(5)))));
 
     let proof = ledger.prove(&claim("bot", None)).unwrap();
     let read_out = proof.mails(ledger.attested(), &bot, None).unwrap();
@@ -111,10 +123,16 @@ fn a_mail_answered_is_shown_no_more_but_at_the_heights_before() {
 #[test]
 fn a_proof_of_many_mails_ends_early_and_says_where() {
     let mut ledger = letting_in();
-    applies(&mut ledger, 2, vec![called("mail", "bot 9 100000"); 4]);
+    applies(&mut ledger, 2, vec![called("mail", "bot 9 100000"); 5]);
     let all = claim("bot", None);
     assert_eq!(shown(&ledger, &all), [at(3), at(4), at(5)], "in bytes");
-    assert_eq!(shown(&ledger, &claim("bot", Some(at(5)))), [at(6)]);
+    let between = shown(&ledger, &claim("bot", Some(at(3))));
+    assert_eq!(
+        between,
+        [at(4), at(5), at(6)],
+        "past one, and not to the last"
+    );
+    assert_eq!(shown(&ledger, &claim("bot", Some(at(5)))), [at(6), at(7)]);
 
     let proof = ledger.prove(&all).unwrap();
     let Shows::Mails(leaves, through) = &proof.shows else {

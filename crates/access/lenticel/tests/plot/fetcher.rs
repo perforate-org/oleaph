@@ -307,21 +307,42 @@ fn a_shard_is_asked_again_at_once_unless_it_answers_nothing_too_soon() {
 }
 
 #[test]
+fn a_shard_that_has_no_mail_for_a_while_is_asked_again_at_once() {
+    let (office, home) = (Office::new(), Cluster::new());
+    let runner = Runner::new(&home);
+    let space = Space {
+        waits: Duration::from_millis(500),
+        ..Space::of(&office)
+    };
+    let times = Arc::clone(&space.asked);
+    let fetching = Fetching::start(&home, space, runner.running());
+    (0..31).for_each(|_| fetching.goes_on());
+    let often = times.load(Ordering::Relaxed);
+    assert!(
+        (6..=8).contains(&often),
+        "twice a second, not {often} times"
+    );
+}
+
+#[test]
 fn an_answer_that_a_space_has_is_forgotten_though_nobody_heard_so() {
     let (office, home) = (Office::new(), Cluster::new());
     let mut runner = Runner::new(&home);
     let space = Space::of(&office);
     let unheard = Arc::clone(&space.unheard);
     let first = Fetching::start(&home, space.clone(), runner.running());
-    office.asks("a", "/one");
-    first.brings(&mut runner);
-    assert_eq!(Office::does(&mut runner, b"1"), asked("/one"));
-    unheard.store(1, Ordering::Relaxed);
-    first.until(|| office.kept("a").as_deref() == Some("ctx 201 1"));
+    unheard.store(u64::MAX, Ordering::Relaxed);
+    for (key, path) in [("a", "/one"), ("b", "/two")] {
+        office.asks(key, path);
+        first.brings(&mut runner);
+        assert_eq!(Office::does(&mut runner, b"1"), asked(path));
+        first.until(|| office.kept(key).as_deref() == Some("ctx 201 1"));
+    }
     drop(first);
     assert!(!home.is_empty(), "nobody heard that the app has it");
     assert!(office.awaited().is_empty(), "nothing is to be fetched");
 
+    // It hears of the one, and has to tell the other once more.
     unheard.store(1, Ordering::Relaxed);
     let second = Fetching::start(&home, space, runner.running());
     second.until(|| home.is_empty());

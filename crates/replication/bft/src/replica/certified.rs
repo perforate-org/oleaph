@@ -70,7 +70,7 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
-use self::outgoing::{read_mail, shown_labels};
+use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
@@ -988,7 +988,7 @@ impl Proof {
         let Shows::Mails(shown, through) = &self.shows else {
             return Err(Unproved::Content);
         };
-        let labels = shown_labels((daemon, after), *through).ok_or(Unproved::Content)?;
+        let labels = mail_labels(daemon, after, *through);
         let leaves = shown.leaves(self.roots.tree, bounds(&labels))?;
         let mails = leaves
             .iter()

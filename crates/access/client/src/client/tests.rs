@@ -637,6 +637,7 @@ fn a_client_writes_on_the_fast_path_where_the_space_says_so() {
     let all: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
     assert_eq!(replicas, all, "every replica witnesses");
     assert!(client.fast(plain.id()).is_none(), "not asked for");
+    assert_eq!(client.holders(plain.id()), Some(all), "who keeps it");
     assert!(client.fast(bft.id()).is_none(), "unknown");
     let asked = client.ask_one(node(2), Request::Shard(fast.id(), Call::Begin));
     assert_eq!(asked.now_or_never().flatten(), Some(reply), "that node");

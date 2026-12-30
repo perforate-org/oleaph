@@ -54,8 +54,20 @@ impl Running {
     }
 
     /// Waits until a turn ends that a mail started, or did since this was
-    /// last asked.
-    pub(super) async fn turns(&mut self) {
-        let _gone = self.0.changed().await;
+    /// last asked: whether one ever may again.
+    pub(super) async fn turns(&mut self) -> Turns {
+        self.0
+            .changed()
+            .await
+            .map_or(Turns::Over, |()| Turns::Ended)
     }
+}
+
+/// What comes of the turns that mails start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turns {
+    /// One ended.
+    Ended,
+    /// None will any more: the runner is gone.
+    Over,
 }

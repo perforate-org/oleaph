@@ -142,8 +142,8 @@ fn mail_of(label: &[u8]) -> Option<OutcallId> {
 }
 
 /// The labels of the mails to `daemon` past `after`, or of all, up to the mail
-/// `through`, or to the last.
-fn mail_labels(
+/// `through`, or to the last: none when `through` is not past `after`.
+pub(super) fn mail_labels(
     daemon: &DaemonName,
     after: Option<OutcallId>,
     through: Option<OutcallId>,
@@ -159,16 +159,6 @@ fn mail_labels(
             |through| Bound::Included(mail_label(daemon, through)),
         ),
     )
-}
-
-/// The labels that a proof of the mails to `daemon` past `after` shows, which
-/// says that it ends `through` one, if it does.
-pub(super) fn shown_labels(
-    (daemon, after): (&DaemonName, Option<OutcallId>),
-    through: Option<OutcallId>,
-) -> Option<Labels> {
-    let goes_on = through.is_none_or(|through| after.is_none_or(|after| after < through));
-    goes_on.then(|| mail_labels(daemon, after, through))
 }
 
 /// The mail that the leaf labelled `label` holds as `content`.

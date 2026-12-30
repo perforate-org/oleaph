@@ -8,8 +8,11 @@ use oleaph_storage::{
     Unanswered, Version, WriteBatch,
 };
 
-use super::super::super::fixture::{ANEW, called, controlled, install, installed, shop};
+use super::super::super::fixture::{
+    ANEW, apply, called, controlled, install, installed, proving, shop, side, sided, signed_for,
+};
 use crate::fixture::{Tick, caller, client, committee, tick, vouchers};
+use crate::order::Order;
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
 
@@ -157,6 +160,38 @@ fn what_its_daemon_brings_of_a_mail_is_handed_on_once() {
     assert!(said.windows(2).any(|part| part == b"42"), "{said:?}");
     unawaited(brought(&mut ledger, 5, id, b"42"));
     assert_eq!(noted(&ledger).0, 1);
+}
+
+#[test]
+fn what_came_of_a_mail_is_taken_once_members_are_to_hand_it_on_across_shards() {
+    let half = b"app/shop/d";
+    let mut ledger = sided(half, 1, proving());
+    let shard = side(half, 1);
+    let signed = |told: &mut Ledger, nonce, command| {
+        let order = Order::Command(signed_for(&shard, &command, nonce));
+        apply(told, order.encode())
+    };
+    let daemons = format!("bot={}", me()).parse().unwrap();
+    let _let_in = signed(&mut ledger, 2, Command::Install(Install::Daemons(daemons)));
+    let args = vec![b"bot 50 0 count said".to_vec()];
+    let prefixes = vec![b"count".to_vec()];
+    let mail = Call::app(shop(), b"mail".to_vec(), prefixes, args);
+    let _asked = signed(&mut ledger, 3, Command::Call(mail));
+    let (id, posted) = {
+        let (id, sent) = ledger.kv().outbox().next().unwrap();
+        (id, sent.outcall().mail().unwrap().posted().unwrap().id())
+    };
+    let mailed = Mailed::new(posted, b"app/shop/".to_vec(), Err(Unanswered::GivenUp));
+    let settled = signed(&mut ledger, 4, Command::Mailed(mailed));
+    let taken = matches!(
+        settled,
+        Settled::Applied(Applied::Data(Outcome::Committed(_)))
+    );
+    assert!(taken, "{settled:?}");
+    assert!(
+        ledger.kv().awaited(id).is_some(),
+        "its handler is yet to run"
+    );
 }
 
 #[test]
