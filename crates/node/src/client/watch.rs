@@ -4,6 +4,10 @@
 //! It is what this node saw since it started. Another tells of what it
 //! answered itself.
 
+pub mod logs;
+pub mod question;
+mod said;
+
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
@@ -16,6 +20,7 @@ use oleaph_shard::{Shard, SpaceId};
 use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told, Toll};
 
 use crate::Net;
+use crate::args::looking::Wanted;
 use crate::charter::Committees;
 
 const FAILED: Values = Values::counter(
@@ -34,9 +39,11 @@ const VIEWED: Values = Values::counter(
 );
 
 /// What an operator asks of an app.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Watch {
+    /// What its calls printed and came to, on every node.
+    Logs(Wanted),
     /// Which requests it failed to answer, and why.
     Errors,
     /// How long its pages took, and how many were served as kept.
@@ -79,6 +86,17 @@ async fn seen((store, committees): (&Store, &Committees)) -> Vec<Seen> {
 }
 
 impl Watch {
+    /// What the command `word` asks, with `rest` after the app.
+    #[must_use]
+    pub fn parse(word: &str, rest: &[&str]) -> Option<Self> {
+        match (word, rest) {
+            ("errors", []) => Some(Self::Errors),
+            ("pages", []) => Some(Self::Pages),
+            ("logs", options) => Wanted::parse(options).map(Self::Logs),
+            _ => None,
+        }
+    }
+
     /// What it comes to of the app `app` of the space `name`, by the
     /// replicas of the node and by `views`.
     pub(crate) async fn show(
@@ -96,10 +114,14 @@ impl Watch {
         let Some(space) = client.space(name) else {
             return format!("error: there is no space {name}");
         };
-        let (store, _, _) = net;
+        let (store, quic, _) = net;
         let mut seen = seen((store, committees)).await;
         seen.retain(|seen| seen.shard.space() == space && seen.app == *app);
         match self {
+            Self::Logs(wanted) => {
+                let named = (space, name.clone());
+                logs::look(quic.clone(), &client, (named, app), &wanted).await
+            }
             Self::Errors => failures(app, &seen, Deadline::of(SystemTime::now())),
             Self::Pages => pages(app, &seen, views.of(space, app)),
         }
@@ -126,7 +148,12 @@ fn failures(app: &AppName, seen: &[Seen], now: Deadline) -> String {
 
 /// What tells of `fault` but why, as of `now`.
 fn failure(fault: &Fault, now: Deadline) -> String {
-    let last = format!("{}, last {} ago", fault.path(), ago(fault.last(), now));
+    let last = format!(
+        "{}, last {} ago, request {}",
+        fault.path(),
+        ago(fault.last(), now),
+        fault.request()
+    );
     let failed = match fault.toll() {
         Toll::Somebody => "failed",
         Toll::Nobody => "failed in the shadow",
@@ -248,7 +275,25 @@ fn exposed(seen: &[Seen], viewed: &[(SpaceId, AppName, Viewed)]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Deadline, ago};
+    use super::{Deadline, Wanted, Watch, ago};
+
+    #[test]
+    fn a_word_tells_what_is_asked_of_an_app() {
+        assert_eq!(Watch::parse("errors", &[]), Some(Watch::Errors));
+        assert_eq!(Watch::parse("pages", &[]), Some(Watch::Pages));
+        let three = ["--last", "3"];
+        let wanted = Wanted::parse(&three).unwrap();
+        assert_eq!(Watch::parse("logs", &three), Some(Watch::Logs(wanted)));
+        let refused: [(&str, &[&str]); 4] = [
+            ("errors", &["now"]),
+            ("pages", &["now"]),
+            ("logs", &["now"]),
+            ("lines", &[]),
+        ];
+        for (word, rest) in refused {
+            assert_eq!(Watch::parse(word, rest), None, "{word}");
+        }
+    }
 
     #[test]
     fn how_long_ago_is_told_in_the_largest_unit_it_fills() {
