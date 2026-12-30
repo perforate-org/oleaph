@@ -13,10 +13,14 @@ use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::install::{Debut, Fuel, Install};
 use crate::command::kept::area::Installed;
+use crate::command::kept::area::requests::Inquiry;
 use crate::command::kept::area::timers::Timer;
 use crate::command::kept::rewriting::Snag;
 use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::{Delivery, MessageId};
+use crate::command::outcall::{
+    Outcall, OutcallId, Outcalled, Recipient, Response, Sent, Unanswered,
+};
 use crate::command::script::asked::{Published, Said};
 use crate::command::script::{Script, When};
 use crate::command::two_phase::{Decide, Decision};
@@ -147,15 +151,110 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
 #[test]
 fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
     let [area, _] = areas();
-    {
-        let asking = "fetch b";
-        let mut state = having(asking);
-        assert_eq!(
-            ask(&mut state, 2, of(&area)),
-            Outcome::Aborted(Abort::Unanswerable),
-            "{asking}"
-        );
-    }
+    let mut state = having("mail b");
+    let asked = ask(&mut state, 2, of(&area));
+    assert_eq!(asked, Outcome::Aborted(Abort::Unanswerable));
+}
+
+/// The procedure of `command`, a call of the shard's of the app of the first
+/// area, and its arguments.
+fn handing(command: &Command) -> (Vec<u8>, Vec<Vec<u8>>) {
+    let Command::Call(call) = command else {
+        panic!("a call");
+    };
+    let [area, _] = areas();
+    let of = (call.place(), call.app_name(), call.caller(), call.cause());
+    assert_eq!(of, (Some(&area), Some(&shop()), Caller::Shard, None));
+    let procedure = call.procedure_name().unwrap();
+    (procedure.to_vec(), call.args().to_vec())
+}
+
+#[test]
+fn a_request_of_an_area_is_a_key_of_it_until_it_is_answered() {
+    let mut state = having("fetch x");
+    let [area, other] = areas();
+    let now = Deadline::from_millis(5);
+    let asked = Command::Call(of(&area));
+    let _asked = state.apply_at(Version::new(2), now, asked).unwrap();
+    assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
+    assert_eq!(state.requests(&other, 9), Ok(Vec::new()));
+    let request = state.requests(&area, 9).unwrap().remove(0);
+    assert_eq!(request.id(), OutcallId::new(Version::new(2), 0));
+    assert_eq!(request.request().unwrap().url(), "https://web.test/");
+    assert_eq!(
+        state.request(&area, request.key()),
+        Ok(Some(request.clone()))
+    );
+    assert_eq!(state.request(&other, request.key()), Ok(None));
+    assert_eq!(state.request(&area, b"a/x"), Ok(None));
+    let own = area.strip(request.key()).unwrap();
+    assert!(Inquiry::is_under(own) && !Timer::is_under(own));
+    assert!(!Inquiry::is_under(b"app.timers/x"));
+    let gone = Command::Kv(WriteBatch::new().delete(request.key().to_vec()));
+    assert_eq!(
+        state.lets(&area, &gone),
+        Ok(false),
+        "no writer takes it off"
+    );
+
+    // Unanswered, it is a timer a minute after it was asked for.
+    let lapse = state.timers(&area, 9).unwrap().remove(0);
+    let until = now.after(Duration::from_secs(60));
+    assert_eq!((lapse.key(), lapse.due()), (request.key(), until));
+    let (told, None) = lapse.into_command(until).unwrap() else {
+        panic!("no letter");
+    };
+    let none = Outcalled::new(request.id(), Err(Unanswered::TimedOut));
+    let handler = |outcalled: &Outcalled| {
+        let sent = Outcall::to(Recipient::Later(now), b"rang");
+        let handed = Call::handed(outcalled, Sent::new(shop(), sent));
+        (b"rang".to_vec(), handed.args().to_vec())
+    };
+    assert_eq!(handing(&told), handler(&none));
+
+    let answer = Response::new(200, Vec::new(), b"hi".to_vec());
+    let answer = Outcalled::new(request.id(), Ok(answer));
+    let later = now.after(Duration::from_secs(1));
+    let batch = request.answered(&answer, later).unwrap();
+    let _put = command(&mut state, 3, Command::Kv(batch));
+    assert_eq!(state.requests(&area, 9), Ok(Vec::new()), "awaited no more");
+    let [timer] = &state.timers(&area, 9).unwrap()[..] else {
+        panic!("one timer");
+    };
+    assert_eq!(timer.due(), later, "at once");
+    let (answered, None) = timer.clone().into_command(later).unwrap() else {
+        panic!("no letter");
+    };
+    assert_eq!(handing(&answered), handler(&answer));
+}
+
+#[test]
+fn the_timers_of_an_area_and_its_requests_past_their_time_fire_in_turn() {
+    let mut state = having("fetch x\nafter x");
+    let [area, _] = areas();
+    let _asked = ask(&mut state, 2, of(&area));
+    let minute = Deadline::ZERO.after(Duration::from_secs(60));
+    assert_eq!(moments(&state), [Deadline::ZERO, minute]);
+    let first = state.timers(&area, 1).unwrap();
+    assert_eq!(first.len(), 1, "as many as asked");
+    assert_eq!(first.first().map(Timer::due), Some(Deadline::ZERO));
+}
+
+//= docs/shared-shards.md#run-apps
+//# A space may wait for 64 at a time
+#[test]
+fn an_area_awaits_so_many_answers_at_once() {
+    let [area, _] = areas();
+    let mut state = having(&["fetch x"; 32].join("\n"));
+    assert_eq!(ask(&mut state, 2, of(&area)), called(2, ""));
+    assert_eq!(ask(&mut state, 3, of(&area)), called(3, ""));
+    assert_eq!(state.requests(&area, 99).unwrap().len(), 64);
+    let past = Outcome::Aborted(Abort::Overposted);
+    assert_eq!(ask(&mut state, 4, of(&area)), past);
+    assert_eq!(state.requests(&area, 99).unwrap().len(), 64);
+    // One that asks the web for nothing goes on.
+    done(&mut state, 5, (&area, version("after x")));
+    assert_eq!(ask(&mut state, 6, of(&area)), called(6, ""));
 }
 
 #[test]

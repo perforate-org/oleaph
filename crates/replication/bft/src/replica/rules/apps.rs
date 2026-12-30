@@ -18,7 +18,7 @@ use oleaph_storage::{
 use super::Disallowed;
 use super::calls::Burned;
 use super::makeup::Makeup;
-use super::shared::{Remade, Tenant};
+use super::shared::{Remade, Tenant, timetable};
 use crate::committee::Committee;
 use crate::rejection::{Faulty as _, Undone};
 use crate::replica::imports::moment;
@@ -27,7 +27,7 @@ use crate::replica::terms::Terms;
 use crate::view::{Height, Time};
 
 use self::answers::Answers;
-pub use self::answers::Turn;
+pub use self::answers::{Question, Turn};
 pub(crate) use self::answers::{given, statement};
 use self::bodies::Bodies;
 use self::errands::Errands;
@@ -319,7 +319,11 @@ impl Apps {
         committee: &Committee,
     ) -> Option<Deadline> {
         let asked = errands::next(state, (&self.answers, &self.handlers, committee));
-        asked.into_iter().chain(self.rollouts.due(committee)).min()
+        let others = [
+            self.rollouts.due(committee),
+            self.answers.landing(committee),
+        ];
+        asked.into_iter().chain(others.into_iter().flatten()).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -334,17 +338,29 @@ impl Apps {
     }
 
     /// The requests to the web the member `sitting` is to send for them, and
-    /// when.
+    /// for those of the spaces that share the shard, and when.
     pub(crate) fn requests(
         &self,
         kv: &FieldedState,
         sitting: Sitting<'_>,
-    ) -> Vec<(OutcallId, Request, Turn)> {
-        answers::requests(kv)
-            .filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none())
-            .filter_map(|(id, request)| {
-                let turn = self.answers.turn(id, sitting)?;
-                Some((id, request, turn))
+    ) -> Vec<(Question, Request, Turn)> {
+        let own = answers::requests(kv);
+        let own = own.filter(|(id, _)| self.handlers.until(Due::Answer(*id)).is_none());
+        let own = own.map(|(id, request)| (Question::of_shard(id), request));
+        // One that cannot read its keys stops at the next height.
+        let asking = timetable::asking(kv).unwrap_or_default();
+        let theirs = asking.into_iter().flat_map(|tenant| {
+            let asked = kv.requests(&tenant.prefix(), usize::MAX);
+            asked.unwrap_or_default()
+        });
+        let theirs = theirs.filter_map(|inquiry| {
+            let request = inquiry.request()?.clone();
+            Some((Question::of_space(&inquiry), request))
+        });
+        own.chain(theirs)
+            .filter_map(|(question, request)| {
+                let turn = self.answers.turn(&question, sitting)?;
+                Some((question, request, turn))
             })
             .collect()
     }
@@ -567,7 +583,17 @@ impl Apps {
         Ok(Some(Remade::new(tenant, (before, after.bytes()))))
     }
 
-    /// As [`Answers::take`].
+    /// As [`Answers::land`].
+    pub(crate) fn land(
+        &mut self,
+        kv: &FieldedState,
+        committee: &Committee,
+        now: Deadline,
+    ) -> Vec<WriteBatch> {
+        self.answers.land(kv, committee, now)
+    }
+
+    /// As [`Answers::take`], and counts it for the space it is for.
     ///
     /// # Errors
     ///
@@ -577,8 +603,12 @@ impl Apps {
         on: (&FieldedState, Deadline),
         member: NodeId,
         answer: &[u8],
-    ) -> Result<(), Disallowed> {
-        self.answers.take(on, member, answer)
+    ) -> Result<Option<Tenant>, Disallowed> {
+        let tenant = self.answers.take(on, member, answer)?;
+        if let Some(tenant) = tenant {
+            self.burned.answer(&tenant.prefix(), answer.len());
+        }
+        Ok(tenant)
     }
 
     /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],

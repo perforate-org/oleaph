@@ -315,11 +315,11 @@ impl Outcall {
         }
     }
 
-    /// Whether the shard sees to it by itself: a timer, or a message to an app.
-    pub(crate) const fn is_for_the_shard(&self) -> bool {
+    /// The request, if it goes to the web.
+    pub(crate) const fn request(&self) -> Option<&Request> {
         match &self.to {
-            Recipient::App(_) | Recipient::Later(_) => true,
-            Recipient::Web(_) | Recipient::Daemon(_) => false,
+            Recipient::Web(request) => Some(request),
+            Recipient::App(_) | Recipient::Daemon(_) | Recipient::Later(_) => None,
         }
     }
 

@@ -14,11 +14,15 @@
 //! Applying a command fires none: whoever applies the shard's commands looks
 //! for those that are due, removes the key of each and applies its command.
 //!
+//! The answer to a request to the web is one as well, once the shard has it, and
+//! so is the request itself when the time to answer it is over
+//! ([`Inquiry`](super::requests::Inquiry)).
+//!
 //! An app whose data changes its format has one too while values are left to
 //! write again, which no app set: its key names the app, and holds nothing.
 //! What it has the shard do sets the next, so the shard does it bit by bit.
 
-use oleaph_codec::Reader;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::Id as _;
 
 use crate::across::Deadline;
@@ -30,9 +34,7 @@ use crate::command::outcall::message::LIFE;
 use crate::command::outcall::{OutcallId, Outcalled, Replied, Sent, Unanswered};
 use crate::command::txn::WriteBatch;
 use crate::group;
-use crate::outcome::Abort;
 use crate::span::{End, Prefix};
-use crate::version::Version;
 
 /// A timer that an app of an area set, a message that one sent another, or what
 /// has the shard go on with the data of one.
@@ -51,6 +53,27 @@ enum Task {
     Rewrite(Command),
     /// What an app sent, to itself for later or to another.
     Hand(Letter),
+    /// The answer to what an app sent, which its handler is to be told.
+    Tell(Letter, Outcalled),
+}
+
+impl Task {
+    /// What `value` of a timer has the shard do, or of a request that awaits an
+    /// answer until `due`, which `letter` makes a letter of.
+    fn read(value: &[u8], letter: impl FnOnce(Sent) -> Letter) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(value);
+        let sent = Sent::decode(&mut reader)?;
+        if sent.outcall().request().is_none() {
+            return Ok(Self::Hand(letter(sent)));
+        }
+        let letter = letter(sent);
+        let outcalled = if reader.remaining() == 0 {
+            Outcalled::new(letter.id, Err(Unanswered::TimedOut))
+        } else {
+            Outcalled::decode(&mut reader)?
+        };
+        Ok(Self::Tell(letter, outcalled))
+    }
 }
 
 /// What an app of an area sent, until its handler is told what became of it.
@@ -78,8 +101,10 @@ impl Letter {
 impl Timer {
     /// The one of `area` that `key` holds `value` for; `None` where the key is
     /// none of a timer's.
-    pub(crate) fn read(area: &Prefix, (key, value): (&[u8], &[u8])) -> Option<Self> {
-        let named = area.strip(key)?.strip_prefix(group::TIMERS)?;
+    pub(super) fn read(area: &Prefix, (key, value): (&[u8], &[u8])) -> Option<Self> {
+        let own = area.strip(key)?;
+        let timer = own.strip_prefix(group::TIMERS);
+        let named = timer.or_else(|| own.strip_prefix(group::ASKED))?;
         let (due, id) = named.split_first_chunk()?;
         let task = if value.is_empty() {
             let app = std::str::from_utf8(id).ok()?.parse().ok()?;
@@ -87,9 +112,8 @@ impl Timer {
             step.map(Task::Rewrite)
         } else {
             let id = OutcallId::of(id)?;
-            let sent = Sent::decode(&mut Reader::new(value)).ok();
             let area = area.clone();
-            sent.map(|sent| Task::Hand(Letter { area, id, sent }))
+            Task::read(value, |sent| Letter { area, id, sent }).ok()
         };
         Some(Self {
             key: key.to_vec(),
@@ -133,6 +157,7 @@ impl Timer {
     pub fn into_command(self, now: Deadline) -> Option<(Command, Option<Letter>)> {
         let letter = match self.task? {
             Task::Rewrite(step) => return Some((step, None)),
+            Task::Tell(letter, outcalled) => return Some((letter.handed(&outcalled), None)),
             Task::Hand(letter) => letter,
         };
         Some(match Call::messaged(&letter.sent) {
@@ -153,68 +178,33 @@ impl Timer {
 
 /// The timers that the apps of an area set.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Timers<'a>(&'a Prefix);
+pub(super) struct Timers<'a>(&'a Prefix);
 
 impl<'a> Timers<'a> {
     /// Those of `area`.
-    pub(crate) const fn of(area: &'a Prefix) -> Self {
+    pub(super) const fn of(area: &'a Prefix) -> Self {
         Self(area)
     }
 
     /// Where their keys lie.
-    pub(crate) fn span(self) -> (Vec<u8>, End) {
+    pub(super) fn span(self) -> (Vec<u8>, End) {
         let first = self.0.key(group::TIMERS);
         let end = End::past_prefix(&first);
         (first, end)
     }
 
     /// `writes`, which also has the shard go on with the data of `app` at `due`.
-    pub(crate) fn go_on(self, writes: WriteBatch, (app, due): (&AppName, Deadline)) -> WriteBatch {
+    pub(super) fn go_on(self, writes: WriteBatch, (app, due): (&AppName, Deadline)) -> WriteBatch {
         let due = due.nanos().to_be_bytes();
         let own = [group::TIMERS, due.as_slice(), app.as_str().as_bytes()].concat();
         writes.put(self.0.key(&own), [])
     }
 
     /// The key of the one due at `due` that `id` names.
-    fn key(self, due: Deadline, id: OutcallId) -> Vec<u8> {
+    pub(super) fn key(self, due: Deadline, id: OutcallId) -> Vec<u8> {
         let due = due.nanos().to_be_bytes();
         let id = id.key();
         self.0
             .key(&[group::TIMERS, due.as_slice(), id.as_ref()].concat())
-    }
-
-    /// `writes`, and the timers and messages `sent` by the call which makes them,
-    /// applied at `at` on the shard's clock `now`, each under a key that is not `held`: one that came from
-    /// another shard with the area may have the name that this one is to get.
-    ///
-    /// # Errors
-    ///
-    /// When `held` cannot tell. The inner error is [`Abort::Full`] when one is
-    /// too long to write down, and [`Abort::Unanswerable`] when one is neither.
-    pub(crate) fn note<E>(
-        self,
-        mut writes: WriteBatch,
-        ((at, now), sent): ((Version, Deadline), Vec<Sent>),
-        mut held: impl FnMut(&[u8]) -> Result<bool, E>,
-    ) -> Result<Result<WriteBatch, Abort>, E> {
-        let mut index = 0_u32;
-        for timer in sent {
-            if !timer.outcall().is_for_the_shard() {
-                return Ok(Err(Abort::Unanswerable));
-            }
-            let due = timer.outcall().due().unwrap_or(now);
-            let mut key = self.key(due, OutcallId::new(at, index));
-            while held(&key)? {
-                index = index.saturating_add(1);
-                key = self.key(due, OutcallId::new(at, index));
-            }
-            index = index.saturating_add(1);
-            let mut value = Vec::new();
-            if timer.encode(&mut value).is_err() {
-                return Ok(Err(Abort::Full));
-            }
-            writes = writes.put(key, value);
-        }
-        Ok(Ok(writes))
     }
 }

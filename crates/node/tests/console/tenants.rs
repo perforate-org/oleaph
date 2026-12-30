@@ -537,6 +537,49 @@ fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+//= docs/shared-shards.md#run-apps
+//# An address inside a private network is refused even if you list it
+#[test]
+fn an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let inside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    inside.set_nonblocking(true).unwrap();
+    let place = inside.local_addr().unwrap().to_string();
+    let args = joins(
+        ann.path(),
+        &charters,
+        &["--space", "shop", "outcalls", &place],
+    );
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (done, told) = once("apps", &args);
+    assert!(done && told.starts_with("ok"), "{told}");
+
+    let post = |target: &str| http(&addr, "POST", target, "");
+    let asked = post(&format!("/shop/till/fetch?key=k&arg=http://{place}/"));
+    assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    let mut taken = String::new();
+    let is_told = console.rounds_within("send", BRINGS, |_| {
+        taken = post("/shop/till/take?key=k");
+        taken.ends_with("\r\n\r\nctx Forbidden")
+    });
+    assert!(is_told, "{taken}");
+    let called = inside.accept().map_err(|error| error.kind());
+    assert!(
+        matches!(called, Err(std::io::ErrorKind::WouldBlock)),
+        "nobody called"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// Has the till of the shop, at `addr`, set a timer that is long due, and waits
 /// until it left what it says at `key`.
 fn rings(console: &mut Console, addr: &str, key: &str) {

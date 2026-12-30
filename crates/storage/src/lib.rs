@@ -66,6 +66,7 @@ pub use command::install::{
     Role, Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
+pub use command::kept::area::requests::Inquiry;
 pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,

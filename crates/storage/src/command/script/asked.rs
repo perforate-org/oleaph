@@ -130,12 +130,6 @@ impl Asked {
         self.outcalls.is_empty() && self.published.is_empty()
     }
 
-    /// Whether the shard alone sees to all the outcalls it asks for: timers and
-    /// messages to apps.
-    pub(crate) fn is_for_the_shard(&self) -> bool {
-        self.outcalls.iter().all(Outcall::is_for_the_shard)
-    }
-
     /// The outcalls it asks for.
     pub(crate) fn outcalls(&self) -> &[Outcall] {
         &self.outcalls

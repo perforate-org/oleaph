@@ -584,10 +584,11 @@ pub enum Abort {
          could run again after it. If that is meant, install it with `leaving {0}`"
     )]
     Parting(Format),
-    /// The shard keeps as much that its apps ask of daemons as it may, and
-    /// the call asked for more: it wrote nothing. Making it again once
-    /// daemons did some of that may succeed.
-    #[error("the shard keeps as much that its apps ask of daemons as it may")]
+    /// The shard keeps as much that its apps ask of daemons, or those of a
+    /// space that shares it of the web, as it may, and the call asked for more:
+    /// it wrote nothing. Making it again once some of that is answered may
+    /// succeed.
+    #[error("the shard keeps as much that its apps ask of others as it may")]
     Overposted,
     /// The shard's graph refused what a transaction across shards does to
     /// it: a vertex is not there, or an edge to remove is not

@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_shard::Ceiling;
-use oleaph_storage::{Command, FieldedState, Install, Noted, Notes, Timer, WriteBatch};
+use oleaph_storage::{Command, FieldedState, Inquiry, Install, Noted, Notes, Timer, WriteBatch};
 
 use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
@@ -205,7 +205,8 @@ impl Notes for Grown {
         };
         if let Some((tenant, own)) = Tenant::split(key) {
             self.add(tenant, Growth::new(put, gone), [key.to_vec()]);
-            self.stirred.extend(Timer::is_under(own).then_some(tenant));
+            let is_listed = Timer::is_under(own) || Inquiry::is_under(own);
+            self.stirred.extend(is_listed.then_some(tenant));
         } else {
             self.stirred.extend(Tenant::recorded(key));
         }

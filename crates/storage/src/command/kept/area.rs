@@ -8,13 +8,14 @@
 //! its name within the area, whatever apps others have.
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
-//! in place of the shard's, and one that takes a message, sets a timer or sends
-//! a message to another of them says so in a key
-//! ([`Receipts`](receipts::Receipts), [`Timers`](timers::Timers)). It may not
-//! ask for anything else a shard keeps until it is answered: HTTP requests, and
-//! mails to daemons.
+//! in place of the shard's, and one that takes a message, sets a timer, sends
+//! a message to another of them or a request to the web says so in a key
+//! ([`Receipts`](receipts::Receipts), [`Asks`](asks::Asks)). It may not ask for mails to daemons, which
+//! a shard keeps until they are answered.
 
+pub(crate) mod asks;
 pub(crate) mod receipts;
+pub(crate) mod requests;
 pub(crate) mod timers;
 
 use oleaph_codec::Reader;
@@ -23,7 +24,7 @@ use super::Procedures;
 use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Editions, Fuel, Install};
+use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -85,6 +86,12 @@ impl Installed {
     #[must_use]
     pub const fn allowance(&self) -> Allowance {
         self.0.allowance()
+    }
+
+    /// Where they may call out to.
+    #[must_use]
+    pub const fn destinations(&self) -> &Destinations {
+        self.0.destinations()
     }
 
     /// Whether only a call of the app that `key` is of writes it, or the shard.

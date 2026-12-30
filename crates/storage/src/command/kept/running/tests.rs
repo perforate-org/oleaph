@@ -20,6 +20,7 @@ use crate::command::body::{Card, Digest};
 use crate::command::call::{Call, Callee, Duty, Language};
 use crate::command::install::{Allowance, Sizes};
 use crate::command::outcall::inbound::Incoming;
+use crate::command::outcall::mail::Mail;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Method, Outcall, Recipient, Request, Response};
 use crate::command::script::asked::{Asked, Published, Said};
@@ -95,6 +96,11 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
         [b"fetch", prefix] => {
             let request = Request::new(Method::Get, "https://web.test/", 1);
             (Recipient::Web(request), prefix)
+        }
+        [b"mail", prefix] => {
+            let request = Request::new(Method::Post, "", 1);
+            let mail = Mail::new("bot".parse().unwrap(), request);
+            (Recipient::Daemon(mail), prefix)
         }
         [b"tell", prefix] => {
             let app = call.app_name().unwrap().clone();

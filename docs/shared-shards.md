@@ -82,7 +82,16 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
   on to after the space moved. What is published within seconds of the move may be missed. A message
   costs 3 units, and 10 more for each KiB of it.
-- Calling out over HTTP does not work yet.
+- An app may call out over HTTP, and gets the response that `f + 1` members agree on. The rest is as in
+  [other `bft` spaces](apps.md#call-out-over-http), and the owner lists the places with `oleaph apps
+  --space shop outcalls api.example.com`. Besides:
+  - An address inside a private network is refused even if you list it, and so is a port below 1024
+    other than 80 and 443.
+  - A request counts as stored until it is answered. A space may wait for 64 at a time: a call that
+    asks for more fails with `429` and writes nothing.
+  - The app is told `TimedOut` after a minute.
+  - Each answer that a member gets costs 5 units, and 1 more for each KiB of it.
+  - A request carries the same `Idempotency-Key` wherever its space moves.
 - [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`

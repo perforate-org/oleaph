@@ -13,8 +13,8 @@ use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, MessageId,
-    Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span,
-    Tried, Version, WriteBatch,
+    Noted, Notes as _, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span, Tried, Version,
+    WriteBatch,
 };
 
 use oleaph_crypto::merkle::{Digest, Twig};
@@ -40,8 +40,8 @@ use super::pieces::Grain;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Approved, Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Rollouts, Shown, Sitting,
-    Turn, Unbrought,
+    Approved, Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Question, Rollouts, Shown,
+    Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -489,6 +489,10 @@ impl Ledger {
             .map(|docket| self.settle(docket, time, vouchers))
             .collect::<Result<_, _>>()?;
         self.write_gathered()?;
+        let now = moment(self.receipts.now());
+        for landed in self.apps.land(self.state.kv(), vouchers.committee(), now) {
+            self.record(landed)?;
+        }
         self.record_used()?;
         let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee())?;
@@ -724,7 +728,7 @@ impl Ledger {
 
     /// The requests to the web the member `sitting` is to send for the
     /// shard's apps, and when.
-    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(OutcallId, Request, Turn)> {
+    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(Question, Request, Turn)> {
         self.apps.requests(self.state.kv(), sitting)
     }
 
@@ -1237,7 +1241,11 @@ impl Ledger {
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
                 let on = (self.state.kv(), vouchers, self.receipts.now());
-                brought::answered(&mut self.apps, (answer, by), on)
+                let (answered, tenant) = brought::answered(&mut self.apps, (answer, by), on);
+                if let Some(tenant) = tenant {
+                    self.count_burned(tenant)?;
+                }
+                answered
             }
             Order::Report(report, by) => {
                 self.write_gathered()?;
@@ -1539,7 +1547,11 @@ impl Ledger {
     /// Counts what the apps of `tenant` burned as a command ran.
     fn count_burned(&mut self, tenant: Tenant) -> Result<(), Fault> {
         let fuel = self.apps.take_owed(&tenant.prefix());
-        self.spaces.burn(self.state.kv(), (tenant, fuel))
+        let Some(quota) = self.commands.quota().filter(|_| fuel > 0) else {
+            return Ok(());
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        self.spaces.burn(on, quota, (tenant, fuel))
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.

@@ -118,6 +118,34 @@ target = "docs/shared-shards.md#run-apps"
 quote = "A space that moves meanwhile goes on where it was."
 
 [[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An app may call out over HTTP, and gets the response that `f + 1` members agree on."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An address inside a private network is refused even if you list it"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "so is a port below 1024 other than 80 and 443"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A space may wait for 64 at a time"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "The app is told `TimedOut` after a minute."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "Each answer that a member gets costs 5 units, and 1 more for each KiB of it."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A request carries the same `Idempotency-Key` wherever its space moves."
+
+[[spec]]
 target = "docs/shared-shards.md#tag-the-names"
 quote = "Everybody can open a `shop`, and each gets a different tag."
 

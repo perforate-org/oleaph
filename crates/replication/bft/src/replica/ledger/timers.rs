@@ -1,12 +1,12 @@
 //! What the timers of the apps of the spaces that share a shard have its ledger
 //! do.
 
-use oleaph_shard::Applied;
-use oleaph_storage::{Command, Deadline, FieldedState, WriteBatch};
+use oleaph_storage::{Command, Deadline, FieldedState, Replied, Unanswered, WriteBatch};
 
 use super::Ledger;
 use crate::rejection::Fault;
 use crate::replica::imports::moment;
+use crate::replica::rules::apps::replied;
 use crate::replica::rules::shared::timetable::{Appointment, Fires, again};
 use crate::replica::rules::shared::{Quota, Tenant};
 
@@ -49,9 +49,12 @@ impl Fires for Ledger {
         self.record(batch)
     }
 
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Applied>, Fault> {
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault> {
         let applied = self.write(call)?;
         self.count_burned(tenant)?;
-        Ok(applied)
+        // No transaction prepares keys of a space that shares a shard, so
+        // nothing is in the way of a delivery that would pass.
+        let reply = applied.and_then(replied);
+        Ok(reply.unwrap_or(Err(Unanswered::Refused)))
     }
 }

@@ -13,6 +13,7 @@ use crate::rejection::Rejection;
 use crate::replica::imports::moment;
 use crate::replica::listing;
 use crate::replica::rules::apps::{self, Apps, Delivery, Report, Sighting};
+use crate::replica::rules::shared::Tenant;
 use crate::replica::terms::{AmendmentCertificate, Terms};
 use crate::view::Time;
 
@@ -26,18 +27,21 @@ fn signer(statement: &[u8], by: &Endorsement, vouchers: &Vouchers) -> Result<Nod
 }
 
 /// What becomes at `now` of `answer`, which a member of the committee of
-/// `vouchers` gives to a request of an app of `kv`, if `by` signs it.
+/// `vouchers` gives to a request of an app of `kv`, if `by` signs it, and the
+/// space it is counted for, if any.
 pub(super) fn answered(
     apps: &mut Apps,
     (answer, by): (&[u8], &Endorsement),
     (kv, vouchers, now): (&FieldedState, &Vouchers, Time),
-) -> Settled {
+) -> (Settled, Option<Tenant>) {
     let statement = apps::statement(answer, vouchers.domain());
-    match signer(&statement, by, vouchers) {
-        Err(rejection) => Settled::Refused(rejection),
-        Ok(member) => apps
-            .answered((kv, moment(now)), member, answer)
-            .map_or_else(Settled::Disallowed, |()| Settled::Answered),
+    let member = match signer(&statement, by, vouchers) {
+        Err(rejection) => return (Settled::Refused(rejection), None),
+        Ok(member) => member,
+    };
+    match apps.answered((kv, moment(now)), member, answer) {
+        Err(disallowed) => (Settled::Disallowed(disallowed), None),
+        Ok(tenant) => (Settled::Answered, tenant),
     }
 }
 

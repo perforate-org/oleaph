@@ -34,8 +34,8 @@ use oleaph_cohort::Share;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
+use self::area::asks::Asks;
 use self::area::receipts::Receipts;
-use self::area::timers::Timers;
 use self::modules::{Held, Library, Modules};
 use self::outbox::Outbox;
 use self::received::Received;
@@ -265,7 +265,7 @@ impl Procedures {
     /// `asked`, the body it carried, which the shard keeps beside its keys
     /// from now on, and that it ran, if it is to run once. Returns the
     /// messages it publishes, which the shard does not keep, and the timers it
-    /// sets, if keys of its area are to say so ([`Procedures::timers`]).
+    /// sets, if keys of its area are to say so ([`Procedures::asks`]).
     ///
     /// # Errors
     ///
@@ -305,7 +305,7 @@ impl Procedures {
         }
         let is_kept = match (by_app, &self.area) {
             (None, _) => asked.is_empty(),
-            (Some(_), Some(_)) => asked.is_for_the_shard(),
+            (Some(_), Some(_)) => asked.outcalls().iter().all(|one| one.mail().is_none()),
             (Some(_), None) => true,
         };
         if !is_kept {
@@ -335,10 +335,10 @@ impl Procedures {
         Ok((published, timers))
     }
 
-    /// The timers that calls of the apps set, if they are an area's: its keys
-    /// say so.
-    pub(crate) fn timers(&self) -> Option<Timers<'_>> {
-        self.area.as_ref().map(Timers::of)
+    /// Where what calls of the apps ask for is kept, if they are an area's: its
+    /// keys say so.
+    pub(crate) fn asks(&self) -> Option<Asks<'_>> {
+        self.area.as_ref().map(Asks::of)
     }
 
     /// Which messages calls of the apps took, if they are an area's: its keys

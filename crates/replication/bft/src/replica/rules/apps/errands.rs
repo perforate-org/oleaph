@@ -22,7 +22,7 @@ use oleaph_storage::{
     Unanswered,
 };
 
-use super::answers::{self, Answers};
+use super::answers::{self, Answers, Question};
 use super::handlers::{Due, Handlers};
 use super::letters::{is_away, replied};
 use crate::committee::Committee;
@@ -80,7 +80,9 @@ pub(super) fn due(
                 }
                 None => refused(id),
             },
-            Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
+            Recipient::Web(_) => {
+                Errand::Tell(answers.verdict(&Question::of_shard(id), committee, now)?)
+            }
             Recipient::Daemon(_) | _ => refused(id),
         })
     });
@@ -112,7 +114,7 @@ pub(super) fn next(
             {
                 None
             } else if awaited.contains(&id) {
-                answers.decided(id, committee)
+                answers.decided(&Question::of_shard(id), committee)
             } else {
                 Some(sent.outcall().due().unwrap_or(Deadline::ZERO))
             }
