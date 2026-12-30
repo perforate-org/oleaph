@@ -8,6 +8,7 @@ pub(crate) mod adapt;
 pub(super) mod conform;
 pub(super) mod draw;
 pub(crate) mod fill;
+mod join;
 mod meet;
 pub(crate) mod outline;
 pub(crate) mod reckon;
@@ -105,6 +106,24 @@ pub(super) async fn change<G: Graph>(
         Change::Delete(all) => {
             let doomed = Doomed::of(known.facts(), all, &rows)?;
             doomed.delete(known).await?;
+            Ok(rows)
+        }
+        Change::Close(path) => {
+            let is_closed = rows
+                .iter()
+                .any(|row| *row.held(*path).value() != Value::Null);
+            if is_closed {
+                return Err(Fault::Cycle.into());
+            }
+            Ok(rows)
+        }
+        Change::Join(places, None) => {
+            let pairs = join::pairs(known.facts(), *places, &rows)?;
+            join::join(known, pairs.into_iter()).await?;
+            Ok(rows)
+        }
+        Change::Join(places, Some(edge)) => {
+            join::carry(known, *places, *edge, &rows).await?;
             Ok(rows)
         }
     }
@@ -353,13 +372,14 @@ async fn add_edges<G: Graph>(
         };
         let ends = Ends::new(end(from)?, label, end(to)?);
         let to_note = facts.noted(|| record.clone());
-        let edge = facts.add_edge(ends, computed.unwrap_or(record));
+        let edge = facts.add_edge(ends, computed.unwrap_or(record), None);
         if let Some(noted) = to_note {
             let presets = presets.clone();
             facts.note(|| Deed::Edge {
                 edge,
                 record: noted,
                 presets,
+                value: None,
             });
         }
         row.put(slot, Element::Edge(edge));
@@ -446,11 +466,12 @@ impl Doomed {
             mut edges,
         } = self;
         let every = Taken::Fitting(Labels::Any);
-        let vertices = detached.union(&bare).copied().collect();
+        let vertices: BTreeSet<_> = detached.union(&bare).copied().collect();
+        let nodes = vertices.iter().copied().map(Owner::Node);
         let (graph, facts) = known.parts();
         let (beside, read) = try_join(
             facts.edges(graph, &vertices, Along::Either, &every),
-            facts.look(graph, facts.unindexed(&vertices)),
+            facts.look(graph, facts.unindexed(nodes)),
         )
         .await?;
         known.facts_mut().learn(read)?;
@@ -461,7 +482,7 @@ impl Doomed {
         if !bare.iter().flat_map(of).all(|edge| edges.contains(&edge)) {
             return Err(Fault::HasEdges.into());
         }
-        know(known, &edges).await?;
+        know(known, edges.iter().copied().map(Owner::Edge)).await?;
         for edge in &edges {
             known.facts_mut().remove_edge(*edge);
         }
@@ -473,13 +494,13 @@ impl Doomed {
     }
 }
 
-/// Has `known` know all of `edges` that is to be known when they are gone.
+/// Has `known` know all of `owners` that is to be known when they are gone.
 async fn know<G: Graph>(
     known: &mut Known<'_, G>,
-    edges: &BTreeSet<Edge>,
+    owners: impl IntoIterator<Item = Owner>,
 ) -> Result<(), Broken<G::Error>> {
     let (graph, facts) = known.parts();
-    let read = facts.look(graph, facts.unindexed_edges(edges)).await?;
+    let read = facts.look(graph, facts.unindexed(owners)).await?;
     known.facts_mut().learn(read)
 }
 
@@ -558,6 +579,33 @@ async fn assign_all<G: Graph>(
 }
 
 impl Rewriting {
+    /// Has `vertex` get the labels of `others`, and those of their properties
+    /// that it lacks. Of several that have one, the first says what it is.
+    fn inheriting(
+        sight: &Sight<'_>,
+        vertex: GlobalVertexId,
+        others: &[GlobalVertexId],
+    ) -> Result<Self, Fault> {
+        let mut all = Self::default();
+        for other in others {
+            all.given.extend(sight.labels(*other)?);
+            for (property, value) in sight.properties(Owner::Node(*other))? {
+                let held = all.properties.entry(property);
+                let _first = held.or_insert_with(|| Some(value.to_vec()));
+            }
+        }
+        for (property, _) in sight.properties(Owner::Node(vertex))? {
+            let _other = all.properties.remove(&property);
+        }
+        // What is computed is so of what the vertex comes to have.
+        let labels = sight.labels(vertex)?.iter().chain(&all.given);
+        let labels: BTreeSet<_> = labels.copied().collect();
+        for property in sight.facts().computes(&labels) {
+            let _of_another = all.properties.remove(&property);
+        }
+        Ok(all)
+    }
+
     /// Adds what `rewrite` writes for `row`.
     fn add(&mut self, sight: &Sight<'_>, rewrite: &Rewrite, row: &Row) -> Result<(), Fault> {
         match rewrite {

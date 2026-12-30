@@ -34,7 +34,7 @@ use self::caller::DaemonName;
 use self::mail::{Mail, MailId};
 use self::message::{Delivery, Message};
 use crate::across::Deadline;
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::outcome::{Abort, Interpreted};
 use crate::version::Version;

@@ -1615,11 +1615,14 @@ const GATE: u64 = 1;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use oleaph_raft::rt::AsyncRuntime as _;
     use oleaph_raft::{Error, NodeId};
 
     use super::{
-        Call, Cluster, Command, Faults, Redirect as _, Reply, SimRuntime, WriteBatch, heard, next,
+        Call, Cluster, Command, Ended, Faults, Redirect as _, Reply, ShardId, Shards as _,
+        SimRuntime, Witnesses, WriteBatch, heard, next,
     };
 
     // A fast check, so that a `heal` that does nothing fails here instead
@@ -1634,6 +1637,25 @@ mod tests {
             cluster.heal();
             assert!(!cluster.network.is_cut(one, two), "out");
             assert!(!cluster.network.is_cut(two, one), "in");
+            cluster.shutdown().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_write_given_up_on_is_named_until_one_that_names_it_applied() {
+        SimRuntime::with_seed(3).block_on(async {
+            let cluster = Cluster::start(1, 1, Faults::default()).unwrap();
+            let shard = ShardId::FIRST;
+            let _none = cluster.fast.lock().insert(shard, BTreeSet::new());
+            let named = |write: &Witnesses| write.given_up().clone().into_iter().count();
+            let lost = cluster.fast(shard).unwrap();
+            assert_eq!(named(&lost), 0, "none was lost");
+            cluster.finished(&lost, Ended::GaveUp);
+            let next = cluster.fast(shard).unwrap();
+            let given_up: Vec<_> = next.given_up().clone().into_iter().collect();
+            assert_eq!(given_up, [lost.id().seq()]);
+            cluster.finished(&next, Ended::Applied);
+            assert_eq!(named(&cluster.fast(shard).unwrap()), 0, "told");
             cluster.shutdown().unwrap();
         });
     }

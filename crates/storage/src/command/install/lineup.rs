@@ -192,8 +192,9 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
     use super::{Lineup, Listed, Revision};
+    use crate::command::app::AppName;
     use crate::command::body::{Digest, Writing};
-    use crate::command::install::{AppName, Editions};
+    use crate::command::install::Editions;
 
     #[test]
     fn apps_out_of_order_or_twice_do_not_decode() {

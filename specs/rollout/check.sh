@@ -54,6 +54,9 @@ if runs mutants; then
     "that it fails counts once everybody has it|s/isUnderway\(here\),(\s+becomes\(word.shard, \{ ...here, failing)/isUnderway(here) or here.phase == Through,\$1/"
     "a plan begun again|s/id.turn > here.last.turn/id.turn >= here.last.turn/"
     "a wish for the next step given twice|s/u.step == o.step, becomes/becomes/"
+    "one is everywhere though another shard has yet to give it to everybody|s/(Shards.exclude\(Set\(s\)\).forall\(o =>\s+certified.get\(o\).exists\(l => l.last == here.last) and l.phase == Through\)/\$1)/"
+    "one member is enough to say that it is everywhere|s/enough\(here.everywhere\)/here.everywhere != Set()/"
+    "one that is everywhere goes back|s/isUnderway\(here\) or here.phase == Through,(\s+becomes\(word.shard, \{ ...here, elsewhere)/here.phase != Stopped,\$1/"
   )
   check_mutants "$ledgers" four
 fi
@@ -82,7 +85,7 @@ if runs simulate; then
     --max-samples "$samples" --max-steps "$steps" "$ledgers"
 
   # That one goes back after everybody had it is a scenario: too rare here.
-  for reached in calm:neverThrough hurry:neverStopped; do
+  for reached in calm:neverThrough calm:neverEverywhere hurry:neverStopped; do
     step "simulation of ledgers reaches: not ${reached#*:}"
     if quint run "${backend[@]}" --main four --step "${reached%%:*}" --invariant "${reached#*:}" \
       --max-samples 50000 --max-steps 60 "$ledgers" > /dev/null 2>&1; then
