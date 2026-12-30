@@ -213,6 +213,13 @@ impl Ask {
         self.turn
     }
 
+    /// Whether it is to make a version live, and comes too late now that the
+    /// live version has changed `turn` times: another came first.
+    #[must_use]
+    pub fn is_overtaken(&self, turn: u64) -> bool {
+        self.right == Right::Live && self.turn != turn
+    }
+
     /// By which steps: none, as text, for a version that everybody gets at
     /// once.
     #[must_use]
@@ -276,6 +283,21 @@ mod tests {
         let audiences: std::collections::BTreeSet<String> =
             asks.iter().map(Ask::audience).collect();
         assert_eq!(audiences.len(), asks.len());
+    }
+
+    #[test]
+    fn only_a_version_to_make_live_is_overtaken() {
+        let of = |right| {
+            Ask::new(
+                PublisherId::new([1; 16]),
+                right,
+                Contents::new([3; 32], [4; 32]),
+                7,
+            )
+        };
+        assert!(of(Right::Live).is_overtaken(8), "another came first");
+        assert!(!of(Right::Live).is_overtaken(7), "none did");
+        assert!(!of(Right::Candidate).is_overtaken(8), "it waits anyway");
     }
 
     #[test]
