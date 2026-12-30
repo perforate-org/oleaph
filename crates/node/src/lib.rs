@@ -501,6 +501,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if let Some(most) = settings.unanswered() {
         oleaph_doors::allow_unanswered(most);
     }
+    settings.proxies().clone().stand_here();
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
