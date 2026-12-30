@@ -51,3 +51,30 @@ async fn settling(statements: Weak<Statements>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use oleaph_logs::{Limits, Logs};
+
+    use super::{EVERY, STATEMENTS, open, settle};
+
+    #[tokio::test(start_paused = true)]
+    async fn what_was_counted_is_written_down_each_minute_until_it_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Arc::new(Logs::open(dir.path(), Limits::default()).unwrap());
+        let statements = open(dir.path(), &logs).unwrap();
+        let mut task = settle(&statements);
+        let written = || {
+            let files = std::fs::read_dir(dir.path().join(STATEMENTS.join("/")));
+            files.unwrap().count()
+        };
+        tokio::time::sleep(EVERY / 2).await;
+        assert_eq!(written(), 0);
+        tokio::time::sleep(EVERY).await;
+        assert!(written() > 0);
+        drop(statements);
+        task.join_next().await.unwrap().unwrap();
+    }
+}
