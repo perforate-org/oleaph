@@ -1,5 +1,7 @@
 //! The scenarios of `specs/rollout/ledgers.qnt`, on a ledger.
 
+use oleaph_changes::Entry;
+use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_rollout::Elsewhere;
 use oleaph_shard::Applied;
@@ -8,7 +10,7 @@ use oleaph_storage::{Command, Debut, Manifest, Outcome, Packed};
 use super::super::super::super::fixture::{ANEW, FOR_GOOD, controlled, shop};
 use super::*;
 use crate::committee::Endorsement;
-use crate::fixture::{DOMAIN, Tick, committee, ingress, key, order, vouchers};
+use crate::fixture::{DOMAIN, Tick, caller, committee, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::replica::ledger::{Ledger, Settled};
 use crate::view::Time;
@@ -152,6 +154,24 @@ impl Space {
         self.rollout()?.compared(&[other.rollout()])
     }
 
+    /// What it tells of the app's versions since `NEXT` and `OTHER` were kept to
+    /// try, the newest first, without the times.
+    fn told(&self) -> Vec<String> {
+        let history = self.ledger.apps().publishing().history(&shop());
+        let whom = format!(" {}", Principal::of(&caller().verifying_key()));
+        let entries = history.iter().map(|entry| {
+            let (change, version) = (entry.change(), entry.version());
+            let known = [LIVE, NEXT, OTHER, ANEW].into_iter();
+            let mut known = known.filter(|body| Edition::of(digest(body)) == version);
+            let body = String::from_utf8_lossy(known.next().unwrap()).into_owned();
+            let by = entry.by().to_string().replace(&whom, "");
+            format!("{change} {body} {by}")
+        });
+        let mut told: Vec<_> = entries.collect();
+        told.truncate(told.len().checked_sub(3).unwrap());
+        told
+    }
+
     fn phase(&self) -> Phase {
         self.rollout().unwrap().phase().clone()
     }
@@ -196,6 +216,10 @@ fn signed(member: u64, signer: u64, report: &[u8]) -> Vec<u8> {
 
 //= docs/apps.md#in-a-bft-space
 //# A shard takes a step, or goes back, once `f + 1` of its members say so.
+//= docs/apps.md#see-who-published-what
+//# There, what a version did by itself says
+//# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
+//# many people, and `elsewhere` when another shard had stopped it.
 #[test]
 fn a_version_goes_on_once_its_time_is_over_and_enough_members_say_so() {
     let mut space = Space::new();
@@ -232,10 +256,23 @@ fn a_version_goes_on_once_its_time_is_over_and_enough_members_say_so() {
     assert_eq!(space.phase(), Phase::Through);
     assert!(space.runs(NEXT));
     assert_eq!(space.editions().before(), [digest(LIVE)]);
+    let told = [
+        "100% next committee onward",
+        "50% next committee onward",
+        "5% next controller",
+    ];
+    assert_eq!(space.told(), told);
+    let history = space.ledger.apps().publishing().history(&shop());
+    let times: Vec<_> = history.iter().map(Entry::at).take(3).collect();
+    assert_eq!(times, [32, 12, 1]);
 }
 
 //= docs/apps.md#in-a-bft-space
 //# A shard takes a step, or goes back, once `f + 1` of its members say so.
+//= docs/apps.md#see-who-published-what
+//# There, what a version did by itself says
+//# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
+//# many people, and `elsewhere` when another shard had stopped it.
 #[test]
 fn a_version_that_enough_members_say_fails_goes_to_nobody() {
     let mut space = Space::new();
@@ -255,12 +292,18 @@ fn a_version_that_enough_members_say_fails_goes_to_nobody() {
     let late = space.reports(2, Finding::Stopped);
     assert!(matches!(late, Settled::Disallowed(_)), "{late:?}");
     space.refuses(begin(1, NEXT));
+    let told = ["stopped next committee failing", "5% next controller"];
+    assert_eq!(space.told(), told);
     space.begins(2);
     assert_eq!(space.step(), Some(0), "a later turn is another");
 }
 
 //= docs/apps.md#in-a-bft-space
 //# also those that gave the version to everybody already
+//= docs/apps.md#see-who-published-what
+//# There, what a version did by itself says
+//# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
+//# many people, and `elsewhere` when another shard had stopped it.
 #[test]
 fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     let through = || {
@@ -278,6 +321,13 @@ fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     space.agrees(Finding::Stopped);
     assert_eq!(space.phase(), Phase::Stopped);
     assert!(space.runs(LIVE));
+    let told = [
+        "stopped next committee elsewhere",
+        "100% next controller",
+        "50% next controller",
+        "5% next controller",
+    ];
+    assert_eq!(space.told(), told);
 
     let mut switched = through();
     let app = shop();
@@ -287,6 +337,7 @@ fn one_that_everybody_has_goes_back_only_for_what_another_shard_did() {
     switched.agrees(Finding::Stopped);
     assert_eq!(switched.phase(), Phase::Stopped);
     assert!(switched.runs(OTHER), "a controller chose it since");
+    assert_eq!(switched.told()[0], "switched other controller");
 }
 
 //= docs/apps.md#in-a-bft-space
@@ -315,7 +366,9 @@ fn an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it() {
     assert!(!knows(&space, 3, Finding::Everywhere));
     assert_eq!(space.reports(2, Finding::Everywhere), Settled::Reported);
     assert_eq!(space.ledger.errand(&committee()), Some(Deadline::ZERO));
+    let told = space.told();
     space.passes(0);
+    assert_eq!(space.told(), told, "nobody gets another version");
     assert_eq!(space.writes(), second);
     assert!(space.runs(ANEW));
     assert_eq!(space.ledger.errand(&committee()), None, "it is done");
@@ -388,6 +441,7 @@ fn a_controller_moves_holds_and_stops_the_one_it_names() {
     space.refuses(Steer::Next { turn: 2, nth: 0 });
     space.refuses(Steer::Stop(2));
     space.steers(Steer::Hold(1));
+    space.steers(Steer::Hold(1));
     space.passes(10);
     space.agrees(Finding::Onward(0));
     assert_eq!(space.step(), Some(0), "held");
@@ -406,6 +460,14 @@ fn a_controller_moves_holds_and_stops_the_one_it_names() {
     ] {
         space.refuses(steer);
     }
+    let told = [
+        "stopped next controller",
+        "50% next committee onward",
+        "resumed next controller",
+        "held next controller",
+        "5% next controller",
+    ];
+    assert_eq!(space.told(), told, "each once, and none that was refused");
 }
 
 #[test]
@@ -474,6 +536,12 @@ fn shards_go_back_to_the_same_version_after_the_next_one() {
         space.steers(Steer::Stop(2));
         assert!(space.runs(LIVE));
     }
+    let [first, second] = spaces.map(|space| space.told());
+    let next = ["stopped other controller", "5% other controller"];
+    assert_eq!(first[..2], next);
+    assert_eq!(second[..2], next);
+    assert_eq!(first[2], "switched live controller", "it went back first");
+    assert_eq!(second[2], "50% next controller");
 }
 
 #[test]

@@ -503,6 +503,10 @@ target = "docs/apps.md#see-who-published-what"
 quote = "The shards of a `bft` space keep the last 32 themselves."
 
 [[spec]]
+target = "docs/apps.md#see-who-published-what"
+quote = "There, what a version did by itself says `committee` and what the members found: `onward` for the next step, `failing` when it failed too many people, and `elsewhere` when another shard had stopped it."
+
+[[spec]]
 target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
 quote = "Each may ask while some of the fuel is left."
 
