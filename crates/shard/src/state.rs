@@ -17,8 +17,8 @@ use oleaph_graph::{
 use oleaph_storage::group::{beside, holds_partition, partitions};
 use oleaph_storage::{
     Abort, Adopted, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing,
-    Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes,
-    Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
+    Gathered, Gathering, Gathers, Hand, Handing, Housing, InMemory, Interpreted, Keys, KvStateOn,
+    Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
     PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span, Spans,
     Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
     WriteBatch, Writers,
@@ -1433,9 +1433,8 @@ impl<M: Keys> ShardStateOn<M> {
         self.kv.restrata(layering)
     }
 
-    /// How many bytes of keys it holds in memory: see
-    /// [`KvStateOn::in_memory`].
-    pub fn in_memory(&self) -> u64
+    /// How many bytes it holds in memory: see [`KvStateOn::in_memory`].
+    pub fn in_memory(&self) -> InMemory
     where
         M: Stratified,
     {

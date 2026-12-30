@@ -39,11 +39,11 @@ pub use self::lanes::Notes;
 use self::locks::Locks;
 pub use self::medium::{
     Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
-    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,
-    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging,
-    Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh, Refreshed,
-    Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified,
-    Sure, Swept, Unshown, Versions, Written,
+    Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, InMemory,
+    Keeping, KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged,
+    Merging, Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh,
+    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange,
+    Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
