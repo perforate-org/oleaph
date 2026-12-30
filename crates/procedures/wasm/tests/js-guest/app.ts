@@ -78,6 +78,8 @@ app.get("/print", (c) => {
   console.log("out", { of: 1 });
   console.warn("two\nlines");
   console.error("err");
+  console.debug("%s has %d", "ann", 5);
+  console.log({ user: { id: 5 }, left: 0 });
   return c.text("printed");
 });
 app.get("/empty", (c) => c.body(null, 204));

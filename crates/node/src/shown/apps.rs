@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 
 use oleaph_jobs::{Origin, Publisher};
-use oleaph_meta::{Author, Change, Enrolment, Entry, History, Publishers, Registry};
+use oleaph_meta::{Author, Enrolment, Entry, History, Publishers, Registry, Rollout};
 use oleaph_net::Replica;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Digest, Edition};
 use serde::Serialize;
+
+use super::steering::{Failed, Way};
 
 /// The apps of a space, by name.
 pub(super) type Apps = BTreeMap<String, App>;
@@ -21,6 +23,9 @@ pub struct App {
     before: Vec<String>,
     /// Those that are kept to be tried.
     tried: Vec<String>,
+    /// How far the version is that some people get before everybody does, if
+    /// one is on its way. It is none of the others.
+    rollout: Option<Way>,
     publishers: Vec<Jobs>,
     /// The changes of its versions, the newest first.
     history: Vec<Changed>,
@@ -40,7 +45,9 @@ struct Jobs {
 struct Changed {
     /// When, in milliseconds since the Unix epoch.
     at: u64,
-    change: &'static str,
+    /// What was done with the version, as [`Change`](oleaph_meta::Change) is
+    /// spelled.
+    change: String,
     version: String,
     by: By,
 }
@@ -58,6 +65,10 @@ enum By {
         #[serde(flatten)]
         origin: Origin,
     },
+    /// Nobody: a version on its way moved by itself, when so many were failed.
+    Rollout {
+        failed: Failed,
+    },
 }
 
 impl Jobs {
@@ -74,11 +85,7 @@ impl From<&Entry> for Changed {
     fn from(entry: &Entry) -> Self {
         Self {
             at: entry.at().saturating_mul(1000),
-            change: match entry.change() {
-                Change::Live => "live",
-                Change::Tried => "tried",
-                Change::Switched | _ => "switched",
-            },
+            change: entry.change().to_string(),
             version: entry.version().to_string(),
             by: match entry.by() {
                 Author::Controller(principal) => By::Controller {
@@ -87,6 +94,9 @@ impl From<&Entry> for Changed {
                 Author::Publisher(id, origin) => By::Publisher {
                     id: id.to_string(),
                     origin: origin.clone(),
+                },
+                Author::Rollout(tally) => By::Rollout {
+                    failed: (*tally).into(),
                 },
                 Author::Operator | _ => By::Operator,
             },
@@ -112,6 +122,8 @@ pub(super) fn seen(meta: &Replica, space: u64) -> Option<Apps> {
             app.live = Some(Edition::of(editions.live()).to_string());
             app.before = named(editions.before());
             app.tried = named(editions.tried());
+            let rollout = Rollout::read(state.kv(), (space, name), editions).ok()?;
+            app.rollout = rollout.as_ref().map(Way::from);
             app.history = told(&History::read(state.kv(), space, name).ok()?);
         }
         for (id, enrolment) in Publishers::read(state.kv(), space).ok()?.iter() {

@@ -143,6 +143,23 @@
 //! let hits = handling().search(&notes(), "green tea", &theirs, 20)?;
 //! ```
 //!
+//! # Logs
+//!
+//! What a call says through the crate [`log`] is kept on the nodes that ran
+//! it, at the level it was said at, for `oleaph logs` and the console. With
+//! values beside the message the line is JSON, to be searched by them
+//! (`oleaph logs shop --where user=5`):
+//!
+//! ```no_run
+//! use oleaph_procedure::log::{debug, warn};
+//!
+//! debug!("asked for the cart");
+//! warn!(user = 5, left = 0; "sold out");
+//! ```
+//!
+//! An app says it from the moment that it has its [`Call`], or first asks for
+//! [`handling`]. What it says at `trace` is not kept.
+//!
 //! # An HTTP handler
 //!
 //! An app may answer HTTP requests instead, with any framework that
@@ -188,7 +205,6 @@
 
 mod area;
 mod call;
-mod caller;
 mod card;
 mod error;
 mod graph;
@@ -221,8 +237,8 @@ pub use area::place::{Placed, Shared};
 pub use area::search::Hit;
 #[cfg(feature = "gql")]
 pub use call::ForCaller;
+pub use call::caller::{Caller, Principal};
 pub use call::{Call, Query, Update, handling};
-pub use caller::{Caller, Principal};
 pub use card::{Card, Kind, RequestLimit};
 pub use error::{Error, Failed, Refusal};
 #[cfg(feature = "gql")]
@@ -240,6 +256,7 @@ pub use kept::set::Set;
 pub use kept::setup::Setup;
 pub use kept::volume::Volume;
 pub use lara_graph::{Direction, EdgeLabel, NodeLabel, Property, Value as GraphValue, ValueKind};
+pub use log;
 pub use oleaph_data::{
     Counter, Key, KeyPart, KeyReader, Malformed, Map, NodeId, Range, Raw, ScopeKey, ScopePart,
     Value,

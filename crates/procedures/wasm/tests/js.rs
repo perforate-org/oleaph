@@ -770,10 +770,12 @@ fn what_a_js_app_says_on_its_console_is_logged() {
         }
     });
     let said = [
-        (Level::Info, "out { of: 1 }"),
-        (Level::Error, "two"),
-        (Level::Error, "lines"),
+        (Level::Info, "out {\"of\":1}"),
+        (Level::Warn, "two"),
+        (Level::Warn, "lines"),
         (Level::Error, "err"),
+        (Level::Debug, "ann has 5"),
+        (Level::Info, r#"{"user":{"id":5},"left":0}"#),
     ];
     assert_eq!(told, said.map(|(level, text)| (level, text.to_owned())));
 }

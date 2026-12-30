@@ -16,7 +16,7 @@ use wasmtime::{Engine, Module};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
-use crate::host::{Host, Procedures, ProceduresPre};
+use crate::host::{Host, Procedures, ProceduresPre, charge_log};
 use crate::web::{self, Visitor};
 use cache::Named;
 use carried::Carried;
@@ -164,8 +164,12 @@ impl Linkers {
         let mut procedures = Linker::new(engine);
         // Adding the world's imports to an empty linker defines each once.
         let defined =
-            Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut procedures, |host| host);
-        debug_assert!(defined.is_ok(), "the world's imports are defined once");
+            Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut procedures, |host| host)
+                .and_then(|()| charge_log(&mut procedures));
+        debug_assert!(
+            defined.is_ok(),
+            "the world's imports are defined once, then the log again"
+        );
         Self {
             procedures,
             visitors: web::linker(engine),

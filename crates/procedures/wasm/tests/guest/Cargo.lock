@@ -107,6 +107,7 @@ name = "oleaph-procedure"
 version = "0.0.1"
 dependencies = [
  "lara-graph",
+ "log",
  "oleaph-data",
  "oleaph-paths",
  "thiserror",
