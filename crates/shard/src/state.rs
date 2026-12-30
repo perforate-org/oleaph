@@ -14,7 +14,7 @@ use oleaph_graph::{
     Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
     Partitions, Past, Removal, StoredError, Vgp,
 };
-use oleaph_storage::group::{Slot, Slots, holds_partition};
+use oleaph_storage::group::{beside, holds_partition, partitions};
 use oleaph_storage::{
     Abort, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing, Gathered,
     Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes, Layering,
@@ -104,9 +104,8 @@ impl Work {
 
 /// The partitions that go with the keys of `span`.
 fn partitions_in(span: &Span) -> impl Iterator<Item = Vgp> + use<> {
-    let slots = Slots::of(span);
-    let numbers = slots.map(|slots| slots.first().get()..=slots.last().get());
-    numbers.into_iter().flatten().map(Vgp::new)
+    let held = partitions(span).map(|vgps| vgps.start().get()..=vgps.end().get());
+    held.into_iter().flatten().map(Vgp::new)
 }
 
 /// Why a split did not apply.
@@ -829,8 +828,7 @@ impl<M: Keys> ShardStateOn<M> {
         let shut = change
             .vgps()
             .chain(beyond)
-            .filter_map(|vgp| Slot::new(vgp.get()))
-            .find_map(|slot| self.kv.shuts(&slot.start()));
+            .find_map(|vgp| self.kv.shuts(&beside(vgp)));
         shut.or_else(|| self.kv.blocks_addition(change))
             .or_else(|| {
                 let changes = EdgeIntents::of(change);
@@ -973,16 +971,16 @@ impl<M: Keys> ShardStateOn<M> {
         }
         self.graph.turn_back();
         let kv = self.kv.split_off(split.at(), into)?;
-        // A partition goes with the half its slot's keys begin in.
+        // A partition goes with the half that has the keys beside it.
         let (graph, past) = halves
             .right()
             .keys()
             .iter()
-            .find_map(|span| Slots::of(&span))
+            .find_map(|span| partitions(&span))
             .map_or_else(
                 || (Partitions::default(), Past::since(kv.version().get())),
-                |slots| {
-                    let first = Vgp::new(slots.first().get());
+                |vgps| {
+                    let first = *vgps.start();
                     (self.graph.split_off(first), self.past.split_off(first))
                 },
             );

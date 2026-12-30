@@ -7,7 +7,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::ops::RangeInclusive;
 use std::sync::Arc;
 #[cfg(feature = "bft")]
 use std::sync::atomic::AtomicUsize;
@@ -17,14 +16,12 @@ use std::time::Duration;
 #[cfg(feature = "bft")]
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
-use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
-use oleaph_storage::group::Slots;
-use oleaph_storage::{Allowance, AppName, Deadline, Editions, Searchable, Span, TxnId};
+use oleaph_storage::{Abort, Allowance, AppName, Deadline, Editions, Searchable, Settling, TxnId};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -47,6 +44,7 @@ use crate::proved::{self, Provers};
 use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
+use crate::shards::meets::Meets;
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
@@ -118,6 +116,8 @@ pub struct Client<R, T> {
     judged: AtomicU64,
     /// The shards it has yet to tell of transactions it committed.
     untold: Untold,
+    /// When a call of this client was last outrun by another.
+    meets: Meets,
     /// Which writes to Byzantine fault tolerant shards this client signs,
     /// and as whom.
     #[cfg(feature = "bft")]
@@ -386,6 +386,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             fasts: Fasts::of(origin),
             judged: AtomicU64::new(0),
             untold: Untold::new(T::apart),
+            meets: Meets::default(),
             #[cfg(feature = "bft")]
             signs: Signs::Nothing,
             #[cfg(feature = "bft")]
@@ -1707,18 +1708,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         Some(known.maps.get(&space)?.locate(key).id())
     }
 
-    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        let Some(map) = self.known.lock().maps.get(&space).cloned() else {
-            return Vec::new();
-        };
-        let run = |(part, shard): (Span, &Shard)| {
-            let slots = Slots::of(&part)?;
-            let [first, last] = [slots.first(), slots.last()].map(|slot| Vgp::new(slot.get()));
-            Some((first..=last, shard.id()))
-        };
-        map.parts(&Span::FULL).filter_map(run).collect()
-    }
-
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).clone())
@@ -1788,6 +1777,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn untold(&self) -> Option<&Untold> {
         Some(&self.untold)
+    }
+
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        self.meets.settling(self.now(), refused)
     }
 
     fn next_txn(&self) -> TxnId {

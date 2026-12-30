@@ -21,14 +21,14 @@ use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Refusal,
+    GlobalVertexId, Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Mailed, Order, Outcome, Parcel, Script, Settling, Shown, Span,
-    Stamp, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Mailed, Order, Outcome, Parcel, Script, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -58,6 +58,8 @@ pub enum Next {
     Keep,
     /// Gives it this value.
     Put(Vec<u8>),
+    /// Gives it this value, and another key of its shard one of its own.
+    PutWith(Vec<u8>, KeyValue),
     /// Removes it.
     Delete,
 }
@@ -756,7 +758,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when the vertex's partition names no slot, and as
+    /// [`Error::Failed`] when the vertex's partition is none that may be, and as
     /// [`Direct::range`].
     pub async fn read_graph<A: Ask>(
         self,
@@ -1086,7 +1088,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when a partition names no slot, and as
+    /// [`Error::Failed`] when a partition is none that may be, and as
     /// [`Direct::write`].
     pub async fn change_graph(self, space: SpaceId, change: Change) -> Result<GraphAnswer, Error> {
         let starts = change
@@ -1095,7 +1097,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut pauses = pauses();
         loop {
-            let on = self.one_shard(space, starts.iter().map(<[u8; 3]>::as_slice))?;
+            let on = self.one_shard(space, starts.iter().map(<[u8; 6]>::as_slice))?;
             let error = if let Some(shard) = on {
                 let command = Command::Graph(change.clone());
                 match self.propose(shard, command, graphed).await {
@@ -1195,7 +1197,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let (shard, place) = basis::placing::place(self.shards, space, neighbors, anywhere)?;
+            let drawn = (anywhere, Opening::One);
+            let (shard, place) = basis::placing::place(self.shards, space, neighbors, drawn)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
             let error = match self.propose(shard, command, graphed).await {
@@ -1453,7 +1456,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
-        let mut settling = Settling::default();
+        let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
             let coordinator = Coordinator::new(self.shards);
@@ -1475,7 +1478,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     }
                 }
                 Ok(Ok((_, Ending::Refused(abort)))) => {
-                    settling = settling.after(&abort);
+                    settling = self.shards.settling(Some((settling, &abort)));
                     outrun(abort)?
                 }
                 // What stopped it may be what it did itself, as it was
@@ -1545,6 +1548,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match next {
                 Next::Keep => return Ok(answer),
                 Next::Put(value) => draft.put(key, value),
+                Next::PutWith(value, (other, beside)) => {
+                    draft.put(key, value);
+                    draft.put(other, beside);
+                }
                 Next::Delete => draft.delete(key),
             }
             let Finished::Writes(transaction) = draft.finish() else {

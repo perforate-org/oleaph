@@ -2,6 +2,7 @@
 //! is, and a way to the leader of each.
 
 pub(crate) mod limits;
+pub(crate) mod meets;
 pub(crate) mod pauses;
 pub(crate) mod reach;
 pub(crate) mod time;
@@ -20,10 +21,10 @@ use oleaph_graph::Vgp;
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::{beside, partitions};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Span, TxnId, Unsettled,
-    Version,
+    Abort, Allowance, AppName, Deadline, Editions, End, Outcome, Searchable, Settling, Span, TxnId,
+    Unsettled, Version,
 };
 
 use self::untold::Untold;
@@ -38,20 +39,15 @@ pub trait Shards: Sync {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId>;
 
     /// The graph partitions of `space`, each run of them with the
-    /// shard that holds it, ascending, as [`Shards::locate`] finds them:
+    /// shard that holds it, ascending, as [`Shards::parts`] finds them:
     /// empty when this client knows no shards of the space.
     fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        let slots = (0..Slot::COUNT).filter_map(Slot::new);
-        let held = slots.filter_map(|slot| Some((slot, self.locate(space, &slot.start())?)));
-        let mut runs: Vec<(RangeInclusive<Vgp>, ShardId)> = Vec::new();
-        for (slot, shard) in held {
-            let vgp = Vgp::new(slot.get());
-            match runs.last_mut() {
-                Some((run, holder)) if *holder == shard => *run = *run.start()..=vgp,
-                Some(_) | None => runs.push((vgp..=vgp, shard)),
-            }
-        }
-        runs
+        let end = End::Before(beside(Vgp::PAST).to_vec());
+        let all = Span::new(beside(Vgp::FIRST), end);
+        let parts = all.map(|all| self.parts(space, &all));
+        let runs = parts.into_iter().flatten();
+        runs.filter_map(|(part, shard)| Some((partitions(&part)?, shard)))
+            .collect()
     }
 
     /// The shard [`Shards::locate`] names, with the keys it holds, as far
@@ -183,6 +179,13 @@ pub trait Shards: Sync {
         None
     }
 
+    /// Where the vertices go that a run of a call adds: the first, or one
+    /// after another was `refused`, by how that one's went and why it was. A
+    /// client spreads them for a while once one was outrun.
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        Settling::after(refused)
+    }
+
     /// The shards as what runs apart from the caller, and may outlive it,
     /// reaches them: `None` unless they are shared (an [`Arc`]).
     fn shared(&self) -> Option<impl Shards + Send + 'static> {
@@ -202,10 +205,6 @@ pub trait Shards: Sync {
 impl<S: Shards + Send + 'static> Shards for Arc<S> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         S::locate(self, space, key)
-    }
-
-    fn partitions(&self, space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-        S::partitions(self, space)
     }
 
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
@@ -286,6 +285,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn untold(&self) -> Option<&Untold> {
         S::untold(self)
+    }
+
+    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
+        S::settling(self, refused)
     }
 
     fn shared(&self) -> Option<impl Shards + Send + 'static> {
@@ -518,17 +521,15 @@ impl Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::ops::RangeInclusive;
     use std::sync::Arc;
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
     use oleaph_consensus::{FastId, NodeId};
-    use oleaph_graph::Vgp;
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Deadline, Stale, TxnId, Version};
+    use oleaph_storage::{Abort, Deadline, Settling, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
     use super::untold::Untold;
@@ -569,11 +570,6 @@ mod tests {
         fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
             self.note("locate");
             Some(ShardId::new(3))
-        }
-
-        fn partitions(&self, _space: SpaceId) -> Vec<(RangeInclusive<Vgp>, ShardId)> {
-            self.note("partitions");
-            vec![(Vgp::new(1)..=Vgp::new(2), ShardId::new(3))]
         }
 
         fn located(&self, space: SpaceId, _key: &[u8]) -> Option<Shard> {
@@ -649,6 +645,11 @@ mod tests {
             self.note("untold");
             Some(&self.1)
         }
+
+        fn settling(&self, _refused: Option<(Settling, &Abort)>) -> Settling {
+            self.note("settling");
+            Settling::Apart
+        }
     }
 
     #[test]
@@ -657,7 +658,6 @@ mod tests {
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
         let call = || Call::Latest(Vec::new());
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
-        assert_eq!(noted.partitions(space).len(), 1);
         let located = noted.located(space, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));
         assert_eq!(noted.assurance(space), Some(Assurance::Cft));
@@ -683,13 +683,13 @@ mod tests {
         assert_eq!(said, Some(Some(Reply::NoReplica)));
         noted.finished(&witnesses(), Ended::Applied);
         assert!(noted.untold().is_some());
+        assert_eq!(noted.settling(None), Settling::Apart);
         let told = noted.shared().map(|shards| shards.now());
         assert_eq!(told, Some(Deadline::from_millis(100)));
         assert_eq!(
             *noted.0.lock(),
             [
                 "locate",
-                "partitions",
                 "located",
                 "assurance",
                 "refresh",
@@ -705,6 +705,7 @@ mod tests {
                 "ask_one",
                 "finished",
                 "untold",
+                "settling",
                 "now",
             ]
         );

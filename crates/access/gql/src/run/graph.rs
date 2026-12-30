@@ -224,7 +224,7 @@ pub struct Listing {
 pub struct Page {
     /// The partition.
     pub partition: Vgp,
-    /// Where they lie, all of it in the partition's slot.
+    /// Where they lie, all of it beside the partition.
     pub stretch: Stretch,
     /// From which end on.
     pub order: Order,

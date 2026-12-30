@@ -368,7 +368,7 @@ caa26504f8a2df00 crates/node/src/chores/balance/homes/plan/tests.rs a_shard_move
 3f052d4ea2922f95 crates/node/src/chores/balance/homes/plan/tests.rs voters_stand_in_as_many_data_centers_as_they_can
 244d359ee3221801 crates/node/src/chores/balance/homes/roll.rs a_node_is_lost_once_it_is_silent_for_long_or_drained
 f0eeb8fbf51c1fc3 crates/node/src/chores/balance/homes/tests.rs a_round_tells_its_pace_and_how_many_shards_are_stuck
-7d3530a5e84ab7e6 crates/node/src/chores/index.rs what_tells_of_the_graph_is_not_indexed
+9b8cfc17d3b12e2f crates/node/src/chores/index.rs what_tells_of_the_graph_is_not_indexed
 865583958ce948b4 crates/node/src/chores/outcall/shared.rs a_plain_response_keeps_the_kind_of_its_body_and_no_other_header
 13982716d119c88d crates/node/src/client.rs a_balance_says_when_what_nobody_pays_for_is_erased
 940d728e7272a731 crates/node/src/client/doors/certified.rs a_certificate_of_no_use_is_told_once
@@ -417,7 +417,7 @@ d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_dep
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
-af36348be424c3a1 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
+a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is_a_keeper_until_it_is_dismissed
 2c4e8b9c5c90d316 crates/node/tests/console/objects/kept.rs a_bucket_comes_back_from_its_copies_once_its_cluster_is_gone
@@ -621,7 +621,7 @@ a7c5c519050473c9 specs/founding/founding.qnt oneFirst
 35698fef26014979 specs/grants/edits.qnt once
 b8f30420bd996cfa specs/grants/edits.qnt permitted
 0e1d4b472a664ec4 specs/grants/grants.qnt asTheyMaySee
-6a67e863e60c2c84 specs/indexes/indexes.qnt asIfEveryVertexWereRead
+aa40650c677097e8 specs/indexes/indexes.qnt asIfEveryVertexWereRead
 4a11d1eb61262629 specs/indexes/indexes.qnt oneEach
 1529bf29f4169c96 specs/keeping/keeping.qnt current
 b144990e8e783ce3 specs/keeping/keeping.qnt lasting
@@ -659,7 +659,7 @@ f7e146c42cc5de5a specs/rollout/ledgers.qnt lasting
 b0f54c7e40722853 specs/settle/settle.qnt helped
 3d69fdb5004a9871 specs/snapshot/snapshot.qnt restores
 e4f5abf3d9f62275 specs/tables/tables.qnt eachKeepsToIt
-8606b1327ff87d6d specs/tables/tables.qnt noneIsLeft
+ee294fc5d83807ba specs/tables/tables.qnt noneIsLeft
 08ac8f525852cede specs/tenants/tenants.qnt alone
 5c77f1ad8b84b196 specs/tenants/tenants.qnt asOwnersAsked
 f2ed48f1b7aacfc0 specs/tenants/tenants.qnt credited

@@ -107,7 +107,7 @@ fn a_graph_is_written_and_read_in_gql() {
 
 /// How many records of edges lie beside the nodes, on both shards.
 async fn records(cluster: &Cluster) -> usize {
-    let of_edge = |key: &[u8]| matches!(key, [0xFF, _, _, 0, 0, b'E', ..]);
+    let of_edge = |key: &[u8]| matches!(key, [0xFF, 0xFE, _, _, _, _, b'E', ..]);
     let mut count = 0;
     for (start, end) in [
         (Vec::new(), End::Before(slot(MIDDLE))),
