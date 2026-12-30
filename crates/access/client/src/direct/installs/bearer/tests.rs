@@ -35,7 +35,10 @@ struct Held {
     /// The pass that a version comes by, if one does.
     pass: Option<Pass>,
     part: Option<Packed>,
-    kept: Editions,
+    /// The versions of the app, if it has it.
+    kept: Option<Editions>,
+    /// What it has of the app's data in a format of before.
+    left: Left,
 }
 
 /// Shards of four members each.
@@ -46,8 +49,16 @@ struct Committees {
     distrusts: Option<&'static str>,
     /// Why no version is put in place, if none is.
     outruns: Option<&'static str>,
+    /// What no member answers when it is brought, if there is something.
+    mute: Option<Delivery>,
+    /// Why no version is kept to be tried, if none is.
+    unread: Option<&'static str>,
     /// What the honest members were brought.
     brought: Mutex<Vec<&'static str>>,
+    /// The shard of the app's first key.
+    holder: u64,
+    /// The shards whose honest members were told to put a version in place.
+    told: Mutex<Vec<ShardId>>,
 }
 
 fn before() -> Digest {
@@ -63,7 +74,8 @@ impl Committees {
         let held = Held {
             pass: None,
             part: None,
-            kept: Editions::new(before()),
+            kept: Some(Editions::new(before())),
+            left: Left::Nothing,
         };
         let ids = (1..=shards).map(ShardId::new);
         Self {
@@ -71,7 +83,11 @@ impl Committees {
             lie: None,
             distrusts: None,
             outruns: None,
+            mute: None,
+            unread: None,
             brought: Mutex::default(),
+            holder: 1,
+            told: Mutex::default(),
         }
     }
 
@@ -86,8 +102,12 @@ impl Committees {
         if held.part.is_none() {
             return Noted::Refused("a part is missing".to_owned());
         }
-        held.pass = None;
-        held.kept.take(body(), debut);
+        if debut == Debut::Trial {
+            held.pass = None;
+        }
+        if let Some(kept) = held.kept.as_mut() {
+            kept.take(body(), debut);
+        }
         Noted::Taken
     }
 
@@ -103,6 +123,13 @@ impl Committees {
         };
         let refused = |why: &str| Noted::Refused(why.to_owned());
         let (what, told) = match Delivery::decode(&bytes).unwrap() {
+            Delivery::Token(commission) if *commission == closing() => {
+                if let Some(why) = self.distrusts {
+                    return Noted::Refused(why.to_owned());
+                }
+                held.kept = None;
+                ("end", Noted::Taken)
+            }
             Delivery::Token(commission) => {
                 assert_eq!(commission, Box::new(self::commission()));
                 held.pass = self.distrusts.is_none().then_some(PASS);
@@ -118,6 +145,26 @@ impl Committees {
                 let all = || Self::all(debut(), held);
                 ("version", self.outruns.map_or_else(all, refused))
             }
+            Delivery::Trial(pass) => {
+                assert_eq!(pass, PASS);
+                let keep = || {
+                    // The pass stays, by which it goes live.
+                    let told = Self::all(Debut::Trial, held);
+                    held.pass = Some(pass);
+                    told
+                };
+                ("trial", self.unread.map_or_else(keep, refused))
+            }
+            Delivery::Format(pass) => {
+                assert_eq!(pass, PASS);
+                let went = held.pass.take().is_some();
+                let told = if went {
+                    Noted::Taken
+                } else {
+                    refused("no pass")
+                };
+                ("format", told)
+            }
             other => panic!("{other:?} was brought"),
         };
         self.brought.lock().push(what);
@@ -132,7 +179,7 @@ impl Committees {
 
 impl Shards for Committees {
     fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
-        Some(ShardId::new(1))
+        Some(ShardId::new(self.holder))
     }
 
     fn assurance(&self, _space: SpaceId) -> Option<Assurance> {
@@ -148,8 +195,10 @@ impl Shards for Committees {
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         assert!(matches!(call, Call::Editions(_)), "{call:?}");
-        let kept = self.held.lock()[&shard].kept.clone();
-        Some(Reply::Editions(Box::new(kept), Left::Nothing))
+        let Held { kept, left, .. } = self.held.lock()[&shard].clone();
+        Some(kept.map_or(Reply::Refused(Abort::Uninstalled), |kept| {
+            Reply::Editions(Box::new(kept), left)
+        }))
     }
 
     fn now(&self) -> Deadline {
@@ -186,9 +235,15 @@ impl Shards for Committees {
                 _ => Noted::Taken,
             }));
         }
-        Some(Reply::Noted(
-            self.at(shard, |held| self.answer(held, asked)),
-        ))
+        let mute = self.mute.as_ref().map(|it| it.encode().unwrap());
+        if mute.map(Publishing::Delivery) == Some(asked.clone()) {
+            return None;
+        }
+        let told = self.at(shard, |held| self.answer(held, asked.clone()));
+        if asked == Publishing::Delivery(Delivery::Version(PASS).encode().unwrap()) {
+            self.told.lock().push(shard);
+        }
+        Some(Reply::Noted(told))
     }
 }
 
@@ -203,9 +258,23 @@ fn commission() -> Commission {
     Commission::new("token".to_owned(), None, ask, Manifest::of(BODY).0)
 }
 
+/// The token of a job that closes the pull request that the app is for.
+fn closing() -> Commission {
+    let ask = Ask::new(
+        PublisherId::new([1; 16]),
+        Right::Closing(7),
+        Contents::NONE,
+        0,
+    );
+    Commission::bare("token".to_owned(), None, ask)
+}
+
+fn app() -> AppName {
+    "shop".parse().unwrap()
+}
+
 fn cargo() -> Cargo<'static> {
-    let app = "shop".parse().unwrap();
-    Cargo::new((commission(), PASS), (app, debut()), body())
+    Cargo::new((commission(), PASS), (app(), debut()), body())
 }
 
 fn bring(shards: &Committees, parts: &[Packed]) -> Result<Brought, Error> {
@@ -213,6 +282,13 @@ fn bring(shards: &Committees, parts: &[Packed]) -> Result<Brought, Error> {
     let bringing = cargo().with(parts);
     let brought = bearer.bring(SpaceId::DEFAULT, &bringing).now_or_never();
     brought.expect("nothing to wait for")
+}
+
+fn close(shards: &Committees) -> Result<Brought, Error> {
+    let bearer = Bearer::new(shards);
+    let app = app();
+    let closed = bearer.close(SpaceId::DEFAULT, (closing(), &app));
+    closed.now_or_never().expect("nothing to wait for")
 }
 
 fn parts() -> [Packed; 1] {
@@ -233,10 +309,78 @@ fn a_version_goes_to_every_shard_once_none_lacks_a_part() {
     let count = |what| brought.iter().filter(|it| **it == what).count();
     assert_eq!([count("part"), count("version")], [2, 2], "one to each");
     for held in shards.held.lock().values() {
-        assert_eq!(held.kept.live(), body());
+        assert_eq!(held.kept.as_ref().unwrap().live(), body());
     }
+    let on = |what| brought.iter().rposition(|it| *it == what);
+    let format = brought.iter().position(|it| *it == "format");
+    assert!(on("version") < format, "all run it before one goes on");
+    assert_eq!(count("trial"), 0, "no data of before is left");
+    // Of four, two say it alike of each shard, as one may lie.
+    assert_eq!(count("format"), 4);
     assert_eq!(bring(&shards, &[]), Ok(Brought::InPlace), "again");
-    assert!(shards.brought.lock().is_empty(), "nothing is brought then");
+    let again = std::mem::take(&mut *shards.brought.lock());
+    assert_eq!(
+        again,
+        ["token", "format"].repeat(4),
+        "one may have broken off"
+    );
+}
+
+/// Two shards, of which the second has some of the app's data in a format of
+/// before.
+fn rewriting() -> Committees {
+    let shards = Committees::new(2);
+    shards.at(ShardId::new(2), |held| held.left = Left::Some);
+    shards
+}
+
+#[test]
+fn a_version_is_tried_on_each_shard_first_if_one_may_not_read_the_data() {
+    let shards = rewriting();
+    assert_eq!(bring(&shards, &parts()), Ok(Brought::InPlace));
+    let brought = std::mem::take(&mut *shards.brought.lock());
+    let steps = brought
+        .into_iter()
+        .filter(|it| !["token", "part"].contains(it));
+    let expected = [["trial"; 2], ["version"; 2], ["format"; 2], ["format"; 2]];
+    assert!(steps.eq(expected.concat()));
+}
+
+#[test]
+fn a_version_that_does_not_read_the_data_of_a_shard_runs_on_none() {
+    let shards = Committees {
+        unread: Some("it does not read format 2"),
+        ..rewriting()
+    };
+    let refused = Brought::Refused("it does not read format 2".to_owned());
+    assert_eq!(bring(&shards, &parts()), Ok(refused));
+    assert!(!shards.brought.lock().contains(&"version"), "none runs it");
+}
+
+#[test]
+fn a_shard_whose_members_do_not_answer_may_have_yet_to_go_on() {
+    let shards = Committees {
+        mute: Some(Delivery::Format(PASS)),
+        ..Committees::new(1)
+    };
+    assert_eq!(bring(&shards, &parts()), Err(Error::Uncertain));
+}
+
+#[test]
+fn a_candidate_changes_no_format() {
+    let shards = rewriting();
+    let tried = Cargo {
+        debut: Debut::Trial,
+        ..cargo()
+    };
+    let parts = parts();
+    let bearer = Bearer::new(&shards);
+    let cargo = tried.with(&parts);
+    let brought = bearer.bring(SpaceId::DEFAULT, &cargo);
+    assert_eq!(brought.now_or_never(), Some(Ok(Brought::InPlace)));
+    let taken = std::mem::take(&mut *shards.brought.lock());
+    let is_apart = |it: &&str| ["trial", "format"].contains(it);
+    assert!(!taken.iter().any(is_apart), "{taken:?}");
 }
 
 #[test]
@@ -245,7 +389,8 @@ fn one_member_that_lies_keeps_nothing_back() {
         let shards = Committees::new(1).lying(lie);
         assert_eq!(bring(&shards, &[]), Ok(lacking()), "{lie:?}");
         assert_eq!(bring(&shards, &parts()), Ok(Brought::InPlace), "{lie:?}");
-        assert_eq!(shards.held.lock()[&ShardId::new(1)].kept.live(), body());
+        let kept = shards.at(ShardId::new(1), |held| held.kept.clone());
+        assert_eq!(kept.unwrap().live(), body());
     }
 }
 
@@ -275,6 +420,40 @@ fn a_version_that_no_shard_puts_in_place_is_told_of() {
 }
 
 #[test]
+fn the_shard_that_sets_an_app_up_is_told_of_its_version_first() {
+    let on = |debut, outruns| {
+        let shards = Committees {
+            holder: 2,
+            outruns,
+            ..Committees::new(3)
+        };
+        let cargo = Cargo { debut, ..cargo() };
+        let parts = parts();
+        let cargo = cargo.with(&parts);
+        let bearer = Bearer::new(&shards);
+        let brought = bearer.bring(SpaceId::DEFAULT, &cargo);
+        let brought = brought.now_or_never().expect("nothing to wait for");
+        let mut told: Vec<_> = shards.told.lock().iter().map(|shard| shard.get()).collect();
+        told.dedup();
+        (brought, told)
+    };
+    let everywhere = |told| (Ok(Brought::InPlace), told);
+    assert_eq!(on(Debut::Live, None), everywhere(vec![2, 1, 3]));
+    assert_eq!(
+        on(Debut::Trial, None),
+        everywhere(vec![1, 2, 3]),
+        "no setup"
+    );
+    let failed = "the app's setup failed: no currency";
+    let refused = Ok(Brought::Refused(failed.to_owned()));
+    assert_eq!(
+        on(Debut::Live, Some(failed)),
+        (refused, vec![2]),
+        "no other"
+    );
+}
+
+#[test]
 fn a_space_of_no_shards_takes_nothing() {
     let brought = bring(&Committees::new(0), &parts());
     assert_eq!(brought, Err(Error::Unmapped(SpaceId::DEFAULT)));
@@ -289,22 +468,54 @@ fn a_candidate_is_there_once_it_is_kept() {
         ..cargo()
     };
     let has = || {
-        let has = bearer.has(ShardId::new(1), &tried).now_or_never();
+        let has = bearer
+            .is_at(ShardId::new(1), Goal::Placed(&tried))
+            .now_or_never();
         has.expect("nothing to wait for")
     };
     assert_eq!(has(), Ok(false));
     let keep = |debut| {
         shards.at(ShardId::new(1), |held| {
-            held.kept = Editions::new(before());
-            held.kept.take(body(), debut);
+            let mut kept = Editions::new(before());
+            kept.take(body(), debut);
+            held.kept = Some(kept);
         });
     };
     keep(Debut::Trial);
     assert_eq!(has(), Ok(true));
-    let live = bearer.has(ShardId::new(1), &cargo()).now_or_never();
+    let live = bearer
+        .is_at(ShardId::new(1), Goal::Placed(&cargo()))
+        .now_or_never();
     assert_eq!(live, Some(Ok(false)), "it is not live by that");
     keep(Debut::Live);
     assert_eq!(has(), Ok(true), "more than was asked");
+}
+
+#[test]
+fn every_shard_removes_what_a_token_closes() {
+    for lie in [
+        None,
+        Some(Lie::Whole),
+        Some(Lie::Refused),
+        Some(Lie::Silent),
+    ] {
+        let shards = Committees {
+            lie,
+            ..Committees::new(2)
+        };
+        assert_eq!(close(&shards), Ok(Brought::InPlace), "{lie:?}");
+        assert_eq!(std::mem::take(&mut *shards.brought.lock()), ["end", "end"]);
+        assert_eq!(close(&shards), Ok(Brought::InPlace), "again");
+        assert!(shards.brought.lock().is_empty(), "nothing is brought then");
+    }
+    let refusing = Committees {
+        distrusts: Some("expired"),
+        ..Committees::new(1)
+    };
+    let refused = Brought::Refused("expired".to_owned());
+    assert_eq!(close(&refusing), Ok(refused));
+    let unmapped = Err(Error::Unmapped(SpaceId::DEFAULT));
+    assert_eq!(close(&Committees::new(0)), unmapped);
 }
 
 #[test]

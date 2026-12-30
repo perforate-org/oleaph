@@ -1,5 +1,6 @@
 use std::ops::Bound;
 
+use oleaph_changes::Author;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
@@ -11,7 +12,7 @@ use oleaph_storage::{
 
 use super::bodies::{Module, keep_part, module};
 use super::data::starting::{Came, Started, settle};
-use super::history::{Act, Author};
+use super::history::Act;
 use super::{
     APPS, Apps, JUDGED, ONLY_APPS, SPENT, TEXT, Turned, WRITERS, app_key, app_of, bodies_key,
     fuel_key, grants_key, heap_key, id_of, limits_key, outcalls_key, read_fuel_key, record,

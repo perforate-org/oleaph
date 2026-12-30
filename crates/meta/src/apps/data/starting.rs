@@ -279,6 +279,7 @@ fn failed_key(space: SpaceId, app: &AppName) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use futures_util::FutureExt as _;
+    use oleaph_changes::Author;
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::Transaction as _;
     use oleaph_shard::SpaceId;
@@ -288,7 +289,7 @@ pub(crate) mod tests {
     use super::{Came, Progress, Started, progress, settle};
     use crate::alone::Alone;
     use crate::apps::MOST_TOLD;
-    use crate::apps::history::{Act, Author};
+    use crate::apps::history::Act;
     use crate::apps::tests::{Applying, recording, shop};
     use crate::apps::{Apps, Turned, record_version};
     use crate::nodes::placement::Reported;

@@ -23,7 +23,6 @@ use oleaph_jobs::{Publisher, PublisherId, Right};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, BucketName, KvStateOn, Medium};
 
-use super::data::stand_ins::stand_in;
 use crate::{Result, Space, SpaceName, Unread};
 
 /// The prefix of every publisher's key.
@@ -79,7 +78,7 @@ impl Enrolment {
     #[must_use]
     pub fn app_for(&self, right: Right) -> Option<AppName> {
         match right {
-            Right::PullRequest(number) | Right::Closing(number) => stand_in(&self.app, number),
+            Right::PullRequest(number) | Right::Closing(number) => self.app.stand_in(number),
             Right::Live | Right::Candidate | _ => Some(self.app.clone()),
         }
     }
