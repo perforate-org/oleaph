@@ -151,7 +151,7 @@ impl Merging {
             writing.put(new, held)?;
         }
         writing.cut(bounds.end().map(<[u8]>::to_vec))?;
-        writing.write()?;
+        writing.write(NonZeroUsize::MIN)?;
         self.nursery.sync()?;
         let Writing { fields, plots, .. } = writing;
         Ok(Merged {
@@ -224,24 +224,20 @@ impl Writing<'_> {
         let next = end.clone().unwrap_or_default();
         let bounds = Bounds::new(std::mem::replace(&mut self.start, next), end);
         self.ready.push((bounds, std::mem::take(&mut self.leaves)));
-        if self.ready.len() < oleaph_hands::most().get() {
-            return Ok(());
+        let most = oleaph_hands::most();
+        let room = most.get().checked_sub(self.ready.len());
+        match room.and_then(NonZeroUsize::new) {
+            Some(_) => Ok(()),
+            None => self.write(most),
         }
-        self.write()
     }
 
-    /// Writes the fields that are ready: side by side only where a merge writes
-    /// many, as the threads that share it are the ones the work of a shard's
-    /// heights is split among, and would have that wait for the disk.
-    fn write(&mut self) -> Result<(), FieldError> {
+    /// Writes the fields that are ready in `hands` threads: more than one only
+    /// where a merge writes many, as those threads are the ones the work of a
+    /// shard's heights is split among, and would have that wait for the disk.
+    fn write(&mut self, hands: NonZeroUsize) -> Result<(), FieldError> {
         let nursery = self.nursery;
         let ready = std::mem::take(&mut self.ready);
-        let most = oleaph_hands::most();
-        let hands = if ready.len() < most.get() {
-            NonZeroUsize::MIN
-        } else {
-            most
-        };
         let written = oleaph_hands::split(ready, hands, |(bounds, leaves)| {
             nursery.write(&bounds, &leaves)
         })?;
