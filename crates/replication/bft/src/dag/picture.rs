@@ -8,8 +8,8 @@ use oleaph_crypto::merkle::{Digest, Twig};
 use oleaph_storage::Fielded;
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone};
-use crate::replica::{Haul, Load, Spool, read_leaves, write_leaves};
-use crate::replica::{Larder, States};
+use crate::replica::{Chunks, Larder};
+use crate::replica::{Haul, Load, Spool, Spooled, read_leaves, write_leaves};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
 
@@ -32,8 +32,8 @@ impl Inventory {
     }
 
     /// The name of each part.
-    pub fn parts(&self) -> impl Iterator<Item = &ChunkHash> {
-        self.manifest.chunks().iter().chain(&self.keys)
+    pub fn parts(&self) -> impl Iterator<Item = ChunkHash> + '_ {
+        self.manifest.names().chain(self.keys.iter().copied())
     }
 
     /// Whether `part` is what a part named `name` holds.
@@ -43,7 +43,7 @@ impl Inventory {
             let twig = Twig::over(&read_leaves(part).ok()?, Fielded::named)?;
             Some(twig.hash() == Digest::new(*name.as_bytes()))
         };
-        ChunkHash::of(part) == *name || is_subtree().unwrap_or(false)
+        name.names(part) || is_subtree().unwrap_or(false)
     }
 
     /// Writes its manifest, then the names of the parts of its keys after
@@ -79,6 +79,11 @@ impl Inventory {
     ) -> io::Result<Haul> {
         let chunks = self.manifest.chunks().iter().map(&mut part);
         let framed = Framed::frame(&chunks.collect::<io::Result<Vec<_>>>()?)?;
+        let pages = self.manifest.pages().iter().map(|listed| {
+            let chunk = part(&ChunkHash::listed(listed))?;
+            Ok((*listed, Spooled::Here(chunk)))
+        });
+        let pages = pages.collect::<io::Result<_>>()?;
         let mut spool = Spool::default();
         let keys = self.keys.iter().map(|name| {
             let leaves = read_leaves(&part(name)?);
@@ -86,7 +91,7 @@ impl Inventory {
             Load::taken(leaves?, &mut spool).ok_or_else(Haul::another)
         });
         let keys = keys.collect::<io::Result<_>>()?;
-        Ok(Haul::new(framed, self.manifest.keys(), keys))
+        Ok(Haul::new((framed, pages), self.manifest.keys(), keys))
     }
 }
 
@@ -97,17 +102,17 @@ pub struct Picture {
     time: Time,
     inventory: Inventory,
     /// Where its chunks are.
-    states: States,
+    chunks: Chunks,
     keys: Larder,
 }
 
 impl Picture {
     /// The state kept at the height `height` of time `time`, that
-    /// `manifest` names, whose chunks `states` holds and whose keys `keys`
+    /// `manifest` names, whose chunks `chunks` holds and whose keys `keys`
     /// does.
     pub(super) fn new(
         (height, time): (Height, Time),
-        (manifest, states, keys): (Manifest, States, Larder),
+        (manifest, chunks, keys): (Manifest, Chunks, Larder),
     ) -> Self {
         let twigs = keys.twigs().map(|hash| ChunkHash::new(*hash.as_bytes()));
         let inventory = Inventory {
@@ -118,7 +123,7 @@ impl Picture {
             height,
             time,
             inventory,
-            states,
+            chunks,
             keys,
         }
     }
@@ -148,13 +153,13 @@ impl Picture {
         mut put: impl FnMut(&ChunkHash, &[u8]) -> io::Result<()>,
     ) -> io::Result<Option<Inventory>> {
         for name in self.inventory.parts() {
-            if !lacks(name)? {
+            if !lacks(&name)? {
                 continue;
             }
-            let Some(part) = self.part(name) else {
+            let Some(part) = self.part(&name) else {
                 return Ok(None);
             };
-            put(name, &part)?;
+            put(&name, &part)?;
         }
         Ok(Some(self.inventory.clone()))
     }
@@ -163,7 +168,7 @@ impl Picture {
     fn part(&self, name: &ChunkHash) -> Option<Vec<u8>> {
         let hash = Digest::new(*name.as_bytes());
         let Some(leaves) = self.keys.leaves(hash).ok()? else {
-            return self.states.held(name).ok().flatten();
+            return self.chunks.held(name).ok().flatten();
         };
         let held = Twig::over(&leaves, Fielded::named).is_some_and(|twig| twig.hash() == hash);
         let mut part = Vec::new();
