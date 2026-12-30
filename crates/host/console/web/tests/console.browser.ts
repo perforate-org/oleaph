@@ -1,19 +1,16 @@
 /** The console in a browser, against a node that was built with it. */
 
 import assert from "node:assert/strict";
-import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync } from "node:child_process";
 import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { after, before, test } from "node:test";
 
-import { type Browser, chromium } from "playwright-core";
+import type { Browser } from "playwright-core";
 
-const OLEAPH = join(import.meta.dirname, "../../../../../target/debug/oleaph");
-/** Two apps that the node's own tests run, which are as good as two versions of one. */
-const WASM = join(import.meta.dirname, "../../../../procedures/wasm/tests");
-const CONSOLE = "the console at ";
+import { launch, OLEAPH, run, WASM } from "./running.ts";
+
 
 let dir: string;
 let node: ChildProcess;
@@ -22,20 +19,8 @@ let address: string;
 
 before(async () => {
   dir = await mkdtemp(join(tmpdir(), "oleaph-console-"));
-  const listens = ["--listen", "127.0.0.1:0", "--console", "127.0.0.1:0", "--redis", "127.0.0.1:0"];
-  node = spawn(OLEAPH, ["run", "--id", "1", "--dir", join(dir, "n1"), ...listens, "--found"], {
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  assert(node.stdout);
-  for await (const line of createInterface(node.stdout)) {
-    if (line.startsWith(CONSOLE)) {
-      address = line.slice(CONSOLE.length).replace("127.0.0.1", "localhost");
-      break;
-    }
-  }
-  assert(address, "the node serves a console");
-  const program = process.env["CHROME_BIN"];
-  browser = await chromium.launch(program === undefined ? {} : { executablePath: program });
+  ({ node, address } = await run(join(dir, "n1"), ["--listen", "127.0.0.1:0", "--redis", "127.0.0.1:0"]));
+  browser = await launch();
 });
 
 after(async () => {

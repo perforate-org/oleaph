@@ -1,6 +1,8 @@
 //! Pages and their numbers.
 
 use std::fmt;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use oleaph_cow::Id;
 
@@ -47,6 +49,38 @@ pub(crate) type Bytes = [u8; PAGE];
 
 /// A page that was never written.
 pub(crate) static ZEROS: Bytes = [0; PAGE];
+
+/// A page as it was read: lent by the space that holds it in memory, or
+/// shared with those last read from the files.
+#[derive(Debug, Clone)]
+pub struct Page<'a>(Held<'a>);
+
+#[derive(Debug, Clone)]
+enum Held<'a> {
+    Lent(&'a Bytes),
+    Shared(Arc<Bytes>),
+}
+
+impl<'a> Page<'a> {
+    pub(crate) const fn lent(page: &'a Bytes) -> Self {
+        Self(Held::Lent(page))
+    }
+
+    pub(crate) const fn shared(page: Arc<Bytes>) -> Self {
+        Self(Held::Shared(page))
+    }
+}
+
+impl Deref for Page<'_> {
+    type Target = [u8; PAGE];
+
+    fn deref(&self) -> &Bytes {
+        match &self.0 {
+            Held::Lent(page) => page,
+            Held::Shared(page) => page,
+        }
+    }
+}
 
 /// A page's checksum: CRC-32C of its bytes.
 pub(crate) fn checksum(page: &Bytes) -> u32 {
