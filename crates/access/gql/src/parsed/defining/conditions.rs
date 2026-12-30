@@ -1,18 +1,21 @@
 //! What the rows of a table are declared to meet.
 
 use leaph_sql::Lowered;
-use leaph_sql::schema::{Check, Constraint, Rule, SchemaChange, TableChange as Altered};
+use leaph_sql::schema::{Constraint, Formula, Rule, SchemaChange, TableChange as Altered};
+use oleaph_data::PropertyId;
 
-use super::keys::free;
+use super::free;
 use super::{Schema, name, refused};
 use crate::catalog::Catalog;
+use crate::catalog::index::Index;
 use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
+use crate::catalog::source::Source;
 use crate::catalog::table::alteration::Alteration;
-use crate::catalog::table::condition::{Clause, Condition};
+use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::source::Source;
-use crate::catalog::table::{More, Rows, Table};
+use crate::catalog::table::{Column, More, Rows, Table};
 use crate::parsed::views::{self, by};
 use crate::plan::lower::{self, Refused};
 
@@ -58,7 +61,7 @@ impl<'c> Requiring<'c> {
     }
 
     /// What `check` says, which is to be `called` so.
-    fn one(&self, called: Option<&str>, check: &Check) -> Result<Condition, Refused> {
+    fn one(&self, called: Option<&str>, check: &Formula) -> Result<Condition, Refused> {
         let called = if let Some(called) = called {
             name(called)?
         } else {
@@ -69,31 +72,33 @@ impl<'c> Requiring<'c> {
             let is_taken = |name: &Name| self.taken.contains(name);
             free(&[self.table.as_str(), of, "check"], is_taken)?
         };
-        condition(called, check, self.catalog)
+        Ok(Condition::new(called, clause(check, self.catalog)?))
     }
 }
 
-/// What `check` says, `called` so.
-fn condition(called: Name, check: &Check, catalog: &Catalog) -> Result<Condition, Refused> {
-    let unread = || refused("a condition that GQL has no words for");
-    let says = Source::new(check.condition()).ok_or_else(unread)?;
-    let reads = check.columns().iter().map(|column| {
+/// What `formula` says of a row, by the names in `catalog`.
+pub(super) fn clause(formula: &Formula, catalog: &Catalog) -> Result<Clause, Refused> {
+    let unread = || refused("an expression of columns that GQL has no words for");
+    let says = Source::new(formula.value()).ok_or_else(unread)?;
+    let reads = formula.columns().iter().map(|column| {
         let column = name(column)?;
         let property = catalog.property(&column);
         let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
         Ok((column, property))
     });
     let reads = reads.collect::<Result<_, Refused>>()?;
-    let written = check.written().to_owned();
-    let named = views::read(&alone(&called, &written));
+    let written = formula.written().to_owned();
+    let named = views::read(&format!("SELECT {written}"));
     let named = named.map_err(|_| unread())?;
     let types = views::types(&named).into_iter().collect();
     let clause = Clause::new(says, written, reads).typed(types);
     // One that says when it is, or who asks, would be another each time.
     match lower::clause(&clause) {
-        Err(Refused::Parameter(_)) => Err(refused("a condition of who asks or when")),
+        Err(Refused::Parameter(_)) => Err(refused(
+            "an expression of columns that says who asks or when",
+        )),
         Err(refused) => Err(refused),
-        Ok(_) => Ok(Condition::new(called, clause)),
+        Ok(_) => Ok(clause),
     }
 }
 
@@ -106,10 +111,12 @@ pub(super) fn retyped(
     catalog: &Catalog,
 ) -> Result<Alteration, Refused> {
     let property = alteration.after().property();
+    if alteration.before().kind() == alteration.after().kind() {
+        return Ok(alteration);
+    }
+    is_computed_of(property, (rows, table), catalog)?;
     let mut conditions = table.conditions().iter();
-    if alteration.before().kind() == alteration.after().kind()
-        || !conditions.any(|condition| condition.says().has(property))
-    {
+    if !conditions.any(|condition| condition.says().has(property)) {
         return Ok(alteration);
     }
     let Ok(after) = catalog.alter(rows, &alteration) else {
@@ -118,36 +125,71 @@ pub(super) fn retyped(
     };
     let reads = table.conditions().iter();
     let reads = reads.filter(|condition| condition.says().has(property));
+    let called = after.called(rows);
     let saying = reads.map(|before| {
         let unread = || refused(&format!("a type that {} does not go with", before.name()));
-        let says = again(&after, rows, before).ok_or_else(unread)?;
-        Ok([before.clone(), says])
+        let says = checked(&called, before.says().written(), &after);
+        let says = says.and_then(|formula| clause(&formula, &after).ok());
+        Ok([before.clone(), before.saying(says.ok_or_else(unread)?)])
     });
     let saying = saying.collect::<Result<_, Refused>>()?;
     Ok(alteration.saying(saying))
 }
 
-/// The statement that says of the table called `table` that its rows meet what is
-/// `written`.
-fn alone(table: &Name, written: &str) -> String {
-    let table = table.as_str().replace('"', "\"\"");
-    format!("ALTER TABLE \"{table}\" ADD CHECK ({written}\n)")
+/// Nothing, if no index of the table of `rows` and no column of it has values that
+/// are computed of what it keeps under `property`.
+fn is_computed_of(
+    property: PropertyId,
+    (rows, table): (Rows, &Table),
+    catalog: &Catalog,
+) -> Result<(), Refused> {
+    let mut columns = table.columns().iter().filter_map(Column::computed);
+    if columns.any(|clause| clause.has(property)) {
+        return Err(refused(
+            "another type of a column that others are computed of",
+        ));
+    }
+    let mut indexes = catalog.each_index();
+    let goes_by = |index: &Index| {
+        let is_of = Rows::under(index.carriers()) == rows;
+        is_of && index.clauses().any(|clause| clause.has(property))
+    };
+    if indexes.any(|(_, index)| goes_by(&index)) {
+        return Err(refused(
+            "another type of a column that an index has an expression of",
+        ));
+    }
+    Ok(())
 }
 
-/// `condition` of the table of `rows`, as it is written, by the types that
-/// `catalog` has now.
-pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Condition) -> Option<Condition> {
-    let check = read(&catalog.called(rows), before.says().written(), catalog)?;
-    condition(before.name().clone(), &check, catalog).ok()
+/// `clause` of the table of `rows`, as it is written, by what `catalog` has now.
+pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Clause) -> Option<Clause> {
+    let table = catalog.called(rows);
+    let formula = checked(&table, before.written(), catalog)?;
+    clause(&formula, catalog).ok()
 }
 
-/// The condition that is `written` so of the table called `table` in `catalog`.
-fn read(table: &Name, written: &str, catalog: &Catalog) -> Option<Check> {
-    let sql = alone(table, written);
-    let parsed = by(&sql, catalog).ok()?;
-    let Lowered::Schema(SchemaChange::AlterTable(alter)) =
-        parsed.lower(&Schema::new(catalog)).ok()?
-    else {
+/// What `sql` changes, by what `catalog` has.
+fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
+    let parsed = by(sql, catalog).ok()?;
+    let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
+    if let Lowered::Schema(change) = lowered {
+        Some(change)
+    } else {
+        None
+    }
+}
+
+/// `name` as SQL writes it, whatever it is.
+fn quoted(name: &Name) -> String {
+    format!("\"{}\"", name.as_str().replace('"', "\"\""))
+}
+
+/// What is `written` so, a condition or anything else, of a row of the table called
+/// `table` in `catalog`.
+fn checked(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
+    let sql = format!("ALTER TABLE {} ADD CHECK ({written}\n)", quoted(table));
+    let SchemaChange::AlterTable(alter) = change(&sql, catalog)? else {
         return None;
     };
     let [Altered::AddConstraint(constraint)] = alter.changes() else {

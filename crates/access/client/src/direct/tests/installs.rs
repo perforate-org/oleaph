@@ -678,6 +678,8 @@ fn a_switch_waits_for_the_data_to_be_as_the_version_reads_it() {
     );
 }
 
+mod steering;
+
 #[test]
 fn the_live_version_changed_as_often_as_the_shard_that_knows_of_most_says() {
     let both = [[1, 2].as_slice(); 3];

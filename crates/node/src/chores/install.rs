@@ -110,9 +110,6 @@ pub enum Unrecorded {
     /// Another came first, or the version that was on its way is there.
     #[error("{0} has moved on meanwhile: ask again")]
     Moved(AppName),
-    /// A committee keeps the space, whose versions go to everybody.
-    #[error("{0} is kept by a committee, and everybody gets a version of its apps at once")]
-    Hurried(SpaceName),
     /// The number drawn for a publisher is another's.
     #[error("the number drawn is another publisher's: try again")]
     Taken,
@@ -675,6 +672,7 @@ fn differing<'a, V: Clone + Default + PartialEq>(
 }
 
 pub(crate) mod asked;
+pub mod finding;
 pub(crate) mod rewriting;
 pub mod shadow;
 #[cfg(test)]

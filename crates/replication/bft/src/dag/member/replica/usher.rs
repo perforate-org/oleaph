@@ -64,7 +64,8 @@ impl Usher {
             | Order::Reshape(..)
             | Order::Next(_)
             | Order::Answer(..)
-            | Order::Seen(..) => {
+            | Order::Seen(..)
+            | Order::Report(..) => {
                 return Lane::Committee;
             }
             Order::Tick => return Lane::Node,

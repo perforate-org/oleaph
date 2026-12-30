@@ -13,7 +13,7 @@ use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Abort, AppName, Debut, Digest, Lacked, Packed};
 
-use super::{Controller, readying};
+use super::{Controller, readying, untold};
 use crate::direct::pauses;
 use crate::remote::{Call, Noted, Publishing, Reply, Request};
 use crate::shards::{Error, Shards};
@@ -169,7 +169,7 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
         // what any lacks is asked for at once.
         let mut lacking = Vec::new();
         let mut asked = BTreeSet::new();
-        while let Some(shard) = self.controller.untold(space, &asked).await {
+        while let Some(shard) = untold(&self.controller.shards_of(space).await?, &asked) {
             match self.stage(shard, cargo).await? {
                 Stage::Whole => {}
                 Stage::Lacking(lacked) => lacking.push(lacked),
@@ -177,14 +177,11 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
             }
             let _first = asked.insert(shard);
         }
-        if asked.is_empty() {
-            return Err(Error::Unmapped(space));
-        }
         if !lacking.is_empty() {
             return Ok(Brought::Lacking(united(&lacking)));
         }
         let mut told = BTreeSet::new();
-        while let Some(shard) = self.controller.untold(space, &told).await {
+        while let Some(shard) = untold(&self.controller.shards_of(space).await?, &told) {
             // One that split off another since has what that had.
             if let Some(why) = self.place(shard, cargo).await? {
                 return Ok(Brought::Refused(why));

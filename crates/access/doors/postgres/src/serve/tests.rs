@@ -1,11 +1,13 @@
 //! Clients of a server over a simulated cluster, and what they are told.
 
+mod broken;
 mod client;
 mod comments;
 mod copying;
 mod cursors;
 mod documented;
 mod enums;
+mod explained;
 mod guarded;
 mod locks;
 mod notices;

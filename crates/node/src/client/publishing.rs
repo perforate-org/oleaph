@@ -76,8 +76,8 @@ impl Records {
         };
         // The shards would refuse the token, but could not tell why.
         if publication.plan().is_some() {
-            let why = "a committee keeps the space, and everybody gets a version of its apps at \
-                       once: ask without a plan";
+            let why = "in a bft space a controller signs the plan of a version that some people get \
+                       first: bring it to be tried, or ask without a plan";
             return Err(Unpublished::Refused(why.to_owned()));
         }
         let ask = warrant.ask();
