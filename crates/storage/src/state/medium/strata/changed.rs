@@ -4,8 +4,8 @@ use std::ops::Bound;
 
 use oleaph_cow::{CowMap, HEAD, Pack, Parts, Range, Weigh, Weight};
 
-use crate::state::medium::Versions;
 use crate::state::medium::versions::Footprint;
+use crate::state::medium::{Memory, Versions};
 
 /// What the pages hold under a key that changed since.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -111,10 +111,11 @@ pub(super) struct Changed {
 }
 
 impl Changed {
-    /// Every key there is: the pages hold none.
-    pub(super) fn all() -> Self {
+    /// Every key of `memory`: the pages hold none. Where there is none, they
+    /// hold all there is.
+    pub(super) fn all(memory: &Memory) -> Self {
         Self {
-            from: Some(Vec::new()),
+            from: (memory.len() > 0).then(Vec::new),
             ..Self::default()
         }
     }

@@ -549,6 +549,23 @@ fn changed_keys_wait_for_a_checkpoint() {
     assert_eq!(in_memory(&strata), Vec::<u8>::new(), "none");
 }
 
+/// Where there is no key, none has to wait for a checkpoint: a replica that
+/// no snapshot reached yet cannot take one.
+#[test]
+fn a_store_with_no_keys_settles_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let paged = Spans::from(Span::FULL);
+    let moving = || Layering::new(&paged, budget(4));
+    let mut strata = Strata::over(pages(dir.path()), Memory::default());
+    assert_eq!(come_to_rest(&mut strata, moving), Restrata::Settled, "none");
+    strata.refill(Memory::default(), NEWEST).unwrap();
+    assert_eq!(
+        come_to_rest(&mut strata, moving),
+        Restrata::Settled,
+        "again"
+    );
+}
+
 /// While pages are refreshed nothing goes into those of the keys, and what
 /// memory is to let go of waits; a refresh begun before another is stale.
 #[test]
