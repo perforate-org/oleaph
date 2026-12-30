@@ -2,11 +2,10 @@
 //! whoever looks after it.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_logs::{Entry, Moment, plain};
-use oleaph_storage::Deadline;
+use oleaph_storage::{AppName, Deadline};
 
 use super::question::Told;
 use crate::args::archival::moment::Moment as Written;
@@ -16,6 +15,7 @@ use crate::args::archival::moment::Moment as Written;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Run {
     at: Moment,
+    app: AppName,
     /// Which call it was, what it came to, and what it printed.
     said: String,
     /// How many runs like it came before it on the same node.
@@ -25,8 +25,8 @@ struct Run {
 /// Where a call ran.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
-    /// How long it ran, on the first node that told of it.
-    took: Duration,
+    /// It, as the first node that told of it ran it.
+    entry: Entry,
     nodes: BTreeSet<NodeId>,
 }
 
@@ -54,8 +54,10 @@ impl Untold {
 
 /// What the nodes told, put together.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Gathered {
+pub(crate) struct Gathered {
     runs: BTreeMap<Run, Shown>,
+    /// The apps that have logs, whether or not they were asked for.
+    apps: BTreeSet<AppName>,
     /// How many calls each node that kept not all of them passed over.
     dropped: BTreeMap<NodeId, u64>,
     untold: BTreeMap<NodeId, Untold>,
@@ -65,9 +67,13 @@ impl Gathered {
     /// Takes in what `node` answered, or why it did not.
     pub(super) fn take(&mut self, node: NodeId, answer: Result<Told, String>) {
         let untold = match answer {
-            Ok(Told::Found(found)) => {
-                self.pass(node, found.dropped());
-                return self.keep(node, found.into_entries());
+            Ok(Told::Found(apps)) => {
+                for (app, found) in apps {
+                    self.pass(node, found.dropped());
+                    self.keep(node, &app, found.into_entries());
+                    let _new = self.apps.insert(app);
+                }
+                return;
             }
             Ok(Told::Barred) => Untold::Barred,
             Ok(Told::Failed(why)) => Untold::Failed(why),
@@ -79,18 +85,19 @@ impl Gathered {
     /// Notes that `node` kept nothing of `count` calls.
     fn pass(&mut self, node: NodeId, count: u64) {
         if count > 0 {
-            let _none = self.dropped.insert(node, count);
+            let dropped = self.dropped.entry(node).or_default();
+            *dropped = dropped.saturating_add(count);
         }
     }
 
-    /// Takes in the calls that `node` tells of.
-    fn keep(&mut self, node: NodeId, entries: Vec<Entry>) {
+    /// Takes in the calls of `app` that `node` tells of.
+    fn keep(&mut self, node: NodeId, app: &AppName, entries: Vec<Entry>) {
         for entry in entries {
-            let mut run = Run::of(&entry);
+            let mut run = Run::of(app, &entry);
             // A node that ran two calls alike tells of both.
             run.before = self.alike(&run, node);
             let shown = self.runs.entry(run).or_insert_with(|| Shown {
-                took: entry.took(),
+                entry,
                 nodes: BTreeSet::new(),
             });
             let _new = shown.nodes.insert(node);
@@ -100,7 +107,7 @@ impl Gathered {
     /// How many runs like `run`, which is the first of them, `node` told of.
     fn alike(&self, run: &Run, node: NodeId) -> usize {
         let alike = self.runs.range(run..).take_while(|(other, _)| {
-            (other.at, other.said.as_str()) == (run.at, run.said.as_str())
+            (other.at, &other.app, &other.said) == (run.at, &run.app, &run.said)
         });
         alike
             .filter(|(_, shown)| shown.nodes.contains(&node))
@@ -160,6 +167,18 @@ impl Gathered {
         out
     }
 
+    /// The calls, from the first to the last: the app of each, what is kept
+    /// of it, and the nodes it ran on.
+    pub(super) fn each(&self) -> impl Iterator<Item = (&AppName, &Entry, &BTreeSet<NodeId>)> {
+        let runs = self.runs.iter();
+        runs.map(|(run, shown)| (&run.app, &shown.entry, &shown.nodes))
+    }
+
+    /// The apps that have logs, whether or not they were asked for.
+    pub(super) fn apps(&self) -> impl Iterator<Item = &AppName> {
+        self.apps.iter()
+    }
+
     /// What is missing from the calls, a line for each node that lacks some.
     #[must_use]
     pub(super) fn missing(&self) -> Vec<String> {
@@ -172,9 +191,10 @@ impl Gathered {
 }
 
 impl Run {
-    fn of(entry: &Entry) -> Self {
+    fn of(app: &AppName, entry: &Entry) -> Self {
         Self {
             at: entry.at(),
+            app: app.clone(),
             said: entry.to_string(),
             before: 0,
         }
@@ -184,7 +204,7 @@ impl Run {
     fn shown(&self, shown: &Shown) -> String {
         let at = Written::at(Deadline::from_millis(self.at.millis()));
         let nodes: Vec<String> = shown.nodes.iter().map(ToString::to_string).collect();
-        let (nodes, took) = (nodes.join(","), shown.took.as_millis());
+        let (nodes, took) = (nodes.join(","), shown.entry.took().as_millis());
         let (called, printed) = self.said.split_once('\n').unwrap_or((&self.said, ""));
         format!("{at:.3} {called} {took}ms on {nodes}\n{printed}")
     }
@@ -221,6 +241,8 @@ mod tests {
     use oleaph_consensus::NodeId;
     use oleaph_logs::{Entry, Level, Lines, Moment, Outcome, RequestId, Trigger, Work};
 
+    use oleaph_storage::AppName;
+
     use super::{Gathered, Seen, Told};
 
     const AT: u64 = 1_798_444_993_120;
@@ -237,11 +259,15 @@ mod tests {
             .costing(Duration::from_millis(12), 1)
     }
 
+    fn shop() -> AppName {
+        "shop".parse().unwrap()
+    }
+
     /// What nodes told: `calls`, those of a node each.
     fn gathered(calls: &[&[Entry]]) -> Gathered {
         let mut gathered = Gathered::default();
         for (node, entries) in (1..).zip(calls) {
-            gathered.keep(NodeId::new(node), entries.to_vec());
+            gathered.keep(NodeId::new(node), &shop(), entries.to_vec());
         }
         gathered
     }
@@ -269,6 +295,8 @@ mod tests {
             &[one.clone(), one],
         ]);
         assert_eq!(both.runs.len(), 4);
+        let counts: Vec<usize> = both.each().map(|(.., nodes)| nodes.len()).collect();
+        assert_eq!(counts, [1, 3, 1, 1]);
         let shown = both.calls();
         let on: Vec<&str> = shown
             .lines()
@@ -335,7 +363,8 @@ mod tests {
         gathered.take(NodeId::new(2), Err("timed out".to_owned()));
         gathered.take(NodeId::new(3), Ok(Told::Failed("no\rdisk".to_owned())));
         assert!(!gathered.is_barred());
-        gathered.pass(NodeId::new(4), 7);
+        gathered.pass(NodeId::new(4), 3);
+        gathered.pass(NodeId::new(4), 4);
         gathered.pass(NodeId::new(5), 0);
         assert_eq!(
             gathered.missing(),

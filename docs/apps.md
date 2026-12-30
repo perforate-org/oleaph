@@ -758,7 +758,7 @@ oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since
   a page kept from an earlier request. `--request <number>` shows what was logged for it.
 - A write shows on the node that ran it, and in a `bft` space on every member: `on n1,n2,n3,n4`.
 - The operator reads the same at the console of a node, with `logs default shop` and the same
-  options but `--follow`.
+  options but `--follow`, and on the Logs page of [the console in a browser](browser.md).
 - A node keeps the logs of an app for 7 days, up to 1 GiB, and gives all logs a tenth of its disk at
   most. They are not replicated: a node that is gone takes its logs with it.
 - A call that printed nothing and succeeded within a second leaves nothing. The query of a URL is
@@ -830,3 +830,25 @@ names. All replicas see the same response.
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random
   number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.
+
+## Ask a daemon
+
+An app can also ask something of the program of a [daemon](daemons.md#taking-requests-from-apps) in
+its space. The program may take minutes, use any library and keep files, none of which an app can.
+
+```ts
+db.callDaemon("mailer", { method: "post", path: "/welcome", body, handler: "sent" });
+```
+
+The request is stored together with what the call writes, so it is lost only if the call is. The
+program gets it as an HTTP request, and its response is handed to the procedure `sent`. In Rust it is
+`Update::call_daemon`.
+
+- The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
+- Leave `handler` out when the app does not need the response.
+- The daemon need not run yet. A request waits for four days, or as many milliseconds as `within`
+  says, and then the handler gets `expired`.
+- A request may take 128 KiB with its headers, and a response 1 MiB.
+- A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
+  `429` and writes nothing.
+- Only in `cft` spaces so far. In a `bft` space the handler gets `refused`.
