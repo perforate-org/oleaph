@@ -55,8 +55,9 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
-    Leaving, Lifetime, Limit, Lock, LogEntry, Missing, Outcome, Outline, Part as Piece, PartDigest,
-    Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch, run_apart,
+    Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Outcome, Outline, Part as Piece,
+    PartDigest, Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch,
+    run_apart,
 };
 
 use self::ahead::too_many;
@@ -719,7 +720,8 @@ impl<S: Shards> Across<'_, S> {
         call: &oleaph_storage::Call,
         kept: &oleaph_storage::Kept,
     ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
-        self.run_on(Scout::default(), (space, call), kept).await
+        let ran = self.run_on(Scout::default(), (space, call), kept).await?;
+        Ok(ran.map(Metered::into_reply))
     }
 
     /// Takes out what is to be logged of the call that ran ahead in it, and
@@ -735,7 +737,7 @@ impl<S: Shards> Across<'_, S> {
         mut scout: Scout,
         (space, call): (SpaceId, &oleaph_storage::Call),
         kept: &oleaph_storage::Kept,
-    ) -> Result<Result<oleaph_storage::Interpreted, Abort>, Error> {
+    ) -> Result<Result<Metered, Abort>, Error> {
         let now = self.coordinator.shards.now();
         let mut nowhere = |_read: &GraphRead| Err(Abort::Ungraphed);
         for _ in 0..MOST_RUNS {
@@ -748,6 +750,7 @@ impl<S: Shards> Across<'_, S> {
                 }
             };
             self.logged = ran.logged().cloned().map(Box::new);
+            let burned = ran.burned();
             let (reply, writes, asked, stopped) = ran.into_parts();
             if let Some(abort) = stopped {
                 return Ok(Err(abort));
@@ -761,7 +764,7 @@ impl<S: Shards> Across<'_, S> {
             if let (Some(app), Some(release)) = (call.app_name().cloned(), kept.release()) {
                 self.by = Some(Box::new(Author { app, release, left }));
             }
-            return Ok(Ok(reply));
+            return Ok(Ok(Metered::new(reply, burned)));
         }
         Err(too_many())
     }

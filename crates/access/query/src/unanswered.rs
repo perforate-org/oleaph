@@ -1,11 +1,14 @@
 //! Why a query has no answer.
 
+mod state;
+
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
 use oleaph_gql::{About, Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
 use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
+pub use self::state::State;
 use crate::catalogs;
 use crate::grants::Ungranted;
 

@@ -161,7 +161,8 @@ async fn each_request_goes_on_record_and_says_whom_it_comes_from() {
 }
 
 //= docs/protection.md#behind-a-proxy
-//# its share of the memory for requests, and how often it asks.
+//# its share of the memory for requests, how often it asks, and the [limits of
+//# an app](apps.md#limit-how-often-each-may-ask).
 #[tokio::test]
 async fn a_request_that_a_proxy_passes_on_is_of_whom_it_says() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -193,6 +194,8 @@ fn one_that_fails_too_often_to_prove_who_it_is_is_remembered() {
     let mut request = Request::new(());
     assert_eq!(Asker::of(request.extensions()), Asker::default());
     let _none = request.extensions_mut().insert(Asker::from(network));
+    assert!(network.is_some());
+    assert_eq!(Asker::of(request.extensions()).network(), network);
     for _ in 0..200 {
         Asker::of(request.extensions()).failed();
     }

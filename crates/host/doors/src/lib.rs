@@ -18,6 +18,7 @@
 //! fail to prove who they are, is on record: see [`senders`]. Where
 //! [`Proxies`] are in front, they say who those are.
 
+mod budgets;
 mod files;
 pub mod listening;
 mod load;
@@ -40,6 +41,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep, sleep};
 
+pub use budgets::{Allowance, Budgets, Moment, Pace, Spent};
 pub use files::widen;
 pub use load::{Full, Load, Patience, Store, allow_unanswered};
 pub use network::Network;

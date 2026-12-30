@@ -42,6 +42,7 @@ categories = ["database-implementations"]
 oleaph-crypto = { path = "crates/crypto" }
 oleaph-wal = { path = "crates/disk/wal" }
 oleaph-logs = { path = "crates/disk/logs" }
+oleaph-statements = { path = "crates/disk/statements" }
 oleaph-codec = { path = "crates/codec" }
 oleaph-metrics = { path = "crates/host/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
@@ -97,6 +98,7 @@ oleaph-acme = { path = "crates/host/acme" }
 oleaph-doors = { path = "crates/host/doors" }
 oleaph-edge = { path = "crates/host/edge" }
 oleaph-tls = { path = "crates/host/tls" }
+oleaph-rates = { path = "crates/procedures/rates" }
 oleaph-shares = { path = "crates/host/shares" }
 oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }

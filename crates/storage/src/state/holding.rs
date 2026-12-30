@@ -435,7 +435,11 @@ impl<M> KvStateOn<M> {
         match self.procedures.admit(delivery, now) {
             Ok(taken) => taken.map(|(at, reply)| {
                 let at = Stamp::new(at, now);
-                Outcome::Called { at, reply }
+                Outcome::Called {
+                    at,
+                    reply,
+                    burned: 0,
+                }
             }),
             Err(abort) => Some(Outcome::Aborted(abort)),
         }
@@ -451,7 +455,11 @@ impl<M> KvStateOn<M> {
         };
         let (at, reply) = self.procedures.recall(call.cause()?)?;
         let at = Stamp::new(at, self.clock.now());
-        Some(Outcome::Called { at, reply })
+        Some(Outcome::Called {
+            at,
+            reply,
+            burned: 0,
+        })
     }
 
     /// Whether replicas index the values here for search.
@@ -695,7 +703,11 @@ impl<M: Medium> KvStateOn<M> {
             Ok(None) => {}
             Ok(Some((at, reply))) => {
                 let at = Stamp::new(at, self.clock.now());
-                return Ok(Outcome::Called { at, reply });
+                return Ok(Outcome::Called {
+                    at,
+                    reply,
+                    burned: 0,
+                });
             }
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
@@ -784,6 +796,7 @@ impl<M: Medium> KvStateOn<M> {
         Ok(Outcome::Called {
             at: Stamp::new(version, self.clock.now()),
             reply,
+            burned,
         })
     }
 
