@@ -40,7 +40,8 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
+    Approved, Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn,
+    Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -590,7 +591,7 @@ impl Ledger {
         for install in installs {
             let _applied: Option<Applied> = self.write(Command::Install(install))?;
         }
-        self.apps.installed(self.state.kv());
+        self.apps.installed(self.state.kv(), &Approved::default());
         Ok(())
     }
 
@@ -1454,7 +1455,10 @@ impl Ledger {
             Ok(command) => command,
             Err(ungrounded) => return Ok(Settled::Ungrounded(ungrounded)),
         };
-        let installs = matches!(command, Command::Install(_));
+        let approved = match &command {
+            Command::Install(install) => Some(Approved::of(install)),
+            Command::Tick | _ => None,
+        };
         let area = command.place().cloned();
         // The rules let no request pass that its user did not sign.
         if let Some(request) = command.call().and_then(Call::proof) {
@@ -1501,8 +1505,8 @@ impl Ledger {
         if let Some(tenant) = tenant {
             self.count_burned(tenant)?;
         }
-        if installs {
-            self.go_by_apps(tenant)?;
+        if let Some(approved) = approved {
+            self.go_by_apps(tenant, &approved)?;
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
@@ -1515,9 +1519,9 @@ impl Ledger {
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.
-    fn go_by_apps(&mut self, tenant: Option<Tenant>) -> Result<(), Fault> {
+    fn go_by_apps(&mut self, tenant: Option<Tenant>, approved: &Approved) -> Result<(), Fault> {
         let Some(tenant) = tenant else {
-            self.apps.installed(self.state.kv());
+            self.apps.installed(self.state.kv(), approved);
             return Ok(());
         };
         let made = self.apps.installed_in(self.state.kv(), tenant);
@@ -1536,7 +1540,7 @@ impl Ledger {
             Err(settled) => return Ok(settled),
         };
         let applied = self.write(version)?;
-        self.apps.installed(self.state.kv());
+        self.apps.installed(self.state.kv(), &Approved::default());
         Ok(applied.map_or(Settled::Exhausted, Settled::Applied))
     }
 
@@ -1766,7 +1770,7 @@ impl Ledger {
         let sender = ingress.sender();
         let now = moment(self.receipts.now());
         let credence = self.credence(asked).owing(self.shard(), &self.apps);
-        let vouched = |asks: &Call| credence.vouches(self.state.kv(), asks, now);
+        let vouched = |asks: &Call| credence.takes(self.state.kv(), asks, (sender, now));
         self.writers.admit(sender) != Admit::Forbidden
             && self.fresh(ingress).is_ok()
             && may(call, sender, vouched).is_ok()

@@ -357,7 +357,7 @@ fn a_split_hands_the_right_half_over() {
 }
 
 /// A vertex added to `vgp` of `state` at `version`.
-fn vertex(state: &mut ShardState, version: u64, vgp: u16) -> GlobalVertexId {
+fn vertex(state: &mut ShardState, version: u64, vgp: u32) -> GlobalVertexId {
     let applied = state
         .apply(
             Version::new(version),
@@ -411,7 +411,7 @@ fn states_that_differ_in_one_part_are_not_the_same() {
 }
 
 #[test]
-fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
+fn a_graph_changes_at_its_version_and_its_partitions_split_by_number() {
     let mut state = ShardState::default();
     let (low, high) = (vertex(&mut state, 1, 1), vertex(&mut state, 2, 9000));
     let follows = EdgeLabel::new(0);
@@ -438,8 +438,8 @@ fn a_graph_changes_at_its_version_and_its_partitions_split_by_slot() {
     );
     assert_eq!(state.kv().version(), Version::new(4));
 
-    let slot = oleaph_storage::group::Slot::new(8192).unwrap();
-    let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
+    let middle = oleaph_storage::group::beside(Vgp::new(8192));
+    let split = Split::new(middle.to_vec(), ShardId::new(2), Epoch::ZERO);
     let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();
     assert_eq!(state.graph().held().collect::<Vec<_>>(), [Vgp::new(1)]);
     assert_eq!(right.graph().held().collect::<Vec<_>>(), [Vgp::new(9000)]);
@@ -531,8 +531,8 @@ fn a_graph_reads_as_of_a_moment_while_its_replica_held_it() {
     apply(&mut restored, 6, 50, put("a"));
     assert_eq!(as_of(&restored, 40, out), found(vec![]), "since");
 
-    let slot = oleaph_storage::group::Slot::new(8192).unwrap();
-    let split = Split::new(slot.start().to_vec(), ShardId::new(2), Epoch::ZERO);
+    let middle = oleaph_storage::group::beside(Vgp::new(8192));
+    let split = Split::new(middle.to_vec(), ShardId::new(2), Epoch::ZERO);
     let halves = state.split(&split, Memory::default());
     let (_halves, right) = halves.sure().unwrap();
     assert_eq!(as_of(&state, 20, out), found(vec![high]), "the left half");

@@ -135,6 +135,30 @@ impl Consignment {
         ended?.ok_or(MetaError::Contended)
     }
 
+    /// The app that it is a version of.
+    #[must_use]
+    pub const fn app(&self) -> &AppName {
+        &self.app
+    }
+
+    /// Whether the app is to run it.
+    #[must_use]
+    pub const fn debut(&self) -> Debut {
+        self.debut
+    }
+
+    /// What its body is made of.
+    #[must_use]
+    pub const fn manifest(&self) -> &Manifest {
+        &self.manifest
+    }
+
+    /// Those of the parts that it brings.
+    #[must_use]
+    pub fn parts(&self) -> &[Packed] {
+        &self.parts
+    }
+
     /// Its bytes, as whoever sends it to a node writes them.
     ///
     /// # Errors
@@ -162,11 +186,6 @@ impl Consignment {
     #[must_use]
     pub const fn body(&self) -> Digest {
         self.manifest.body()
-    }
-
-    /// Whether the app is to run it.
-    pub(crate) const fn debut(&self) -> Debut {
-        self.debut
     }
 
     /// The app, and the digest of the version's body.

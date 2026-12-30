@@ -305,6 +305,16 @@ fn a_body_that_the_records_do_not_make_is_none() {
     assert_eq!(put(super::module_key(digest), vec![1]), None, "no manifest");
 }
 
+#[test]
+fn a_consignment_tells_what_it_brings() {
+    let sent = of_shop(b"body", Debut::Trial, &[b"one", b"two"]);
+    let parts = [b"one", b"two"].map(|part| Packed::new(part));
+    assert_eq!(sent.app(), &"shop".parse().unwrap());
+    assert_eq!(sent.debut(), Debut::Trial);
+    assert_eq!(*sent.manifest(), Manifest::of(b"body").0);
+    assert_eq!(sent.parts(), parts);
+}
+
 proptest! {
     #[test]
     fn a_consignment_survives_its_encoding(sent in consignments()) {

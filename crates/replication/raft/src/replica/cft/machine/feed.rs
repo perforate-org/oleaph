@@ -20,7 +20,7 @@ pub enum Following {
 
 impl Following {
     /// Whether `key` is one of them.
-    const fn is_of(self, key: &[u8]) -> bool {
+    fn is_of(self, key: &[u8]) -> bool {
         match self {
             Self::Keys => true,
             Self::Words => group::tells_words(key),
@@ -225,7 +225,7 @@ mod tests {
         for following in both {
             assert_eq!(taken(feeds.of(following)), Followed::Everything);
         }
-        let words = [0xFF, 0, 1, 0, 0, b'W', 0, 0, 0, 1, 0, 0, 0, 2].as_slice();
+        let words = [0xFF, 0xFE, 0, 0, 0, 1, b'W', 0, 0, 0, 1, 0, 0, 0, 2].as_slice();
         for key in [b"a", words] {
             feeds.noted(Noted::Key(key, None));
         }

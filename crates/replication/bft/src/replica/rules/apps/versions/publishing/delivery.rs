@@ -24,7 +24,8 @@ impl Pass {
     }
 
     /// Its bytes.
-    pub(super) const fn as_bytes(&self) -> &[u8; 32] {
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
@@ -143,7 +144,11 @@ impl Delivery {
     }
 
     /// Reads what [`Delivery::encode`] wrote.
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
+    ///
+    /// # Errors
+    ///
+    /// When it is something else.
+    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let delivery = match reader.read::<u8>()? {
             TOKEN => Self::Token(Box::new(Commission {

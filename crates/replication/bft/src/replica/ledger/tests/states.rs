@@ -232,8 +232,9 @@ mod taken {
 mod handed {
     use std::collections::BTreeSet;
 
+    use oleaph_graph::Vgp;
     use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState};
-    use oleaph_storage::group::Slot;
+    use oleaph_storage::group;
     use oleaph_storage::{
         Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
         Outline, Part, Passage, Piece, Prepare, Primary, SpaceId, Span, TxnId, Version, Way,
@@ -254,16 +255,17 @@ mod handed {
     /// The last moment a part of the handover is prepared at.
     const UNTIL: Deadline = Deadline::from_millis(1_000);
 
-    fn key(slot: u16, rest: &str) -> Vec<u8> {
-        [Slot::new(slot).unwrap().start().as_slice(), rest.as_bytes()].concat()
+    /// One beside partition `vgp` of the graph.
+    fn key(vgp: u32, rest: &str) -> Vec<u8> {
+        [&group::beside(Vgp::new(vgp))[..], rest.as_bytes()].concat()
     }
 
-    /// The slots 2 and 3.
+    /// The partitions 2 and 3.
     fn span() -> Span {
         Span::new(key(2, ""), End::Before(key(4, ""))).unwrap()
     }
 
-    /// Shard 1 holds the slots 0 to 7, shard 2 the rest.
+    /// Shard 1 holds the partitions 0 to 7, shard 2 the rest.
     fn shard(id: u64) -> Shard {
         let keys = if id == 1 {
             Span::new("", End::Before(key(8, "")))
@@ -437,12 +439,12 @@ mod handed {
     /// Both shards with their parts prepared, and values in the span.
     fn ready() -> (Side, Side) {
         let (mut giver, mut taker) = [1, 2].map(|id| Side::new(id, Some(conveyance()))).into();
-        for (slot, value) in [(1, "stays"), (2, "goes"), (3, "too")] {
-            let put = data(giver.put(key(slot, "k"), value));
+        for (vgp, value) in [(1, "stays"), (2, "goes"), (3, "too")] {
+            let put = data(giver.put(key(vgp, "k"), value));
             assert!(matches!(put, Outcome::Committed(_)), "{put:?}");
         }
         let vertex = Command::Graph(oleaph_graph::Change::AddNode {
-            vgp: oleaph_graph::Vgp::new(2),
+            vgp: Vgp::new(2),
             labels: Vec::new(),
         });
         let added = giver.apply(&vertex);
@@ -475,7 +477,7 @@ mod handed {
         };
         assert_eq!(giver.value(&key(2, "k")), None, "given away");
         assert_eq!(giver.value(&key(1, "k")).unwrap(), b"stays");
-        let vgp = oleaph_graph::Vgp::new(2);
+        let vgp = Vgp::new(2);
         assert_eq!(giver.ledger.state().graph().held().count(), 0);
         let told = decide(Decision::Committed(at.moment()));
         let alone = taker.settle(&told, None);
