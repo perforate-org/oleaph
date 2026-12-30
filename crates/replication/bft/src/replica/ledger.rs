@@ -586,7 +586,7 @@ impl Ledger {
     /// Gives the new versions of apps to more people, to everybody or to
     /// nobody any more, as the members of `committee` have it.
     fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
-        let now = moment(self.receipts.now());
+        let now = self.receipts.now();
         let installs = self.apps.roll(self.state.kv(), committee, now);
         if installs.is_empty() {
             return Ok(());
@@ -1498,7 +1498,7 @@ impl Ledger {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
         let kv = self.state.kv();
-        let by = (self.trust.callers(), self.receipts.now());
+        let by = (sender, self.trust.callers(), self.receipts.now());
         let read = if is_shown {
             self.apps.landed(kv, command, by)
         } else {

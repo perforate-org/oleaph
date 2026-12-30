@@ -10,6 +10,7 @@ use oleaph_storage::{AppName, Debut, Digest, Edition, FieldedState, Install};
 
 use super::delivery::text;
 use super::{app, in_order, seconds};
+use crate::replica::rules::apps::versions::Step;
 use crate::view::Time;
 use crate::wire::put_count;
 
@@ -99,6 +100,13 @@ impl Putting {
         is_done.then_some(digest)
     }
 
+    /// What is told of it, and of which app, if `kv` has it done and it changed
+    /// something.
+    fn entry(&self, kv: &FieldedState) -> Option<(&AppName, Entry)> {
+        let step = (self.change.clone()?, self.done(kv)?);
+        Some((&self.app, told(step, self.by.clone(), self.at)))
+    }
+
     /// How often the live version of `app` has changed now that it is `live`,
     /// if a controller approved just that.
     pub(super) fn turn(&self, app: &AppName, live: Digest) -> Option<u64> {
@@ -107,6 +115,11 @@ impl Putting {
             .filter(|_| self.app == *app && self.digest == Some(live));
         turn.map(|turn| turn.saturating_add(1))
     }
+}
+
+/// What is told of `by` having a version take the step at `at`.
+fn told((change, digest): Step, by: Author, at: Time) -> Entry {
+    Entry::new(seconds(at), (change, Edition::of(digest)), by)
 }
 
 /// The newest changes of the versions of each app, the newest first.
@@ -130,23 +143,21 @@ impl Chronicle {
     /// Notes `putting`, if `kv` has it done, and forgets the apps that `kv`
     /// does not have.
     pub(super) fn note(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
-        if let Some(putting) = putting
-            && let Some(digest) = putting.done(kv)
-        {
-            self.record(putting, digest);
+        if let Some((app, entry)) = putting.and_then(|putting| putting.entry(kv)) {
+            self.put(app, entry);
         }
         self.0
             .retain(|app, _| kv.apps().any(|(name, _)| name == app));
     }
 
-    /// Puts `putting`, which is done with the version of this `digest`, first.
-    fn record(&mut self, putting: &Putting, digest: Digest) {
-        let Some(change) = putting.change.clone() else {
-            return;
-        };
-        let what = (change, Edition::of(digest));
-        let entry = Entry::new(seconds(putting.at), what, putting.by.clone());
-        let entries = self.0.entry(putting.app.clone()).or_default();
+    /// Tells first that `by` had a version of `app` take `step` at `at`.
+    pub(super) fn tell(&mut self, (app, step): (&AppName, Step), by: Author, at: Time) {
+        self.put(app, told(step, by, at));
+    }
+
+    /// Puts `entry` first of those of `app`.
+    fn put(&mut self, app: &AppName, entry: Entry) {
+        let entries = self.0.entry(app.clone()).or_default();
         entries.push_front(entry);
         entries.truncate(KEPT);
     }

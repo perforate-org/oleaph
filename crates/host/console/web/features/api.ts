@@ -231,6 +231,8 @@ export type Author =
   | { readonly kind: "controller"; readonly principal: string }
   /** Nobody: a version on its way moved by itself. */
   | { readonly kind: "rollout"; readonly failed: Failed }
+  /** Nobody: the members of a BFT shard found this of a version on its way. */
+  | { readonly kind: "committee"; readonly found: "onward" | "failing" | "elsewhere" }
   | Job;
 
 /** A version of an app on its way to everybody: `oleaph_node::shown::steering`. */
