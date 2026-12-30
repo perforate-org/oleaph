@@ -61,23 +61,25 @@ pub use change::place::{Opening, Place};
 pub use change::seen::Sightings;
 pub use change::{Change, TooManyLabels};
 pub use found::{Fans, Finding, Found, TooMany};
-pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Vgp, is_named};
+pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Tract, Vgp, is_named};
 pub use intent::EdgeIntent;
 pub use partitions::apart::Apart;
 pub use partitions::apart::answer::Answer;
-pub use partitions::apart::gathered::Gathered;
 pub use partitions::apart::past::Past;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};
+pub use partitions::gathered::Gathered;
 pub use partitions::memory::{PAGE, SharedMemory};
+pub use partitions::sheet::{Layer, Sheet};
 #[cfg(feature = "replica")]
 pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
+pub use partitions::tract::afresh::Writing;
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use read::{Common, GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]
-pub use roots::{Paged, Roots, Unpaged};
+pub use roots::{Listed, Paged, Renewal, Roots, Unpaged, Unrenewed};
 pub use value::{
     AnyProperty, AtEdge, Bounds, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue,
     UnderProperty, Unkept, ValueType,

@@ -6,14 +6,17 @@
 
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use oleaph_doors::{Door, Guest, Load, Patience};
+use oleaph_statements::{Ended, Times};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep_until};
 
 use crate::connection::{After, Connection, Databases, Server};
 use crate::frame::{Malformed, Reader, Request};
+use crate::grammar::named;
 use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 use crate::reply::Reply;
@@ -108,8 +111,12 @@ async fn run<K: Keyspace>(
     replies: &mut Vec<u8>,
 ) -> After {
     let (requests, malformed) = requests(arrived);
-    let commands = requests.into_iter().map(crate::read).collect();
-    for (reply, after) in connection.run_all(commands).await {
+    let (names, commands): (Vec<_>, Vec<_>) = requests.into_iter().map(named).unzip();
+    let keys = connection.keyspace();
+    let began = Instant::now();
+    let ran = connection.run_all(commands).await;
+    count(keys, names.into_iter().zip(&ran), began.elapsed());
+    for (reply, after) in ran {
         reply.encode(connection.protocol(), replies);
         if after == After::Close {
             return after;
@@ -119,6 +126,48 @@ async fn run<K: Keyspace>(
         Reply::from(Refusal::from(malformed)).encode(connection.protocol(), replies);
         After::Close
     })
+}
+
+/// The commands that wait for others to write: how long they took tells
+/// nothing of what they cost.
+const WAITING: [&str; 4] = ["blpop", "brpop", "blmove", "brpoplpush"];
+
+/// Counts the commands that `ran` on `keys` together, by their names, for
+/// `took` in all: each took an even share of it.
+fn count<'ran, K: Keyspace>(
+    keys: &K,
+    ran: impl ExactSizeIterator<Item = (Option<&'static str>, &'ran (Reply, After))>,
+    took: Duration,
+) {
+    let share = u32::try_from(ran.len())
+        .ok()
+        .and_then(|all| took.checked_div(all));
+    let share = share.unwrap_or_default();
+    // A pipeline has few that differ.
+    let mut counted: Vec<(&'static str, Times)> = Vec::new();
+    for (name, (reply, _)) in ran {
+        let Some(name) = name else { continue };
+        let ended = if let Reply::Refused(refusal) = reply {
+            refusal.ended()
+        } else {
+            Ended::Answered(0)
+        };
+        if let Some((_, times)) = counted.iter_mut().find(|(known, _)| *known == name) {
+            times.add(ended);
+        } else {
+            let each = if WAITING.contains(&name) {
+                Duration::ZERO
+            } else {
+                share
+            };
+            let mut times = Times::none(each);
+            times.add(ended);
+            counted.push((name, times));
+        }
+    }
+    for (name, times) in counted {
+        keys.ran(name, &times);
+    }
 }
 
 /// The whole requests that `arrived`, up to a malformed one if any, and

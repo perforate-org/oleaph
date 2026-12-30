@@ -464,10 +464,11 @@ fn a_leader_reads_a_vertexs_neighbors_as_the_graph_is_now() {
     );
     assert_eq!(
         ask(&replica, read(vertex(8, 0))),
-        Reply::Graph(Err(oleaph_graph::Refusal::Unheld(oleaph_graph::Vgp::new(
-            8
-        )))),
-        "a partition the replica does not hold"
+        Reply::Graph(Err(oleaph_graph::Refusal::Failed {
+            vgp: oleaph_graph::Vgp::new(8),
+            failure: oleaph_graph::Failure::Missing,
+        })),
+        "a partition without vertices"
     );
     // The left half holds no slot: every slot's keys start past it.
     let half = Fake::new(Route::Here);
@@ -1010,7 +1011,8 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         read,
         Reply::Applied(Outcome::Called {
             at: Stamp::new(kept, Deadline::ZERO),
-            reply: oleaph_storage::Interpreted::Replied(b"1".to_vec())
+            reply: oleaph_storage::Interpreted::Replied(b"1".to_vec()),
+            burned: 1
         })
     );
     let failed = ask(
@@ -1193,6 +1195,7 @@ fn a_query_runs_as_of_its_version_and_its_moment() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(at, Deadline::from_millis(now)),
             reply: oleaph_storage::Interpreted::Replied(reply.into_bytes()),
+            burned: value.len().try_into().unwrap(),
         })
     };
     let get = ("get", ["app/shop/a"].as_slice());
@@ -1257,6 +1260,7 @@ fn a_call_reads_the_graph_and_changes_it_through_the_log() {
         let told = Outcome::Called {
             at: Stamp::new(at, Deadline::from_millis(NOW)),
             reply,
+            burned: 0,
         };
         assert_eq!(
             queried(&replica, at, NOW, ("there", &[&vertex])),
@@ -1462,7 +1466,7 @@ fn what_a_carrier_asks_and_hears_reads_back() {
     };
     let none = Manifest::of((&KvState::default(), &Partitions::default()), &span);
     let cuttings: Vec<_> = manifest
-        .missing(&none.sure().unwrap())
+        .missing(&none.sure().unwrap().unwrap())
         .into_iter()
         .filter_map(|missing| match missing {
             Missing::Cut(cutting) => Some(cutting),
@@ -1474,8 +1478,10 @@ fn what_a_carrier_asks_and_hears_reads_back() {
         let moved = back(Call::Moving(Moving::Piece(cutting.clone())));
         assert!(matches!(moved, Moved::Piece(Some(_))), "{moved:?}");
     }
-    let gone = Reply::Moved(Box::new(Moved::Piece(None)));
-    assert_eq!(Reply::decode(&gone.encode().unwrap()), Ok(gone));
+    for moved in [Moved::Piece(None), Moved::Unready] {
+        let reply = Reply::Moved(Box::new(moved));
+        assert_eq!(Reply::decode(&reply.encode().unwrap()), Ok(reply));
+    }
 }
 
 #[test]

@@ -22,11 +22,18 @@ fn call(body: &str, keys: &[&str], args: &[&str]) -> Call {
         .with_body(body.as_bytes().to_vec())
 }
 
+/// `outcome` but for the fuel it burned, which is the interpreter's own to test.
+fn unmetered(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Called { burned, .. } = &mut outcome {
+        *burned = 0;
+    }
+    outcome
+}
+
 fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
     interpreting();
-    state
-        .apply(Version::new(version), Command::Call(call))
-        .unwrap_or_else(|never| match never {})
+    let outcome = state.apply(Version::new(version), Command::Call(call));
+    unmetered(outcome.unwrap_or_else(|never| match never {}))
 }
 
 fn replied(at: u64, reply: &Reply) -> Outcome {
@@ -35,6 +42,7 @@ fn replied(at: u64, reply: &Reply) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(out),
+        burned: 0,
     }
 }
 
@@ -45,17 +53,19 @@ fn failed(at: u64, reply: &Reply) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(out),
+        burned: 0,
     }
 }
 
 /// `outcome`, of a call the shard answered with its clock at `moment`.
 fn at_moment(moment: u64, outcome: Outcome) -> Outcome {
-    let Outcome::Called { at, reply } = outcome else {
+    let Outcome::Called { at, reply, .. } = outcome else {
         panic!("{outcome:?}");
     };
     Outcome::Called {
         at: Stamp::new(at.version(), Deadline::from_millis(moment)),
         reply,
+        burned: 0,
     }
 }
 

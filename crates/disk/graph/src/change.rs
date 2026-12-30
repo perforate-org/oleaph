@@ -135,6 +135,24 @@ impl Change {
         places.chain(ends)
     }
 
+    /// The property it gives a vertex or takes away, if it does.
+    pub(crate) const fn property(&self) -> Option<AnyProperty> {
+        match self {
+            Self::SetProperty { property, .. } | Self::RemoveProperty { property, .. } => {
+                Some(*property)
+            }
+            Self::AddNode { .. }
+            | Self::PlaceNode { .. }
+            | Self::AddNodeLabel { .. }
+            | Self::RemoveNodeLabel { .. }
+            | Self::RemoveNode(_)
+            | Self::AddEdge(_)
+            | Self::AddEdgeWithValue { .. }
+            | Self::RemoveEdge(_)
+            | Self::RemoveEdgeWithValue { .. } => None,
+        }
+    }
+
     /// The labels of the vertex it adds, if it adds one.
     #[must_use]
     pub(crate) fn newcomer(&self) -> Option<&[NodeLabel]> {

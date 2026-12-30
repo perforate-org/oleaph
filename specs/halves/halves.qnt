@@ -2,77 +2,72 @@
 
 /// The split of a shard's graph in two, written afresh with numbers packed.
 ///
-/// A shard keeps one graph. Its nodes are its vertices, and the ghosts that
-/// stand for vertices of other graphs at the far end of an edge. A vertex is
-/// known for good by its ID: the graph it was added to, and how many were
-/// added there before it. Its number in the graph that holds it now is the
-/// graph's own business, and so is that of a ghost. This spec checks that
-/// whoever holds an ID finds the vertex, and no other, whatever was split,
-/// moved, removed and added since. The code is not written yet: the spec
-/// comes first.
+/// A shard keeps the vertices of all its partitions in one graph. The nodes
+/// of a graph are its vertices, the ghosts that stand for vertices of other
+/// graphs at the far end of an edge, and a marker for each partition, which
+/// says how many vertices were ever added there. A vertex is known for good
+/// by its ID: its partition, and how many were added there before it. Its
+/// number in the graph is the graph's own business, and so is that of a
+/// ghost. This spec checks that whoever holds an ID finds the vertex, and no
+/// other, whatever was split, removed and added since. `oleaph-graph` writes
+/// the fresh graph (`partitions/tract/afresh.rs`).
 ///
-/// - A graph that is full splits into two of new names, which the registry
-///   counts out. Each half goes on at once with the graph as it was, and
-///   beside it writes a fresh one of what is its own, a node of the old
-///   graph after another: each step is an entry of the shard's log. Then the
-///   fresh graph takes over. Its numbers have no gaps, so it is as small as
-///   what it holds.
+/// - A graph has a run of partitions, a tract. It is cut between two of them,
+///   as a shard splits there or hands some over, which leaves two graphs.
+///   Each goes on at once with the graph as it was, and beside it writes a
+///   fresh one of what is its own, a node of the old graph after another:
+///   each step is an entry of the shard's log. Then the fresh graph takes
+///   over. Its numbers have no gaps, so it is as small as what it holds.
 /// - What changes meanwhile changes in the old graph, and in the fresh one
-///   as far as that got: a node that was copied, and an edge whose two ends
-///   were.
+///   as far as that got: a node that was reached, and an edge whose two ends
+///   were. A node is reached as it is copied, or as it is added.
+/// - One that is cut again meanwhile starts its fresh graph over.
 /// - The numbers of the other half's vertices are not given in the old graph:
 ///   it still holds them there.
 /// - What is kept beside a vertex, such as its properties, lies under its
 ///   number, is copied with it, and goes when the number is given up.
-/// - What is left of a graph that split is which half each vertex went to.
-///   Whoever asks for a vertex by the old graph's name follows it, through as
-///   many splits as there were.
-/// - A vertex may move to another graph by itself. It keeps its ID, and a
-///   table says where it went.
+/// - A partition's marker is in the fresh graph as soon as a vertex of it is,
+///   and is copied by itself where all of them are gone.
 ///
 /// A step here is one entry of a shard's log, or a transaction across shards
-/// whole: `specs/edges` is about the edge in two parts, and a shard with a
-/// part prepared does not split (`ShardStateOn::split`). A reader of a past
+/// whole: `specs/edges` is about the edge in two parts. A reader of a past
 /// moment is told what changed since by IDs, so no number matters to it.
 module halves {
   /// The numbers of a graph: `0.to(Room - 1)`.
   const Room: int
-  /// The graphs there are at first, and the most there are ever.
-  const First: int
-  const Most: int
+  /// The partitions: `1.to(Parts)`.
+  const Parts: int
   /// The most vertices added in a run, and the most edges.
   const Added: int
   const Linked: int
 
   pure val Numbers: Set[int] = 0.to(Room - 1)
-  pure val Names: Set[int] = 1.to(Most)
 
-  /// A vertex, for good: the graph it was added to, and which it was there.
-  type Id = { born: int, count: int }
+  /// A vertex, for good: its partition, and which it was there.
+  type Id = { part: int, count: int }
 
   /// What a number of a graph is: free, a vertex that lives here, the ghost
-  /// of one that lives elsewhere, or a vertex of the other half, which an old
-  /// graph still holds.
-  type Node = Free | Here(Id) | Ghost(Id) | Others
+  /// of one that lives elsewhere, the marker of a partition, or a node of the
+  /// other half, which an old graph still holds.
+  type Node = Free | Here(Id) | Ghost(Id) | Marker(int) | Others
 
-  /// A graph: its nodes, how many edges lead from one number to another, and
-  /// whose is what is kept beside each number.
-  type Graph = { nodes: int -> Node, edges: (int, int) -> int, beside: int -> Id }
+  /// A graph: its nodes, how many edges lead from one number to another,
+  /// whose is what is kept beside each number, and what its markers say, by
+  /// partition.
+  type Graph = {
+    nodes: int -> Node,
+    edges: (int, int) -> int,
+    beside: int -> Id,
+    counts: int -> int,
+  }
 
   /// What a shard has of its graph: the one it goes by, and, while it writes
-  /// it afresh, the fresh one, with the numbers below `upto` copied.
-  type Held = Settled(Graph) | Copying({ old: Graph, fresh: Graph, upto: int })
+  /// it afresh, the fresh one, and the numbers of the old one reached: those
+  /// whose nodes were copied, or added since.
+  type Held = Settled(Graph) | Copying({ old: Graph, fresh: Graph, reached: Set[int] })
 
-  /// The graphs that have not split.
+  /// The graphs, each by its first partition: it has those up to the next.
   var graphs: int -> Held
-  /// For each graph that split, the half each of its vertices went to.
-  var routes: int -> (Id -> int)
-  /// The vertices that moved by themselves, and where to.
-  var strays: Id -> int
-  /// How many vertices were added to each graph.
-  var counts: int -> int
-  /// The name the registry gives next.
-  var upcoming: int
 
   /// Ghost state: the vertices and edges there are, each edge with how often,
   /// every ID given, and how many were.
@@ -85,7 +80,12 @@ module halves {
   // A graph
   // ------------------------------------------------------------------
 
-  pure val Empty: Graph = { nodes: Numbers.mapBy(_ => Free), edges: Map(), beside: Map() }
+  pure val Empty: Graph = {
+    nodes: Numbers.mapBy(_ => Free),
+    edges: Map(),
+    beside: Map(),
+    counts: Map(),
+  }
 
   /// Whether `n` stands for vertex `v`, as itself or as its ghost.
   pure def stands(n: Node, v: Id): bool = n == Here(v) or n == Ghost(v)
@@ -103,10 +103,15 @@ module halves {
     nodes: g.nodes.set(n, node),
     beside: match node {
       | Here(v) => g.beside.put(n, v)
-      | Ghost(_) => g.beside
-      | Free => g.beside
-      | Others => g.beside
+      | _ => g.beside
     },
+  }
+
+  /// `g` with the marker of `part` saying `count`: the one there is, or a new
+  /// one at the lowest number.
+  pure def marked(g: Graph, part: int, count: int): Graph = {
+    val seen = if (g.counts.keys().contains(part)) g else seated(g, Marker(part), lowest(g))
+    { ...seen, counts: g.counts.put(part, count) }
   }
 
   /// `g` with `more` edges from `a` to `b`, or fewer, both of which it knows.
@@ -121,6 +126,7 @@ module halves {
 
   /// `g` without the node at `n`, its edges and what is kept beside it.
   pure def left(g: Graph, n: int): Graph = {
+    ...g,
     nodes: g.nodes.set(n, Free),
     edges: g.edges.keys().filter(e => e._1 != n and e._2 != n).mapBy(e => g.edges.get(e)),
     beside: g.beside.keys().exclude(Set(n)).mapBy(m => g.beside.get(m)),
@@ -129,9 +135,7 @@ module halves {
   /// Whether the node at `n` is a ghost that no edge needs.
   pure def idle(g: Graph, n: int): bool = match g.nodes.get(n) {
     | Ghost(_) => not(met(g, n))
-    | Here(_) => false
-    | Free => false
-    | Others => false
+    | _ => false
   }
 
   // ------------------------------------------------------------------
@@ -148,26 +152,52 @@ module halves {
     | Copying(_) => false
   }
 
-  /// `h` with a node at `n`; in the fresh graph too, once it is past `n`.
-  pure def seat(h: Held, node: Node, n: int): Held = match h {
-    | Settled(g) => Settled(seated(g, node, n))
+  /// `g` with a ghost for `v`, unless something stands for it.
+  pure def knowing(g: Graph, v: Id): Graph =
+    if (standing(g, v)) g else seated(g, Ghost(v), lowest(g))
+
+  /// `g` without the ghosts that no edge needs.
+  pure def bare(g: Graph): Graph =
+    Numbers.fold(g, (kept, n) => if (idle(kept, n)) left(kept, n) else kept)
+
+  /// `h` with a ghost at `n`, which has no edges yet: it comes to the fresh
+  /// graph with its first.
+  pure def haunted(h: Held, v: Id, n: int): Held = match h {
+    | Settled(g) => Settled(seated(g, Ghost(v), n))
     | Copying(c) => Copying({
         ...c,
-        old: seated(c.old, node, n),
-        fresh: if (n < c.upto) seated(c.fresh, node, lowest(c.fresh)) else c.fresh,
+        old: seated(c.old, Ghost(v), n),
+        reached: c.reached.union(Set(n)),
       })
   }
 
-  /// Whether the fresh graph has both ends of an edge from `a` to `b`.
-  pure def reached(old: Graph, upto: int, a: Id, b: Id): bool =
-    numberOf(old, a) < upto and numberOf(old, b) < upto
+  /// `h` with a new vertex at `n`, in the fresh graph at once, and its
+  /// partition's marker as of then.
+  pure def grown(h: Held, v: Id, n: int): Held = {
+    pure def joining = (g, at) => marked(seated(g, Here(v), at), v.part, v.count + 1)
+    match h {
+      | Settled(g) => Settled(joining(g, n))
+      | Copying(c) => {
+          val old = joining(c.old, n)
+          Copying({
+            old: old,
+            fresh: joining(c.fresh, lowest(c.fresh)),
+            reached: c.reached.union(Numbers.filter(m => old.nodes.get(m) != c.old.nodes.get(m))),
+          })
+        }
+    }
+  }
 
+  /// `h` with `more` edges from `a` to `b`, or fewer: in the fresh graph too,
+  /// if both ends were reached.
   pure def tie(h: Held, a: Id, b: Id, more: int): Held = match h {
     | Settled(g) => Settled(linked(g, a, b, more))
     | Copying(c) => Copying({
         ...c,
         old: linked(c.old, a, b, more),
-        fresh: if (reached(c.old, c.upto, a, b)) linked(c.fresh, a, b, more) else c.fresh,
+        fresh: if (Set(a, b).forall(v => c.reached.contains(numberOf(c.old, v))))
+            linked(knowing(knowing(c.fresh, a), b), a, b, more)
+          else c.fresh,
       })
   }
 
@@ -181,34 +211,29 @@ module halves {
       })
   }
 
-  /// `h` without the ghosts that no edge of the graph it goes by needs.
-  pure def swept(h: Held): Held =
-    Numbers.fold(h, (held, n) => {
-      val g = main(held)
-      if (idle(g, n)) leave(held, idOf(g.nodes.get(n))) else held
-    })
+  /// `h` without the ghosts that no edge needs, in either graph.
+  pure def swept(h: Held): Held = match h {
+    | Settled(g) => Settled(bare(g))
+    | Copying(c) => Copying({ ...c, old: bare(c.old), fresh: bare(c.fresh) })
+  }
 
   /// Whom a node is of; no one, for a number that is of none.
   pure def idOf(n: Node): Id = match n {
     | Here(v) => v
     | Ghost(v) => v
-    | Free => { born: 0, count: 0 }
-    | Others => { born: 0, count: 0 }
+    | _ => { part: 0, count: 0 }
   }
 
   // ------------------------------------------------------------------
   // Where a vertex is
   // ------------------------------------------------------------------
 
-  /// The graph that holds what graph `name` held of `v`: a graph's name is
-  /// higher than that of the one it was split from.
-  def follow(v: Id, name: int): int =
-    Names.fold(name, (at, _) =>
-      if (routes.keys().contains(at)) routes.get(at).get(v) else at)
+  /// The graph that partition `part` is in.
+  def holds(part: int): int = graphs.keys().fold(1, (at, name) =>
+    if (name <= part and name > at) name else at)
 
-  /// Where whoever holds `v` looks for it; the IDs of a graph that split are
-  /// those it held then.
-  def place(v: Id): int = follow(v, if (strays.keys().contains(v)) strays.get(v) else v.born)
+  /// Where whoever holds `v` looks for it.
+  def place(v: Id): int = holds(v.part)
 
   /// Whether graph `name` says that `v` lives there.
   def lives(v: Id, name: int): bool = {
@@ -225,40 +250,36 @@ module halves {
   // ------------------------------------------------------------------
 
   action init = all {
-    graphs' = 1.to(First).mapBy(_ => Settled(Empty)),
-    routes' = Map(),
-    strays' = Map(),
-    counts' = 1.to(First).mapBy(_ => 0),
-    upcoming' = First + 1,
+    graphs' = Map(1 -> Settled(Empty)),
     vertices' = Set(),
     links' = Map(),
     given' = Set(),
     added' = 0,
   }
 
-  /// A vertex is added to graph `name`, at a number that is free.
-  action add(name: int, n: int): bool = {
-    val v = { born: name, count: counts.get(name) }
+  /// A vertex is added to partition `part`, at a number that is free. The
+  /// graph counts it, and its marker may need a number too.
+  action add(part: int, n: int): bool = {
+    val name = holds(part)
+    val g = main(graphs.get(name))
+    val marked = g.counts.keys().contains(part)
+    val v = { part: part, count: if (marked) g.counts.get(part) else 0 }
     all {
-      graphs.keys().contains(name),
-      main(graphs.get(name)).nodes.get(n) == Free,
+      g.nodes.get(n) == Free,
+      marked or Numbers.filter(m => g.nodes.get(m) == Free).size() > 1,
       added < Added,
-      graphs' = graphs.setBy(name, h => seat(h, Here(v), n)),
-      counts' = counts.setBy(name, c => c + 1),
+      graphs' = graphs.setBy(name, h => grown(h, v, n)),
       vertices' = vertices.union(Set(v)),
       given' = given.union(Set(v)),
       added' = added + 1,
       links' = links,
-      routes' = routes,
-      strays' = strays,
-      upcoming' = upcoming,
     }
   }
 
   /// `h` with a node that stands for `v`: the one there is, or a ghost at
   /// `n`.
   pure def hosting(h: Held, v: Id, n: int): Held =
-    if (standing(main(h), v)) h else seat(h, Ghost(v), n)
+    if (standing(main(h), v)) h else haunted(h, v, n)
   /// Whether it has room for that.
   pure def hosts(h: Held, v: Id, n: int): bool =
     standing(main(h), v) or main(h).nodes.get(n) == Free
@@ -279,10 +300,6 @@ module halves {
       vertices' = vertices,
       given' = given,
       added' = added,
-      counts' = counts,
-      routes' = routes,
-      strays' = strays,
-      upcoming' = upcoming,
     }
   }
 
@@ -295,10 +312,6 @@ module halves {
     vertices' = vertices,
     given' = given,
     added' = added,
-    counts' = counts,
-    routes' = routes,
-    strays' = strays,
-    upcoming' = upcoming,
   }
 
   /// Vertex `v` is removed with its edges, from every graph that knows it.
@@ -312,21 +325,16 @@ module halves {
     vertices' = vertices.exclude(Set(v)),
     given' = given,
     added' = added,
-    counts' = counts,
-    routes' = routes,
-    strays' = strays,
-    upcoming' = upcoming,
   }
 
-  /// The half of `g` that `mine` go to, as it goes on with the graph as it
-  /// was: a vertex of the other is a ghost where an edge of its own needs it,
-  /// and holds its number where none does.
-  pure def half(g: Graph, mine: Set[Id]): Held = {
+  /// The half of `g` that partitions `mine` go to, as it goes on with the
+  /// graph as it was: a vertex of the other is a ghost where an edge of its own
+  /// needs it, and holds its number where none does.
+  pure def half(g: Graph, mine: Set[int]): Held = {
     def own = (n) => match g.nodes.get(n) {
-      | Here(v) => mine.contains(v)
-      | Ghost(_) => false
-      | Free => false
-      | Others => false
+      | Here(v) => mine.contains(v.part)
+      | Marker(part) => mine.contains(part)
+      | _ => false
     }
     val edges = g.edges.keys().filter(e => own(e._1) or own(e._2)).mapBy(e => g.edges.get(e))
     def needed = (n) => edges.keys().exists(e => e._1 == n or e._2 == n)
@@ -338,30 +346,22 @@ module halves {
           else Others),
         edges: edges,
         beside: g.beside.keys().filter(n => own(n)).mapBy(n => g.beside.get(n)),
+        counts: g.counts.keys().intersect(mine).mapBy(part => g.counts.get(part)),
       },
       fresh: Empty,
-      upto: 0,
+      reached: Set(),
     })
   }
 
-  /// Graph `name` splits: those of `leftward` go to one half, the others to
-  /// the other.
-  action split(name: int, leftward: Set[Id]): bool = {
+  /// The graph that partition `at` is in is cut there, copied whole or not.
+  action split(at: int): bool = {
+    val name = holds(at)
     val g = main(graphs.get(name))
-    val names = (upcoming, upcoming + 1)
-    val here = vertices.filter(v => place(v) == name)
     all {
-      graphs.keys().contains(name),
-      settled(graphs.get(name)),
-      upcoming < Most,
-      graphs' = graphs.keys().exclude(Set(name)).mapBy(g2 => graphs.get(g2))
-        .put(names._1, half(g, here.intersect(leftward)))
-        .put(names._2, half(g, here.exclude(leftward))),
-      // One removed is sought in either: neither knows it.
-      routes' = routes.put(name, given.mapBy(v => if (leftward.contains(v)) names._1 else names._2)),
-      counts' = counts.put(names._1, 0).put(names._2, 0),
-      upcoming' = upcoming + 2,
-      strays' = strays,
+      name < at,
+      graphs' = graphs
+        .set(name, half(g, 1.to(Parts).filter(part => part < at)))
+        .put(at, half(g, 1.to(Parts).filter(part => part >= at))),
       vertices' = vertices,
       links' = links,
       given' = given,
@@ -369,107 +369,73 @@ module halves {
     }
   }
 
-  /// `c` once the node at the number it got to is copied, with its edges to
-  /// those copied before.
-  pure def onward(old: Graph, fresh: Graph, upto: int): Graph = {
-    val node = old.nodes.get(upto)
-    if (node == Free or node == Others) fresh
-    else {
-      val v = idOf(node)
-      val more = seated(fresh, node, lowest(fresh))
-      old.edges.keys()
-        .filter(e => (e._1 == upto and e._2 <= upto) or (e._2 == upto and e._1 <= upto))
-        .fold(more, (g, e) => linked(g, idOf(old.nodes.get(e._1)), idOf(old.nodes.get(e._2)), old.edges.get(e)))
+  /// `fresh` once the node at `n` of `old` is copied too, with its
+  /// partition's marker, and with its edges to those of `reached`, and itself.
+  pure def onward(old: Graph, fresh: Graph, reached: Set[int], n: int): Graph = {
+    val node = old.nodes.get(n)
+    val copied = match node {
+      | Here(v) => marked(seated(fresh, node, lowest(fresh)), v.part, old.counts.get(v.part))
+      | Marker(part) => marked(fresh, part, old.counts.get(part))
+      | _ => fresh
     }
+    val got = reached.union(Set(n))
+    old.edges.keys()
+      .filter(e => (e._1 == n and got.contains(e._2)) or (e._2 == n and got.contains(e._1)))
+      .fold(copied, (g, e) => {
+        val a = idOf(old.nodes.get(e._1))
+        val b = idOf(old.nodes.get(e._2))
+        linked(knowing(knowing(g, a), b), a, b, old.edges.get(e))
+      })
   }
 
-  /// A half copies its next node, or goes on with the fresh graph alone.
-  action copy(name: int): bool = all {
+  /// A half copies the node at `n`, if it was not reached, or goes on with
+  /// the fresh graph alone once all were. The code copies the nodes with many
+  /// edges first, and the others in the order of their numbers.
+  action copy(name: int, n: int): bool = all {
     graphs.keys().contains(name),
-    not(settled(graphs.get(name))),
+    match graphs.get(name) {
+      | Settled(_) => false
+      | Copying(c) => c.reached == Numbers or not(c.reached.contains(n))
+    },
     graphs' = graphs.setBy(name, h => match h {
       | Settled(g) => Settled(g)
       | Copying(c) =>
-          if (c.upto == Room) Settled(c.fresh)
-          else Copying({ ...c, fresh: onward(c.old, c.fresh, c.upto), upto: c.upto + 1 })
+          if (c.reached == Numbers) Settled(c.fresh)
+          else Copying({ ...c, fresh: onward(c.old, c.fresh, c.reached, n), reached: c.reached.union(Set(n)) })
     }),
-    routes' = routes,
-    strays' = strays,
-    counts' = counts,
-    upcoming' = upcoming,
     vertices' = vertices,
     links' = links,
     given' = given,
     added' = added,
   }
 
-  /// The edges of `v`, and whom they lead to.
-  def mine(v: Id): Set[(Id, Id)] = links.keys().filter(l => l._1 == v or l._2 == v)
-  def near(v: Id): Set[Id] = mine(v).map(l => if (l._1 == v) l._2 else l._1)
-
-  /// Vertex `v` moves to graph `goal` by itself, where it and the ghosts of
-  /// its neighbors take the lowest numbers. Neither graph is being copied.
-  action move(v: Id, goal: int): bool = {
-    val from = place(v)
-    val target = main(graphs.get(goal))
-    // Its ghost gives way to it.
-    val cleared = if (standing(target, v)) left(target, numberOf(target, v)) else target
-    val strangers = near(v).filter(w => not(standing(target, w)))
-    val hosted = strangers.fold(seated(cleared, Here(v), lowest(cleared)), (g, w) => seated(g, Ghost(w), lowest(g)))
-    val source = main(graphs.get(from))
-    val at = numberOf(source, v)
-    all {
-      vertices.contains(v),
-      graphs.keys().contains(goal),
-      goal != from,
-      settled(graphs.get(goal)),
-      settled(graphs.get(from)),
-      Numbers.filter(n => cleared.nodes.get(n) == Free).size() > strangers.size(),
-      graphs' = graphs
-        .set(goal, Settled(mine(v).fold(hosted, (g, l) => linked(g, l._1, l._2, often(l._1, l._2)))))
-        // Edges between two others that live elsewhere are not its any more.
-        .set(from, swept(Settled({
-          ...source,
-          nodes: source.nodes.set(at, Ghost(v)),
-          beside: source.beside.keys().exclude(Set(at)).mapBy(n => source.beside.get(n)),
-          edges: source.edges.keys()
-            .filter(e => Set(e._1, e._2).exists(n => n != at and source.nodes.get(n) == Here(idOf(source.nodes.get(n)))))
-            .mapBy(e => source.edges.get(e)),
-        }))),
-      strays' = strays.put(v, goal),
-      routes' = routes,
-      counts' = counts,
-      upcoming' = upcoming,
-      vertices' = vertices,
-      links' = links,
-      given' = given,
-      added' = added,
-    }
-  }
+  /// Copies the node at the lowest number not reached, or is done with it.
+  action proceed(name: int): bool = copy(name, match graphs.get(name) {
+    | Settled(_) => 0
+    | Copying(c) => Numbers.fold(Room, (least, n) => if (n < least and not(c.reached.contains(n))) n else least)
+  })
 
   action step = any {
-    nondet name = graphs.keys().oneOf()
+    nondet part = 1.to(Parts).oneOf()
     nondet n = Numbers.oneOf()
-    add(name, n),
+    add(part, n),
     all {
       vertices != Set(),
       nondet a = vertices.oneOf()
       nondet b = vertices.oneOf()
       nondet n = Numbers.oneOf()
       nondet m = Numbers.oneOf()
-      nondet goal = graphs.keys().oneOf()
       any {
         link(a, b, n, m),
         unlink(a, b),
         remove(a),
-        move(a, goal),
       },
     },
+    nondet at = 1.to(Parts).oneOf()
+    split(at),
     nondet name = graphs.keys().oneOf()
-    nondet leftward = vertices.powerset().oneOf()
-    split(name, leftward),
-    nondet name = graphs.keys().oneOf()
-    copy(name),
+    nondet n = Numbers.oneOf()
+    copy(name, n),
   }
 
   // ------------------------------------------------------------------
@@ -520,159 +486,188 @@ module halves {
       else g.nodes.get(n) != Here(idOf(g.nodes.get(n))))
   })
 
+  /// A partition's marker says more than any ID given there, in the one graph
+  /// that has it.
+  val counted = given.forall(v => {
+    val g = main(graphs.get(place(v)))
+    and {
+      g.counts.keys().contains(v.part) and g.counts.get(v.part) > v.count,
+      Numbers.filter(n => g.nodes.get(n) == Marker(v.part)).size() == 1,
+    }
+  })
+
   /// The fresh graph is the old one, as far as it got.
   val faithful = graphs.keys().forall(name => match graphs.get(name) {
     | Settled(_) => true
     | Copying(c) => {
-        val got = Numbers.filter(n => n < c.upto and not(Set(Free, Others).contains(c.old.nodes.get(n))))
-        def told = (g, ns) => ns.map(n => (g.nodes.get(n), g.beside.keys().contains(n)))
+        def vertices_of = (g, ns) => ns.filter(n => g.nodes.get(n) == Here(idOf(g.nodes.get(n))))
+          .map(n => (g.nodes.get(n), g.beside.keys().contains(n)))
         def tied = (g, ns) => g.edges.keys().filter(e => ns.contains(e._1) and ns.contains(e._2))
           .map(e => (idOf(g.nodes.get(e._1)), idOf(g.nodes.get(e._2)), g.edges.get(e)))
-        val taken = Numbers.filter(n => c.fresh.nodes.get(n) != Free)
         and {
-          told(c.fresh, taken) == told(c.old, got),
-          taken.size() == got.size(),
-          tied(c.fresh, Numbers) == tied(c.old, got),
+          vertices_of(c.fresh, Numbers) == vertices_of(c.old, c.reached),
+          tied(c.fresh, Numbers) == tied(c.old, c.reached),
+          Numbers.forall(n => not(idle(c.fresh, n))),
+          c.fresh.counts.keys().forall(part => c.fresh.counts.get(part) == c.old.counts.get(part)),
+          c.fresh.beside.keys().forall(n => c.fresh.counts.keys().contains(c.fresh.beside.get(n).part)),
+          Numbers.forall(n => {
+            val node = c.fresh.nodes.get(n)
+            idOf(node).part == 0 or Numbers.filter(m => stands(c.fresh.nodes.get(m), idOf(node))).size() == 1
+          }),
         }
       }
   })
 
-  val safety = and { found, forgotten, unique, once, whole, needed, beside, faithful }
+  val safety = and { found, forgotten, unique, once, whole, needed, beside, counted, faithful }
 
   // ------------------------------------------------------------------
   // Witnesses: states worth reaching, as invariants that do not hold.
   // ------------------------------------------------------------------
 
-  /// One that moved was found through the split of where it went.
-  val strayed = not(vertices.exists(v =>
-    strays.keys().contains(v) and routes.keys().contains(strays.get(v))))
+  /// A graph is copied that was cut on both sides.
+  val inner = not(graphs.keys().exists(name =>
+    name > 1 and holds(Parts) > name and not(settled(graphs.get(name)))
+      and main(graphs.get(name)).beside.keys() != Set()))
   /// An edge was added between two nodes while their graph is copied, one of
   /// which the fresh graph has.
   val between = not(graphs.keys().exists(name => match graphs.get(name) {
     | Settled(_) => false
     | Copying(c) => and {
-        c.upto < Room,
-        c.old.edges.keys().exists(e => (e._1 < c.upto) != (e._2 < c.upto)),
+        c.old.edges.keys().exists(e => c.reached.contains(e._1) != c.reached.contains(e._2)),
         c.fresh.edges.keys() != Set(),
       }
   }))
 }
 
 module small {
-  import halves(Room = 4, First = 2, Most = 6, Added = 6, Linked = 5).*
+  import halves(Room = 6, Parts = 3, Added = 6, Linked = 5).*
 
-  pure val a = { born: 1, count: 0 }
-  pure val b = { born: 1, count: 1 }
-  pure val z = { born: 2, count: 0 }
+  pure val a = { part: 1, count: 0 }
+  pure val b = { part: 1, count: 1 }
+  pure val y = { part: 2, count: 0 }
+  pure val z = { part: 3, count: 0 }
 
   /// Both halves keep the edge between them, each with a ghost of the other's
   /// end, and pack what they hold.
   run anEdgeBetweenHalvesTest =
     init
       .then(add(1, 2))
-      .then(add(1, 3))
-      .then(link(a, b, 0, 0))
-      .then(split(1, Set(a)))
-      .then(5.reps(_ => copy(3)))
-      .then(5.reps(_ => copy(4)))
+      .then(add(2, 3))
+      .then(link(a, y, 0, 0))
+      .then(split(2))
+      .then(7.reps(_ => proceed(1)))
+      .then(7.reps(_ => proceed(2)))
       .expect(and {
         safety,
-        main(graphs.get(3)).nodes == Map(0 -> Here(a), 1 -> Ghost(b), 2 -> Free, 3 -> Free),
-        main(graphs.get(4)).nodes == Map(0 -> Ghost(a), 1 -> Here(b), 2 -> Free, 3 -> Free),
+        main(graphs.get(1)).nodes == Map(0 -> Marker(1), 1 -> Here(a), 2 -> Ghost(y), 3 -> Free, 4 -> Free, 5 -> Free),
+        main(graphs.get(2)).nodes == Map(0 -> Marker(2), 1 -> Here(y), 2 -> Ghost(a), 3 -> Free, 4 -> Free, 5 -> Free),
       })
 
   /// The number of a vertex removed goes to a new one at once, which has an
   /// ID of its own.
   run aNumberIsGivenAgainTest =
     init
-      .then(add(1, 0))
-      .then(remove(a))
-      .expect(safety)
-      .then(add(1, 0))
-      .expect(safety and not(lives(a, 1)) and lives(b, 1))
-
-  /// Whoever holds the ID of a vertex removed finds none, also where one that
-  /// was born beside it moved to the number it had.
-  run notOneThatMovedTest =
-    init
-      .then(add(1, 0))
       .then(add(1, 1))
       .then(remove(a))
-      .then(split(1, Set()))
-      .then(5.reps(_ => copy(3)))
-      .then(5.reps(_ => copy(4)))
-      .then(move(b, 3))
-      .expect(safety and place(b) == 3 and main(graphs.get(3)).nodes.get(0) == Here(b))
+      .expect(safety)
+      .then(add(1, 1))
+      .expect(safety and not(lives(a, 1)) and lives(b, 1))
+
+  /// No ID is given again once all vertices of a partition are gone and its
+  /// graph is written afresh.
+  run countedOnTest =
+    init
+      .then(add(1, 0))
+      .then(remove(a))
+      .then(split(2))
+      .then(7.reps(_ => proceed(1)))
+      .then(add(1, 0))
+      .fail()
+
+  run countedOnElsewhereTest =
+    init
+      .then(add(1, 0))
+      .then(remove(a))
+      .then(split(2))
+      .then(7.reps(_ => proceed(1)))
+      .then(add(1, 1))
+      .expect(safety and lives(b, 1))
 
   /// An edge added and one removed, while the fresh graph has one end of
   /// each, are there once and not at all.
   run changedWhileCopiedTest =
     init
       .then(add(1, 0))
-      .then(add(1, 1))
+      .then(add(1, 3))
       .then(link(b, a, 0, 0))
-      .then(split(1, Set(a, b)))
-      .then(copy(3))
+      .then(split(2))
+      .then(proceed(1))
+      .expect(safety)
       .then(link(a, b, 0, 0))
       .then(unlink(b, a))
-      .then(4.reps(_ => copy(3)))
-      .expect(safety and main(graphs.get(3)).edges == Map((0, 1) -> 1))
+      .then(6.reps(_ => proceed(1)))
+      .expect(safety and main(graphs.get(1)).edges == Map((0, 2) -> 1))
 
   /// A vertex added at a number the fresh graph is past, and one removed that
   /// it has, are so in both.
   run seatedWhileCopiedTest =
     init
       .then(add(1, 1))
-      .then(split(1, Set(a)))
-      .then(2.reps(_ => copy(3)))
-      .then(add(3, 0))
+      .then(split(2))
+      .then(3.reps(_ => proceed(1)))
+      .then(add(1, 2))
       .then(remove(a))
-      .then(3.reps(_ => copy(3)))
-      .expect(safety and lives({ born: 3, count: 0 }, 3))
+      .then(4.reps(_ => proceed(1)))
+      .expect(safety and lives(b, 1))
+
+  /// A vertex added at a number the fresh graph is not at yet is not copied
+  /// again there, and has its partition's marker.
+  run seatedAheadTest =
+    init
+      .then(add(1, 0))
+      .then(split(2))
+      .then(add(1, 4))
+      .expect(safety)
+      .then(6.reps(_ => proceed(1)))
+      .expect(safety and lives(b, 1))
 
   /// An edge added once the fresh graph has both ends is in both.
   run linkedOnceCopiedTest =
     init
       .then(add(1, 0))
-      .then(add(1, 1))
-      .then(split(1, Set(a, b)))
-      .then(2.reps(_ => copy(3)))
+      .then(add(1, 2))
+      .then(split(2))
+      .then(3.reps(_ => proceed(1)))
       .then(link(a, b, 0, 0))
-      .then(3.reps(_ => copy(3)))
+      .then(4.reps(_ => proceed(1)))
       .expect(safety)
 
-  /// A vertex is found through two splits.
-  run foundThroughSplitsTest =
+  /// A graph that is cut again while it is copied starts over, and each half
+  /// has what is its own.
+  run cutAgainTest =
     init
-      .then(add(1, 0))
-      .then(add(1, 1))
-      .then(link(a, b, 0, 0))
-      .then(split(1, Set()))
-      .then(5.reps(_ => copy(4)))
-      .then(move(a, 2))
-      .then(split(4, Set(b)))
-      .expect(safety and place(a) == 2 and place(b) == 5)
-
-  /// The split of the graph that a vertex moved to takes it along.
-  run movedThenSplitTest =
-    init
-      .then(add(1, 0))
-      .then(move(a, 2))
-      .then(split(2, Set(a)))
-      .then(5.reps(_ => copy(3)))
-      .expect(safety and place(a) == 3)
+      .then(add(2, 0))
+      .then(add(3, 2))
+      .then(link(y, z, 0, 0))
+      .then(split(2))
+      .then(2.reps(_ => proceed(2)))
+      .then(split(3))
+      .expect(safety)
+      .then(7.reps(_ => proceed(2)))
+      .then(7.reps(_ => proceed(3)))
+      .expect(safety and lives(y, 2) and lives(z, 3))
 
   /// The numbers of the other half's vertices are not given while the old
   /// graph is there.
   run notWhileItIsHeldTest =
     init
       .then(add(1, 0))
-      .then(split(1, Set()))
-      .then(add(3, 0))
+      .then(split(2))
+      .then(add(2, 0))
       .fail()
 }
 
 /// Small enough for the model checker: one graph, which splits once.
 module tiny {
-  import halves(Room = 2, First = 1, Most = 3, Added = 2, Linked = 1).*
+  import halves(Room = 4, Parts = 2, Added = 2, Linked = 1).*
 }

@@ -46,7 +46,19 @@ fn turned_on_ledger(
     };
     refused(&["rollback", "shop"], "no version of shop from before");
     refused(&["versions", "lost"], "lost is not installed");
-    refused(&["history", "shop"], "a committee keeps it");
+    let (_, history) = apps(&["history", "shop"]);
+    let changes: Vec<_> = history.lines().map(|line| line.split_once("Z ")).collect();
+    let expected = [
+        format!("switched {old} controller "),
+        format!("switched {new} controller "),
+        format!("tried {new} controller "),
+        format!("live {old} controller "),
+    ];
+    assert_eq!(changes.len(), expected.len(), "{history}");
+    for (change, start) in changes.iter().zip(&expected) {
+        let tells = change.is_some_and(|(_, what)| what.starts_with(start));
+        assert!(tells, "{history}");
+    }
     refused(&["try", "lost", WEB_GUEST], "no app of that name");
 }
 

@@ -1,6 +1,6 @@
 // The calls of apps that nodes logged, as the console tells of them.
 import type { Call, Level, Printed } from "./api";
-import type { Tone } from "./spaces";
+import { counted, type Tone } from "./spaces";
 
 /** What logs are asked for. */
 export interface Sought {
@@ -52,7 +52,17 @@ export function toneOf(call: Call): Tone {
 
 /** What `call` came to, in a word. */
 export function outcomeOf(call: Call): string {
-  return call.failed !== null ? "Failed" : (call.status?.toString() ?? "Done");
+  const came =
+    call.failed !== null ? "Failed" : call.rows !== null ? counted(call.rows, "row") : (call.status?.toString() ?? "Done");
+  return call.times > 1 ? `${came} ×${call.times}` : came;
+}
+
+/** What the nodes call the database of a space among its apps. */
+const DATABASE = "@database";
+
+/** What is shown for `app`. */
+export function nameOf(app: string): string {
+  return app === DATABASE ? "Database" : app;
 }
 
 /** One line that tells the most of `call`, if anything does. */

@@ -8,7 +8,7 @@
 use std::cell::Cell;
 
 use lara_graph::memory::{GrowFailed, Memory};
-use lara_graph::{Direction, EdgeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeId};
 
 use oleaph_graph::{
     Applied, Change, EdgeIntent, EdgeIntents, Ends, Error, GHOST, GlobalVertexId, Partitions,
@@ -70,6 +70,7 @@ fn add<M: Memory + Default + Clone>(partitions: &mut Partitions<M>, vgp: u32) ->
 #[test]
 fn a_vertex_goes_to_the_emptier_partition_of_two_as_near() {
     let mut partitions = Partitions::<SharedMemory>::default();
+    partitions.cover(Vec::new());
     let _first = add(&mut partitions, 1);
     let place = Place::near([1, 2].map(Vgp::new), Vgp::new(1));
     let labels = Vec::new();
@@ -80,10 +81,12 @@ fn a_vertex_goes_to_the_emptier_partition_of_two_as_near() {
     );
 }
 
+/// How many vertices of others have a node in `vgp`, which has a vertex: one
+/// more says which it adds next.
 fn ghosts<M: Memory + Clone>(partitions: &Partitions<M>, vgp: u32) -> usize {
     partitions
         .graph(Vgp::new(vgp))
-        .map_or(0, |graph| graph.nodes_with_label(GHOST).count())
+        .map_or(0, |graph| graph.nodes_with_label(GHOST).skip(1).count())
 }
 
 /// Edges from one vertex to many in another partition, until a memory is
@@ -93,6 +96,7 @@ fn an_edge_that_fails_leaves_no_ghost() {
     for (from, to) in [(0, 1), (1, 0)] {
         GROWS.set(true);
         let mut partitions = Partitions::<Capped>::default();
+        partitions.cover(Vec::new());
         let hub = add(&mut partitions, from);
         let others: Vec<GlobalVertexId> = (0..4096).map(|_| add(&mut partitions, to)).collect();
         GROWS.set(false);
@@ -120,6 +124,36 @@ fn an_edge_that_fails_leaves_no_ghost() {
     }
 }
 
+/// Vertices added until a memory is full: the one that fails leaves no node
+/// behind, whichever of the two that a partition's first takes did not fit.
+#[test]
+fn a_vertex_that_fails_leaves_no_node() {
+    for before in 0..4 {
+        GROWS.set(true);
+        let mut partitions = Partitions::<Capped>::default();
+        for _ in 0..=before {
+            let _vertex = add(&mut partitions, 0);
+        }
+        GROWS.set(false);
+        let nodes = |of: &Partitions<Capped>| of.graph(Vgp::new(0)).unwrap().live_node_count();
+        let failed = (1..100_000).map(Vgp::new).find_map(|vgp| {
+            let had = nodes(&partitions);
+            let labels = Vec::new();
+            let added = partitions.apply(&Change::AddNode { vgp, labels });
+            added.err().map(|_| (vgp, had))
+        });
+        let (vgp, had) = failed.unwrap();
+        assert_eq!(nodes(&partitions), had, "after {before}");
+        GROWS.set(true);
+        let vertex = add(&mut partitions, vgp.get());
+        assert_eq!(
+            vertex,
+            GlobalVertexId::new(vgp, NodeId::new(0)),
+            "its number is given again"
+        );
+    }
+}
+
 /// Many edges added at once until a memory is full: each is at both its ends
 /// or at neither, only those that are made are told of, and no ghost is left
 /// of the others.
@@ -128,6 +162,7 @@ fn edges_added_together_that_fail_are_at_neither_end() {
     for (from, to) in [(0, 1), (1, 0)] {
         GROWS.set(true);
         let mut partitions = Partitions::<Capped>::default();
+        partitions.cover(Vec::new());
         let hub = add(&mut partitions, from);
         let others: Vec<GlobalVertexId> = (0..4096).map(|_| add(&mut partitions, to)).collect();
         GROWS.set(false);
@@ -165,6 +200,7 @@ fn edges_alike_that_fail_leave_the_others() {
     for vgps in [[0, 1], [1, 0]] {
         GROWS.set(true);
         let mut partitions = Partitions::<Capped>::default();
+        partitions.cover(Vec::new());
         let [a, b] = vgps.map(|vgp| add(&mut partitions, vgp));
         let ends = Ends::new(a, EdgeLabel::new(0), b);
         let mut made = 0_u32;
@@ -216,13 +252,15 @@ fn memories_are_equal_when_their_bytes_are() {
 #[test]
 fn partitions_are_equal_when_they_hold_the_same_graphs() {
     let mut one: Partitions = Partitions::default();
-    one.hold_new(Vgp::new(0)).unwrap();
+    one.cover(Vec::new());
+    one.hold(Vgp::new(0)).unwrap();
     let mut other: Partitions = Partitions::default();
-    other.hold_new(Vgp::new(1)).unwrap();
+    other.cover(Vec::new());
+    other.hold(Vgp::new(1)).unwrap();
     assert!(one != other, "the same empty graph, in another partition");
 
     let mut more = one.clone();
-    more.hold_new(Vgp::new(1)).unwrap();
+    more.hold(Vgp::new(1)).unwrap();
     assert!(one != more, "one more partition");
     assert!(more != one, "one fewer partition");
 

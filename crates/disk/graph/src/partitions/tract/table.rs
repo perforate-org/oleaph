@@ -108,12 +108,7 @@ impl<P: Clone> Table<P> {
 
     /// Has `value` be that of `vgp`, in place of any other.
     pub(super) fn insert(&mut self, vgp: Vgp, value: P) {
-        self.share(vgp, Arc::new(value));
-    }
-
-    /// As [`Self::insert`], of a value that others may have too.
-    fn share(&mut self, vgp: Vgp, value: Arc<P>) {
-        let before = self.slot(vgp).map(|slot| slot.replace(value));
+        let before = self.slot(vgp).map(|slot| slot.replace(Arc::new(value)));
         if matches!(before, Some(None)) {
             self.count = self.count.saturating_add(1);
         }
@@ -121,52 +116,12 @@ impl<P: Clone> Table<P> {
 
     /// Takes the value of `vgp` out, if it holds one.
     pub(super) fn remove(&mut self, vgp: Vgp) -> Option<P> {
-        self.unshare(vgp).map(Arc::unwrap_or_clone)
-    }
-
-    fn unshare(&mut self, vgp: Vgp) -> Option<Arc<P>> {
         if !self.has(vgp) {
             return None;
         }
         let value = self.slot(vgp)?.take()?;
         self.count = self.count.saturating_sub(1);
-        Some(value)
-    }
-
-    /// Has the value that `other` holds of `vgp`, if it holds one, be here
-    /// too.
-    pub(super) fn copy_from(&mut self, other: &Self, vgp: Vgp) {
-        let (block, within) = place(vgp);
-        let block = other.blocks.get(&block);
-        let value = block.and_then(|block| block.get(within)?.clone());
-        if let Some(value) = value {
-            self.share(vgp, value);
-        }
-    }
-
-    /// Takes the values from `at` on out.
-    pub(super) fn split_off(&mut self, at: Vgp) -> Self {
-        let from: Vec<_> = self
-            .range(&(at..=Vgp::NOWHERE))
-            .map(|(vgp, _)| vgp)
-            .collect();
-        let mut split = Self::default();
-        for vgp in from {
-            if let Some(value) = self.unshare(vgp) {
-                split.share(vgp, value);
-            }
-        }
-        split
-    }
-
-    /// Takes all the values of `other`, in place of its own.
-    pub(super) fn take_in(&mut self, mut other: Self) {
-        let vgps: Vec<_> = other.iter().map(|(vgp, _)| vgp).collect();
-        for vgp in vgps {
-            if let Some(value) = other.unshare(vgp) {
-                self.share(vgp, value);
-            }
-        }
+        Some(Arc::unwrap_or_clone(value))
     }
 }
 
@@ -185,9 +140,6 @@ mod tests {
         Insert(u32, u8),
         Change(u32, u8),
         Remove(u32),
-        CopyFrom(u32),
-        SplitOff(u32),
-        TakeIn(Vec<(u32, u8)>),
     }
 
     /// Some partitions, of several blocks and near the ends of them.
@@ -205,9 +157,6 @@ mod tests {
             4 => one().prop_map(|(vgp, value)| Op::Insert(vgp, value)),
             4 => one().prop_map(|(vgp, value)| Op::Change(vgp, value)),
             2 => vgp().prop_map(Op::Remove),
-            1 => vgp().prop_map(Op::CopyFrom),
-            1 => vgp().prop_map(Op::SplitOff),
-            1 => prop::collection::vec(one(), 0..4).prop_map(Op::TakeIn),
         ]
     }
 
@@ -232,7 +181,6 @@ mod tests {
         fn it_holds_what_a_btree_map_does(ops in prop::collection::vec(op(), 0..64)) {
             let mut held = Table::default();
             let mut model = Model::new();
-            let (mut old, mut was) = (held.clone(), model.clone());
             for op in ops {
                 let before = (held.clone(), model.clone());
                 match op {
@@ -248,22 +196,9 @@ mod tests {
                     Op::Remove(vgp) => {
                         prop_assert_eq!(held.remove(Vgp::new(vgp)), model.remove(&vgp));
                     }
-                    Op::CopyFrom(vgp) => {
-                        held.copy_from(&old, Vgp::new(vgp));
-                        model.extend(was.get(&vgp).map(|value| (vgp, *value)));
-                    }
-                    Op::SplitOff(vgp) => {
-                        let split = held.split_off(Vgp::new(vgp));
-                        prop_assert_eq!(all(&split), model.split_off(&vgp));
-                    }
-                    Op::TakeIn(more) => {
-                        held.take_in(table(more.iter().copied()));
-                        model.extend(more);
-                    }
                 }
                 prop_assert_eq!(all(&held), model.clone());
                 prop_assert_eq!(all(&before.0), before.1.clone(), "a copy stays as it was");
-                (old, was) = before;
             }
         }
 

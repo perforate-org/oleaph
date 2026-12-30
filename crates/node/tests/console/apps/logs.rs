@@ -41,6 +41,10 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
     let (served, barred) = looks(&[]);
     assert!(!served, "no controller yet: {barred}");
     assert!(barred.contains("no controller of default"), "{barred}");
+    let unasked = || once("statements", &joins[1..]);
+    let (is_told, why) = unasked();
+    assert!(!is_told, "nor of what it was asked: {why}");
+    assert!(why.contains("no controller of default"), "{why}");
     drop(ask_for(
         &mut console,
         &format!("controllers default {client_key}"),
@@ -60,6 +64,8 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
     assert!(one.contains(&second) && !one.contains(&first), "{one}");
     let (_, last) = looks(&["--last", "1"]);
     assert!(last.contains(&second) && !last.contains(&first), "{last}");
+    let nothing = "ok: the space was asked nothing like that";
+    assert_eq!(unasked(), (true, nothing.to_owned()));
     let none_like_it = looks(&["--text", "nothing like it"]);
     assert_eq!(none_like_it, (true, String::new()));
     let none_since = looks(&["--since", "0s"]);
@@ -69,8 +75,11 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
     let lines = one.lines().count();
     let told = console.ask(&format!("logs default site --request {second}"), lines);
     assert_eq!(told.trim_end(), one.trim_end());
-    let why = console.ask("errors default site", 5);
-    assert!(why.contains(&format!(" ago, request {second}")), "{why}");
+    let failures = console.ask("errors default site", 5);
+    assert!(
+        failures.contains(&format!(" ago, request {second}")),
+        "{failures}"
+    );
 }
 
 //= docs/apps.md#read-its-logs

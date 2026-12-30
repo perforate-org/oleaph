@@ -17,7 +17,6 @@
 //! [`Partitions::numbers`]: crate::Partitions::numbers
 
 pub(crate) mod answer;
-pub(crate) mod gathered;
 pub(crate) mod past;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,10 +31,10 @@ use crate::change::own::What;
 use crate::found::{Finding, Found, TooMany};
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Carried, EdgeIntent, Pick};
-use crate::partitions::apart::gathered::Gathered;
 use crate::partitions::apart::past::{Done, undone};
-use crate::partitions::contents::kept_as;
+use crate::partitions::gathered::Gathered;
 use crate::partitions::removal::Side;
+use crate::partitions::tract::contents::kept_as;
 use crate::partitions::{Applied, GHOST, Labeled, Removed};
 use crate::read::{GraphRead, Roster};
 use crate::refusal::{Failure, Refusal};
@@ -536,10 +535,10 @@ mod tests {
     use crate::change::intents::EdgeIntents;
     use crate::change::place::Place;
     use crate::found::{Finding, Found};
-    use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
     use crate::partitions::apart::answer::Answer;
-    use crate::partitions::apart::gathered::Gathered;
     use crate::partitions::draft::Draft;
+    use crate::partitions::gathered::Gathered;
     use crate::partitions::{Applied, Partitions, Removed};
     use crate::read::{GraphRead, Neighbors, Roster};
     use crate::refusal::{Failure, Refusal};
@@ -807,7 +806,8 @@ mod tests {
             prop_assert!(base.bears_out(&whole), "what it read");
             let mut shards = [(1, 2), (2, 1)].map(|(kept, other)| {
                 let mut shard = base.clone();
-                drop(shard.release(Vgp::new(other)));
+                let other = Tract::of(Vgp::new(other));
+                shard.release(&other.vgps()).unwrap();
                 (Vgp::new(kept), shard)
             });
             for (held, shard) in &mut shards {

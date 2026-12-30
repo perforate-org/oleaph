@@ -11,12 +11,12 @@ use crate::apps::bodies::tests::of_app;
 use crate::apps::controllers::Installer;
 use crate::apps::data::starting::tests::set_up;
 use crate::apps::data::tests::misfits;
-use crate::apps::history::Entry;
 use crate::registry::space_key;
 use crate::remote::client::{
     deliver, history, install, sight as sighted, steer as steered, widen as widened,
 };
 use crate::{Answer, Assurance, Call, answer_client, control};
+use oleaph_changes::Entry;
 
 /// When the tests begin, in seconds since 1970.
 const NOW: u64 = 1_800_000_000;

@@ -3,9 +3,11 @@
 use std::io::{self, Write as _};
 use std::pin::Pin;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use oleaph_node::args::{self, Invocation};
 use oleaph_node::{NodeError, client};
+use tokio::runtime;
 
 /// The allocator. glibc's spent about a sixth of a leader's CPU under
 /// load (`malloc_consolidate` among it); with mimalloc a pipelined client
@@ -15,13 +17,26 @@ use oleaph_node::{NodeError, client};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    let outcome = match args::parse(std::env::args().skip(1)) {
-        Ok(invocation) => done(invocation).await.map_err(|error| error.to_string()),
-        Err(usage) => Err(usage.to_string()),
+/// How long a thread that blocks waits for more to do before it ends: each
+/// keeps some megabytes of what it let go of to itself until then, and one is
+/// begun in a fraction of a millisecond.
+const LINGER: Duration = Duration::from_secs(1);
+
+fn main() -> ExitCode {
+    let mut runtime = runtime::Builder::new_multi_thread();
+    let outcome = match runtime.enable_all().thread_keep_alive(LINGER).build() {
+        Ok(runtime) => runtime.block_on(asked()),
+        Err(error) => Err(error.to_string()),
     };
     report(outcome).unwrap_or(ExitCode::FAILURE)
+}
+
+/// Does what the arguments ask: what to show of it, if anything, or why not.
+async fn asked() -> Result<Option<String>, String> {
+    match args::parse(std::env::args().skip(1)) {
+        Ok(invocation) => done(invocation).await.map_err(|error| error.to_string()),
+        Err(usage) => Err(usage.to_string()),
+    }
 }
 
 /// Does what `invocation` asks: what to show of it, if anything.
@@ -68,6 +83,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             apart(|| client::watch::logs::show(&looking)).await?;
             return Ok(None);
         }
+        Invocation::Statements(counting) => client::watch::statements::show(&counting).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {
             client::mcp(&joining).await?;

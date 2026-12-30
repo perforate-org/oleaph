@@ -4,11 +4,12 @@ use std::fmt::Write as _;
 
 use oleaph_data::Map;
 
+use super::deploying::{built, checkout};
 use super::{
     GUEST, committee_of_one, edition_of, http, http_until, on_ledger, registered_committee,
 };
 use crate::ledger::split_ledger;
-use crate::{Console, ask_for};
+use crate::{Console, OLEAPH, ask_for, once};
 
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
 /// version of it that differs in this alone.
@@ -267,5 +268,68 @@ fn the_shards_of_a_bft_space_change_the_data_once_everybody_has_the_version() {
         is_told("s40 stopped at the value of `app/shop/orders")
     });
     assert!(is_changing, "{last}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_committee_changes_the_data_of_an_app_that_a_machine_puts() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, charter) = committee_of_one(dir.path(), (afar.path(), afar.path()));
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let apps = |rest: &[&str]| {
+        let (done, said) = on_ledger(("apps", afar.path(), &charter), rest);
+        assert!(done, "{said}");
+        said
+    };
+    let old = unchanged(dir.path());
+    let _installed = apps(&["install", "shop", &old]);
+    let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
+    let set = http(
+        &web,
+        "POST",
+        &format!("/ledger/shop/set-get?key={ann}"),
+        "3",
+    );
+    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+
+    let folder = tempfile::tempdir().unwrap();
+    let _commit = checkout(folder.path());
+    let key = folder.path().join("mine");
+    let (made, mine) = once("key", &[key.to_str().unwrap(), "--publisher"]);
+    assert!(made, "{mine}");
+    let listed = apps(&[
+        "publishers",
+        "add",
+        "shop",
+        "bucket:pages",
+        "key",
+        &mine,
+        "live",
+    ]);
+    let publisher = listed.trim().split(' ').next().unwrap();
+    let node = format!("http://{web}");
+    let puts = |app: &str| {
+        let _script = built(folder.path(), app, "// one");
+        let to = ["shop", "--space", "ledger", "--to", &node];
+        let from = ["--publisher", publisher, "--key", "mine", "--from", "."];
+        let mut deploy = std::process::Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy").args(to);
+        let ran = deploy.args(from).output().unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    let (put, said) = puts(GUEST);
+    assert!(put, "{said}");
+    let mut last = String::new();
+    let came = console.rounds_until("send", |_| {
+        last = apps(&["migrations", "shop"]);
+        last.contains("s40 done")
+    });
+    assert!(came, "{last}");
+    let twice = http(&web, "POST", "/ledger/shop/wait-twice?arg=ann", "");
+    assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
+    let (undone, why) = puts(&old);
+    assert!(!undone && why.contains("does not read"), "{why}");
     assert!(console.quit().is_empty(), "nothing more");
 }

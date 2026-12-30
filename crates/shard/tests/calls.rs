@@ -174,9 +174,15 @@ impl Side {
 
     /// The outcome of a call that just replied nothing.
     const fn replied(&self) -> Outcome {
+        self.burning(0)
+    }
+
+    /// The same of one that burned `burned`.
+    const fn burning(&self, burned: u64) -> Outcome {
         Outcome::Called {
             at: Stamp::new(self.state.kv().version(), Deadline::from_millis(self.clock)),
             reply: done(),
+            burned,
         }
     }
 
@@ -456,10 +462,11 @@ fn an_app_lists_vertices_and_reads_beside_them_as_it_is_granted() {
             assert_eq!(session.read_beside(&keys)?, [Some(b"1".to_vec())]);
             Ok(done())
         }));
-        for call in [listing, reading] {
+        // The value that it read is a byte long.
+        for (call, burned) in [(listing, 0), (reading, 1)] {
             let outcome = side.call(call);
             let ungranted = Outcome::Aborted(Abort::Ungranted);
-            let expected = if may { side.replied() } else { ungranted };
+            let expected = if may { side.burning(burned) } else { ungranted };
             assert_eq!(outcome, expected, "{grants}");
         }
     }
@@ -604,7 +611,12 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
             "{added:?}"
         );
     }
-    let used: Vec<_> = side.state.graph().held().map(Vgp::get).collect();
+    let used: Vec<_> = side
+        .state
+        .graph()
+        .footprints()
+        .map(|(vgp, _)| vgp.get())
+        .collect();
     let quarter = 1 << 19;
     assert_eq!(
         used,

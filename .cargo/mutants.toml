@@ -380,6 +380,9 @@ exclude_re = [
     "gql/src/run/batch.rs.*replace > with (>=|==) in Taking",
     # Vertices are counted as well after they were told apart, only slower.
     "gql/src/run/batch/fold.rs.*replace && with \\|\\| in fold$",
+    # To add nothing to a count, or to raise the longest to what it is, changes
+    # nothing: it is passed over only to leave the count to other cores.
+    "replace > with >= in Tally::add_(all|rows)",
     # An empty list finds its room as it grows.
     "replace Fans::of -> Self with Default::default",
     # A TCP stream holds nothing back to flush, and always takes several
@@ -412,11 +415,7 @@ exclude_re = [
     "strata/tally.rs.*replace < with <= in Layers<'a>::reaching",
     # So does one for the first number that a condition holds of.
     "catalog/columns.rs.*replace < with <= in first_of",
-    # Vertices are sifted alike whether they are looked at one by one or by
-    # their column: only slower.
-    "partitions/sifted.rs.*replace <= with > in sifted_in",
-    # Nor is it told but by time that they are sifted where nothing rules any
-    # out.
+    # Vertices are sifted alike where nothing rules any out: only slower.
     "run/batch.rs.*replace match guard !bounds.is_empty\\(\\) with true in .*::scanned",
     # A node whose other edges are not for whoever asks to remove is thinned of
     # none of them forever: a timeout, not a failure.

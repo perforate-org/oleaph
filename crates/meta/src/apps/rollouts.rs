@@ -24,6 +24,7 @@ use std::io;
 use std::ops::Bound;
 use std::str::FromStr;
 
+use oleaph_changes::{Author, Change};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_rollout::{Next, Pace, Plan, Tally, Underway};
@@ -35,7 +36,7 @@ use oleaph_storage::{
 
 use self::seen::{Seen, Sighting};
 use super::data::{self, Misfit};
-use super::history::{self, Act, Author, Change};
+use super::history::{self, Act};
 use super::{editions, publications, turn};
 use crate::{Result, Space, SpaceName, Unread};
 

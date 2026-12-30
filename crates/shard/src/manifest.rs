@@ -25,7 +25,9 @@ pub struct Manifest {
 
 impl Manifest {
     /// What `span` holds of a shard's `kv` and `graph`, whether the shard
-    /// holds the span or has it on its way in.
+    /// holds the span or has it on its way in: `None` while its partitions
+    /// are in a graph with others, or in one written afresh
+    /// ([`Hand::Apart`](oleaph_storage::Hand::Apart)).
     ///
     /// # Errors
     ///
@@ -34,15 +36,18 @@ impl Manifest {
     pub fn of<M: Keys>(
         (kv, graph): (&KvStateOn<M>, &Partitions),
         span: &Span,
-    ) -> Result<io::Result<Self>, M::Error> {
+    ) -> Result<io::Result<Option<Self>>, M::Error> {
+        let chunks = partitions(span).map_or_else(|| Some(Vec::new()), |vgps| graph.digests(vgps));
+        let Some(chunks) = chunks else {
+            return Ok(Ok(None));
+        };
         let tiles = kv.moving().tiles(span)?;
         Ok(tiles.and_then(|tiles| {
-            let chunks = partitions(span).map(|vgps| graph.digests(vgps));
-            Ok(Self {
+            Ok(Some(Self {
                 tiles,
-                chunks: chunks.unwrap_or_default(),
+                chunks,
                 belongings: kv.moving().belongings(span)?,
-            })
+            }))
         }))
     }
 
@@ -81,9 +86,9 @@ impl Manifest {
             .collect()
     }
 
-    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (vgp u32 | page
-    /// u32 | digest [32])* | belongings`, the digest of a tile tag 0 for
-    /// none, or 1 and its 32 bytes, and the belongings as
+    /// Writes `tiles u32 | (span | digest)* | chunks u32 | (mark | digest
+    /// [32])* | belongings`, the digest of a tile tag 0 for none, or 1 and
+    /// its 32 bytes, a mark as [`Mark::encode`] does, and the belongings as
     /// [`Belongings::encode`] does.
     ///
     /// # Errors
@@ -186,8 +191,8 @@ impl Cutting {
         })
     }
 
-    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 `vgp u32 | page
-    /// u32`.
+    /// Appends `kind u8 | body`: keys 1 `span`, pages 2 and a
+    /// mark as [`Mark::encode`] does.
     ///
     /// # Errors
     ///
