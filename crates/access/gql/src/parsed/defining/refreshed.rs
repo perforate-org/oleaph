@@ -105,7 +105,7 @@ impl Refill {
         let [table, _] = &self.called;
         let gone = (!gone.is_empty()).then(|| {
             let table = spelt(table, begun);
-            // Whoever is told an id of a row that is new keeps it from going.
+            // The ids are not told, as a row that is new needs none before it stays.
             let placed =
                 format!("SELECT _id AS id, row_number() OVER (ORDER BY _id) AS place FROM {table}");
             let text = format!(

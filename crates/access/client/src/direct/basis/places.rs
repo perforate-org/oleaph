@@ -30,34 +30,6 @@ impl Placed {
         &mut self.rooms
     }
 
-    /// It, unless a number is left out before one of `added`, all that are to
-    /// be added, in its partition, which gives them in order.
-    ///
-    /// # Errors
-    ///
-    /// When one is.
-    pub(super) fn unbroken(
-        self,
-        added: impl Iterator<Item = GlobalVertexId>,
-    ) -> Result<Self, Error> {
-        let added: BTreeSet<_> = added
-            .filter_map(|vertex| self.numbers.get(&vertex).copied())
-            .collect();
-        let mut left_out = self
-            .numbers
-            .values()
-            .filter(|number| !added.contains(number));
-        let is_broken = left_out.any(|number| {
-            let mut later = added.range(*number..);
-            later.next().is_some_and(|next| next.vgp() == number.vgp())
-        });
-        if is_broken {
-            let why = "a vertex whose id was told is gone again before another";
-            return Err(Error::Failed(why.to_owned()));
-        }
-        Ok(self)
-    }
-
     /// It with the number of each of `newcomers` besides, near those of its
     /// neighbors that have one; or else the partitions that it takes to know
     /// for that. `drawn` says where those without neighbors go.
@@ -155,7 +127,7 @@ mod tests {
     use oleaph_graph::{Failure, Found, GlobalVertexId, Refusal, Vgp};
     use oleaph_storage::Abort;
 
-    use super::{Placed, Rooms, VERTEX};
+    use super::{Rooms, VERTEX};
     use crate::shards::Error;
 
     #[test]
@@ -174,22 +146,6 @@ mod tests {
         })));
         assert_eq!(rooms.take(vgp), full);
         assert!(rooms.take(Vgp::new(4)).is_err(), "nothing is known of it");
-    }
-
-    #[test]
-    fn a_partition_leaves_out_no_number_but_the_last() {
-        let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
-        let new = [0, 1, 2].map(|nth| vertex(u16::MAX, nth));
-        let ids = [vertex(3, 7), vertex(3, 8), vertex(4, 0)];
-        let placed = Placed {
-            numbers: new.into_iter().zip(ids).collect(),
-            ..Placed::default()
-        };
-        let [one, two, three] = new;
-        assert!(placed.clone().unbroken(new.into_iter()).is_ok());
-        assert!(placed.clone().unbroken([one, three].into_iter()).is_ok());
-        assert!(placed.clone().unbroken(std::iter::once(one)).is_ok());
-        assert!(placed.unbroken([two, three].into_iter()).is_err());
     }
 
     #[test]

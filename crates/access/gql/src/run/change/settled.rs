@@ -4,7 +4,7 @@
 mod indexed;
 mod newcomers;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeLabel;
 use oleaph_data::{Record, Value as _};
@@ -57,6 +57,14 @@ struct Link<'c> {
     record: &'c Record,
     /// Where indexes are to have an entry of it.
     gained: &'c [Place],
+}
+
+/// The vertices that changes add to partitions, each of which numbers them in turn.
+struct Additions {
+    /// All, by their numbers.
+    all: BTreeSet<GlobalVertexId>,
+    /// Those of them that go at once, for the next to have its number.
+    passed: Vec<GlobalVertexId>,
 }
 
 impl Link<'_> {
@@ -124,10 +132,10 @@ impl<'c> Settled<'c> {
     /// `None` when they change a vertex that they remove.
     #[must_use]
     pub fn intents(&self) -> Option<EdgeIntents> {
-        let mut intents = EdgeIntents::NONE;
+        let Additions { all, passed } = self.additions();
+        let mut intents = all.into_iter().fold(EdgeIntents::NONE, EdgeIntents::adding);
         for added in &self.changes.added {
             let vertex = numbered(added.vertex, self.numbers);
-            intents = intents.adding(vertex);
             for &label in &added.labels {
                 intents = intents.owning(&Change::AddNodeLabel { vertex, label })?;
             }
@@ -140,8 +148,26 @@ impl<'c> Settled<'c> {
         let linked = self.links.iter().map(|link| link.edge.link());
         let edges: Option<EdgeIntents> = unlinked.chain(linked).collect();
         let intents = intents.and(edges?)?;
-        let mut removals = removals.into_iter();
+        let passed = passed.into_iter().map(|vertex| Removal::new(vertex, []));
+        let mut removals = removals.into_iter().chain(passed);
         removals.try_fold(intents, EdgeIntents::removing)
+    }
+
+    /// The vertices they add. Somebody was told the number of each in `numbers`, also of
+    /// one that is not to be there any more.
+    fn additions(&self) -> Additions {
+        let added = self.changes.added.iter();
+        let mut all: BTreeSet<_> = added
+            .map(|added| numbered(added.vertex, self.numbers))
+            .collect();
+        let gone = self.numbers.values().filter(|number| !all.contains(number));
+        let passed = gone.filter(|gone| {
+            let mut later = all.range(*gone..);
+            later.next().is_some_and(|next| next.vgp() == gone.vgp())
+        });
+        let passed: Vec<_> = passed.copied().collect();
+        all.extend(&passed);
+        Additions { all, passed }
     }
 
     /// The changes to the labels of vertices the graph has.
@@ -299,11 +325,12 @@ mod tests {
     use oleaph_graph::{EdgeIntent, EdgeValue, Ends, GlobalVertexId, Vgp};
 
     use super::{
-        BTreeMap, Bond, Carrying, Change, NodeLabel, Numbers, Record, Settled, Shift, Taken, drawn,
-        reach, relabeling,
+        BTreeMap, Bond, Carrying, Change, NodeLabel, Numbers, Record, Removal, Settled, Shift,
+        Taken, drawn, reach, relabeling,
     };
+    use crate::catalog::columns::Laying;
     use crate::catalog::mark::Mark;
-    use crate::run::facts::changed::{Changes, Linked, new_vertex};
+    use crate::run::facts::changed::{Added, Changes, Linked, new_vertex};
 
     fn vertex(vgp: u16) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
@@ -370,6 +397,38 @@ mod tests {
             panic!("{packed:?} is not one");
         };
         assert_eq!(old, Some(Bond::Packed(ends, with)));
+    }
+
+    #[test]
+    fn a_vertex_that_is_gone_keeps_the_number_that_was_told() {
+        let new = [1, 2, 3, 4, 5].map(|nth| new_vertex(nth).unwrap());
+        let ids = [(3, 7), (3, 8), (4, 0), (3, 9), (5, 1)];
+        let ids = ids.map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)));
+        let numbers: Numbers = new.into_iter().zip(ids).collect();
+        let settled = |left: &[usize]| {
+            let added = left.iter().map(|nth| Added {
+                vertex: new[*nth],
+                labels: Vec::new(),
+                record: Record::default(),
+                laying: Laying::default(),
+                near: Vec::new(),
+            });
+            let changes = Changes {
+                added: added.collect(),
+                ..Changes::default()
+            };
+            let settled = Settled::new(&changes, (&numbers, Carrying::Properties), &[]);
+            let intents = settled.intents().unwrap();
+            let gone: Vec<_> = intents.removals().map(Removal::vertex).collect();
+            (intents.additions().collect::<Vec<_>>(), gone)
+        };
+        let [one, two, other, three, last] = ids;
+        let all = vec![one, two, three, other, last];
+        assert_eq!(settled(&[0, 1, 2, 3, 4]), (all, vec![]));
+        // Nothing comes after it in its partition.
+        assert_eq!(settled(&[0, 1, 4]), (vec![one, two, last], vec![]));
+        let (added, gone) = settled(&[3]);
+        assert_eq!((added, gone), (vec![one, two, three], vec![one, two]));
     }
 
     #[test]
