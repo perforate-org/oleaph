@@ -18,13 +18,9 @@ use crate::row::element::{Edge, Owner};
 use crate::run::fault::Fault;
 use crate::run::graph::RecordOf;
 
-/// The partition of the vertices a query adds, until they are given a place
-/// in the graph: none has this number.
-const NEW: Vgp = Vgp::new(u16::MAX);
-
 /// Whether no partition of the graph is `partition`.
 pub(in crate::run) fn is_nowhere(partition: Vgp) -> bool {
-    partition == NEW
+    partition == Vgp::NOWHERE
 }
 
 /// Whether a query added `vertex`, which has no place in the graph yet.
@@ -35,7 +31,7 @@ pub(crate) fn is_new(vertex: GlobalVertexId) -> bool {
 /// The `nth` vertex a query adds, if it may add so many.
 pub(crate) fn new_vertex(nth: usize) -> Option<GlobalVertexId> {
     let nth = u32::try_from(nth).ok()?;
-    Some(GlobalVertexId::new(NEW, NodeId::new(nth)))
+    Some(GlobalVertexId::new(Vgp::NOWHERE, NodeId::new(nth)))
 }
 
 /// What a query that ran would change of the graph it ran over.

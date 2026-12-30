@@ -373,7 +373,7 @@ use crate::socket::Opening;
 pub use answer::REQUEST;
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
-pub use calls::{Inside, Sender, Unmade, is_public};
+pub use calls::{Inside, Sender, Unmade, inside_host, is_public};
 pub use oleaph_web::PERSON;
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};

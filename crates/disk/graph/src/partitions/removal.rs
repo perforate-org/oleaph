@@ -3,7 +3,7 @@
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
-use crate::id::{Ends, GlobalVertexId, Vgp};
+use crate::id::{Ends, GlobalVertexId, Step, Vgp};
 use crate::intent::EdgeIntent;
 use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
@@ -50,6 +50,11 @@ impl Side {
         let [leaves, enters] = intent.holds();
         let from = leaves.then_some(from);
         from.into_iter().chain(enters.then_some(to))
+    }
+
+    /// How it leads there.
+    pub(super) const fn step(&self) -> Step {
+        Step::new(self.label, self.direction)
     }
 
     /// Whether the edge is of `label` and goes in `direction`.

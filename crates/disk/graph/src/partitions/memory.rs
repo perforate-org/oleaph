@@ -2,8 +2,8 @@
 //! them writes.
 
 use std::ops::Range;
-use std::sync::Arc;
 
+use bytes::{Bytes, BytesMut};
 use lara_graph::memory::{GrowFailed, Memory, PAGE_SIZE, Prefetch, prefetch_in};
 
 /// The bytes of a page.
@@ -15,9 +15,39 @@ const PAGE_LEN: u64 = 4096;
 /// How many pages one of the graph's growth units holds.
 pub(crate) const PAGES_PER_GROWTH: u64 = PAGE_SIZE.div_euclid(PAGE_LEN);
 
-type Page = [u8; PAGE];
+/// A page that copies share, or do not.
+///
+/// How many hold it is counted apart from it: 16 bytes beside it, as an
+/// `Arc` has them, would make it take the next size an allocator has, which
+/// is a quarter more.
+#[derive(Debug, Clone)]
+struct Page(Bytes);
 
-/// A graph's memory: 4 KiB pages, each held by reference count.
+impl Page {
+    /// A page of zeros.
+    fn zeros() -> Self {
+        Self(Bytes::from(vec![0; PAGE]))
+    }
+
+    /// Whether both are one page, and not two of the same bytes.
+    fn is(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.as_ptr(), other.0.as_ptr())
+    }
+
+    /// Writes `bytes` at `bounds` of it, once it is no other's.
+    fn put(&mut self, bounds: Range<usize>, bytes: &[u8]) {
+        let page = std::mem::take(&mut self.0);
+        let mut page = page
+            .try_into_mut()
+            .unwrap_or_else(|shared| BytesMut::from(&*shared));
+        if let Some(to) = page.get_mut(bounds) {
+            to.copy_from_slice(bytes);
+        }
+        self.0 = page.freeze();
+    }
+}
+
+/// A graph's memory: 4 KiB pages, each held by a count of the copies.
 ///
 /// A copy ([`Clone`]) costs a reference count a page and shares every
 /// page; a write copies the one page it lands on first, if another copy
@@ -30,15 +60,15 @@ type Page = [u8; PAGE];
 /// out in 4 KiB pages, so a change touches few of them.
 #[derive(Debug, Clone)]
 pub struct SharedMemory {
-    pages: Vec<Arc<Page>>,
-    zeros: Arc<Page>,
+    pages: Vec<Page>,
+    zeros: Page,
 }
 
 impl Default for SharedMemory {
     fn default() -> Self {
         Self {
             pages: Vec::new(),
-            zeros: Arc::new([0; PAGE]),
+            zeros: Page::zeros(),
         }
     }
 }
@@ -51,7 +81,7 @@ impl PartialEq for SharedMemory {
                 .pages
                 .iter()
                 .zip(&other.pages)
-                .all(|(a, b)| Arc::ptr_eq(a, b) || a == b)
+                .all(|(a, b)| a.is(b) || a.0 == b.0)
     }
 }
 
@@ -70,7 +100,7 @@ impl SharedMemory {
         let written = self
             .pages
             .iter()
-            .filter(|page| !Arc::ptr_eq(page, &self.zeros))
+            .filter(|page| !page.is(&self.zeros))
             .count();
         u64::try_from(written)
             .unwrap_or(u64::MAX)
@@ -80,7 +110,7 @@ impl SharedMemory {
     /// The page numbered `page`, if it holds one.
     #[must_use]
     pub fn page(&self, page: usize) -> Option<&[u8; PAGE]> {
-        self.pages.get(page).map(|page| &**page)
+        self.pages.get(page)?.0.as_ref().try_into().ok()
     }
 
     /// Whether page `page` is the same page in both memories, never
@@ -89,7 +119,7 @@ impl SharedMemory {
     #[must_use]
     pub fn shares(&self, other: &Self, page: usize) -> bool {
         match (self.pages.get(page), other.pages.get(page)) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(a), Some(b)) => a.is(b),
             (None, None) => true,
             (Some(_), None) | (None, Some(_)) => false,
         }
@@ -112,12 +142,10 @@ impl SharedMemory {
         let Some(page) = self.pages.get_mut(page) else {
             return;
         };
-        if Arc::ptr_eq(page, &self.zeros) && bytes.iter().all(|byte| *byte == 0) {
+        if page.is(&self.zeros) && bytes.iter().all(|byte| *byte == 0) {
             return;
         }
-        if let Some(to) = Arc::make_mut(page).get_mut(bounds) {
-            to.copy_from_slice(bytes);
-        }
+        page.put(bounds, bytes);
     }
 
     /// The pages `offset..offset + len` spans, as page number, the offset
@@ -189,7 +217,7 @@ impl Memory for SharedMemory {
         // replica that refused a change the others applied would hold
         // another graph than they do.
         self.pages
-            .extend(std::iter::repeat_with(|| Arc::clone(&self.zeros)).take(added));
+            .extend(std::iter::repeat_with(|| self.zeros.clone()).take(added));
         Ok(previous)
     }
 
@@ -203,7 +231,7 @@ impl Memory for SharedMemory {
             let from = self
                 .pages
                 .get(page)
-                .and_then(|page| page.get(within..within.saturating_add(len)));
+                .and_then(|page| page.0.get(within..within.saturating_add(len)));
             let to = buf.get_mut(done..done.saturating_add(len));
             if let (Some(from), Some(to)) = (from, to) {
                 to.copy_from_slice(from);
@@ -230,7 +258,7 @@ impl Memory for SharedMemory {
     #[inline]
     fn slice(&self, offset: u64, len: usize) -> Option<&[u8]> {
         let (page, bounds) = Self::within(offset, len)?;
-        self.pages.get(page)?.get(bounds)
+        self.pages.get(page)?.0.get(bounds)
     }
 
     /// Waits for no more than where the page lies, which the pages' list
@@ -241,7 +269,7 @@ impl Memory for SharedMemory {
         // hints: lara-graph asks at 0, of an empty one too.
         let page = usize::try_from(offset.div_euclid(PAGE_LEN)).ok();
         let page = page.and_then(|page| self.pages.get(page));
-        prefetch_in(&**page.unwrap_or(&self.zeros), offset.rem_euclid(PAGE_LEN))
+        prefetch_in(&page.unwrap_or(&self.zeros).0, offset.rem_euclid(PAGE_LEN))
     }
 }
 

@@ -23,7 +23,7 @@ use oleaph_storage::group::Slot;
 use openraft_rt_sim::SimRuntime;
 
 use crate::graph::{HERE, cluster};
-use crate::moved::hand_over;
+use crate::moved::hand_over_span;
 
 /// Two people who know each other, one of whom is a doctor to the other.
 const PEOPLE: &str = "INSERT (:Person {name: 'Ada', ill: 'yes'})-[:KNOWS {since: 1}]->\
@@ -747,7 +747,9 @@ async fn keep_secrets(cluster: &Cluster) {
             SimRuntime::sleep(Duration::from_millis(30)).await;
         }
         if turn % 3 == 0 {
-            hand_over(cluster, Slot::of(b"grants").get()).await;
+            let number = Slot::of(b"grants").get();
+            let [start, end] = [number, number + 1].map(|at| Slot::new(at).unwrap().start());
+            hand_over_span(cluster, start.to_vec()..end.to_vec()).await;
         }
     }
 }

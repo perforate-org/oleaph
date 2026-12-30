@@ -12,7 +12,7 @@ use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
-use oleaph_graph::{GlobalVertexId, Vgp};
+use oleaph_graph::GlobalVertexId;
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::plan::expr::Function;
@@ -301,7 +301,7 @@ pub(crate) fn vertex(id: &Value) -> Result<Option<GlobalVertexId>, Fault> {
     };
     let is_whole = is_equal(&number, id)?;
     let vertex = GlobalVertexId::from_bits(bits).filter(|_| is_whole);
-    Ok(vertex.filter(|vertex| vertex.vgp().get() < Vgp::COUNT))
+    Ok(vertex.filter(|vertex| vertex.vgp().is_one()))
 }
 
 /// `value` as `target`.

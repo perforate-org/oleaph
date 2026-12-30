@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
+use std::ops::RangeInclusive;
 
 use crate::change::Change;
 use crate::change::intents::EdgeIntents;
@@ -231,14 +232,12 @@ impl Touched {
             || self.additions.iter().any(|adds| part.listed_before(adds))
     }
 
-    /// Every partition it read or changed, ascending.
-    pub fn vgps(&self) -> impl Iterator<Item = Vgp> + '_ {
+    /// Every partition it read or changed, each run of them by its ends.
+    pub fn reached(&self) -> impl Iterator<Item = RangeInclusive<Vgp>> + '_ {
         let read = self.read.values().map(GraphRead::vgp);
-        let listed = self.rosters.iter().flat_map(|roster| {
-            let of = roster.partitions();
-            (of.start().get()..=of.end().get()).map(Vgp::new)
-        });
-        self.vgps.iter().copied().chain(read).chain(listed)
+        let alone = self.vgps.iter().copied().chain(read);
+        let listed = self.rosters.iter().map(Roster::partitions);
+        alone.map(|vgp| vgp..=vgp).chain(listed)
     }
 
     /// Notes that `read` is made.
@@ -270,6 +269,8 @@ impl Touched {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::RangeInclusive;
+
     use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 
     use super::{Draft, Touched};
@@ -286,11 +287,15 @@ mod tests {
     const LABEL: EdgeLabel = EdgeLabel::new(3);
     const TAG: NodeLabel = NodeLabel::new(1);
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
-    fn node(vgp: u16) -> Change {
+    fn partitions(first: u32, last: u32) -> RangeInclusive<Vgp> {
+        Vgp::new(first)..=Vgp::new(last)
+    }
+
+    fn node(vgp: u32) -> Change {
         Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: vec![TAG],
@@ -445,7 +450,7 @@ mod tests {
     fn what_a_part_changes_is_in_the_way_of_what_was_read_or_changed() {
         let (held, [a, b, c]) = held();
         let adds = |from, to| EdgeIntents::from(EdgeIntent::link(edge(from, to)));
-        let removes = |of: GlobalVertexId, at: &[u16]| {
+        let removes = |of: GlobalVertexId, at: &[u32]| {
             EdgeIntents::from(Removal::new(of, at.iter().copied().map(Vgp::new)))
         };
         let away = vertex(8, 0);
@@ -460,7 +465,7 @@ mod tests {
         assert!(reads.contends(&removes(b, &[8])));
         assert!(reads.contends(&removes(away, &[1])));
         assert!(!reads.contends(&removes(away, &[2])));
-        assert!(reads.vgps().eq([Vgp::new(1)]));
+        assert!(reads.reached().eq([partitions(1, 1)]));
         assert!(reads.is_read_only());
 
         let mut listed = Touched::NONE;
@@ -473,7 +478,7 @@ mod tests {
             !listed.contends(&labeling(away, TAG)),
             "of no partition of its"
         );
-        assert!(listed.vgps().eq([1, 2, 3].map(Vgp::new)));
+        assert!(listed.reached().eq([partitions(1, 3)]));
         assert!(listed.is_read_only());
 
         let mut labels = Touched::NONE;
@@ -495,7 +500,7 @@ mod tests {
         assert!(!links.contends(&adds(b, c)), "beside another");
         let unlinks = EdgeIntents::from(EdgeIntent::unlink(edge(b, c)));
         assert!(links.contends(&unlinks));
-        assert!(links.vgps().eq([1, 2].map(Vgp::new)));
+        assert!(links.reached().eq([partitions(1, 1), partitions(2, 2)]));
 
         let mut gone = Touched::NONE;
         assert!(
@@ -505,8 +510,8 @@ mod tests {
         );
         assert!(gone.contends(&adds(away, a)));
         assert!(gone.contends(&removes(c, &[2])), "it led there");
-        let reached = [1, 2].map(Vgp::new);
-        assert!(reached.iter().all(|at| gone.vgps().any(|vgp| vgp == *at)));
+        let mut reached = [1, 2].map(|vgp| partitions(vgp, vgp)).into_iter();
+        assert!(reached.all(|at| gone.reached().any(|vgps| vgps == at)));
     }
 
     #[test]

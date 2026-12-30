@@ -10,7 +10,7 @@ use oleaph_graph::GraphRead;
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::two_phase::{Decide, Decided, Decision, OutlineDigest, PartDigest, Prepare};
 use crate::command::txn::KvOp;
-use crate::group::Slot;
+use crate::group::beside;
 use crate::outcome::Abort;
 use crate::span::Span;
 
@@ -393,9 +393,8 @@ impl Sought<'_> {
                 written.any(|key| sought.contains(key)) || gives(&|span| span.overlaps(&sought))
             }),
             Self::Graph(read) => {
-                let slot = Slot::new(read.vgp().get());
-                part.edges().changes(read)
-                    || gives(&|span| slot.is_some_and(|slot| span.contains(&slot.start())))
+                let beside = beside(read.vgp());
+                part.edges().changes(read) || gives(&|span| span.contains(&beside))
             }
         }
     }
@@ -416,7 +415,7 @@ mod tests {
         Contents, Decided, Decision, Handing, OutlineDigest, Part, PartDigest, Prepare, Way,
     };
     use crate::draft::Draft;
-    use crate::group::Slot;
+    use crate::group::beside;
     use crate::outcome::Abort;
     use crate::span::{End, SpaceId, Span};
     use crate::version::Version;
@@ -584,7 +583,7 @@ mod tests {
         let linking = writing().changing(EdgeIntents::from(EdgeIntent::link(ends)));
         assert!(changes(1, linking.clone()), "an edge of it");
         assert!(!changes(3, linking), "another vertex's");
-        let slot = |at| Slot::new(at).unwrap().start();
+        let slot = |at| beside(Vgp::new(at));
         assert!(changes(4, giving(Way::Give, &slot(4), &slot(5))), "given");
         assert!(!changes(5, giving(Way::Give, &slot(4), &slot(5))), "kept");
     }

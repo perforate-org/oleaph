@@ -662,8 +662,7 @@ mod tests {
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::Command;
     use crate::command::call::Call;
-    use crate::command::install::{Fuel, Install};
-    use crate::command::outcall::caller::DaemonName;
+    use crate::command::install::{DaemonName, Fuel, Install};
     use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::script::asked::Asked;
@@ -881,7 +880,7 @@ mod tests {
                 ),
                 Asked::nothing(),
             );
-            assert_eq!(took, Ok(Vec::new()));
+            assert_eq!(took, Ok((Vec::new(), Vec::new())));
             procedures
         };
         let bot: DaemonName = "bot".parse().unwrap();

@@ -1,8 +1,8 @@
 //! How a table comes to be, changes and goes, while everyone reads and
 //! writes on (`specs/tables`).
 //!
-//! It is declared first, and every partition is marked: whoever changes
-//! something from there on keeps to it. What was there before is looked
+//! It is declared first, and every partition that has something is marked:
+//! whoever changes something from there on keeps to it. What was there before is looked
 //! through then, which nobody makes worse meanwhile, and only once all of
 //! it is as the table says does the table count as such. Each step may be
 //! taken again, as for an [index](crate::indexing).

@@ -138,7 +138,7 @@ mod tests {
     use crate::read::{GraphRead, Neighbors};
     use crate::value::{AnyProperty, PropertyType, PropertyValue};
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 

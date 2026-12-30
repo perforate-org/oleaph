@@ -638,6 +638,14 @@ mod tests {
         give_batch(&mut lanes, GAME, 2);
         assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 2, 2]);
         assert_eq!(lanes.queues.len(), 1);
+        // A third takes its turn too: the others are only level with it now.
+        let mut three = Lanes::default();
+        give(&mut three, SHOP, command(1, Section::LIMIT));
+        give_batch(&mut three, GAME, 2);
+        give_batch(&mut three, Lane::Strangers, 3);
+        assert_eq!(count(&along(&mut three, u64::MAX), 1), 1);
+        assert!(!three.queues.contains_key(&SHOP), "level is enough");
+        assert_eq!(three.queues.len(), 2);
     }
 
     #[test]
