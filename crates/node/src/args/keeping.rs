@@ -18,6 +18,8 @@ use crate::args::archival::moment::Moment;
 use crate::args::archival::{self, Opening, key};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
+pub mod tending;
+
 /// Which places a bucket is copied to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Assigning {

@@ -132,12 +132,14 @@ fn the_keys_of_spans_handed_over_are_the_ones_held_inside() {
 
 #[test]
 fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
-    let words = |slot: u8, node: u8| vec![0xFF, 0, slot, 0, 0, b'W', node];
+    let beside = |vgp: u8, rest: &[u8]| [&[0xFF, 0xFE, 0, 0, 0, vgp], rest].concat();
+    let words = |vgp: u8, node: u8| beside(vgp, &[b'W', node]);
     let told = [words(1, 1), words(1, 2), words(1, 3), words(4, 1)];
     let others = [
         vec![7],
-        vec![0xFF, 0, 1, 0, 0, b'R'],
-        vec![0xFF, 0, 2, b'a'],
+        vec![0xFF, 0, 1, b'a'],
+        beside(1, b"R"),
+        beside(2, b"X"),
     ];
     let replica = Replica::new(Keys::InMemory);
     let mut machine = replica.open();
@@ -157,7 +159,7 @@ fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
     let handed = |state: &_| super::keys_in(state, &spans, Following::Words);
     assert_eq!(machine.read(handed).unwrap(), within);
     let one = machine.read(|state: &_| super::words_in(state, &Span::FULL, 1).unwrap());
-    let begun = vec![0xFF, 0, 1, 0, 0, b'W'];
+    let begun = beside(1, b"W");
     assert_eq!((one.keys, one.next), (Vec::new(), Some(begun)), "one look");
     for most in 1..9 {
         let (mut found, mut span) = (Vec::new(), Span::FULL);
@@ -685,7 +687,7 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
 }
 
 /// An order that adds a vertex to partition `vgp`.
-fn vertex(vgp: u16) -> Vec<u8> {
+fn vertex(vgp: u32) -> Vec<u8> {
     let change = oleaph_graph::Change::AddNode {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),

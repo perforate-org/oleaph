@@ -12,10 +12,10 @@ use oleaph_storage::{
     Command, Deadline, Draft, End, KvOp, Members, Scores, Script, Span, Version, WriteBatch,
 };
 
-use super::{Changed, start};
+use super::Changed;
 use crate::remote::{AsOf, Ask, Call, Indexing, Place, Ranking, Slicing};
 
-fn vertex(vgp: u16) -> GlobalVertexId {
+fn vertex(vgp: u32) -> GlobalVertexId {
     GlobalVertexId::new(Vgp::new(vgp), NodeId::new(1))
 }
 
@@ -88,7 +88,7 @@ fn what_touches_a_changed_partition_meets_it() {
     let link = EdgeIntents::from(EdgeIntent::link(Ends::new(vertex(3), label, vertex(4))));
     let mut changed = Changed::default();
     changed.add(&draft.into_part(SpaceId::DEFAULT).changing(link));
-    let starts = [3, 4].map(|vgp| start(Vgp::new(vgp)).unwrap().to_vec());
+    let starts = [3, 4].map(|vgp| oleaph_storage::group::beside(Vgp::new(vgp)).to_vec());
     let keys: BTreeSet<_> = starts.into_iter().chain([b"k".to_vec()]).collect();
     assert_eq!(changed, Changed(keys), "both ends, and the key");
     for (vgp, meets) in [(3, true), (5, false)] {

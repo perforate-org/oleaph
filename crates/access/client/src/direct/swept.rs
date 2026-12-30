@@ -34,6 +34,11 @@ impl Entries {
         self.marks.keys()
     }
 
+    /// The pieces of each stretch.
+    pub(super) fn into_stretches(self) -> Vec<Vec<Piece>> {
+        self.stretches
+    }
+
     /// What was read: all pieces.
     pub(super) fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.stretches.iter().flatten()
@@ -129,6 +134,12 @@ impl Sweeping {
     pub(super) fn beginnings(beginnings: &[Beginning]) -> Self {
         let each = beginnings.iter();
         Self::begun(each.map(|one| (spanned(&one.stretch), Order::Ascending, one.most)))
+    }
+
+    /// The start of reading the first entry of each of `spans`.
+    pub(super) fn first_of_each(spans: &[Span]) -> Self {
+        let spans = spans.iter().cloned();
+        Self::begun(spans.map(|span| (Some(span), Order::Ascending, 1)))
     }
 
     /// The start of reading `pages`.

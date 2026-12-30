@@ -77,6 +77,17 @@ pub enum Unrecorded {
     /// That guards the machines the space is on.
     #[error("only {0}'s operator says that, at the console")]
     Reserved(SpaceName),
+    /// The shards of its committee have no apps for pull requests.
+    #[error("{0} is a bft space, which has no apps for pull requests yet")]
+    Pullless(SpaceName),
+    /// The signatures of CI services make no version live there, or whoever
+    /// asked is no controller.
+    #[error(
+        "{0} did not take it: this client is no controller there, or the charter lacks \
+         `callers classical`. A quantum computer could forge what a CI service signs, so its jobs \
+         only put candidates without that"
+    )]
+    Forgeable(SpaceName),
     /// The app of that name stands in for another one for a pull request.
     #[error(
         "{0} had an app of that name for a pull request, or has: it is free for another two \
@@ -90,6 +101,12 @@ pub enum Unrecorded {
     /// controllers alone.
     #[error("{0} is kept by a committee, and has no publishers")]
     Unpublished(SpaceName),
+    /// The replicas of the space's shards believe whoever joined the cluster
+    /// about who calls, so it has no use for a list.
+    #[error(
+        "{0} is a crash fault tolerant space: only a byzantine fault tolerant one lets daemons in by their principals"
+    )]
+    Unguarded(SpaceName),
     /// The meta shard keeps no history of the space's apps.
     #[error("no history is kept of {0}'s apps: a committee keeps it, or there is no such space")]
     Untold(SpaceName),
@@ -105,6 +122,18 @@ pub enum Unrecorded {
     /// Something else came of it.
     #[error("unexpected {0}")]
     Unexpected(String),
+}
+
+/// `install`, if the meta shard records such a thing of the space `name`.
+///
+/// # Errors
+///
+/// When it is one for the committee of a space alone.
+pub fn recordable(name: &SpaceName, install: Install) -> Result<Install, Unrecorded> {
+    if matches!(install, Install::Daemons(_)) {
+        return Err(Unrecorded::Unguarded(name.clone()));
+    }
+    Ok(install)
 }
 
 /// What the meta shard did with what the space `name` was to install,

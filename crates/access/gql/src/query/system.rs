@@ -206,7 +206,9 @@ mod tests {
             System::get().indexed_in(stretch) == Some(classes()) && entries[0].len() == 3
         };
         let indexes = names().each_index();
-        let stretches: Vec<_> = indexes.flat_map(|(id, _)| names().stretches(id)).collect();
+        let stretches: Vec<_> = indexes
+            .flat_map(|(id, _)| names().stretches(id, &[]))
+            .collect();
         let mut stretches = stretches.iter().map(|(_, stretch)| stretch);
         let stretch = stretches.find(is_of_oids).unwrap();
         let page = |order, most| Page {

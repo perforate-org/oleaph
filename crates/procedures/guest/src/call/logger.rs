@@ -7,12 +7,17 @@ use log::{Level, LevelFilter, Log, Metadata, Record};
 
 use crate::__bindings::oleaph::db::log as node;
 
+#[cfg(feature = "tracing")]
+mod spans;
+
 /// Has what the call says from now on logged by the node, unless the app set
 /// a logger of its own.
 pub(crate) fn install() {
     if log::set_logger(&NODE).is_ok() {
         log::set_max_level(LevelFilter::Debug);
     }
+    #[cfg(feature = "tracing")]
+    spans::install();
 }
 
 /// Hands each line to what it holds, with its level.
@@ -106,6 +111,15 @@ impl Written<'_> {
     fn text(&mut self, value: impl fmt::Display) {
         self.0.push_str(&quoted(&value.to_string()));
     }
+
+    /// Writes a number, or as text what is none.
+    fn float(&mut self, value: f64) {
+        if value.is_finite() {
+            self.bare(value);
+        } else {
+            self.text(value);
+        }
+    }
 }
 
 impl VisitValue<'_> for Written<'_> {
@@ -130,11 +144,7 @@ impl VisitValue<'_> for Written<'_> {
     }
 
     fn visit_f64(&mut self, value: f64) -> Result<(), kv::Error> {
-        if value.is_finite() {
-            self.bare(value);
-        } else {
-            self.text(value);
-        }
+        self.float(value);
         Ok(())
     }
 

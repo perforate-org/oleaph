@@ -11,7 +11,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{AppName, Digest, Lacked, Packed};
 
-use super::spelled;
+use crate::remote::procedure::spelled;
 use crate::remote::{PARTED, PARTING, put_count};
 
 const LACKING: u8 = 1;
@@ -124,7 +124,7 @@ impl Parted {
 }
 
 /// Reads as many as a count says of what `read` reads.
-fn read_all<T>(
+pub(super) fn read_all<T>(
     reader: &mut Reader<'_>,
     read: impl Fn(&mut Reader<'_>) -> Result<T, DecodeError>,
 ) -> Result<Vec<T>, DecodeError> {

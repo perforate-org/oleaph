@@ -18,12 +18,12 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Beginning, Carrying, Changes, Graph, Listing, Newcomers, Numbers, Page, Paged, RecordOf,
-    Scored, Scoring, Sequence, Settled, Stretch, Uuids,
+    Beginning, Carrying, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged, RecordOf,
+    Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
 };
-use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster};
+use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Shard, SpaceId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group;
 use oleaph_storage::{Abort, Lifetime, Settling, Span, Version};
 use parking_lot::Mutex;
 
@@ -97,6 +97,19 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.graph.values(keys).await
     }
 
+    /// The partitions of the graph beside which the space keeps something, as
+    /// [`Snapshot::partitions`] finds them. Changes are made only while there
+    /// are no others.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn partitions(&self) -> Result<Vec<Vgp>, Error> {
+        let peopled = self.graph.peopled().await?;
+        self.noted.lock().bare(peopled.bare)?;
+        Ok(peopled.partitions)
+    }
+
     /// Has changes be made only while the space holds under `key` what it
     /// does.
     ///
@@ -126,7 +139,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         tries: &Tries,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Error> {
-        self.place(changes, (draw(self.shards), tries.settling()))
+        self.place(changes, (draw(self.shards), tries.settling(self.shards)))
             .await
     }
 
@@ -261,9 +274,21 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         touched.extend(spans.iter().map(|span| span.start().to_vec()));
         let left = self.left.lock().clone();
         touched.extend(left.iter().map(|(key, ..)| key.clone()));
-        let found = self.graph.starts(touched, doubted.iter().cloned()).await;
-        let (starts, held) = found.map_err(unsent)?;
-        writes.extend(indexed.writes(&doubted.into_iter().zip(held).collect())?);
+        let found = self.graph.starts(touched.clone(), doubted.iter().cloned());
+        let (mut starts, held) = found.await.map_err(unsent)?;
+        let held = doubted.into_iter().zip(held).collect();
+        let mut newest = None;
+        if indexed.opens(&held) {
+            let known = group::newest_mark();
+            touched.push(known.clone());
+            let again = self.graph.starts(touched, [known.clone()]).await;
+            let (all, kept) = again.map_err(unsent)?;
+            let mark = Mark::decode(kept.into_iter().flatten().next().as_deref());
+            newest = Some(mark.map_err(Unkept::from)?);
+            starts = all;
+            keys.push(known);
+        }
+        writes.extend(indexed.writes(&held, newest)?);
         let across = self.begun(starts, (keys, spans, writes), &drawn).await;
         let mut across = across.map_err(unsent)?;
         for (key, value, lifetime) in left {
@@ -306,7 +331,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     async fn place(
         &self,
         changes: &Changes,
-        (drawn, settling): (Slot, Settling),
+        (drawn, settling): (Vgp, Settling),
     ) -> Result<Numbers, Error> {
         let newcomers = Newcomers::of(changes);
         let mut placed = self.placed.lock().clone();
