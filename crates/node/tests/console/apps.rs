@@ -8,6 +8,8 @@ use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 #[path = "apps/disuse.rs"]
 mod disuse;
+#[path = "apps/limited.rs"]
+mod limited;
 
 use super::{
     ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
@@ -16,8 +18,6 @@ use super::{
 
 #[path = "apps/deploying.rs"]
 mod deploying;
-#[path = "apps/limited.rs"]
-mod limited;
 #[path = "apps/logs.rs"]
 mod logs;
 #[path = "apps/migrations.rs"]
