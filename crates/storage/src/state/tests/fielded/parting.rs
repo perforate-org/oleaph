@@ -172,6 +172,29 @@ proptest! {
     }
 }
 
+/// A key that went while the first fields were written, which hold it, stays
+/// gone for one who opens what a layer written since says.
+#[test]
+fn a_key_that_went_while_the_first_fields_were_written_does_not_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, Command::Kv(written(&[(151, Some(9)), (3, Some(9))])));
+    let gathered = pair.fielded.gathering().unwrap().write().unwrap();
+    pair.apply(2, Command::Kv(written(&[(151, None)])));
+    for version in 3..6 {
+        pair.apply(version, Command::Kv(written(&[(4, Some(1))])));
+    }
+    assert_eq!(pair.memory.versions(&key(151)).sure(), None, "forgotten");
+    for step in [None, Some(gathered)] {
+        if let Some(gathered) = step {
+            pair.put(&gathered);
+        }
+        let shelving = pair.fielded.shelving().unwrap();
+        let shelf = pair.shelve(shelving);
+        assert_kept(dir.path(), &shelf, &pair.memory);
+    }
+}
+
 /// A side of a split takes as much into fields at once as the medium it was
 /// given does, or as the whole did if that has no fields.
 #[test]
