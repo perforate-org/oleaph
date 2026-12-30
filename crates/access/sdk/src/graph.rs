@@ -9,6 +9,7 @@ use oleaph_graph::{
     EdgesDirected, Ends, Failure, GlobalVertexId, Labeled, Neighbors, NodeLabels, PropertyOf,
     PropertyType, PropertyValue, Refusal, Removed, Vgp, is_named,
 };
+use oleaph_paths::Route;
 use oleaph_query::{Catalog, Catalogs, Queries, Statement, Unanswered};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
@@ -169,6 +170,35 @@ impl<'shards, S: Shards> Graph<'shards, S> {
                 0 => Err(failed(node, Failure::Missing)),
                 _ => Ok(()),
             },
+            _ => Err(unexpected(answer)),
+        }
+    }
+
+    /// Makes two nodes one: `keep` gets the edges of `other`, its labels, and
+    /// the properties that `keep` lacks, and `other` is gone. An edge between
+    /// the two goes too.
+    ///
+    /// All of it is done at once, but for a node of more than 16,384 edges,
+    /// some of which are moved first: others may find it with the rest, and if
+    /// this fails part way another call goes on from there.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] when one of them is not there, and
+    /// [`Error::Unanswered`] when the query failed.
+    pub async fn merge_nodes(self, keep: NodeId, other: NodeId) -> Result<(), Error> {
+        let queries = Queries::new(self.shards);
+        let merge = Statement::merge_nodes([keep, other].map(vertex));
+        let answer = queries.answer(self.space, &merge).await?;
+        match answer.rows() {
+            [row] if let [oleaph_query::Value::Int64(count)] = row.as_slice() => {
+                if *count == 0 {
+                    // Whichever of the two is not there.
+                    let _labels = self.node_labels(keep).await?;
+                    return Err(failed(other, Failure::Missing));
+                }
+                Ok(())
+            }
             _ => Err(unexpected(answer)),
         }
     }
@@ -744,6 +774,30 @@ impl<S: Shards> Snapshot<'_, S> {
         let step = Step::new(plain(label), direction);
         let common = Common::new([vertex(a), vertex(b)], step);
         Ok(nodes(self.reads.common(common).await??))
+    }
+
+    /// One of the shortest ways from `a` to `b` by edges of `label` in
+    /// `direction`: the nodes on it, `a` first and `b` last. There is none if
+    /// no edges lead there.
+    ///
+    /// It searches from both ends, so that it reads a part only of what is
+    /// near either.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::neighbors_each`].
+    pub async fn shortest_path<V>(
+        &self,
+        a: NodeId,
+        b: NodeId,
+        label: EdgeLabel<V>,
+        direction: Direction,
+    ) -> Result<Option<Vec<NodeId>>, Error> {
+        let mut route = Route::between(a, b, direction);
+        while let Some((taken, nodes)) = route.wanted() {
+            route.found(self.neighbors_each(&nodes, label, taken).await?);
+        }
+        Ok(route.vertices())
     }
 
     /// The nodes that `steps` lead to from `starts`, hop by hop, each

@@ -11,11 +11,12 @@ use oleaph_storage::{
 use proptest::prelude::*;
 
 use super::looked::{Far, Left, Look, Looked, all, keep};
-use super::{Data, Goal, Migration, Unreadable, hear, know, migration, overtaken};
+use super::{DATA, Data, Goal, Migration, Misfit, hear, know, migration, overtaken};
 use crate::apps::data::starting::{Came, Started, settle};
 use crate::apps::history::{Act, Author, Change};
+use crate::apps::rollouts::{self, Rolling};
 use crate::apps::tests::{Applying, recording, shop};
-use crate::apps::{Apps, Turned, history, record_version, switch_version};
+use crate::apps::{Apps, Turned, history, named_key, record_version, switch_version};
 use crate::registry::{Registry, space_key};
 use crate::space::{Assurance, Space, SpaceName};
 
@@ -28,10 +29,13 @@ const ONE: &str = "one";
 const TWO: &str = "two";
 const RASH: &str = "rash";
 const THREE: &str = "three";
+/// Others that know what `ONE` and `TWO` do.
+const ONE_TOO: &str = "one too";
+const TWO_TOO: &str = "two too";
 
 const fn says(version: &str) -> &'static str {
     match version.as_bytes() {
-        b"two" => "map 75 1 2\nsettled 1\n",
+        b"two" | b"two too" => "map 75 1 2\nsettled 1\n",
         b"rash" => "map 75 1 2!\nsettled 1\n",
         b"three" => "map 75 2 3\nsettled 1\n",
         _ => "settled 1\n",
@@ -98,6 +102,31 @@ impl Region {
     fn switches(&mut self, version: &str) -> Turned {
         let mut txn = Applying::new(&mut self.kv);
         switch_version(&mut txn, (GAMES, &shop()), digest(version), &act()).unwrap()
+    }
+
+    /// Has some people get `version`, which it keeps, first: `expected` comes of
+    /// that.
+    fn begins(&mut self, version: &str, expected: Result<(), Misfit>) {
+        let mut txn = Applying::new(&mut self.kv);
+        let plan = "5% 1m".parse().unwrap();
+        let begun = (digest(version), &plan);
+        let done = rollouts::begin(&mut txn, (GAMES, &shop()), begun, &act()).unwrap();
+        assert_eq!(done, expected, "{version}");
+    }
+
+    /// Does what `steering` says with the one that some people get.
+    fn steers(&mut self, steering: &str) {
+        let mut txn = Applying::new(&mut self.kv);
+        let space = Space::new(GAMES, Assurance::Cft);
+        let steering = steering.parse().unwrap();
+        let rolling = rollouts::steer(&mut txn, (space, &shop()), &steering, &act());
+        assert!(matches!(rolling, Ok(Rolling::Settled(..))), "{rolling:?}");
+    }
+
+    fn candidate(&self) -> Option<Digest> {
+        let apps = self.apps();
+        let (_, editions) = apps.of(GAMES).next()?;
+        editions.candidate().map(|candidate| candidate.digest())
     }
 
     fn apps(&self) -> Apps {
@@ -169,7 +198,7 @@ impl Region {
 }
 
 fn unread(number: u32) -> Turned {
-    Turned::Unreadable(Unreadable(format(number)))
+    Turned::Misfit(Misfit::Unreadable(format(number)))
 }
 
 #[test]
@@ -246,6 +275,14 @@ fn a_cluster_that_starts_again_goes_by_the_shard_that_is_ahead() {
     ];
     let none = overtaken(&region.kv, kept).unwrap();
     assert_eq!(none, WriteBatch::new(), "the records are no later");
+
+    // What the records say of its data may be older than that it has any.
+    let mut before = Region { kv: behind.clone() };
+    let unset = WriteBatch::new().delete(named_key(DATA, GAMES, &name));
+    Applying::new(&mut before.kv).apply(unset);
+    let righted = overtaken(&before.kv, kept).unwrap();
+    Applying::new(&mut before.kv).apply(righted);
+    assert_eq!(before.present(), [1, 2], "it wrote both since");
 
     let mut again = Region { kv: behind };
     let batch = overtaken(&again.kv, kept).unwrap();
@@ -368,11 +405,13 @@ fn whoever_asks_is_told_how_far_each_shard_is() {
 }
 
 #[test]
-fn a_format_that_is_not_read_is_named_to_whoever_asked() {
-    let unread = Unreadable::new(format(7));
-    let mut out = Vec::new();
-    unread.encode(&mut out);
-    assert_eq!(Unreadable::decode(&mut Reader::new(&out)), Ok(unread));
+fn whoever_asked_is_told_which_format_does_not_fit() {
+    for named in [Misfit::Unreadable, Misfit::Hasty, Misfit::Parting] {
+        let misfit = named(format(7));
+        let mut out = Vec::new();
+        misfit.encode(&mut out);
+        assert_eq!(Misfit::decode(&mut Reader::new(&out)), Ok(misfit));
+    }
 }
 
 #[test]
@@ -382,13 +421,24 @@ fn only_a_version_that_is_put_or_on_its_way_back_changes_the_records() {
     assert!(recorded(Turned::Made));
     assert!(recorded(Turned::Returning(format(1))));
     assert!(!recorded(Turned::Unkept));
-    assert!(!recorded(Turned::Unreadable(Unreadable::new(format(1)))));
+    assert!(!recorded(Turned::Misfit(Misfit::Unreadable(format(1)))));
 }
 
+//= docs/apps.md#change-the-data-an-app-keeps
+//# installing it is refused at first, with a reason that names the format the data would leave.
 #[test]
 fn a_version_without_a_way_back_writes_its_format_at_once() {
     let mut region = Region::with(ONE);
-    assert_eq!(region.deploys(RASH), Turned::Made);
+    let before = (region.live(), region.writing());
+    let parting = Turned::Misfit(Misfit::Parting(format(1)));
+    assert_eq!(region.deploys(RASH), parting, "nobody said that");
+    let other = Debut::Leaving(format(2));
+    assert_eq!(region.puts(RASH, other), parting, "it is in the first");
+    assert_eq!(region.puts(RASH, Debut::Trial), Turned::Made);
+    assert_eq!(region.switches(RASH), parting);
+    assert_eq!((region.live(), region.writing()), before);
+    let leaving = Debut::Leaving(format(1));
+    assert_eq!(region.puts(RASH, leaving), Turned::Made);
     let writing = region.writing();
     assert_eq!(writing.format(), format(2));
     assert_eq!(writing.changed(), writing.stamp());
@@ -407,6 +457,62 @@ fn one_tried_changes_no_format() {
     assert_eq!(region.writing(), before);
     assert_eq!(region.told().data.goal(), None);
     assert_eq!(region.puts(THREE, Debut::Trial), unread(1));
+}
+
+//= docs/apps.md#give-a-new-version-to-some-people-first
+//# lack `down` cannot, and is refused here.
+#[test]
+fn some_people_get_first_what_writes_the_format_of_the_others() {
+    let mut region = Region::with(ONE);
+    assert_eq!(region.puts(RASH, Debut::Trial), Turned::Made);
+    let hasty = Err(Misfit::Hasty(format(1)));
+    region.begins(RASH, hasty);
+    assert_eq!(region.candidate(), None);
+    assert_eq!(region.puts(TWO, Debut::Trial), Turned::Made);
+    region.begins(TWO, Ok(()));
+    assert!(!region.hears("all", Left::Nothing), "the format stays");
+    assert_eq!(region.writing().format(), format(1));
+
+    region.steers("next 2 0");
+    assert_eq!((region.live(), region.candidate()), (digest(TWO), None));
+    assert_eq!(region.told().data.goal(), Some(format(2)));
+    assert_eq!(region.writing().format(), format(1), "ask the shards");
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.writing().format(), format(2));
+}
+
+//= docs/apps.md#give-a-new-version-to-some-people-first
+//# The data goes on to the new format once everybody has the new version.
+#[test]
+fn a_change_waits_for_the_version_that_some_people_get() {
+    let mut region = Region::with(ONE);
+    assert_eq!(region.puts(ONE_TOO, Debut::Trial), Turned::Made);
+    assert_eq!(region.deploys(TWO), Turned::Made);
+    region.begins(ONE_TOO, Ok(()));
+    let shared = region.writing();
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.writing(), shared, "that one reads no other");
+    region.steers("stop 3");
+    assert_eq!(region.candidate(), None);
+    assert!(region.says("all", shared, Left::Nothing));
+    assert_eq!(region.writing().format(), format(1), "it runs there still");
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.writing().format(), format(2));
+}
+
+#[test]
+fn going_back_waits_for_it_too() {
+    let mut region = Region::rewritten();
+    assert_eq!(region.switches(ONE), Turned::Returning(format(1)));
+    assert!(region.hears("all", Left::Nothing));
+    assert!(region.hears("all", Left::Some));
+    assert_eq!(region.puts(TWO_TOO, Debut::Trial), Turned::Made);
+    region.begins(TWO_TOO, Ok(()));
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!((region.live(), region.present()), (digest(TWO), vec![1]));
+    region.steers("stop 3");
+    assert!(region.hears("all", Left::Nothing));
+    assert_eq!(region.live(), digest(ONE));
 }
 
 #[test]
@@ -510,8 +616,13 @@ fn what_is_out_of_order_or_missing_is_no_data() {
     assert_eq!(look, Err(DecodeError::Tag(3)));
 }
 
-pub(crate) fn unreadable() -> impl Strategy<Value = Unreadable> {
-    (1..9_u32).prop_map(|number| Unreadable(format(number)))
+pub(crate) fn misfits() -> impl Strategy<Value = Misfit> {
+    let formats = || (1..9_u32).prop_map(format);
+    prop_oneof![
+        formats().prop_map(Misfit::Unreadable),
+        formats().prop_map(Misfit::Hasty),
+        formats().prop_map(Misfit::Parting),
+    ]
 }
 
 fn data() -> impl Strategy<Value = Data> {

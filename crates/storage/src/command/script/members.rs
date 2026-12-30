@@ -20,6 +20,7 @@ use crate::command::txn::KeyRange;
 use crate::error::{Error, Result};
 use crate::lifetime::Lifetime;
 use crate::outcome::Failure;
+use crate::span::Prefix;
 
 /// The keys counted under a head: those that start with the head and a
 /// zero byte, so they lie just after it, one per name.
@@ -84,6 +85,11 @@ impl Members {
         )
     }
 
+    /// The same, of `area`.
+    pub(super) fn under(&self, area: &Prefix) -> Self {
+        Self::new(area.key(self.head()))
+    }
+
     /// Appends the head, length prefixed.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         put_bytes(out, &self.head).map_err(Error::too_large)
@@ -130,6 +136,11 @@ impl Member {
         self.key
             .get(self.members.prefix.len()..)
             .unwrap_or_default()
+    }
+
+    /// The same, of `area`.
+    pub(super) fn under(&self, area: &Prefix) -> Self {
+        self.members().under(area).member(self.name())
     }
 
     /// Appends the members and the name.

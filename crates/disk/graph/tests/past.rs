@@ -83,19 +83,22 @@ impl Shard {
 
     /// What `ask` finds, of the changes of the versions `sees` holds of.
     fn seen<A: Ask>(&self, ask: A, sees: impl Fn(u64) -> bool) -> Result<A::Found, Refusal> {
-        let found = self
-            .past
-            .read(&self.graph, &ask.read(), (up_to(&sees), &sees))?;
+        let shown = (up_to(&sees), &sees);
+        let found = self.past.read(&self.graph, &ask.read(), &shown)?;
         Ok(A::found(found).unwrap())
     }
 
     /// What each of `reads` finds as of `version`, read one by one, which is
     /// to be what they find together.
     fn each_at(&self, version: u64, reads: &[GraphRead]) -> [Vec<Finding>; 2] {
-        let sees = |made| made <= version;
+        let sees = |made| {
+            assert!(made > version, "it is known to see {made}");
+            false
+        };
+        let shown = (version, sees);
         let alone = reads.iter();
-        let alone = alone.map(|read| self.past.read(&self.graph, read, (version, sees)));
-        let together = self.past.read_each(&self.graph, reads, (version, sees));
+        let alone = alone.map(|read| self.past.read(&self.graph, read, &shown));
+        let together = self.past.read_each(&self.graph, reads, &shown);
         [alone.collect(), together]
     }
 
@@ -111,9 +114,9 @@ impl Shard {
         let seen = (version, |made| made <= version);
         let fans = self
             .past
-            .fans(&self.graph, vertices, (label, direction), seen);
+            .fans(&self.graph, vertices, (label, direction), &seen);
         let along = (label, direction);
-        let degrees = self.past.degrees(&self.graph, vertices, along, seen);
+        let degrees = self.past.degrees(&self.graph, vertices, along, &seen);
         let lengths = |found: &Fans| {
             found
                 .each()
@@ -122,7 +125,7 @@ impl Shard {
         };
         let wanted = fans.as_ref().map(lengths).map_err(Clone::clone);
         assert_eq!(degrees, wanted, "as many as there are others");
-        let carry = self.past.carry(&self.graph, vertices, carried, seen);
+        let carry = self.past.carry(&self.graph, vertices, carried, &seen);
         (fans, carry)
     }
 

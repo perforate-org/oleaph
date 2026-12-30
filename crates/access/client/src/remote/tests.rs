@@ -1353,7 +1353,7 @@ fn a_replica_of_no_committee_tells_of_no_parts_of_apps() {
     let replica = with_app(Fake::whole(Route::Here), b"handler");
     let part = oleaph_storage::Digest::component(b"handler");
     let lacking = Parting::Lacking {
-        app: crate::fixture::shop(),
+        app: Some(crate::fixture::shop()),
         parts: vec![part],
     };
     for call in [lacking, Parting::Held(part)] {
