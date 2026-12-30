@@ -3,6 +3,7 @@
 use std::num::NonZeroU64;
 use std::path::Path;
 
+use oleaph_allowance::Allowance;
 use oleaph_shard::ShardState;
 use oleaph_wal::disk::power_loss;
 use proptest::prelude::*;
@@ -11,9 +12,9 @@ use super::filed::{FILES, block};
 use crate::Annals;
 use crate::checkpoint::{Height, Interval};
 use crate::fixture::{Tick, vouchers};
+use crate::replica::Ledger;
 use crate::replica::certified::Claim;
 use crate::replica::states::Depot;
-use crate::replica::{Allowance, Ledger};
 use oleaph_storage::Span;
 
 /// A ledger before any height, which keeps its state every other height.

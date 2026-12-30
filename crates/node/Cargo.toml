@@ -22,6 +22,7 @@ mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
+oleaph-allowance.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
