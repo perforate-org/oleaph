@@ -26,17 +26,24 @@
 //! [`LOOSE_FOR`] after a controller last sent it or had a body of it made
 //! ready: an engine goes with the last app of it. One that comes packed over
 //! another that the shard holds keeps that one for as long.
+//!
+//! Where spaces share the shard, each has apps of its own. A body stays while
+//! one of any of them is of it, and the shard writes down in the keys of each
+//! space what the bodies of its apps are made of ([`Makeup`]): that goes
+//! where the space goes, so that the shard that takes it knows what parts it
+//! has to have.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{
-    Backed, Command, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed, Sizes,
+    Backed, Command, Digest, HeldModules, Install, Lacked, Manifest, Measure, Packed, Prefix, Sizes,
 };
 
 use self::making::Making;
 use super::super::Disallowed;
+use super::super::makeup::Makeup;
 use crate::replica::pieces::{Handed, Piece};
 use crate::view::Time;
 use crate::wire::{put_count, read_count};
@@ -46,6 +53,9 @@ mod making;
 /// The most bytes the parts no body installed is of hold together, packed:
 /// two bodies as large as one may be, if they do not pack.
 const LOOSE: usize = 134_217_728;
+
+/// The most of those one space that shares the shard may have sent.
+const LOOSE_OF_ONE: usize = LOOSE >> 2;
 
 /// How long a part that no body installed is of is kept, in nanoseconds of
 /// the ledger's clock: an hour.
@@ -71,22 +81,26 @@ impl Stocked {
     }
 }
 
-/// The parts of a body, in their order. The process has the body meanwhile:
-/// nothing else does whole.
+/// How a part is kept though no body kept be of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Listed {
-    parts: Vec<Digest>,
-    _held: HeldModules,
+struct Loose {
+    until: Time,
+    /// The space that shares the shard whose it is, if it is of one's.
+    of: Option<Prefix>,
 }
 
-impl Listed {
-    /// Of the body of `digest`.
-    fn new(digest: Digest, parts: Vec<Digest>) -> Self {
-        Self {
-            parts,
-            _held: HeldModules::of([digest]),
-        }
-    }
+/// A body some app is of. The process has it meanwhile: nothing else does
+/// whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    /// Its parts, in their order.
+    parts: Vec<Digest>,
+    /// The bytes of it all.
+    bytes: u64,
+    /// The spaces that share the shard which have such an app, and `None` if
+    /// the shard has one of its own.
+    of: BTreeSet<Option<Prefix>>,
+    _held: HeldModules,
 }
 
 /// The bodies of a shard's apps, and the parts of those to come.
@@ -94,10 +108,9 @@ impl Listed {
 pub(super) struct Bodies {
     /// Each part of a body kept, and each loose one, by its digest.
     parts: BTreeMap<Digest, Stocked>,
-    /// Until when each part is kept though no body kept be of it.
-    loose: BTreeMap<Digest, Time>,
-    /// The parts of each body, in their order.
-    kept: BTreeMap<Digest, Listed>,
+    /// The parts kept though no body kept be of them.
+    loose: BTreeMap<Digest, Loose>,
+    kept: BTreeMap<Digest, Kept>,
     /// The body last told to be made ready, while its parts are loose.
     making: Making,
 }
@@ -116,7 +129,7 @@ impl Bodies {
     /// Drops the parts of no body kept that were loose until `now`.
     pub(super) fn advance(&mut self, now: Time) {
         let held = self.loose.len();
-        self.loose.retain(|_, until| *until > now);
+        self.loose.retain(|_, loose| loose.until > now);
         if self.loose.len() != held {
             self.sweep();
         }
@@ -125,11 +138,8 @@ impl Bodies {
     /// Drops the parts that are neither loose nor of a body kept, nor what
     /// one of those is packed over.
     fn sweep(&mut self) {
-        let named = self
-            .kept
-            .values()
-            .flat_map(|body| &body.parts)
-            .chain(self.loose.keys());
+        let kept = self.kept.values().flat_map(|kept| &kept.parts);
+        let named = kept.chain(self.loose.keys());
         let mut used: BTreeSet<Digest> = named.copied().collect();
         let bases: Vec<_> = used.iter().filter_map(|part| self.base(*part)).collect();
         used.extend(bases);
@@ -156,7 +166,7 @@ impl Bodies {
         let before = installed.and_then(|version| self.kept.get(&version));
         Lacked::of(
             parts,
-            before.map_or(&[], |body| &body.parts),
+            before.map_or(&[], |kept| kept.parts.as_slice()),
             |part| self.parts.contains_key(&part),
             |part| Some(self.base(part).unwrap_or(part)),
         )
@@ -166,6 +176,26 @@ impl Bodies {
     fn backed(&self, packed: Packed) -> Result<Backed, Disallowed> {
         Backed::found(packed, |base| Ok(self.part(base)))?
             .ok_or_else(|| Disallowed::new("what a part is packed over is not held"))
+    }
+
+    /// The bytes of the body that `install` has put together, whole; none if it
+    /// does not.
+    ///
+    /// # Errors
+    ///
+    /// When a part of it is not held, or says no length.
+    pub(super) fn weigh(&self, install: &Install) -> Result<usize, Disallowed> {
+        match install {
+            Install::App { body, .. } | Install::Trial { body, .. } => Ok(body.len()),
+            Install::Assembly { manifest, .. } | Install::Preparation(manifest) => {
+                let parts = self.found(manifest)?;
+                parts.iter().try_fold(0_usize, |bytes, part| {
+                    let more = part.length().map_err(Disallowed::new)?;
+                    Ok(bytes.saturating_add(more))
+                })
+            }
+            Install::Part(_) | _ => Ok(0),
+        }
     }
 
     /// What the shard applies for `command`, at `now`: a part is taken in
@@ -179,13 +209,33 @@ impl Bodies {
     ///
     /// Why the part or the body is not taken. Nothing changed then.
     pub(super) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
-        let Command::Install(install) = command else {
-            return Ok(command);
-        };
-        Ok(match install {
+        match command {
+            Command::Install(Install::Within { area, install }) => {
+                let install = self.take_in(*install, (Some(&area), now))?;
+                let install = install.map(Box::new);
+                Ok(install.map_or(Command::Tick, |install| {
+                    Command::Install(Install::Within { area, install })
+                }))
+            }
+            Command::Install(install) => {
+                let install = self.take_in(install, (None, now))?;
+                Ok(install.map_or(Command::Tick, Command::Install))
+            }
+            other @ (Command::Tick | _) => Ok(other),
+        }
+    }
+
+    /// What the shard applies for `install`, at `now`, of the apps of `area` or
+    /// its own, as [`Bodies::read`]: `None` when it changes nothing else.
+    fn take_in(
+        &mut self,
+        install: Install,
+        (area, now): (Option<&Prefix>, Time),
+    ) -> Result<Option<Install>, Disallowed> {
+        Ok(Some(match install {
             Install::Part(packed) => {
-                self.take(packed, now)?;
-                Command::Tick
+                self.take(packed, (area, now))?;
+                return Ok(None);
             }
             Install::Assembly {
                 app,
@@ -194,20 +244,20 @@ impl Bodies {
             } => {
                 let body = self.whole(&manifest)?;
                 for digest in manifest.parts() {
-                    let _until = self.loose.remove(digest);
+                    let _loose = self.loose.remove(digest);
                 }
-                self.list(&manifest);
+                self.list(&manifest, &body);
                 self.sweep();
-                Command::Install(Install::of((app, body), debut))
+                Install::of((app, body), debut)
             }
             Install::Preparation(manifest) => {
                 self.begin(&manifest)?;
                 // Until they are put together, no app may take them along
                 // that has them in common and goes.
                 for digest in manifest.parts() {
-                    let _until = self.loose.insert(*digest, until(now));
+                    self.loosen(*digest, (area, now));
                 }
-                Command::Tick
+                return Ok(None);
             }
             Install::App { ref body, .. }
             | Install::Trial { ref body, .. }
@@ -217,10 +267,19 @@ impl Bodies {
                     .admit(Measure::Body(length))
                     .map_err(Disallowed::new)?;
                 self.keep(body);
-                Command::Install(install)
+                install
             }
-            other @ (Install::Removal(_) | _) => Command::Install(other),
-        })
+            other @ (Install::Removal(_) | _) => other,
+        }))
+    }
+
+    /// Keeps the part of `digest` for an hour from `now`, as one of `area` if
+    /// it is of none yet.
+    fn loosen(&mut self, digest: Digest, (area, now): (Option<&Prefix>, Time)) {
+        let until = until(now);
+        let of = area.cloned();
+        let loose = self.loose.entry(digest).or_insert(Loose { until, of });
+        loose.until = until;
     }
 
     /// Begins to make the body of `manifest` ready, unless it was the last
@@ -255,48 +314,96 @@ impl Bodies {
         if !manifest.parts().contains(&digest) {
             return Err(Disallowed::new("the version has no such part"));
         }
-        self.stock(digest, packed, now)
+        self.admit((digest, packed), (None, now))
     }
 
     /// Takes in a part, or keeps one it has for longer.
-    fn take(&mut self, packed: Packed, now: Time) -> Result<(), Disallowed> {
-        self.stock(self.digest(&packed)?, packed, now)
+    fn take(&mut self, packed: Packed, of: (Option<&Prefix>, Time)) -> Result<(), Disallowed> {
+        self.admit((self.digest(&packed)?, packed), of)
     }
 
-    /// The digest of what `packed` holds.
+    /// Holds the part of `digest`, if there is room for one more.
+    fn admit(
+        &mut self,
+        (digest, packed): (Digest, Packed),
+        of: (Option<&Prefix>, Time),
+    ) -> Result<(), Disallowed> {
+        if !self.loose.contains_key(&digest) {
+            self.has_room(of.0, packed.bytes().len())?;
+        }
+        self.stock((digest, packed), of);
+        Ok(())
+    }
+
+    /// Takes in a part of the space of `area`, which is on its way to the
+    /// shard, at `now`: another shard kept as much for it, so it is held
+    /// however many there are.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken. Nothing changed then.
+    pub(super) fn land(
+        &mut self,
+        packed: Packed,
+        (area, now): (&Prefix, Time),
+    ) -> Result<(), Disallowed> {
+        let digest = self.digest(&packed)?;
+        self.stock((digest, packed), (Some(area), now));
+        Ok(())
+    }
+
+    /// The digest of what `packed` unpacks to.
     fn digest(&self, packed: &Packed) -> Result<Digest, Disallowed> {
         let part = self.backed(packed.clone())?.unpack();
         Ok(Digest::component(&part.map_err(Disallowed::new)?))
     }
 
-    fn stock(&mut self, digest: Digest, packed: Packed, now: Time) -> Result<(), Disallowed> {
-        if !self.loose.contains_key(&digest) {
-            let held = self
-                .loose
-                .keys()
-                .filter_map(|loose| self.parts.get(loose))
-                .map(|part| part.packed.bytes().len())
-                .fold(packed.bytes().len(), usize::saturating_add);
-            if held > LOOSE {
-                return Err(Disallowed::new(format_args!(
-                    "the parts of apps' bodies not installed yet hold {LOOSE} bytes at most"
-                )));
-            }
-        }
-        let _until = self.loose.insert(digest, until(now));
+    /// Holds the part of `digest`, a loose one from now on.
+    fn stock(&mut self, (digest, packed): (Digest, Packed), of: (Option<&Prefix>, Time)) {
+        self.loosen(digest, of);
         let _part = self
             .parts
             .entry(digest)
             .or_insert_with(|| Stocked::new(packed));
-        Ok(())
     }
 
-    /// Keeps the parts `manifest` names while its body is kept.
-    fn list(&mut self, manifest: &Manifest) {
-        let _kept = self
-            .kept
-            .entry(manifest.body())
-            .or_insert_with(|| Listed::new(manifest.body(), manifest.parts().to_vec()));
+    /// Refuses `more` bytes of loose parts of `area` when all of them, or its
+    /// own, would hold more than they may.
+    fn has_room(&self, area: Option<&Prefix>, more: usize) -> Result<(), Disallowed> {
+        let own = area.map_or(LOOSE, |_| LOOSE_OF_ONE);
+        let held = [
+            (self.held_loose(|_| true), LOOSE),
+            (self.held_loose(|of| of == area), own),
+        ];
+        let full = held
+            .iter()
+            .find(|(held, most)| held.saturating_add(more) > *most);
+        full.map_or(Ok(()), |(_, most)| {
+            Err(Disallowed::new(format_args!(
+                "the parts of apps' bodies not installed yet hold {most} bytes at most"
+            )))
+        })
+    }
+
+    /// The bytes the loose parts hold, packed, that `counts` counts by the
+    /// space they are of.
+    fn held_loose(&self, counts: impl Fn(Option<&Prefix>) -> bool) -> usize {
+        self.loose
+            .iter()
+            .filter(|(_, loose)| counts(loose.of.as_ref()))
+            .filter_map(|(digest, _)| self.parts.get(digest))
+            .map(|part| part.packed.bytes().len())
+            .fold(0, usize::saturating_add)
+    }
+
+    /// Keeps the parts `manifest` names while its `body` is kept.
+    fn list(&mut self, manifest: &Manifest, body: &[u8]) {
+        let _kept = self.kept.entry(manifest.body()).or_insert_with(|| Kept {
+            parts: manifest.parts().to_vec(),
+            bytes: u64::try_from(body.len()).unwrap_or(u64::MAX),
+            of: BTreeSet::new(),
+            _held: HeldModules::of([manifest.body()]),
+        });
     }
 
     /// The body `manifest` says the parts of, if they make it.
@@ -330,14 +437,57 @@ impl Bodies {
                 .entry(*digest)
                 .or_insert_with(|| Stocked::new(Packed::plain(part)));
         }
-        self.list(&manifest);
+        self.list(&manifest, body);
     }
 
-    /// Drops the bodies of none of `installed`, the versions the shard's
-    /// apps keep.
-    pub(super) fn clear_but(&mut self, installed: &[Digest]) {
-        self.kept.retain(|digest, _| installed.contains(digest));
+    /// Goes by `installed`, the versions that the apps of `area` keep, or the
+    /// shard's own: drops the bodies that no app is of.
+    pub(super) fn clear_but(&mut self, area: Option<&Prefix>, installed: &[Digest]) {
+        let area = area.cloned();
+        for (digest, kept) in &mut self.kept {
+            if installed.contains(digest) {
+                let _new = kept.of.insert(area.clone());
+            } else {
+                let _had = kept.of.remove(&area);
+            }
+        }
+        self.kept.retain(|_, kept| !kept.of.is_empty());
         self.sweep();
+    }
+
+    /// What the bodies of the apps of `area` are made of.
+    pub(super) fn makeup(&self, area: &Prefix) -> Makeup {
+        let area = Some(area.clone());
+        let of = self.kept.iter().filter(|(_, kept)| kept.of.contains(&area));
+        of.map(|(digest, kept)| (Manifest::new(*digest, kept.parts.clone()), kept.bytes))
+            .collect()
+    }
+
+    /// Goes by `makeup`, what the bodies of the apps of `area` are made of
+    /// from now on, which came from another shard: it keeps those too, and
+    /// the process has them.
+    ///
+    /// # Errors
+    ///
+    /// When a part is not held, or they do not make the bodies. Nothing changed
+    /// then.
+    pub(super) fn settle(&mut self, area: &Prefix, makeup: &Makeup) -> Result<(), Disallowed> {
+        let lacks = |manifest: &&Manifest| !self.kept.contains_key(&manifest.body());
+        let made: Result<Vec<_>, _> = makeup
+            .manifests()
+            .filter(lacks)
+            .map(|manifest| Ok((manifest, self.whole(manifest)?)))
+            .collect();
+        for (manifest, body) in made? {
+            for part in manifest.parts() {
+                let _loose = self.loose.remove(part);
+            }
+            self.list(manifest, &body);
+            oleaph_storage::keep_module(manifest.body(), body.into());
+        }
+        let bodies: Vec<_> = makeup.manifests().map(Manifest::body).collect();
+        self.clear_but(Some(area), &bodies);
+        Ok(())
     }
 
     /// The bodies of a shard split off this one's: the bodies of its apps,
@@ -363,16 +513,22 @@ impl Bodies {
         for (digest, part) in other.parts {
             let _part = self.parts.entry(digest).or_insert(part);
         }
-        for (digest, body) in other.kept {
-            let _kept = self.kept.entry(digest).or_insert(body);
+        for (digest, mut kept) in other.kept {
+            if let Some(own) = self.kept.get_mut(&digest) {
+                own.of.append(&mut kept.of);
+            } else {
+                let _none = self.kept.insert(digest, kept);
+            }
         }
         self.sweep();
     }
 
-    /// Writes `count u32 | digest* | count u32 | (digest | until u64)* |
-    /// count u32 | (digest | count u32 | digest*)*`: the parts, until when
-    /// each loose one is kept, and the parts of each body. The parts come
-    /// back to go apart, a chunk each.
+    /// Writes `count u32 | digest* | count u32 | (digest | until u64 | space)* |
+    /// count u32 | (digest | count u32 | digest* | count u32 | space*)*`: the
+    /// parts, until when each loose one is kept and whose it is, and the parts
+    /// of each body and whose apps are of it, each space as
+    /// [`Prefix::put`] writes it. The parts come back to go apart, a chunk
+    /// each.
     ///
     /// # Errors
     ///
@@ -380,14 +536,19 @@ impl Bodies {
     pub(super) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         put_digests(out, self.parts.keys())?;
         put_count(out, self.loose.len())?;
-        for (digest, until) in &self.loose {
+        for (digest, loose) in &self.loose {
             digest.encode(out);
-            out.extend_from_slice(&until.get().to_le_bytes());
+            out.extend_from_slice(&loose.until.get().to_le_bytes());
+            Prefix::put(loose.of.as_ref(), out)?;
         }
         put_count(out, self.kept.len())?;
-        for (digest, body) in &self.kept {
+        for (digest, kept) in &self.kept {
             digest.encode(out);
-            put_digests(out, body.parts.iter())?;
+            put_digests(out, kept.parts.iter())?;
+            put_count(out, kept.of.len())?;
+            for area in &kept.of {
+                Prefix::put(area.as_ref(), out)?;
+            }
         }
         Ok(self.parts.values_mut().map(Stocked::cut).collect())
     }
@@ -418,14 +579,29 @@ impl Bodies {
             if !digest.names_component(&part) {
                 return Err(DecodeError::Invalid);
             }
-            put_last(&mut bodies.loose, digest, Time::new(reader.read()?))?;
+            let loose = Loose {
+                until: Time::new(reader.read()?),
+                of: Prefix::read(reader)?,
+            };
+            put_last(&mut bodies.loose, digest, loose)?;
         }
         for _ in 0..read_count(reader)? {
             let digest = Digest::decode(reader)?;
             let parts = read_digests(reader)?;
             let manifest = Manifest::new(digest, parts.clone());
             let body = bodies.whole(&manifest).map_err(|_| DecodeError::Invalid)?;
-            put_last(&mut bodies.kept, digest, Listed::new(digest, parts))?;
+            let bytes = u64::try_from(body.len()).unwrap_or(u64::MAX);
+            let of = read_areas(reader)?;
+            put_last(
+                &mut bodies.kept,
+                digest,
+                Kept {
+                    parts,
+                    bytes,
+                    of,
+                    _held: HeldModules::of([digest]),
+                },
+            )?;
             oleaph_storage::keep_module(digest, body.into());
         }
         Ok(bodies)
@@ -447,6 +623,19 @@ fn put_last<T>(map: &mut BTreeMap<Digest, T>, digest: Digest, value: T) -> Resul
     }
     drop(map.insert(digest, value));
     Ok(())
+}
+
+/// Reads the spaces whose apps are of a body, in order, each once.
+fn read_areas(reader: &mut Reader<'_>) -> Result<BTreeSet<Option<Prefix>>, DecodeError> {
+    let mut areas = BTreeSet::new();
+    for _ in 0..read_count(reader)? {
+        let area = Prefix::read(reader)?;
+        if areas.last().is_some_and(|last| *last >= area) {
+            return Err(DecodeError::Invalid);
+        }
+        let _new = areas.insert(area);
+    }
+    Ok(areas)
 }
 
 /// Appends `count u32 | digest*`.
