@@ -250,6 +250,19 @@ mod tests {
     }
 
     #[test]
+    fn each_node_is_looked_at_for_many_edges_and_then_again() {
+        for (passed, turn) in [
+            (0, Some(Turn::Many(0))),
+            (1, Some(Turn::Many(1))),
+            (2, Some(Turn::Rest(0))),
+            (3, Some(Turn::Rest(1))),
+            (4, None),
+        ] {
+            assert_eq!(reached(2, &[], passed).turn(), turn, "after {passed}");
+        }
+    }
+
+    #[test]
     fn a_step_changes_a_page() {
         let mut half = reached(100_000, &[], 0);
         let was = half.kept.clone();

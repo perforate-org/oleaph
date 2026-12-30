@@ -371,6 +371,21 @@ mod tests {
         assert_eq!(memory.written(), 2 * PAGE_LEN, "and another");
     }
 
+    #[test]
+    fn pages_let_go_of_come_back_with_zeros() {
+        let mut memory = SharedMemory::default();
+        memory.resize(3);
+        memory.write(PAGE_LEN, &[7]);
+        memory.write(2 * PAGE_LEN, &[7]);
+        memory.resize(2);
+        assert_eq!(memory.written(), PAGE_LEN, "the one that is left");
+        memory.resize(3);
+        let mut read = [1; 2];
+        memory.read(PAGE_LEN, &mut read[..1]);
+        memory.read(2 * PAGE_LEN, &mut read[1..]);
+        assert_eq!(read, [7, 0]);
+    }
+
     proptest! {
         /// Reads give back what was last written, across page bounds, and a
         /// copy keeps what it held when it was made.

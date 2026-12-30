@@ -264,3 +264,72 @@ pub(in crate::partitions) fn empty<M: Memory + Default>(tract: Tract) -> Result<
         },
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::id::Vgp;
+    use crate::partitions::memory::SharedMemory;
+
+    const TRACT: Tract = Tract::of(Vgp::new(0));
+
+    /// A graph with a vertex of so many edges for each of `degrees`, each
+    /// edge to a vertex of another graph.
+    fn old(degrees: &[u64]) -> Named<SharedMemory> {
+        let mut old = Named::new(TRACT, empty(TRACT).unwrap()).unwrap();
+        for degree in degrees {
+            let from = old.add(Vgp::new(0), &[]).unwrap();
+            for number in 0..*degree {
+                let number = NodeId::new(u32::try_from(number).unwrap());
+                let to = GlobalVertexId::new(Vgp::new(1), number);
+                old.link(Ends::new(from, EdgeLabel::new(1), to), None)
+                    .unwrap();
+            }
+        }
+        old
+    }
+
+    /// Nothing written yet of `old`.
+    fn begun(old: &Named<SharedMemory>) -> Afresh<SharedMemory> {
+        let count = u32::try_from(old.graph().node_count()).unwrap();
+        Afresh::begin(TRACT, count).unwrap()
+    }
+
+    #[test]
+    fn a_node_is_looked_at_twice_at_a_time() {
+        let old = old(&[0, 0, 0]);
+        let mut afresh = begun(&old);
+        // Each of the three, and the marker of their partition.
+        for step in 0..8 {
+            assert_eq!(afresh.write(&old, 1), Ok(Writing::On), "step {step}");
+        }
+        assert_eq!(afresh.write(&old, 1), Ok(Writing::Done));
+    }
+
+    #[test]
+    fn those_with_many_edges_go_first() {
+        let old = old(&[1, MANY - 1, MANY, MANY + 1]);
+        let mut afresh = begun(&old);
+        while matches!(afresh.reached().turn(), Some(Turn::Many(_))) {
+            let _on: Writing = afresh.write(&old, 1).unwrap();
+        }
+        let first = (0..4).map(|number| {
+            let vertex = GlobalVertexId::new(Vgp::new(0), NodeId::new(number));
+            afresh.fresh().names().node(vertex).is_some()
+        });
+        assert_eq!(first.collect::<Vec<_>>(), [false, false, true, true]);
+    }
+
+    #[test]
+    fn two_are_the_same_that_got_as_far_and_have_the_same() {
+        let old = old(&[0]);
+        let none = begun(&old);
+        let mut further = none.clone();
+        let _on: Writing = further.write(&old, 1).unwrap();
+        assert_eq!(none, none.clone());
+        assert_ne!(none, further, "one looked at a node");
+        let mut more = none.clone();
+        let _vertex = more.fresh_mut().add(Vgp::new(0), &[]).unwrap();
+        assert_ne!(none, more, "one has a vertex");
+    }
+}

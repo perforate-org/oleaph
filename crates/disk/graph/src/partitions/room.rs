@@ -252,6 +252,19 @@ mod tests {
     }
 
     #[test]
+    fn those_asked_for_are_told_from_those_promised() {
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(0));
+        let label = EdgeLabel::new(1);
+        let link = |from, to| EdgeIntent::link(Ends::new(vertex(from), label, vertex(to)));
+        let home = |_: &EdgeIntent| [Vgp::new(0)].into();
+        let endings = Endings::of(&[link(0, 1)], &[link(2, 3)], home);
+        let asked = |vgp, of| endings.asked(vgp, of).collect::<Vec<_>>();
+        assert_eq!(asked(Vgp::new(0), label), [vertex(0), vertex(1)]);
+        assert_eq!(asked(Vgp::new(1), label), [], "elsewhere");
+        assert_eq!(asked(Vgp::new(0), EdgeLabel::new(2)), [], "another label");
+    }
+
+    #[test]
     fn room_is_enough_for_as_many() {
         assert!(!exceeds(3, 3));
         assert!(exceeds(4, 3));
