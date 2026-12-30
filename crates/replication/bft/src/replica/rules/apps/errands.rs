@@ -1,6 +1,7 @@
 //! What the apps of a shard asked for that the shard's members do
 //! themselves: fire the timers that are due, deliver the messages between
-//! apps whose keys it holds, and hand on what the web answered.
+//! apps whose keys it holds, and hand on what the web answered. So too they
+//! remove the apps for pull requests that are closed.
 //!
 //! No member brings these to the shard: each does them as it applies a
 //! height, by the height's time, so that all do them alike. What the web
@@ -41,6 +42,9 @@ enum Errand {
     Deliver(OutcallId, Box<Call>),
     /// Has this app write some of its values in the format that it writes now.
     Rewrite(AppName),
+    /// Removes the app, which stands in for another one, and erases what it
+    /// keeps, a batch for each height that has the errand.
+    Clear(AppName),
 }
 
 /// An app of `kv` with values in a format of before, which it can rewrite.
@@ -154,9 +158,23 @@ pub(crate) trait Runs {
     ///
     /// As [`Runs::carry_out`].
     fn deliver(&mut self, id: OutcallId, call: Box<Call>) -> Result<(), Undone<Spent>>;
+
+    /// Has the shard run `app` no more, erases a batch of what it keeps, and
+    /// forgets that it stood in for another one once nothing is left.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runs::carry_out`].
+    fn take_out(&mut self, app: AppName) -> Result<(), Undone<Spent>>;
 }
 
 impl Errands {
+    /// The same, and then to remove `apps`, which stand in for others.
+    pub(super) fn clearing(mut self, apps: Vec<AppName>) -> Self {
+        self.0.extend(apps.into_iter().map(Errand::Clear));
+        self
+    }
+
     /// Runs them in turn on `ledger`, until no more may run at this height:
     /// the rest wait for the next.
     ///
@@ -188,6 +206,7 @@ impl Errand {
                 let step = Command::Install(Install::Rewriting(app));
                 ledger.carry_out(step).map(drop)
             }
+            Self::Clear(app) => ledger.take_out(app),
         }
     }
 }

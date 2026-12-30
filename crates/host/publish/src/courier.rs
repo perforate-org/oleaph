@@ -17,7 +17,7 @@ use oleaph_deploy::{
 };
 use oleaph_fetch::Fetcher;
 use oleaph_jobs::{Ask, Contents, Errand, Machine, PublisherId, Right};
-use oleaph_meta::{Consignment, SpaceName, stand_in};
+use oleaph_meta::{Consignment, SpaceName};
 use oleaph_objects::ObjectKey;
 use oleaph_rollout::Plan;
 use oleaph_storage::{AppName, Debut, Digest, Edition, Editions, Lacked};
@@ -297,9 +297,9 @@ impl<W: Line> Courier<W> {
         let debut = wanted.debut(&wish).ok_or(Unsent::Unread(NODE))?;
         let delivery = self.delivery(wish, list, pass);
         let to = match right {
-            Right::PullRequest(number) => {
-                stand_in(app, number).ok_or_else(|| Unsent::Long(app.clone()))?
-            }
+            Right::PullRequest(number) => app
+                .stand_in(number)
+                .ok_or_else(|| Unsent::Long(app.clone()))?,
             Right::Live | Right::Candidate | Right::Closing(_) | _ => app.clone(),
         };
         deploy(built, &delivery, (&to, debut)).await

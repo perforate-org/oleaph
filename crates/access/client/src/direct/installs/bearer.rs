@@ -10,10 +10,11 @@ use std::time::Duration;
 
 use oleaph_bft::{Commission, Delivery, Pass};
 use oleaph_consensus::{NodeId, Tolerance};
+use oleaph_meta::Left;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Abort, AppName, Debut, Digest, Lacked, Packed};
 
-use super::{Controller, readying, untold};
+use super::{Controller, Round, readying, untold};
 use crate::direct::pauses;
 use crate::remote::{Call, Noted, Publishing, Reply, Request};
 use crate::shards::{Error, Shards};
@@ -71,6 +72,15 @@ pub enum Brought {
 /// How many pauses a shard is given to put a version in place before another of
 /// its members is told to.
 const GLANCES: usize = 5;
+
+/// What a shard is to come to.
+#[derive(Debug, Clone, Copy)]
+enum Goal<'cargo> {
+    /// It has the version of this in place.
+    Placed(&'cargo Cargo<'cargo>),
+    /// It has no such app.
+    Gone(&'cargo AppName),
+}
 
 /// How a member stands to a version that is brought.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,10 +190,108 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
         if !lacking.is_empty() {
             return Ok(Brought::Lacking(united(&lacking)));
         }
+        if cargo.debut == Debut::Live
+            && let Some(why) = self.tried(space, cargo).await?
+        {
+            return Ok(Brought::Refused(why));
+        }
+        let mut round = Round::of((cargo.debut == Debut::Live).then_some(&cargo.app));
+        let holder = |area: &[u8]| self.shards().locate(space, area);
+        while let Some(shard) = round.next(&self.controller.shards_of(space).await?, holder) {
+            // One that split off another since has what that had.
+            let step = Delivery::Version(cargo.pass);
+            if let Some(why) = self.place(shard, cargo, &step).await? {
+                return Ok(Brought::Refused(why));
+            }
+        }
+        if cargo.debut == Debut::Live {
+            self.go_on(space, cargo).await?;
+        }
+        Ok(Brought::InPlace)
+    }
+
+    /// Has the shards of `space` keep the version of `cargo` to be tried, if one
+    /// of them has data of the app left in a format of before: it may be one
+    /// that the version does not read, and none runs it unless all would. Why
+    /// one does not, if so.
+    async fn tried(&self, space: SpaceId, cargo: &Cargo<'_>) -> Result<Option<String>, Error> {
+        let kept = self.controller.kept(space, &cargo.app).await?;
+        if kept.iter().all(|(_, _, left)| *left == Left::Nothing) {
+            return Ok(None);
+        }
+        let trial = Cargo {
+            debut: Debut::Trial,
+            ..cargo.clone()
+        };
+        for (shard, ..) in kept {
+            let step = Delivery::Trial(cargo.pass);
+            if let Some(why) = self.place(shard, &trial, &step).await? {
+                return Ok(Some(why));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Has every shard of `space`, which all run the version of `cargo`, go on
+    /// to the newest format that it knows of the app's data.
+    async fn go_on(&self, space: SpaceId, cargo: &Cargo<'_>) -> Result<(), Error> {
         let mut told = BTreeSet::new();
         while let Some(shard) = untold(&self.controller.shards_of(space).await?, &told) {
-            // One that split off another since has what that had.
-            if let Some(why) = self.place(shard, cargo).await? {
+            self.settled(shard, cargo).await?;
+            let _first = told.insert(shard);
+        }
+        Ok(())
+    }
+
+    /// Has one honest member of `shard` told that every shard runs the version
+    /// of `cargo`.
+    async fn settled(&self, shard: ShardId, cargo: &Cargo<'_>) -> Result<(), Error> {
+        let members = self.shards().holders(shard).unwrap_or_default();
+        let mut needed = Tolerance::of(members.len()).map_or(1, Tolerance::one_honest);
+        for member in members {
+            if needed == 0 {
+                break;
+            }
+            // It refuses where another version runs by now, or it went on
+            // before: there is nothing left to do then.
+            if self.settle((member, shard), cargo).await.is_some() {
+                needed = needed.saturating_sub(1);
+            }
+        }
+        if needed > 0 {
+            return Err(Error::Uncertain);
+        }
+        Ok(())
+    }
+
+    /// Tells `member` that every shard runs the version of `cargo`: `None` if it
+    /// does not answer.
+    async fn settle(&self, member: (NodeId, ShardId), cargo: &Cargo<'_>) -> Option<()> {
+        // The version may be there by another token, whose job broke off.
+        if self.lacked(member, cargo.pass).await?.is_none() {
+            let token = Delivery::Token(Box::new(cargo.commission.clone()));
+            let _refused = self.deliver(member, &token).await?;
+        }
+        let _refused = self.deliver(member, &Delivery::Format(cargo.pass)).await?;
+        Some(())
+    }
+
+    /// Has every shard of `space` remove `app`, which stands in for another
+    /// one for a pull request, by the token of `commission`, which closes that.
+    /// Bringing it again changes nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Bearer::bring`].
+    pub async fn close(
+        &self,
+        space: SpaceId,
+        (commission, app): (Commission, &AppName),
+    ) -> Result<Brought, Error> {
+        let word = Delivery::Token(Box::new(commission));
+        let mut told = BTreeSet::new();
+        while let Some(shard) = untold(&self.controller.shards_of(space).await?, &told) {
+            if let Some(why) = self.tell(shard, &word, Goal::Gone(app)).await? {
                 return Ok(Brought::Refused(why));
             }
             let _first = told.insert(shard);
@@ -194,7 +302,7 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
     /// How `shard` stands to the version of `cargo`, once it was brought the
     /// token and those of the parts there are.
     async fn stage(&self, shard: ShardId, cargo: &Cargo<'_>) -> Result<Stage, Error> {
-        if self.has(shard, cargo).await? {
+        if self.is_at(shard, Goal::Placed(cargo)).await? {
             return Ok(Stage::Whole);
         }
         let members = self.shards().holders(shard).unwrap_or_default();
@@ -254,70 +362,94 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
     }
 
     /// Has `shard`, which has all the parts, put the version of `cargo` in
-    /// place once its members are ready to run it. Why it does not, if so.
-    async fn place(&self, shard: ShardId, cargo: &Cargo<'_>) -> Result<Option<String>, Error> {
-        if self.has(shard, cargo).await? {
+    /// place by `step` once its members are ready to run it. Why it does not, if so.
+    async fn place(
+        &self,
+        shard: ShardId,
+        cargo: &Cargo<'_>,
+        step: &Delivery,
+    ) -> Result<Option<String>, Error> {
+        let goal = Goal::Placed(cargo);
+        if self.is_at(shard, goal).await? {
             return Ok(None);
         }
         match readying::readied(self.shards(), shard, cargo.body).await {
             Err(Error::Failed(why)) => return Ok(Some(why)),
             other => other?,
         }
+        self.tell(shard, step, goal).await
+    }
+
+    /// Has `shard` come to `goal`, unless it is there, by telling its members
+    /// `word`, one after the other. Why it does not, if so.
+    async fn tell(
+        &self,
+        shard: ShardId,
+        word: &Delivery,
+        goal: Goal<'_>,
+    ) -> Result<Option<String>, Error> {
+        if self.is_at(shard, goal).await? {
+            return Ok(None);
+        }
         let members = self.shards().holders(shard).unwrap_or_default();
         let mut tally = Tally::of(&members);
-        let word = Delivery::Version(cargo.pass);
         for member in members {
-            let Some(taken) = self.deliver((member, shard), &word).await else {
+            let Some(taken) = self.deliver((member, shard), word).await else {
                 continue;
             };
             // One that lies says so and tells no other, so the next is told
             // where nothing comes of it.
             let glances = pauses().take(GLANCES);
-            if taken.is_ok() && self.comes(shard, cargo, glances).await? {
+            if taken.is_ok() && self.comes(shard, goal, glances).await? {
                 return Ok(None);
             }
             let refused = taken.err().map(Stage::Refused);
             let Some(Stage::Refused(why)) = refused.and_then(|it| tally.count(it)) else {
                 continue;
             };
-            // It may have been told before that all the parts are there.
-            let in_place = self.has(shard, cargo).await?;
-            return Ok((!in_place).then_some(why));
+            // It may have been told before.
+            let is_there = self.is_at(shard, goal).await?;
+            return Ok((!is_there).then_some(why));
         }
-        if self.comes(shard, cargo, pauses()).await? {
+        if self.comes(shard, goal, pauses()).await? {
             Ok(None)
         } else {
             Err(Error::Uncertain)
         }
     }
 
-    /// Whether `shard` has the version of `cargo` in place by the end of
-    /// `pauses`.
+    /// Whether `shard` comes to `goal` by the end of `pauses`.
     async fn comes(
         &self,
         shard: ShardId,
-        cargo: &Cargo<'_>,
+        goal: Goal<'_>,
         pauses: impl Iterator<Item = Duration> + Send,
     ) -> Result<bool, Error> {
         for pause in pauses {
-            if self.has(shard, cargo).await? {
+            if self.is_at(shard, goal).await? {
                 return Ok(true);
             }
             self.shards().pause(pause).await;
         }
-        self.has(shard, cargo).await
+        self.is_at(shard, goal).await
     }
 
-    /// Whether `shard` has the version of `cargo` in place, as its members
-    /// agree.
-    async fn has(&self, shard: ShardId, cargo: &Cargo<'_>) -> Result<bool, Error> {
-        let asked = Call::Editions(cargo.app.clone());
-        match self.shards().call(shard, asked).await {
-            Some(Reply::Editions(kept, _)) => Ok(match cargo.debut {
-                Debut::Live | Debut::Leaving(_) => kept.live() == cargo.body,
-                Debut::Trial => kept.live() == cargo.body || kept.tried().contains(&cargo.body),
+    /// Whether `shard` came to `goal`, as its members agree.
+    async fn is_at(&self, shard: ShardId, goal: Goal<'_>) -> Result<bool, Error> {
+        let app = match goal {
+            Goal::Placed(cargo) => &cargo.app,
+            Goal::Gone(app) => app,
+        };
+        match self.shards().call(shard, Call::Editions(app.clone())).await {
+            Some(Reply::Editions(kept, _)) => Ok(match goal {
+                Goal::Placed(cargo) => {
+                    let is_tried =
+                        cargo.debut == Debut::Trial && kept.tried().contains(&cargo.body);
+                    kept.live() == cargo.body || is_tried
+                }
+                Goal::Gone(_) => false,
             }),
-            Some(Reply::Refused(Abort::Uninstalled)) => Ok(false),
+            Some(Reply::Refused(Abort::Uninstalled)) => Ok(matches!(goal, Goal::Gone(_))),
             Some(other) => Err(Error::of(other)),
             None => Err(Error::Uncertain),
         }
