@@ -77,7 +77,9 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - An app may set timers. A timer counts as stored until it fires, and firing it costs what a call
   does. One that comes due while the space has no units left, holds as much as it may, or has not been
   paid for waits until it may run.
-- Messages to other apps, calling out over HTTP and publishing do not work yet.
+- An app may send messages to the other apps of its space, and is told what they replied. A message
+  waits like a timer, for an hour at most, and costs what the two calls do that it makes.
+- Calling out over HTTP and publishing do not work yet.
 - [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`

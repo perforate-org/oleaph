@@ -275,7 +275,8 @@ impl Procedures {
     /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's area,
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
-    /// publishes, or one of an area for more than timers, and
+    /// publishes, or one of an area for more than timers and
+    /// messages to apps, and
     /// [`Abort::Overposted`] when it asks more of daemons than there is room
     /// for. Nothing changes then.
     pub(crate) fn ran(
@@ -304,7 +305,7 @@ impl Procedures {
         }
         let is_kept = match (by_app, &self.area) {
             (None, _) => asked.is_empty(),
-            (Some(_), Some(_)) => asked.is_for_timers(),
+            (Some(_), Some(_)) => asked.is_for_the_shard(),
             (Some(_), None) => true,
         };
         if !is_kept {

@@ -79,6 +79,14 @@ quote = "A timer counts as stored until it fires, and firing it costs what a cal
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "An app may send messages to the other apps of its space, and is told what they replied."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A message waits like a timer, for an hour at most, and costs what the two calls do that it makes."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run."
 
 [[spec]]

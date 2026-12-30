@@ -25,13 +25,15 @@ use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::time::Duration;
 
+use oleaph_shard::Applied;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, End, FieldedState, Outcome, Timer, WriteBatch,
+    Abort, Barred, Command, Deadline, End, FieldedState, Outcome, Timer, Unanswered, WriteBatch,
 };
 
 use super::{Residence, Standing, Tenant};
 use crate::rejection::{Fault, Undone};
 use crate::replica::rules::Disallowed;
+use crate::replica::rules::apps::replied;
 
 /// What the keys of the list start with, past every space's and the shard's
 /// other keys.
@@ -104,24 +106,34 @@ impl Appointment {
             None => (due, None),
             Some(timer) => {
                 let (key, length) = (timer.key().to_vec(), timer.length());
-                let call = timer.into_command();
-                let admitted = match &call {
-                    Some(call) => ledger.admit(call, length)?,
+                let task = timer.into_command(now);
+                let admitted = match &task {
+                    Some((call, _letter)) => ledger.admit(call, length)?,
                     None => Ok(()),
                 };
                 match admitted {
-                    Ok(()) => (then, Some((key, call))),
+                    Ok(()) => (then, Some((key, task))),
                     Err(again) => (again, None),
                 }
             }
         };
-        let (batch, call) = match gone {
-            Some((key, call)) => (WriteBatch::new().delete(key), call),
+        let (batch, task) = match gone {
+            Some((key, task)) => (WriteBatch::new().delete(key), task),
             None => (WriteBatch::new(), None),
         };
         let batch = meet(ledger.held(), (tenant, at), batch)?;
         ledger.write_down(batch)?;
-        call.map_or(Ok(()), |call| ledger.call(tenant, call))
+        let Some((call, letter)) = task else {
+            return Ok(());
+        };
+        let applied = ledger.call(tenant, call)?;
+        let Some((letter, applied)) = letter.zip(applied) else {
+            return Ok(());
+        };
+        // No transaction prepares keys of a space that shares a shard, so
+        // nothing is in the way of a delivery that would pass.
+        let reply = replied(applied).unwrap_or(Err(Unanswered::Refused));
+        ledger.call(tenant, letter.answered(reply)).map(drop)
     }
 }
 
@@ -158,12 +170,13 @@ pub(crate) trait Fires {
     /// When this member failed.
     fn write_down(&mut self, batch: WriteBatch) -> Result<(), Fault>;
 
-    /// Makes `call`, of an app of `tenant`, and counts what it burned.
+    /// Makes `call`, of an app of `tenant`, counts what it burned, and returns
+    /// what it came to: `None` when the shard used every version there is.
     ///
     /// # Errors
     ///
     /// When this member failed.
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<(), Fault>;
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Applied>, Fault>;
 }
 
 /// Has `ledger` fire the timers that are due at `now`, the first first, as many

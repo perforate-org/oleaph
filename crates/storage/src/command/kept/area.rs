@@ -8,10 +8,11 @@
 //! its name within the area, whatever apps others have.
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
-//! in place of the shard's, and one that takes a message, or sets a timer, says
-//! so in a key ([`Receipts`](receipts::Receipts),
-//! [`Timers`](timers::Timers)). It may not ask for anything else a shard
-//! keeps until it is answered: HTTP requests, messages.
+//! in place of the shard's, and one that takes a message, sets a timer or sends
+//! a message to another of them says so in a key
+//! ([`Receipts`](receipts::Receipts), [`Timers`](timers::Timers)). It may not
+//! ask for anything else a shard keeps until it is answered: HTTP requests, and
+//! mails to daemons.
 
 pub(crate) mod receipts;
 pub(crate) mod timers;

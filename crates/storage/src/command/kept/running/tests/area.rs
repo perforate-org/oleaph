@@ -1,6 +1,8 @@
 //! Apps of areas of a shard: each knows its own keys and name, and nothing of
 //! the others.
 
+use std::time::Duration;
+
 use oleaph_data::{Format, unmarked};
 
 use super::apps::{command, install, prepare, shop, version};
@@ -19,7 +21,7 @@ use crate::command::script::{Script, When};
 use crate::command::two_phase::{Decide, Decision};
 use crate::command::txn::WriteBatch;
 use crate::group;
-use crate::outcome::{Abort, Outcome};
+use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Prefix, SpaceId};
 use crate::state::KvState;
 use crate::version::Version;
@@ -144,7 +146,8 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
 #[test]
 fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
     let [area, _] = areas();
-    for asking in ["tell x", "say hello"] {
+    {
+        let asking = "say hello";
         let mut state = having(asking);
         assert_eq!(
             ask(&mut state, 2, of(&area)),
@@ -357,7 +360,7 @@ fn fire(state: &mut KvState, version: u64) -> Outcome {
     let timer = state.timers(&area, 1).unwrap().remove(0);
     let gone = WriteBatch::new().delete(timer.key().to_vec());
     let _gone = command(state, version, Command::Kv(gone));
-    let step = timer.into_command().unwrap();
+    let (step, _none) = timer.into_command(Deadline::ZERO).unwrap();
     assert_eq!(step.place(), Some(&area));
     command(state, version.saturating_add(1), step)
 }
@@ -499,7 +502,7 @@ fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
     assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
     assert_eq!(state.timers(&other, 9), Ok(Vec::new()));
 
-    let Some(Command::Call(call)) = timer.clone().into_command() else {
+    let Some((Command::Call(call), None)) = timer.clone().into_command(Deadline::ZERO) else {
         panic!("a call");
     };
     assert_eq!(call.place(), Some(&area));
@@ -518,8 +521,53 @@ fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
         .put("a/app.timers/x", "");
     let _put = command(&mut state, 3, Command::Kv(garbled));
     let timers = state.timers(&area, 9).unwrap();
-    let calls: Vec<_> = timers.into_iter().map(Timer::into_command).collect();
-    assert_eq!(calls, [None], "nothing to call, and what is no timer");
+    let commands = timers.into_iter().map(|it| it.into_command(Deadline::ZERO));
+    assert!(commands.eq([None]), "nothing to call, and what is no timer");
+}
+
+#[test]
+fn a_message_within_an_area_is_a_key_of_it_until_it_is_delivered() {
+    let mut state = having("tell x");
+    let [area, _] = areas();
+    let now = Deadline::from_millis(5);
+    let _sent = state.apply_at(Version::new(2), now, Command::Call(of(&area)));
+    assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
+    let timer = state.timers(&area, 9).unwrap().remove(0);
+    let sent = timer.due();
+    assert_eq!(sent, now, "due as it is sent");
+
+    let named = |command: &Command| {
+        let Command::Call(call) = command else {
+            panic!("a call");
+        };
+        assert_eq!(
+            (call.place(), call.app_name()),
+            (Some(&area), Some(&shop()))
+        );
+        assert_eq!((call.caller(), call.cause()), (Caller::Shard, None));
+        let procedure = call.procedure_name().unwrap();
+        (
+            String::from_utf8_lossy(procedure).into_owned(),
+            call.args().to_vec(),
+        )
+    };
+    let hour = Duration::from_secs(3600);
+    let (call, letter) = timer.clone().into_command(sent.after(hour)).unwrap();
+    assert_eq!(named(&call), ("told".to_owned(), Vec::new()));
+    let answer = letter
+        .unwrap()
+        .answered(Ok(Interpreted::Replied(b"yes".to_vec())));
+    let (handler, args) = named(&answer);
+    assert_eq!(handler, "rang");
+    assert!(args.contains(&b"yes".to_vec()), "{args:?}");
+
+    let late = sent.after(hour).next();
+    let (told, unsent) = timer.into_command(late).unwrap();
+    assert_eq!(
+        (named(&told).0, unsent),
+        ("rang".to_owned(), None),
+        "expired"
+    );
 }
 
 #[test]

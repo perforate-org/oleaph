@@ -813,7 +813,7 @@ impl<M: Medium> KvStateOn<M> {
     /// `writes`, of `call`, which replied `reply`, with what else the shard
     /// notes among its keys: up to which format an app did now what each change
     /// does once, if it `did`, and of one of an area that it took a message, and
-    /// the timers it set at a version.
+    /// the timers it set, and the messages it sent, at a version.
     fn noting(
         &self,
         writes: WriteBatch,
@@ -835,7 +835,8 @@ impl<M: Medium> KvStateOn<M> {
         match (taken, self.procedures.timers()) {
             (Ok(noted), Some(set)) => {
                 let is_held = |key: &[u8]| Ok(self.latest().get(key)?.is_some());
-                set.note(noted, timers, is_held)
+                let (at, asked) = timers;
+                set.note(noted, ((at, self.clock.now()), asked), is_held)
             }
             (taken, _) => Ok(taken),
         }

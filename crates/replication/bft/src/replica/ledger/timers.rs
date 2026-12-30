@@ -49,8 +49,9 @@ impl Fires for Ledger {
         self.record(batch)
     }
 
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<(), Fault> {
-        let _came_to: Option<Applied> = self.write(call)?;
-        self.count_burned(tenant)
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Option<Applied>, Fault> {
+        let applied = self.write(call)?;
+        self.count_burned(tenant)?;
+        Ok(applied)
     }
 }

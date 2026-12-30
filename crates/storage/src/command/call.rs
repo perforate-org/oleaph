@@ -553,13 +553,16 @@ impl Call {
     /// prefixes it declares, with its arguments.
     #[must_use]
     pub fn delivered(sent: &Sent) -> Option<Self> {
-        let (delivery, (app, procedure, prefixes, args)) = sent.delivering()?;
-        Some(
-            Self::app(app, procedure, prefixes, args)
-                .delivering(delivery)
-                .by(Caller::Shard)
-                .of_person(sent.person()),
-        )
+        let (delivery, _parts) = sent.delivering()?;
+        Self::messaged(sent).map(|call| call.delivering(delivery))
+    }
+
+    /// The same, of one no shard stamped, by which nothing keeps it from running
+    /// twice.
+    pub(crate) fn messaged(sent: &Sent) -> Option<Self> {
+        let (app, procedure, prefixes, args) = sent.message()?;
+        let call = Self::app(app, procedure, prefixes, args);
+        Some(call.by(Caller::Shard).of_person(sent.person()))
     }
 
     /// The message it delivers, if it delivers one.
