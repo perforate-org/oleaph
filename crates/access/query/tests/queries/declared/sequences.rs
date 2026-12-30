@@ -502,6 +502,8 @@ fn a_sequence_that_counts_otherwise_goes_on_from_the_last_number() {
         assert_eq!(number_of(&asked, "SELECT nextval('r')").await, 8);
         let beyond = "ALTER SEQUENCE r MAXVALUE 7";
         asked.sql_fails(beyond, "out of bounds").await;
+        let too_far = "ALTER SEQUENCE r MAXVALUE 20 RESTART WITH 21";
+        asked.sql_fails(too_far, "out of bounds").await;
         assert_eq!(number_of(&asked, "SELECT nextval('r')").await, 11);
     });
 }

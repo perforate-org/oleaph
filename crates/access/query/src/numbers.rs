@@ -91,7 +91,9 @@ impl Numbers {
     /// whoever takes from this. That one is not to hear of numbers from before.
     pub(crate) fn is_apart(&self, space: SpaceId, now: Deadline) -> bool {
         let apart = self.apart.lock().unwrap_or_else(PoisonError::into_inner);
-        apart.get(&space).is_some_and(|until| now < *until)
+        apart
+            .get(&space)
+            .is_some_and(|until| !until.since(now).is_zero())
     }
 
     /// The next `count` numbers of `sequence`, of `space` on `shards`, in

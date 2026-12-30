@@ -556,3 +556,33 @@ fn whoever_sets_a_sequence_gets_no_number_that_a_node_took_before() {
         }
     });
 }
+
+#[test]
+fn whoever_sets_a_sequence_gets_no_number_that_it_took_itself() {
+    SimRuntime::with_seed(794).block_on(async {
+        let cluster = cluster(794).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let next = "INSERT INTO t (a) VALUES (1) RETURNING id";
+        for text in ["CREATE TABLE t (id SERIAL, a INT)", next] {
+            let _made = queries.sql(HERE, text, &[]).await.unwrap();
+        }
+        led.cluster.pause(Duration::from_millis(1100)).await;
+        // In a transaction it is not a node that takes them, but whoever asks.
+        let numbered = async || {
+            let mut within = queries.begin(HERE);
+            let mut rows = Vec::new();
+            for _ in 0..5 {
+                let answer = within.ask(Text::sql(next), &BTreeMap::new()).await;
+                rows.extend_from_slice(answer.unwrap().rows());
+            }
+            within.commit().await.unwrap();
+            rows
+        };
+        let _some = numbered().await;
+        let set = "SELECT setval('t_id_seq', 900, false)";
+        let _set = queries.sql(HERE, set, &[]).await.unwrap();
+        let wanted: Vec<_> = (900..905).map(|id| [Value::Int32(id)]).collect();
+        assert_eq!(numbered().await, wanted);
+    });
+}
