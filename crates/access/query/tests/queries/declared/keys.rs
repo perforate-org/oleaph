@@ -6,6 +6,7 @@ use futures_util::future::join3;
 use oleaph_query::{Queries, Text, Unanswered, Value};
 use oleaph_sim::Cluster;
 
+use super::together::Within;
 use super::{Asked, over, text};
 use crate::graph::HERE;
 
@@ -271,5 +272,15 @@ fn what_is_in_a_column_is_found_by_an_index_of_it() {
         let marked = "SELECT id FROM note WHERE marks @> '{all,t2}' ORDER BY id";
         let wanted = [2, 12, 302, 602, 902].map(|id| [Value::Int32(id)]);
         assert_eq!(asked.sql(marked).await, wanted);
+        // A transaction finds them by the same index, and what it wrote itself.
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        let fewer = "DELETE FROM note WHERE marks @> '{all,t2}' AND id > 300";
+        let more = "INSERT INTO note VALUES (5, '{t2,all}', '{}')";
+        within.does(&[fewer, more]).await;
+        let left = [2, 5, 12].map(|id| [Value::Int32(id)]);
+        assert_eq!(within.ask(marked).await.unwrap(), left);
+        within.commit().await;
+        assert_eq!(asked.sql(marked).await, left);
     });
 }
