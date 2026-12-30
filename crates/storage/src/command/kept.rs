@@ -552,6 +552,12 @@ impl Procedures {
         Some(editions.releasing(editions.live()))
     }
 
+    /// The version that some people of `app` get before the others, if any.
+    pub(crate) fn candidate(&self, app: &AppName) -> Option<Digest> {
+        let candidate = self.apps.get(app)?.candidate()?;
+        Some(candidate.digest())
+    }
+
     /// The values that `app` has here in a format of before, as far as is
     /// known.
     pub(crate) fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {

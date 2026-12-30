@@ -8,7 +8,7 @@
 use oleaph_data::{Format, Formats};
 
 use crate::command::app::AppName;
-use crate::command::body::Digest;
+use crate::command::body::{Digest, Release};
 use crate::command::call::Language;
 use crate::command::install::{Debut, Install};
 use crate::command::kept::running::{Body, Uncatalogued, formats};
@@ -70,13 +70,7 @@ pub(super) fn turning(
         return Ok(None);
     }
     let (next, writing) = (next?, running.writing());
-    // All that is left of before, the version that runs reads.
-    let reads = next.reads(writing)
-        && (procedures.rewriting(app).is_none()
-            || next.reads_all_of(&formats_of(procedures, running.digest())?));
-    if !reads {
-        return Err(Abort::Outdated(writing));
-    }
+    reads_all(procedures, (app, &running), &next)?;
     if !debut.is_live() || next.writes(writing) {
         return Ok(None);
     }
@@ -86,12 +80,50 @@ pub(super) fn turning(
     Ok(Some((app.clone(), next.newest())))
 }
 
+/// Whether a version of `app` that knows the formats `next` reads all that the
+/// app may keep here beside the version `running`.
+fn reads_all(
+    procedures: &Procedures,
+    (app, running): (&AppName, &Release),
+    next: &Formats,
+) -> Result<(), Abort> {
+    let writing = running.writing();
+    // All that is left of before, the version that runs reads.
+    let reads = next.reads(writing)
+        && (procedures.rewriting(app).is_none()
+            || next.reads_all_of(&formats_of(procedures, running.digest())?));
+    if reads {
+        Ok(())
+    } else {
+        Err(Abort::Outdated(writing))
+    }
+}
+
+/// Whether the version of `digest` of `app` can run for some people beside the
+/// one that the others get: see [`KvStateOn::fits_beside`](crate::KvStateOn::fits_beside).
+pub(super) fn beside(procedures: &Procedures, app: &AppName, digest: Digest) -> Result<(), Abort> {
+    let running = procedures.running(app).ok_or(Abort::Uninstalled)?;
+    let next = match formats_of(procedures, digest) {
+        // A process that runs no apps' components has no data of them.
+        Err(Abort::Uninterpreted) => return Ok(()),
+        next => next?,
+    };
+    reads_all(procedures, (app, &running), &next)?;
+    let writing = running.writing();
+    if next.writes(writing) {
+        Ok(())
+    } else {
+        Err(Abort::Parting(writing))
+    }
+}
+
 /// The format that `app` goes on to with its version of the digest `with`:
 /// see [`Install::Format`].
 ///
 /// # Errors
 ///
-/// [`Abort::Outdated`] when the two versions have none in common.
+/// [`Abort::Outdated`] when the two versions have none in common, or a version
+/// that some people get does not go with it.
 pub(super) fn format_with(
     procedures: &Procedures,
     app: &AppName,
@@ -99,6 +131,14 @@ pub(super) fn format_with(
 ) -> Result<Format, Abort> {
     let running = procedures.running(app).ok_or(Abort::Uninstalled)?;
     let runs = formats_of(procedures, running.digest())?;
-    runs.shared_with(&formats_of(procedures, with)?)
-        .ok_or_else(|| Abort::Outdated(running.writing()))
+    let shared = runs.shared_with(&formats_of(procedures, with)?);
+    let outdated = || Abort::Outdated(running.writing());
+    let format = shared.ok_or_else(outdated)?;
+    if let Some(candidate) = procedures.candidate(app) {
+        let beside = formats_of(procedures, candidate)?;
+        if !(beside.reads(format) && beside.writes(format)) {
+            return Err(outdated());
+        }
+    }
+    Ok(format)
 }

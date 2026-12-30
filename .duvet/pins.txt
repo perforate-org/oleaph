@@ -493,6 +493,7 @@ ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a
 7f15ad7a7a17a2c1 crates/replication/bft/src/replica/rules/apps/letters/tests.rs a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on
 cf3c3477fdc1fe8e crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs a_version_goes_on_once_its_time_is_over_and_enough_members_say_so
 0315fbd83bfcda57 crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs a_version_that_enough_members_say_fails_goes_to_nobody
+ab2c4d184aae744f crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it
 2d86a4cb910066c7 crates/replication/bft/src/replica/rules/apps/versions/rollouts/tests.rs one_that_everybody_has_goes_back_only_for_what_another_shard_did
 52d60bbe356c6cb8 crates/replication/bft/src/replica/rules/calls/tests.rs a_call_across_shards_burns_its_height_s_fuel
 e601f57525575e6e crates/replication/bft/src/replica/rules/calls/tests.rs a_call_is_whose_signed_request_it_carries_whoever_hands_it_over
@@ -623,6 +624,7 @@ b273b0083ae1138b specs/registry/registry.qnt seatedOnce
 bd5bac6f4c21f5d1 specs/restoring/restoring.qnt whole
 5c3725896dc14491 specs/rollout/ledgers.qnt careful
 086e70e38ccb27dc specs/rollout/ledgers.qnt grounded
+f7e146c42cc5de5a specs/rollout/ledgers.qnt lasting
 8380960465bf0b59 specs/rollout/ledgers.qnt told
 511392feebce7877 specs/rollout/rollout.qnt steady
 b0f54c7e40722853 specs/settle/settle.qnt helped
