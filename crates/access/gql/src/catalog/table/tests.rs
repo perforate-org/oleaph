@@ -125,6 +125,7 @@ fn what_is_of_one_thing_alone_is_done_in_steps() {
     let (people, _) = done(&Catalog::default(), PERSON);
     for (sql, pace) in [
         ("ALTER TABLE person DROP COLUMN age", Pace::Staged),
+        ("ALTER TABLE person DROP COLUMN age CASCADE", Pace::AtOnce),
         (
             "ALTER TABLE person ALTER COLUMN age SET NOT NULL",
             Pace::Staged,
@@ -967,6 +968,11 @@ fn a_view_called_otherwise_leaves_all_else() {
     let TableChange::Show(called, view, instead) = change else {
         panic!("no view");
     };
+    let unread = |of: &Catalog| of.show(&called, &view, instead).map(drop);
+    let missing = Err(Undeclared::Missing(name("letter")));
+    assert_eq!(unread(&Catalog::default()), missing);
+    let (other, _) = done(&Catalog::default(), "CREATE TABLE letter (id INT)");
+    assert_eq!(unread(&other), Err(Undeclared::NoColumn(name("post"))));
     let catalog = catalog.show(&called, &view, instead).unwrap();
     let restate = |_: &Catalog, _, _: &Clause| None;
     let subject = Subject::View(name("sent"));

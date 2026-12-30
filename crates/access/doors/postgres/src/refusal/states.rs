@@ -567,6 +567,7 @@ mod tests {
             (Why::Null(property), State::NullValue),
             (Why::Undeclared(property), State::UndefinedColumn),
             (Why::Fixed(property), State::Generated),
+            (Why::Kept, State::WrongObject),
             (Why::Ends, State::ForeignKey),
             (Why::Leaving, State::ForeignKey),
             (Why::Unmet(0), State::Check),

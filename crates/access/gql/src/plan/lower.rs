@@ -1045,7 +1045,6 @@ const fn along(direction: EdgeDirection) -> Along {
 )]
 fn refused(op: &PlanOp) -> Refused {
     Refused::unsupported(match op {
-        PlanOp::ShortestPath { .. } => "a path at a cost",
         PlanOp::Search { .. } | PlanOp::TextScan { .. } => "SEARCH",
         PlanOp::CallProcedure { .. } => "a call of a procedure",
         PlanOp::UseGraph { .. } => "USE",
@@ -1063,17 +1062,30 @@ fn refused(op: &PlanOp) -> Refused {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use leaph_gql::Value;
     use leaph_gql::parser;
     use leaph_gql::type_check::NoSchema;
     use leaph_gql_planner::build_block_plan;
 
-    use super::{Ending, Purpose, Speech, each_step, lower};
+    use super::{Ending, Lower, Purpose, Speech, Terms, each_step, lower};
     use crate::catalog::{Catalog, Named};
     use crate::plan::ranked::sliced;
     use crate::plan::{Slot, Step, Unnested};
+
+    #[test]
+    fn each_condition_of_an_edge_is_asked_as_that_is_taken() {
+        let (catalog, given) = (Catalog::default(), BTreeMap::new());
+        let mut lower = Lower {
+            terms: Terms::new(&catalog, &given).unwrap(),
+            purpose: Purpose::Read(Ending::Result),
+            sequences: BTreeSet::new(),
+            asked: 1,
+        };
+        assert!(lower.was_asked().is_ok());
+        assert!(lower.was_asked().is_err(), "nothing else was asked");
+    }
 
     /// The places of the columns that `query` comes to.
     fn places(query: &str) -> Vec<Slot> {
