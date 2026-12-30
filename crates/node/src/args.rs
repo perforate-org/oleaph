@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -213,7 +213,10 @@
 //! sixth version: more than what it takes by itself ([`oleaph_doors`]) where
 //! many clients share one, as behind a proxy on another machine.
 //! `--unanswered` is how much memory it uses for what clients sent over TCP
-//! and it has not answered: 512 MiB unless said otherwise.
+//! and it has not answered: 512 MiB unless said otherwise. `--proxies` are
+//! the addresses, or blocks of them such as `10.0.0.0/8`, of the proxies in
+//! front of the node: it believes what they say in `X-Forwarded-For`, and
+//! nobody else.
 //!
 //! `--founding` lets the node found so many shards beside those it keeps, that
 //! many spaces share, as their directories ask it to: without it, none.
@@ -413,6 +416,7 @@ use std::time::Duration;
 
 use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
+use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
 use oleaph_join::{Entry, peer};
 use oleaph_judge::Launch;
@@ -948,11 +952,13 @@ struct Callers {
     /// How many MiB of what they sent it holds until it answers, if not as
     /// many as by itself.
     unanswered: Option<NonZeroUsize>,
+    /// The proxies in front of it.
+    proxies: Proxies,
 }
 
 impl Callers {
     /// Notes the `value` of `option`, `--client`, `--guests`,
-    /// `--connections-each` or `--unanswered`.
+    /// `--connections-each`, `--unanswered` or `--proxies`.
     fn note(
         &mut self,
         option: &str,
@@ -977,6 +983,9 @@ impl Callers {
                     text.parse().ok()
                 })?;
                 self.unanswered = Some(most);
+            }
+            "--proxies" => {
+                self.proxies = read("--proxies", &value("--proxies")?, |text| text.parse().ok())?;
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1083,6 +1092,13 @@ impl Settings {
     pub fn unanswered(&self) -> Option<NonZeroUsize> {
         let mib = NonZeroUsize::MIN.saturating_add((1 << 20) - 1);
         self.callers.unanswered.map(|most| most.saturating_mul(mib))
+    }
+
+    /// The proxies in front of it, whom it believes when they say whom a
+    /// request comes from.
+    #[must_use]
+    pub const fn proxies(&self) -> &Proxies {
+        &self.callers.proxies
     }
 
     /// How many shards it founds beside those it keeps, as the directories of
@@ -1357,7 +1373,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
             "--dir" => dir = Some(PathBuf::from(value("--dir")?)),
             "--listen" => listen = Some(read("--listen", &value("--listen")?, addr)?),
             "--peer" => peers.push(read("--peer", &value("--peer")?, peer)?),
-            "--client" | "--guests" | "--connections-each" | "--unanswered" => {
+            "--client" | "--guests" | "--connections-each" | "--unanswered" | "--proxies" => {
                 callers.note(&arg, value)?;
             }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
