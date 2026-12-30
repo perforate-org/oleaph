@@ -14,7 +14,8 @@ use oleaph_graph::{
     Step, Vgp,
 };
 use {
-    blake3 as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _, thiserror as _,
+    blake3 as _, bytes as _, oleaph_codec as _, proptest as _, serde_json as _, tempfile as _,
+    thiserror as _,
 };
 #[cfg(feature = "replica")]
 use {oleaph_crypto as _, oleaph_pages as _};
@@ -26,8 +27,7 @@ const LABEL: EdgeLabel = EdgeLabel::new(0);
 
 /// The `at`th vertex of a graph of so many partitions.
 fn vertex(at: u32, partitions: u32) -> GlobalVertexId {
-    let vgp = at.checked_rem(partitions).unwrap_or(0);
-    let vgp = Vgp::new(u16::try_from(vgp).unwrap_or(0));
+    let vgp = Vgp::new(at.checked_rem(partitions).unwrap_or(0));
     let node = at.checked_div(partitions).unwrap_or(0);
     GlobalVertexId::new(vgp, NodeId::new(node))
 }

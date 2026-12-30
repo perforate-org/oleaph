@@ -71,7 +71,15 @@ quote = "A signed call that may write runs once, however often the request is se
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
-quote = "When a space moves to another shard, its apps move with it."
+quote = "When a space moves to another shard, its apps move with it, and so do their timers."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A timer counts as stored until it fires, and firing it costs what a call does."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run."
 
 [[spec]]
 target = "docs/shared-shards.md#tag-the-names"

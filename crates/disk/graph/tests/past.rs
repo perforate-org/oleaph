@@ -70,7 +70,7 @@ impl Shard {
         self.graph.clone().make(change).is_ok()
     }
 
-    fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
+    fn vertex(&mut self, vgp: u32) -> GlobalVertexId {
         let added = self.apply(&Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: Vec::new(),
@@ -391,7 +391,7 @@ fn as_many_edges_are_read_as_are_asked_for() {
 
 #[derive(Debug, Clone)]
 enum Op {
-    Vertex(u16),
+    Vertex(u32),
     Add(usize, u16, usize),
     Carry(usize, u16, usize, u32),
     Remove(usize, u16, usize),
@@ -444,7 +444,7 @@ impl Op {
 fn op() -> impl Strategy<Value = Op> {
     let ends = || (any::<usize>(), 0_u16..2, any::<usize>());
     prop_oneof![
-        2 => (0_u16..3).prop_map(Op::Vertex),
+        2 => (0_u32..3).prop_map(Op::Vertex),
         4 => ends().prop_map(|(from, label, to)| Op::Add(from, label, to)),
         // Those of label 2 carry values, and the others none.
         4 => (any::<usize>(), any::<usize>(), 0_u32..3)
@@ -489,7 +489,7 @@ proptest! {
     fn the_past_reads_as_the_graph_did(
         ops in proptest::collection::vec(op(), 1..40),
         forgotten in 0_u64..10,
-        at in 0_u16..4,
+        at in 0_u32..4,
     ) {
         let mut shard = Shard::new();
         let mut vertices = Vec::new();

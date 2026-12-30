@@ -33,6 +33,9 @@ The code is `Heard` in `crates/storage`, which keeps the replies, and `OleaphApp
 
 ## What it leaves out
 
+- Who may call as a daemon. The app's shard takes the name as given. In a `cft` space the runner's
+  node vouches for it. In a `bft` space the call must be signed by the principal that the space's
+  controllers named for the daemon (`replica/rules/credence.rs`).
 - Whether a reply ever comes. The runner repeats the call until it does.
 - Calls that only read. The app stores nothing for them.
 - Calls that a program makes outside a turn, such as while it starts. These have no number, and may

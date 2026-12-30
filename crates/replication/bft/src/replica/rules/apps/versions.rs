@@ -5,7 +5,7 @@
 mod publishing;
 mod rollouts;
 
-pub(crate) use self::publishing::Publishing;
+pub(crate) use self::publishing::{Approved, Publishing};
 pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub(crate) use self::rollouts::Rollouts;
 pub use self::rollouts::{Finding, Report};

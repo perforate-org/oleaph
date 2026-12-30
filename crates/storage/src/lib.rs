@@ -58,14 +58,15 @@ pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Wr
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDestination, BadEdition,
-    BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes, BadWriters,
-    Bodies, BucketName, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Steer,
-    Unmade, Unpacked, Writers,
+    Allowance, Backed, BadBodies, BadBucketName, BadConfig, BadCurb, BadDaemonName, BadDaemons,
+    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable,
+    BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb, DaemonName,
+    Daemons, Debut, Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants,
+    Heap, Install, Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Revision,
+    Role, Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
+pub use command::kept::area::timers::Timer;
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
@@ -79,7 +80,7 @@ pub use command::kept::running::{
 pub use command::kept::shadow::{Shadowing, Trying};
 pub use command::kept::usage::Spent;
 pub use command::kept::usage::charge::{Charge, ENTRIES, OBJECTS};
-pub use command::outcall::caller::{BadDaemonName, Caller, DaemonName};
+pub use command::outcall::caller::Caller;
 pub use command::outcall::cause::Cause;
 pub use command::outcall::connection::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
 pub use command::outcall::daemon::{DaemonCall, DaemonTurn};

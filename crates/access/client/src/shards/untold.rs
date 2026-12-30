@@ -14,28 +14,23 @@ use std::sync::Arc;
 use futures_channel::oneshot;
 use oleaph_graph::{GraphRead, Vgp};
 use oleaph_shard::ShardId;
-use oleaph_storage::group::{MARK, Slot};
+use oleaph_storage::group::{beside, partition};
 use oleaph_storage::{Command, Part, Span};
 use parking_lot::Mutex;
 
 use crate::remote::{Call, bounds};
-
-/// Where the keys of the slot of the partition `vgp` begin.
-fn start(vgp: Vgp) -> Option<[u8; 3]> {
-    Slot::new(vgp.get()).map(Slot::start)
-}
 
 /// How many shards a client tells behind its answers at once, at most: past
 /// that a transaction is answered once its shards are told, so that shards
 /// that take long to be told hold the client back.
 pub(crate) const MOST_UNTOLD: usize = 1 << 10;
 
-/// The keys a transaction changes, and the first key of the slot of each
-/// partition of the graph it changes.
+/// The keys a transaction changes, and where those beside each partition of
+/// the graph that it changes begin.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Changed(BTreeSet<Vec<u8>>);
 
-/// The keys written, partitions among them by the first of their slot.
+/// The keys written, partitions among them by where the keys beside them begin.
 impl FromIterator<Vec<u8>> for Changed {
     fn from_iter<T: IntoIterator<Item = Vec<u8>>>(iter: T) -> Self {
         Self(iter.into_iter().collect())
@@ -47,7 +42,7 @@ impl Changed {
     pub(crate) fn add(&mut self, part: &Part) {
         let writes = part.transaction().writes().ops().iter();
         self.0.extend(writes.map(|op| op.key().to_vec()));
-        let partitions = part.edges().vgps().filter_map(start);
+        let partitions = part.edges().vgps().map(beside);
         self.0.extend(partitions.map(Vec::from));
     }
 
@@ -63,13 +58,13 @@ impl Changed {
 
     /// Whether the partition `vgp` is among them.
     fn has_partition(&self, vgp: Vgp) -> bool {
-        start(vgp).is_some_and(|start| self.has(&start))
+        self.has(&beside(vgp))
     }
 
     /// Whether `call`, of an app or a script, may touch any: a partition of
     /// the graph, which a call does not declare, it always may.
     pub(crate) fn meets_call(&self, call: &oleaph_storage::Call) -> bool {
-        let is_partition = |key: &[u8]| matches!(key, [MARK, _, _]);
+        let is_partition = |key: &[u8]| partition(key).is_some_and(|vgp| beside(vgp) == key);
         let mut keys = self.0.iter();
         keys.any(|key| call.declares(key) || is_partition(key))
     }
@@ -121,6 +116,7 @@ impl Changed {
             | Call::Rollout(_)
             | Call::Readiness(_)
             | Call::Parting(_)
+            | Call::Publish(_)
             | Call::Within(..)
             | Call::Rehearse(_)
             | Call::Run(_)

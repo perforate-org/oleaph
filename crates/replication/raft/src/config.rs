@@ -75,9 +75,14 @@ pub struct Settings {
 /// bytes written, a fifth of the memory).
 const LONGEST_LOG: u64 = 512 << 20;
 
+/// The bytes of commands that are worth a snapshot as 5000 entries are: a
+/// load of a million edges comes in under 2000, and would keep 200 MiB of
+/// them in memory and on the disk beside a state of a quarter of that.
+const LARGE_LOG: u64 = 32 << 20;
+
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
-/// a snapshot once 5000 entries are applied past the last one and their
-/// commands take as many bytes as its image, or as a memory shard's
+/// a snapshot once 5000 entries, or some of 32 MiB, are applied past the last
+/// one and their commands take as many bytes as its image, or as a memory shard's
 /// largest state ([`Ceiling::DEFAULT`]), or once they take 512 MiB,
 /// however few they are; a task that awaits an answer
 /// sleeps until it comes ([`Waiting::Asleep`]).
@@ -87,6 +92,7 @@ impl Default for Settings {
             heartbeat: Duration::from_millis(50),
             election: (Duration::from_millis(150), Duration::from_millis(300)),
             compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get())
+                .enough(LARGE_LOG)
                 .within(LONGEST_LOG),
             waiting: Waiting::Asleep,
             trailing: None,
@@ -262,7 +268,7 @@ mod tests {
         let entries = Compaction::with_state(5000, 134_217_728);
         assert_eq!(
             Settings::default().compaction(),
-            entries.within(536_870_912)
+            entries.enough(33_554_432).within(536_870_912)
         );
     }
 

@@ -67,6 +67,8 @@ async fn a_machine_puts_a_version_by_its_own_key() {
         .await;
     assert_eq!(done.unwrap().files.sent, 0);
     assert_eq!(entrance.book.published.lock().len(), 1);
+    let shown = entrance.book.published.lock()[0].1.key().cloned();
+    assert!(shown.is_some(), "who checks the token is to have the key");
 
     let other = courier
         .put(&bare, (&shop(), Right::Live.into()), machine(2))
