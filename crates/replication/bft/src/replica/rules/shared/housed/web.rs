@@ -15,7 +15,7 @@ use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
 use crate::order::Order;
 use crate::replica::rules::fixture::seated;
-use crate::replica::rules::shared::Errand;
+use crate::replica::rules::shared::{Errand, timetable};
 use crate::replica::{Question, Settled, Turn, given, statement};
 use crate::view::Time;
 
@@ -256,10 +256,18 @@ fn a_space_says_where_its_apps_call_out_to() {
         &mut ledger,
         vec![within(SHOP, Install::Destinations(places.clone()))],
     );
-    let of = |tenant: Tenant| {
-        let apps = ledger.kv().installed(&tenant.prefix()).unwrap();
-        apps.destinations().clone()
-    };
-    assert_eq!(of(SHOP), places);
-    assert_eq!(of(GAME), oleaph_storage::Destinations::NONE);
+    assert_eq!(question(&ledger).destinations(ledger.kv()), places);
+    done(&mut ledger, vec![fetch(GAME)]);
+    let mut each = asked(&ledger, 1).into_iter().chain(asked(&ledger, 2));
+    let theirs = each.find(|(question, ..)| question.tenant() == Some(GAME));
+    let told = theirs.unwrap().0.destinations(ledger.kv());
+    assert_eq!(told, oleaph_storage::Destinations::NONE);
+}
+
+#[test]
+fn a_height_writes_nothing_for_spaces_that_are_listed_as_they_are() {
+    let ledger = asking();
+    let both = [SHOP, GAME].into();
+    let batch = timetable::list(ledger.kv(), &both, WriteBatch::new()).unwrap();
+    assert_eq!(batch, WriteBatch::new());
 }

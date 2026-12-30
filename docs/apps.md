@@ -617,7 +617,9 @@ there. Bring the version with `--preview`, and start it with `begin`.
 - Before a member speaks for the next step, it asks the committees of the space's other shards, and
   believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
 - When one shard goes back, the others follow within seconds, also those that gave the version to
-  everybody already.
+  everybody already. The same goes for a shard also when `begin` puts another version on its way
+  before this one is over, and that did not reach it. All go back to the same version, however far
+  each was.
 - When the new version has a [migration](#change-the-data-an-app-keeps), a shard writes the new
   format only once every shard gave the version to everybody. Until then the version before can read
   all that is written.
@@ -663,9 +665,85 @@ A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the 
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
 stops, and none of its writes apply.
 
-Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
-writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
-the next height. There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
+Reads that span shards have the fuel of writes. A `bft` shard burns at most 1 billion a height on
+calls that may write; the rest wait for the next height. There `fuel` goes up to 1 billion, and the
+body of a request up to 3 MiB.
+
+## Limit how often each may ask
+
+An app may say how often each address or caller may ask it for something over HTTP. The node counts
+for it, and does not run the app for a request that comes too often:
+
+```ts
+import { limitRequests } from "@oleaph/app";
+
+limitRequests("/*", { each: "address", times: 600, per: 60_000 });
+limitRequests("POST /login", { each: "address", times: 10, per: 60_000 });
+limitRequests("POST /posts/:id/comments", { each: "caller", times: 5, per: 10_000 });
+```
+
+In Rust it is [`Procedures::limits`](../crates/procedures/guest/src/card.rs):
+
+```rust
+fn limits() -> Vec<RequestLimit> {
+    vec![RequestLimit::per_address("POST /login", 10, Duration::from_secs(60))]
+}
+```
+
+Each may ask `times` at once. After that, it may ask again once in every `per / times`: here once in
+6 seconds for `POST /login`. A request beyond a limit is answered `429 Too Many Requests`, with
+`retry-after`, and the app does not run for it.
+
+- **What is limited is a path of the app,** after a method if only that one counts. `:id` stands for
+  any one part of a path, and `*` at the end for all that follows. `GET` counts `HEAD` too. The path
+  of a procedure is its name: `POST /buy`.
+- **A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps
+  take these for `/login`.
+- **`address`** is an IPv4 address, or an IPv6 network (`/64`). Behind a proxy, tell the node
+  [which one it is](protection.md#behind-a-proxy). Requests from the machine of the node itself are
+  not limited by address.
+- **`caller`** is whoever [signed](#who-calls) the request. Where nobody signed it, its address
+  counts. Anyone can make as many keys as they like, so set a limit for addresses too.
+- **Each node counts by itself,** in memory, and starts anew when it restarts. With three nodes that
+  requests are spread over, up to three times as many get through. A new version of the app that has
+  the same limit goes on counting.
+- A request counts even if a [kept page](#kept-pages) answers it, or the app fails. Of a WebSocket,
+  opening it counts, and its messages do not: limit [their fuel](#limit-how-much-fuel-each-may-burn).
+- An app may have 64 of these limits, each for a day at most. One with a limit that makes no sense
+  is not installed.
+
+For a limit that holds to the last count on all nodes together, or that counts by something else,
+such as the name that somebody logs in with, use a [`Limit`](app-data.md#limit) in the app. The two
+go well together: this one keeps whoever hammers the app from costing it much.
+
+## Limit how much fuel each may burn
+
+Some requests cost far more than others. An app with a [limit](#limits) on the fuel it burns a day
+answers nobody once that is gone, so one person who asks for the costly ones could use it up for
+all. Give each a part of it:
+
+```ts
+limitRequests("/*", { each: "address", fuel: 20e9, per: 24 * 3_600_000 });
+```
+
+```rust
+RequestLimit::fuel_per_address("/*", 20_000_000_000, Duration::from_secs(24 * 60 * 60))
+```
+
+Each may ask while some of the fuel is left. It comes back little by little, all of it in `per`.
+Whoever has none left is answered as one who [asks too often](#limit-how-often-each-may-ask), and
+all that is said there of paths, `address`, `caller` and nodes holds here too. The two kinds may be
+set for the same path.
+
+- **What a call burned is known once it ends.** So a call may burn more than was left, and so may
+  those that run at once. What they burned too much is waited for: the next request is let through
+  only once it came back. Set a limit on how often too, against many at once.
+- **The messages of a WebSocket** burn the fuel of whoever opened it. When none is left, the next
+  message closes the connection with the code `1008`. A client that signs its messages, and not the
+  request that opens the connection, counts by its address.
+- **A [kept page](#kept-pages)** burns nothing when it is shown. What it burns to draw one again counts
+  for whoever asked when it was due.
+- What the app does by itself, and what other apps ask of it, counts for nobody.
 
 ## Call an app over HTTP
 

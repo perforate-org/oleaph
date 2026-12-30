@@ -1,0 +1,17 @@
+[package]
+name = "oleaph-rates"
+description = "How often each of those who use an app of Oleaph DB may ask it for something, as its author says"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

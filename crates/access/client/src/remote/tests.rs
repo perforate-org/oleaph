@@ -1010,7 +1010,8 @@ fn a_call_that_writes_nothing_is_answered_as_a_read() {
         read,
         Reply::Applied(Outcome::Called {
             at: Stamp::new(kept, Deadline::ZERO),
-            reply: oleaph_storage::Interpreted::Replied(b"1".to_vec())
+            reply: oleaph_storage::Interpreted::Replied(b"1".to_vec()),
+            burned: 1
         })
     );
     let failed = ask(
@@ -1193,6 +1194,7 @@ fn a_query_runs_as_of_its_version_and_its_moment() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(at, Deadline::from_millis(now)),
             reply: oleaph_storage::Interpreted::Replied(reply.into_bytes()),
+            burned: value.len().try_into().unwrap(),
         })
     };
     let get = ("get", ["app/shop/a"].as_slice());
@@ -1257,6 +1259,7 @@ fn a_call_reads_the_graph_and_changes_it_through_the_log() {
         let told = Outcome::Called {
             at: Stamp::new(at, Deadline::from_millis(NOW)),
             reply,
+            burned: 0,
         };
         assert_eq!(
             queried(&replica, at, NOW, ("there", &[&vertex])),

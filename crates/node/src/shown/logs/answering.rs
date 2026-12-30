@@ -83,7 +83,7 @@ impl Answering {
         // Dropped when no one waits for the answer any more.
         let waits = Arc::new(());
         let waiting = Arc::downgrade(&waits);
-        let finding = move |logs: &Logs| find(logs, (place, of), &query, || awaited(&waiting));
+        let finding = move |kept: &Logs| find(kept, (place, of), &query, || awaited(&waiting));
         let told = look(logs, finding).await;
         drop(waits);
         told

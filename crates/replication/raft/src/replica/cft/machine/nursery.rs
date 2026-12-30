@@ -94,7 +94,7 @@ impl Nursery {
     ) -> io::Result<()> {
         let (held, state) = &start;
         let aside = match self.drive {
-            Drive::Threads => state.share(),
+            Drive::Threads => state.share_in_memory(),
             Drive::Runtime => None,
         };
         let Some(copy) = aside else {

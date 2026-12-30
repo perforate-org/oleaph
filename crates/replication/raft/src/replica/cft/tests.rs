@@ -21,8 +21,8 @@ use oleaph_crypto::NodeSecret;
 use oleaph_shard::SpaceId;
 use oleaph_shard::{Applied, ShardId, Source};
 use oleaph_storage::{
-    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Revision, TxnId,
-    WriteBatch,
+    Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Restrata, Revision,
+    Room, Span, Spans, TxnId, WriteBatch,
 };
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -332,14 +332,18 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         .await
         .unwrap();
         assert_eq!(read, Some(b"k".to_vec()));
-        let machine = Arc::clone(&leader);
-        let apart = Replicated::read_apart(&*leader, move |state| {
-            // The state itself is free for writes meanwhile.
-            assert!(machine.machine.is_free(), "none waits for it");
-            let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
-            (state.source(), value)
-        });
-        assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
+        // From memory, then from pages.
+        for paged in [Spans::default(), Spans::from(Span::FULL)] {
+            while leader.restrata(&paged, Room::All).unwrap() == Restrata::Going {}
+            let machine = Arc::clone(&leader);
+            let apart = Replicated::read_apart(&*leader, move |state| {
+                // The state itself is free for writes meanwhile.
+                assert!(machine.machine.is_free(), "none waits for it");
+                let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
+                (state.source(), value)
+            });
+            assert_eq!(apart.await.unwrap(), (Source::Copy, Some(b"k".to_vec())));
+        }
         cluster.applied(2, index).await;
         let follower = cluster.replica(2);
         assert_eq!(leader.route(), Route::Here);
@@ -543,6 +547,40 @@ fn a_replica_asked_to_writes_an_image_however_little_changed() {
             SimRuntime::sleep(Duration::from_millis(10)).await;
         }
         panic!("no image");
+    });
+}
+
+/// Moves the keys of `replica` a step towards keeping none in memory.
+fn cramped(replica: &Replica<Test>) -> Restrata {
+    replica.restrata(&Spans::default(), Room::Bytes(0)).unwrap()
+}
+
+/// Waits until `replica` keeps none in memory.
+async fn emptied(replica: &Replica<Test>) {
+    for _ in 0..500 {
+        if cramped(replica) == Restrata::Settled {
+            return;
+        }
+        SimRuntime::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("its keys never settled");
+}
+
+/// What a write changed leaves memory once an image holds it.
+#[test]
+fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
+    SimRuntime::with_seed(6).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let _first = leader.replicate(put("a")).await.unwrap();
+        emptied(&leader).await;
+        // Whatever it was asked for so far is done.
+        SimRuntime::sleep(Duration::from_millis(50)).await;
+        let _second = leader.replicate(put("b")).await.unwrap();
+        assert_eq!(cramped(&leader), Restrata::Unsettled, "no image yet");
+        emptied(&leader).await;
+        assert_eq!(keys(&leader).len(), 2);
     });
 }
 

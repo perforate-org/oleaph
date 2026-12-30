@@ -57,8 +57,8 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
-    Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face,
-    Language, Person, Published, Release, Shown,
+    Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
+    Published, Release, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -506,7 +506,7 @@ struct Apps {
     known: Arc<Known>,
     /// How the body of each digest meets the web, once read: a body never
     /// changes, so neither does its face.
-    faces: Mutex<BTreeMap<Digest, Face>>,
+    faces: Mutex<BTreeMap<Digest, Faced>>,
     /// How the apps meet the web whose digests the registry does not tell.
     told: Lately<Faced>,
     /// Which version of an app some people get first.
@@ -570,7 +570,7 @@ impl Apps {
         let now = Wall::default().now();
         let told = Direct::new(&self.client).face(app.0, &app.1).await;
         let (_digest, faced) = told.ok()?;
-        self.told.tell(app, faced, now);
+        self.told.tell(app, faced.clone(), now);
         Some(faced)
     }
 
@@ -587,35 +587,33 @@ impl Apps {
 
     /// How the body of `digest` meets the web, read with `allowance`: by its
     /// procedures while the body is not to be had.
-    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Face {
+    async fn read_face(&self, digest: Digest, allowance: Allowance) -> Faced {
         let known = self
             .faces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(&digest)
-            .copied();
-        if let Some(face) = known {
-            return face;
+            .cloned();
+        if let Some(faced) = known {
+            return faced.exchanging(allowance.bodies());
         }
         // Fetching the body, and compiling it, may take a while.
         let read = tokio::task::spawn_blocking(move || {
             let body = oleaph_storage::module(digest)?;
-            Some(oleaph_storage::face(
-                Language::Wasm,
-                Body::new(digest, &body, allowance),
-            ))
+            let body = Body::new(digest, &body, allowance);
+            Some(Faced::read(body, allowance.bodies()))
         })
         .await;
         // A body not to be had yet is read again by the next request.
-        let Ok(Some(face)) = read else {
-            return Face::Procedures;
+        let Ok(Some(faced)) = read else {
+            return Faced::new(Face::Procedures, allowance.bodies());
         };
         let _first = self
             .faces
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(digest, face);
-        face
+            .insert(digest, faced.clone());
+        faced
     }
 
     /// Asks the shards of the apps requests come for how they meet the web,
@@ -705,8 +703,7 @@ impl oleaph_http::Apps for Apps {
         let Some(digest) = editions.shown(shown.edition()) else {
             return unknown;
         };
-        let face = self.read_face(digest, allowance).await;
-        Faced::new(face, allowance.bodies())
+        self.read_face(digest, allowance).await
     }
 
     async fn candidate(&self, space: SpaceId, app: &AppName) -> Option<Candidate> {
@@ -772,8 +769,8 @@ impl oleaph_http::Apps for Apps {
         &self,
         space: SpaceId,
         call: oleaph_storage::Call,
-    ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.client).run_call(space, &call).await
+    ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
+        Direct::new(&self.client).run_metered(space, &call).await
     }
 
     async fn search(

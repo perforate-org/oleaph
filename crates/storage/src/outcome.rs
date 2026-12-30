@@ -5,7 +5,7 @@
 //! ```text
 //! outcome = 1 committed version | 2 prepared stamp | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
-//!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure))
+//!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure)) burned
 //!         | 6 graphed version graph-answer | 7 decided stamp
 //! answer  = 1 value (0 | 1 bytes) | 2 integer i64 | 3 lifetime lifetime u64(now)
 //! abort   = 1 conflict bytes(key) version
@@ -23,7 +23,8 @@
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
-//! version = u64, txn = u128, deadline = u64, stamp = version deadline
+//! version = u64, txn = u128, deadline = u64, stamp = version deadline,
+//! burned = u64
 //! ```
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
@@ -169,6 +170,9 @@ pub enum Outcome {
         /// Whether it ended well, and what it replied, in the form its
         /// interpreter writes.
         reply: Interpreted,
+        /// The fuel that running it burned: none when it came to this before,
+        /// and did not run again.
+        burned: u64,
     },
     /// A change to the shard's graph ([`Command::Graph`]) applied at `at`,
     /// or was refused there and changed nothing.
@@ -242,10 +246,11 @@ impl Outcome {
                     put_answer(out, answer)?;
                 }
             }
-            Self::Called { at, reply } => {
+            Self::Called { at, reply, burned } => {
                 out.push(CALLED);
                 at.encode(out);
                 reply.encode(out)?;
+                out.extend_from_slice(&burned.to_le_bytes());
             }
             Self::Graphed { at, answer } => {
                 put_version(out, GRAPHED, *at);
@@ -276,6 +281,7 @@ impl Outcome {
             CALLED => Ok(Self::Called {
                 at: Stamp::decode(reader)?,
                 reply: Interpreted::decode(reader)?,
+                burned: reader.read()?,
             }),
             GRAPHED => Ok(Self::Graphed {
                 at: read_version(reader)?,
@@ -1024,6 +1030,33 @@ pub enum Interpreted {
     Failed(Vec<u8>),
 }
 
+/// What a call came to, and the fuel it burned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metered {
+    reply: Interpreted,
+    burned: u64,
+}
+
+impl Metered {
+    /// It replied `reply`, and burned `burned`.
+    #[must_use]
+    pub const fn new(reply: Interpreted, burned: u64) -> Self {
+        Self { reply, burned }
+    }
+
+    /// The fuel it burned.
+    #[must_use]
+    pub const fn burned(&self) -> u64 {
+        self.burned
+    }
+
+    /// What it replied.
+    #[must_use]
+    pub fn into_reply(self) -> Interpreted {
+        self.reply
+    }
+}
+
 /// The tag of [`Interpreted::Replied`].
 const ENDED_WELL: u8 = 1;
 /// The tag of [`Interpreted::Failed`].
@@ -1176,12 +1209,19 @@ mod tests {
     use oleaph_data::Format;
     use proptest::prelude::*;
 
-    use super::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
+    use super::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
     use crate::across::{Deadline, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::SpaceId;
     use crate::version::Unreadable;
     use crate::version::Version;
+
+    #[test]
+    fn a_metered_call_says_what_it_burned() {
+        let ran = Metered::new(Interpreted::Replied(b"ok".to_vec()), 7);
+        assert_eq!(ran.burned(), 7);
+        assert_eq!(ran.into_reply(), Interpreted::Replied(b"ok".to_vec()));
+    }
 
     fn abort() -> impl Strategy<Value = Abort> {
         let key = proptest::collection::vec(any::<u8>(), 0..8);
@@ -1293,15 +1333,17 @@ mod tests {
             (
                 any::<u64>(),
                 any::<bool>(),
-                proptest::collection::vec(any::<u8>(), 0..8)
+                proptest::collection::vec(any::<u8>(), 0..8),
+                any::<u64>()
             )
-                .prop_map(|(at, ended, reply)| Outcome::Called {
+                .prop_map(|(at, ended, reply, burned)| Outcome::Called {
                     at: Stamp::new(Version::new(at), Deadline::ZERO),
                     reply: if ended {
                         Interpreted::Replied(reply)
                     } else {
                         Interpreted::Failed(reply)
                     },
+                    burned,
                 }),
             (any::<u64>(), any::<u64>()).prop_map(|(at, vertex)| Outcome::Graphed {
                 at: Version::new(at),
@@ -1390,6 +1432,7 @@ mod tests {
             Outcome::Called {
                 at: Stamp::new(Version::new(1), Deadline::ZERO),
                 reply,
+                burned: 0,
             }
             .encode(&mut out)
             .unwrap();

@@ -66,7 +66,6 @@ pub use replica::{
     Admit, Annals, Certified, Claim, DRIFT, Grounds, KEPT, Keys, LIFETIME, Ledger, Lookup, Outline,
     Proof, Receipt, SLOT, Settled, Summary, Ungrounded, Unproved, Vouched, WINDOW, Writers,
 };
-pub use replica::{Allowance, KeysIn, Share, Slack};
 pub use replica::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Heir, Peers, Setting, Terms,
 };
@@ -79,6 +78,7 @@ pub use replica::{
     Disallowed, Due, Finding, Handler, Letter, Makeup, Posted, Proofs, Question, Reaps, Report,
     Rules, Sight, Turn,
 };
+pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 
 /// What the tests share: four members with keys from their ids, in one

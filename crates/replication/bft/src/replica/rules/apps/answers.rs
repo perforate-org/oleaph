@@ -28,8 +28,8 @@ use oleaph_consensus::NodeId;
 use oleaph_crypto::to_hex;
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Deadline, Digest, Fetched, FieldedState, Inquiry, OutcallId, Outcalled, Recipient, Request,
-    Unanswered, WriteBatch,
+    Deadline, Destinations, Digest, Fetched, FieldedState, Inquiry, OutcallId, Outcalled,
+    Recipient, Request, Unanswered, WriteBatch,
 };
 
 use super::super::Disallowed;
@@ -80,6 +80,17 @@ impl Question {
     #[must_use]
     pub fn tenant(&self) -> Option<Tenant> {
         Tenant::split(&self.key).map(|(tenant, _own)| tenant)
+    }
+
+    /// The places that whoever asked may call, as `kv` has it: none if they
+    /// cannot be read.
+    pub(crate) fn destinations(&self, kv: &FieldedState) -> Destinations {
+        let Some(tenant) = self.tenant() else {
+            return kv.destinations().clone();
+        };
+        let installed = kv.installed(&tenant.prefix());
+        let of = installed.map(|installed| installed.destinations().clone());
+        of.unwrap_or_default()
     }
 
     /// What a server is told that an app of `shard` asks, whichever member

@@ -153,6 +153,15 @@ impl<V> Values<V> {
     }
 }
 
+impl<V: Clone> Values<V> {
+    /// The one at `at`, to change, if it is kept apart.
+    pub(super) fn apart_mut(&mut self, at: usize) -> Option<&mut V> {
+        let place = self.place(at).ok()?;
+        let (_, value) = self.apart.get_mut(place)?;
+        Some(Arc::make_mut(value))
+    }
+}
+
 impl<V: Pack> Values<V> {
     /// What the one at `at` weighs under `key`.
     pub(super) fn weight(&self, at: usize, key: &[u8]) -> Weight {

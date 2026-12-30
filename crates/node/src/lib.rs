@@ -27,7 +27,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use oleaph_bft::{Allowance, Directory as _, Listed};
+use oleaph_allowance::Allowance;
+use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
 use oleaph_meta::global::Listings;
@@ -526,6 +527,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         views,
         me,
         said: restored,
+        allowance,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
     let scrapes = shown::metrics::Endpoint::bind(settings.metrics()).await?;
@@ -588,7 +590,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         store.inbox(),
         replicas.clone(),
     );
-    let mut placing = space::Placing::default();
+    let mut placing = space::Placing::within(allowance);
+    let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
     let words = Words::new(settings.dir().join(WORDS));
@@ -648,10 +651,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                 () = keeps.next(&turns) => {
                     turns.begin(Chore::Keep);
                     keep_spaces(&store, &quic).await;
-                    placing.next(&store);
                     flushes.next(&store, &quic, &anchors).await;
                     turns.end(Chore::Keep);
                 }
+                _ = places.tick() => placing.next(&store),
                 () = sends.ended() => {
                     // The one that ends first may have begun before it was
                     // asked for, the next began after it.
@@ -1381,6 +1384,8 @@ struct Opened {
     me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
+    /// The memory its keys may take together.
+    allowance: Allowance,
 }
 
 /// How long the node's replicas wait for others, and how much of their logs
@@ -1419,7 +1424,7 @@ async fn open(
     let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
     let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
-    let allowance = charter::allowance(settings.bft_memory());
+    let allowance = charter::allowance(settings.upkeep().memory());
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     let (charters, cramped) = (settings.charters(), endpoint.cramped());
@@ -1499,6 +1504,7 @@ async fn open(
         views,
         me,
         said,
+        allowance,
     })
 }
 

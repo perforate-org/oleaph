@@ -212,7 +212,7 @@ mod tests {
         let own = Place::Space(SpaceId::DEFAULT.get().into());
         let [there, ..] = places;
         let shop = Owner::new(there.clone(), "shop").unwrap();
-        let [database, theirs] = [&own, &there].map(|place| Owner::database(place.clone()));
+        let [database, theirs] = [&own, &there].map(|at| Owner::database(at.clone()));
         let expected = [
             (own, BTreeSet::from([database])),
             (there, BTreeSet::from([shop, theirs])),

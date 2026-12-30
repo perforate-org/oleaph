@@ -492,6 +492,16 @@ fn a_limit_turns_away_the_one_who_asks_too_often() {
     assert_eq!(post((7, 2_000), "/limited/ann"), yes(0), "in time");
 }
 
+#[test]
+fn an_app_says_how_often_each_may_ask_it() {
+    interpreting();
+    let body = js_guest();
+    let body = Body::new(Digest::component(&body), &body, Allowance::DEFAULT);
+    let limits = oleaph_storage::limits(Language::Wasm, body).unwrap();
+    let said = "100 60000 address POST /limited/:any\n";
+    assert_eq!(limits.to_string(), said);
+}
+
 //= docs/app-data.md#values-that-expire
 //# After that time the key holds nothing
 #[test]

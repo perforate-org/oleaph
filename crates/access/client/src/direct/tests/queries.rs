@@ -6,7 +6,7 @@ use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Deadline, Interpreted, Outcome, Stamp, Version};
 
 use super::super::Direct;
-use super::{Scripted, shard};
+use super::{Scripted, misrouted, shard};
 use crate::remote::{Call, Reply};
 use crate::shards::{Error, Shards};
 
@@ -37,6 +37,7 @@ fn an_app_s_call_that_only_reads_is_answered_at_an_agreed_version() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(7), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = crate::remote::Query::new(
@@ -73,6 +74,7 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(9), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         })
     };
     let query = |at| {
@@ -102,4 +104,33 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
     let _unanswered = ran.now_or_never().expect("ready").unwrap_err();
     let calls = behind.calls.lock().clone();
     assert_eq!(calls, [query(9), Call::Begin], "then as with none beside");
+}
+
+#[test]
+fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
+    use oleaph_storage::Face;
+    let app = crate::fixture::shop();
+    // The space moved to another shard since.
+    let faced = |reply: Reply| {
+        let shards = Scripted::new([misrouted(), reply]);
+        let face = Direct::new(&shards)
+            .face(SpaceId::DEFAULT, &app.clone().into())
+            .now_or_never()
+            .expect("ready");
+        assert_eq!(
+            *shards.calls.lock(),
+            vec![Call::Face(app.clone().into()); 2]
+        );
+        face
+    };
+    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
+    let digest = oleaph_storage::Digest::component(b"handler");
+    assert_eq!(
+        faced(Reply::Face(digest, handler.clone())),
+        Ok((digest, handler))
+    );
+    assert_eq!(
+        faced(Reply::Refused(Abort::Uninstalled)),
+        Err(Error::Refused(Abort::Uninstalled))
+    );
 }

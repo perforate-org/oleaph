@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
 use oleaph_logs::{Entry, Lines, Outcome, RequestId};
+use oleaph_rates::Rules;
 
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
@@ -580,6 +581,16 @@ pub trait Interpret: Send + Sync {
         Ok(Formats::default())
     }
 
+    /// How often each of those who use the app that `body` is may ask it for
+    /// something, as it says: as often as they like unless the language says.
+    ///
+    /// # Errors
+    ///
+    /// When it could not say, or what it said makes no sense: why.
+    fn limits(&self, _body: Body<'_>) -> Result<Rules, String> {
+        Ok(Rules::default())
+    }
+
     /// Has `body` do its `duty`, which `call` tells more of, on `session`, as
     /// [`Interpret::interpret`] runs a procedure: `None` when it has nothing
     /// to do for it, as every body of a language with no apps.
@@ -708,6 +719,21 @@ pub fn formats(language: Language, body: Body<'_>) -> Result<Formats, Uncatalogu
         .map_err(Uncatalogued::Unread)
 }
 
+/// How often each of those who use the app that `body`, of `language`, is may
+/// ask it for something, as the process's interpreter of the language reads
+/// it.
+///
+/// # Errors
+///
+/// When the process has no interpreter of `language`, or it could not read
+/// that.
+pub fn limits(language: Language, body: Body<'_>) -> Result<Rules, Uncatalogued> {
+    interpreter(language)
+        .ok_or(Uncatalogued::Uninterpreted)?
+        .limits(body)
+        .map_err(Uncatalogued::Unread)
+}
+
 /// How ready an app's body is to run in this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -831,7 +857,8 @@ impl Unadmitted {
     }
 }
 
-/// Why the cards of a body, or the formats of its data, could not be read.
+/// Why the cards of a body, or what they say of its data and of how often it
+/// may be asked, could not be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum Uncatalogued {

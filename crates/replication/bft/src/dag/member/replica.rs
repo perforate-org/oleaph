@@ -784,14 +784,7 @@ impl<H: Host> Replica<H> {
     /// cannot be read.
     #[must_use]
     pub fn destinations(&self, question: &Question) -> Destinations {
-        self.holding.read(|state| {
-            let Some(tenant) = question.tenant() else {
-                return state.kv().destinations().clone();
-            };
-            let installed = state.kv().installed(&tenant.prefix());
-            let of = installed.map(|installed| installed.destinations().clone());
-            of.unwrap_or_default()
-        })
+        self.holding.read(|state| question.destinations(state.kv()))
     }
 
     /// Gives the shard `fetched`, what came back to this member for the

@@ -7,7 +7,7 @@ use oleaph_graph::{
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{Abort, Access, Call, Command, Deadline, Outcome, Sure as _, Version};
 
-use super::{at_moment, call, called, failed, interpreting};
+use super::{at_moment, call, called, failed, interpreting, unmetered};
 
 pub(super) const FRIEND: EdgeLabel = EdgeLabel::new(0);
 
@@ -19,7 +19,7 @@ pub(super) fn command(state: &mut ShardState, version: u64, command: Command) ->
     let Applied::Data(outcome) = applied else {
         panic!("{applied:?}");
     };
-    outcome
+    unmetered(outcome)
 }
 
 fn apply(state: &mut ShardState, version: u64, call: Call) -> Outcome {

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use futures_channel::oneshot;
 use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
+use oleaph_allowance::Allowance;
 use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
@@ -50,9 +51,8 @@ use crate::order::{Asked, Forgery, Order, SignedBatch, SignedIngress};
 use crate::order::{Division, Reshaping};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Allowance, Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed,
-    Granted, Keys, Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms,
-    Unlisted,
+    Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed, Granted, Keys,
+    Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
@@ -1434,12 +1434,14 @@ fn the_committee_makes_the_change_its_members_signed() {
 fn members_that_were_answered_alike_hand_the_app_the_answer() {
     use crate::replica::Turn;
     use crate::replica::fixture::{controlled, install, shop};
-    use oleaph_storage::{Call, Destinations, Response};
+    use oleaph_storage::{Call, Destinations, Install, Response};
 
     let cluster = Cluster::shaped((controlled, |config| config));
     assert!(cluster.replica(1).requests().is_empty(), "nothing asked");
     let call = Call::app(shop(), b"fetch".to_vec(), Vec::new(), Vec::new());
-    for (nonce, command) in [(1, install()), (2, Write::Call(call))] {
+    let places: Destinations = "example.com".parse().unwrap();
+    let allowed = Write::Install(Install::Destinations(places.clone()));
+    for (nonce, command) in [(1, install()), (2, allowed), (3, Write::Call(call))] {
         let bytes = command.encode().unwrap().payload().to_vec();
         let signed = SignedIngress::sign(&caller(), &whom(), ingress(EXPIRY, nonce, bytes));
         let ran = cluster.finish(cluster.replica(1).offer(signed)).unwrap();
@@ -1454,7 +1456,7 @@ fn members_that_were_answered_alike_hand_the_app_the_answer() {
     let first = turns.iter().filter(|turn| **turn == Turn::Now).count();
     assert_eq!(first, 2, "{turns:?}");
     let asked = replica.requests().remove(0).0;
-    assert_eq!(replica.destinations(&asked), Destinations::NONE);
+    assert_eq!(replica.destinations(&asked), places);
     let answer = || Ok(Response::new(200, Vec::new(), b"42".to_vec()));
     assert_eq!(cluster.read(1, "app/shop/count"), None);
     cluster.finish(replica.answer(&asked, answer())).unwrap();

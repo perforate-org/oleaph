@@ -6,7 +6,7 @@ use futures_util::future::join;
 use oleaph_meta::Assurance;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Ahead, Claim, Command, Deadline, Interpreted, Kept, Primary, Release, Scout,
+    Abort, Access, Ahead, Claim, Command, Deadline, Kept, Metered, Primary, Release, Scout,
     Settling, Spans, Version,
 };
 
@@ -18,7 +18,7 @@ use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
 /// Runs `call`, of an app of `space`, in a transaction of its own
-/// across the shards its keys lie on: what it replied and how the
+/// across the shards its keys lie on: what it came to and how the
 /// transaction came out, or why the call could not run.
 ///
 /// The vertices it adds go where `settling` says.
@@ -30,7 +30,7 @@ pub(crate) async fn run<S: Shards>(
     space: SpaceId,
     (call, settling): (&oleaph_storage::Call, Settling),
     kept: impl FnOnce() -> Result<Kept, Error>,
-) -> Result<Result<(Interpreted, Ending), Abort>, Error> {
+) -> Result<Result<(Metered, Ending), Abort>, Error> {
     if coordinator.shards.assurance(space) == Some(Assurance::Cft) {
         let mut txn = coordinator.begin_for(space, call).await;
         // Each shard finds whether the app may do what it did in the graph.
@@ -39,7 +39,7 @@ pub(crate) async fn run<S: Shards>(
             .run_on(Scout::new(settling), (space, call), &kept)
             .await?;
         return Ok(match ran {
-            Ok(reply) => {
+            Ok(came) => {
                 let logged = txn.take_logged();
                 let ending = txn.settle().await;
                 // One that did not commit runs again, or says why not.
@@ -48,7 +48,7 @@ pub(crate) async fn run<S: Shards>(
                 {
                     oleaph_storage::log((space, shard.get()), (call.place(), app), entry);
                 }
-                Ok((reply, ending))
+                Ok((came, ending))
             }
             Err(abort) => Err(abort),
         });
@@ -77,7 +77,7 @@ pub(crate) async fn run<S: Shards>(
         Err(abort) => return Ok(Err(abort)),
     };
     let written = rehearsal.written().to_vec();
-    let (release, reply, read) = rehearsal.into_parts();
+    let (release, came, read) = rehearsal.into_parts();
     let ending = claim(
         coordinator,
         touched,
@@ -86,7 +86,7 @@ pub(crate) async fn run<S: Shards>(
         (read, written),
     )
     .await;
-    Ok(Ok((reply, ending)))
+    Ok(Ok((came, ending)))
 }
 
 /// A call that ran ahead.
