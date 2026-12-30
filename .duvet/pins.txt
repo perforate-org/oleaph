@@ -211,6 +211,8 @@ d2cf0f67f9a01aae crates/host/console/src/tests.rs a_browser_signs_in_with_a_link
 f267fc4a8569bb52 crates/host/doors/src/load.rs only_what_keeps_coming_is_waited_for
 0b21da1eb2f01e99 crates/host/doors/src/load.rs those_from_one_network_leave_more_than_this_machine
 7647661e96f8dae6 crates/host/doors/src/network.rs those_of_one_network_are_from_one_place
+a08a8fc1c18927e8 crates/host/doors/src/proxies.rs a_proxy_is_of_no_network
+efc62b83c883b108 crates/host/doors/src/proxies.rs a_request_is_from_the_last_who_is_no_proxy
 6aeeae3f8e937186 crates/host/doors/src/room.rs a_crowd_at_one_door_leaves_places_at_another
 57570e6c43ad2018 crates/host/doors/src/room.rs a_large_room_keeps_no_more_than_enough_for_a_door
 981c1a06d8790df8 crates/host/doors/src/room.rs how_many_one_network_may_take_is_bounded_both_ways
@@ -221,10 +223,12 @@ ebc1d45396d82198 crates/host/doors/src/senders.rs a_crowd_takes_no_more_room
 e213e0df7f53f00d crates/host/doors/src/tests.rs a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up
 74946af7d20468ec crates/host/doors/src/tests.rs a_visitor_that_goes_on_and_on_is_let_go
 2a511c263e7f2c2d crates/host/edge/src/arriving.rs a_body_is_held_until_its_load_is_dropped
-ba956eb4b4a7aa8d crates/host/edge/src/tests.rs a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims
+4cb11e3f7aa96d4e crates/host/edge/src/tests.rs a_request_says_whom_it_comes_from_as_the_server_saw_and_not_as_it_claims
+4b10e914cd5c0a57 crates/host/edge/src/tests.rs only_a_known_proxy_is_believed
 77d7aeb50cf58d49 crates/host/edge/src/tests/clients.rs a_client_still_sending_hears_that_it_is_refused
 d1a365f821b19530 crates/host/edge/src/tests/clients.rs a_client_without_tls_that_never_ends_what_it_asks_is_let_go
 d8495d17dde4ebca crates/host/edge/src/tests/clients.rs a_request_is_told_alike_in_either_version_of_http
+b783a63c6174adcd crates/host/edge/src/tests/clients.rs a_request_that_a_proxy_passes_on_is_of_whom_it_says
 8db1ef678945ad56 crates/host/edge/src/tests/clients.rs each_request_goes_on_record_and_says_whom_it_comes_from
 162198e28da65166 crates/host/edge/src/tests/clients.rs whoever_comes_without_tls_is_sent_to_the_edge
 ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it
