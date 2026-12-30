@@ -430,7 +430,7 @@ abb3a56bbb57b394 crates/node/tests/console/objects/pieces.rs the_members_of_a_co
 90a5674d57a9ff0e crates/node/tests/console/tenants.rs a_space_that_is_not_paid_for_is_read_and_not_written
 17bcdaae0707dd08 crates/node/tests/console/tenants.rs a_steward_moves_a_space_and_its_owner_finds_it
 e00e79cad9cae471 crates/node/tests/console/tenants.rs a_value_that_expired_costs_its_space_nothing_more
-bb005ed78ea1feb1 crates/node/tests/console/tenants.rs an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is
+bea5ae4e9f5eec28 crates/node/tests/console/tenants.rs an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
@@ -522,6 +522,9 @@ cfd99bb555ffbf2e crates/replication/bft/src/replica/rules/shared/arrears.rs one_
 7e37000c11ad6048 crates/replication/bft/src/replica/rules/shared/arrears.rs one_that_pays_nothing_for_what_it_holds_owes_nothing
 0bf0e26b275b1337 crates/replication/bft/src/replica/rules/shared/arrears.rs what_is_paid_in_time_is_a_new_start
 138ea16a03e017ce crates/replication/bft/src/replica/rules/shared/housed.rs a_signed_request_is_to_the_space_by_its_name
+445203a684c2849d crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_space_takes_its_timers_along
+86832e1e69ac5ea8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment
+9fd91c537d27aba8 crates/replication/bft/src/replica/rules/shared/housed/timers.rs a_timer_waits_for_the_share_of_its_space
 3a4f48eed785c826 crates/replication/bft/src/replica/rules/shared/meter.rs a_busy_space_leaves_another_its_share
 bdf23a1c6f794c82 crates/replication/bft/src/replica/rules/shared/meter.rs a_full_space_only_removes_until_it_made_room
 bac78cdeeae861dc crates/replication/bft/src/replica/rules/shared/meter.rs a_space_uses_what_the_page_says_unless_told_otherwise
