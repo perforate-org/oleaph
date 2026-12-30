@@ -11,6 +11,7 @@ use std::sync::Arc;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
 use oleaph_jobs::{Issuer, ServiceKey};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
@@ -28,8 +29,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Sitting,
-    Terms, Turn, Unbrought, Unlisted, moment,
+    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report,
+    Sitting, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -266,6 +267,28 @@ impl Holding {
     /// The requests to the web the member is to send for the shard's apps.
     pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
         self.at_seat(silent, Ledger::requests)
+    }
+
+    /// The last version of each app that some people got before everybody
+    /// did.
+    pub(super) fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+        self.ledger()
+            .rollouts()
+            .iter()
+            .map(|(app, rollout)| (app.clone(), rollout.clone()))
+            .collect()
+    }
+
+    /// The last such version of `app`.
+    pub(super) fn rollout(&self, app: &AppName) -> Option<Rollout> {
+        self.ledger().rollouts().of(app).cloned()
+    }
+
+    /// Whether this member made `report`.
+    pub(super) fn reported(&self, report: &Report) -> bool {
+        let runner = self.runner.read();
+        let rollouts = runner.ledger().rollouts();
+        rollouts.knows(runner.config().node(), report)
     }
 
     /// Which of the messages `ids`, sent to apps of the shard, came to

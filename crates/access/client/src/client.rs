@@ -43,7 +43,8 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request, Takes};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
@@ -86,22 +87,11 @@ mod tenant;
 #[cfg(feature = "bft")]
 pub use self::tenant::{Lodging, Unopened, Unresolved};
 
-/// How long a client waits for a call on a shard, retries included.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// The same, for a call that takes long: twice what the most fuel a space
-/// lets a read burn takes on a machine that runs it four at a time.
-const RUN_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
 
 /// How long a client waits before it tries a node no one named.
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
-
-/// How long a client waits for one member of a committee before it asks
-/// another in its place.
-const ASK_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// How many times a client asks a committee whether it sits still before
 /// it gives up on a call, [`STATUS_PAUSE`] apart.
@@ -844,17 +834,22 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// keep it now; whether it found it again.
     #[cfg(feature = "bft")]
     async fn found_again(&self, space: SpaceId) -> bool {
-        let name = self
-            .known
+        let name = self.name_of(space);
+        match name {
+            Some(name) => self.learn_named(&name).await == Some(space),
+            None => false,
+        }
+    }
+
+    /// The name this client found `space` by, if a committee keeps it.
+    #[cfg(feature = "bft")]
+    fn name_of(&self, space: SpaceId) -> Option<SpaceName> {
+        let its = |held: &Space| held.id() == space && held.assurance() == Assurance::Bft;
+        self.known
             .lock()
             .spaces
             .iter()
-            .find(|(_, known)| known.id() == space && known.assurance() == Assurance::Bft)
-            .map(|(name, _)| name.clone());
-        match name {
-            Some(name) => self.learn_named(&name).await.is_some(),
-            None => false,
-        }
+            .find_map(|(name, held)| its(held).then(|| name.clone()))
     }
 
     /// Where the Byzantine fault tolerant shard `shard` stands, followed on
@@ -1640,28 +1635,6 @@ enum Chance {
     Last,
 }
 
-/// How long a client waits for `call`, retries included.
-fn whole(call: &Call) -> Duration {
-    waited(call, CALL_TIMEOUT)
-}
-
-/// How long a client waits for one member's reply to `request`.
-fn once(request: &Request) -> Duration {
-    match request {
-        Request::Shard(_, call) => waited(call, ASK_TIMEOUT),
-        Request::Map | Request::Judge(_) | Request::Share(..) => ASK_TIMEOUT,
-    }
-}
-
-/// How long to wait for `call`, where one that takes moments is waited for
-/// `moments`.
-fn waited(call: &Call, moments: Duration) -> Duration {
-    match call.takes() {
-        Takes::Moments => moments,
-        Takes::Long => RUN_TIMEOUT,
-    }
-}
-
 /// The replicas of each shard of the spaces in `registry` that
 /// `chosen` picks.
 fn replicas(
@@ -1714,17 +1687,22 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.shards()
     }
 
-    async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+    async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
         #[cfg(feature = "bft")]
         let found = self.found_again(space).await;
         #[cfg(not(feature = "bft"))]
         let found = false;
+        // The nodes tell nothing of a Byzantine fault tolerant space, whose
+        // shards the global meta shard maps, if this client finds in one.
+        #[cfg(feature = "bft")]
+        if !found && self.global.is_some() && self.name_of(space).is_some() {
+            return None;
+        }
         if !found {
             let _learned: bool = self.learn().await;
         }
-        let mut shards = self.shards();
-        shards.retain(|shard| shard.space() == space);
-        shards
+        let map = self.known.lock().maps.get(&space).cloned();
+        map.map(|map| map.iter().cloned().collect())
     }
 
     /// A reply that the shard does not hold the key makes the client

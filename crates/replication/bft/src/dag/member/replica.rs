@@ -19,6 +19,7 @@ use oleaph_consensus::{
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
+use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
@@ -50,8 +51,8 @@ use crate::order::{SignedBatch, SignedIngress};
 use crate::rejection::{Fault, Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
-    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
-    Unbrought, Unlisted, given, moment as clocked, statement,
+    Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Report, Settled, Terms,
+    Turn, Unbrought, Unlisted, given, moment as clocked, statement,
 };
 use crate::replica::{Delivered, Delivery, Enrolled, Pass, Sighting};
 use crate::view::Pace;
@@ -804,6 +805,44 @@ impl<H: Host> Replica<H> {
         }
         Err(Error::Failed(
             format!("the answer settled as {settled:?}").into(),
+        ))
+    }
+
+    /// The last version of each app that some people got before everybody
+    /// did, and how far it is.
+    #[must_use]
+    pub fn rollouts(&self) -> Vec<(AppName, Rollout)> {
+        self.holding.rollouts()
+    }
+
+    /// The last such version of `app`, if it had one.
+    #[must_use]
+    pub fn rollout(&self, app: &AppName) -> Option<Rollout> {
+        self.holding.rollout(app)
+    }
+
+    /// Reports what this member found of a new version of an app, and waits
+    /// until a height holds it, unless one did. Once one member more than may
+    /// be faulty reported the same, the shard acts on it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, the version is past what the
+    /// report says of it, or as [`Replica::offer`].
+    pub async fn report(&self, report: &Report) -> Result<()> {
+        if self.holding.reported(report) {
+            return Ok(());
+        }
+        let report = report.encode();
+        let signed = self.countersign(|domain| Report::statement(&report, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Report(report, by)).await?;
+        if settled == Settled::Reported {
+            return Ok(());
+        }
+        Err(Error::Failed(
+            format!("the report settled as {settled:?}").into(),
         ))
     }
 
