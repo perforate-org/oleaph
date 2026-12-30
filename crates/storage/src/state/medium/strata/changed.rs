@@ -42,12 +42,12 @@ impl Held {
     }
 }
 
-/// It weighs what the pages count for its key: nothing where they hold no
-/// such key.
+/// It weighs the bytes and the value that the pages count for its key, none
+/// where they hold no such key; and one key, as a map takes each to weigh.
 impl Weigh for Held {
     fn weight(&self, _: &[u8]) -> Weight {
         match self {
-            Self::Unsaid | Self::Nothing => Weight::ZERO,
+            Self::Unsaid | Self::Nothing => Weight::new(0, 0),
             Self::Versions { live, bytes } => Weight::new(u64::from(*live == Live::Value), *bytes),
         }
     }
@@ -208,7 +208,16 @@ impl Changed {
         self.keys.walk(order, start, end)
     }
 
-    /// What the pages count for the keys that changed between two bounds.
+    /// How many of the keys that changed between two bounds the pages hold:
+    /// a walk over them.
+    pub(super) fn held(&self, between: (Bound<&[u8]>, Bound<&[u8]>)) -> u64 {
+        let changed = self.walk(oleaph_codec::Order::Ascending, between);
+        let held = changed.filter(|(_, held)| *held.whole() != Held::Nothing);
+        u64::try_from(held.count()).unwrap_or(u64::MAX)
+    }
+
+    /// The bytes and values that the pages count for the keys that changed
+    /// between two bounds.
     pub(super) fn weigh(&self, (start, end): (Bound<&[u8]>, Bound<&[u8]>)) -> Weight {
         self.keys.weigh(start, end)
     }
@@ -240,6 +249,8 @@ fn first(keys: &mut CowMap<Held>, key: &[u8], held: Held) {
 
 #[cfg(test)]
 mod tests {
+    use std::ops::Bound;
+
     use super::{Changed, Held, Live, Memory, Pack as _, Versions, Weigh as _, Weight};
     use crate::version::Version;
 
@@ -286,11 +297,37 @@ mod tests {
         assert!(high.has(b"n") && !high.has(b"b"), "{high:?}");
     }
 
+    /// A key that the pages hold nothing of is one more among those that
+    /// changed all the same, and is told apart once it changes again.
+    #[test]
+    fn keys_that_pages_hold_nothing_of_count_after_a_split() {
+        let mut low = Changed::default();
+        for key in [b"a", b"b", b"n"] {
+            low.mark(key, Held::Nothing);
+        }
+        let took = low.keys.clone();
+        low.refresh();
+        low.adopt(took);
+        let everywhere = (Bound::Unbounded, Bound::Unbounded);
+        let high = low.split_off(b"m");
+        assert_eq!((low.len(), high.len()), (2, 1));
+        assert_eq!(low.held(everywhere), 0, "the pages hold none");
+        low.mark(b"a", Held::Nothing);
+        assert!(!low.is_kept(b"a"), "the pages hold it as it was");
+        assert!(low.is_kept(b"b"), "this one as it is");
+        let versions = Held::Versions {
+            live: Live::Removal,
+            bytes: 1,
+        };
+        low.mark(b"c", versions);
+        assert_eq!(low.held(everywhere), 1, "the one they hold");
+    }
+
     #[test]
     fn what_pages_hold_packs_and_weighs_the_same() {
         let versions = |live| Held::Versions { live, bytes: 9 };
         for (held, weight) in [
-            (Held::Nothing, Weight::ZERO),
+            (Held::Nothing, Weight::new(0, 0)),
             (versions(Live::Value), Weight::new(1, 9)),
             (versions(Live::Removal), Weight::new(0, 9)),
         ] {

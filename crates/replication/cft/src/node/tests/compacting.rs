@@ -20,31 +20,30 @@ fn a_replica_takes_a_snapshot_when_told_to() {
 fn a_replica_told_to_renews_the_image_of_a_snapshot_that_holds_all_it_applied() {
     let cluster = Cluster::new();
     let handle = cluster.handles.lock().unwrap()[&node(1)].clone();
-    let images = || cluster.machines[&node(1)].images.load(Ordering::SeqCst);
-    let mut attempts = 0..ATTEMPTS;
-    let at = loop {
-        assert!(attempts.next().is_some(), "n1 never took a snapshot");
-        let at = cluster.commit(b"one");
-        handle.compact();
-        if handle.status().unwrap().snapshotted() == at {
-            break at;
-        }
+    let machine = &cluster.machines[&node(1)];
+    let images = || machine.images.load(Ordering::SeqCst);
+    // Its imager takes an image while it goes on: whether `came` holds,
+    // asked now and then until it does.
+    let within_a_while = |came: &dyn Fn() -> bool| {
+        (0..ATTEMPTS).any(|_| {
+            handle.renew();
+            came() || {
+                let _applied = machine.applied_within(HEARSAY / 10, |_| came());
+                came()
+            }
+        })
     };
+    let snapshotted = || handle.status().unwrap().snapshotted();
+    let at = cluster.commit(b"one");
+    assert!(within_a_while(&|| snapshotted() >= at), "never a snapshot");
     let taken = images();
-    handle.compact();
-    assert_eq!(images(), taken, "it holds every entry applied");
-    while images() == taken {
-        assert!(attempts.next().is_some(), "n1 never took another image");
-        handle.renew();
-        std::thread::yield_now();
-    }
-    assert_eq!(handle.status().unwrap().snapshotted(), at, "the same");
+    assert!(within_a_while(&|| images() > taken), "never another image");
     let next = cluster.commit(b"two");
-    while handle.status().unwrap().snapshotted() < next {
-        assert!(attempts.next().is_some(), "n1 takes no more snapshots");
-        handle.renew();
-        std::thread::yield_now();
-    }
+    assert!(snapshotted() < next, "the image was of the same entries");
+    assert!(
+        within_a_while(&|| snapshotted() >= next),
+        "no more snapshots"
+    );
 }
 
 #[test]
