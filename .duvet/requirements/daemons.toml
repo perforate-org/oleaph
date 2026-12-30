@@ -43,3 +43,32 @@ quote = "A call that only reads is not kept, and reads again."
 [[spec]]
 target = "docs/daemons.md#calling-an-app"
 quote = "The replies of the calls that write may take 16 MiB for one message."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer."
+
+[[todo]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "What the program stored with `--redis` and the calls it made to apps are not repeated, and the app gets one answer."
+reason = "The tests check this for chat messages, whose turns run as those of requests do, and a trial that is run by hand kills the machines during requests."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "the app gets one answer"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "Requests come one at a time, those of one shard in the order the app sent them."
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "those of one shard in the order the app sent them"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "the app is told that the daemon gave up"
+
+[[spec]]
+target = "docs/daemons.md#taking-requests-from-apps"
+quote = "Any response of the program, also a `500`, is an answer."
