@@ -9,7 +9,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_cow::{CowMap, Pack, Parts, Weigh, Weight};
 
-use crate::command::install::AppName;
+use crate::command::app::AppName;
 use crate::state::medium::{Areas, PagedError, area};
 use crate::state::{History, Versions};
 
