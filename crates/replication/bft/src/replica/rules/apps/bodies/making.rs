@@ -54,6 +54,12 @@ impl Making {
         Ok(Self(Some(work)))
     }
 
+    /// Whether it is of the body of `manifest`.
+    pub(super) fn is_of(&self, manifest: &Manifest) -> bool {
+        let work = self.0.as_ref();
+        work.is_some_and(|work| work.manifest == *manifest)
+    }
+
     /// Forgets the body unless `held` says so of each of its parts.
     pub(super) fn keep_while(&mut self, held: impl Fn(&Digest) -> bool) {
         let gone = |work: &mut Arc<Work>| !work.manifest.parts().iter().all(&held);
@@ -123,6 +129,8 @@ mod tests {
         let made = making.body(&manifest).unwrap().unwrap();
         assert_eq!(&*made, b"begun on");
         let (other, _) = of(b"another");
+        assert!(making.is_of(&manifest) && !making.is_of(&other));
+        assert!(!Making::NONE.is_of(&manifest));
         assert_eq!(making.body(&other), None);
         assert_eq!(Making::NONE.body(&manifest), None);
         assert_eq!(making, Making::NONE, "it only spares work");
