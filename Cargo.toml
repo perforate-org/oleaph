@@ -147,6 +147,7 @@ rust-stemmers = "1.2"
 unicode-normalization = "0.1"
 crc32c = "0.6.9"
 blake3 = "1.8.7"
+log = { version = "0.4.35", default-features = false, features = ["kv"] }
 # LZ4 in safe Rust: what a BFT member writes down is packed with it.
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 # Brotli in safe Rust: the parts of an app's body are packed with it.

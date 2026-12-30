@@ -16,7 +16,7 @@ pub(crate) mod group;
 mod lookup;
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -31,6 +31,7 @@ use self::branch::Marked;
 use self::eval::Sight;
 use self::eval::known::{Known, kept};
 use self::facts::Facts;
+use self::facts::afar::{Afar, Side};
 use self::facts::changed::Changes;
 use self::fault::Fault;
 use self::group::wanted::{self, Wanted, last};
@@ -166,6 +167,21 @@ impl<'run, G: Graph> Run<'run, G> {
         let (graph, _) = self.known.parts();
         let facts = self.known.into_facts().for_given(given);
         Self::resumed(graph, facts)
+    }
+
+    /// It, where other parts of the graph told what is known `afar`.
+    pub(crate) fn hearing(self, afar: Arc<Afar>) -> Self {
+        let (graph, _) = self.known.parts();
+        Self::resumed(graph, self.known.into_facts().with_afar(afar))
+    }
+
+    /// Where the edges of each of `sides` lead, of those that few are for the
+    /// rows that want to know it, so many as it says beside each: ascending.
+    pub(crate) async fn ends(
+        &self,
+        sides: &BTreeMap<Side, usize>,
+    ) -> Result<Vec<(Side, Vec<GlobalVertexId>)>, Broken<G::Error>> {
+        lookup::ends(self.known.parts(), sides).await
     }
 
     /// A query of `graph`, which is the system's tables, of which `lore` can

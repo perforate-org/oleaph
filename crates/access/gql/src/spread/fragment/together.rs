@@ -1,8 +1,9 @@
 //! Rows that take a step together come to the same as one by one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
-use std::sync::Mutex;
+use std::iter::once;
+use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -10,13 +11,14 @@ use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, Partitions, Refusal, SharedMemory, Vgp,
 };
 
-use super::{Doubted, Placed, Stage, Standing, Unmoved, Way};
+use super::{Briefing, Doubted, Placed, Stage, Standing, Unmoved, Way};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::layout::Layouts;
 use crate::plan::{Along, Closing, Hop, Landing, Reach, Slot, Step, Taken};
 use crate::row::Row;
 use crate::row::element::Element;
 use crate::run::Run;
+use crate::run::facts::afar::{Afar, MOST_FOR_A_ROW, Side};
 use crate::run::facts::changed::new_vertex;
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::Apart;
@@ -584,4 +586,127 @@ fn what_a_part_does_not_have_of_a_vertex_does_not_stop_its_rows() {
             assert_eq!(sought.len(), looks, "{tells:?} {starts:?}");
         }
     }
+}
+
+/// The edges that lead into `vertex`.
+fn into(vertex: GlobalVertexId) -> Side {
+    Side {
+        vertex,
+        along: Along::In,
+        label: LABEL,
+    }
+}
+
+#[test]
+fn a_hop_leads_only_where_another_part_told_that_a_circle_closes() {
+    let mut near = Near::new(Tells::Sooner);
+    let all = near.many(5, 0);
+    let [there, other] = [THERE; 2].map(|vgp| near.add(vgp));
+    let [first, second, back, left, right] = all[..] else {
+        panic!("there are five")
+    };
+    for (from, to) in [(second, back), (second, left), (second, right)] {
+        near.link(from, to);
+    }
+    near.link(left, first);
+    for (from, to) in [(back, there), (left, other), (right, other)] {
+        near.link(from, to);
+    }
+    let mut afar = Afar::default();
+    afar.add(into(there), 0, vec![back]);
+    // What is at hand is looked at there.
+    afar.add(into(first), 0, vec![right]);
+    let run = Run::new(&near, Layouts::default()).hearing(Arc::new(afar));
+    let steps = circle(Along::Out);
+    let starts = [[there, second], [other, second], [first, second]];
+    let rows = starts.iter().map(|start| Placed::new(0, path(start)));
+    let mut way = Way::new(rows.collect(), Unmoved::Sent);
+    let gone = way.go((run, BTreeSet::new), &steps, usize::MAX);
+    assert!(matches!(gone.now_or_never(), Some(Ok(Stage::Over))));
+    let paths = [
+        [there, second, back],
+        [other, second, left],
+        [other, second, right],
+        [first, second, left],
+    ];
+    let ends = ends(way, &steps).into_iter().map(|(_, row)| row);
+    assert_eq!(ends.collect::<Vec<_>>(), paths.map(|taken| path(&taken)));
+    let sought = std::mem::take(&mut *near.sought.lock().unwrap());
+    let sought: BTreeSet<_> = sought.into_iter().collect();
+    // Only of the one that nothing is known of, one is looked for in vain.
+    let wanted = paths.into_iter().chain([[other, second, back]]);
+    let wanted = wanted.map(|[to, _, from]| Ends::new(from, LABEL, to));
+    assert_eq!(sought, wanted.collect());
+}
+
+/// A vertex with so many edges into it, all from one other.
+fn entered(near: &mut Near, count: usize) -> GlobalVertexId {
+    let [vertex, from] = [HERE; 2].map(|vgp| near.add(vgp));
+    for _ in 0..count {
+        near.link(from, vertex);
+    }
+    vertex
+}
+
+/// What `briefing` tells of `vertices` once these rows came too.
+fn hear(briefing: &mut Briefing, near: &Near, came: &[(Standing, Placed)]) {
+    let run = Run::new(near, Layouts::default());
+    let Ok(()) = briefing.hear(&run, came).now_or_never().unwrap();
+}
+
+#[test]
+fn a_part_tells_of_its_vertices_what_the_rows_that_leave_it_want_to_know() {
+    let mut near = Near::new(Tells::Sooner);
+    let [some, more, past, stays] =
+        [1, MOST_FOR_A_ROW + 1, 1, 1].map(|count| entered(&mut near, count));
+    let there = near.add(THERE);
+    let steps = circle(Along::Out);
+    let leaving = |vertex, step| {
+        let row = path(&[vertex, there]);
+        (Standing::Wanting(THERE), Placed::new(step, row))
+    };
+    let mut briefing = Briefing::of(&steps);
+    let whole = (Standing::Whole, leaving(stays, 0).1);
+    let mut came = vec![
+        leaving(some, 0),
+        leaving(more, 0),
+        leaving(past, 1),
+        leaving(there, 0),
+        whole,
+    ];
+    hear(&mut briefing, &near, &came);
+    let _before = near.told();
+    // What was told is not read again, and one more row is worth more.
+    came.push(leaving(more, 0));
+    hear(&mut briefing, &near, &came);
+    assert_eq!(near.told(), [1]);
+    let told = briefing.into_told();
+    let has = [some, more, past, there, stays].map(|vertex| told.has(&into(vertex)));
+    assert_eq!(has, [true, true, false, false, false]);
+    assert_eq!(told.ends(&into(some)).map(<[_]>::len), Some(1));
+    // It is of use up to the step that wants it, and no longer.
+    let row = path(&[some]);
+    let is_told = |step| !told.worth_telling(once((step, &row)), |_| false).is_empty();
+    assert_eq!([0, 1].map(is_told), [true, false]);
+}
+
+#[test]
+fn a_part_reads_no_more_in_one_go_than_it_should_to_tell_of() {
+    let mut near = Near::new(Tells::Sooner);
+    let [half, rest, one] = [128, 128, 1].map(|count| entered(&mut near, count));
+    let ends = |rows: &[(GlobalVertexId, usize)]| {
+        let sides: BTreeMap<_, _> = rows.iter().map(|(of, rows)| (into(*of), *rows)).collect();
+        let run = Run::new(&near, Layouts::default());
+        let found = run.ends(&sides).now_or_never().unwrap().unwrap();
+        found.into_iter().map(|(side, _)| side).collect::<Vec<_>>()
+    };
+    assert_eq!(ends(&[(half, 2), (rest, 2)]), [half, rest].map(into));
+    assert_eq!(
+        ends(&[(half, 2), (rest, 1), (one, 1)]),
+        [half, one].map(into)
+    );
+    assert_eq!(
+        ends(&[(half, 9), (rest, 9), (one, 9)]),
+        [half, rest].map(into)
+    );
 }
