@@ -4,6 +4,7 @@
 mod taken {
     use std::num::NonZeroU64;
 
+    use oleaph_allowance::Allowance;
     use oleaph_codec::Reader;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Fielded, Gathers as _, Mend, WriteBatch};
@@ -12,8 +13,8 @@ mod taken {
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
     use crate::replica::states::{decode, start};
-    use crate::replica::{Allowance, KeysIn, Ledger, Outline, Slack};
     use crate::replica::{Haul, Load, Owns as _, Spool};
+    use crate::replica::{KeysIn, Ledger, Outline, Slack};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {

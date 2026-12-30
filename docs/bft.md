@@ -54,17 +54,10 @@ decides. If the committee changed meanwhile, the member follows it to the new on
 
 ### Memory
 
-A node keeps the keys of its shards in memory, up to a limit for all its `bft` shards together. Past
-the limit, the shard that takes the most writes keys into files under `<dir>`, and keeps in memory
-those that were written lately. It goes on answering meanwhile. A read or a first write of a key that
-is in a file is slower.
-
-The limit is half of the memory the node may use: that of the machine, or of its container if that
-has less. Set another with `--bft-memory <MiB>`. Members may differ: where a node keeps its keys
-changes no hash and no proof.
-
-The limit counts keys with their values and hashes. The node takes memory for other things too, so
-keep the limit well below what the machine has.
+`bft` shards share the node's [limit for keys in memory](cluster.md#memory) with its `cft` shards.
+Past it, a shard writes keys into files under `<dir>`, and keeps in memory those that were written
+lately. The limit counts their hashes too. Members may differ: where a node keeps its keys changes
+no hash and no proof.
 
 ### Network buffers
 

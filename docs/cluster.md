@@ -95,6 +95,21 @@ nodes or more.
 A replica is copied before the one it replaces goes, and both change places in one step, so a
 shard never counts on fewer votes than before.
 
+## Memory
+
+A node keeps the keys of its shards in memory, up to a limit for all its shards together. Past the
+limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately.
+They come back once they are read again, or all together once there is room for all. The shard goes
+on answering meanwhile.
+
+- A read or a write of a key that is on disk alone is slower.
+- The limit is half of the memory the node may use: that of the machine, or of its container if that
+  has less. Set another with `--memory <MiB>`. Nodes may differ.
+- The limit counts keys with their values. The node takes memory for other things too, such as the
+  graph, and the meta shard stays in memory. Keep the limit well below what the machine has.
+- To keep a range of a `cft` space on disk alone whatever room there is, [move it to
+  pages](commands.md#move-keys).
+
 ## Spaces
 
 A space is a separate set of keys. When you create one, you choose whom to trust with it. A

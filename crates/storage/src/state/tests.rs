@@ -11,8 +11,8 @@ use std::ops::Bound::{self, Excluded, Included, Unbounded};
 use proptest::prelude::*;
 
 use super::{
-    AnyMedium, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Medium, Memory, Noted, Paged,
-    PagedCheckpoint, PagedState, Sure, Versions, View,
+    Adopted, AnyMedium, Budget, Cut, Entry, HistoryLimit, Keeping, KvState, KvStateOn, Layering,
+    Medium, Memory, Noted, Paged, PagedCheckpoint, PagedState, Spans, Sure, Versions, View,
 };
 use super::{History, Record};
 use crate::across::{Deadline, Stamp};
@@ -1558,7 +1558,7 @@ fn a_shared_state_keeps_what_it_held_while_the_other_changes() {
         )
         .sure();
     let mut state: KvStateOn<AnyMedium> = in_memory.into_medium();
-    let shared = state.share().unwrap();
+    let shared = state.share();
     let _changed = state
         .apply(
             Version::new(2),
@@ -1570,7 +1570,10 @@ fn a_shared_state_keeps_what_it_held_while_the_other_changes() {
     assert_eq!(state.get(b"a").unwrap().as_deref(), Some(&b"2"[..]));
     let dir = tempfile::tempdir().unwrap();
     let on_pages: KvStateOn<AnyMedium> = paged(dir.path(), 2).into_medium();
-    assert!(on_pages.share().is_none(), "pages are not shared");
+    assert!(
+        on_pages.share_in_memory().is_none(),
+        "in memory alone, not in pages"
+    );
 }
 
 #[test]
@@ -1583,7 +1586,7 @@ fn a_shared_state_forgets_as_the_other_does() {
     for (version, key) in (1..).zip(["a", "b", "a", "b"]) {
         put(&mut state, version, key);
     }
-    let mut shared = state.share().unwrap();
+    let mut shared = state.share();
     assert!(
         matches!(shared.due, super::medium::Due::Known(_)),
         "which are due is known"
@@ -1602,7 +1605,11 @@ where
 {
     let mut head = Vec::new();
     state.encode_head(&mut head).unwrap();
-    let mut checkpoints = state.checkpoints().unwrap().unwrap();
+    if let Some(refresh) = state.refresh() {
+        let adopted = state.adopt(refresh.run().unwrap()).unwrap();
+        assert_eq!(adopted, Adopted::Taken, "nothing came between");
+    }
+    let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints
         .freeze(head, &oleaph_graph::Partitions::default())
         .unwrap()
@@ -1644,11 +1651,12 @@ fn media_tell_where_they_keep_their_keys() {
         "any, in memory"
     );
     let tree = Paged::open(dir.path()).unwrap();
-    assert_eq!(
-        any(AnyMedium::from(tree)),
-        Keeping::InPages,
-        "any, in strata"
-    );
+    let mut strata = KvStateOn::on(AnyMedium::from(tree), retention(1));
+    assert_eq!(strata.keeping(), Keeping::InPages, "any, in strata");
+    let _step = strata
+        .restrata(Layering::new(&Spans::default(), Budget::STEP))
+        .unwrap();
+    assert_eq!(strata.keeping(), Keeping::InMemory, "told to in memory");
 }
 
 /// Keys on pages, whichever medium holds them, give their checkpoint.
