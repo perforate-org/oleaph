@@ -7,6 +7,8 @@ use oleaph_crypto::Principal;
 use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
+#[path = "apps/committee.rs"]
+mod committee;
 #[path = "apps/disuse.rs"]
 mod disuse;
 
@@ -26,6 +28,7 @@ mod migrations;
 #[path = "apps/rollout.rs"]
 mod rollout;
 
+pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};
 pub(super) use self::migrations::unchanged;
 
@@ -1302,73 +1305,6 @@ fn what_an_app_publishes_reaches_its_websockets_whoever_calls_it() {
     console.after("send");
     assert_eq!(heard(&mut socket), "rang 10", "by a timer's procedure");
     assert!(console.quit().is_empty(), "nothing more");
-}
-
-/// A BFT space installs what the controller its charter names signs,
-/// from outside, and nothing of anyone else.
-/// A node that alone decides the BFT space `ledger`, whose controller
-/// is the client of the first of `clients`: its console, where it answers
-/// HTTP, and its charter.
-pub(super) fn committee_of_one(
-    dir: &std::path::Path,
-    clients: (&std::path::Path, &std::path::Path),
-) -> (Console, String, String) {
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
-    let charter = dir.join("charter");
-    let controller = principal_of(clients.0);
-    std::fs::write(
-        &charter,
-        format!(
-            "shard 40\nspace 7 ledger\ncontroller {controller}\n{}",
-            alone(dir, 40, &listen)
-        ),
-    )
-    .unwrap();
-    let charter = charter.to_str().unwrap().to_owned();
-    let (client_key, stranger_key) = (key_of(clients.0), key_of(clients.1));
-    let args = [
-        "--id",
-        "1",
-        "--listen",
-        &listen,
-        "--client",
-        &client_key,
-        "--client",
-        &stranger_key,
-        "--bft",
-        &charter,
-        "--http",
-        "127.0.0.1:0",
-        "--found",
-    ];
-    let console = Console::start(&args, dir);
-    let calling = console.read(1);
-    let addr = calling
-        .strip_prefix("calling apps over HTTP at http://")
-        .unwrap_or_else(|| panic!("calling: {calling:?}"))
-        .to_owned();
-    (console, addr, charter)
-}
-
-/// Runs `oleaph` once with `command`, joining as the client of `joins`,
-/// on the space `ledger` of `charter`.
-pub(super) fn on_ledger(
-    (command, joins, charter): (&str, &std::path::Path, &str),
-    rest: &[&str],
-) -> (bool, String) {
-    let common = [
-        "--dir",
-        joins.to_str().unwrap(),
-        "--charter",
-        charter,
-        "--space",
-        "ledger",
-    ];
-    once(command, &[common.as_slice(), rest].concat())
 }
 
 /// What `oleaph apps` says once `ledger` installed `file` as `app`.
