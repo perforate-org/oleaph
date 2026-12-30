@@ -1244,8 +1244,13 @@ fn a_key_that_another_sees_to_is_none_of_its_own() {
 
 #[test]
 fn a_table_like_another_is_told_of_after_it_is_there() {
-    let more = |sql: &str| defining(sql).likened().unwrap().more().len();
-    assert_ne!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), 0);
+    let made = defining("CREATE TABLE t (LIKE u INCLUDING ALL)");
+    let more = made.likened().unwrap().more();
+    let [(like, queries)] = more.as_slice() else {
+        panic!("{more:?}");
+    };
+    assert_eq!(*like, "u");
+    assert!(!queries.is_empty(), "{more:?}");
 }
 
 #[test]
