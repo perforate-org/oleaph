@@ -2,6 +2,7 @@
 //! client.
 
 use std::ops::Bound;
+use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger};
@@ -285,6 +286,24 @@ fn an_app_installed_while_its_space_moves_goes_along() {
     assert_eq!(tells(&ann, shop), Ok(counted("12")));
     let kept = ready(Controller::new(&ann).versions(shop, &counter())).unwrap();
     assert_eq!(kept.live(), Digest::component(b"recounts"));
+}
+
+#[test]
+fn an_owner_is_told_which_shard_has_an_app_of_a_space() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = Arc::new(guest(&town, 1));
+    let shop = opens(&ann, "shop").unwrap();
+    installs(&ann, shop, b"counts").unwrap();
+    let holds = || {
+        let kept = ready(Controller::new(&ann).kept(shop, &counter())).unwrap();
+        let shards = kept.into_iter().map(|(shard, _, _)| shard);
+        shards.collect::<Vec<_>>()
+    };
+    assert_eq!(holds(), [EAST]);
+    let moved = ready(steward(&town).lodging().rehouse(&name("shop"), WEST));
+    assert_eq!(moved, Ok(()));
+    assert_eq!(holds(), [WEST]);
 }
 
 #[test]

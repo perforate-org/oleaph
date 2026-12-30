@@ -555,19 +555,7 @@ impl<M: Medium> KvStateOn<M> {
         noted: &mut impl FnMut(Noted<'_>),
     ) -> Result<Outcome, M::Error> {
         if let Install::Within { area, install } = install {
-            let change = |state: &mut Self| {
-                let ended = state.change_apps(version, *install, graph, noted)?;
-                Ok((ended, state.procedures.record()))
-            };
-            let (ended, record) = self.amid(&area, change)?;
-            return match (ended, record) {
-                (aborted @ Outcome::Aborted(_), _) => Ok(aborted),
-                (_, Err(_)) => Ok(Outcome::Aborted(Abort::Full)),
-                (_, Ok(record)) => {
-                    let batch = WriteBatch::new().put(Installed::key(&area), record);
-                    self.write(version, batch, noted)
-                }
-            };
+            return self.change_within(version, (&area, *install), graph, noted);
         }
         if let Install::Erasure(app) = install {
             return self.erase(version, app, noted);
@@ -595,6 +583,43 @@ impl<M: Medium> KvStateOn<M> {
             self.procedures.write_in(&app, format);
         }
         Ok(ended)
+    }
+
+    /// Makes the change `install` says to the apps of `area`, as
+    /// [`Self::change_apps`] does, and keeps the record of them in its keys.
+    ///
+    /// An area says there too which of them are to go on with their data. A
+    /// step that something is in the way of changes nothing but the moment of
+    /// the next.
+    fn change_within(
+        &mut self,
+        version: Version,
+        (area, install): (&Prefix, Install),
+        graph: &mut (dyn Graphing + Send),
+        noted: &mut impl FnMut(Noted<'_>),
+    ) -> Result<Outcome, M::Error> {
+        let (ended, record, begun) = self.amid(area, |state| {
+            let mut waiting = state.procedures.going_on();
+            if let Install::Rewriting(app) = &install {
+                // Its moment came: that is said no more.
+                let _was = waiting.remove(app);
+            }
+            let ended = state.change_apps(version, install, graph, noted)?;
+            let mut going_on = state.procedures.going_on();
+            going_on.retain(|app| !waiting.contains(app));
+            Ok((ended, state.procedures.record(), going_on))
+        })?;
+        let Ok(record) = record else {
+            return Ok(Outcome::Aborted(Abort::Full));
+        };
+        if begun.is_empty() && matches!(ended, Outcome::Aborted(_)) {
+            return Ok(ended);
+        }
+        let next = self.clock.now().next();
+        let batch = begun.iter().fold(WriteBatch::new(), |batch, app| {
+            Timers::of(area).go_on(batch, (app, next))
+        });
+        self.write(version, batch.put(Installed::key(area), record), noted)
     }
 
     /// Makes the change `install` says, as [`Self::change_apps`] does.
@@ -952,14 +977,14 @@ impl<M: Medium> KvStateOn<M> {
             Ok(None) => return self.write(version, WriteBatch::new(), noted),
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         };
-        let Some(call) = turn.call() else {
+        let Some(call) = turn.call(&self.procedures) else {
             turn.done(&mut self.procedures, 0);
             return self.write(version, WriteBatch::new(), noted);
         };
         let (failed, burned) = self.have(&call, version, graph, noted)?;
         match failed {
             None => {
-                match turn.missed(&self.latest(), &call)? {
+                match turn.missed(&self.latest(), &self.procedures)? {
                     None => turn.done(&mut self.procedures, burned),
                     Some(stopped) => self.procedures.faltered(app, 1, stopped),
                 }

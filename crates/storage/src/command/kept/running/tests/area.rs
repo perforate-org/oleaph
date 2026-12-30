@@ -1,24 +1,26 @@
 //! Apps of areas of a shard: each knows its own keys and name, and nothing of
 //! the others.
 
-use oleaph_data::Format;
+use oleaph_data::{Format, unmarked};
 
-use super::apps::{command, install, shop, version};
+use super::apps::{command, install, prepare, shop, version};
 use super::{called, digest, interpreting};
-use crate::across::Deadline;
+use crate::across::{Deadline, Primary, TxnId};
 use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::install::{Debut, Fuel, Install};
 use crate::command::kept::area::Installed;
 use crate::command::kept::area::timers::Timer;
+use crate::command::kept::rewriting::Snag;
 use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::script::{Script, When};
+use crate::command::two_phase::{Decide, Decision};
 use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::outcome::{Abort, Outcome};
-use crate::span::Prefix;
+use crate::span::{Prefix, SpaceId};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -292,35 +294,179 @@ fn a_call_and_a_change_of_an_area_round_trip() {
     assert_eq!(by_digest.clone().within(area), by_digest);
 }
 
-#[test]
-fn an_app_of_an_area_keeps_the_format_of_its_data() {
-    let old = "formats map 6e 1 2\nset n x";
-    let mut state = having("set n x");
-    let [area, _] = areas();
-    let written = |kept_by: &KvState| {
-        let kept = kept_by.installed(&area).unwrap();
-        let (_, editions) = kept.apps().next().unwrap();
-        (editions.live(), editions.writing().format())
-    };
-    let installed = install(&mut state, 2, within(&area, version(old)));
-    assert_eq!(installed, Outcome::Committed(Version::new(2)));
-    let next = Digest::component(old.as_bytes());
-    assert_eq!(written(&state), (next, Format::FIRST));
-    let with = |digest| {
-        let app = shop();
-        within(&area, Install::Format { app, with: digest })
-    };
-    let told = install(&mut state, 3, with(next));
-    assert_eq!(told, Outcome::Committed(Version::new(3)));
-    assert_eq!(written(&state), (next, Format::FIRST), "it stays");
-    // One that cannot write that any more does not come, even if that is meant.
-    let anew = "formats map 6e 1 2!\nset n x";
-    let leaving = Install::of((shop(), anew.into()), Debut::Leaving(Format::FIRST));
-    for (at, one) in (4..).zip([version(anew), leaving]) {
-        let refused = install(&mut state, at, within(&area, one));
-        assert_eq!(refused, Outcome::Aborted(Abort::Outdated(Format::FIRST)));
+/// A version whose map of the keys that begin with `n` changed once.
+const NEW: &str = "formats map 6e 1 2\nset n x";
+
+/// Has the apps of `area` do `install`, which applies.
+fn done(state: &mut KvState, version: u64, (area, change): (&Prefix, Install)) {
+    let ended = install(state, version, within(area, change));
+    assert_eq!(ended, Outcome::Committed(Version::new(version)));
+}
+
+/// That `shop` writes the newest format that it and the one of `body` know.
+fn format_with(body: &str) -> Install {
+    let digest = Digest::component(body.as_bytes());
+    Install::Format {
+        app: shop(),
+        with: digest,
     }
-    assert_eq!(written(&state), (next, Format::FIRST));
+}
+
+/// `entries` of `shop`, of both areas and of the shard itself.
+fn entries(entries: &[(&str, &str)]) -> Command {
+    let each = entries.iter().flat_map(|(key, value)| {
+        let own = format!("app/shop/{key}");
+        ["", "a/", "b/"].map(|area| (format!("{area}{own}"), (*value).to_owned()))
+    });
+    Command::Kv(each.fold(WriteBatch::new(), |batch, (key, value)| {
+        batch.put(key, value)
+    }))
+}
+
+/// Two areas whose `shop` keeps `kept`, by a version that knows of no change,
+/// with `body` next in the first, by the version 4.
+fn changing(kept: &[(&str, &str)], body: &str) -> KvState {
+    interpreting();
+    let mut state = KvState::default();
+    let put = command(&mut state, 1, entries(kept));
+    assert_eq!(put, Outcome::Committed(Version::new(1)));
+    for (at, area) in (2..).zip(&areas()) {
+        done(&mut state, at, (area, version("echo")));
+    }
+    done(&mut state, 4, (&areas()[0], version(body)));
+    state
+}
+
+/// The format of the value of `key`, one of the shard's, and the value.
+fn value(state: &KvState, key: &str) -> (u32, String) {
+    let kept = state.get(key.as_bytes()).unwrap().unwrap();
+    let (format, value) = unmarked(&kept).unwrap();
+    (format.get(), String::from_utf8(value.to_vec()).unwrap())
+}
+
+/// The moments at which the first area goes on with the data of its apps.
+fn moments(state: &KvState) -> Vec<Deadline> {
+    let timers = state.timers(&areas()[0], 9).unwrap();
+    timers.iter().map(Timer::due).collect()
+}
+
+/// Takes the first timer of the first area off, and applies its command: what
+/// it came to.
+fn fire(state: &mut KvState, version: u64) -> Outcome {
+    let [area, _] = areas();
+    let timer = state.timers(&area, 1).unwrap().remove(0);
+    let gone = WriteBatch::new().delete(timer.key().to_vec());
+    let _gone = command(state, version, Command::Kv(gone));
+    let step = timer.into_command().unwrap();
+    assert_eq!(step.place(), Some(&area));
+    command(state, version.saturating_add(1), step)
+}
+
+#[test]
+fn an_app_of_an_area_rewrites_its_data_step_by_step() {
+    let names: Vec<String> = (0..20).map(|at| format!("n{at:02}")).collect();
+    let mut kept: Vec<_> = names.iter().map(|name| (name.as_str(), "v")).collect();
+    kept.push(("m", "other"));
+    let body = "formats map 6e 1 2\nformats once 2\nonce 2 set did it";
+    let mut state = changing(&kept, body);
+    let [area, _] = areas();
+    let left = |state: &KvState| {
+        let kept = state.installed(&area).unwrap();
+        kept.rewriting(&shop()).is_some()
+    };
+    assert!(!left(&state) && moments(&state).is_empty(), "nothing yet");
+    done(&mut state, 5, (&area, format_with(body)));
+    assert!(left(&state));
+    assert_eq!(
+        moments(&state),
+        [Deadline::ZERO.next()],
+        "at the next moment"
+    );
+    done(&mut state, 6, (&area, format_with(body)));
+    assert_eq!(moments(&state).len(), 1, "it is to go on once");
+
+    assert_eq!(fire(&mut state, 7), Outcome::Committed(Version::new(8)));
+    let did = area.key(&[b"app/shop/".as_slice(), &group::key(b"did", b"")].concat());
+    assert_eq!(state.get(&did).unwrap().as_deref(), Some(b"it".as_slice()));
+    assert_eq!(
+        value(&state, "a/app/shop/n00").0,
+        1,
+        "what is done once first"
+    );
+    assert_eq!(fire(&mut state, 9), Outcome::Committed(Version::new(10)));
+    let ends = |state: &KvState| ["n00", "n19"].map(|n| value(state, &format!("a/app/shop/{n}")).0);
+    assert_eq!(ends(&state), [2, 1], "some at a time");
+    assert_eq!(fire(&mut state, 11), Outcome::Committed(Version::new(12)));
+    assert_eq!(ends(&state), [2, 2]);
+    assert!(
+        !left(&state) && moments(&state).is_empty(),
+        "nothing is left"
+    );
+
+    assert_eq!(value(&state, "a/app/shop/n07"), (2, "v+".to_owned()));
+    assert_eq!(value(&state, "a/app/shop/m"), (1, "other".to_owned()));
+    for other in ["b/", ""] {
+        let key = format!("{other}app/shop/n07");
+        assert_eq!(value(&state, &key), (1, "v".to_owned()), "{key}");
+    }
+}
+
+#[test]
+fn an_app_of_an_area_goes_on_past_what_was_in_its_way() {
+    let mut state = changing(&[("n1", "v")], NEW);
+    let [area, _] = areas();
+    done(&mut state, 5, (&area, format_with(NEW)));
+    let put = WriteBatch::new().put("a/app/shop/n1", "w");
+    let prepared = prepare(&mut state, 6, put, None);
+    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert_eq!(fire(&mut state, 7), Outcome::Committed(Version::new(8)));
+    assert_eq!(
+        value(&state, "a/app/shop/n1").0,
+        1,
+        "a transaction holds it"
+    );
+    assert_eq!(moments(&state).len(), 1, "it tries again");
+    let primary = Primary::new(SpaceId::DEFAULT, "a/app/shop/n1");
+    let expires = Deadline::from_millis(100);
+    let decide = Decide::new(TxnId::new(6), primary, expires, Decision::Abort);
+    let _decided = command(&mut state, 9, Command::Decide(decide));
+    assert_eq!(fire(&mut state, 10), Outcome::Committed(Version::new(11)));
+    assert_eq!(value(&state, "a/app/shop/n1").0, 2);
+    assert!(moments(&state).is_empty());
+}
+
+#[test]
+fn an_app_of_an_area_that_stopped_goes_on_with_another_version() {
+    let mut state = changing(&[("n1", "stuck")], NEW);
+    let [area, _] = areas();
+    done(&mut state, 5, (&area, format_with(NEW)));
+    assert_eq!(fire(&mut state, 6), Outcome::Committed(Version::new(7)));
+    let at = state.installed(&area).unwrap();
+    let stopped = at.rewriting(&shop()).unwrap().stopped().unwrap();
+    assert_eq!(stopped.at(), &Snag::Value(b"app/shop/n1".to_vec()));
+    assert!(moments(&state).is_empty(), "it does not try for ever");
+    let better = [NEW, "\necho"].concat();
+    done(&mut state, 8, (&area, version(&better)));
+    assert_eq!(moments(&state).len(), 1);
+
+    done(&mut state, 9, (&area, Install::Removal(shop())));
+    let ended = fire(&mut state, 10);
+    assert_eq!(ended, Outcome::Aborted(Abort::Uninstalled));
+    assert!(moments(&state).is_empty(), "nor for one that is gone");
+}
+
+#[test]
+fn an_app_of_an_area_leaves_a_format_if_that_is_meant() {
+    let mut state = changing(&[("n1", "v")], "echo");
+    let [area, _] = areas();
+    let anew = "formats map 6e 1 2!\nset n x";
+    let refused = install(&mut state, 5, within(&area, version(anew)));
+    assert_eq!(refused, Outcome::Aborted(Abort::Parting(Format::FIRST)));
+    let leaving = Install::of((shop(), anew.into()), Debut::Leaving(Format::FIRST));
+    done(&mut state, 6, (&area, leaving));
+    assert_eq!(moments(&state).len(), 1);
+    let _step = fire(&mut state, 7);
+    assert_eq!(value(&state, "a/app/shop/n1"), (2, "v+".to_owned()));
 }
 
 #[test]
@@ -353,7 +499,9 @@ fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
     assert_eq!(state.outbox().count(), 0, "the shard keeps none itself");
     assert_eq!(state.timers(&other, 9), Ok(Vec::new()));
 
-    let call = timer.clone().into_call().unwrap();
+    let Some(Command::Call(call)) = timer.clone().into_command() else {
+        panic!("a call");
+    };
     assert_eq!(call.place(), Some(&area));
     assert_eq!(call.app_name(), Some(&shop()));
     assert_eq!(call.procedure_name(), Some(b"rang".as_slice()));
@@ -370,7 +518,7 @@ fn a_timer_of_an_area_is_a_key_of_it_until_it_fires() {
         .put("a/app.timers/x", "");
     let _put = command(&mut state, 3, Command::Kv(garbled));
     let timers = state.timers(&area, 9).unwrap();
-    let calls: Vec<_> = timers.into_iter().map(Timer::into_call).collect();
+    let calls: Vec<_> = timers.into_iter().map(Timer::into_command).collect();
     assert_eq!(calls, [None], "nothing to call, and what is no timer");
 }
 

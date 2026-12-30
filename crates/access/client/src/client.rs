@@ -1680,6 +1680,11 @@ fn replicas(
 }
 
 impl<R: Reach, T: Time> Shards for Client<R, T> {
+    #[cfg(feature = "bft")]
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        self.housed(shard).map_or(shard, |(home, _)| home.shard())
+    }
+
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).id())

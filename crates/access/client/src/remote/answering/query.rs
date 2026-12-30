@@ -225,19 +225,22 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
 }
 
 /// The versions of `app` that `kv` keeps, one of those of `area` or of the
-/// shard's own, and what a call of one may use; `None` when none is installed.
+/// shard's own, what a call of one may use, and what the shard has left of a
+/// change of its data; `None` when none is installed.
 fn kept<M: Medium>(
     kv: &KvStateOn<M>,
     area: Option<&Prefix>,
     app: &AppName,
-) -> Result<Option<(Editions, Allowance)>, M::Error> {
+) -> Result<Option<(Editions, Allowance, Left)>, M::Error> {
     let Some(area) = area else {
         let kept = kv.apps().find(|(name, _)| *name == app);
-        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance())));
+        let left = Left::of(kv.rewriting(app));
+        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance(), left)));
     };
     let installed = kv.installed(area)?;
     let kept = installed.apps().find(|(name, _)| *name == app);
-    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance())))
+    let left = Left::of(installed.rewriting(app));
+    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance(), left)))
 }
 
 /// The answer of `replica` to how the version `shown` of an app of `area`, or
@@ -246,7 +249,7 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
     let installed = replica
         .read(|state| {
             kept(state.kv(), area, shown.app()).map(|kept| {
-                let (kept, most) = kept?;
+                let (kept, most, _) = kept?;
                 let digest = kept.shown(shown.edition())?;
                 Some((digest, oleaph_storage::module(digest), most))
             })
@@ -266,16 +269,14 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
 }
 
 /// The answer of `replica` to which versions of `app`, one of `area` or of its
-/// shard's own, that keeps, and what it has left of a change of its data: the
-/// data of an area's app keeps its format.
+/// shard's own, that keeps, and what it has left of a change of its data.
 pub(crate) async fn editions(
     replica: &impl Replicated,
     area: Option<&Prefix>,
     app: AppName,
 ) -> Reply {
     let kept = replica.read(|state| {
-        let left = area.map_or_else(|| Left::of(state.kv(), &app), |_| Left::Nothing);
-        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, _)| (editions, left)))
+        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, _, left)| (editions, left)))
     });
     told(kept.await.map(|kept| {
         kept.map(|kept| {

@@ -45,6 +45,11 @@ fn escaped(key: &[u8]) -> String {
     })
 }
 
+/// The key of how long `name` waits, as a part of a URL.
+pub(crate) fn waits_of(name: &str) -> String {
+    escaped(&Map::<String, u64>::named("waits").key(&name.to_owned()))
+}
+
 /// What `migrations` tells of the shop.
 fn told(console: &mut Console) -> String {
     let first = console.ask("migrations default shop", 1);
@@ -107,7 +112,7 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
         (addr, "GET", echo),
         "HTTP/1.1 200 ",
     ));
-    let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
+    let ann = waits_of("ann");
     let order = escaped(&Map::<u64, String>::named("orders").key(&7));
     let set = |key: &str, value: &str| {
         let path = format!("/default/shop/set-get?key={key}");
@@ -189,7 +194,7 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
     };
     let old = unchanged(dir.path());
     installs(&old);
-    let ann = escaped(&Map::<String, u64>::named("waits").key(&"ann".to_owned()));
+    let ann = waits_of("ann");
     let order = escaped(&Map::<u64, String>::named("orders").key(&7));
     let puts = |key: &str, value: &str| {
         let target = format!("/ledger/shop/set-get?key={key}");

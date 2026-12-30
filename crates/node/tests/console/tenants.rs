@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use super::apps::{GUEST, WEB_GUEST, http, http_signed};
+use super::apps::{GUEST, WEB_GUEST, edition_of, http, http_signed, unchanged, waits_of};
 use super::archive::{rewind, shard_past, tells};
 use super::{
     Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
@@ -444,6 +444,51 @@ fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &st
     let (done, told) = once("apps", &args);
     let installed = format!("ok: {name}'s shards installed it: version ");
     assert!(done && told.starts_with(&installed), "{told}");
+}
+
+//= docs/shared-shards.md#run-apps
+//# [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces.
+#[test]
+fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let old = unchanged(node.path());
+    installs(ann.path(), &charters, ("shop", "till", &old));
+    let key = waits_of("ann");
+    let post = |target: &str, body: &str| http(&addr, "POST", target, body);
+    let put = post(&format!("/shop/till/set-get?key={key}"), "3");
+    assert!(put.ends_with("\r\n\r\n3"), "{put}");
+
+    // The next keeps milliseconds in place of seconds.
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let apps = |words: &[&str]| {
+        let args = [&["--space", "shop"], words].concat();
+        let args = joins(ann.path(), &charters, &args);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        once("apps", &args)
+    };
+    let mut told = String::new();
+    let is_done = console.rounds_within("errand", BRINGS, |_| {
+        told = apps(&["migrations", "till"]).1;
+        told.contains("s91 done")
+    });
+    assert!(is_done, "{told}");
+    let twice = post("/shop/till/wait-twice?arg=ann", "");
+    assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
+
+    let first = edition_of(&old).to_string();
+    let (done, said) = apps(&["switch", "till", &first]);
+    assert!(done, "{said}");
+    let sum = post(&format!("/shop/till/add?key={key}&arg=0&arg="), "");
+    assert!(sum.ends_with("\r\n\r\n6"), "{sum}");
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 /// Has the till of the shop, at `addr`, set a timer that is long due, and waits

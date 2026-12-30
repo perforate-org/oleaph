@@ -235,7 +235,7 @@ impl<'shards, S: Shards> Controller<'shards, S> {
             let call = Call::Editions(app.clone());
             let reply = direct.call(shard.id(), call).await?;
             if let Reply::Editions(editions, left) = reply {
-                kept.push((shard.id(), *editions, left));
+                kept.push((self.shards.known_as(shard.id()), *editions, left));
             } else if !matches!(reply, Reply::Refused(Abort::Uninstalled)) {
                 return Err(Error::of(reply));
             }

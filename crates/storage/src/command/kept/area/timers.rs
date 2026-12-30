@@ -7,13 +7,20 @@
 //! moments, so the first of them is the next to fire.
 //!
 //! Applying a command fires none: whoever applies the shard's commands looks
-//! for those that are due, removes the key of each and makes its call.
+//! for those that are due, removes the key of each and applies its command.
+//!
+//! An app whose data changes its format has one too while values are left to
+//! write again, which no app set: its key names the app, and holds nothing.
+//! What it has the shard do sets the next, so the shard does it bit by bit.
 
 use oleaph_codec::Reader;
 use oleaph_cow::Id as _;
 
 use crate::across::Deadline;
+use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::call::Call;
+use crate::command::install::Install;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::txn::WriteBatch;
 use crate::group;
@@ -21,13 +28,14 @@ use crate::outcome::Abort;
 use crate::span::{End, Prefix};
 use crate::version::Version;
 
-/// A timer that an app of an area set.
+/// A timer that an app of an area set, or that has the shard go on with the
+/// data of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timer {
     key: Vec<u8>,
     due: Deadline,
     length: usize,
-    call: Option<Call>,
+    command: Option<Command>,
 }
 
 impl Timer {
@@ -36,14 +44,20 @@ impl Timer {
     pub(crate) fn read(area: &Prefix, (key, value): (&[u8], &[u8])) -> Option<Self> {
         let named = area.strip(key)?.strip_prefix(group::TIMERS)?;
         let (due, id) = named.split_first_chunk()?;
-        let id = OutcallId::of(id)?;
-        let sent = Sent::decode(&mut Reader::new(value)).ok();
-        let call = |timer| Call::handed(&Outcalled::fired(id), timer).within(area.clone());
+        let command = if value.is_empty() {
+            let app = std::str::from_utf8(id).ok()?.parse().ok()?;
+            Command::Install(Install::Rewriting(app)).under(area)
+        } else {
+            let id = OutcallId::of(id)?;
+            let sent = Sent::decode(&mut Reader::new(value)).ok();
+            let call = |timer| Call::handed(&Outcalled::fired(id), timer).within(area.clone());
+            sent.map(call).map(Command::Call)
+        };
         Some(Self {
             key: key.to_vec(),
             due: Deadline::from_nanos(u64::from_be_bytes(*due)),
             length: value.len(),
-            call: sent.map(call),
+            command,
         })
     }
 
@@ -72,11 +86,12 @@ impl Timer {
         self.length
     }
 
-    /// The call of its handler, the shard's own; `None` where what the key
-    /// holds is garbled, as no shard writes it.
+    /// What it has the shard do: the call of its handler, the shard's own, or
+    /// to go on with the data of an app. `None` where what the key holds is
+    /// garbled, as no shard writes it.
     #[must_use]
-    pub fn into_call(self) -> Option<Call> {
-        self.call
+    pub fn into_command(self) -> Option<Command> {
+        self.command
     }
 }
 
@@ -95,6 +110,13 @@ impl<'a> Timers<'a> {
         let first = self.0.key(group::TIMERS);
         let end = End::past_prefix(&first);
         (first, end)
+    }
+
+    /// `writes`, which also has the shard go on with the data of `app` at `due`.
+    pub(crate) fn go_on(self, writes: WriteBatch, (app, due): (&AppName, Deadline)) -> WriteBatch {
+        let due = due.nanos().to_be_bytes();
+        let own = [group::TIMERS, due.as_slice(), app.as_str().as_bytes()].concat();
+        writes.put(self.0.key(&own), [])
     }
 
     /// The key of the one due at `due` that `id` names.

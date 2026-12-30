@@ -23,6 +23,7 @@ pub(crate) mod shadow;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::btree_map::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -509,10 +510,7 @@ impl Procedures {
         let rewriting = self.rewritings.of(&app).cloned();
         self.install(install);
         let setup = self.setups.call(&app);
-        let setup = match &self.area {
-            Some(area) => setup.within(area.clone()),
-            None => setup,
-        };
+        let setup = self.own(setup);
         (Begun::new(app, before, rewriting), setup)
     }
 
@@ -601,6 +599,13 @@ impl Procedures {
     /// The same of every app that has some, in name order.
     pub(crate) fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
         self.rewritings.iter()
+    }
+
+    /// The apps with values left that did not stop at one.
+    pub(crate) fn going_on(&self) -> BTreeSet<AppName> {
+        let left = self.rewritings();
+        let left = left.filter(|(_, rewriting)| rewriting.stopped().is_none());
+        left.map(|(app, _)| app.clone()).collect()
     }
 
     /// The values of `app` in `span` are in the format it writes, after calls
@@ -1144,11 +1149,32 @@ impl Procedures {
         }
     }
 
+    /// The key these apps know that the shard holds under `key`, if that is
+    /// one.
+    pub(crate) fn known<'key>(&self, key: &'key [u8]) -> Option<&'key [u8]> {
+        self.area.as_ref().map_or(Some(key), |area| area.strip(key))
+    }
+
+    /// The keys the shard holds those of `span` under, keys these apps know.
+    pub(crate) fn placed(&self, span: &Span) -> Option<Span> {
+        match &self.area {
+            Some(area) => area.span(span),
+            None => Some(span.clone()),
+        }
+    }
+
+    /// `call`, which the shard makes of one of these apps.
+    pub(crate) fn own(&self, call: Call) -> Call {
+        match &self.area {
+            Some(area) => call.within(area.clone()),
+            None => call,
+        }
+    }
+
     /// Whether only the app that `key` is of writes it, or the shard: it lies
     /// in the area of one installed, or says what is, or that one is set up.
     pub(super) fn keeps(&self, key: &[u8]) -> bool {
-        let known = self.area.as_ref().map_or(Some(key), |area| area.strip(key));
-        known.is_some_and(|own| {
+        self.known(key).is_some_and(|own| {
             let is_shards = self.area.is_some() && group::is_of_all_apps(own);
             let owner = || AppName::owning(own);
             is_shards

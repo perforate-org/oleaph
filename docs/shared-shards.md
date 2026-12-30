@@ -79,8 +79,9 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   paid for waits until it may run.
 - Messages to other apps, calling out over HTTP and publishing do not work yet. What an app prints is
   kept in no log yet.
-- [Migrations](apps.md#change-the-data-an-app-keeps) do not run yet. An app goes on writing the format
-  that its data has, and a version that cannot write it is refused.
+- [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
+  members rewrite the data of an app that changed its format bit by bit, and each step costs what a
+  call does. A step waits like a timer. A space that moves meanwhile goes on where it was.
 - `fuel`, `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names

@@ -104,7 +104,7 @@ impl Appointment {
             None => (due, None),
             Some(timer) => {
                 let (key, length) = (timer.key().to_vec(), timer.length());
-                let call = timer.into_call().map(Command::Call);
+                let call = timer.into_command();
                 let admitted = match &call {
                     Some(call) => ledger.admit(call, length)?,
                     None => Ok(()),

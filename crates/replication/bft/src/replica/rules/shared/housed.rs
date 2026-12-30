@@ -21,6 +21,7 @@ use crate::replica::rules::makeup::Makeup;
 use crate::replica::{Grounds, Ledger, Settled};
 use crate::view::Time;
 
+mod rewriting;
 mod timers;
 
 const SHOP: Tenant = Tenant::new(7);

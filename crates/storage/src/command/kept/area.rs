@@ -19,6 +19,7 @@ pub(crate) mod timers;
 use oleaph_codec::Reader;
 
 use super::Procedures;
+use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::command::install::{Allowance, Editions, Fuel, Install};
@@ -66,6 +67,12 @@ impl Installed {
     /// Each app, with the versions of it kept, in name order.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.0.apps()
+    }
+
+    /// The values that `app` has in a format of before, as far as is known.
+    #[must_use]
+    pub fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {
+        self.0.rewriting(app)
     }
 
     /// The digest of the body of each version kept.
