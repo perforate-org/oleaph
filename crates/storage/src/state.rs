@@ -40,8 +40,9 @@ pub use self::medium::{
     AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange, Footprint,
     Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping, KeyLeaf, Keys,
     Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging, Older, Paged,
-    PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Shelf, Shelved, Shelving,
-    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions, Written,
+    PagedCheckpoint, PagedError, PagedRange, Past, Record, Restrata, Room, Settled, Shelf, Shelved,
+    Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Unshown, Versions,
+    Written,
 };
 use self::medium::{Due, Forgetting};
 pub use self::parcel::Export;
@@ -1819,6 +1820,29 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         self.keys.checkpoints()
+    }
+
+    /// Has the store the keys are kept in, if they are kept in one, hold at
+    /// most `most` more of those that changed as they are now; see
+    /// [`Medium::settle`].
+    ///
+    /// # Errors
+    ///
+    /// When the medium fails to keep a key in the store.
+    pub fn settle_keys(&mut self, most: Budget) -> Result<Settled, M::Error>
+    where
+        M: Medium,
+    {
+        self.keys.settle(most)
+    }
+
+    /// How many bytes of keys it holds in memory, as [`Footprint`] counts
+    /// them.
+    pub fn in_memory(&self) -> u64
+    where
+        M: Stratified,
+    {
+        self.keys.in_memory()
     }
 
     /// Moves keys a step towards where `layering` says they go; see

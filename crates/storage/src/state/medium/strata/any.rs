@@ -9,9 +9,10 @@ use oleaph_cow::Packed;
 use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
-use super::{Layering, Restrata, Strata, StrataRange, Stratified};
+use super::{Budget, Layering, Restrata, Strata, StrataRange, Stratified};
 use crate::state::medium::{
-    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Sure as _, Swept,
+    Checkpoints, Depth, Keeping, Keys, Laid, Medium, Memory, MemoryRange, Record, Settled,
+    Sure as _, Swept,
 };
 use crate::state::{Footprint, History, Paged, PagedError, Version, Versions};
 
@@ -270,6 +271,13 @@ impl Medium for AnyMedium {
         }
     }
 
+    fn settle(&mut self, most: Budget) -> Result<Settled, PagedError> {
+        match self {
+            Self::Memory(memory) => Ok(memory.settle(most).sure()),
+            Self::Strata(strata) => strata.settle(most),
+        }
+    }
+
     fn checkpointed(&self) -> Option<&[u8]> {
         match self {
             Self::Memory(memory) => memory.checkpointed(),
@@ -293,10 +301,11 @@ impl Medium for AnyMedium {
 }
 
 impl Stratified for AnyMedium {
-    /// In memory, nothing moves until some keys go into pages; then the
-    /// keys move over the pages `layering` was given, all of them at
-    /// first, or nothing does when it was given none:
-    /// [`Restrata::Unpaged`].
+    /// In memory, nothing moves until the keys are to have pages: until
+    /// some go there, or they are too many for their room or to be
+    /// written whole with each snapshot. Then they lie over the pages
+    /// `layering` was given, all of them in memory at first, or stay as
+    /// they are when it was given none: [`Restrata::Unpaged`].
     fn restrata(
         &mut self,
         mut layering: Layering<'_>,
@@ -305,7 +314,7 @@ impl Stratified for AnyMedium {
         match self {
             Self::Strata(strata) => strata.restrata(layering, newest),
             Self::Memory(memory) => {
-                if layering.paged().is_empty() {
+                if !layering.wants_pages(memory.bytes()) {
                     return Ok(Restrata::Settled);
                 }
                 let Some(pages) = layering.take_pages() else {
@@ -315,6 +324,13 @@ impl Stratified for AnyMedium {
                 *self = Self::Strata(Box::new(Strata::over(pages, memory)));
                 Ok(Restrata::Going)
             }
+        }
+    }
+
+    fn in_memory(&self) -> u64 {
+        match self {
+            Self::Memory(memory) => memory.bytes(),
+            Self::Strata(strata) => strata.in_memory(),
         }
     }
 }

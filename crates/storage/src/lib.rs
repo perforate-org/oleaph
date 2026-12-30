@@ -128,8 +128,8 @@ pub use state::{
     Freezing, Gathered, Gathering, Gathers, Held, History, Housing, Keeping, KeyLeaf, Keys,
     KvState, KvStateOn, Laid, Lanes, Layering, Lock, Medium, Memory, MemoryRange, Mend, Merged,
     Merging, Moving, Noted, Notes, Older, Paged, PagedCheckpoint, PagedError, PagedRange,
-    PagedState, Past, Record, Restrata, Shelf, Shelved, Shelving, Sought, Stage, Standing,
-    StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trials, Tried, Uncut,
-    Unshown, Versions, View, Written,
+    PagedState, Past, Record, Restrata, Room, Settled, Shelf, Shelved, Shelving, Sought, Stage,
+    Standing, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trials,
+    Tried, Uncut, Unshown, Versions, View, Written,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

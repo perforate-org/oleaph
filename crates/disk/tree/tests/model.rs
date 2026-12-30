@@ -281,6 +281,11 @@ proptest! {
                             .collect()
                     };
                     prop_assert_eq!(read, want.as_slice());
+                    let tally = tree.tally_between(as_ref(&from), as_ref(&to)).unwrap();
+                    let live = want.iter().filter(|(key, _)| !dead.contains(key)).count();
+                    let counts = (want.len().try_into().unwrap(), live.try_into().unwrap());
+                    let held = want.iter().map(|(key, value)| entry_len(key, value)).sum();
+                    prop_assert_eq!(tally, Tally::new(counts, held), "{:?}..{:?}", from, to);
                     if !crossed {
                         live_as_the_map(&tree, (&from, &to), &want, &dead)?;
                     }
