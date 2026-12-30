@@ -35,6 +35,14 @@ target = "docs/app-data.md#set"
 quote = "each post has a set of its own"
 
 [[spec]]
+target = "docs/app-data.md#limit"
+quote = "It never lets more than `times` through in any stretch of `per`"
+
+[[spec]]
+target = "docs/app-data.md#limit"
+quote = "A take that is refused writes nothing and counts for nothing."
+
+[[spec]]
 target = "docs/app-data.md#a-type-of-your-own"
 quote = "Two types never share a key, whatever they are called."
 

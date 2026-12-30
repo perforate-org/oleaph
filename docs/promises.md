@@ -19,7 +19,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Everything a call writes applies together, or not at all when it fails. | Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
-| both lay it out in the same bytes | Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
+| both lay it out in the same bytes | Test: [`takes_lie_as_the_js_sdk_lays_them_out`](../crates/procedures/guest/src/kept/limit/tests.rs); Test: [`a_scope_lies_as_the_js_sdk_lays_it_out`](../crates/procedures/guest/src/kept/scope/tests.rs); Test: [`a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out`](../crates/procedures/wasm/src/tests.rs) |
 | A map is sorted by its keys, so it also gives its two ends and clears a part of itself | Test: [`a_map_does_what_a_sorted_map_does`](../crates/procedures/guest/src/testing/tests.rs); Test: [`a_map_gives_its_ends_and_removes_a_range`](../crates/procedures/wasm/src/tests.rs); Test: [`a_map_gives_its_ends_and_deletes_a_range`](../crates/procedures/wasm/tests/js.rs) |
 | `getMany` and `putMany` do in one step what `get` and `put` would do once for each entry. | Test: [`many_entries_are_put_and_got_at_once`](../crates/procedures/wasm/tests/js.rs) |
 | For a thousand entries they take about half the time | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
@@ -29,6 +29,8 @@ below are covered so far.
 | It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds | Test: [`a_journal_keeps_as_many_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs); Test: [`a_journal_keeps_each_as_long_as_it_is_told`](../crates/procedures/guest/src/kept/records/tests.rs) |
 | `appendMany` (`extend` in Rust) is much faster than `append` for each. | **Nothing yet.** It was measured by hand, and no benchmark that runs again does. |
 | Values leave in the order they came. | Test: [`a_queue_gives_back_in_order`](../crates/procedures/guest/src/kept/records/tests.rs) |
+| It never lets more than `times` through in any stretch of `per` | Test: [`no_stretch_of_time_has_more`](../crates/procedures/guest/src/kept/limit/tests.rs) |
+| A take that is refused writes nothing and counts for nothing. | Test: [`a_take_is_let_through_again_once_it_is_old_enough`](../crates/procedures/guest/src/kept/limit/tests.rs) |
 | read and written at any byte | Test: [`what_is_written_is_read_across_pages`](../crates/procedures/guest/src/kept/volume/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/src/tests.rs); Test: [`a_volume_is_read_and_written_at_any_byte`](../crates/procedures/wasm/tests/js.rs) |
 | A read or a write past the end fails | Test: [`nothing_is_read_or_written_out_of_bounds`](../crates/procedures/guest/src/kept/volume/tests.rs) |
 | A page of zeros takes no space. | Test: [`a_page_keeps_no_zeros_it_ends_in`](../crates/procedures/guest/src/kept/volume/tests.rs) |
@@ -108,6 +110,17 @@ below are covered so far.
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
+| `oleaph logs` asks all of them, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
+| `--follow` goes on with what comes. | Test: [`what_comes_later_is_shown_once`](../crates/node/src/client/watch/said.rs) |
+| `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls. | Test: [`lines_are_found_by_level_and_text`](../crates/disk/logs/src/query.rs); Test: [`lines_of_json_are_found_by_their_fields`](../crates/disk/logs/src/query.rs) |
+| An answer over HTTP tells the number of its request in the header `oleaph-request` | Test: [`an_answer_tells_the_number_that_the_call_was_given`](../crates/access/http/src/tests/numbered.rs) |
+| `--request <number>` shows what was logged for it. | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs) |
+| in a `bft` space on every member: `on n1,n2,n3,n4` | Test: [`a_call_that_ran_on_several_nodes_is_shown_once`](../crates/node/src/client/watch/said.rs) |
+| A node keeps the logs of an app for 7 days | Test: [`files_too_old_are_removed_as_it_opens`](../crates/disk/logs/src/writer.rs) |
+| A call that printed nothing and succeeded within a second leaves nothing. | Test: [`what_went_well_and_said_nothing_is_quiet`](../crates/disk/logs/src/entry.rs) |
+| The query of a URL is never kept | Test: [`a_request_leaves_its_path_without_its_query`](../crates/storage/tests/logged.rs) |
+| A call keeps its first and last 128 lines | Test: [`the_beginning_and_the_end_are_kept_of_many_lines`](../crates/disk/logs/src/lines.rs) |
+| `oleaph logs` says how many | Test: [`what_was_not_kept_is_counted`](../crates/disk/logs/src/writer.rs) |
 | Whoever visits sees a `500`; the reason is the operator's alone. | Test: [`an_operator_reads_why_an_app_failed_and_how_long_its_pages_took`](../crates/node/tests/console/apps.rs) |
 | the app then sees who made it. Without one, the caller is nobody. | Test: [`a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one`](../crates/access/http/src/tests.rs) |
 | Every member checks the signature and derives the call from the request, so the node in between can change neither the caller nor what was asked. | Test: [`a_call_is_whose_signed_request_it_carries_whoever_hands_it_over`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
