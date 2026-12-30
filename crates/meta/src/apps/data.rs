@@ -33,7 +33,8 @@ use oleaph_consensus::Transaction;
 use oleaph_data::{Format, Formats};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{
-    AppName, Digest, Edition, Editions, KvStateOn, Medium, Spans, Start, WriteBatch, Writing,
+    Abort, AppName, Debut, Digest, Edition, Editions, KvStateOn, Medium, Spans, Start, WriteBatch,
+    Writing,
 };
 
 use self::looked::{Far, Look, Looked};
@@ -52,25 +53,50 @@ pub(super) const DATA: &[u8] = b"data/";
 /// The first key after those.
 pub(super) const DATA_END: &[u8] = b"data0";
 
-/// A version of an app does not run, since it does not read this format, which
-/// some of the app's data may be in.
+/// Why an app does not get a version of it, by the format of its data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("some of its data may be in the format {0}, which this version does not read")]
-pub struct Unreadable(Format);
+#[non_exhaustive]
+pub enum Misfit {
+    /// It does not read this format, which some of the data may be in.
+    #[error("some of its data may be in the format {0}, which this version does not read")]
+    Unreadable(Format),
+    /// It cannot write this format, which the version that the others get reads,
+    /// so nobody can get it before everybody does.
+    #[error(
+        "this version cannot write format {0}, which the version that runs reads: nobody can get \
+         it before everybody does"
+    )]
+    Hasty(Format),
+    /// It cannot write this format, so none of before could run again, and nobody
+    /// said that this is meant.
+    #[error("{}", Abort::Parting(*.0))]
+    Parting(Format),
+}
 
-impl Unreadable {
-    /// What is said of a version that cannot read the values in `format`.
-    #[must_use]
-    pub const fn new(format: Format) -> Self {
-        Self(format)
-    }
+const UNREADABLE: u8 = 1;
+const HASTY: u8 = 2;
+const PARTING: u8 = 3;
 
+impl Misfit {
+    /// Writes `(1 unreadable | 2 hasty | 3 parting) format u32`.
     pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        put(out, self.0);
+        let (tag, format) = match self {
+            Self::Unreadable(format) => (UNREADABLE, format),
+            Self::Hasty(format) => (HASTY, format),
+            Self::Parting(format) => (PARTING, format),
+        };
+        out.push(tag);
+        put(out, format);
     }
 
     pub(crate) fn decode(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        format(reader).map(Self)
+        let why = match reader.read::<u8>()? {
+            UNREADABLE => Self::Unreadable,
+            HASTY => Self::Hasty,
+            PARTING => Self::Parting,
+            other => return Err(DecodeError::Tag(other)),
+        };
+        format(reader).map(why)
     }
 }
 
@@ -123,9 +149,9 @@ impl Data {
     }
 
     /// Whether a version that knows `formats` reads all that may be there.
-    fn readable(&self, formats: &Formats) -> std::result::Result<(), Unreadable> {
+    fn readable(&self, formats: &Formats) -> std::result::Result<(), Misfit> {
         let unread = self.present().find(|format| !formats.reads(*format));
-        unread.map_or(Ok(()), |format| Err(Unreadable(format)))
+        unread.map_or(Ok(()), |format| Err(Misfit::Unreadable(format)))
     }
 
     /// Writes `count u8 | format u32* | (0 | 1 format u32 | since u64 | (0 | 1
@@ -348,7 +374,7 @@ fn begin(
     of: (SpaceId, &AppName),
     (kept, live): (Option<&Editions>, Digest),
     install: u64,
-) -> Result<std::result::Result<Writing, Unreadable>> {
+) -> Result<std::result::Result<Writing, Misfit>> {
     let formats = known(txn, live)?;
     let newest = formats.newest();
     let writing = Writing::begun(newest, install);
@@ -357,8 +383,8 @@ fn begin(
     let Some(mut data) = read(txn, of)?.or(before) else {
         return Ok(Ok(writing));
     };
-    if let Err(unreadable) = data.readable(&formats) {
-        return Ok(Err(unreadable));
+    if let Err(misfit) = data.readable(&formats) {
+        return Ok(Err(misfit));
     }
     let same = data.present == BTreeSet::from([newest]);
     let _new = data.present.insert(newest);
@@ -381,21 +407,26 @@ fn began(txn: &mut impl Transaction, of: (SpaceId, &AppName), kept: &Editions) -
 
 /// Has the app of `after`, which runs another version than before from now on,
 /// come to the newest format of that. A version that cannot write the format of
-/// now writes its own at once, and there is no way back from that.
+/// now writes its own at once, and there is no way back from that: it does so
+/// only if `debut` says that the app is to leave that format.
 pub(super) fn turned(
     txn: &mut impl Transaction,
     of: (SpaceId, &AppName),
     after: Editions,
-) -> Result<std::result::Result<Editions, Unreadable>> {
+    debut: Debut,
+) -> Result<std::result::Result<Editions, Misfit>> {
     let formats = known(txn, after.live())?;
     let writing = after.writing();
     let mut data = read(txn, of)?.unwrap_or_else(|| Data::all(writing.format()));
-    if let Err(unreadable) = data.readable(&formats) {
-        return Ok(Err(unreadable));
+    if let Err(misfit) = data.readable(&formats) {
+        return Ok(Err(misfit));
     }
-    let newest = formats.newest();
+    let (newest, writes) = (formats.newest(), formats.writes(writing.format()));
+    if !writes && !debut.leaves(writing.format()) {
+        return Ok(Err(Misfit::Parting(writing.format())));
+    }
     data.goal = None;
-    let after = if !formats.writes(writing.format()) {
+    let after = if !writes {
         let _new = data.present.insert(newest);
         after.writes(writing.switched(newest))
     } else if newest == writing.format() {
@@ -417,10 +448,50 @@ pub(super) fn reads(
     txn: &mut impl Transaction,
     of: (SpaceId, &AppName),
     digest: Digest,
-) -> Result<std::result::Result<(), Unreadable>> {
+) -> Result<std::result::Result<(), Misfit>> {
     let formats = known(txn, digest)?;
     let data = read(txn, of)?;
     Ok(data.map_or(Ok(()), |data| data.readable(&formats)))
+}
+
+/// Whether the version of `digest` can run for some people beside the one that
+/// the others get by `kept`: each reads what the other writes.
+pub(super) fn beside(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    (kept, digest): (&Editions, Digest),
+) -> Result<std::result::Result<(), Misfit>> {
+    let read = reads(txn, of, digest)?;
+    let format = kept.writing().format();
+    let writes = known(txn, digest)?.writes(format);
+    Ok(read.and(if writes {
+        Ok(())
+    } else {
+        Err(Misfit::Hasty(format))
+    }))
+}
+
+/// Has a change of the format wait for each shard to have dropped the version
+/// that some people of the app of `kept` got until now.
+pub(super) fn alone(
+    txn: &mut impl Transaction,
+    of: (SpaceId, &AppName),
+    kept: &Editions,
+) -> Result<()> {
+    let Some(mut data) = read(txn, of)? else {
+        return Ok(());
+    };
+    let Some(goal) = &mut data.goal else {
+        return Ok(());
+    };
+    goal.since = kept.writing().stamp();
+    record(txn, of, &data)
+}
+
+/// How a version comes to an app of a space from which no way back is needed.
+pub(super) fn for_good(txn: &mut impl Transaction, of: (SpaceId, &AppName)) -> Result<Debut> {
+    let kept = editions(txn, of.0, of.1)?;
+    Ok(kept.map_or(Debut::Live, |kept| Debut::Leaving(kept.writing().format())))
 }
 
 /// Has the app of `kept` go back to the version of `digest`, which does not read
@@ -502,14 +573,14 @@ pub fn overtaken<'a, M: Medium>(
         }
         batch = batch.put(key, versions(editions));
         let of_data = named_key(DATA, space, app);
-        if let Some(record) = read(&of_data)? {
-            let mut data = held(&record)?;
-            let _new = data.present.insert(editions.writing().format());
-            let mut righted = Vec::new();
-            let encoded = data.encode(&mut righted);
-            encoded.map_err(|_too_many| DecodeError::Invalid)?;
-            batch = batch.put(of_data, righted);
-        }
+        // Without a record of its own, all is as the app wrote it by the older one.
+        let of_older = || Data::all(recorded.writing().format());
+        let mut data = read(&of_data)?.map_or_else(|| Ok(of_older()), |record| held(&record))?;
+        let _new = data.present.insert(editions.writing().format());
+        let mut righted = Vec::new();
+        let encoded = data.encode(&mut righted);
+        encoded.map_err(|_too_many| DecodeError::Invalid)?;
+        batch = batch.put(of_data, righted);
     }
     Ok(batch)
 }
@@ -530,6 +601,8 @@ fn everywhere(
 }
 
 /// Takes the next step of the change of `data` that the reports allow, if any.
+/// While some people get another version, the app goes on to no other format, nor
+/// back to a version of before.
 fn go_on(
     txn: &mut impl Transaction,
     of: (SpaceId, &AppName),
@@ -537,10 +610,11 @@ fn go_on(
     kept: &Editions,
 ) -> Result<()> {
     let writing = kept.writing();
+    let is_shared = kept.candidate().is_some();
     if let Some(goal) = data.goal.clone()
         && goal.format != writing.format()
     {
-        if !everywhere(txn, of, |look| look.stamp() >= goal.since)? {
+        if is_shared || !everywhere(txn, of, |look| look.stamp() >= goal.since)? {
             return Ok(());
         }
         let _new = data.present.insert(goal.format);
@@ -558,6 +632,9 @@ fn go_on(
         }
         data.present = written;
     }
+    if is_shared {
+        return record(txn, of, &data);
+    }
     let back = data.goal.take().and_then(|goal| goal.back);
     record(txn, of, &data)?;
     let Some((digest, act)) = back else {
@@ -566,7 +643,7 @@ fn go_on(
     let mut after = kept.clone();
     // One that was dropped since is not gone back to.
     if after.switch(digest)
-        && let Ok(after) = turned(txn, of, after)?
+        && let Ok(after) = turned(txn, of, after, Debut::Leaving(writing.format()))?
     {
         turn(
             txn,

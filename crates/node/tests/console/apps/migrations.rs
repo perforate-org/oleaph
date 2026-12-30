@@ -4,7 +4,10 @@ use std::fmt::Write as _;
 
 use oleaph_data::Map;
 
-use super::{GUEST, committee_of_one, edition_of, http, http_until, on_ledger};
+use super::{
+    GUEST, committee_of_one, edition_of, http, http_until, on_ledger, registered_committee,
+};
+use crate::ledger::split_ledger;
 use crate::{Console, ask_for};
 
 /// The guest with its `from`, wherever that is, as `to`, of the same length: a
@@ -29,7 +32,7 @@ fn version(dir: &std::path::Path, name: &str, (from, to): (&str, &str)) -> Strin
 
 /// The guest as it was before its data changed its format, which it does not
 /// say then.
-pub(super) fn unchanged(dir: &std::path::Path) -> String {
+pub(crate) fn unchanged(dir: &std::path::Path) -> String {
     let without = ("oleaph:migrations", "oleaph:unspecific");
     version(dir, "old.wasm", without)
 }
@@ -130,7 +133,8 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     let twice = http(addr, "POST", "/default/shop/wait-twice?arg=ann", "");
     assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
 
-    // Another version goes on, once the order is of something.
+    // Another version goes on, though it says that it leaves the format, once
+    // the order is of something.
     let tea = set(&order, "tea");
     assert!(tea.ends_with("\r\n\r\ntea"), "{tea}");
     let new = version(
@@ -140,7 +144,7 @@ fn an_app_changes_its_data_while_it_runs_and_goes_back() {
     );
     drop(ask_for(
         &mut console,
-        &format!("install default shop {new}"),
+        &format!("install default shop {new} leaving 4"),
         1,
         started,
     ));
@@ -217,8 +221,51 @@ fn a_committee_changes_the_data_of_an_app_as_its_controller_says() {
         "new.wasm",
         ("an order of nothing", "an order of no tea."),
     );
-    installs(&new);
+    let (done, said) = apps(&["install", "shop", &new, "leaving", "1"]);
+    assert!(done, "{said}");
     until("s40 done");
     goes_back("\r\n\r\n6");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What tells is an order of nothing, which stops the change once it begins.
+#[test]
+fn the_shards_of_a_bft_space_change_the_data_once_everybody_has_the_version() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, addr, [registry, file]) = registered_committee((dir.path(), afar.path()));
+    let ours = |words: &[&str]| on_ledger(("apps", afar.path(), &registry), words);
+    let old = unchanged(dir.path());
+    assert!(ours(&["install", "shop", &old]).0);
+    let order = escaped(&Map::<u64, String>::named("orders").key(&7));
+    let target = format!("/ledger/shop/set-get?key={order}");
+    let nothing = http(&addr, "POST", &target, "");
+    assert!(nothing.starts_with("HTTP/1.1 200 "), "{nothing}");
+    for key in ["a", "m"] {
+        let put = on_ledger(("client", afar.path(), &registry), &["put", key, "1"]);
+        assert!(put.0, "{put:?}");
+    }
+    split_ledger(&mut console, dir.path(), (&file, "m"));
+
+    assert!(ours(&["try", "shop", GUEST]).0);
+    let version = edition_of(GUEST).to_string();
+    // By the last step the members take it on themselves.
+    let plan = "25% 1h, 50% 1s";
+    let (begins, some) = ours(&["rollout", "shop", "begin", &version, plan]);
+    assert!(begins, "{some}");
+    let mut last = String::new();
+    let mut is_told = |expected: &str| {
+        (_, last) = ours(&["migrations", "shop"]);
+        last.contains(expected)
+    };
+    for _ in 0..3 {
+        console.after("send");
+    }
+    assert!(!is_told("stopped"), "some people still have the other");
+    let (goes_on, half) = ours(&["rollout", "shop", "next"]);
+    assert!(goes_on, "{half}");
+    let is_changing = console.rounds_until("send", |_| {
+        is_told("s40 stopped at the value of `app/shop/orders")
+    });
+    assert!(is_changing, "{last}");
     assert!(console.quit().is_empty(), "nothing more");
 }

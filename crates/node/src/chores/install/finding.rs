@@ -5,7 +5,8 @@
 //! It judges whom a version failed by what it answered itself, and asks the
 //! committees of the other shards of the space how far they are. It goes on
 //! asking once everybody has the version, until every shard says the same: one
-//! that stopped it instead has the others go back.
+//! that stopped it instead has the others go back. That all say the same it tells
+//! its shard too, whose app then goes on to the version's format of its data.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,7 +53,7 @@ impl Findings {
 }
 
 /// The last version of each app that every shard of its space gave everybody,
-/// by its turn.
+/// and whose shard was told so, by its turn.
 #[derive(Debug, Default)]
 struct Settled(BTreeMap<(ShardId, AppName), u64>);
 
@@ -73,8 +74,8 @@ impl Settled {
 enum Looked {
     /// It is to be looked at again.
     Again,
-    /// Every shard gave the one of this turn to everybody: nothing comes of it
-    /// any more.
+    /// Every shard gave the one of this turn to everybody, and this one was told:
+    /// nothing comes of it any more.
     Over(u64),
 }
 
@@ -126,14 +127,12 @@ async fn look(
     let turn = rollout.turn();
     if let Some(finding) = here.finds(elsewhere) {
         // What the shard did not take is told again on a later look.
-        drop(replica.report(&Report::new(app, turn, finding)).await);
-        return Looked::Again;
+        let reported = replica.report(&Report::new(app, turn, finding)).await;
+        if reported.is_ok() && finding == Finding::Everywhere {
+            return Looked::Over(turn);
+        }
     }
-    if here.is_settled(elsewhere) {
-        Looked::Over(turn)
-    } else {
-        Looked::Again
-    }
+    Looked::Again
 }
 
 /// How a version fares on a member's own shard, as far as the member can tell.
@@ -169,12 +168,6 @@ impl Here {
         }
     }
 
-    /// Whether nothing comes of the version any more, where the other shards are
-    /// `elsewhere`: every shard gave it to everybody.
-    fn is_settled(self, elsewhere: Option<Elsewhere>) -> bool {
-        self == Self::Through && elsewhere == Some(Elsewhere::There)
-    }
-
     /// What the member finds, where the other shards are `elsewhere` as far as
     /// they told: `None` while there is nothing to tell.
     const fn finds(self, elsewhere: Option<Elsewhere>) -> Option<Finding> {
@@ -182,7 +175,8 @@ impl Here {
             (Self::Failing, _) => Some(Finding::Failing),
             (_, Some(Elsewhere::Stopped)) => Some(Finding::Stopped),
             (Self::Ripe(nth), Some(Elsewhere::There)) => Some(Finding::Onward(nth)),
-            (Self::Early | Self::Through, Some(Elsewhere::There)) | (_, None) => None,
+            (Self::Through, Some(Elsewhere::There)) => Some(Finding::Everywhere),
+            (Self::Early, Some(Elsewhere::There)) | (_, None) => None,
         }
     }
 }
@@ -234,15 +228,6 @@ mod tests {
     }
 
     #[test]
-    fn a_version_is_settled_once_every_shard_gave_it_to_everybody() {
-        let there = Some(Elsewhere::There);
-        assert!(Here::Through.is_settled(there));
-        assert!(!Here::Through.is_settled(None), "they did not say");
-        assert!(!Here::Through.is_settled(Some(Elsewhere::Stopped)));
-        assert!(!Here::Ripe(0).is_settled(there));
-    }
-
-    #[test]
     fn what_is_found_goes_by_the_other_shards_too() {
         let (there, stopped) = (Some(Elsewhere::There), Some(Elsewhere::Stopped));
         for (here, elsewhere, finds) in [
@@ -252,7 +237,8 @@ mod tests {
             (Here::Ripe(1), None, None),
             (Here::Ripe(1), there, Some(Finding::Onward(1))),
             (Here::Ripe(1), stopped, Some(Finding::Stopped)),
-            (Here::Through, there, None),
+            (Here::Through, None, None),
+            (Here::Through, there, Some(Finding::Everywhere)),
             (Here::Through, stopped, Some(Finding::Stopped)),
         ] {
             assert_eq!(here.finds(elsewhere), finds, "{here:?} {elsewhere:?}");
