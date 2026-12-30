@@ -37,8 +37,8 @@ fn a_query_sees_what_those_before_it_changed_and_nobody_else_does() {
     SimRuntime::with_seed(61).block_on(async {
         let cluster = cluster(61).await;
         change(&cluster, "INSERT (:Person {name: 'Ann'})").await;
-        let mut kept = Transaction::new(&Queries::new(&cluster), HERE);
-        let mut dropped = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut kept = Queries::new(&cluster).begin(HERE);
+        let mut dropped = Queries::new(&cluster).begin(HERE);
         for transaction in [&mut kept, &mut dropped] {
             let insert = "INSERT (:Person {name: 'Bob'})";
             assert!(rows(transaction, insert, &[]).await.unwrap().is_empty());
@@ -59,7 +59,7 @@ fn a_query_sees_what_those_before_it_changed_and_nobody_else_does() {
 fn a_new_vertex_is_known_by_its_id_from_the_start() {
     SimRuntime::with_seed(62).block_on(async {
         let cluster = cluster(62).await;
-        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut transaction = Queries::new(&cluster).begin(HERE);
         let insert = "INSERT (n:Person {name: 'Ann'}) RETURN ELEMENT_ID(n) AS id";
         let ann = rows(&mut transaction, insert, &[]).await.unwrap();
         let id = ann[0][0].clone();
@@ -102,7 +102,7 @@ fn a_new_vertex_is_known_by_its_id_from_the_start() {
 fn a_vertex_whose_id_was_told_may_go_again() {
     SimRuntime::with_seed(63).block_on(async {
         let cluster = cluster(63).await;
-        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut transaction = Queries::new(&cluster).begin(HERE);
         let insert = "INSERT (n:Person) RETURN ELEMENT_ID(n) AS id";
         let _id = rows(&mut transaction, insert, &[]).await.unwrap();
         let delete = "MATCH (n:Person) DELETE n";
@@ -118,7 +118,7 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
         let cluster = cluster(64).await;
         change(&cluster, "INSERT (:Person {age: 1})").await;
         let older = "MATCH (n:Person) SET n.age = n.age + 1";
-        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut transaction = Queries::new(&cluster).begin(HERE);
         let _none = rows(&mut transaction, older, &[]).await.unwrap();
         change(&cluster, older).await;
         let late = transaction.commit().await;
@@ -127,7 +127,7 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
         let ages = "MATCH (n:Person) RETURN n.age AS age";
         assert_eq!(ask(&cluster, ages).await, number(2));
 
-        let mut reading = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut reading = Queries::new(&cluster).begin(HERE);
         assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
         change(&cluster, older).await;
         assert_eq!(rows(&mut reading, ages, &[]).await.unwrap(), number(2));
@@ -139,7 +139,7 @@ fn a_transaction_is_begun_anew_when_what_it_read_changed() {
 fn a_transaction_goes_back_after_a_query_that_failed() {
     SimRuntime::with_seed(65).block_on(async {
         let cluster = cluster(65).await;
-        let mut transaction = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut transaction = Queries::new(&cluster).begin(HERE);
         let insert = "INSERT (:Person)";
         let _none = rows(&mut transaction, insert, &[]).await.unwrap();
         let saved = transaction.save();
@@ -175,7 +175,7 @@ fn a_transaction_goes_back_after_a_query_that_failed() {
         transaction.commit().await.unwrap();
         assert_eq!(ask(&cluster, COUNT).await, number(1));
 
-        let mut failed = Transaction::new(&Queries::new(&cluster), HERE);
+        let mut failed = Queries::new(&cluster).begin(HERE);
         drop(rows(&mut failed, insert, &[]).await.unwrap());
         assert!(rows(&mut failed, "MATCH", &[]).await.is_err());
         let refused = failed.commit().await;
@@ -189,7 +189,7 @@ fn a_transaction_does_not_go_on_by_newer_tables_than_it_began_by() {
     SimRuntime::with_seed(68).block_on(async {
         let cluster = cluster(68).await;
         let queries = Queries::new(&cluster);
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         let adds = "INSERT (:Person)";
         let _none = rows(&mut transaction, adds, &[]).await.unwrap();
         let table = Text::sql("CREATE TABLE other (age INTEGER)");
@@ -207,7 +207,7 @@ fn a_transaction_that_learned_a_name_declares_nothing() {
         let queries = Queries::new(&cluster);
         let table = "CREATE TABLE other (age INTEGER)";
         for (adds, may_go_on) in [("INSERT (:Person)", true), ("INSERT (:City)", false)] {
-            let mut transaction = Transaction::new(&queries, HERE);
+            let mut transaction = queries.begin(HERE);
             // It is of the moment when it first reads something.
             let there = rows(&mut transaction, COUNT, &[]).await.unwrap();
             assert_eq!(there, number(1));
@@ -222,17 +222,14 @@ fn a_transaction_that_learned_a_name_declares_nothing() {
 fn a_transaction_that_was_asked_nothing_changes_nothing() {
     SimRuntime::with_seed(66).block_on(async {
         let cluster = cluster(66).await;
-        Transaction::new(&Queries::new(&cluster), HERE)
-            .commit()
-            .await
-            .unwrap();
+        Queries::new(&cluster).begin(HERE).commit().await.unwrap();
         assert!(ask(&cluster, "MATCH (n) RETURN n").await.is_empty());
     });
 }
 
 /// Whether a transaction by `queries` that adds a person is made.
 async fn adds(queries: &Queries<'_, Cluster>) -> bool {
-    let mut transaction = Transaction::new(queries, HERE);
+    let mut transaction = queries.begin(HERE);
     let _none = rows(&mut transaction, "INSERT (:Person)", &[])
         .await
         .unwrap();
@@ -274,7 +271,7 @@ fn the_rows_that_are_there_get_one_time_in_a_new_column() {
     SimRuntime::with_seed(71).block_on(async {
         let cluster = cluster(71).await;
         let queries = Queries::new(&cluster);
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         let none = BTreeMap::new();
         for text in [
             "CREATE TABLE item (no INTEGER)",
@@ -305,7 +302,7 @@ fn a_transaction_gives_the_rows_of_a_table_uuids_of_their_own() {
     SimRuntime::with_seed(69).block_on(async {
         let cluster = cluster(69).await;
         let queries = Queries::new(&cluster);
-        let mut transaction = Transaction::new(&queries, HERE);
+        let mut transaction = queries.begin(HERE);
         let none = BTreeMap::new();
         for text in [
             "CREATE TABLE item (no INTEGER)",

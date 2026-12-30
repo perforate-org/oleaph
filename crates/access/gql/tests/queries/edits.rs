@@ -24,6 +24,19 @@ const EDITS: &[(&str, &str, &str, &str)] = &[
         "MATCH (n:Person) WHERE n.age < 30 RETURN n.name, n.age",
         "Bob, 25; Eve, 22",
     ),
+    // Which node it is can be told before what its id will be.
+    (
+        "INSERT (n:Robot) RETURN ELEMENT_ID(n) = 1 AS one, ELEMENT_ID(n) = ELEMENT_ID(n) AS own",
+        "false, true",
+        "MATCH (n:Robot) RETURN COUNT(*)",
+        "1",
+    ),
+    (
+        "INSERT (n:Robot {model: 7}) RETURN n.model ORDER BY ELEMENT_ID(n)",
+        "7",
+        "MATCH (n:Robot) RETURN COUNT(*)",
+        "1",
+    ),
     (
         "INSERT (n:Person&Robot {name: 'Eve', model: 7}) RETURN n.name, n.model, n.age",
         "Eve, 7, -",
@@ -452,14 +465,6 @@ const FAILING: &[(&str, &str)] = &[
     ),
     (
         "INSERT (n:Robot) RETURN ELEMENT_ID(n) + 1 AS id",
-        "a new node has no id before its query is over",
-    ),
-    (
-        "INSERT (n:Robot) RETURN ELEMENT_ID(n) = 1 AS is",
-        "a new node has no id before its query is over",
-    ),
-    (
-        "INSERT (n:Robot) RETURN n.model ORDER BY ELEMENT_ID(n)",
         "a new node has no id before its query is over",
     ),
     (

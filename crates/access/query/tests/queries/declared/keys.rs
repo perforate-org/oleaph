@@ -71,6 +71,45 @@ fn keys_and_indexes_of_a_table_come_and_go() {
 }
 
 #[test]
+fn nulls_are_told_apart_or_not_as_a_key_says() {
+    over(332, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE seat (a INTEGER, b INTEGER)").await;
+        asked
+            .does("INSERT INTO seat VALUES (1, NULL), (1, NULL)")
+            .await;
+        let alike = "ALTER TABLE seat ADD CONSTRAINT alike UNIQUE NULLS NOT DISTINCT (a, b)";
+        asked.sql_fails(alike, "only one may").await;
+        asked
+            .does("ALTER TABLE seat ADD CONSTRAINT apart UNIQUE (a, b)")
+            .await;
+        // The one does not see to what the other does.
+        asked.sql_fails(alike, "only one may").await;
+        asked.does("DELETE FROM seat").await;
+        asked.does(alike).await;
+        asked
+            .sql_fails(
+                "INSERT INTO seat VALUES (NULL, 1), (NULL, 1)",
+                "only one may",
+            )
+            .await;
+        asked.sql_fails("DROP INDEX alike", "needs that").await;
+        asked.does("ALTER TABLE seat DROP CONSTRAINT alike").await;
+        asked
+            .does("INSERT INTO seat VALUES (NULL, 1), (NULL, 1)")
+            .await;
+        let index = "CREATE UNIQUE INDEX few ON seat (b) NULLS NOT DISTINCT WHERE a IS NOT NULL";
+        asked.does(index).await;
+        asked
+            .does("INSERT INTO seat VALUES (NULL, NULL), (NULL, NULL), (1, NULL)")
+            .await;
+        asked
+            .sql_fails("INSERT INTO seat VALUES (2, NULL)", "only one may")
+            .await;
+    });
+}
+
+#[test]
 fn a_table_whose_key_has_the_name_of_another_index_does_not_come_to_be() {
     over(331, async |cluster| {
         let asked = Asked(cluster);

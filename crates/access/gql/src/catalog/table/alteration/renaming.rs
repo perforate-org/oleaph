@@ -7,17 +7,17 @@
 
 use leaph_sql::schema::recalled as recalled_in;
 
-use super::alteration::Moving;
-use super::comment::Subject;
-use super::rows::Owner;
-use super::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
+use super::Moving;
 use crate::catalog::Catalog;
 use crate::catalog::index::{IndexId, Indexes};
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::numbers::is_given;
 use crate::catalog::permit::Selected;
 use crate::catalog::permit::recalled::Recall;
 use crate::catalog::source::Clause;
+use crate::catalog::table::comment::Subject;
+use crate::catalog::table::rows::Owner;
+use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 
 /// Whoever says a clause of some rows again, by what a catalog knows.
 pub(crate) trait Restate: Fn(&Catalog, Rows, &Clause) -> Option<Clause> {}
@@ -60,7 +60,97 @@ pub(crate) fn renamed(
             Ok(held.reshown([name, now]))
         }
         Subject::Type(name) => retitled(held, name, now),
+        Subject::Schema(name) => held.rehoused(name, now),
     }
+}
+
+/// What is called otherwise once `subject` of `held` is in the schema called `to`,
+/// and how: a table goes with its indexes and the sequences of its columns.
+///
+/// # Errors
+///
+/// [`Undeclared::NoSchema`], [`Undeclared::Unnamed`] when a name would be too long,
+/// and [`Undeclared::Numbering`] for a sequence that goes with a column.
+pub(crate) fn resettled(
+    held: &Catalog,
+    subject: &Subject,
+    to: &Name,
+) -> Result<Vec<(Subject, Name)>, Undeclared> {
+    let to = match held.schema(to) {
+        Some(called) => called,
+        None if to.as_str() == PUBLIC => to,
+        None => return Err(Undeclared::NoSchema(to.clone())),
+    };
+    let whose = |name: &Name| {
+        let sequence = held.sequence(name.as_str())?;
+        let columns = held.each_table().flat_map(|(rows, table)| {
+            let columns = table.columns().iter();
+            columns.map(move |column| (rows, column.property()))
+        });
+        let mut owners =
+            columns.filter(|(rows, property)| held.sequence_of(*rows, *property) == Some(sequence));
+        owners.next().map(|(rows, _)| rows)
+    };
+    let indexes = held.each_index().map(|(id, index)| {
+        let rows = Rows::under(index.carriers());
+        (Subject::Index(id), index.name().clone(), Some(rows))
+    });
+    let owned = held.owned().map(|(name, _)| name);
+    let sequences = held.separate().map(|(name, _)| name).chain(owned);
+    let sequences =
+        sequences.map(|name| (Subject::Sequence(name.clone()), name.clone(), whose(name)));
+    let own = match subject {
+        Subject::Table(rows) => held.called(*rows),
+        Subject::Sequence(name) if whose(name).is_some() => {
+            return Err(Undeclared::Numbering(name.clone()));
+        }
+        Subject::Sequence(name) | Subject::View(name) | Subject::Type(name) => name.clone(),
+        Subject::Column(..) | Subject::Rule(..) | Subject::Index(_) | Subject::Schema(_) => {
+            return Err(Undeclared::Unsaid);
+        }
+    };
+    let with = indexes.chain(sequences).filter(|(.., of)| {
+        of.is_some_and(|of| matches!(subject, Subject::Table(rows) if *rows == of))
+    });
+    let with = with.map(|(other, name, _)| (other, name));
+    settling(
+        held,
+        std::iter::once((subject.clone(), own)).chain(with),
+        to,
+    )
+}
+
+/// What is called otherwise once the schema of `held` called `name` is called
+/// `now`, itself first, and how.
+///
+/// # Errors
+///
+/// [`Undeclared::Unnamed`] when the name of something would be too long.
+pub(crate) fn rehoused(
+    held: &Catalog,
+    name: &Name,
+    now: &Name,
+) -> Result<Vec<(Subject, Name)>, Undeclared> {
+    let mut all = vec![(Subject::Schema(name.clone()), now.clone())];
+    all.extend(settling(held, held.within(name), now)?);
+    Ok(all)
+}
+
+/// `subjects`, each with its name in the schema called `to` for the one that it
+/// has, but for those that have that already.
+fn settling(
+    held: &Catalog,
+    subjects: impl Iterator<Item = (Subject, Name)>,
+    to: &Name,
+) -> Result<Vec<(Subject, Name)>, Undeclared> {
+    let settled = subjects.map(|(subject, name)| {
+        let (_, own) = held.parts(&name);
+        let now = to
+            .over(own.as_str())
+            .map_err(|_| Undeclared::Unnamed(name.clone()))?;
+        Ok((name != now).then_some((subject, now)))
+    });
+    settled.filter_map(Result::transpose).collect()
 }
 
 /// The rows of a label of `held` that no table is of, which would be left
@@ -292,7 +382,11 @@ fn is_free(held: &Catalog, now: &Name, own: &Subject) -> Result<(), Undeclared> 
     let called = match own {
         Subject::Table(rows) => Some(held.called(*rows)),
         Subject::View(name) | Subject::Sequence(name) => Some(name.clone()),
-        Subject::Column(..) | Subject::Rule(..) | Subject::Index(_) | Subject::Type(_) => None,
+        Subject::Column(..)
+        | Subject::Rule(..)
+        | Subject::Index(_)
+        | Subject::Type(_)
+        | Subject::Schema(_) => None,
     };
     // It is to be called otherwise than it is.
     let own = called.is_some_and(|called| called != *now).then_some(own);
@@ -398,6 +492,7 @@ mod tests {
     use crate::catalog::index::Sharing;
     use crate::catalog::numbers::Named;
     use crate::catalog::permit::{Extent, Permit, Right};
+    use crate::catalog::table::preset::Filling;
     use crate::catalog::table::tests::{KNOWS, PERSON, begun, counting, done};
 
     fn name(text: &str) -> Name {
@@ -549,6 +644,12 @@ mod tests {
         let back = to(&other, ["nr", "no"]);
         assert_ne!(sequence(&other), sequence(&first));
         assert_ne!(sequence(&back), sequence(&first), "of the same property");
+        // Whatever counts by it goes along.
+        let copy = "CREATE TABLE copy (at INT DEFAULT nextval('pet_no_seq'))";
+        let (both, copy) = done(&first, copy);
+        let next = to(&both, ["no", "nr"]);
+        let counting = next.table(copy).unwrap().columns().first().unwrap();
+        assert_eq!(counting.filling(), Some(Filling::Next(sequence(&next))));
     }
 
     #[test]
@@ -601,5 +702,31 @@ mod tests {
             to(&indexed(own)).is_ok(),
             "an index of what is called otherwise"
         );
+    }
+
+    #[test]
+    fn a_table_goes_to_another_schema_with_what_is_its_own() {
+        let shop = name("shop");
+        let housed = Catalog::default().house(&shop).unwrap();
+        let (held, item) = done(&housed, "CREATE TABLE shop.item (id SERIAL)");
+        let (held, _) = done(&held, "CREATE TABLE shop.part (id SERIAL)");
+        let held = counting(&held, "CREATE SEQUENCE s");
+        let public = name("public");
+        let settled = |subject: &Subject, to: &Name| {
+            let settled = resettled(&held, subject, to)?;
+            Ok(settled
+                .into_iter()
+                .map(|(_, now)| now.to_string())
+                .collect::<Vec<_>>())
+        };
+        let table = Subject::Table(item);
+        assert_eq!(settled(&table, &public).unwrap(), ["item", "item_id_seq"]);
+        let gone = name("gone");
+        assert_eq!(settled(&table, &gone), Err(Undeclared::NoSchema(gone)));
+        let free = Subject::Sequence(name("s"));
+        assert_eq!(settled(&free, &shop).unwrap(), ["shop.s"]);
+        let own = name("shop.item_id_seq");
+        let numbering = Undeclared::Numbering(own.clone());
+        assert_eq!(settled(&Subject::Sequence(own), &public), Err(numbering));
     }
 }

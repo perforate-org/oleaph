@@ -1032,3 +1032,48 @@ ann
 -- pg_dump, 211
 standard public schema | 2615 | 2200 | 0
 -- pg_dump, 212
+-- prisma, 213
+public
+-- prisma, 214
+knows | public | false | false | false | - | -
+person | public | false | false | false | - | -
+-- prisma, 215
+-- prisma, 216
+-- prisma, 217
+-- prisma, 218
+-- prisma, 219
+public | knows | src | bigint | 64 | 0 | 2 | - | bigint | pg_catalog | int8 | - | NO | NO | - | -
+public | knows | dst | bigint | 64 | 0 | 2 | - | bigint | pg_catalog | int8 | - | NO | NO | - | -
+public | knows | since | date | - | - | - | 0 | date | pg_catalog | date | - | YES | NO | - | -
+public | knows | w | double precision | 53 | - | 2 | - | double precision | pg_catalog | float8 | - | YES | NO | - | -
+public | person | id | bigint | 64 | 0 | 2 | - | bigint | pg_catalog | int8 | nextval('person_id_seq'::regclass) | NO | NO | - | -
+public | person | email | text | - | - | - | - | text | pg_catalog | text | - | NO | NO | - | -
+public | person | name | character varying(40) | - | - | - | - | character varying | pg_catalog | varchar | 'x'::character varying | YES | NO | 40 | -
+public | person | score | numeric(10,2) | 10 | 2 | 10 | - | numeric | pg_catalog | numeric | - | YES | NO | - | -
+public | person | born | date | - | - | - | 0 | date | pg_catalog | date | - | YES | NO | - | -
+public | person | seen | timestamp with time zone | - | - | - | 6 | timestamp with time zone | pg_catalog | timestamptz | now() | NO | NO | - | -
+public | person | ok | boolean | - | - | - | - | boolean | pg_catalog | bool | true | YES | NO | - | -
+public | person | n | integer | 32 | 0 | 2 | - | integer | pg_catalog | int4 | 5 | YES | NO | - | -
+public | person | u | uuid | - | - | - | - | uuid | pg_catalog | uuid | gen_random_uuid() | YES | NO | - | -
+public | person | j | jsonb | - | - | - | - | jsonb | pg_catalog | jsonb | - | YES | NO | - | -
+public | person | tags | text[] | - | - | - | - | ARRAY | pg_catalog | _text | - | YES | NO | - | -
+public | person | r | real | 24 | - | 2 | - | real | pg_catalog | float4 | - | YES | NO | - | -
+public | person | k | integer | 32 | 0 | 2 | - | integer | pg_catalog | int4 | - | NO | YES | - | -
+public | person | a | smallint | 16 | 0 | 2 | - | smallint | pg_catalog | int2 | - | NO | YES | - | -
+-- prisma, 220
+2080374785 | dst | person | id | a | a | public | knows_dst_fkey | 1 | 2 | knows | public | false | false
+2080374784 | src | person | id | a | a | public | knows_src_fkey | 1 | 1 | knows | public | false | false
+-- prisma, 221
+public | knows_w_key | knows | w | true | false | 0 | float8_ops | true | btree | ASC | false | false | false | -
+public | person_email_key | person | email | true | false | 0 | text_ops | true | btree | ASC | false | false | false | -
+public | person_name | person | name | false | false | 0 | text_ops | true | btree | ASC | false | - | - | -
+public | person_pkey | person | id | true | true | 0 | int8_ops | true | btree | ASC | false | false | false | -
+-- prisma, 222
+-- prisma, 223
+-- prisma, 224
+person_a_seq | public | 1 | 1 | 32767 | 1 | false | 0
+person_id_seq | public | 1 | 1 | 9223372036854775807 | 1 | false | 0
+person_k_seq | public | 1 | 1 | 2147483647 | 1 | false | 0
+-- jdbc, 225
+-- jdbc, 226
+shop | public | person | id | 1 | person_pkey

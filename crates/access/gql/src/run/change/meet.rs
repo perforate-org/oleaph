@@ -14,7 +14,9 @@ pub(super) fn meet<'d>(
 ) -> Result<(), Fault> {
     for ((rows, place), clause, record) in doubted {
         if reckoner.value(clause, record)? == Value::Bool(false) {
-            return Err(Breach::new(rows, Why::Unmet(place)).into());
+            return Err(Breach::new(rows, Why::Unmet(place))
+                .of(record.clone())
+                .into());
         }
     }
     Ok(())

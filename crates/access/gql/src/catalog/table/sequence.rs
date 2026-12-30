@@ -12,7 +12,7 @@ use oleaph_codec::{DecodeError, Reader, put_count};
 use oleaph_data::PropertyId;
 
 use super::rows::Owner;
-use super::{Rows, Undeclared, choice};
+use super::{Rows, choice};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::permit::visible::Visible;
@@ -118,6 +118,14 @@ impl Sequence {
         }
     }
 
+    /// The column that it is the own one of.
+    pub(super) const fn column(&self) -> Option<Owner> {
+        match self.of {
+            Of::Itself(_) => None,
+            Of::Column(rows, property, _) => Some((rows, property)),
+        }
+    }
+
     /// Whether the space keeps a number of it from the first on, so that
     /// it is gone when none is kept.
     #[must_use]
@@ -211,23 +219,44 @@ impl Sequence {
         self.steps.least() <= number && number <= self.steps.most()
     }
 
-    /// Appends `version u64 | steps`, of one that is there by itself.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
-        let Of::Itself(version) = self.of else {
-            return Err(std::io::Error::other("the sequence is that of a column"));
-        };
-        out.extend_from_slice(&version.to_le_bytes());
+    /// Appends `is_kept u8 | (version u64 | owner since u64) | steps`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.is_kept()));
+        match self.of {
+            Of::Itself(version) => out.extend_from_slice(&version.to_le_bytes()),
+            Of::Column(rows, property, since) => {
+                encode_owner((rows, property), out);
+                out.extend_from_slice(&since.encode());
+            }
+        }
         encode_steps(self.steps, out);
-        Ok(())
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            of: Of::Itself(reader.read()?),
-            steps: decode_steps(reader)?,
-        })
+        let of = if choice(reader, [false, true])? {
+            Of::Itself(reader.read()?)
+        } else {
+            let (rows, property) = decode_owner(reader)?;
+            Of::Column(rows, property, Mark::read(reader)?)
+        };
+        let steps = decode_steps(reader)?;
+        Ok(Self { of, steps })
     }
+}
+
+/// Appends `rows u8 | label u16 | property u16`.
+fn encode_owner((rows, property): Owner, out: &mut Vec<u8>) {
+    out.push(rows.tag());
+    out.extend_from_slice(&rows.number().to_le_bytes());
+    out.extend_from_slice(&property.get().to_le_bytes());
+}
+
+/// Takes what [`encode_owner`] appended off the front of `reader`.
+fn decode_owner(reader: &mut Reader<'_>) -> Result<Owner, DecodeError> {
+    let rows = Rows::of(reader.read()?, reader.read()?);
+    let property = PropertyId::new(reader.read()?);
+    Ok((rows.ok_or(DecodeError::Invalid)?, property))
 }
 
 /// `number`, or the nearest that there is of 64 bits.
@@ -363,16 +392,15 @@ impl Sequences {
         more
     }
 
-    /// These, where the one called `name` belongs to `owner`.
-    pub(super) fn owned(&self, name: &Name, owner: Option<Owner>) -> Result<Self, Undeclared> {
-        let (name, _) = self
-            .named(name)
-            .ok_or_else(|| Undeclared::NoSequence(name.clone()))?;
+    /// These, where the one called `name` belongs to `owner`; `None` when it is not
+    /// there.
+    pub(super) fn owned(&self, name: &Name, owner: Option<Owner>) -> Option<Self> {
+        let (name, _) = self.named(name)?;
         let mut next = self.clone();
         if let Some(separate) = next.0.get_mut(name) {
             separate.owner = owner;
         }
-        Ok(next)
+        Some(next)
     }
 
     /// These, where the one called `name` is called `now`.
@@ -427,19 +455,17 @@ impl Sequences {
         )
     }
 
-    /// Appends `count u32 | (name | type | sequence | has_owner u8 (rows u8 |
-    /// label u16 | property u16)?)*`, the names ascending.
+    /// Appends `count u32 | (name | type | sequence | has_owner u8 owner?)*`, the
+    /// names ascending.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_count(out, self.0.len())?;
         for (name, separate) in self.iter() {
             name.encode(out)?;
             separate.kind.encode(out)?;
-            separate.sequence.encode(out)?;
+            separate.sequence.encode(out);
             out.push(u8::from(separate.owner.is_some()));
-            if let Some((rows, property)) = separate.owner {
-                out.push(rows.tag());
-                out.extend_from_slice(&rows.number().to_le_bytes());
-                out.extend_from_slice(&property.get().to_le_bytes());
+            if let Some(owner) = separate.owner {
+                encode_owner(owner, out);
             }
         }
         Ok(())
@@ -454,15 +480,14 @@ impl Sequences {
                 kind: Source::decode(reader)?,
                 sequence: Sequence::decode(reader)?,
                 owner: if choice(reader, [false, true])? {
-                    let rows = Rows::of(reader.read()?, reader.read()?);
-                    let property = PropertyId::new(reader.read()?);
-                    Some((rows.ok_or(DecodeError::Invalid)?, property))
+                    Some(decode_owner(reader)?)
                 } else {
                     None
                 },
             };
             let last = sequences.0.last_key_value();
-            if last.is_some_and(|(last, _)| *last >= name) {
+            let is_sorted = last.is_none_or(|(last, _)| *last < name);
+            if !(is_sorted && separate.sequence.is_kept()) {
                 return Err(DecodeError::Invalid);
             }
             let _none = sequences.0.insert(name, separate);

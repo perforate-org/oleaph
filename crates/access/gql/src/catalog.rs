@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_sql::catalog::own_name;
+use leaph_sql::catalog::name_parts;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
@@ -30,9 +30,9 @@ use self::index::readable::Readable;
 use self::index::{
     Building, Carriers, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
 };
-use self::layout::{Layouts, packed};
+use self::layout::{Bond, Layouts};
 use self::mark::Mark;
-use self::name::Name;
+use self::name::{BadName, Name, PUBLIC, Path, Schemas};
 use self::numbers::{Form, Kind, Numbers, as_named, is_given};
 pub use self::numbers::{Named, Unnamed};
 use self::permit::Allowed;
@@ -44,7 +44,7 @@ use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
 use self::table::enumeration::Enumerated;
 use self::table::key::Key;
-use self::table::preset::Occasion;
+use self::table::preset::{Filling, Occasion};
 use self::table::reference::Reference;
 use self::table::rows::Owner;
 use self::table::sequence::{Separate, Sequence, Unsequenced};
@@ -82,6 +82,7 @@ pub struct Catalog {
     layouts: Arc<Layouts>,
     comments: Arc<Comments>,
     views: Arc<Virtuals>,
+    schemas: Arc<Schemas>,
 }
 
 impl Default for Catalog {
@@ -97,6 +98,7 @@ impl Default for Catalog {
             layouts: Arc::default(),
             comments: Arc::default(),
             views: Arc::default(),
+            schemas: Arc::default(),
         }
     }
 }
@@ -398,7 +400,7 @@ impl Catalog {
     pub fn carried(&self, label: EdgeLabel, value: &EdgeValue) -> Option<Record> {
         let is_packed = Form::of(label) == Some(Form::Packed);
         let layout = self.layouts.get(as_named(label)).filter(|_| is_packed)?;
-        layout.unpack(packed(value)?)
+        layout.unpack(Bond::carried(value)?)
     }
 
     /// All the properties of a vertex that has `record` beside it and `values` in
@@ -461,6 +463,14 @@ impl Catalog {
             let columns = table.columns().iter();
             columns.filter_map(move |column| column.sequence_name().zip(column.sequence(rows)))
         })
+    }
+
+    /// Whether a column of the table of `rows` has the next number of the sequence
+    /// called `name` as default, which is not its own.
+    pub(crate) fn is_counting(&self, rows: Rows, name: &Name) -> bool {
+        let next = self.sequence(name.as_str()).map(Filling::Next);
+        let mut columns = self.table(rows).map(Table::columns).into_iter().flatten();
+        next.is_some() && columns.any(|column| column.filling() == next)
     }
 
     /// The error of whoever is to call something `name` that something else which
@@ -528,17 +538,31 @@ impl Catalog {
         };
         match names {
             [name] => {
-                let found = own_name(name.as_ref()).and_then(|name| self.sequence(&name));
+                let found = self.spoken(name.as_ref());
+                let found = found.and_then(|spoken| self.sequence(spoken.as_str()));
                 found.map(Some).ok_or_else(none)
             }
             [table, column] => {
-                let called = own_name(table.as_ref()).and_then(|name| Name::new(&name).ok());
-                let of = called.zip(Name::new(column.as_ref()).ok());
+                let of = self.spoken(table.as_ref());
+                let of = of.zip(Name::new(column.as_ref()).ok());
                 let of = of.and_then(|(of, part)| self.column_called(&of, &part));
                 let (rows, property) = of.ok_or_else(none)?;
                 Ok(self.sequence_of(rows, property))
             }
             _ => Err(none()),
+        }
+    }
+
+    /// The whole name that `text` says as SQL writes it, maybe with its schema.
+    fn spoken(&self, text: &str) -> Option<Name> {
+        match name_parts(text)?.as_slice() {
+            [name] => Name::new(name).ok(),
+            [schema, name] if schema == PUBLIC => Name::new(name).ok(),
+            [schema, name] => {
+                let schema = self.schemas.called(&Name::new(schema).ok()?)?;
+                schema.over(name).ok()
+            }
+            _ => None,
         }
     }
 
@@ -658,6 +682,126 @@ impl Catalog {
         self.comments.iter()
     }
 
+    /// This one, with the schemas of `other`.
+    pub(crate) fn with_schemas_of(&self, other: &Self) -> Self {
+        Self {
+            schemas: Arc::clone(&other.schemas),
+            ..self.clone()
+        }
+    }
+
+    /// The schemas that there are beside [`PUBLIC`], each with the version of the
+    /// catalog that had it first.
+    pub fn schemas(&self) -> impl Iterator<Item = (&Name, u64)> {
+        self.schemas.iter()
+    }
+
+    /// The one of them that is called `name`, as it is written.
+    pub(crate) fn schema(&self, name: &Name) -> Option<&Name> {
+        self.schemas.called(name)
+    }
+
+    /// The schema that what is called `name` is in, unless that is [`PUBLIC`], and
+    /// what it is called there.
+    #[must_use]
+    pub fn parts(&self, name: &Name) -> (Option<Name>, Name) {
+        self.schemas.parts(name)
+    }
+
+    /// `own`, as the name of something in the schema that `other` is in.
+    ///
+    /// # Errors
+    ///
+    /// [`BadName`] when they are too long together.
+    pub(crate) fn beside(&self, other: &Name, own: &str) -> Result<Name, BadName> {
+        self.schemas.beside(other, own)
+    }
+
+    /// The schemas of `path` that are there.
+    pub(crate) fn searched<'p>(&'p self, path: &'p Path) -> impl Iterator<Item = &'p Name> {
+        path.found(&self.schemas)
+    }
+
+    /// All that has a name of its own and is in the schema called `schema`, as by
+    /// its name: also where no schema is called so.
+    pub(crate) fn within(&self, schema: &Name) -> impl Iterator<Item = (Subject, Name)> {
+        let tables = self.each_table();
+        let tables = tables.map(|(rows, _)| (Subject::Table(rows), self.called(rows)));
+        let views = self.views.iter();
+        let views = views.map(|(name, _)| (Subject::View(name.clone()), name.clone()));
+        let sequences = self.separate().map(|(name, _)| name);
+        let sequences = sequences.chain(self.owned().map(|(name, _)| name));
+        let sequences = sequences.map(|name| (Subject::Sequence(name.clone()), name.clone()));
+        let types = self.types();
+        let types = types.map(|(name, _)| (Subject::Type(name.clone()), name.clone()));
+        let indexes = self.each_index();
+        let indexes = indexes.map(|(id, index)| (Subject::Index(id), index.name().clone()));
+        let all = tables.chain(views).chain(sequences).chain(types);
+        all.chain(indexes)
+            .filter(|(_, name)| schema.has_within(name))
+    }
+
+    /// The next catalog, with a schema called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::SchemaExists`], and [`Undeclared::Unhoused`] when something
+    /// is called as if it were in it.
+    pub fn house(&self, name: &Name) -> Result<Self, Undeclared> {
+        let next = self.version.saturating_add(1);
+        let schemas = self.schemas.with(name, next);
+        let schemas = schemas.ok_or_else(|| Undeclared::SchemaExists(name.clone()))?;
+        if let Some((_, other)) = self.within(name).next() {
+            return Err(Undeclared::Unhoused(name.clone(), other));
+        }
+        Ok(self.housing(schemas))
+    }
+
+    /// The next catalog, without the schema called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSchema`], and [`Undeclared::Housing`] when something is in
+    /// it.
+    pub fn unhouse(&self, name: &Name) -> Result<Self, Undeclared> {
+        let schemas = self.schemas.without(name);
+        let schemas = schemas.ok_or_else(|| Undeclared::NoSchema(name.clone()))?;
+        if let Some((_, inner)) = self.within(name).next() {
+            return Err(Undeclared::Housing(name.clone(), inner));
+        }
+        Ok(self.housing(schemas))
+    }
+
+    /// The next catalog, where the schema called `name` is called `now`, and all in
+    /// it as before.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::house`] and [`Self::unhouse`].
+    fn rehoused(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+        let schemas = self.schemas.recalled(name, now);
+        let schemas = schemas.ok_or_else(|| Undeclared::NoSchema(name.clone()))?;
+        if self.schemas.called(now).is_some() {
+            return Err(Undeclared::SchemaExists(now.clone()));
+        }
+        if let Some((_, other)) = self.within(now).next() {
+            return Err(Undeclared::Unhoused(now.clone(), other));
+        }
+        let subjects = [name, now].map(|name| Subject::Schema(name.clone()));
+        Ok(self.retold(subjects.each_ref()).housing(schemas))
+    }
+
+    /// The next catalog, with `schemas`. Nobody goes by one that has nothing in it,
+    /// so that no partition is to be marked.
+    fn housing(&self, schemas: Schemas) -> Self {
+        Self {
+            version: self.version.saturating_add(1),
+            schemas: Arc::new(schemas),
+            ..self.clone()
+        }
+        .remarked(|_| true)
+    }
+
     /// Whether there is what `subject` is.
     fn is_there(&self, subject: &Subject) -> bool {
         match subject {
@@ -671,6 +815,7 @@ impl Catalog {
             Subject::Sequence(name) => self.sequence(name.as_str()).is_some(),
             Subject::View(name) => self.views.get(name).is_some(),
             Subject::Type(name) => self.enumerated(name).is_some(),
+            Subject::Schema(name) => name.as_str() == PUBLIC || self.schemas.called(name).is_some(),
         }
     }
 
@@ -1073,7 +1218,7 @@ impl Catalog {
     /// [`Undeclared::Nullable`] and [`Undeclared::Busy`].
     pub fn bind(&self, rows: Rows, key: &Key) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Bind(key))?;
-        if !self.is_unique(rows.carriers(), key.by()) {
+        if !self.is_unique(rows.carriers(), key.by(), key.sharing()) {
             return Err(Undeclared::Unkept(self.called(rows)));
         }
         Ok(self.tabled(tables, &self.indexes))
@@ -1254,11 +1399,14 @@ impl Catalog {
         self.advance(id, Phase::Leaving)
     }
 
-    /// Whether an index that is ready sees to it that no two of what `carriers`
-    /// carry have the same under all of `by`.
+    /// Whether an index of such a `sharing` that is ready sees to it that no two of
+    /// what `carriers` carry have the same under all of `by`.
     #[must_use]
-    pub fn is_unique(&self, carriers: Carriers, by: &By) -> bool {
-        self.unique(carriers).any(|other| other.is_as(by))
+    pub fn is_unique(&self, carriers: Carriers, by: &By, sharing: Sharing) -> bool {
+        let mut all = self
+            .distinct(carriers)
+            .filter(|index| index.sharing() == sharing);
+        all.any(|index| index.plain().is_some_and(|other| other.is_as(by)))
     }
 
     /// The properties that no two of what `carriers` carry have the same
@@ -1271,7 +1419,7 @@ impl Catalog {
     /// same in something.
     fn distinct(&self, carriers: Carriers) -> impl Iterator<Item = &Index> {
         let of = self.indexes_of(Rows::under(carriers));
-        of.filter(|index| (index.sharing(), index.phase()) == (Sharing::One, Phase::Ready))
+        of.filter(|index| index.sharing() != Sharing::Many && index.phase() == Phase::Ready)
     }
 
     /// The indexes that tell what `carriers` carry apart by something that is
@@ -1285,7 +1433,7 @@ impl Catalog {
     /// by which something of `rows` may be refused.
     pub(crate) fn unique_by_any(&self, rows: Rows) -> impl Iterator<Item = &Index> {
         let all = self.indexes_of(rows);
-        all.filter(|index| index.sharing() == Sharing::One)
+        all.filter(|index| index.sharing() != Sharing::Many)
     }
 
     /// The indexes of something of `rows`, whole or not.
@@ -1326,9 +1474,7 @@ impl Catalog {
             let is_for_it = || {
                 let key = table.and_then(|table| table.key(index.name()));
                 let since = table.map(Table::since);
-                let plain = index.plain();
-                let is_its = key.zip(plain).is_some_and(|(key, by)| key.by().is_as(&by));
-                is_its && Some(index.since()) >= since
+                key.is_some_and(|key| key.is_seen_to(index)) && Some(index.since()) >= since
             };
             let is_new = |by| table.is_some_and(|table| table.is_new(by));
             rows.are(index.carriers())
@@ -1346,13 +1492,10 @@ impl Catalog {
     /// [`Undeclared::Kept`].
     pub fn is_free(&self, id: IndexId, name: &Name) -> Result<(), Undeclared> {
         let index = self.indexes.get(id);
-        let index = index.filter(|index| index.sharing() == Sharing::One);
         let is_last = self.indexes.unnamed(id, name).is_none();
         let needs = |(rows, table): &(Rows, &Table)| {
             index.is_some_and(|index| {
-                let by = index.plain();
-                let is_its = |key: &Key| by.as_ref().is_some_and(|by| key.by().is_as(by));
-                let is_kept = |key: &Key| is_its(key) && (is_last || key.name() == name);
+                let is_kept = |key: &Key| key.is_seen_to(index) && (is_last || key.name() == name);
                 rows.carriers() == index.carriers() && table.keys().iter().any(is_kept)
             })
         };
@@ -1568,6 +1711,7 @@ impl Catalog {
             tables: Arc::new(tables),
             comments: Arc::clone(&self.comments),
             views: Arc::clone(&self.views),
+            schemas: Arc::clone(&self.schemas),
         };
         // One of whose rows something is hidden is nobody's to know of, whoever may
         // change them.
@@ -1580,14 +1724,22 @@ impl Catalog {
         };
         let is_type = |name: &Name| seen.enumerated(name).is_some();
         let views = Arc::new(seen.views.only(is_there, is_type));
-        Self { views, ..seen }.remarked(|subject| match subject {
+        let seen = Self { views, ..seen };
+        let schemas = seen.schemas.only(|schema| {
+            let all = seen.node_labels().map(|(_, name)| name);
+            let mut labels = all.chain(seen.edge_labels().map(|(_, name)| name));
+            labels.any(|name| schema.has_within(name)) || seen.within(schema).next().is_some()
+        });
+        let schemas = Arc::new(schemas);
+        Self { schemas, ..seen }.remarked(|subject| match subject {
             Subject::Table(rows) => rows.are_told(visible, None),
             Subject::Column(rows, property) => rows.are_told(visible, Some(*property)),
             Subject::Rule(..)
             | Subject::Index(_)
             | Subject::Sequence(_)
             | Subject::View(_)
-            | Subject::Type(_) => true,
+            | Subject::Type(_)
+            | Subject::Schema(_) => true,
         })
     }
 
@@ -1669,11 +1821,12 @@ impl Catalog {
             layouts: Arc::clone(&self.layouts),
             comments: Arc::default(),
             views: Arc::default(),
+            schemas: Arc::clone(&self.schemas),
         }
     }
 
     /// Its bytes: `version u64 | node labels | edge labels | properties |
-    /// indexes | tables | layouts | comments | views`.
+    /// indexes | tables | layouts | comments | views | schemas`.
     ///
     /// # Errors
     ///
@@ -1698,6 +1851,7 @@ impl Catalog {
         self.layouts.encode(&mut out)?;
         self.comments.encode(&mut out)?;
         self.views.encode(&mut out)?;
+        self.schemas.encode(&mut out)?;
         Ok(out)
     }
 
@@ -1718,6 +1872,7 @@ impl Catalog {
             layouts: Arc::new(Layouts::decode(&mut reader)?),
             comments: Arc::new(Comments::decode(&mut reader)?),
             views: Arc::new(Virtuals::decode(&mut reader)?),
+            schemas: Arc::new(Schemas::decode(&mut reader)?),
         };
         reader.finish()?;
         Ok(catalog)

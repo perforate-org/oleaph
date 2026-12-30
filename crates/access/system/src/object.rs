@@ -69,6 +69,38 @@ const POLICY: u32 = 9;
 /// above those that `PostgreSQL` gives by itself.
 const ROLES: u32 = 1 << 27;
 
+/// The numbers of an enumerated type and of the type of its arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Labelled(Oid);
+
+impl Labelled {
+    /// Those of the type that is there since the catalog of `version`; `None` when
+    /// there have been too many changes to tell it from others.
+    #[must_use]
+    pub fn since(version: u64) -> Option<Self> {
+        Oid::since(version).map(Self)
+    }
+
+    /// That of the type itself.
+    #[must_use]
+    pub const fn one(self) -> u32 {
+        self.0.0
+    }
+
+    /// That of the type of its arrays.
+    #[must_use]
+    pub const fn many(self) -> u32 {
+        self.0.0.saturating_add(MOST)
+    }
+
+    /// Those where `number` is one of the two.
+    #[must_use]
+    pub fn having(number: u32) -> Option<Self> {
+        let nth = number.checked_sub(SINCE)?;
+        (nth < 2 * MOST).then(|| Self(Oid(SINCE.saturating_add(nth % MOST))))
+    }
+}
+
 impl Oid {
     /// None.
     pub(crate) const NONE: Self = Self(0);
@@ -134,8 +166,7 @@ impl Oid {
     /// That of the type of arrays of the enumerated type since the catalog of
     /// `version`.
     pub(crate) fn arrays(version: u64) -> Option<Self> {
-        let Self(one) = Self::since(version)?;
-        Some(Self(one.saturating_add(MOST)))
+        Labelled::since(version).map(|of| Self(of.many()))
     }
 
     /// Those of all labels, one after another. A label is known by its text, and
@@ -163,7 +194,7 @@ mod tests {
     use lara_graph::{EdgeLabel, NodeLabel};
     use oleaph_gql::Rows;
 
-    use super::{Oid, Sort};
+    use super::{Labelled, Oid, Sort};
 
     #[test]
     fn an_index_has_the_number_of_no_other_sort() {
@@ -198,6 +229,22 @@ mod tests {
         assert_eq!(Oid::arrays(most), Some(Oid::new(0x0fff_ffff)));
         assert_eq!(Oid::arrays(most + 1), None);
         assert_eq!(Oid::labels().next(), Some(Oid::new(0x9000_0000)));
+    }
+
+    #[test]
+    fn an_enumerated_type_is_known_by_either_of_its_numbers() {
+        let most = (1 << 26) - 1;
+        for version in [0, 7, most] {
+            let of = Labelled::since(version).unwrap();
+            assert_eq!(Some(Oid::new(of.one())), Oid::since(version));
+            assert_eq!(Some(Oid::new(of.many())), Oid::arrays(version));
+            for number in [of.one(), of.many()] {
+                assert_eq!(Labelled::having(number), Some(of), "{version}");
+            }
+        }
+        for number in [0, 25, 0x07ff_ffff, 0x1000_0000] {
+            assert_eq!(Labelled::having(number), None, "{number}");
+        }
     }
 
     #[test]

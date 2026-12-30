@@ -7,17 +7,16 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Draft, Explained, Fault, IndexChange, Mark, Occasion,
-    Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, USER, Unfit, Unplaced, Value,
-    Written,
+    Answer, Answered, Catalog, Defining, Derived, Draft, Explained, Graph, IndexChange, Likened,
+    Mark, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed, Timing,
+    USER, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 
-use crate::grants::standing;
+use super::{Access, Audience, Editor, Fitted, Hand, unlearned};
 use crate::indexing::Indexing;
 use crate::numbers::Counts;
-use crate::queries::{self, Access, Editor, Fitted, Hand, Queries, edits, told, unlearned};
 use crate::site::{Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
@@ -50,8 +49,13 @@ pub struct Transaction<'shards, S> {
 pub struct Saved(usize);
 
 /// How far a transaction got.
-#[derive(Debug, Clone, Default)]
-struct SoFar(Option<Edits>);
+#[derive(Debug, Clone)]
+enum SoFar {
+    /// Nothing was asked, but it may be said when all references are heeded.
+    Begun(Option<Timed>),
+    /// This was.
+    Asked(Box<Edits>),
+}
 
 /// What the queries of a transaction read and would change.
 #[derive(Debug, Clone)]
@@ -78,16 +82,14 @@ enum Change<'a> {
 }
 
 impl<'shards, S: Shards> Transaction<'shards, S> {
-    /// One of `space` as it is now, asked by `queries`.
-    #[must_use]
-    pub fn new(queries: &Queries<'shards, S>, space: SpaceId) -> Self {
-        let access = queries.access();
+    /// One of `space` as it is now, for whoever has `access`.
+    pub(crate) fn new(access: Access<'shards, S>, space: SpaceId) -> Self {
         Self {
             basis: access.basis(space),
             now: access.now(),
             access,
             tries: Tries::default(),
-            so_far: Some(SoFar::default()),
+            so_far: Some(SoFar::Begun(None)),
             saves: Vec::new(),
             grants: None,
         }
@@ -143,6 +145,14 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 return self.define(so_far, Change::Indexes(&changes)).await;
             }
             Err(Unfit::Defining(defining)) => {
+                if let Some(derived) = defining.derived() {
+                    let made = self.fill(so_far, derived, parameters);
+                    return Box::pin(made).await;
+                }
+                if let Some(likened) = defining.likened() {
+                    let made = self.liken(so_far, likened, parameters);
+                    return Box::pin(made).await;
+                }
                 let occasion = Occasion::new(self.now, parameters.get(USER));
                 let change = Change::Tables(&defining, occasion);
                 return self.define(so_far, change).await;
@@ -153,14 +163,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             parsed => parsed?,
         };
         let parameters = parsed.timed(parameters, || self.now);
-        if let SoFar(Some(Edits {
-            written,
-            names: Names::Own(own, counts),
-        })) = so_far
-        {
-            let before = (written, own, counts);
-            return self.ask_own(before, (parsed, &parameters)).await;
-        }
+        let so_far = match so_far.into_own() {
+            Ok(before) => return self.ask_own(before, (parsed, &parameters)).await,
+            Err(so_far) => so_far,
+        };
         let asked = [(parsed, &*parameters)];
         let space = self.basis.space();
         let grants = self.granted().await?;
@@ -179,14 +185,14 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         self.access.allow(space, &edits)?;
         let graph = self.access.numbering(&self.basis);
-        let mut draft = match so_far.0 {
+        let mut draft = match so_far {
             // The entries that it keeps and the tables it is held against are
             // those of its first query.
-            Some(before) if before.names.mark() != hand.mark() => {
+            SoFar::Asked(before) if before.names.mark() != hand.mark() => {
                 return Err(anew());
             }
-            Some(before) => Draft::resumed(&graph, before.written),
-            None => hand.draft(&graph),
+            SoFar::Asked(before) => Draft::resumed(&graph, before.written),
+            SoFar::Begun(timed) => begun(hand.draft(&graph), timed).await?,
         };
         let mut answer = None;
         for edit in &edits {
@@ -206,28 +212,92 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(answer)
     }
 
+    /// What it has `so_far`, by a catalog of its own.
+    async fn owned(&self, so_far: SoFar) -> Result<(Written, Own, Counts), Unanswered> {
+        let before = match so_far.into_own() {
+            Ok(own) => return Ok(own),
+            Err(before) => before,
+        };
+        let own = Own::of(&self.basis).await?;
+        let written = match before {
+            SoFar::Asked(before) if before.names.version() > own.latest().version() => {
+                // It learned a name since it began.
+                return Err(anew());
+            }
+            SoFar::Asked(before) => before.written,
+            SoFar::Begun(timed) => {
+                let graph = self.access.numbering(&self.basis);
+                let draft = begun(Draft::of(&graph, own.latest()), timed).await?;
+                draft.into_written()
+            }
+        };
+        Ok((written, own, Counts::default()))
+    }
+
+    /// Makes the table that is `derived` after what it has `so_far`: the answer
+    /// tells how many rows that has.
+    async fn fill(
+        &mut self,
+        so_far: SoFar,
+        derived: Derived<'_>,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let (written, own, counts) = self.owned(so_far).await?;
+        let shape = Parsed::of(&derived.query())?.shape(own.latest())?;
+        let steps = derived.steps(&shape, own.latest());
+        let steps = steps.map_err(Unfit::from)?;
+        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+        let mut answer = Answer::default();
+        for step in steps {
+            answer = Box::pin(self.ask(step, parameters)).await?;
+        }
+        Ok(answer)
+    }
+
+    /// Makes the table that is `likened` to others after what it has `so_far`.
+    async fn liken(
+        &mut self,
+        so_far: SoFar,
+        likened: Likened<'_>,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let (written, own, counts) = self.owned(so_far).await?;
+        let is_done = likened.is_done(own.latest());
+        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+        if is_done {
+            return Ok(Answer::default());
+        }
+        let mut columns = Vec::new();
+        for query in likened.columns() {
+            columns.push(self.told(query, parameters).await?);
+        }
+        let _made = Box::pin(self.ask(likened.declaring(&columns), parameters)).await?;
+        for query in likened.more() {
+            for said in self.told(query, parameters).await? {
+                let _said = Box::pin(self.ask(likened.saying(&said), parameters)).await?;
+            }
+        }
+        Ok(Answer::default())
+    }
+
+    /// The rows of `query`, each a text.
+    async fn told(
+        &mut self,
+        query: Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Vec<String>, Unanswered> {
+        let answer = Box::pin(self.ask(query, parameters)).await?;
+        let rows = answer.rows().iter().filter_map(|row| match &**row {
+            [Value::Text(text)] => Some(text.clone()),
+            _ => None,
+        });
+        Ok(rows.collect())
+    }
+
     /// Makes `change` to what it has `so_far`, by a
     /// catalog of its own from here on.
     async fn define(&mut self, so_far: SoFar, change: Change<'_>) -> Result<Answer, Unanswered> {
-        let graph = self.access.numbering(&self.basis);
-        let held = match so_far.0 {
-            Some(Edits {
-                written,
-                names: Names::Own(own, counts),
-            }) => (written, own, counts),
-            before => {
-                let own = Own::of(&self.basis).await?;
-                let written = match before {
-                    Some(before) if before.names.version() > own.latest().version() => {
-                        // It learned a name since it began.
-                        return Err(anew());
-                    }
-                    Some(before) => before.written,
-                    None => Draft::of(&graph, own.latest()).into_written(),
-                };
-                (written, own, Counts::default())
-            }
-        };
+        let held = self.owned(so_far).await?;
         if let Change::Grants(permitting) = change {
             let (written, mut own, counts) = held;
             let permission = Permission::of(permitting, own.latest())?;
@@ -235,7 +305,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
             return Ok(Answer::default());
         }
-        let site = Within::new(graph, held);
+        let site = Within::new(self.access.numbering(&self.basis), held);
         let site = match change {
             Change::Grants(_) => site,
             Change::Indexes(changes) => {
@@ -264,17 +334,24 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         (before, mut own, counted): (Written, Own, Counts),
         (parsed, parameters): (Parsed, &BTreeMap<String, Value>),
     ) -> Result<Answer, Unanswered> {
+        let grants = if parsed.asks_beside(own.latest()) {
+            own.grants().held(&self.basis).await?.into_owned()
+        } else {
+            Grants::default()
+        };
         let asked = [(parsed, parameters)];
-        let mut edits = edits(&asked, own.latest());
+        let edits_by =
+            |latest: &Catalog| Audience::new(latest, (self.access.asker(), &grants)).edits(&asked);
+        let mut edits = edits_by(own.latest());
         if let Some(names) = edits.as_ref().err().and_then(unlearned) {
             let latest = own.change(|held| held.learn(names))?;
-            edits = queries::edits(&asked, &latest);
+            edits = edits_by(&latest);
         }
         let edits = match edits {
             Err(Unfit::System(query)) => {
-                let grants = own.grants().held(&self.basis).await?;
-                let standing = standing(self.access.asker(), &grants);
-                let answer = told((own.latest(), &standing), &query, parameters).await?;
+                let granted = own.grants().held(&self.basis).await?;
+                let audience = Audience::new(own.latest(), (self.access.asker(), &granted));
+                let answer = audience.told(&query, parameters).await?;
                 self.so_far = Some(SoFar::of(before, Names::Own(own, counted)));
                 return Ok(answer);
             }
@@ -303,6 +380,49 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(answer)
     }
 
+    /// Has rows be held against what they name as `timing` says from here on, as
+    /// far as that may wait until the end: now, where they waited and do not any
+    /// more.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], after which it is as after a query that had no answer.
+    pub async fn heed(&mut self, timing: &Timing) -> Result<(), Unanswered> {
+        let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
+        let so_far = match (so_far, timing.of_all()) {
+            // What it is of is known by the time that there is something to it.
+            (SoFar::Begun(_), Some(timed)) => SoFar::Begun(Some(timed)),
+            (SoFar::Begun(timed), None) => {
+                let space = self.basis.space();
+                let grants = self.granted().await?;
+                let latest = self.access.catalog(space).await?;
+                let hand = Hand::new(self.access.asking(), &grants, latest);
+                let graph = self.access.numbering(&self.basis);
+                let written = begun(hand.draft(&graph), timed).await?.into_written();
+                let edits = Edits {
+                    written,
+                    names: Names::Shared(hand),
+                };
+                self.timed(edits, timing).await?
+            }
+            (SoFar::Asked(edits), _) => self.timed(*edits, timing).await?,
+        };
+        self.so_far = Some(so_far);
+        Ok(())
+    }
+
+    /// The `edits`, where references wait as `timing` says.
+    async fn timed(&self, edits: Edits, timing: &Timing) -> Result<SoFar, Unanswered> {
+        let Edits { written, names } = edits;
+        let timed = timing.among(names.told_of());
+        let timed = timed.map_err(|untimed| Unfit::from(Refused::Untimed(untimed)))?;
+        let graph = self.access.numbering(&self.basis);
+        let mut draft = Draft::resumed(&graph, written);
+        let heeded = Box::pin(draft.heed(&timed)).await;
+        heeded.map_err(|broken| names.told(broken))?;
+        Ok(SoFar::of(draft.into_written(), names))
+    }
+
     /// Has another who has a value that only one may be told of now, if one is
     /// known of, and not only once the changes are to be made: whoever goes back
     /// to a [`Saved`] then may go on. It costs one more look at the shards after
@@ -312,16 +432,17 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     ///
     /// [`Unanswered`], after which it is as after a query that had no answer.
     pub async fn claim(&mut self) -> Result<(), Unanswered> {
-        let Some(SoFar(Some(mut edits))) = self.so_far.take_if(|so_far| so_far.0.is_some()) else {
+        let is_asked = |so_far: &mut SoFar| matches!(so_far, SoFar::Asked(_));
+        let Some(SoFar::Asked(mut edits)) = self.so_far.take_if(is_asked) else {
             return Ok(());
         };
         let claimed = edits.written.claim();
-        let claimed = claimed.map_err(|fault| edits.names.told(fault))?;
+        let claimed = claimed.map_err(|fault| edits.names.told(fault.into()))?;
         let held = Box::pin(self.basis.values(claimed.keys())).await;
         let held = held.map_err(Broken::Unread)?;
         let granted = edits.written.grant(&claimed, &held);
-        granted.map_err(|fault| edits.names.told(fault))?;
-        self.so_far = Some(SoFar(Some(edits)));
+        granted.map_err(|fault| edits.names.told(fault.into()))?;
+        self.so_far = Some(SoFar::Asked(edits));
         Ok(())
     }
 
@@ -342,11 +463,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         Ok(unplaced.placed(&numbers))
     }
 
-    /// As [`Queries::shape`], by what it declared itself among it.
+    /// As [`Queries::shape`](super::Queries::shape), by what it declared itself among it.
     ///
     /// # Errors
     ///
-    /// As [`Queries::shape`].
+    /// As [`Queries::shape`](super::Queries::shape).
     pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
         let space = self.basis.space();
         let counted = self.access.begin(space, parsed.text());
@@ -359,11 +480,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         shape
     }
 
-    /// As [`Queries::explain`], by what it declared itself among it.
+    /// As [`Queries::explain`](super::Queries::explain), by what it declared itself among it.
     ///
     /// # Errors
     ///
-    /// As [`Queries::explain`].
+    /// As [`Queries::explain`](super::Queries::explain).
     pub async fn explain(
         &self,
         text: &Text,
@@ -372,17 +493,20 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let parsed = Parsed::of(text)?;
         if let Some(own) = self.own() {
             let parameters = &*parsed.timed(parameters, || self.now);
-            return Ok(Explained::of(&parsed, own, parameters)?);
+            // How it is answered is the same whatever is granted.
+            let nobody = Grants::default();
+            let audience = Audience::new(own, (self.access.asker(), &nobody));
+            return audience.explain(&parsed, parameters);
         }
         let asked = (&parsed, parameters);
         self.access.explain(self.basis.space(), asked).await
     }
 
-    /// As [`Queries::sequence`], by what it declared itself among it.
+    /// As [`Queries::sequence`](super::Queries::sequence), by what it declared itself among it.
     ///
     /// # Errors
     ///
-    /// As [`Queries::sequence`].
+    /// As [`Queries::sequence`](super::Queries::sequence).
     pub async fn sequence<N: AsRef<str> + Sync>(
         &self,
         names: &[N],
@@ -397,11 +521,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// What there is by what it declared itself, if it did.
     fn own(&self) -> Option<&Catalog> {
         match &self.so_far {
-            Some(SoFar(Some(Edits {
-                names: Names::Own(own, _),
-                ..
-            }))) => Some(own.latest()),
-            _ => None,
+            Some(SoFar::Asked(edits)) => match &edits.names {
+                Names::Own(own, _) => Some(own.latest()),
+                Names::Shared(_) => None,
+            },
+            Some(SoFar::Begun(_)) | None => None,
         }
     }
 
@@ -427,7 +551,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     pub fn back(&mut self, saved: Saved) {
         self.saves.truncate(saved.0);
         self.so_far = match saved.0.checked_sub(1) {
-            None => Some(SoFar::default()),
+            None => Some(SoFar::Begun(None)),
             Some(place) => self.saves.get(place).cloned().flatten(),
         };
     }
@@ -447,10 +571,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// [`Error::Uncertain`](oleaph_client::Error::Uncertain) they may have
     /// been.
     pub async fn commit(self) -> Result<(), Unanswered> {
-        let Some(edits) = self.so_far.ok_or(Unanswered::Undone)?.0 else {
+        let SoFar::Asked(edits) = self.so_far.ok_or(Unanswered::Undone)? else {
             return Ok(());
         };
-        let Edits { written, names } = edits;
+        let Edits { written, names } = *edits;
         let graph = self.access.numbering(&self.basis);
         let space = self.basis.space();
         match names {
@@ -480,8 +604,20 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
 
 impl SoFar {
     /// Where `written` is changed by `names`.
-    const fn of(written: Written, names: Names) -> Self {
-        Self(Some(Edits { written, names }))
+    fn of(written: Written, names: Names) -> Self {
+        Self::Asked(Box::new(Edits { written, names }))
+    }
+
+    /// What was changed by a catalog of its own, if that was so.
+    fn into_own(self) -> Result<(Written, Own, Counts), Self> {
+        let edits = match self {
+            Self::Asked(edits) => *edits,
+            Self::Begun(_) => return Err(self),
+        };
+        match edits.names {
+            Names::Own(own, counts) => Ok((edits.written, own, counts)),
+            names @ Names::Shared(_) => Err(Self::of(edits.written, names)),
+        }
     }
 }
 
@@ -502,14 +638,33 @@ impl Names {
         }
     }
 
-    /// Why a query by them has no answer that `fault` stopped.
-    fn told(&self, fault: Fault) -> Unanswered {
-        let broken = Broken::Fault(fault);
+    /// Those of them that whoever asks knows.
+    fn told_of(&self) -> &Catalog {
+        match self {
+            Self::Shared(hand) => hand.names(),
+            Self::Own(own, _) => own.latest(),
+        }
+    }
+
+    /// Why a query by them has no answer that is `broken`.
+    fn told(&self, broken: Broken) -> Unanswered {
         match self {
             Self::Shared(hand) => hand.told(broken),
             Self::Own(own, _) => own.told(broken),
         }
     }
+}
+
+/// The `draft` of one of which nothing was asked, where references wait as was
+/// `timed`.
+async fn begun<G: Graph<Error = oleaph_client::Error>>(
+    mut draft: Draft<'_, G>,
+    timed: Option<Timed>,
+) -> Result<Draft<'_, G>, Unanswered> {
+    if let Some(timed) = timed {
+        draft.heed(&timed).await?;
+    }
+    Ok(draft)
 }
 
 /// Why a transaction is to be begun anew.

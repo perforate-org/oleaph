@@ -53,8 +53,10 @@ pub(super) fn plan(sql: &leaph_sql::Parsed, catalog: &Catalog) -> Result<Planned
     else {
         return Err(SqlError::SchemaStatement.into());
     };
-    let plan = match source {
-        Source::Own => build_statement_plan_with_schema(&statement, None, &Named::new(catalog)),
+    let plan = match &source {
+        Source::Own | Source::Both(_) => {
+            build_statement_plan_with_schema(&statement, None, &Named::new(catalog))
+        }
         Source::System => build_statement_plan_with_schema(&statement, None, &SystemSchema),
     }?;
     Ok(Planned {
@@ -229,6 +231,15 @@ impl PropertySchema for Named<'_> {
         steady.collect()
     }
 
+    fn node_unfilled_properties(&self, label: &str) -> Vec<String> {
+        let table = self.nodes(label).and_then(|rows| self.0.table(rows));
+        let columns = table.into_iter().flat_map(Table::columns);
+        let unfilled = columns
+            .filter(|column| column.filling().is_none())
+            .filter_map(|column| self.0.property_name(column.property()));
+        unfilled.map(ToString::to_string).collect()
+    }
+
     fn edge_property_defaults(&self, label: &str) -> Vec<(String, Expr)> {
         let table = self.edges(label);
         table.map_or_else(Vec::new, |(rows, _)| self.defaults(rows))
@@ -324,7 +335,9 @@ impl PropertySchema for Named<'_> {
 
     fn node_constraint(&self, label: &str, name: &str) -> Option<Vec<String>> {
         let table = self.0.table(self.nodes(label)?)?;
-        self.names(table.key(&Name::new(name).ok()?)?.by())
+        // A key is called as its index is, which is in the schema of the table.
+        let whole = self.0.beside(&Name::new(label).ok()?, name).ok()?;
+        self.names(table.key(&whole)?.by())
     }
 }
 

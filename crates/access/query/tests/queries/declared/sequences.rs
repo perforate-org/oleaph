@@ -88,10 +88,16 @@ fn a_sequence_is_a_table_of_one_row() {
         assert_eq!(read("t_id_seq").await, row(2, true));
         let last = "SELECT pg_sequence_last_value('t_id_seq'), pg_sequence_last_value(NULL)";
         assert_eq!(asked.sql(last).await, [[Value::Int64(2), Value::Null]]);
-        let beside = "SELECT t.name, s.last_value, pg_sequence_last_value('t_id_seq') \
-                      FROM t, \"it's\" AS s WHERE t.id > 1";
+        // Also where rows are taken wherever the graph is.
+        let beside = "SELECT pg_sequence_last_value('t_id_seq'), pg_sequence_last_value(NULL) \
+                      FROM t WHERE name = 'a'";
+        assert_eq!(asked.sql(beside).await, [[Value::Int64(2), Value::Null]]);
+        let reset = "SELECT pg_sequence_last_value('\"it''s\"') FROM t WHERE name = 'a'";
+        assert_eq!(asked.sql(reset).await, [[Value::Null]]);
+        let both = "SELECT t.name, s.last_value, pg_sequence_last_value('t_id_seq') \
+                    FROM t, \"it's\" AS s WHERE t.id > 1";
         let found = [Value::Text("b".into()), Value::Int64(5), Value::Int64(2)];
-        assert_eq!(asked.sql(beside).await, [found], "as it is set");
+        assert_eq!(asked.sql(both).await, [found], "as it is set");
         asked.does("CREATE TABLE u (name TEXT)").await;
         asked.does("INSERT INTO u VALUES ('c')").await;
         let other = "SELECT name, pg_sequence_last_value('t_id_seq') FROM u WHERE name > 'a'";
@@ -404,5 +410,51 @@ fn a_sequence_begins_anew_as_its_table_is_changed_step_by_step() {
             .await;
         let made = "INSERT INTO t (a) VALUES (3) RETURNING id";
         assert_eq!(number_of(&asked, made).await, 70);
+    });
+}
+
+#[test]
+fn two_tables_count_by_the_numbers_of_one() {
+    over(770, async |cluster| {
+        let asked = Asked(cluster);
+        let copy = "CREATE TABLE copy (nr BIGINT DEFAULT nextval('pet_no_seq'))";
+        asked.does("CREATE TABLE pet (no SERIAL, a TEXT)").await;
+        asked.does(copy).await;
+        let pet = "INSERT INTO pet (a) VALUES ('x')";
+        let copied = "INSERT INTO copy VALUES (DEFAULT) RETURNING nr";
+        assert_eq!(number_of(&asked, copied).await, 1);
+        asked.does(pet).await;
+        // Neither the name nor the type of the first has it begin again.
+        for (change, wanted) in [
+            ("ALTER TABLE pet RENAME COLUMN no TO id", 3),
+            ("ALTER TABLE pet ALTER COLUMN id TYPE BIGINT", 5),
+            ("ALTER TABLE pet RENAME TO animal", 7),
+        ] {
+            asked.does(change).await;
+            assert_eq!(number_of(&asked, copied).await, wanted, "{change}");
+            let ours = "INSERT INTO animal (a) VALUES ('x') RETURNING id";
+            let ours = if wanted == 7 {
+                ours.to_owned()
+            } else {
+                ours.replace("animal", "pet")
+            };
+            let next = wanted.checked_add(1).unwrap();
+            assert_eq!(number_of(&asked, &ours).await, next, "{change}");
+        }
+        asked.does("DELETE FROM animal").await;
+        asked.does("DELETE FROM copy").await;
+        asked.sql_fails("DROP TABLE animal", "pet_no_seq").await;
+        asked.does("DROP TABLE animal CASCADE").await;
+        assert_eq!(counts_kept(cluster).await, 0);
+        asked.does("INSERT INTO copy VALUES (DEFAULT)").await;
+        let none = "SELECT count(*) FROM copy WHERE nr IS NULL";
+        assert_eq!(number_of(&asked, none).await, 1);
+        asked.does("DELETE FROM copy").await;
+        asked.does("DROP TABLE copy").await;
+
+        asked.does("CREATE TABLE pet (no SERIAL, a TEXT)").await;
+        asked.does(copy).await;
+        asked.does("DROP TABLE pet, copy").await;
+        assert_eq!(counts_kept(cluster).await, 0);
     });
 }

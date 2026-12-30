@@ -6,8 +6,8 @@ use std::time::Duration;
 use oleaph_gql::{
     Alteration, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents, Finds,
     IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
-    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Rows, Sharing, Table, TableChange,
-    Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, ends_from, fill, fill_edges,
+    Otherwise, Parsed, Part, Phase, Reference, Relabelling, Rows, Table, TableChange, Text,
+    Undeclared, Unfit, Unindexed, Value, Wanted, adapt, ends_from, fill, fill_edges,
     numbered_edges, unenumerated,
 };
 
@@ -158,32 +158,42 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             turn(held, |catalog| unenumerated(catalog, name)),
             *otherwise,
         ),
+        TableChange::House(name, otherwise) => {
+            (turn(held, |catalog| catalog.house(name)), *otherwise)
+        }
+        TableChange::Unhouse(name, _, otherwise) => {
+            (turn(held, |catalog| catalog.unhouse(name)), *otherwise)
+        }
         TableChange::Astray(error, otherwise) => (Err(error.clone().into()), *otherwise),
     };
-    match (done, otherwise) {
-        (
-            Err(
-                Failed::Undeclared(
-                    Undeclared::Exists(_)
-                    | Undeclared::Missing(_)
-                    | Undeclared::ColumnExists(_)
-                    | Undeclared::NoColumn(_)
-                    | Undeclared::NoKey(_)
-                    | Undeclared::SequenceExists(_)
-                    | Undeclared::NoSequence(_)
-                    | Undeclared::NoView(_)
-                    | Undeclared::NoType(_)
-                    | Undeclared::LabelExists(_),
-                )
-                | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_)),
-            ),
-            Otherwise::Holds,
-        ) => {
-            *held = before;
-            Ok(())
-        }
-        (done, _) => done,
+    let held_off = done.as_ref().is_err_and(is_for_what_is_there);
+    if held_off && otherwise == Otherwise::Holds {
+        *held = before;
+        return Ok(());
     }
+    done
+}
+
+/// Whether `error` is that something is there already, or is not, which a
+/// statement may say to be fine.
+const fn is_for_what_is_there(error: &Failed) -> bool {
+    matches!(
+        error,
+        Failed::Undeclared(
+            Undeclared::Exists(_)
+                | Undeclared::Missing(_)
+                | Undeclared::ColumnExists(_)
+                | Undeclared::NoColumn(_)
+                | Undeclared::NoKey(_)
+                | Undeclared::SequenceExists(_)
+                | Undeclared::NoSequence(_)
+                | Undeclared::NoView(_)
+                | Undeclared::NoType(_)
+                | Undeclared::LabelExists(_)
+                | Undeclared::SchemaExists(_)
+                | Undeclared::NoSchema(_),
+        ) | Failed::Unindexed(Unindexed::Named(_) | Unindexed::Unknown(_))
+    )
 }
 
 /// Has an enumerated type be as `change` says, and the rows that have its labels.
@@ -261,7 +271,7 @@ fn bind(held: &mut Held, rows: Rows, key: &Key) -> Result<(), Failed> {
         Err(error) => return Err(error.into()),
     }
     let of = (rows.carriers(), key.by().clone());
-    index(held, key.name(), of, Sharing::One)?;
+    index(held, key.name(), of, key.sharing())?;
     held.catalog = held.catalog.bind(rows, key)?;
     held.mark = held.catalog.mark();
     Ok(())
@@ -290,7 +300,7 @@ fn drop_index(held: &mut Held, name: &Name, finds: Option<Finds>) -> Result<(), 
 fn settle(held: &mut Held, rows: Rows, keys: &[Key]) -> Result<(), Failed> {
     for key in keys {
         let of = (rows.carriers(), key.by().clone());
-        index(held, key.name(), of, Sharing::One)?;
+        index(held, key.name(), of, key.sharing())?;
     }
     serve(held)?;
     let catalog = &held.catalog;

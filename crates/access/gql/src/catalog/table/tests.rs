@@ -8,11 +8,11 @@ use oleaph_codec::{Reader, put_bytes, put_count};
 
 use leaph_sql::schema::Steps;
 
+use super::alteration::renaming::renamed;
 use super::comment::Subject;
 use super::enumeration::Enumerations;
 use super::kind::Kind;
-use super::preset::Occasion;
-use super::renaming::renamed;
+use super::preset::{Filling, Occasion};
 use super::sequence::{Sequence, Sequences};
 use super::view::{Instead, Virtual, Virtuals};
 use super::{Column, Orphan, Rows, Stage, Table, Tables, Undeclared};
@@ -25,7 +25,9 @@ use crate::catalog::numbers::Named;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::catalog::source::Clause;
 use crate::parsed::{Parsed, Unfit};
-use crate::{Definition, IndexChange, IndexExtent, Pace, Query, TableChange, Text};
+use crate::{
+    Defining, Definition, IndexChange, IndexExtent, Otherwise, Pace, Query, TableChange, Text,
+};
 
 /// When columns are added, and by whom.
 fn later() -> Occasion {
@@ -80,6 +82,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Relabel(..)
         | TableChange::Unenumerate(..)
         | TableChange::Rename(..)
+        | TableChange::House(..)
+        | TableChange::Unhouse(..)
         | TableChange::Empty(..)
         | TableChange::Astray(..) => panic!("{sql} is of no table"),
     }
@@ -518,8 +522,9 @@ fn the_indexes_of_a_table_go_with_it() {
     let (one, key) = indexed(&settled, "person_pkey", rows, "id");
     let (two, mine) = indexed(&one, "ages", rows, "age");
     let by = |column| (rows.carriers(), property(column));
-    let is_unique =
-        |catalog: &Catalog, column| catalog.is_unique(rows.carriers(), &By::from(property(column)));
+    let is_unique = |catalog: &Catalog, column| {
+        catalog.is_unique(rows.carriers(), &By::from(property(column)), Sharing::One)
+    };
     assert!(is_unique(&two, "id"));
     assert!(!is_unique(&two, "name"), "nothing sees to it yet");
     let (building, _) = settled.index(&name("i"), by("id"), Sharing::One).unwrap();
@@ -819,6 +824,8 @@ fn a_sequence_of_a_column_is_found_whatever_the_case() {
     assert!(own.is_some());
     for called in ["pay_id_seq", "PAY_id_SEQ"] {
         assert_eq!(catalog.sequence(called), own, "{called}");
+        let whole = format!("public.{called}");
+        assert_eq!(catalog.sequence_by(&[whole]), Ok(own), "{called}");
     }
     assert_eq!(catalog.sequence("pays_id_seq"), None);
 }
@@ -1073,5 +1080,178 @@ fn numbers_are_for_whoever_may_make_or_write_what_has_them() {
         let allowed = std::iter::once(Permit::new(of, right)).collect();
         let counted = catalog.countable(&catalog.writable(&allowed, &[]));
         assert_eq!(counted, wanted.into_iter().collect(), "{said}");
+    }
+}
+
+/// `catalog` with a table `copy` whose column has the numbers of `pet.no`, and the
+/// rows of both.
+fn sharing(catalog: &Catalog) -> (Catalog, [Rows; 2]) {
+    let (one, pet) = done(catalog, "CREATE TABLE pet (no SERIAL, name TEXT)");
+    let copy = "CREATE TABLE copy (nr INT DEFAULT nextval('pet_no_seq'), name TEXT)";
+    let (both, copy) = done(&one, copy);
+    (both, [pet, copy])
+}
+
+#[test]
+fn a_column_may_count_by_the_sequence_of_another() {
+    let (catalog, [pet, copy]) = sharing(&Catalog::default());
+    let own = first(&catalog, pet).sequence(pet).unwrap();
+    let next = Some(Filling::Next(own));
+    assert_eq!(first(&catalog, copy).filling(), next);
+    let kept = Catalog::decode(&catalog.encode().unwrap()).unwrap();
+    assert_eq!(kept, catalog);
+    assert!(catalog.is_counting(copy, &name("PET_no_seq")));
+    assert!(!catalog.is_counting(pet, &name("pet_no_seq")), "its own");
+    assert!(!catalog.is_counting(copy, &name("other")));
+
+    // It goes on as that, whatever becomes of the column.
+    let (wide, _) = begun(&catalog, "ALTER TABLE pet ALTER COLUMN no TYPE BIGINT");
+    let wide = wide.unwrap();
+    let wider = first(&wide, pet).sequence(pet).unwrap();
+    assert_ne!(wider, own);
+    assert_eq!(first(&wide, copy).filling(), Some(Filling::Next(wider)));
+
+    // What it needs stays, unless it is no longer to count by that.
+    let numbering = Undeclared::Numbering(name("pet_no_seq"));
+    for sql in [
+        "DROP TABLE pet",
+        "ALTER TABLE pet DROP COLUMN no",
+        "ALTER TABLE pet ALTER COLUMN no DROP DEFAULT",
+    ] {
+        assert_eq!(begun(&catalog, sql).0, Err(numbering.clone()), "{sql}");
+        let plain = catalog.unnumber(&name("pet_no_seq"));
+        assert_eq!(first(&plain, copy).filling(), None);
+        assert_eq!(first(&plain, pet).sequence(pet), Some(own));
+        assert!(begun(&plain, sql).0.is_ok(), "{sql}");
+    }
+    for sql in ["ALTER TABLE pet DROP COLUMN name", "DROP TABLE copy"] {
+        assert!(begun(&catalog, sql).0.is_ok(), "{sql}");
+    }
+}
+
+#[test]
+fn a_column_counts_by_no_sequence_that_may_not_come_to_be() {
+    let (plain, _) = done(&Catalog::default(), "CREATE TABLE pet (name TEXT)");
+    let (wider, _) = begun(&plain, "ALTER TABLE pet ADD COLUMN no SERIAL");
+    let wider = wider.unwrap();
+    let copy = "CREATE TABLE copy (nr INT DEFAULT nextval('pet_no_seq'))";
+    assert_eq!(begun(&wider, copy).0, Err(Undeclared::Unnumbered));
+}
+
+/// What `sql` declares.
+fn defining(sql: &str) -> Defining {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(sql)) else {
+        panic!("{sql} declares nothing");
+    };
+    defining
+}
+
+/// The first that `sql` changes in `catalog`, or why it may not.
+fn changed(catalog: &Catalog, sql: &str) -> Result<TableChange, String> {
+    let defining = defining(sql);
+    let definition = Definition::of(&defining, catalog).map_err(|unfit| unfit.to_string())?;
+    let piece = definition.pieces().next().ok_or("nothing")?;
+    piece.change(catalog).map_err(|refused| refused.to_string())
+}
+
+#[test]
+fn a_key_is_called_as_no_condition_of_its_table_is() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let sql = "CREATE TABLE shop.t (a INT, CONSTRAINT c CHECK (a > 0))";
+    let (catalog, _) = done(&housed, sql);
+    let key = |called: &str| {
+        let added = format!("ALTER TABLE shop.t ADD CONSTRAINT {called} UNIQUE (a)");
+        changed(&catalog, &added)
+    };
+    assert!(matches!(key("d"), Ok(TableChange::Bind(..))));
+    let there = Undeclared::KeyExists(name("c"));
+    assert_eq!(key("c"), Ok(TableChange::Astray(there, Otherwise::Fails)));
+}
+
+#[test]
+fn a_type_and_an_index_go_by_their_schemas() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let catalog = housed.enumerate(&name("mood"), &["ok".to_owned()]).unwrap();
+    let moved = changed(&catalog, "ALTER TYPE mood SET SCHEMA shop");
+    assert!(matches!(moved, Ok(TableChange::Rename(_))), "{moved:?}");
+    let (catalog, plain) = done(&catalog, "CREATE TABLE t (a INT)");
+    let (catalog, within) = done(&catalog, "CREATE TABLE shop.t (a INT)");
+    let (catalog, _) = indexed(&catalog, "i", plain, "a");
+    let (catalog, _) = indexed(&catalog, "shop.i", within, "a");
+    for (index, now) in [("i", "j"), ("shop.i", "shop.j")] {
+        let sql = format!("ALTER INDEX {index} RENAME TO j");
+        let Ok(TableChange::Rename(renaming)) = changed(&catalog, &sql) else {
+            panic!("{sql} calls nothing otherwise");
+        };
+        let next = renaming.done(&catalog).unwrap();
+        assert!(next.index_named(&name(now)).is_some(), "{sql}");
+    }
+}
+
+#[test]
+fn a_table_like_others_is_there_already_only_where_it_may_be() {
+    let (catalog, _) = done(&Catalog::default(), "CREATE TABLE t (a INT)");
+    for (sql, is_done) in [
+        ("CREATE TABLE IF NOT EXISTS t (LIKE u)", true),
+        ("CREATE TABLE IF NOT EXISTS v (LIKE u)", false),
+        ("CREATE TABLE t (LIKE u)", false),
+        ("CREATE TABLE v (LIKE u)", false),
+    ] {
+        let made = defining(sql);
+        assert_eq!(made.likened().unwrap().is_done(&catalog), is_done, "{sql}");
+        let refused = changed(&catalog, sql).unwrap_err();
+        assert!(refused.contains("something else at once"), "{refused}");
+    }
+}
+
+#[test]
+fn a_schema_that_goes_takes_all_in_it_with_it() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let typed = housed
+        .enumerate(&name("shop.mood"), &["ok".to_owned()])
+        .unwrap();
+    let catalog = counting(&typed, "CREATE SEQUENCE shop.s");
+    let (catalog, rows) = done(&catalog, "CREATE TABLE shop.t (id INT PRIMARY KEY)");
+    let (catalog, _) = done(&catalog, "CREATE TABLE t (id INT PRIMARY KEY)");
+    let together = |sql: &str| {
+        let made = defining(sql);
+        let definition = Definition::of(&made, &catalog).unwrap();
+        definition.together(&catalog).unwrap()
+    };
+    let gone = together("DROP SCHEMA shop CASCADE");
+    let is_table =
+        |change: &TableChange| matches!(change, TableChange::Drop(of, ..) if *of == rows);
+    assert!(gone.iter().any(is_table));
+    // The schema itself, a table, a sequence and a type.
+    assert_eq!(gone.len(), 4, "{gone:?}");
+    assert_eq!(together("DROP SCHEMA shop").len(), 1);
+}
+
+#[test]
+fn a_key_that_another_sees_to_is_none_of_its_own() {
+    let sql = "CREATE TABLE t (a INT PRIMARY KEY, b INT, UNIQUE (a), UNIQUE (b), UNIQUE (a, b))";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    assert_eq!(catalog.table(rows).unwrap().keys().len(), 3);
+}
+
+#[test]
+fn a_table_like_another_is_told_of_after_it_is_there() {
+    let more = |sql: &str| defining(sql).likened().unwrap().more().len();
+    assert_ne!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), 0);
+}
+
+#[test]
+fn a_table_of_a_query_is_made_unless_it_may_be_there() {
+    let (catalog, _) = done(&Catalog::default(), "CREATE TABLE t (a INT)");
+    for (sql, steps) in [
+        ("CREATE TABLE IF NOT EXISTS t AS SELECT 1 AS a", 0),
+        ("CREATE TABLE IF NOT EXISTS v AS SELECT 1 AS a", 2),
+        ("CREATE TABLE t AS SELECT 1 AS a", 2),
+    ] {
+        let made = defining(sql);
+        let derived = made.derived().unwrap();
+        let shape = Parsed::of(&derived.query()).unwrap().shape(&catalog);
+        let told = derived.steps(&shape.unwrap(), &catalog).unwrap();
+        assert_eq!(told.len(), steps, "{sql}");
     }
 }
