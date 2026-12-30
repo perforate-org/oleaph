@@ -5,7 +5,7 @@ use std::sync::Arc;
 use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 
-use super::{apply, called, interpreting};
+use super::{apply, called, interpreting, unmetered};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::app::AppName;
@@ -69,9 +69,8 @@ pub(super) fn listing(changes: u64, editions: Editions) -> Install {
 }
 
 pub(super) fn command(state: &mut KvState, version: u64, command: Command) -> Outcome {
-    state
-        .apply(Version::new(version), command)
-        .unwrap_or_else(|never| match never {})
+    let outcome = state.apply(Version::new(version), command);
+    unmetered(outcome.unwrap_or_else(|never| match never {}))
 }
 
 #[test]
@@ -92,7 +91,8 @@ fn an_app_runs_the_version_installed_as_it_applies() {
         apply(&mut state, 3, of_shop()),
         Outcome::Called {
             at: Stamp::new(Version::new(2), Deadline::ZERO),
-            reply: Interpreted::Replied(echoed)
+            reply: Interpreted::Replied(echoed),
+            burned: 0
         }
     );
     assert_eq!(
@@ -612,17 +612,19 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
         )
         .unwrap_or_else(|never| match never {})
     };
-    let replied = |version, moment| Outcome::Called {
+    // What runs burns some fuel, and what was taken before none.
+    let replied = |version, moment, burned| Outcome::Called {
         at: Stamp::new(Version::new(version), Deadline::from_millis(moment)),
         reply: Interpreted::Replied(Vec::new()),
+        burned,
     };
     let delivery = |id: u8| Delivery::new(MessageId::new([id; 20]), Deadline::from_millis(100));
     let first = of_shop().delivering(delivery(1));
-    assert_eq!(at(&mut state, 2, 10, first.clone()), replied(2, 10));
+    assert_eq!(at(&mut state, 2, 10, first.clone()), replied(2, 10, 1));
     let _new = install(&mut state, 3, version("set n w"));
     assert_eq!(
         at(&mut state, 4, 20, first.clone()),
-        replied(2, 20),
+        replied(2, 20, 0),
         "taken before: the first reply, and nothing runs"
     );
     assert_eq!(
@@ -631,12 +633,12 @@ fn a_message_is_taken_once_never_after_its_moment_and_remembered_an_hour_more() 
     );
     assert_eq!(
         at(&mut state, 5, 30, of_shop().delivering(delivery(2))),
-        replied(5, 30),
+        replied(5, 30, 2),
         "another message runs"
     );
     assert_eq!(
         at(&mut state, 6, 101, first.clone()),
-        replied(2, 101),
+        replied(2, 101, 0),
         "past its moment, taken before: the first reply still"
     );
     assert_eq!(
@@ -678,6 +680,7 @@ fn a_daemon_s_call_runs_once_until_its_next_turn() {
     let replied = |version| Outcome::Called {
         at: Stamp::new(Version::new(version), Deadline::ZERO),
         reply: Interpreted::Replied(Vec::new()),
+        burned: 0,
     };
     let call = |on: &mut KvState, version, call| command(on, version, Command::Call(call));
     assert_eq!(call(&mut first, 2, of_bot(1, 1)), replied(2));

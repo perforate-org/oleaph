@@ -363,6 +363,7 @@ fn a_call_is_one_command_and_gives_its_reply() {
     let shards = Scripted::new([Reply::Applied(Outcome::Called {
         at: Stamp::new(Version::new(5), Deadline::ZERO),
         reply: Interpreted::Replied(b":1\r\n".to_vec()),
+        burned: 0,
     })]);
     assert_eq!(
         run_call(&shards),
@@ -412,6 +413,7 @@ fn a_procedure_misrouted_to_a_shard_that_does_not_hold_it_is_tried_again() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"ok".to_vec()),
+            burned: 0,
         }),
     ]);
     let ran = Direct::new(&shards)
@@ -532,6 +534,7 @@ fn an_app_s_call_on_a_byzantine_space_waits_for_another_height() {
     let done = Reply::Applied(Outcome::Called {
         at: Stamp::new(Version::new(2), Deadline::ZERO),
         reply: Interpreted::Replied(b"ok".to_vec()),
+        burned: 0,
     });
     assert_eq!(
         called(vec![crowded(), done]),
@@ -1419,6 +1422,7 @@ fn a_question_a_procedure_answers_is_answered_with_its_reply() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
+            burned: 0,
         }),
     ]);
     let answered = Direct::new(&shards)
@@ -1704,6 +1708,7 @@ fn a_procedure_is_invoked_with_its_arguments_by_name() {
         Reply::Applied(Outcome::Called {
             at: Stamp::new(Version::new(5), Deadline::ZERO),
             reply: Interpreted::Replied(b"green".to_vec()),
+            burned: 0,
         }),
     ]);
     let answered = Direct::new(&shards)
