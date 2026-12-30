@@ -537,7 +537,10 @@ fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
     };
     let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
     let digest = oleaph_storage::Digest::component(b"handler");
-    assert_eq!(faced(Reply::Face(digest, handler)), Ok((digest, handler)));
+    assert_eq!(
+        faced(Reply::Face(digest, handler.clone())),
+        Ok((digest, handler))
+    );
     assert_eq!(
         faced(Reply::Refused(Abort::Uninstalled)),
         Err(Error::Refused(Abort::Uninstalled))

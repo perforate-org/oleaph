@@ -1295,7 +1295,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
-            Self::Face(digest, face) => query::put_face(&mut out, *digest, *face),
+            Self::Face(digest, face) => query::put_face(&mut out, *digest, face)?,
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
             Self::Parted(told) => told.encode(&mut out)?,
             Self::Ran(report) => put_tagged(&mut out, RAN, report)?,

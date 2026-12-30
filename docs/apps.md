@@ -619,6 +619,53 @@ Reads that span shards, and reads of a `cft` shard that keeps its keys in pages,
 writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
 the next height. There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
 
+## Limit how often each may ask
+
+An app may say how often each address or caller may ask it for something over HTTP. The node counts
+for it, and does not run the app for a request that comes too often:
+
+```ts
+import { limitRequests } from "@oleaph/app";
+
+limitRequests("/*", { each: "address", times: 600, per: 60_000 });
+limitRequests("POST /login", { each: "address", times: 10, per: 60_000 });
+limitRequests("POST /posts/:id/comments", { each: "caller", times: 5, per: 10_000 });
+```
+
+In Rust it is [`Procedures::limits`](../crates/procedures/guest/src/card.rs):
+
+```rust
+fn limits() -> Vec<RequestLimit> {
+    vec![RequestLimit::per_address("POST /login", 10, Duration::from_secs(60))]
+}
+```
+
+Each may ask `times` at once. After that, it may ask again once in every `per / times`: here once in
+6 seconds for `POST /login`. A request beyond a limit is answered `429 Too Many Requests`, with
+`retry-after`, and the app does not run for it.
+
+- **What is limited is a path of the app,** after a method if only that one counts. `:id` stands for
+  any one part of a path, and `*` at the end for all that follows. `GET` counts `HEAD` too. The path
+  of a procedure is its name: `POST /buy`.
+- **A path that is written another way counts too,** such as `/Login/` or `/%6Cogin`, as some apps
+  take these for `/login`.
+- **`address`** is an IPv4 address, or an IPv6 network (`/64`). Behind a proxy, tell the node
+  [which one it is](protection.md#behind-a-proxy). Requests from the machine of the node itself are
+  not limited by address.
+- **`caller`** is whoever [signed](#who-calls) the request. Where nobody signed it, its address
+  counts. Anyone can make as many keys as they like, so set a limit for addresses too.
+- **Each node counts by itself,** in memory, and starts anew when it restarts. With three nodes that
+  requests are spread over, up to three times as many get through. A new version of the app that has
+  the same limit goes on counting.
+- A request counts even if a [kept page](#kept-pages) answers it, or the app fails. Of a WebSocket,
+  opening it counts, and its messages do not.
+- An app may have 64 of these limits, each for a day at most. One with a limit that makes no sense
+  is not installed.
+
+For a limit that holds to the last count on all nodes together, or that counts by something else,
+such as the name that somebody logs in with, use a [`Limit`](app-data.md#limit) in the app. The two
+go well together: this one keeps whoever hammers the app from costing it much.
+
 ## Call an app over HTTP
 
 Start a node with `--http <addr>`. An app with an HTTP handler, such as one written with Hono,

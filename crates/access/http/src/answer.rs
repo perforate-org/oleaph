@@ -368,6 +368,24 @@ impl Answer {
         )
     }
 
+    /// The answer to a request for what whoever sent it asked for as often as
+    /// the app lets them, until so many `seconds` from now.
+    pub(crate) fn too_often(seconds: u64) -> Self {
+        Self::why(
+            StatusCode::TOO_MANY_REQUESTS,
+            format!("asked too often: ask again in {seconds} s"),
+        )
+    }
+
+    /// The answer to a request to an app of which nobody knows how often it
+    /// may be asked.
+    pub(crate) fn unlimited() -> Self {
+        Self::why(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "the app's limits on requests make no sense here".to_owned(),
+        )
+    }
+
     /// The answer to a request that names no space there is, `name`.
     pub(crate) fn unnamed(name: &str) -> Self {
         Self::why(StatusCode::NOT_FOUND, format!("there is no space {name}"))
