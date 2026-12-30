@@ -472,6 +472,16 @@ mod tests {
     }
 
     #[test]
+    fn one_that_hears_afresh_has_states_wait_where_they_did() {
+        let mut transfer = Transfer::new("waiting".into());
+        let (applied, outline) = said(1).remove(0);
+        transfer.applied(applied.height(), outline);
+        let again = transfer.afresh();
+        assert_eq!(again.dir.as_deref(), Some("waiting".as_ref()));
+        assert!(again.said.is_empty(), "nothing yet");
+    }
+
+    #[test]
     fn the_word_for_a_ledger_it_applied_shows_the_state_kept_before() {
         let said = said(7);
         let mut transfer = Transfer::default();

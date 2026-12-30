@@ -826,6 +826,7 @@ fn the_keys_of_a_state_are_mended_in_order() {
     let hold = |at: usize| Mend::Hold(vec![all[at].clone()]);
     assert!(after(hold(0), hold(1)) && !after(hold(1), hold(1)));
     assert!(mending().take(stay(2, 1)).is_err(), "ends before it starts");
+    assert!(mending().take(stay(2, 2)).is_ok(), "one alone");
     assert!(mending().take(Mend::Are(all)).is_ok());
 }
 
@@ -843,6 +844,12 @@ fn few_keys_wait_in_memory_while_a_state_is_mended() {
     assert!(mending.gathering().is_none(), "too few for a file");
     let mending = mending.of_at_most(everything.bytes());
     assert!(mending.gathering().is_none(), "as much as may wait");
+    let half = everything.bytes().div_euclid(2);
+    assert_eq!(half.saturating_mul(2), everything.bytes());
+    let mending = mending.of_at_most(half);
+    assert!(!mending.is_behind(), "one gathering makes room");
+    let mending = mending.of_at_most(half.saturating_sub(1));
+    assert!(mending.is_behind(), "more than that");
     let mut mending = mending.of_at_most(0);
     assert!(mending.fields().is_none(), "no file yet");
     let mut tree = tree_over(&pair.memory);

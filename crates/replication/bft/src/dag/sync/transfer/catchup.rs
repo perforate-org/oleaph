@@ -19,6 +19,7 @@
 //! how Ethereum's nodes heal their state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::mem;
 use std::ops::Bound;
 
 use oleaph_consensus::NodeId;
@@ -243,16 +244,17 @@ impl Keys {
         true
     }
 
-    /// Wants each that its own tree had and, as `own` says, has no more:
-    /// it went on meanwhile.
+    /// Wants each that its own tree had again, which gets those that, as `own`
+    /// says, it has no more: it went on meanwhile.
     fn check(&mut self, own: &impl Owns) {
-        let gone = self.found.iter().filter_map(|(way, found)| match found {
-            Found::Own(twig, _) if !own.holds(twig) => Some((way.clone(), twig.clone())),
-            Found::Own(..) | Found::Taken(..) => None,
-        });
-        for (way, twig) in gone.collect::<Vec<_>>() {
-            let _stale = self.found.remove(&way);
-            self.want(way, twig, own);
+        let found = mem::take(&mut self.found).into_iter();
+        let (had, taken): (BTreeMap<_, _>, _) =
+            found.partition(|(_, found)| matches!(found, Found::Own(..)));
+        self.found = taken;
+        for (way, one) in had {
+            if let Found::Own(twig, _) = one {
+                self.want(way, twig, own);
+            }
         }
     }
 
@@ -563,7 +565,9 @@ mod tests {
     use super::{Catchup, RUN, Spare, TERM, WINDOW};
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
     use crate::fixture::{Tick, ingress, order, vouchers};
-    use crate::replica::{Haul, KeysIn, Larder, Ledger, Owns, Portion, Slack};
+    use crate::replica::{
+        Between, Haul, KeysIn, Larder, Ledger, Load, Near, Owns, Placed, Portion, Slack,
+    };
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
@@ -967,6 +971,52 @@ mod tests {
         assert_eq!(fresh.finish(&none).unwrap().1.keys(), haul.keys());
     }
 
+    /// A replica's own keys, which it looks at one by one.
+    struct Close(Own, StateLeaves);
+
+    impl Owns for Close {
+        fn holds(&self, twig: &Twig) -> bool {
+            self.0.holds(twig)
+        }
+
+        fn tips(&self, twig: &Twig) -> Vec<Digest> {
+            self.0.tips(twig)
+        }
+
+        fn near(&self, twig: &Twig) -> Option<Near> {
+            let ends = twig.first()..=twig.last();
+            let within = self.1.iter();
+            let within = within.filter(|(label, _)| ends.contains(&label.as_slice()));
+            let named =
+                within.map(|(label, content)| (label.clone(), Fielded::named(content).unwrap()));
+            Some(Near::of(named.collect()))
+        }
+
+        fn at(&self) -> Option<Height> {
+            Some(HEIGHT)
+        }
+    }
+
+    #[test]
+    fn between_what_it_has_and_what_came_it_need_not_look() {
+        let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let mut keys: Vec<(u32, u8)> = (0..32).map(|key| (key, 1)).collect();
+        let (_, before) = larder(one.path(), &keys);
+        // One in the first half of a small subtree, and one in the other.
+        for changed in [9, 18] {
+            keys[changed].1 = 2;
+        }
+        let (next, leaves) = larder(two.path(), &keys);
+        let own = Close(Own::of(&before), before);
+        let mut catchup = taking(&leaves, Spare::default());
+        assert!(take(&mut catchup, &next, &own) < 32, "not all of them");
+        let (_, loads) = catchup.keys.loads();
+        let is_sure = |(between, _): &&Placed| *between == Between::Nothing;
+        let sure: Vec<_> = loads.iter().filter(is_sure).collect();
+        assert!(sure.iter().any(|(_, load)| matches!(load, Load::Own(_))));
+        assert!(sure.iter().any(|(_, load)| matches!(load, Load::Taken(..))));
+    }
+
     /// One that is `pace` heights further each time it is looked at, and
     /// counts how often it is asked what it holds.
     struct Going {
@@ -1047,6 +1097,19 @@ mod tests {
         let orders = command.map(|command| order(&ingress(1, 0, command.payload().to_vec())));
         let block = Tick::untimed(orders.into_iter().collect());
         let _settled = ledger.apply(&block, &vouchers());
+    }
+
+    #[test]
+    fn a_ledger_names_the_small_subtrees_within_a_large_one() {
+        let mut ledger = Ledger::new(ShardState::default());
+        let all: Vec<_> = (0..600).map(|key| (key, Some(1))).collect();
+        apply(&mut ledger, &all);
+        let twig = |keys: [u16; 2]| {
+            let leaves = keys.map(|key| (Fielded::label(&key.to_be_bytes()), wrote(1)));
+            Twig::over(&leaves[..], Fielded::named).unwrap()
+        };
+        assert!(ledger.tips(&twig([0, 599])).len() > 2);
+        assert_eq!(ledger.tips(&twig([7, 8])), [], "it is smaller");
     }
 
     /// Those writes, of keys below 600.

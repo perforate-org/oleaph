@@ -488,7 +488,7 @@ mod tests {
         let all = keys
             .iter()
             .map(|key| (key.as_slice(), Cow::Owned(held(len))));
-        let tallies = Tallies::of(all);
+        let mut tallies = Tallies::of(all);
         assert_eq!(starts(&tallies), [[0], [2], [4]], "two of them in each");
         let whole: u64 = (0..5).map(|key| tally(key, len).weight.bytes()).sum();
         assert_eq!(tallies.weight().bytes(), whole);
@@ -500,6 +500,8 @@ mod tests {
         let more = two.saturating_add(1);
         assert_eq!(tallies.reaching(more), Some((vec![2], two)));
         assert_eq!(tallies.reaching(whole.saturating_add(1)), None);
+        let _none = tallies.shift(&[4], tally(4, len), Tally::default());
+        assert_eq!(starts(&tallies), [[0], [2]], "one of no key goes");
     }
 
     #[test]
@@ -571,6 +573,7 @@ mod tests {
         set(first, 0..10, Some(&held(100)));
         set(gone, 20..22, None);
         set(within, 24..30, Some(&held(100)));
+        set(within, 26..30, None);
         set(next, 30..31, Some(&held(100)));
         set(last, 60..61, Some(&held(100)));
         state.unite(lanes).unwrap();
@@ -581,7 +584,7 @@ mod tests {
             each.iter()
                 .all(|weight| weight.bytes() <= most && weight.keys() > 0)
         );
-        assert_eq!(tallies.weight().keys(), 10 + 8 + 1 + 1);
+        assert_eq!(tallies.weight().keys(), 10 + 4 + 1 + 1);
         assert_eq!(tallies.weight(), state.tallied().weight());
         // The key at the end is in one with that before.
         assert_eq!(starts(tallies).last(), Some(&vec![30]));
