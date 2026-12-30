@@ -48,7 +48,7 @@ fn put(key: &str, value: &str) -> Vec<u8> {
 }
 
 /// An ingress that adds a vertex to partition `vgp`.
-fn add_vertex(vgp: u16, nonce: u8) -> Vec<u8> {
+fn add_vertex(vgp: u32, nonce: u8) -> Vec<u8> {
     let command = Command::Graph(oleaph_graph::Change::AddNode {
         vgp: oleaph_graph::Vgp::new(vgp),
         labels: Vec::new(),

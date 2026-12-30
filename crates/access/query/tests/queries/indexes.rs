@@ -14,7 +14,7 @@ use oleaph_storage::{End, Span};
 use openraft_rt_sim::SimRuntime;
 
 use crate::edits::{ask, change};
-use crate::graph::{HERE, cluster, name};
+use crate::graph::{HERE, MIDDLE, cluster, name, slot};
 
 const MAKE: &str = "CREATE INDEX ages FOR (n:Person) ON (n.age)";
 const DROP: &str = "DROP INDEX ages";
@@ -38,9 +38,10 @@ async fn entries_beside(cluster: &Cluster) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// All of what lies beside a vertex that is of `kind`.
 async fn all_beside(cluster: &Cluster, kind: u8) -> Vec<(Vec<u8>, Vec<u8>)> {
     // Each half is of one of the two shards.
-    let mut all = range(cluster, b"\xFF", b"\xFF\0\x08").await;
-    all.extend(range(cluster, b"\xFF\0\x08", b"\xFF\xFF").await);
-    all.retain(|(key, _)| key.get(3..6) == Some(&[0, 0, kind]));
+    let middle = slot(MIDDLE);
+    let mut all = range(cluster, b"\xFF\xFE", &middle).await;
+    all.extend(range(cluster, &middle, b"\xFF\xFF").await);
+    all.retain(|(key, _)| key.get(6) == Some(&kind));
     all
 }
 
@@ -102,7 +103,7 @@ async fn assert_tied_beside(cluster: &Cluster, why: &str) {
     for of in ["leaving", "coming"] {
         let (id, _) = catalog.indexes().named(&name(of)).unwrap();
         let number = id.to_string().parse::<u32>().unwrap().to_be_bytes();
-        let own = all.iter().filter(|(key, _)| key[6..10] == number).cloned();
+        let own = all.iter().filter(|(key, _)| key[7..11] == number).cloned();
         assert_edges(cluster, (of, "e.turn IS NOT NULL"), own, why).await;
     }
 }

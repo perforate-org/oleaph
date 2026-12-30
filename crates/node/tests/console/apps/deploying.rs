@@ -323,6 +323,101 @@ fn a_machine_puts_an_app_with_a_key_of_its_own() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+#[test]
+fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
+    let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (mut console, web, charter) = committee_of_one(dir.path(), (afar.path(), afar.path()));
+    drop(ask_for(&mut console, "put a plain", 1, "ok at"));
+    console.after("record");
+    let folder = tempfile::tempdir().unwrap();
+    let first = unchanged(folder.path());
+    let script = built(folder.path(), &first, "// one");
+    let _commit = checkout(folder.path());
+    let key = |whose: &str| {
+        let at = folder.path().join(whose);
+        let (told, principal) = once("key", &[at.to_str().unwrap(), "--publisher"]);
+        assert!(told, "{principal}");
+        principal
+    };
+    let (mine, _other) = (key("mine"), key("other"));
+    let on = |command: &str, rest: &[&str]| on_ledger((command, afar.path(), &charter), rest);
+    let enrol = |right: &str| {
+        let whom = ["publishers", "add", "site", "bucket:pages", "key", &mine];
+        let (done, listed) = on("apps", &[whom.as_slice(), &[right]].concat());
+        assert!(done, "{listed}");
+        let added = listed.lines().find(|line| line.ends_with(right));
+        added.unwrap().split(' ').next().unwrap().to_owned()
+    };
+    let (candidate, live) = (enrol("candidate"), enrol("live"));
+    let node = format!("http://{web}");
+    let deploy = |publisher: &str, rest: &[&str]| {
+        let to = ["site", "--space", "ledger", "--to", &node];
+        let by = ["--publisher", publisher, "--from", "."];
+        let mut deploy = Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy");
+        let ran = deploy.args(to).args(by).args(rest).output();
+        let ran = ran.unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    let puts = |publisher: &str, rest: &[&str]| {
+        let (done, said) = deploy(publisher, &[&["--key", "mine"], rest].concat());
+        assert!(done, "{said}");
+        said
+    };
+    for (publisher, whose, why) in [
+        (&live, "other", "answered 40"),
+        (&candidate, "mine", "answered 403"),
+    ] {
+        let (done, said) = deploy(publisher, &["--key", whose]);
+        assert!(!done && said.contains(why), "{said}");
+    }
+
+    // One that may put it live needs no one else.
+    let _live = puts(&live, &[]);
+    let site = (web.as_str(), "/ledger/site");
+    answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    let (_, kept) = on("client", &["get", &format!("objects/pages/k/{script}")]);
+    assert!(!kept.is_empty() && !kept.starts_with("error"), "{kept}");
+
+    // A controller signs who gets a version first, so no job says that.
+    let refused = folder.path().join("refused.wasm");
+    patched(b"the-file-of-one", b"the-file-of-two", &refused);
+    let refused = refused.to_str().unwrap();
+    let _refused = built(folder.path(), refused, "// three");
+    let (gradual, why) = deploy(&live, &["--key", "mine", "--gradual"]);
+    assert!(!gradual && why.contains("ask without a plan"), "{why}");
+
+    // One that no member can run is refused with what they say of it.
+    let broken = folder.path().join("broken.wasm");
+    std::fs::write(&broken, b"no component").unwrap();
+    let _broken = built(folder.path(), broken.to_str().unwrap(), "// four");
+    let (runs, reason) = deploy(&live, &["--key", "mine"]);
+    assert!(!runs && reason.contains("cannot run the app"), "{reason}");
+
+    // A candidate is kept, and shown to all once the controller approves it.
+    // The node counts the files of what the space did not take as left since
+    // then, and not those of the live version.
+    let _next = built(folder.path(), WEB_GUEST, "// two");
+    let _kept = puts(&candidate, &["--preview"]);
+    answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    let is_left = |file: &str| {
+        let record = format!("objects/pages/k/versions/site/{}.json", edition_of(file));
+        let (_, record) = on("client", &["get", &record]);
+        assert!(record.contains("\"names\""), "{record}");
+        record.contains("\"replaced\":1")
+    };
+    assert!(is_left(refused) && !is_left(&first), "what is in use");
+    let edition = edition_of(WEB_GUEST).to_string();
+    let (switched, shown) = on("apps", &["switch", "site", &edition]);
+    assert!(switched, "{shown}");
+    let answered = console.rounds_within("send", 100, |_| {
+        http(&web, "GET", "/ledger/site/", "").starts_with("HTTP/1.1 200 ")
+    });
+    assert!(answered, "the next version");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// What a Radicle node's CI broker reads and logs of `oleaph radicle site` in
 /// `dir`, which has another adapter do the build, for telling it `told` of the
 /// repository `rad:z1`: whether all went well comes first. Each of `env` is

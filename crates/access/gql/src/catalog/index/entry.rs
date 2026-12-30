@@ -6,9 +6,9 @@
 //! edges:           0xFF 0xFF | 'X' | index u32 | value | from u64 | number u64 -> to u64
 //! one to a value:  0xFF 0xFF | 'X' | index u32 | value -> from u64 | number u64 | to u64
 //! edges of a vertex, beside it:
-//!                  its slot  | 'X' | index u32 | vertex u32 | value | other u64 | number u64
+//!                  0xFF 0xFE | partition u32 | 'X' | index u32 | vertex u32 | value | other u64 | number u64
 //! words of a vertex, beside it:
-//!                  its slot  | 'W' | index u32 | vertex u32 -> property u16
+//!                  0xFF 0xFE | partition u32 | 'W' | index u32 | vertex u32 -> property u16
 //! ```
 //!
 //! The number of an edge is among those of the vertex that it leaves, unless
@@ -28,9 +28,8 @@
 //! begins as another does, so that all that is alike under the first few lies
 //! together. What has nothing under one of them but the first has [`NULL`]
 //! there. It is like nothing else, so it lies as many to a value do also where
-//! one is to have it. No
-//! slot begins with these bytes ([`Slot`](oleaph_graph::Vgp)s end long
-//! before), so a shard may split such an index anywhere. One of the edges of
+//! one is to have it. Slots
+//! and partitions all end before these bytes, so a shard may split such an index anywhere. One of the edges of
 //! each vertex has a run of entries for each, which the shard holds that holds
 //! the vertex: whatever is asked of one is one look at one shard.
 //!
@@ -49,15 +48,17 @@ use leaph_gql::{
 };
 use oleaph_data::{
     NodeId, PropertyId, Record, Worded, WordedAs, edge_index_partition, edge_index_prefix,
+    partition_beside,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
 use super::part::Unordered;
 use super::{Beside, Carriers, End, IndexId, Sharing};
 use crate::catalog::layout::{Numbered, node_of};
+use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 
-/// What the keys of every index begin with: past the last slot, where no
+/// What the keys of every index begin with: past the last partition, where no
 /// name's key is.
 const INDEXED: [u8; 3] = [0xFF, 0xFF, b'X'];
 
@@ -482,7 +483,7 @@ impl Stretch {
     #[must_use]
     pub fn beside(partition: Vgp, start: Vec<u8>, end: Vec<u8>) -> Option<Self> {
         let stretch = Self { start, end };
-        let is_of = |of: fn(u16, u32) -> Vec<u8>| {
+        let is_of = |of: fn(u32, u32) -> Vec<u8>| {
             let [first, last] = [0, u32::MAX].map(|index| of(partition.get(), index));
             stretch.start >= first && after(&last).is_some_and(|past| stretch.end <= past)
         };
@@ -561,9 +562,9 @@ pub(super) fn near(label: EdgeLabel, end: End, (key, value): (&[u8], &[u8])) -> 
     let label = form(value)?.label(label)?;
     let key = key.strip_suffix(value)?;
     let head = edge_index_prefix(NodeId::new(0, 0), 0).len();
+    let partition = partition_beside(key)?;
     let (head, rest) = key.split_at_checked(head)?;
     let node = u32::from_be_bytes(*head.last_chunk::<4>()?);
-    let partition = u16::from_be_bytes(*head.get(1..)?.first_chunk::<2>()?);
     let near = GlobalVertexId::new(Vgp::new(partition), lara_graph::NodeId::new(node));
     let (rest, number) = rest.split_last_chunk::<8>()?;
     let far = GlobalVertexId::from_bits(u64::from_be_bytes(*rest.last_chunk::<8>()?))?;
@@ -629,20 +630,20 @@ fn after(begun: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// Where the entries of index `id` with such a `layout` lie, each stretch
-/// with a partition whose shard holds what it begins with.
-pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
-    let beside = |of: fn(u16, u32) -> Vec<u8>| {
-        let stretches = (0..Vgp::COUNT).filter_map(|partition| {
-            let begun = of(partition, id.get());
-            Some((Vgp::new(partition), beginning(&begun)?))
+/// with a partition whose shard holds what it begins with: those beside the
+/// vertices, of `partitions`.
+pub(super) fn stretches(id: IndexId, layout: Layout, partitions: &[Vgp]) -> Vec<(Vgp, Stretch)> {
+    let beside = |of: fn(u32, u32) -> Vec<u8>| {
+        let stretches = partitions.iter().filter_map(|partition| {
+            let begun = of(partition.get(), id.get());
+            Some((*partition, beginning(&begun)?))
         });
         stretches.collect()
     };
     match layout {
         Layout::Whole(_) => {
-            let last = Vgp::new(Vgp::COUNT.saturating_sub(1));
             let whole = Shelf::whole(id).all();
-            whole.map(|whole| (last, whole)).into_iter().collect()
+            whole.map(|whole| (Mark::READ, whole)).into_iter().collect()
         }
         Layout::At(_) => beside(edge_index_partition),
         Layout::Words => beside(Worded::of_partition),
@@ -652,9 +653,9 @@ pub(super) fn stretches(id: IndexId, layout: Layout) -> Vec<(Vgp, Stretch)> {
 /// Whether all of `stretch` lies among the entries of index `id` with such a
 /// `layout`.
 pub(super) fn has(id: IndexId, layout: Layout, stretch: &Stretch) -> bool {
-    let beside = |of: fn(u16, u32) -> Vec<u8>| {
-        let partition = stretch.start.get(1..)?.first_chunk::<2>()?;
-        beginning(&of(u16::from_be_bytes(*partition), id.get()))
+    let beside = |of: fn(u32, u32) -> Vec<u8>| {
+        let partition = partition_beside(&stretch.start)?;
+        beginning(&of(partition, id.get()))
     };
     let whole = match layout {
         Layout::Whole(_) => Shelf::whole(id).all(),
@@ -719,7 +720,7 @@ mod tests {
         assert_eq!(both, None);
     }
 
-    fn beside_alone(kind: fn(u16, u32) -> Vec<u8>) {
+    fn beside_alone(kind: fn(u32, u32) -> Vec<u8>) {
         let of = |partition| {
             let area = |index| kind(partition, index);
             (area(0), after(&area(u32::MAX)).unwrap())
@@ -754,7 +755,7 @@ mod tests {
             Layout::At(End::From),
             Layout::Words,
         ] {
-            let all = stretches(one, layout);
+            let all = stretches(one, layout, &[1, 3, 0x1F_FFFF].map(Vgp::new));
             let (_, first) = all.first().unwrap();
             let (_, last) = all.last().unwrap();
             for stretch in [first, last] {
@@ -942,8 +943,9 @@ mod tests {
             beside: Vec::new(),
         };
         assert_eq!(WordedAs::from_bytes(&held), Some(bare));
-        let stretches = indexes.get(id).unwrap().stretches(id);
-        assert_eq!(stretches.len(), usize::from(Vgp::COUNT));
+        let marked = [2, 3, 4].map(Vgp::new);
+        let stretches = indexes.get(id).unwrap().stretches(id, &marked);
+        assert_eq!(stretches.len(), marked.len());
         let holding = stretches.iter().filter(|(_, stretch)| {
             assert!(!stretch.is_empty());
             stretch.start <= key && key < stretch.end
@@ -1185,8 +1187,9 @@ mod tests {
             let between = shelf.both(&[sought(CmpOp::Ge, 0), sought(CmpOp::Lt, 9)]);
             assert_eq!(lies(between), [false, false, true, true]);
             assert_eq!(shelf.both(&[]), None);
-            let stretches = index.stretches(id);
-            assert_eq!(stretches.len(), 16_384);
+            let partitions = [ada.vgp(), bob.vgp()];
+            let stretches = index.stretches(id, &partitions);
+            assert_eq!(stretches.len(), 2);
             let holds = |key: &Vec<u8>| {
                 let mut held = stretches.iter();
                 let held = held.find(|(_, stretch)| stretch.start <= *key && *key < stretch.end);

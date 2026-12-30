@@ -4,9 +4,10 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::channel;
 
-use super::apps::{GUEST, controlled_from, http, http_until};
-use super::{Console, OLEAPH, ask_for, once};
+use super::apps::{GUEST, committee_of_one, http, http_until, on_ledger, peer_of};
+use super::{ANSWER_TIMEOUT, Console, OLEAPH, ask_for, key_of, once};
 
 /// Shows how many of its variables hold the token, and what Node.js would
 /// load and where it finds a Redis server, then lives on.
@@ -94,46 +95,67 @@ impl Drop for Clerk {
 }
 
 impl Clerk {
-    /// Starts it with the client key in `dir`, by `joining` and `serving`.
-    fn start(dir: &Path, joining: &[&str], serving: &[&str]) -> Self {
+    /// Starts it with the client key in `dir`, by `joining` and `serving`:
+    /// itself and the principal it signs as.
+    fn start(dir: &Path, joining: &[&str], serving: &[&str]) -> (Self, String) {
         let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/console/clerk.py");
-        let runner = Command::new(OLEAPH)
+        let mut runner = Command::new(OLEAPH)
             .args(["daemon", "clerk", "--dir", dir.to_str().unwrap()])
             .args(joining)
+            .args(["--app", "shop.ledger"])
             .args(serving)
             .args(["--", "python3", program])
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-        Self(runner.unwrap())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(runner.stderr.take().unwrap()).lines();
+        let clerk = Self(runner);
+        let (tells, told) = channel();
+        // It goes on to say things, which are to go somewhere.
+        let _reading = std::thread::spawn(move || {
+            said.map_while(Result::ok)
+                .for_each(|line| drop(tells.send(line)));
+        });
+        let mut lines = std::iter::repeat_with(|| told.recv_timeout(ANSWER_TIMEOUT).unwrap());
+        let principal = lines.find_map(|line| {
+            let principal = line.strip_prefix("clerk signs as ")?;
+            Some(principal.to_owned())
+        });
+        (clerk, principal.unwrap())
     }
 }
 
-/// Apps ask a daemon before it runs and as it does, and get its answers.
+/// An app asks a daemon, which asks an app of a BFT space in turn, once that
+/// space lets it in.
 #[test]
-fn a_daemon_answers_what_apps_ask_of_it() {
+fn a_daemon_answers_an_app_with_what_one_of_a_bft_space_says() {
     let (dir, afar) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (mut console, addr, peer) = controlled_from(dir.path(), afar.path());
+    let ours = afar.path();
+    let (mut console, addr, charter) = committee_of_one(dir.path(), (ours, ours));
+    let node_key = key_of(dir.path());
+    let peer = peer_of(&mut console, &node_key);
+    let ledger = |rest: &[&str]| on_ledger(("apps", ours, &charter), rest).0;
+    assert!(ledger(&["install", "shop", GUEST]), "installs");
     let installing = format!("install default shop {GUEST}");
     drop(ask_for(&mut console, &installing, 1, "ok"));
-    let asks = |node: &mut Console, body: &str| {
-        let mail = format!("/default/shop/mail?key={body}&arg=clerk&arg=/&arg={body}");
-        drop(http_until(node, (&addr, "POST", &mail), "HTTP/1.1 200 "));
-    };
-    let answered = |node: &mut Console, body: &str| {
-        let take = format!("/default/shop/take?key={body}");
+
+    let joining = ["--peer", &peer, "--charter", &charter];
+    let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve"]);
+    assert!(ledger(&["daemons", &format!("clerk={principal}")]), "in");
+    let answered = |node: &mut Console, space: &str, body: &str| {
+        let target = |rest: &str| format!("/{space}/shop/{rest}");
+        let mail = target(&format!("mail?key=k&arg=clerk&arg=/count&arg={body}"));
+        let _asked = http_until(node, (&addr, "POST", &mail), "HTTP/1.1 200 ");
         let mut taken = String::new();
-        let _came = node.rounds_until("keep", |_| {
-            let got = http(&addr, "POST", &take, "");
+        let _came = node.rounds_until("send", |_| {
+            let got = http(&addr, "POST", &target("take?key=k"), "");
             taken = got.rsplit("\r\n").next().unwrap().to_owned();
             !taken.is_empty()
         });
         taken
     };
-    asks(&mut console, "one");
-    let _clerk = Clerk::start(afar.path(), &["--peer", &peer], &["--serve"]);
-    assert_eq!(answered(&mut console, "one"), "ctx 201 heard one");
-    asks(&mut console, "two");
-    assert_eq!(answered(&mut console, "two"), "ctx 201 heard two");
+    assert_eq!(answered(&mut console, "default", "one"), "ctx 201 one 2");
+    assert_eq!(answered(&mut console, "default", "two"), "ctx 201 two 4");
     assert!(console.quit().is_empty(), "nothing more");
 }
