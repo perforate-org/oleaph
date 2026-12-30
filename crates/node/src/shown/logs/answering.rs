@@ -87,6 +87,8 @@ impl Answering {
     async fn lets(&self, asker: Asker, (place, of): (&Place, &Of)) -> Result<Standing, String> {
         let (key, chain) = match asker {
             Asker::Node => return Ok(Standing::Controller),
+            // The node itself, which may be of no cluster.
+            Asker::Client(key, _) if self.quic.holds(&key) => return Ok(Standing::Controller),
             Asker::Client(key, chain) => (key, chain),
             _ => return Ok(Standing::Stranger),
         };

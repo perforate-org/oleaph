@@ -528,7 +528,7 @@ fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
         assert!(!heard, "{barred}");
         assert!(!barred.contains("bank-visitor"), "{barred}");
     }
-    let told = console.ask("logs bank till", 5);
+    let told = console.ask("logs bank till", 6);
     assert!(told.contains("bank-visitor"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");
 }
