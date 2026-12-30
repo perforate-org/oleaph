@@ -135,6 +135,10 @@ fn an_error_tells_of_a_row_as_it_would_be() {
                 ),
             ),
             (
+                &*format!("INSERT INTO zz VALUES (2, -3, '{cut}')"),
+                &*format!("D Failing row contains (2, -3.00, {cut}, null, null, null)."),
+            ),
+            (
                 "UPDATE zz SET id = NULL",
                 "D Failing row contains (null, 1.50, null, null, null, null).",
             ),

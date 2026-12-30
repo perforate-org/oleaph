@@ -1219,3 +1219,57 @@ fn a_table_like_others_is_there_already_only_where_it_may_be() {
         assert!(refused.contains("something else at once"), "{refused}");
     }
 }
+
+#[test]
+fn a_schema_that_goes_takes_all_in_it_with_it() {
+    let housed = Catalog::default().house(&name("shop")).unwrap();
+    let typed = housed
+        .enumerate(&name("shop.mood"), &["ok".to_owned()])
+        .unwrap();
+    let catalog = counting(&typed, "CREATE SEQUENCE shop.s");
+    let (catalog, rows) = done(&catalog, "CREATE TABLE shop.t (id INT PRIMARY KEY)");
+    let (catalog, _) = done(&catalog, "CREATE TABLE t (id INT PRIMARY KEY)");
+    let together = |sql: &str| {
+        let made = defining(sql);
+        let definition = Definition::of(&made, &catalog).unwrap();
+        definition.together(&catalog).unwrap()
+    };
+    let gone = together("DROP SCHEMA shop CASCADE");
+    let is_table =
+        |change: &TableChange| matches!(change, TableChange::Drop(of, ..) if *of == rows);
+    assert!(gone.iter().any(is_table));
+    // The schema itself, a table, a sequence and a type.
+    assert_eq!(gone.len(), 4, "{gone:?}");
+    assert_eq!(together("DROP SCHEMA shop").len(), 1);
+}
+
+#[test]
+fn a_key_that_another_sees_to_is_none_of_its_own() {
+    let sql = "CREATE TABLE t (a INT PRIMARY KEY, b INT, UNIQUE (a), UNIQUE (b), UNIQUE (a, b))";
+    let (catalog, rows) = done(&Catalog::default(), sql);
+    assert_eq!(catalog.table(rows).unwrap().keys().len(), 3);
+}
+
+#[test]
+fn a_table_like_another_is_told_of_after_it_is_there() {
+    let more = |sql: &str| defining(sql).likened().unwrap().more().len();
+    assert_eq!(more("CREATE TABLE t (LIKE u)"), 0);
+    assert_eq!(more("CREATE TABLE t (LIKE u INCLUDING INDEXES)"), 1);
+    assert_eq!(more("CREATE TABLE t (LIKE u INCLUDING ALL)"), 3);
+}
+
+#[test]
+fn a_table_of_a_query_is_made_unless_it_may_be_there() {
+    let (catalog, _) = done(&Catalog::default(), "CREATE TABLE t (a INT)");
+    for (sql, steps) in [
+        ("CREATE TABLE IF NOT EXISTS t AS SELECT 1 AS a", 0),
+        ("CREATE TABLE IF NOT EXISTS v AS SELECT 1 AS a", 2),
+        ("CREATE TABLE t AS SELECT 1 AS a", 2),
+    ] {
+        let made = defining(sql);
+        let derived = made.derived().unwrap();
+        let shape = Parsed::of(&derived.query()).unwrap().shape(&catalog);
+        let told = derived.steps(&shape.unwrap(), &catalog).unwrap();
+        assert_eq!(told.len(), steps, "{sql}");
+    }
+}
