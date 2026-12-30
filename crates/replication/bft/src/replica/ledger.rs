@@ -8,7 +8,6 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Trust};
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
@@ -26,7 +25,7 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group};
-use self::parting::part;
+use self::parting::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
@@ -37,7 +36,7 @@ use self::tries::Tries;
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
-use super::listing::{self, Directing, Directory, Issue, Listed, Parted, Unlisted};
+use super::listing::{self, Directing, Directory, Listed, Parted, Unlisted};
 use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
@@ -51,8 +50,8 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
 use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
-use super::terms::{AmendmentCertificate, Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone, Succession};
+use super::terms::{Taking, Terms};
+use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
@@ -1226,20 +1225,10 @@ impl Ledger {
             ..
         } = self;
         let mut parted = Vec::new();
-        // A split waits only for a prepared transaction or an open import,
-        // which wait the first as much as the rest: none is made, or all
-        // are. Each new shard starts on the terms that list its committee
-        // and leaves.
-        let version = listing.follow(terms, |issue, born| match issue {
-            Issue::Split(_) if !imports.is_empty() => Err(Unlisted::Importing.into()),
-            Issue::Split(split) => part(state, touched, split).map(|made| {
-                parted.extend(made.map(|right| Parted::new(right, born).with(apps.split_off())));
-            }),
-            Issue::Founded(shard) => {
-                let shard = Shard::whole(state.shard().space(), *shard);
-                parted.push(Parted::founded(shard, born));
-                Ok(())
-            }
+        let version = listing.follow(terms, |issue, born| {
+            let on = (&mut *state, &mut *touched);
+            parted.extend(issued(on, (imports, apps), (issue, born))?);
+            Ok(())
         })?;
         Ok((version, parted))
     }
@@ -1302,7 +1291,7 @@ impl Ledger {
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
                 self.write_gathered()?;
-                self.amend(bytes, vouchers)
+                brought::amended(&mut self.terms, bytes, vouchers)
             }
             Order::List(bytes) => {
                 self.write_gathered()?;
@@ -1316,32 +1305,10 @@ impl Ledger {
             }
             Order::Succeed(bytes) => {
                 self.write_gathered()?;
-                self.succeed(bytes)
+                brought::succeeded(&mut self.terms, bytes)
             }
         };
         Ok(settled.into())
-    }
-
-    /// What becomes of the amendment `bytes`, by the committee of `vouchers`.
-    fn amend(&mut self, bytes: &[u8], vouchers: &Vouchers) -> Settled {
-        let mut reader = Reader::new(bytes);
-        let certificate = AmendmentCertificate::decode(&mut reader)
-            .and_then(|certificate| reader.finish().map(|()| certificate));
-        certificate.map_or(Settled::Garbled, |certificate| {
-            let amended = self.terms.amend(&certificate, vouchers);
-            amended.map_or_else(Settled::Refused, Settled::Amended)
-        })
-    }
-
-    /// What becomes of the succession of the registry that `bytes` hold.
-    fn succeed(&mut self, bytes: &[u8]) -> Settled {
-        let mut reader = Reader::new(bytes);
-        let succession = Succession::decode(&mut reader)
-            .and_then(|succession| reader.finish().map(|()| succession));
-        succession.map_or(Settled::Garbled, |succession| {
-            let succeeded = listing::succeed(&mut self.terms, &succession);
-            succeeded.map_or_else(Settled::Unlisted, Settled::Succeeded)
-        })
     }
 
     /// What becomes of the one ingress that `gist` is of, with `grounds`,

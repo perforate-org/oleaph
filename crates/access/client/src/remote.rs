@@ -916,7 +916,7 @@ impl Call {
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
-            Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Fate(lock) => locked::put_lock(out, lock)?,
             Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Words(wording) => put_body(out, WORDS, wording)?,
@@ -1277,7 +1277,7 @@ impl Reply {
             }
             Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
-            Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
+            Self::Beside(found, locks) => locked::put_beside(&mut out, &found.encode()?, locks)?,
             Self::Fate(fate) => put_fate(&mut out, *fate),
             Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
@@ -1371,7 +1371,10 @@ impl Reply {
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
-            BESIDE => read_beside(&mut reader)?,
+            BESIDE => {
+                let (found, locks) = locked::read_beside(&mut reader)?;
+                Self::Beside(Box::new(Self::decode(found)?), locks)
+            }
             FATED => Self::Fate(Fate::decode(&mut reader)?),
             LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
@@ -1440,12 +1443,6 @@ impl Reply {
     }
 }
 
-/// Appends [`Call::Fate`] of `lock`.
-fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
-    out.push(FATE);
-    lock.encode(out)
-}
-
 /// Writes `shares`, of which there are no more than a node has of a chunk.
 fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
     out.push(u8::try_from(shares.len()).map_err(io::Error::other)?);
@@ -1485,27 +1482,6 @@ fn put_fate(out: &mut Vec<u8>, fate: Fate) {
 fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
     out.push(WORDED);
     places::put_fits(out, fits)
-}
-
-/// Appends [`Reply::Beside`] with `found` and `locks`.
-fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
-    put_tagged(out, BESIDE, &found.encode()?)?;
-    put_count(out, locks.len())?;
-    locks.iter().try_for_each(|lock| lock.encode(out))
-}
-
-/// Reads what [`put_beside`] wrote past its tag. What was found is never
-/// another such reply, so that no bytes nest without end.
-fn read_beside(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
-    let found = reader.bytes()?;
-    if found.first() == Some(&BESIDE) {
-        return Err(DecodeError::Invalid);
-    }
-    let found = Reply::decode(found)?;
-    let locks = (0..reader.read::<u32>()?)
-        .map(|_| Lock::decode(reader))
-        .collect::<Result<_, _>>()?;
-    Ok(Reply::Beside(Box::new(found), locks))
 }
 
 /// The call tagged `tag` that names `span` at the version `at`.
