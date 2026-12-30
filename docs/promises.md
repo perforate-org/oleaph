@@ -389,6 +389,10 @@ below are covered so far.
 | as a node or client connects over QUIC | Test: [`that_a_key_is_not_trusted_goes_on_record`](../crates/net/src/endpoint/knocks.rs) |
 | `senders` in the node's console lists who did, how many times and when. | Test: [`those_who_do_too_much_are_listed`](../crates/node/src/console/senders.rs) |
 | The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/senders.rs) |
+| It goes back from the last address in `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it. | Test: [`a_request_is_from_the_last_who_is_no_proxy`](../crates/host/doors/src/proxies.rs) |
+| its share of the memory for requests, and how often it asks. | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
+| An app then sees that one address in `x-forwarded-for`. | Test: [`only_a_known_proxy_is_believed`](../crates/host/edge/src/tests.rs) |
+| The number of connections from one address is not limited for a proxy on the list. | Test: [`a_proxy_is_of_no_network`](../crates/host/doors/src/proxies.rs) |
 
 ## [GQL and SQL](queries.md)
 
