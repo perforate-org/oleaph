@@ -396,6 +396,9 @@ exclude_re = [
     # timeout, not a failure.
     "replace Chain::step -> Result<\\(\\), TreeError> with Ok",
     "replace >= with < in Payload::splice",
+    # The tallies find the first key whether or not the one that the pages have
+    # first changed: only slower.
+    "replace match guard changed with true in <impl Keys for Strata>::first_holding",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so

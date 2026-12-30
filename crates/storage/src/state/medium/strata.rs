@@ -77,8 +77,6 @@ pub struct Strata {
 struct Hand {
     /// The next key to look at.
     at: Vec<u8>,
-    /// How many keys it dropped since it last started over.
-    dropped: usize,
     /// How many more rounds with nothing to do until what was read before
     /// the last turn is forgotten.
     rounds: u8,
@@ -345,20 +343,14 @@ impl Strata {
     /// The sweep passed every key: what it does next.
     fn start_over(&mut self) -> Restrata {
         self.sweep.at.clear();
-        let dropped = std::mem::take(&mut self.sweep.dropped);
         let keys = self.in_memory_keys();
-        let changed = self.changed.len();
-        if changed > keys >> 1 || (changed > 0 && self.cache.len() == 0) {
+        if self.changed.len() > keys >> 1 {
             // Another turn would drop what is read most to keep what was
             // written.
             return Restrata::Unsettled;
         }
         self.cache.turn(keys);
-        if dropped == 0 && self.cache.len() == 0 {
-            Restrata::Settled
-        } else {
-            Restrata::Going
-        }
+        Restrata::Going
     }
 
     /// Ends the resident span at the keys it passes: those read of late
@@ -374,8 +366,6 @@ impl Strata {
             let versions = self.memory.take(key);
             if let Some(versions) = versions.filter(|_| self.cache.is_warm(key)) {
                 self.cache.keep(key, versions);
-            } else {
-                self.sweep.dropped = self.sweep.dropped.saturating_add(1);
             }
         }
         let region = reached(span, last_of(&passed, budget));
@@ -389,7 +379,6 @@ impl Strata {
         for key in &passed {
             if !self.cache.is_warm(key) {
                 let _cold = self.cache.take(key);
-                self.sweep.dropped = self.sweep.dropped.saturating_add(1);
             }
         }
         last_of(&passed, budget).map(successor)

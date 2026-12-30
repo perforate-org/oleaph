@@ -113,3 +113,19 @@ impl Cache {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Cache, WAITING};
+
+    #[test]
+    fn only_so_many_keys_wait() {
+        let cache = Cache::default();
+        for key in 0..=WAITING {
+            cache.want(&key.to_be_bytes());
+        }
+        assert_eq!(cache.wanted(1).len(), 1, "as many as asked for");
+        let rest = cache.wanted(usize::MAX).len();
+        assert_eq!(rest.checked_add(1), Some(WAITING), "the rest");
+    }
+}
