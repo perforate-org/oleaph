@@ -1,20 +1,26 @@
 //! What the ledger of a shard keeps for its apps, beside their keys: their
-//! bodies, what the members say the web answered them, and the fuel they
-//! burned and what they published at the height it applies.
+//! bodies, how far their new versions are on the way to everybody and who
+//! else may put some, what the members say the web answered them, and the
+//! fuel they burned and what they published at the height it applies.
 
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::Callers;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Digest, FieldedState, Lacked, LogEntry, MessageId,
-    OutcallId, Outcalled, Packed, Published, Request, Unhanded, Way,
+    Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
+    KvOp, Lacked, LogEntry, MessageId, OutcallId, Outcalled, Packed, Prefix, Published, Request,
+    Unhanded, Way, WriteBatch,
 };
 
 use super::Disallowed;
 use super::calls::Burned;
+use super::makeup::Makeup;
+use super::shared::{Remade, Tenant};
 use crate::committee::Committee;
+use crate::rejection::{Faulty as _, Undone};
 use crate::replica::imports::moment;
 use crate::replica::pieces::Piece;
 use crate::replica::terms::Terms;
@@ -34,6 +40,10 @@ pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, rep
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
 pub(crate) use self::sitting::Sitting;
+pub use self::versions::{
+    Commission, Delivered, Delivery, Enrolled, Finding, Pass, Report, Sighting,
+};
+pub(crate) use self::versions::{Publishing, Rollouts};
 
 mod answers;
 mod bodies;
@@ -42,17 +52,20 @@ mod handlers;
 mod letters;
 mod posts;
 mod sitting;
+mod versions;
 
 /// What a ledger keeps for its apps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Apps {
     bodies: Bodies,
+    rollouts: Rollouts,
     answers: Answers,
     letters: Letters,
     handlers: Handlers,
     burned: Burned,
     posts: Posts,
     logs: Logs,
+    publishing: Publishing,
 }
 
 impl Apps {
@@ -60,24 +73,29 @@ impl Apps {
     pub(crate) fn new() -> Self {
         Self {
             bodies: Bodies::new(),
+            rollouts: Rollouts::new(),
             answers: Answers::new(),
             letters: Letters::new(),
             handlers: Handlers::new(),
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),
+            publishing: Publishing::new(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies, what messages came to, as it holds the keys of some, and what
+    /// bodies and publishers, how far their new versions are, what messages
+    /// came to, as it holds the keys of some, and what
     /// the handlers that went with it are owed. The members send the
     /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
         Self {
             bodies: self.bodies.split_off(),
+            rollouts: self.rollouts.clone(),
             letters: self.letters.clone(),
             handlers: self.handlers.clone(),
+            publishing: self.publishing.clone(),
             ..Self::new()
         }
     }
@@ -88,6 +106,7 @@ impl Apps {
     pub(crate) fn join(&mut self, other: &Self) {
         self.bodies.join(other.bodies.split_off());
         self.letters.join(&other.letters);
+        self.publishing.join(&other.publishing);
     }
 
     /// Starts a height at `now`, on `here` with the keys `kv`: drops what
@@ -99,6 +118,7 @@ impl Apps {
         now: Time,
     ) -> Vec<MessageId> {
         self.bodies.advance(now);
+        self.publishing.advance(now);
         self.answers.clear_but(kv);
         self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
@@ -226,15 +246,21 @@ impl Apps {
         self.logs.take()
     }
 
-    /// Counts `fuel` more burned at this height.
-    pub(crate) const fn burn(&mut self, fuel: u64) {
-        self.burned.burn(fuel);
+    /// Counts `fuel` more burned at this height, by an app of `area` if that is
+    /// a space's.
+    pub(crate) fn burn(&mut self, area: Option<&Prefix>, fuel: u64) {
+        self.burned.burn(area, fuel);
     }
 
     /// Counts what a call replied, `bytes` bytes, as fuel burned at this
     /// height.
-    pub(crate) fn reply(&mut self, bytes: usize) {
-        self.burned.reply(bytes);
+    pub(crate) fn reply(&mut self, area: Option<&Prefix>, bytes: usize) {
+        self.burned.reply(area, bytes);
+    }
+
+    /// Takes what the apps of `area` burned that it was not told yet.
+    pub(crate) fn take_owed(&mut self, area: &Prefix) -> u64 {
+        self.burned.take_owed(area)
     }
 
     /// How much was at this height.
@@ -274,13 +300,15 @@ impl Apps {
         errands::due(state, (&self.answers, &self.handlers, committee), now)
     }
 
-    /// The first moment there is something in [`Apps::errands`].
+    /// The first moment there is something in [`Apps::errands`], or that
+    /// [`Apps::roll`] comes to something.
     pub(crate) fn errand(
         &self,
         state: (&Shard, &Terms, &FieldedState),
         committee: &Committee,
     ) -> Option<Deadline> {
-        errands::next(state, (&self.answers, &self.handlers, committee))
+        let asked = errands::next(state, (&self.answers, &self.handlers, committee));
+        asked.into_iter().chain(self.rollouts.due(committee)).min()
     }
 
     /// As [`letters::letters`], but for those whose reply came.
@@ -310,13 +338,129 @@ impl Apps {
             .collect()
     }
 
-    /// As [`Bodies::read`].
+    /// What the shard applies for `command` on `kv` at `now`, if it takes
+    /// `callers`: what becomes of a version on its way is as
+    /// [`Rollouts::steer`] says, and any other as [`Publishing::read`] and
+    /// [`Bodies::read`]. To put a body together burns fuel, if a space that
+    /// shares the shard has it done.
     ///
     /// # Errors
     ///
-    /// As [`Bodies::read`].
-    pub(crate) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
+    /// As those.
+    pub(crate) fn read(
+        &mut self,
+        kv: &FieldedState,
+        command: Command,
+        (callers, now): (Callers, Time),
+    ) -> Result<Command, Disallowed> {
+        let command = match command {
+            Command::Install(Install::Within { area, install }) => {
+                self.burned.make(&area, self.bodies.weigh(&install)?);
+                Command::Install(Install::Within { area, install })
+            }
+            Command::Install(Install::Steer { app, steer }) => {
+                let steered = self.rollouts.steer(kv, (app, steer), moment(now));
+                return steered.map(Command::Install);
+            }
+            Command::Install(install) => self.publishing.read(install, callers)?,
+            other @ (Command::Tick | _) => other,
+        };
         self.bodies.read(command, now)
+    }
+
+    /// As [`Apps::read`], of a command that came with a proof. A part of an app
+    /// of a space is of one on its way here then ([`Bodies::land`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Apps::read`].
+    pub(crate) fn landed(
+        &mut self,
+        kv: &FieldedState,
+        command: Command,
+        by: (Callers, Time),
+    ) -> Result<Command, Disallowed> {
+        if let Command::Install(Install::Within { area, install }) = &command
+            && let Install::Part(packed) = &**install
+        {
+            self.bodies.land(packed.clone(), (area, by.1))?;
+            return Ok(Command::Tick);
+        }
+        self.read(kv, command, by)
+    }
+
+    /// The last version of each app that some people got first.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        &self.rollouts
+    }
+
+    /// As [`Rollouts::hear`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Rollouts::hear`].
+    pub(crate) fn reported(&mut self, member: NodeId, report: &[u8]) -> Result<(), Disallowed> {
+        self.rollouts.hear(member, report)
+    }
+
+    /// As [`Rollouts::act`].
+    pub(crate) fn roll(
+        &mut self,
+        kv: &FieldedState,
+        committee: &Committee,
+        now: Deadline,
+    ) -> Vec<Install> {
+        self.rollouts.act(kv, committee, now)
+    }
+
+    /// As [`Publishing::awaits`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::awaits`].
+    pub(crate) fn awaits(
+        &self,
+        delivery: &Delivery,
+        by: (&Committee, Time),
+    ) -> Result<(), Disallowed> {
+        self.publishing.awaits(delivery, by)
+    }
+
+    /// As [`Publishing::deliver`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::deliver`].
+    pub(crate) fn deliver(
+        &mut self,
+        delivery: Delivery,
+        by: (&Committee, Time),
+    ) -> Result<Option<Command>, Disallowed> {
+        self.publishing.deliver(&mut self.bodies, delivery, by)
+    }
+
+    /// As [`Publishing::saw`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::saw`].
+    pub(crate) fn saw(
+        &mut self,
+        member: NodeId,
+        sighting: &[u8],
+        now: Time,
+    ) -> Result<(), Disallowed> {
+        self.publishing.saw(member, sighting, now)
+    }
+
+    /// What it keeps to let jobs put versions of them.
+    pub(crate) const fn publishing(&self) -> &Publishing {
+        &self.publishing
+    }
+
+    /// As [`Publishing::lacked`].
+    pub(crate) fn lacked_for(&self, pass: Pass) -> Option<Vec<Lacked>> {
+        self.publishing.lacked(&self.bodies, pass)
     }
 
     /// As [`Bodies::part`].
@@ -324,22 +468,91 @@ impl Apps {
         self.bodies.part(digest)
     }
 
-    /// As [`Bodies::lacked`], where `kv` has the version of `app` installed.
-    pub(crate) fn lacked(&self, kv: &FieldedState, app: &AppName, parts: &[Digest]) -> Vec<Lacked> {
-        let mut apps = kv.apps();
-        let installed = apps.find(|(name, _)| *name == app);
-        self.bodies
-            .lacked(parts, installed.map(|(_, kept)| kept.live()))
+    /// As [`Bodies::lacked`], where `kv` has the version of the app installed
+    /// that `next` names, one of an area or of the shard's own.
+    pub(crate) fn lacked(
+        &self,
+        kv: &FieldedState,
+        next: Option<(Option<&Prefix>, &AppName)>,
+        parts: &[Digest],
+    ) -> Vec<Lacked> {
+        let live = |(area, app): (Option<&Prefix>, &AppName)| {
+            let of = |(name, kept): (&AppName, &Editions)| (name == app).then(|| kept.live());
+            // One that cannot be read leaves the parts to be sent whole.
+            match area {
+                Some(area) => kv.installed(area).ok()?.apps().find_map(of),
+                None => kv.apps().find_map(of),
+            }
+        };
+        self.bodies.lacked(parts, next.and_then(live))
     }
 
-    /// Drops the bodies of no version of an app that `kv` keeps.
+    /// Drops the bodies of no version of an app that `kv` keeps, ends the
+    /// rollouts that `kv` ended, and counts the changes of the live versions.
     pub(crate) fn installed(&mut self, kv: &FieldedState) {
-        let versions: Vec<_> = kv
-            .apps()
-            .flat_map(|(_, kept)| kept.roles())
-            .map(|(_, digest)| digest)
-            .collect();
-        self.bodies.clear_but(&versions);
+        self.rollouts.installed(kv);
+        let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
+        self.bodies.clear_but(None, &versions);
+        self.publishing.installed(kv);
+    }
+
+    /// The same, once what the apps of `tenant` are has changed: what writes
+    /// down what their bodies are made of now, and what those take. `None` when they are the same.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or it does not encode.
+    pub(crate) fn installed_in(
+        &mut self,
+        kv: &FieldedState,
+        tenant: Tenant,
+    ) -> Result<Option<(WriteBatch, Remade)>, Undone<Disallowed>> {
+        let area = tenant.prefix();
+        let versions: Vec<_> = kv.installed(&area).faulty()?.versions().collect();
+        let before = self.bodies.makeup(&area);
+        self.bodies.clear_but(Some(&area), &versions);
+        let after = self.bodies.makeup(&area);
+        if before == after {
+            return Ok(None);
+        }
+        let key = Installed::made_of(&area);
+        let batch = if after.is_empty() {
+            WriteBatch::new().delete(key)
+        } else {
+            WriteBatch::new().put(key, after.to_bytes().map_err(Disallowed::new)?)
+        };
+        let bytes = (before.bytes(), after.bytes());
+        Ok(Some((batch, Remade::new(tenant, bytes))))
+    }
+
+    /// Goes by what `command`, which came with a proof, writes down of what the
+    /// bodies of the apps of a space are made of, before it applies: the space
+    /// comes to the shard, or goes. Tells what those take.
+    ///
+    /// # Errors
+    ///
+    /// When the shard does not hold all of those that come. Nothing changed
+    /// then.
+    pub(crate) fn moved(&mut self, command: &Command) -> Result<Option<Remade>, Disallowed> {
+        let Command::Kv(batch) = command else {
+            return Ok(None);
+        };
+        let of = |op: &KvOp| {
+            let (tenant, _own) = Tenant::split(op.key())?;
+            let area = tenant.prefix();
+            (Installed::made_of(&area) == op.key()).then_some((tenant, area))
+        };
+        let found = batch.ops().iter().find_map(|op| Some((of(op)?, op)));
+        let Some(((tenant, area), op)) = found else {
+            return Ok(None);
+        };
+        let after = op.value().map_or_else(
+            || Ok(Makeup::default()),
+            |bytes| Makeup::from_bytes(bytes).map_err(Disallowed::new),
+        )?;
+        let before = self.bodies.makeup(&area).bytes();
+        self.bodies.settle(&area, &after)?;
+        Ok(Some(Remade::new(tenant, (before, after.bytes()))))
     }
 
     /// As [`Answers::take`].
@@ -356,17 +569,20 @@ impl Apps {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`]
-    /// and [`Handlers::cut`] do, one after the other.
+    /// Writes them as [`Bodies::cut`], [`Rollouts::encode`],
+    /// [`Answers::cut`], [`Letters::cut`], [`Handlers::cut`] and
+    /// [`Publishing::encode`] do, one after the other.
     ///
     /// # Errors
     ///
     /// As those.
     pub(crate) fn cut(&mut self, out: &mut Vec<u8>) -> io::Result<Vec<Piece>> {
         let mut pieces = self.bodies.cut(out)?;
+        self.rollouts.encode(out)?;
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
         pieces.extend(self.handlers.cut(out)?);
+        self.publishing.encode(out)?;
         Ok(pieces)
     }
 
@@ -374,17 +590,19 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`] and
-    /// [`Handlers::decode`].
+    /// As [`Bodies::decode`], [`Rollouts::decode`], [`Answers::decode`],
+    /// [`Letters::decode`], [`Handlers::decode`] and [`Publishing::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
     ) -> Result<Self, DecodeError> {
         Ok(Self {
             bodies: Bodies::decode(reader, chunks)?,
+            rollouts: Rollouts::decode(reader)?,
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,
+            publishing: Publishing::decode(reader)?,
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),

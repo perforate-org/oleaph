@@ -24,11 +24,13 @@ pub(crate) use self::ledger::{Rehearsed, Rehearsing};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Carried, Unbrought};
-pub use self::rules::apps::{Due, Handler, Letter, Posted, Turn};
+pub use self::rules::apps::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
+pub use self::rules::apps::{Due, Finding, Handler, Letter, Posted, Report, Turn};
 pub(crate) use self::rules::apps::{Sitting, given, statement};
 #[cfg(test)]
 pub(crate) use self::rules::fixture;
 pub use self::rules::grounds::{Grounds, Ungrounded};
+pub use self::rules::makeup::Makeup;
 pub use self::rules::shared::{
     Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
     Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,

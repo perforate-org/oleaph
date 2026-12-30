@@ -5,14 +5,14 @@ mod shown;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
-    Filling as Given, Giving, Index as Indexed, IndexId, Key, Name, Need, Nulls, Orphan, Phase,
-    Rank, Reference, Rows, Separate, Sequence as Counter, Sharing, Table, Uuids,
+    Filling as Given, Giving, Index as Indexed, IndexId, IndexPart, Key, Name, Need, Nulls, Orphan,
+    Phase, Rank, Reference, Rows, Separate, Sequence as Counter, Sharing, Sorted, Table, Uuids,
 };
 
 use super::column::{Column, Filling, Identity};
 use super::constraint::{Constraint, Named, Rule};
 use super::enumerated::{Enumerated, Labels};
-use super::index::{Index, Role};
+use super::index::{Along, Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
 use crate::home::Home;
@@ -206,6 +206,13 @@ impl<'c> Source<'c> {
             Given::Next(sequence) => return self.counted(nth, sequence),
             Given::Uuid(Uuids::Random) => "gen_random_uuid()".to_owned(),
             Given::Uuid(Uuids::Timely) => "uuidv7()".to_owned(),
+            Given::Computed(clause) => {
+                let says = self.ground.searched.expressed(clause.written());
+                return Some(Filling::Computed(
+                    Oid::of(Sort::Filling, self.rows, nth)?,
+                    says,
+                ));
+            }
         };
         let id = Oid::of(Sort::Filling, self.rows, nth)?;
         Some(Filling::Default(id, says))
@@ -214,10 +221,13 @@ impl<'c> Source<'c> {
     /// The next number of `sequence`, for the `nth` column.
     fn counted(&self, nth: usize, sequence: Counter) -> Option<Filling> {
         let name = self.ground.catalog.sequence_called(sequence)?;
-        let spoken = self.ground.searched.spoken(Home::Public, &quoted(&name));
+        let spoken = self
+            .ground
+            .searched
+            .spoken(Home::Public, &quoted(name.as_str()));
         let says = format!("nextval({}::regclass)", literal(&spoken));
         let id = Oid::of(Sort::Filling, self.rows, nth)?;
-        Some(Filling::Next(id, says, name))
+        Some(Filling::Next(id, says, name.to_string()))
     }
 
     /// The columns that say the ends of an edge: each has the key of a row of
@@ -254,7 +264,7 @@ impl<'c> Source<'c> {
             Shape::Table(row, rows),
         );
         let indexes = self.ground.catalog.each_index();
-        let indexes = indexes.filter_map(|(id, index)| self.index(id, index));
+        let indexes = indexes.filter_map(|(id, index)| self.index(id, &index));
         let relations = std::iter::once(table).chain(indexes);
         Some(relations.chain(self.sequences()).collect())
     }
@@ -272,9 +282,10 @@ impl<'c> Source<'c> {
             _ => return None,
         };
         let end = end.and_then(|end| self.linking().into_iter().nth(end));
-        let end = end.map(|end| (end, Direction::Ascending, Nulls::Last));
-        let sorted = self.along(index.by())?.into_iter().zip(index.by().sorted());
-        let sorted = sorted.map(|(column, of)| (column, of.direction, of.nulls));
+        let end = end.map(|end| Along::kept(end, (Direction::Ascending, Nulls::Last)));
+        let sorted = index.by().sorted().iter();
+        let sorted = sorted.map(|sorted| self.gone_by(sorted));
+        let sorted = sorted.collect::<Option<Vec<_>>>()?;
         let columns: Vec<_> = end.into_iter().chain(sorted).collect();
         let kept = self.table.primary().and_then(|key| self.keeper(key));
         let role = if kept == Some(id) {
@@ -283,13 +294,33 @@ impl<'c> Source<'c> {
             Role::Other
         };
         let beside = self.found(index.by().beside().iter().copied())?;
-        let all = columns.iter().map(|(one, ..)| one).chain(&beside);
+        let all = columns.iter().map(|along| along.elsewhere(0));
+        let all = all.chain(beside.iter().cloned());
         let own = (1..).zip(all);
         let own = own.map(|(nth, one)| one.elsewhere(nth, one.name().to_owned()));
         let own = own.collect();
         let known = (Oid::of_index(id)?, index.name().as_str().to_owned());
-        let index = Index::new(self.known()?, (columns, beside), role, index.clone());
+        let only = index.among(|only| self.ground.searched.expressed(only.written()));
+        let index = Index::new(self.known()?, (columns, beside, only), role, index.clone());
         Some(Relation::new(known, Home::Public, own, Shape::Index(index)))
+    }
+
+    /// What an index goes by that goes by `sorted`.
+    fn gone_by(&self, sorted: &Sorted<IndexPart>) -> Option<Along> {
+        let way = (sorted.direction, sorted.nulls);
+        let clause = match &sorted.part {
+            IndexPart::Property(property) => {
+                let column = self.found(std::iter::once(*property))?.pop()?;
+                return Some(Along::kept(column, way));
+            }
+            IndexPart::Computed(clause) => clause,
+        };
+        let named = quoted(&self.name());
+        let query = format!("SELECT {} FROM {named}", clause.written());
+        let column = shown::returned(&query, self.ground)?.into_iter().next()?;
+        let column = column.elsewhere(0, clause.called().to_owned());
+        let says = self.ground.searched.expressed(&clause.term());
+        Some(Along::computed(column, says, way))
     }
 
     /// The index that sees to `key`, by whatever name: there is one at most.
@@ -297,7 +328,8 @@ impl<'c> Source<'c> {
         let mut indexes = self.ground.catalog.each_index();
         let kept = indexes.find(|(_, index)| {
             let is_one = index.sharing() == Sharing::One && index.phase() == Phase::Ready;
-            is_one && index.carriers() == self.rows.carriers() && index.by().is_as(key.by())
+            let is_so = is_one && index.carriers() == self.rows.carriers();
+            is_so && index.plain().is_some_and(|by| by.is_as(key.by()))
         });
         kept.map(|(id, _)| id)
     }
@@ -309,13 +341,15 @@ impl<'c> Source<'c> {
             let tie = match declared.filling()? {
                 Given::Number(Giving::Free) => Tie::Loose,
                 Given::Number(Giving::Refused | Giving::Identity) => Tie::Fast,
-                Given::Written(..) | Given::Uuid(_) | Given::Next(_) => return None,
+                Given::Written(..) | Given::Uuid(_) | Given::Next(_) | Given::Computed(_) => {
+                    return None;
+                }
             };
             let of = (self.id()?, column.number());
             let own = declared.sequence(self.rows)?;
             let known = (
                 Oid::of(Sort::Sequence, self.rows, nth)?,
-                self.ground.catalog.sequence_called(own)?,
+                self.ground.catalog.sequence_called(own)?.to_string(),
             );
             let shape = Sequence::new(column.kind(), own.steps(), Some((of, tie)));
             let shape = Shape::Sequence(shape);

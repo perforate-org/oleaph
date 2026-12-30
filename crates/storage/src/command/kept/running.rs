@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
-use oleaph_logs::{Entry, Lines, Outcome};
+use oleaph_logs::{Entry, Lines, Outcome, RequestId};
 
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
@@ -29,6 +29,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod leaving;
 pub(crate) mod log;
 
 use self::log::{Logged, Logging};
@@ -396,16 +397,20 @@ impl Kept {
         let mut declared = Declared::new(call, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = self.open(Session::new(now, keys), graph, call.access());
-        let logging = call.app_name().and_then(|_app| Logging::begun(digest, now));
+        // The logs of a node tell apps apart by their space's own number and
+        // their name, which an area's share with others.
+        let named = call.app_name().filter(|_app| call.place().is_none());
+        let logging = named.and_then(|_app| Logging::begun(digest, now));
         let running = self.body_of(digest, &script);
         let came = Came::of(call, (language, running), &mut session);
         let burned = session.burned();
         let (batch, mut asked, mut by_graph, stopped, printed) = session.into_parts();
-        let (outcome, (interpreted, effect)) = came.noted(self, (digest, now), &printed);
+        let (outcome, (interpreted, effect)) =
+            came.noted(self, (digest, now, || call.number(now)), &printed);
         let logged = logging.map(|logging| {
             let (trigger, wanted) = call.asked();
             let left = (outcome, printed, burned);
-            logging.ended((trigger, &wanted), left, || call.request(now))
+            logging.ended((trigger, &wanted), left, || call.number(now))
         });
         let (failed, strayed, mut read) = declared.into_parts();
         if let Some(error) = failed {
@@ -913,11 +918,12 @@ impl Came {
 
     /// What it is logged as, and what is replied. An answer to an HTTP
     /// request, as the version `digest` gave it at `now` having `printed`, is
-    /// noted in the journal that `kept` has of the app.
+    /// noted in the journal that `kept` has of the app, for the request of
+    /// the number that `request` finds.
     fn noted(
         self,
         kept: &Kept,
-        (digest, now): (Digest, Deadline),
+        (digest, now, request): (Digest, Deadline, impl FnOnce() -> RequestId),
         printed: &Lines,
     ) -> (Outcome, (Interpreted, Effect)) {
         let (target, took, mut visited) = match self {
@@ -926,7 +932,7 @@ impl Came {
             }
             Self::Visited(target, took, visited) => (target, took, visited),
         };
-        let asked = journal::Asked::new(&target, digest, now);
+        let asked = journal::Asked::new(&target, digest, (now, request()));
         kept.note(asked, took, (&mut visited, printed));
         replied(visited.map(|response| given_by(response, digest)))
     }

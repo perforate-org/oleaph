@@ -13,8 +13,9 @@ of a space register jobs as publishers of an app, each with a right:
 | `live` | make a version live, for everybody at once or for [some people first](../rollout/README.md), or put a candidate |
 
 `crates/crypto/jobs` reads the tokens and says which jobs may publish an app. For `cft` spaces the
-meta shard takes them (`crates/meta/src/apps/publications.rs`). The ledger of a `bft` shard does not
-yet: for it, the design comes before the code. The model is [`publish.qnt`](publish.qnt).
+meta shard takes them (`crates/meta/src/apps/publications.rs`). A `bft` shard takes them in its
+ledger (`crates/replication/bft/src/replica/rules/apps/versions/publishing.rs`), but for
+versions for pull requests. Nodes do not yet offer it to CI jobs. The model is [`publish.qnt`](publish.qnt).
 
 ## How it works
 

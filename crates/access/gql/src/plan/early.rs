@@ -451,8 +451,8 @@ mod tests {
     use oleaph_data::PropertyId;
 
     use super::{early, mentions};
+    use crate::catalog::source::Source;
     use crate::catalog::table::sequence::Separate;
-    use crate::catalog::table::source::Source;
     use crate::plan::change::Drawing;
     use crate::plan::expr::{Expr, Fold, Order, Property};
     use crate::plan::window::{Made, Window};

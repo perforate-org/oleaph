@@ -44,18 +44,18 @@ pub use direct::{
     Audited, Basis, Direct, Errand, Fate, Moment, Next, Page, Returned, Seats, Snapshot, Stake,
     Tries, Unmade, Watched,
 };
-pub use oleaph_graph::Step;
+pub use oleaph_graph::{Common, Step};
 pub use oleaph_storage::{Hit, MOST_HITS};
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
-    ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Common, Depth,
-    Faced, Fit, Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK,
-    MOST_JUDGED, MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart,
-    Part, Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Quality, Query,
-    Ranked, Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share,
-    Sharing, Sight, Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk,
-    Walked, Wording, answer, answer_indexed,
+    ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Chosen, Chunk, ChunkName, Depth, Faced, Fit,
+    Indexed, Indexing, JUDGE_PATIENCE, Judging, Known, Leaf, Look, MOST_CHUNK, MOST_JUDGED,
+    MOST_LATEST, MOST_PROCEDURES, MOST_RANKED, Moved, Moving, NotAChunkName, NotAPart, Part,
+    Parted, Parting, Piece, Place, Placed, Procedure, Progress, Proof, Quality, Query, Ranked,
+    Ranking, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight,
+    Slice, Sliced, Slicing, Sorted, Standing, Status, Swept, UnknownQuality, Walk, Walked, Wording,
+    answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
@@ -96,7 +96,8 @@ mod fixture {
     /// of its arguments, whose handler declares the prefix it is, and replies
     /// `ok`; `both` sets one
     /// whose handler declares them all; `rang`, that handler, writes `rang` to each prefix it
-    /// declares, and replies `ok`; and `say` publishes, and replies `ok`.
+    /// declares, and replies `ok`; `add` adds its argument to what a key of its area counts, and
+    /// `tell` replies that; and `say` publishes, and replies `ok`.
     struct Shop;
 
     impl Interpret for Shop {
@@ -160,6 +161,16 @@ mod fixture {
                     session
                         .write(keys.fold(WriteBatch::new(), |batch, key| batch.put(key, "rang")));
                 }
+                Some(b"add") => {
+                    let own = counted(call);
+                    let held = session.value(&own).ok().flatten().unwrap_or_default();
+                    let more = call.args().first().cloned().unwrap_or_default();
+                    session.write(WriteBatch::new().put(own, [held, more].concat()));
+                }
+                Some(b"tell") => {
+                    let held = session.value(&counted(call)).ok().flatten();
+                    return Interpreted::Replied(held.unwrap_or_default());
+                }
                 Some(b"given") => return Interpreted::Replied(given(&body)),
                 Some(b"node") => return node(call, session),
                 Some(b"there") => return there(call, session),
@@ -197,6 +208,11 @@ mod fixture {
 
     /// A body this process was not told to prepare.
     pub(crate) const UNTOLD: &[u8] = b"untold";
+
+    /// The key that `call` counts at.
+    fn counted(call: &Call) -> Vec<u8> {
+        [call.area().unwrap_or_default().as_slice(), b"count"].concat()
+    }
 
     /// Adds a vertex and replies it, or fails after all given an argument.
     fn node(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
@@ -353,10 +369,15 @@ mod fixture {
         "shop".parse().unwrap()
     }
 
+    /// Has this process know how to run the app, whatever its body.
+    pub(crate) fn know() {
+        let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+    }
+
     /// A call of the app's procedure `name`, which this process then knows
     /// how to run.
     pub(crate) fn call(name: &str, args: &[&str]) -> Call {
-        let _given = oleaph_storage::interpret_with(Language::Wasm, Arc::new(Shop));
+        know();
         let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
         Call::app(shop(), name.as_bytes().to_vec(), Vec::new(), args)
     }

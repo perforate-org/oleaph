@@ -46,6 +46,9 @@
     "hono": "^5",
     "typescript": "^7"
   },
+  "overrides": {
+    "minimatch": "^11.0.25"
+  },
   "peerDependenciesMeta": {
     "hono": {
       "optional": true

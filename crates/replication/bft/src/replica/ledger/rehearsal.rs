@@ -11,12 +11,11 @@ use std::mem;
 
 use oleaph_storage::Notes as _;
 
-use super::{Brink, Ledger, Settled, StateTree, Touched};
+use super::{Brink, Ledger, Settled, Spaces, StateTree, Touched};
 use crate::checkpoint::Height;
 use crate::committee::Vouchers;
 use crate::order::Docket;
 use crate::rejection::Fault;
-use crate::replica::rules::shared::Grown;
 use crate::view::Time;
 
 /// How many times something but a height changed what a ledger holds, or how
@@ -79,11 +78,10 @@ impl Rehearsing {
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),
             touched: Touched::default(),
-            grown: Grown::default(),
+            spaces: Spaces::default(),
             group: ledger.group.clone(),
             tries: ledger.tries.clone(),
             hands: ledger.hands,
-            meter: ledger.meter.clone(),
             taken: ledger.taken,
             kept: ledger.kept,
             keeping: ledger.keeping,

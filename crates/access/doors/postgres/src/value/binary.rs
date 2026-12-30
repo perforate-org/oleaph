@@ -4,6 +4,7 @@
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Value, store};
 
+use super::array::{self, Array};
 use super::{from_json, numeric, to_json};
 use crate::kind::{Kind, Scalar, declared};
 
@@ -23,33 +24,33 @@ const SECOND_MICROS: i64 = 1_000_000;
 pub(super) fn write(kind: Kind, value: &Value, out: &mut Vec<u8>) -> Option<()> {
     match (kind, value) {
         (Kind::One(Scalar::Int2Vector), Value::List(entries)) => {
-            list(Scalar::Int2, 0, entries, out)
+            list(Scalar::Int2, 0, &Array::of(entries).ok()?, out)
         }
         (Kind::One(Scalar::ObjectVector), Value::List(entries)) => {
-            list(Scalar::Object, 0, entries, out)
+            list(Scalar::Object, 0, &Array::of(entries).ok()?, out)
         }
         (Kind::One(scalar), value) => one(scalar, value, out),
-        (Kind::Many(scalar), Value::List(entries)) => list(scalar, 1, entries, out),
+        (Kind::Many(scalar), Value::List(entries)) => {
+            list(scalar, 1, &Array::of(entries).ok()?, out)
+        }
         (Kind::Many(_), _) => None,
     }
 }
 
-/// Appends an array of `entries`, each a `scalar`, whose places are counted
-/// from `first`.
-fn list(scalar: Scalar, first: i32, entries: &[Value], out: &mut Vec<u8>) -> Option<()> {
-    let has_null = entries.contains(&Value::Null);
-    let count = i32::try_from(entries.len()).ok()?;
-    // Of one dimension, but of none when it is empty.
-    out.extend_from_slice(&i32::from(count > 0).to_be_bytes());
+/// Appends `array`, whose entries are each a `scalar` and whose places are
+/// counted from `first`.
+fn list(scalar: Scalar, first: i32, array: &Array<'_>, out: &mut Vec<u8>) -> Option<()> {
+    let has_null = array.entries().contains(&&Value::Null);
+    let dimensions = i32::try_from(array.lengths().len()).ok()?;
+    out.extend_from_slice(&dimensions.to_be_bytes());
     out.extend_from_slice(&i32::from(has_null).to_be_bytes());
     out.extend_from_slice(&Kind::One(scalar).oid().to_be_bytes());
-    if count == 0 {
-        return Some(());
+    for length in array.lengths() {
+        out.extend_from_slice(&i32::try_from(*length).ok()?.to_be_bytes());
+        out.extend_from_slice(&first.to_be_bytes());
     }
-    out.extend_from_slice(&count.to_be_bytes());
-    out.extend_from_slice(&first.to_be_bytes());
-    for entry in entries {
-        if *entry == Value::Null {
+    for entry in array.entries() {
+        if **entry == Value::Null {
             out.extend_from_slice(&(-1_i32).to_be_bytes());
             continue;
         }
@@ -113,26 +114,31 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
 pub(super) fn read(kind: Kind, bytes: &[u8]) -> Option<Value> {
     match kind {
         Kind::One(scalar) => value(scalar, bytes),
-        Kind::Many(_) => array(bytes),
+        Kind::Many(_) => listed(bytes),
     }
 }
 
 /// The array that `bytes` are, which say what its entries are.
-fn array(bytes: &[u8]) -> Option<Value> {
+fn listed(bytes: &[u8]) -> Option<Value> {
     let (dimensions, rest) = long(bytes)?;
     // Whether there is a NULL among them is seen below.
     let (_flags, rest) = long(rest)?;
-    let (oid, rest) = long(rest)?;
+    let (oid, mut rest) = long(rest)?;
     let Kind::One(scalar) = Kind::of_oid(u32::from_be_bytes(oid.to_be_bytes()))? else {
         return None;
     };
     if dimensions == 0 {
         return rest.is_empty().then(|| Value::List(Vec::new()));
     }
-    let (count, rest) = long(rest)?;
-    let (_first, mut rest) = long(rest)?;
+    let mut lengths = Vec::new();
+    for _ in 0..dimensions {
+        let (length, after) = long(rest)?;
+        lengths.push(usize::try_from(length).ok()?);
+        let _first;
+        (_first, rest) = long(after)?;
+    }
     let mut entries = Vec::new();
-    for _ in 0..count {
+    while !rest.is_empty() {
         let (length, after) = long(rest)?;
         if length == -1 {
             entries.push(Value::Null);
@@ -144,7 +150,13 @@ fn array(bytes: &[u8]) -> Option<Value> {
         (entry, rest) = after.split_at_checked(length)?;
         entries.push(value(scalar, entry)?);
     }
-    (dimensions == 1 && rest.is_empty()).then_some(Value::List(entries))
+    let count = lengths
+        .iter()
+        .try_fold(1, |count: usize, length| count.checked_mul(*length));
+    if count != Some(entries.len()) {
+        return None;
+    }
+    array::within(&lengths, entries)
 }
 
 fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
@@ -168,7 +180,7 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
             Value::Text(text()?)
         }
         // They lie as arrays do.
-        Scalar::Int2Vector | Scalar::ObjectVector => array(bytes)?,
+        Scalar::Int2Vector | Scalar::ObjectVector => listed(bytes)?,
         Scalar::Uuid => Value::Uuid(Uuid::from_bytes(bytes.try_into().ok()?)),
         Scalar::Json => from_json(&text()?)?,
         Scalar::Jsonb => match bytes.split_first()? {

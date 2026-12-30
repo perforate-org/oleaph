@@ -24,7 +24,7 @@ use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 
 use super::body::{Access, Digest, Release};
-use super::install::{AppName, Config, Edition, Editions, Shown};
+use super::install::{Config, Edition, Editions, Shown};
 use super::outcall::caller::{Caller, DaemonName};
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -35,10 +35,11 @@ use super::outcall::signed::SignedRequest;
 use super::outcall::{Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
+use crate::command::app::AppName;
 use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Interpreted};
-use crate::span::{End, Reach, Span, Spans};
+use crate::span::{End, Prefix, Reach, Span, Spans};
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -73,6 +74,8 @@ pub struct Call {
 /// What a call of an app declares besides its keys in the app's area.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Beyond {
+    /// The area of the shard its app is of, if it is not the shard's own.
+    within: Option<Prefix>,
     /// The version of the app it runs, if not the one installed: it only
     /// reads then.
     edition: Option<Edition>,
@@ -83,6 +86,9 @@ struct Beyond {
     cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
+    /// The number of the request it is made for, if whoever made it gave it
+    /// one.
+    request: Option<RequestId>,
     /// Whom it is of, where the version it runs depends on that, if anyone
     /// said.
     person: Option<Person>,
@@ -305,6 +311,28 @@ impl Call {
         self.with_shared(prefixes)
     }
 
+    /// The call, of an app of `area` instead of one of the shard's own: the keys
+    /// it declares are the area's. A call by digest is as it was.
+    #[must_use]
+    pub fn within(mut self, area: Prefix) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            let beyond = self.beyond.get_or_insert_default();
+            for shared in &mut beyond.shared {
+                *shared = area.key(shared);
+            }
+            beyond.within = Some(area);
+            self.reach = self.reached();
+        }
+        self
+    }
+
+    /// The area of the shard that the app it calls is of; `None` for one of
+    /// the shard's own.
+    #[must_use]
+    pub fn place(&self) -> Option<&Prefix> {
+        self.beyond.as_ref()?.within.as_ref()
+    }
+
     /// Whether it calls an app's HTTP handler.
     #[must_use]
     pub const fn is_web(&self) -> bool {
@@ -330,6 +358,17 @@ impl Call {
             .map_or(Caller::Anonymous, |beyond| beyond.caller.clone())
     }
 
+    /// The call of an app, made for the request of the number `request`: what
+    /// is kept of the call for people to read names it. A call by digest is as
+    /// it was.
+    #[must_use]
+    pub fn numbered(mut self, request: RequestId) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().request = Some(request);
+        }
+        self
+    }
+
     /// The call of an app, of `person`, if anyone: it runs the version of the
     /// app that they get. A call by digest is as it was.
     #[must_use]
@@ -339,6 +378,28 @@ impl Call {
             self.trim();
         }
         self
+    }
+
+    /// The number of the request it is made for, if it has one: the
+    /// message's, for a call that delivers one, which is the same however
+    /// often it is delivered.
+    #[must_use]
+    pub fn request(&self) -> Option<RequestId> {
+        let delivered = self
+            .delivery()
+            .map(|delivery| RequestId::from(delivery.id()));
+        delivered.or_else(|| self.beyond.as_ref().and_then(|beyond| beyond.request))
+    }
+
+    /// The number of the request it is made for as it runs at `now`, made of
+    /// what it [draws](Call::draws) when it was given none: every replica that
+    /// runs it finds the same.
+    pub(crate) fn number(&self, now: Deadline) -> RequestId {
+        self.request().unwrap_or_else(|| {
+            let drawn = self.draws(now).ok();
+            let hash = drawn.and_then(|drawn| drawn.bytes().first_chunk().copied());
+            RequestId::hashed(hash.unwrap_or_default())
+        })
     }
 
     /// Whom it is of: who it was said to be of, or the principal who made
@@ -530,8 +591,10 @@ impl Call {
     }
 
     /// The call of the handler `sent` names, given nothing: where the
-    /// keys it touches lie. The shard makes it.
-    pub(crate) fn handling(sent: &Sent) -> Self {
+    /// keys it touches lie. The shard makes it, and the one that holds its
+    /// [`home`](Self::home) awaits the answer.
+    #[must_use]
+    pub fn handling(sent: &Sent) -> Self {
         let (app, handler, prefixes, args) = sent.handing();
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
@@ -668,8 +731,8 @@ impl Call {
     #[must_use]
     pub fn home(&self) -> Vec<u8> {
         let by_shard = self.is_web() || self.duty().is_some();
-        let app = self.app_name().filter(|_| by_shard);
-        let its = app.map(|app| self.rewrites().next().unwrap_or_else(|| app.area()));
+        let area = self.area().filter(|_| by_shard);
+        let its = area.map(|area| self.rewrites().next().unwrap_or(area));
         its.unwrap_or_else(|| {
             if self.is_beside() {
                 let first = self.reach.as_ref().map(|(first, _past)| first.clone());
@@ -737,7 +800,11 @@ impl Call {
     /// for a call by digest, which names keys as they are.
     #[must_use]
     pub fn area(&self) -> Option<Vec<u8>> {
-        self.app_name().map(AppName::area)
+        let area = self.app_name()?.area();
+        Some(match self.place() {
+            Some(place) => place.key(&area),
+            None => area,
+        })
     }
 
     /// The keys it may touch: those of each name or prefix it declares.
@@ -752,8 +819,10 @@ impl Call {
     #[must_use]
     pub fn declares(&self, key: &[u8]) -> bool {
         let own = match self.app_name() {
-            Some(app) => app
-                .within(key)
+            Some(app) => self
+                .place()
+                .map_or(Some(key), |place| place.strip(key))
+                .and_then(|key| app.within(key))
                 .is_some_and(|rest| self.keys.is_empty() || begins(&self.keys, rest)),
             None if self.is_beside() => begins(&self.keys, key),
             None => {
@@ -852,19 +921,6 @@ impl Call {
         (trigger, String::from_utf8_lossy(name).into_owned())
     }
 
-    /// The number of the request the call is made for, as it runs at `now`:
-    /// what every replica that runs it finds alike.
-    pub(crate) fn request(&self, now: Deadline) -> RequestId {
-        let hash = self.delivery().map_or_else(
-            || {
-                let drawn = self.draws(now).ok()?;
-                drawn.bytes().first_chunk().copied()
-            },
-            |delivery| delivery.id().bytes().first_chunk().copied(),
-        );
-        RequestId::hashed(hash.unwrap_or_default())
-    }
-
     /// What the call and the moment `now` that it runs at draw: whoever runs
     /// it again draws the same.
     ///
@@ -880,9 +936,10 @@ impl Call {
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `0`, or `1 | version` when it runs one that is not
+    /// call of an app `0`, or `1 | prefix` when it is one of an area, `0`, or `1 | version` when it runs one that is not
     /// installed, `count u32 | shared prefix*`, what brought it as
-    /// [`Cause`] puts it, the caller as [`Caller`] puts it, the request
+    /// [`Cause`] puts it, the caller as [`Caller`] puts it, `0`, or
+    /// `1 | number` when the request it is made for has one, the request
     /// that proves them as [`SignedRequest`] puts it, and whom it is of as
     /// [`Person::put`] does, then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
@@ -909,6 +966,7 @@ impl Call {
             }
         }
         if matches!(self.target, Target::App(_)) {
+            Prefix::put(self.place(), out).map_err(Error::too_large)?;
             match self.edition() {
                 None => out.push(INSTALLED),
                 Some(edition) => {
@@ -924,6 +982,7 @@ impl Call {
             }
             Cause::put(self.cause(), out)?;
             self.caller().put(out)?;
+            put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
         }
@@ -969,6 +1028,7 @@ impl Call {
         }
         let [keys, args] = lists;
         let beyond = if matches!(target, Target::App(_)) {
+            let within = Prefix::read(reader)?;
             let edition = match reader.read::<u8>()? {
                 INSTALLED => None,
                 BESIDE => Some(Edition::decode(reader)?),
@@ -979,10 +1039,12 @@ impl Call {
                 shared.push(reader.bytes()?.to_vec());
             }
             let beyond = Beyond {
+                within,
                 edition,
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
+                request: read_request(reader)?,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
             };
@@ -1032,6 +1094,26 @@ impl Call {
     }
 }
 
+/// Appends the number of a request, for [`read_request`].
+fn put_request(request: Option<RequestId>, out: &mut Vec<u8>) {
+    match request {
+        None => out.push(UNNUMBERED),
+        Some(request) => {
+            out.push(NUMBERED);
+            out.extend_from_slice(&request.bytes());
+        }
+    }
+}
+
+/// Reads what [`put_request`] wrote off the front of `reader`.
+fn read_request(reader: &mut Reader<'_>) -> Result<Option<RequestId>, DecodeError> {
+    match reader.read::<u8>()? {
+        UNNUMBERED => Ok(None),
+        NUMBERED => Ok(Some(RequestId::from_bytes(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
 const BY_DIGEST: u8 = 0;
 const BY_APP: u8 = 1;
 /// The tag of a call of the version of an app that is installed.
@@ -1040,6 +1122,8 @@ const INSTALLED: u8 = 0;
 const BESIDE: u8 = 1;
 const WITHOUT_BODY: u8 = 0;
 const WITH_BODY: u8 = 1;
+const UNNUMBERED: u8 = 0;
+const NUMBERED: u8 = 1;
 const SCRIPT: u8 = 0;
 const FUNCTION: u8 = 1;
 const WASM: u8 = 2;

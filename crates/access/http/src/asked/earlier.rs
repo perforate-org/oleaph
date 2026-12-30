@@ -7,6 +7,7 @@ use oleaph_shard::SpaceId;
 use super::Visit;
 use crate::Apps;
 use crate::answer::Answer;
+use crate::asked::numbered::called;
 
 /// What `answer`, of the handler that `visit` is to on `space` to a request of
 /// `head`, comes to, as [`Visit::sent`] says. When it says that an earlier
@@ -30,7 +31,7 @@ pub(crate) async fn sent<A: Apps>(
             let Ok(call) = visit.clone().call(head.0, head.1, Vec::new()) else {
                 break;
             };
-            let earlier = Answer::visited(apps.call(space, call).await);
+            let earlier = Answer::visited(called(apps, space, call).await);
             if earlier.succeeds() {
                 return visit.sent(apps, space, head, earlier).await;
             }

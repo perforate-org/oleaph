@@ -9,9 +9,10 @@ use super::apps::listing;
 use super::{apply, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
-use crate::command::install::{AppName, Candidate, Edition, Install, Shown};
+use crate::command::install::{Candidate, Edition, Install, Shown};
 use crate::command::kept::modules::keep as keep_module;
 use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::outcall::inbound::Incoming;
@@ -455,7 +456,7 @@ fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
         Command::decode(encoded.payload()).unwrap(),
         Command::Call(call.clone())
     );
-    let digest = state.resolve(&call).map(|kept| kept.digest());
+    let digest = state.resolve(&call).unwrap().map(|kept| kept.digest());
     assert_eq!(
         digest,
         Ok(Some(Digest::component(b"set n v"))),
@@ -463,14 +464,14 @@ fn a_version_beside_the_one_installed_answers_with_a_handler_that_only_reads() {
     );
     let running = Call::web(shop(), &incoming(Method::Get)).unwrap();
     assert_eq!(
-        state.resolve(&running).map(|kept| kept.digest()),
+        state.resolve(&running).unwrap().map(|kept| kept.digest()),
         Ok(Some(Digest::component(b"echo"))),
         "and the app the one it did"
     );
     let unkept = Shown::beside(shop(), Edition::of(Digest::component(b"lost")));
     let lost = Call::web(unkept, &incoming(Method::Get)).unwrap();
     assert_eq!(
-        state.resolve(&lost).map(|kept| kept.digest()),
+        state.resolve(&lost).unwrap().map(|kept| kept.digest()),
         Err(Abort::Uninstalled)
     );
 }

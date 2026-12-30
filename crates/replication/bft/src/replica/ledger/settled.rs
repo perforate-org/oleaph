@@ -31,6 +31,15 @@ pub enum Settled {
     /// One member's answer to a request an app made of the web, which
     /// counts from now on: it takes no version.
     Answered,
+    /// One member's word that it saw a key on the list of a CI service, which
+    /// counts from now on: it takes no version.
+    Seen,
+    /// A step in putting a version of an app that a job brought, but for the
+    /// last, which is [`Settled::Applied`]: it takes no version.
+    Delivered,
+    /// One member's report of a new version of an app, which counts from now
+    /// on: it takes no version.
+    Reported,
     /// A proof from another shard that brought a message to an app or the
     /// reply to one.
     Carried,

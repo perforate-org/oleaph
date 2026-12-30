@@ -83,7 +83,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 let _newer = self.access.catalog(space).await?;
                 fitted = self.edits(space, asked).await?;
             }
-            tries.again(self.access.shards(), unmade).await?;
+            let again = tries.again(self.access.shards(), unmade).await;
+            again.map_err(|why| fitted.hand.told(why))?;
         }
     }
 
@@ -112,7 +113,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         asked: &[Asked<'_>],
         grants: &Arc<Grants>,
     ) -> Result<Fitted, Unanswered> {
-        let mut hand = Hand::new(self.access.asker(), grants, self.access.latest(space));
+        let mut hand = Hand::new(self.access.asking(), grants, self.access.latest(space));
         if asked.iter().any(|(parsed, _)| parsed.is_edit()) {
             self.admit(space, &hand).await?;
         }
@@ -121,7 +122,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         // that asks the system.
         let is_behind = edits.as_ref().map_or_else(
             |unfit| !matches!(unfit, Unfit::System(_)),
-            |edits| has_unknown(edits),
+            |edits| has_unknown(edits) || !hand.is_known(),
         );
         // Names are learned only once the newest catalog lacks them: SQL
         // means a label that is there already, whatever its case.
@@ -132,10 +133,14 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let names = edits.as_ref().err().and_then(unlearned);
         // They are told the same of a name that is hidden from them as of one
         // that nothing goes by.
-        if let Some(names) = names.filter(|names| hand.may_name(names)) {
-            let catalog = self.access.learn(space, names).await?;
-            hand = hand.hearing(names, catalog);
-            edits = self::edits(asked, hand.names());
+        if let Some(names) = names {
+            if hand.may_name(names) {
+                let catalog = self.access.learn(space, names).await?;
+                hand = hand.hearing(names, catalog);
+                edits = self::edits(asked, hand.names());
+            } else if let Some(fault) = hand.writer().and_then(Writer::unnamed) {
+                return Err(Broken::Fault(fault).into());
+            }
         }
         Ok(Fitted {
             edits: edits?,
@@ -145,7 +150,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
 
     /// Nothing, unless `space` is not for `hand` to change.
     async fn admit(&self, space: SpaceId, hand: &Hand) -> Result<(), Unanswered> {
-        if hand.writer().is_none() {
+        if hand.grants().is_none() {
             return Ok(());
         }
         if !hand.may_write() {
@@ -179,7 +184,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let beside = || Some(Vgp::new(Slot::of(once?.id().bytes()).get()));
         let home = home.map(GlobalVertexId::vgp).or_else(beside);
         let errand = Errand::new(self.access.shards(), space, home, tries);
-        let Ok(encoded) = sent::encode(&errand, self.access.asker(), asked) else {
+        let Ok(encoded) = sent::encode(&errand, self.access.asking(), asked) else {
             return Ok(None);
         };
         let report = match errand.send(self.access.shards(), encoded).await {
@@ -206,8 +211,8 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
 
     /// What becomes of `queries`; `None` when they cannot run here.
     pub(super) async fn report(&self, sent: &[u8]) -> Option<Report> {
-        let (errand, who, texts) = sent::decode(sent).ok()?;
-        let access = self.access.of(who);
+        let (errand, asking, texts) = sent::decode(sent).ok()?;
+        let access = self.access.of(asking);
         let theirs = Editor::new(&access);
         let asked = texts
             .iter()
@@ -260,7 +265,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             Unmade::Failed(Uncertain) => Some(Report::Unknown),
             Unmade::Alike => Some(Report::Alike),
             // It is to come to the same where it was asked.
-            Unmade::Taken | Unmade::Failed(_) => None,
+            Unmade::Taken(_) | Unmade::Failed(_) => None,
         }
     }
 
