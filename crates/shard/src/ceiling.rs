@@ -55,10 +55,10 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
-    /// 128 MiB, for the graph of a BFT shard alone. The graph stays in memory
-    /// wherever the keys go, and each checkpoint copies and hashes all of its
-    /// pages while the member stands still: measured on four cores, for 65 ms with
-    /// 127 MiB of pages, and for 530 ms with 957 MiB.
+    /// 128 MiB, for the graph of a BFT shard alone. Each checkpoint
+    /// copies and hashes all of its pages, wherever they are, while the member
+    /// stands still: measured on four cores, for 65 ms with 127 MiB of pages, and
+    /// for 530 ms with 957 MiB.
     pub const GRAPH: Self = Self::DEFAULT;
 
     /// A ceiling of `bytes`.
