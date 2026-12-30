@@ -951,6 +951,18 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().anchors.get(&shard).cloned()
     }
 
+    /// Whether the node beside this client keeps up with the committee of
+    /// `shard`, by what it showed lately.
+    #[cfg(feature = "bft")]
+    fn keeps_up(&self, shard: ShardId) -> bool {
+        let now = moment(self.time.now());
+        let known = self.known.lock();
+        known
+            .anchors
+            .get(&shard)
+            .is_some_and(|anchor| anchor.keeps_up(now))
+    }
+
     /// Proofs of the keys of `registry` that each of `windows` asks for, all
     /// of one state its committee vouched for at `since` or later, which a shard that acts on them, as one that follows a
     /// registry does, `takes`: from one member
@@ -1780,12 +1792,19 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     #[cfg(feature = "bft")]
     async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
         let (id, peer) = self.keeper(shard, self.beside?)?;
-        let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
-        let reply = self.ask_member(id, peer.clone(), &attested).await?;
-        let certified = proved::shown(reply)?;
-        let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
-        if !proved::is_fresh(&vouched, moment(self.time.now())) {
-            return None;
+        // What it showed for one read stands for those that follow, for as
+        // long as it would do for them.
+        if !self.keeps_up(shard) {
+            let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
+            let reply = self.ask_member(id, peer.clone(), &attested).await?;
+            let certified = proved::shown(reply)?;
+            let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
+            if !proved::is_fresh(&vouched, moment(self.time.now())) {
+                return None;
+            }
+            if let Some(anchor) = self.known.lock().anchors.get_mut(&shard) {
+                anchor.showed(vouched.time());
+            }
         }
         let begin = Request::Shard(shard, Call::Begin);
         let newest = self.ask_member(id, peer, &begin).await?;
