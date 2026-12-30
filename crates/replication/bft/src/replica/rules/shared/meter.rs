@@ -703,7 +703,8 @@ mod tests {
     #[test]
     fn the_commands_of_a_height_count_what_the_others_bring() {
         let mut kv = shard();
-        pay(&mut kv, 3 * 7 + 1);
+        // A third would do with this if it kept as little as the first.
+        pay(&mut kv, 3 * 7 + 4);
         // Each keeps a credit more, as all of their bytes may come.
         let commands = [(write(SHOP), 1023), (write(SHOP), 1023)];
         let mut meter = Meter::new(&kv, 1, Quota::new(9, 9).priced(Prices::new(7, 11, 1))).unwrap();
