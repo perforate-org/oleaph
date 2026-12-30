@@ -17,7 +17,7 @@ use oleaph_storage::{
     Abort, AppName, Barred, Command, Debut, Digest, Editions, Install, Lacked, Outcome,
 };
 
-use super::{Direct, pauses};
+use super::{Direct, misrouted, pauses};
 use crate::remote::{Call, Noted, Publishing, Reply, Request};
 use crate::shards::pauses::Pauses;
 use crate::shards::{Error, Shards};
@@ -199,8 +199,8 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     /// have not installed it, and as [`Direct::get`].
     pub async fn versions(&self, space: SpaceId, app: &AppName) -> Result<Editions, Error> {
         let direct = Direct::new(self.shards);
-        let shard = direct.locate(space, &[])?;
-        let reply = direct.call(shard, Call::Editions(app.clone())).await?;
+        let call = Call::Editions(app.clone());
+        let reply = direct.call_holder(space, &[], &call).await?;
         if let Reply::Editions(editions, _) = reply {
             Ok(*editions)
         } else {
@@ -221,6 +221,26 @@ impl<'shards, S: Shards> Controller<'shards, S> {
     ///
     /// As [`Direct::get`].
     pub async fn kept(
+        &self,
+        space: SpaceId,
+        app: &AppName,
+    ) -> Result<Vec<(ShardId, Editions, Left)>, Error> {
+        let mut pauses = pauses();
+        loop {
+            let error = match self.kept_now(space, app).await {
+                Ok(kept) => return Ok(kept),
+                Err(error) => misrouted(error)?,
+            };
+            let Some(pause) = pauses.next() else {
+                return Err(error);
+            };
+            self.shards.pause(pause).await;
+        }
+    }
+
+    /// What [`Controller::kept`] says, unless a shard gave the space away
+    /// meanwhile.
+    async fn kept_now(
         &self,
         space: SpaceId,
         app: &AppName,
