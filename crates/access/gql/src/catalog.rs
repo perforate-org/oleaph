@@ -278,15 +278,22 @@ impl Catalog {
     /// Where the entries of index `id` lie, each stretch with a partition whose
     /// shard holds what it begins with; nowhere when there is no such index.
     #[must_use]
-    pub fn stretches(&self, id: IndexId) -> Vec<(Vgp, Stretch)> {
+    pub fn stretches(&self, id: IndexId, partitions: &[Vgp]) -> Vec<(Vgp, Stretch)> {
         let index = self.indexes.get(id);
-        index.map_or_else(Vec::new, |index| index.stretches(id))
+        index.map_or_else(Vec::new, |index| index.stretches(id, partitions))
     }
 
     /// The indexes that tell which of `carriers` have which values, if queries
     /// read them.
     pub(crate) fn readable(&self, carriers: impl Into<Carriers>) -> impl Iterator<Item = Readable> {
         self.indexes.readable(carriers.into())
+    }
+
+    /// Its mark, if `before` had another: a space keeps that of its newest
+    /// catalog apart as well.
+    #[must_use]
+    pub fn marked_after(&self, before: &Self) -> Option<Mark> {
+        Some(self.mark()).filter(|mark| *mark != before.mark())
     }
 
     /// The indexes of the words that vertices have under `property`, each with the

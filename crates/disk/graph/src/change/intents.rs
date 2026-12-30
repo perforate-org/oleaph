@@ -410,7 +410,7 @@ mod tests {
     use super::*;
     use crate::id::Ends;
 
-    fn ends(from: u16, to: u16) -> Ends {
+    fn ends(from: u32, to: u32) -> Ends {
         let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
         Ends::new(vertex(from), EdgeLabel::new(2), vertex(to))
     }
@@ -457,7 +457,7 @@ mod tests {
 
     /// Changes to one of two edges.
     fn few() -> impl Strategy<Value = EdgeIntent> {
-        (0..2_u16, 0..4_u8).prop_map(|(to, links)| match links {
+        (0..2_u32, 0..4_u8).prop_map(|(to, links)| match links {
             0 => EdgeIntent::unlink(ends(1, to)),
             _ => EdgeIntent::link(ends(1, to)),
         })
@@ -524,11 +524,11 @@ mod tests {
         }
     }
 
-    fn labels(vgp: u16) -> EdgeIntents {
+    fn labels(vgp: u32) -> EdgeIntents {
         EdgeIntents::from(owned(vgp))
     }
 
-    fn owned(vgp: u16) -> OwnChange {
+    fn owned(vgp: u32) -> OwnChange {
         let vertex = GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
         let label = NodeLabel::new(1);
         OwnChange::of(&Change::AddNodeLabel { vertex, label }).unwrap()

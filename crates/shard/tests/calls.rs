@@ -18,7 +18,7 @@ use oleaph_graph::{
     GlobalVertexId, GraphRead, Neighbors, Place, Step, Vgp,
 };
 use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
-use oleaph_storage::group::{Slot, reserved};
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft, Duty,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
@@ -156,7 +156,7 @@ impl Side {
     }
 
     /// A new vertex of `vgp`.
-    fn vertex(&mut self, vgp: u16) -> GlobalVertexId {
+    fn vertex(&mut self, vgp: u32) -> GlobalVertexId {
         let change = Change::AddNode {
             vgp: Vgp::new(vgp),
             labels: Vec::new(),
@@ -384,7 +384,7 @@ fn a_call_waits_for_an_edge_not_decided_yet() {
 fn a_call_waits_for_a_partition_held_still() {
     let mut side = Side::new();
     let (a, b) = (side.vertex(1), side.vertex(2));
-    let slot = |slot| Slot::new(slot).unwrap().start().to_vec();
+    let slot = |slot| beside(Vgp::new(slot)).to_vec();
     let span = Span::new(slot(1), oleaph_storage::End::Before(slot(2))).unwrap();
     let passage = Passage::new(
         TxnId::new(7),
@@ -406,7 +406,7 @@ fn a_call_waits_for_a_partition_held_still() {
 fn a_call_that_reaches_past_its_shard_stops() {
     let mut side = Side::new();
     let (a, b) = (side.vertex(1), side.vertex(9000));
-    let at = Slot::new(8192).unwrap().start().to_vec();
+    let at = beside(Vgp::new(8192)).to_vec();
     let split = Split::new(at, ShardId::new(2), side.state.shard().epoch());
     let halves = side.state.split(&split, Memory::default());
     let (_halves, _right) = halves.sure().unwrap();
@@ -426,7 +426,7 @@ fn a_call_that_reaches_past_its_shard_stops() {
         Ok(done())
     }));
     assert_eq!(listed, ungraphed, "nor the vertices of all");
-    let beside = [1, 9000].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let beside = [1, 9000].map(|vgp| [&beside(Vgp::new(vgp))[..], b"R"].concat());
     let records = side.call(call(move |session| {
         let _values = session.read_beside(&beside)?;
         Ok(done())
@@ -438,7 +438,7 @@ fn a_call_that_reaches_past_its_shard_stops() {
 /// What a graph has beside its edges: the vertices, and the keys beside them.
 #[test]
 fn an_app_lists_vertices_and_reads_beside_them_as_it_is_granted() {
-    let beside = reserved(Slot::new(1).unwrap(), b"R");
+    let beside = [&beside(Vgp::new(1))[..], b"R"].concat();
     let put = |value: &str| Command::Kv(WriteBatch::new().put(beside.as_slice(), value));
     for (grants, may) in [("read:users/", false), ("read-graph", true)] {
         let mut side = Side::new();
@@ -471,7 +471,7 @@ fn an_app_lists_vertices_and_reads_beside_them_as_it_is_granted() {
 fn a_call_waits_for_what_is_beside_edges_not_decided_yet() {
     let mut side = Side::new();
     let (a, _) = (side.vertex(1), side.vertex(2));
-    let [one, two] = [1, 2].map(|vgp| reserved(Slot::new(vgp).unwrap(), b"R"));
+    let [one, two] = [1, 2].map(|vgp| [&beside(Vgp::new(vgp))[..], b"R"].concat());
     let mut draft = Draft::new(side.state.kv().version());
     draft.put(one.clone(), "1");
     let tag = NodeLabel::new(2);
@@ -572,7 +572,7 @@ fn add(session: &mut Calling<'_, '_>, near: &[GlobalVertexId]) -> Vgp {
 #[test]
 fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
     let mut side = Side::new();
-    let at = Slot::new(8192).unwrap().start().to_vec();
+    let at = beside(Vgp::new(8192)).to_vec();
     let split = Split::new(at, ShardId::new(2), side.state.shard().epoch());
     let halves = side.state.split(&split, Memory::default());
     let (_halves, right) = halves.sure().unwrap();
@@ -582,7 +582,7 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
     for _ in 0..32 {
         let added = side.call(call(move |session| {
             let first = add(session, &[]);
-            assert!((8192..16384).contains(&first.get()), "of its shard");
+            assert!((8192..Vgp::COUNT).contains(&first.get()), "of its shard");
             assert_eq!(add(session, &[]), first, "with the one before");
             assert_eq!(add(session, &[neighbor]), neighbor.vgp());
             assert_eq!(add(session, &[elsewhere, neighbor]), neighbor.vgp());
@@ -604,8 +604,13 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
             "{added:?}"
         );
     }
-    let used = side.state.graph().held().count();
-    assert!(used > 16, "each call elsewhere: {used}");
+    let used: Vec<_> = side.state.graph().held().map(Vgp::get).collect();
+    let quarter = 1 << 19;
+    assert_eq!(
+        used,
+        [9000, quarter, 2 * quarter, 3 * quarter],
+        "few while they are small: the shard's three of the first four, and the neighbor's"
+    );
 }
 
 /// A call that only reads as of a version sees the graph of it, if the
@@ -646,7 +651,7 @@ fn a_look_sees_the_graph_as_of_its_version() {
             horizon: Version::new(3),
         }))
     );
-    let at = Slot::new(1).unwrap().start().to_vec();
+    let at = beside(Vgp::new(1)).to_vec();
     let split = Split::new(at, ShardId::new(2), restored.shard().epoch());
     let halves = restored.split(&split, Memory::default());
     let (_halves, _right) = halves.sure().unwrap();

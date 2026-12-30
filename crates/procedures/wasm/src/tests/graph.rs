@@ -240,10 +240,7 @@ fn a_procedure_that_reaches_past_its_shard_stops() {
     let mut state = ShardState::default();
     let (a, _, _) = befriend(&mut state, 1);
     let split = oleaph_shard::Split::new(
-        oleaph_storage::group::Slot::new(0)
-            .unwrap()
-            .start()
-            .to_vec(),
+        oleaph_storage::group::beside(oleaph_graph::Vgp::new(0)).to_vec(),
         oleaph_shard::ShardId::new(2),
         oleaph_shard::Epoch::ZERO,
     );

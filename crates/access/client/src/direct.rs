@@ -21,14 +21,14 @@ use lara_graph::NodeLabel;
 use oleaph_consensus::GivenUp;
 use oleaph_graph::{
     Answer as GraphAnswer, Applied as GraphApplied, Ask, Change, EdgeIntents, Finding,
-    GlobalVertexId, Refusal,
+    GlobalVertexId, Opening, Refusal,
 };
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Reads, Script, Settling, Shown, Span,
-    Stamp, Version, Window, WriteBatch,
+    Interpreted, KeyValue, KvOp, Order, Outcome, Parcel, Reads, Script, Shown, Span, Stamp,
+    Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
@@ -58,6 +58,8 @@ pub enum Next {
     Keep,
     /// Gives it this value.
     Put(Vec<u8>),
+    /// Gives it this value, and another key of its shard one of its own.
+    PutWith(Vec<u8>, KeyValue),
     /// Removes it.
     Delete,
 }
@@ -430,8 +432,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         quality: Quality,
     ) -> Result<Answered, Error> {
         if self.shards.assurance(space) == Some(Assurance::Cft) {
-            let first = self.locate(space, &[])?;
-            let reply = self.call(first, Call::Route(question.to_owned())).await?;
+            let route = Call::Route(question.to_owned());
+            let reply = self.call_holder(space, &[], &route).await?;
             let Reply::Routed(routed) = reply else {
                 return Err(Error::of(reply));
             };
@@ -462,8 +464,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if self.shards.assurance(space) != Some(Assurance::Cft) {
             return Ok(Vec::new());
         }
-        let first = self.locate(space, &[])?;
-        let reply = self.call(first, Call::Procedures).await?;
+        let reply = self.call_holder(space, &[], &Call::Procedures).await?;
         let Reply::Procedures(procedures) = reply else {
             return Err(Error::of(reply));
         };
@@ -637,22 +638,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 "one member cannot vouch for a slice".to_owned(),
             ));
         }
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(space, span.start())?;
-            let reply = self
-                .call(shard, Call::LatestSlice(span.clone(), slicing.clone()))
-                .await?;
-            let error = if let Reply::Slice(slice) = reply {
-                return Ok(slice);
-            } else {
-                misrouted(Error::of(reply))?
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
+        let call = Call::LatestSlice(span.clone(), slicing.clone());
+        let reply = self.call_holder(space, span.start(), &call).await?;
+        let Reply::Slice(slice) = reply else {
+            return Err(Error::of(reply));
+        };
+        Ok(slice)
     }
 
     /// What `ranking` finds in its sorted set of `space`, as of one
@@ -756,7 +747,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when the vertex's partition names no slot, and as
+    /// [`Error::Failed`] when the vertex's partition is none that may be, and as
     /// [`Direct::range`].
     pub async fn read_graph<A: Ask>(
         self,
@@ -765,20 +756,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Result<A::Found, Refusal>, Error> {
         let read = ask.read();
         let start = partition_start(read.vgp())?;
-        let mut pauses = pauses();
-        loop {
-            let shard = self.locate(space, &start)?;
-            let reply = self.call(shard, Call::LatestGraph(read)).await?;
-            let error = if let Reply::Graph(finding) = reply {
-                return answer_to::<A>(finding);
-            } else {
-                misrouted(Error::of(reply))?
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
+        let call = Call::LatestGraph(read);
+        let reply = self.call_holder(space, &start, &call).await?;
+        let Reply::Graph(finding) = reply else {
+            return Err(Error::of(reply));
+        };
+        answer_to::<A>(finding)
     }
 
     /// What `indexing` finds on the Byzantine fault tolerant `shard`: the
@@ -1086,7 +1069,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// [`Error::Failed`] when a partition names no slot, and as
+    /// [`Error::Failed`] when a partition is none that may be, and as
     /// [`Direct::write`].
     pub async fn change_graph(self, space: SpaceId, change: Change) -> Result<GraphAnswer, Error> {
         let starts = change
@@ -1095,7 +1078,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             .collect::<Result<Vec<_>, _>>()?;
         let mut pauses = pauses();
         loop {
-            let on = self.one_shard(space, starts.iter().map(<[u8; 3]>::as_slice))?;
+            let on = self.one_shard(space, starts.iter().map(<[u8; 6]>::as_slice))?;
             let error = if let Some(shard) = on {
                 let command = Command::Graph(change.clone());
                 match self.propose(shard, command, graphed).await {
@@ -1172,7 +1155,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let anywhere = basis::placing::draw(self.shards);
         let mut pauses = pauses();
         loop {
-            let (shard, place) = basis::placing::place(self.shards, space, neighbors, anywhere)?;
+            let drawn = (anywhere, Opening::One);
+            let (shard, place) = basis::placing::place(self.shards, space, neighbors, drawn)?;
             let labels = labels.to_vec();
             let command = Command::Graph(Change::PlaceNode { place, labels });
             let error = match self.propose(shard, command, graphed).await {
@@ -1425,8 +1409,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// [`Error::Refused`] with [`Abort::Uninstalled`] when they keep none,
     /// and as [`Direct::get`].
     pub async fn face(self, space: SpaceId, shown: &Shown) -> Result<(Digest, Faced), Error> {
-        let shard = self.locate(space, &[])?;
-        let reply = self.call(shard, Call::Face(shown.clone())).await?;
+        let face = Call::Face(shown.clone());
+        let reply = self.call_holder(space, &[], &face).await?;
         if let Reply::Face(digest, faced) = reply {
             Ok((digest, faced))
         } else {
@@ -1459,7 +1443,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
-        let mut settling = Settling::default();
+        let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
             let coordinator = Coordinator::new(self.shards);
@@ -1481,7 +1465,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                     }
                 }
                 Ok(Ok((_, Ending::Refused(abort)))) => {
-                    settling = settling.after(&abort);
+                    settling = self.shards.settling(Some((settling, &abort)));
                     outrun(abort)?
                 }
                 // What stopped it may be what it did itself, as it was
@@ -1551,6 +1535,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             match next {
                 Next::Keep => return Ok(answer),
                 Next::Put(value) => draft.put(key, value),
+                Next::PutWith(value, (other, beside)) => {
+                    draft.put(key, value);
+                    draft.put(other, beside);
+                }
                 Next::Delete => draft.delete(key),
             }
             let Finished::Writes(transaction) = draft.finish() else {
@@ -1756,6 +1744,24 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// transaction across shards that committed before.
     async fn call(self, shard: ShardId, call: Call) -> Result<Reply, Error> {
         glance(self.shards, shard, call).await
+    }
+
+    /// `call` on the shard that holds `key` of `space`. One that does not hold
+    /// it any more says who does, and the client learned the shards afresh as
+    /// it heard so: the call is made again, while a pause is left.
+    async fn call_holder(self, space: SpaceId, key: &[u8], call: &Call) -> Result<Reply, Error> {
+        let mut pauses = pauses();
+        loop {
+            let shard = self.locate(space, key)?;
+            let reply = self.call(shard, call.clone()).await?;
+            if !matches!(reply, Reply::Misrouted(_)) {
+                return Ok(reply);
+            }
+            let Some(pause) = pauses.next() else {
+                return Ok(reply);
+            };
+            self.shards.pause(pause).await;
+        }
     }
 
     /// The shard that holds `key` of `space`.

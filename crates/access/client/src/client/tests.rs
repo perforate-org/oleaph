@@ -11,7 +11,7 @@ use oleaph_crypto::{Algorithm, SigningKey};
 use oleaph_meta::{Assurance, Gateway, Mix, Placement, Registry, Space, SpaceName};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 #[cfg(feature = "bft")]
-use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Unreadable};
+use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
     ReadFuel, Span, TxnId, Version, WriteBatch,
@@ -563,10 +563,9 @@ fn a_client_routes_each_space_by_its_own_shards() {
         Some(ShardId::FIRST),
         "the same key elsewhere"
     );
-    let every = [0, 16_383].map(oleaph_graph::Vgp::new);
     assert_eq!(
         client.partitions(id),
-        [(every[0]..=every[1], own.id())],
+        [(oleaph_graph::Vgp::FIRST..=oleaph_graph::Vgp::LAST, own.id())],
         "every partition of its own shard"
     );
     assert_eq!(client.shards(), shards, "every shard, by space");
@@ -1788,6 +1787,15 @@ fn transaction_ids_carry_the_origin() {
         Deadline::from_millis(10),
         "the runtime's clock"
     );
+}
+
+#[test]
+fn a_client_spreads_its_vertices_once_a_call_was_outrun() {
+    let client = client(Nodes::new(&[], registry(&[])), &[]);
+    assert_eq!(client.settling(None), Settling::Beside, "none was");
+    let again = client.settling(Some((Settling::Beside, &Abort::Redrawn)));
+    assert_eq!(again, Settling::Around, "the one outrun");
+    assert_eq!(client.settling(None), Settling::Apart, "the next");
 }
 
 /// `registry`, in which `judges` run a judge.

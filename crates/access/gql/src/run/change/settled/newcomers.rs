@@ -90,7 +90,7 @@ mod tests {
     #[test]
     fn a_vertex_goes_near_the_others_that_have_a_number() {
         let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
-        let [one, two] = [0, 1].map(|number| vertex(u16::MAX, number));
+        let [one, two] = [0, 1].map(|number| vertex(Vgp::NOWHERE.get(), number));
         let old = vertex(3, 7);
         let links = [(one, two), (one, one), (old, two), (two, old)];
         let links = links.map(|(from, to)| Ends::new(from, EdgeLabel::new(2), to));
@@ -109,7 +109,7 @@ mod tests {
     #[test]
     fn a_vertex_without_edges_goes_near_what_the_query_held() {
         let vertex = |vgp, number| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(number));
-        let [one, two] = [0, 1].map(|number| vertex(u16::MAX, number));
+        let [one, two] = [0, 1].map(|number| vertex(Vgp::NOWHERE.get(), number));
         let [old, held] = [3, 4].map(|vgp| vertex(vgp, 7));
         let mut near = Newcomers::among(vec![one, two], [].into_iter());
         let _new = near.neighbors.insert(two, vec![old]);

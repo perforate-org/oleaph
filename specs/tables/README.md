@@ -5,7 +5,8 @@ Does every row follow its table's declaration while nodes hold old catalogs?
 A table is a label whose vertices must all have certain columns. When a table is declared, there may
 already be vertices with that label, and other nodes may not know about the declaration yet.
 
-As with an [index](../indexes/README.md), every partition gets a mark first. From then on nobody can
+As with an [index](../indexes/README.md), every partition that anybody changed gets a mark first, and
+the first change to another needs the newest catalog. From then on nobody can
 write a row that breaks the declaration, so one look at the older rows is enough. Dropping a table
 works the same way: after the mark, nobody can add a row, and one look shows whether any are left.
 
@@ -21,7 +22,7 @@ The code is `Tabling` in `crates/access/query` and `Tables` in `crates/access/gq
 | `noneIsMissed` | a reader that uses the old number of a dropped table, and so finds nothing, learns that its catalog is old |
 | `eachLiesOnce` | a value is stored in one place only, either in the column or in the vertex's record |
 | `noneIsOverlooked` | a reader that does not know about a column learns that its catalog is old |
-| `noneIsAhead` | marks and the catalogs of nodes are versions that really existed |
+| `noneIsAhead` | marks and the catalogs of nodes are versions that really existed, and there is a mark wherever there is a row |
 
 Adding a column, or requiring a value in one, follows the same steps as declaring a table.
 

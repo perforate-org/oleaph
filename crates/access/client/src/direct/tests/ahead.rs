@@ -9,7 +9,7 @@ use oleaph_consensus::{Replicated as _, Route};
 use oleaph_graph::{Answer, Applied, Change, Vgp};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
     Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
@@ -422,7 +422,7 @@ fn only_what_may_pass_by_itself_has_a_call_tried_again() {
 /// Two shards with half the partitions of the graph each, the app granted
 /// `grants`, and the vertices added to them, two each.
 fn graphed(assurance: Assurance, grants: &str) -> (Pair, [String; 4]) {
-    let half = Slot::new(8192).unwrap().start();
+    let half = beside(Vgp::new(8192));
     let pair = Pair::halved(&half, assurance);
     for replica in &pair.shards {
         let _granted = replica.apply(Command::Install(Install::Grants {

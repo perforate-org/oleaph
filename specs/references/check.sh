@@ -18,12 +18,15 @@ if runs mutants; then
   mutants=(
     "a writer that does not look at the mark|s/      marks.get\(p\) <= by,\n//"
     "one who takes away and does not look at the mark|s/      written.forall\(p => marks.get\(p\) <= by\),\n//"
+    "a first writer that knows an old catalog|s/      open.contains\(p\) or by == catalog,\n//"
+    "a partition that is changed and not found|s/      open' = open.union\(Set\(p\)\),/      open' = open,/g"
+    "a look before it is known what is to be marked|s/    \| Unsought => false/    | Unsought => true/"
     "a name of what is not there|s/ or there.contains\(parent\),/ or true,/"
     "a row taken away that others name|s/      what == LetGo or who == Set\(\),\n//"
     "rows that keep the name of what goes|s/if \(who.contains\(v\)\) Nothing else names.get\(v\)/names.get(v)/"
-    "a look before all partitions are marked|s/Partitions.forall\(q => marks.get\(q\) >= task.begun\)/marks.get(p) >= task.begun/"
+    "a look before all partitions are marked|s/isAll\(task.found, Partitions.filter\(q => marks.get\(q\) >= task.begun\)\)/marks.get(p) >= task.begun/"
     "a row left not found|s/      here.forall\(v => there.contains\(names.get\(v\)\)\),\n//"
-    "a reference settled before all was looked at|s/        isAt\(c\),\n        tasks.get\(c\).seen == Partitions,/        isAt(c),/"
+    "a reference settled before all was looked at|s/        isAt\(c\),\n        isAll\(tasks.get\(c\).found, tasks.get\(c\).seen\),/        isAt(c),/"
     "what was seen of an earlier one counted|s/begun > 0 and catalogs.indices\(\).forall\(n => n >= begun implies catalogs\[n\] == phase\)/begun > 0/"
   )
   check_mutants "$spec" many

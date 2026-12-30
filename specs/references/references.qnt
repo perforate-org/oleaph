@@ -3,8 +3,9 @@
 /// How the rows of one table come to name only rows of another that are there,
 /// while everyone changes both by catalogs that may be old.
 ///
-/// A reference is declared first, and each partition is marked with a catalog
-/// that says so, as for a table (`specs/tables`). From there on whoever writes a
+/// A reference is declared first, and each partition that anyone changed is
+/// marked with a catalog that says so, as for a table (`specs/tables`): the
+/// first to change another goes by the newest. From there on whoever writes a
 /// row that names another reads that this is there, and whoever takes a row
 /// away looks for those that name it: they are in its way, go with it, or name
 /// nothing from then on. Both are one transaction with what they read, so that
@@ -12,7 +13,7 @@
 ///
 /// The mark that counts is that of the partition where something is written:
 /// of who names, and of what is named. So one look at the rows that were there
-/// before is enough once *all* partitions are marked, not only those that it
+/// before is enough once *all* of those are marked, not only those that it
 /// looks at: a row that was named may otherwise go after the look, by someone
 /// who has not heard of the reference.
 ///
@@ -60,15 +61,28 @@ module references {
   var known: str -> int
   /// The mark of each partition.
   var marks: int -> int
+  /// The partitions that anyone changed, which alone have a mark.
+  var open: Set[int]
   /// What each row names.
   var names: str -> str
   /// The rows to be named that are there.
   var there: Set[str]
-  /// The version that began what each client is at, 0 for nothing, and the
-  /// partitions it looked at for it.
-  var tasks: str -> { begun: int, seen: Set[int] }
+  /// What each client is at.
+  var tasks: str -> Task
 
-  pure val Idle = { begun: 0, seen: Set() }
+  /// The version that began it, 0 for nothing; the partitions that were found
+  /// changed since, if they were looked for, and those that were looked at.
+  type Task = { begun: int, found: Found, seen: Set[int] }
+  type Found = Unsought | Places(Set[int])
+
+  pure def at(version: int): Task = { begun: version, found: Unsought, seen: Set() }
+  pure val Idle = at(0)
+
+  /// Whether what was found is all `within` some.
+  pure def isAll(found: Found, within: Set[int]): bool = match found {
+    | Unsought => false
+    | Places(places) => places.subseteq(within)
+  }
 
   /// The version of the catalog, and what it says.
   val catalog = catalogs.length() - 1
@@ -85,6 +99,8 @@ module references {
     catalogs' = [Absent],
     known' = Clients.mapBy(_ => 0),
     marks' = Partitions.mapBy(_ => 0),
+    open' = Children.filter(v => first.get(v) != Nothing).map(v => Naming.get(v))
+      .union(are.map(v => Named.get(v))),
     names' = first,
     there' = are,
     tasks' = Clients.mapBy(_ => Idle),
@@ -101,6 +117,7 @@ module references {
     known' = known.set(c, catalog),
     catalogs' = catalogs,
     marks' = marks,
+    open' = open,
     names' = names,
     there' = there,
     tasks' = tasks,
@@ -112,8 +129,10 @@ module references {
     val by = known.get(c)
     all {
       marks.get(p) <= by,
+      open.contains(p) or by == catalog,
       catalogs[by] == Absent or parent == Nothing or there.contains(parent),
       marks' = marks.set(p, by),
+      open' = open.union(Set(p)),
       names' = names.set(child, parent),
       there' = there,
       catalogs' = catalogs,
@@ -127,7 +146,9 @@ module references {
     val p = Named.get(parent)
     all {
       marks.get(p) <= known.get(c),
+      open.contains(p) or known.get(c) == catalog,
       marks' = marks.set(p, known.get(c)),
+      open' = open.union(Set(p)),
       there' = there.union(Set(parent)),
       names' = names,
       catalogs' = catalogs,
@@ -145,7 +166,9 @@ module references {
     all {
       what == LetGo or who == Set(),
       written.forall(p => marks.get(p) <= by),
+      written.subseteq(open) or by == catalog,
       marks' = Partitions.mapBy(p => if (written.contains(p)) by else marks.get(p)),
+      open' = open.union(written),
       names' = Children.mapBy(v => if (who.contains(v)) Nothing else names.get(v)),
       there' = there.exclude(Set(parent)),
       catalogs' = catalogs,
@@ -154,10 +177,24 @@ module references {
     }
   }
 
+  /// `c` finds the partitions that anyone changed, for what it is at.
+  action find(c: str): bool = all {
+    tasks.get(c).begun > 0,
+    tasks' = tasks.set(c, tasks.get(c).with("found", Places(open))),
+    catalogs' = catalogs,
+    known' = known,
+    marks' = marks,
+    open' = open,
+    names' = names,
+    there' = there,
+  }
+
   /// `c` marks a partition with the version it knows.
   action mark(c: str, p: int): bool = all {
+    open.contains(p),
     marks.get(p) < known.get(c),
     marks' = marks.set(p, known.get(c)),
+    open' = open,
     catalogs' = catalogs,
     known' = known,
     names' = names,
@@ -172,12 +209,13 @@ module references {
     val here = Children.filter(v => Naming.get(v) == p and names.get(v) != Nothing)
     all {
       task.begun > 0,
-      Partitions.forall(q => marks.get(q) >= task.begun),
+      isAll(task.found, Partitions.filter(q => marks.get(q) >= task.begun)),
       here.forall(v => there.contains(names.get(v))),
       tasks' = tasks.set(c, task.with("seen", task.seen.union(Set(p)))),
       catalogs' = catalogs,
       known' = known,
       marks' = marks,
+      open' = open,
       names' = names,
       there' = there,
     }
@@ -193,16 +231,16 @@ module references {
         phase == Declared,
         said == Settled,
         isAt(c),
-        tasks.get(c).seen == Partitions,
+        isAll(tasks.get(c).found, tasks.get(c).seen),
       },
       // Some row names what is not there, or nobody wants it any more.
       phase != Absent and said == Absent,
     },
     catalogs' = catalogs.append(said),
     known' = known.set(c, catalog + 1),
-    tasks' = tasks.set(c,
-      if (said == Declared) { begun: catalog + 1, seen: Set() } else Idle),
+    tasks' = tasks.set(c, if (said == Declared) at(catalog + 1) else Idle),
     marks' = marks,
+    open' = open,
     names' = names,
     there' = there,
   }
@@ -220,6 +258,7 @@ module references {
       name(c, child, none),
       add(c, parent),
       remove(c, parent, what),
+      find(c),
       mark(c, p),
       look(c, p),
       advance(c, said),
@@ -240,6 +279,9 @@ module references {
   /// Marks and what clients know are of catalogs that were.
   val noneIsAhead = and {
     Partitions.forall(p => marks.get(p) <= catalog),
+    // There is a mark wherever something is.
+    Children.forall(v => names.get(v) != Nothing implies open.contains(Naming.get(v))),
+    there.forall(v => open.contains(Named.get(v))),
     Clients.forall(c => known.get(c) <= catalog),
   }
 
@@ -257,9 +299,15 @@ module many {
   pure val Fine = Map("u" -> "x", "v" -> "")
   pure val Both = Set("x", "y")
 
+  /// Something was changed in all partitions.
+  run changed(first: str -> str, are: Set[str]): bool = start(first, are)
+    .then(name("A", "u", first.get("u"))).then(name("A", "v", first.get("v")))
+    .then(add("A", "y"))
   /// "A" has declared the reference and marked all partitions.
-  run begun(first: str -> str, are: Set[str]): bool = start(first, are)
+  run begun(first: str -> str, are: Set[str]): bool = changed(first, are)
+    .then(if (are.contains("y")) learn("A") else remove("A", "y", Refuse))
     .then(advance("A", Declared))
+    .then(find("A"))
     .then(mark("A", 0)).then(mark("A", 1)).then(mark("A", 2))
   /// It looked at all.
   run settled(first: str -> str, are: Set[str]): bool = begun(first, are)
@@ -299,9 +347,24 @@ module many {
     .fail()
 
   /// What is named is in a partition that nobody marked: the look has to wait.
-  run whatIsNamedIsMarkedFirstTest = start(Map("u" -> "y", "v" -> ""), Both)
+  run whatIsNamedIsMarkedFirstTest = changed(Map("u" -> "y", "v" -> ""), Both)
     .then(advance("A", Declared))
+    .then(find("A"))
     .then(mark("A", 0)).then(mark("A", 1))
+    .then(look("A", 0))
+    .fail()
+
+  /// Where nobody changed anything there is no mark, and whoever has not heard
+  /// of the reference is not the first to.
+  run anOldWriterIsNotTheFirstTest = start(Map("u" -> "", "v" -> ""), Set("x"))
+    .then(advance("A", Declared))
+    .then(find("A")).then(mark("A", 1)).then(look("A", 1))
+    .then(advance("A", Settled))
+    .expect(safety and marks.get(0) == 0)
+    .then(name("B", "u", "y"))
+    .fail()
+  run aLookWaitsForWhatIsFoundTest = start(Fine, Both)
+    .then(advance("A", Declared))
     .then(look("A", 0))
     .fail()
 
