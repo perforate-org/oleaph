@@ -130,7 +130,7 @@ impl Timed {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
 
     fn named(schema: Option<&str>, when: Heeded) -> Timing {
         let named = vec![(schema.map(str::to_owned), "theirs".to_owned())];
