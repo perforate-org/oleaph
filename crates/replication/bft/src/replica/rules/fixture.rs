@@ -38,6 +38,8 @@ use crate::view::Time;
 /// number, on the channel `room`, and prints how many. Told `far`, `hear` sets a timer instead,
 /// whose handler may touch what starts with `said`. `adds` burns its first
 /// argument and makes the value of each key its others name one longer.
+///
+/// Its setup keeps what it is told as `config`, and fails if that is `fails`.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
@@ -235,6 +237,15 @@ impl Interpret for Shop {
         call: &Call,
         session: &mut Calling<'_, '_>,
     ) -> Option<Interpreted> {
+        if duty == Duty::Setup {
+            let told = call.args().first().filter(|told| !told.is_empty())?;
+            if told == b"fails" {
+                return Some(Interpreted::Failed(b"told to fail".to_vec()));
+            }
+            let key = [call.app_name()?.area(), b"config".to_vec()].concat();
+            session.write(WriteBatch::new().put(key, told.clone()));
+            return Some(Interpreted::Replied(Vec::new()));
+        }
         if duty != Duty::Rewriting {
             return None;
         }

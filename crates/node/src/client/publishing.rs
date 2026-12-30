@@ -70,10 +70,6 @@ impl Records {
         publication: &Publication,
         warrant: Warrant,
     ) -> Result<Came, Unpublished> {
-        let Some(version) = publication.consignment() else {
-            let why = "a bft space has no apps for pull requests yet";
-            return Err(Unpublished::Refused(why.to_owned()));
-        };
         // The shards would refuse the token, but could not tell why.
         if publication.plan().is_some() {
             let why = "in a bft space a controller signs the plan of a version that some people get \
@@ -81,6 +77,9 @@ impl Records {
             return Err(Unpublished::Refused(why.to_owned()));
         }
         let ask = warrant.ask();
+        let Some(version) = publication.consignment() else {
+            return self.close(space, warrant).await;
+        };
         let cargo = Cargo::new(
             (
                 Commission::new(
@@ -100,7 +99,7 @@ impl Records {
             Brought::InPlace => return Ok(Came::Placed),
             Brought::Lacking(parts) => return Ok(Came::Lacking(parts)),
             Brought::Refused(why) => why,
-            _ => return Err(unasked("the shards answered something else")),
+            _ => return Err(unasked(ELSE)),
         };
         let turn = self.controller().turn(space, version.app()).await;
         let turn = turn.map_err(unasked)?;
@@ -109,7 +108,30 @@ impl Records {
         }
         Err(Unpublished::Refused(why))
     }
+
+    /// Has the shards of `space` remove the app for the pull request that
+    /// `warrant` closes.
+    async fn close(&self, space: SpaceId, warrant: Warrant) -> Result<Came, Unpublished> {
+        let ask = warrant.ask().clone();
+        let id = ask.publisher();
+        let found = self.controller().publishers(space, Some(id)).await;
+        let found = found.map_err(unasked)?.remove(&id);
+        let app = found.and_then(|standing| standing.enrolment().app_for(ask.right()));
+        let app = app.ok_or_else(|| Unpublished::Refused("there is no such publisher".into()))?;
+        let key = warrant.key().cloned();
+        let commission = Commission::bare(warrant.token().to_owned(), key, ask);
+        let bearer = Bearer::new(&*self.client);
+        let came = bearer.close(space, (commission, &app)).await;
+        match came.map_err(unasked)? {
+            Brought::InPlace => Ok(Came::Placed),
+            Brought::Refused(why) => Err(Unpublished::Refused(why)),
+            Brought::Lacking(_) | _ => Err(unasked(ELSE)),
+        }
+    }
 }
+
+/// Why nothing came of what the shards were told.
+const ELSE: &str = "the shards answered something else";
 
 fn unasked(why: impl Display) -> Unpublished {
     Unpublished::unasked(why)

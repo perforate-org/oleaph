@@ -1,7 +1,9 @@
 //! What the errands of a shard's apps have its ledger do.
 
+use std::ops::Bound::{self, Unbounded};
+
 use oleaph_shard::Applied;
-use oleaph_storage::{Abort, Call, Command, OutcallId, Outcalled, Outcome};
+use oleaph_storage::{Abort, AppName, Call, Command, Install, OutcallId, Outcalled, Outcome};
 
 use super::Ledger;
 use crate::rejection::Undone;
@@ -63,5 +65,26 @@ impl Runs for Ledger {
                 reply.map_or(Ok(()), |reply| self.hand(Outcalled::replied(id, reply)))
             }
         }
+    }
+
+    fn take_out(&mut self, app: AppName) -> Result<(), Undone<Spent>> {
+        if self.state.kv().apps().any(|(name, _)| *name == app) {
+            let _gone = self.carry_out(Command::Install(Install::Removal(app.clone())))?;
+            self.apps.installed(self.state.kv(), None);
+        }
+        let _erased = self.carry_out(Command::Install(Install::Erasure(app.clone())))?;
+        let area = app.area();
+        let after = self
+            .state
+            .kv()
+            .range(Bound::Included(&area), Unbounded)
+            .next();
+        let left = after
+            .transpose()
+            .map_err(|error| Undone::Fault(error.into()))?;
+        if left.is_none_or(|(key, _)| !key.starts_with(&area)) {
+            self.apps.forget(&app);
+        }
+        Ok(())
     }
 }
