@@ -648,7 +648,11 @@ fn a_ledger_starts_again_from_the_state_it_kept() {
         .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert!(!awaited.course().awaits(), "it holds the state");
-    let garbage = Haul::new(b"garbage".to_vec(), Twig::root(&[]).unwrap(), Vec::new());
+    let garbage = Haul::new(
+        (b"garbage".to_vec(), Vec::new()),
+        Twig::root(&[]).unwrap(),
+        Vec::new(),
+    );
     assert!(
         Ledger::new(ShardState::default())
             .resume(garbage.stored(ledger.height()))
