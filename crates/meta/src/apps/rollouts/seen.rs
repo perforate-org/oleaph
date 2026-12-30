@@ -45,13 +45,12 @@ impl Sighting {
         told: &Told,
     ) -> Self {
         let turn = candidate.cohort().turn();
-        // Until this one fails anybody, those of the one before are told.
-        let failing = told.failing().filter(|failing| failing.turn() == turn);
+        let seen = told.of_turn(turn);
         Self {
             space,
             app,
-            others: failing.map_or(Others::AsBefore, |_| told.others()),
-            failing: failing.cloned().unwrap_or_else(|| Failing::new(turn)),
+            others: seen.map_or(Others::AsBefore, |(_, others)| others),
+            failing: seen.map_or_else(|| Failing::new(turn), |(failing, _)| failing.clone()),
             at: (shard, candidate.cohort().share()),
         }
     }

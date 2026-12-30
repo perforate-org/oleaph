@@ -42,7 +42,7 @@ use super::pieces::GRAIN;
 use super::pieces::Piece;
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Posted, Shown, Sitting, Turn, Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Posted, Rollouts, Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -59,10 +59,10 @@ use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
+mod brought;
 mod course;
 mod group;
 mod parting;
-mod publishing;
 mod rehearsal;
 mod reunion;
 mod runs;
@@ -458,6 +458,7 @@ impl Ledger {
             self.touched.import(id);
         }
         self.callers.sit(vouchers, self.receipts.now());
+        self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
         self.run_errands(vouchers.committee())?;
@@ -558,6 +559,26 @@ impl Ledger {
         let state = (self.state.shard(), &self.terms, self.state.kv());
         let errands = self.apps.errands(state, committee, now);
         errands.run(self)
+    }
+
+    /// Gives the new versions of apps to more people, to everybody or to
+    /// nobody any more, as the members of `committee` have it.
+    fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
+        let now = moment(self.receipts.now());
+        let installs = self.apps.roll(self.state.kv(), committee, now);
+        if installs.is_empty() {
+            return Ok(());
+        }
+        for install in installs {
+            let _applied: Option<Applied> = self.write(Command::Install(install))?;
+        }
+        self.apps.installed(self.state.kv());
+        Ok(())
+    }
+
+    /// The last version of each app that some people got before everybody did.
+    pub(crate) const fn rollouts(&self) -> &Rollouts {
+        self.apps.rollouts()
     }
 
     /// Hands `outcalled` to the handler that awaits it, here, or has the
@@ -1252,8 +1273,12 @@ impl Ledger {
             Order::Endorse(..) | Order::Reshape(..) | Order::Next(_) => Settled::Endorsed,
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
-                let on = (vouchers, self.receipts.now());
-                publishing::answered((&mut self.apps, self.state.kv()), (answer, by), on)
+                let on = (self.state.kv(), vouchers, self.receipts.now());
+                brought::answered(&mut self.apps, (answer, by), on)
+            }
+            Order::Report(report, by) => {
+                self.write_gathered()?;
+                brought::reported(&mut self.apps, (report, by), vouchers)
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
@@ -1261,7 +1286,7 @@ impl Ledger {
             }
             Order::Seen(sighting, by) => {
                 let on = (vouchers, self.receipts.now());
-                publishing::saw(&mut self.apps, (sighting, by), on)
+                brought::saw(&mut self.apps, (sighting, by), on)
             }
             Order::Deliver(delivery) => {
                 self.write_gathered()?;
@@ -1457,11 +1482,17 @@ impl Ledger {
         self.commands == Commands::KeyValue && asked.reaps().is_some_and(Reaps::is_one)
     }
 
-    /// Whether `asked` ends a transaction across shards that anyone may: as
-    /// [`grounds::is_over`].
+    /// Whether `asked` only [ends](grounds::frees) a transaction across shards
+    /// whose locks nobody else is to let go.
     fn resolves(&self, asked: &Asked) -> bool {
-        let is_over = |decide| grounds::is_over(&self.state, decide, moment(self.receipts.now()));
-        self.commands == Commands::KeyValue && asked.decides().is_some_and(is_over)
+        if self.commands != Commands::KeyValue {
+            return false;
+        }
+        let now = moment(self.receipts.now());
+        let on = (self.state.shard(), self.state.kv());
+        asked
+            .decides()
+            .is_some_and(|decide| grounds::frees(on, decide, now))
     }
 
     /// What becomes of the command `wanted` of an ingress that asks `asked`,
@@ -1513,11 +1544,12 @@ impl Ledger {
         if let Some(request) = command.call().and_then(Call::proof) {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
-        let (callers, now) = (self.trust.callers(), self.receipts.now());
+        let kv = self.state.kv();
+        let by = (self.trust.callers(), self.receipts.now());
         let read = if is_shown {
-            self.apps.landed(command, callers, now)
+            self.apps.landed(kv, command, by)
         } else {
-            self.apps.read(command, callers, now)
+            self.apps.read(kv, command, by)
         };
         let whole = match read {
             Ok(read) => read,
@@ -1579,7 +1611,7 @@ impl Ledger {
     /// What becomes of `delivery`, a step in putting a version of an app.
     fn place(&mut self, delivery: &[u8], vouchers: &Vouchers) -> Result<Settled, Fault> {
         let on = (vouchers, self.receipts.now());
-        let version = match publishing::version(&mut self.apps, delivery, on) {
+        let version = match brought::version(&mut self.apps, delivery, on) {
             Ok(version) => version,
             Err(settled) => return Ok(settled),
         };
