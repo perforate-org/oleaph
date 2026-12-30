@@ -34,8 +34,7 @@ pub(crate) fn restrata(
         return Ok(step);
     }
     let dir = home.fresh_pages()?;
-    let pages = Paged::open(&dir).map_err(Error::Medium)?;
-    let given = layering().with_pages(pages);
+    let given = layering().with_pages(Paged::open(&dir).map_err(Error::Medium)?);
     state.restrata(given).map_err(Error::Medium)
 }
 

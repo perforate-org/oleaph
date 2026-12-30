@@ -324,22 +324,19 @@ impl Stratified for AnyMedium {
     /// they are when it was given none: [`Restrata::Unpaged`].
     fn restrata(
         &mut self,
-        mut layering: Layering<'_>,
+        layering: Layering<'_>,
         newest: Version,
     ) -> Result<Restrata, PagedError> {
         match self {
             Self::Strata(strata) => strata.restrata(layering, newest),
-            Self::Memory(memory) => {
-                if !layering.wants_pages(memory.bytes()) {
-                    return Ok(Restrata::Settled);
+            Self::Memory(memory) => match layering.pages_for(memory.bytes()) {
+                Ok(pages) => {
+                    let strata = Strata::over(pages, std::mem::take(memory));
+                    *self = Self::Strata(Box::new(strata));
+                    Ok(Restrata::Going)
                 }
-                let Some(pages) = layering.take_pages() else {
-                    return Ok(Restrata::Unpaged);
-                };
-                let memory = std::mem::take(memory);
-                *self = Self::Strata(Box::new(Strata::over(pages, memory)));
-                Ok(Restrata::Going)
-            }
+                Err(stays) => Ok(stays),
+            },
         }
     }
 

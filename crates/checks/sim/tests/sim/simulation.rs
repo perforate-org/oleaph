@@ -140,7 +140,7 @@ fn paged(step: u64) -> Spans {
 /// How much memory each replica has for its keys at `step`: all it wants, too
 /// little for all of them, or none, each for some steps, at others than those
 /// where [`paged`] changes.
-fn room(step: u64) -> Room {
+const fn room(step: u64) -> Room {
     match step.div_euclid(15) % 4 {
         0 => Room::All,
         1 | 3 => Room::Bytes(500),

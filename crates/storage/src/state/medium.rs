@@ -23,7 +23,6 @@ pub use self::fielded::{
 pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
-use self::strata::Measure;
 pub use self::strata::{
     Adopted, AnyMedium, AnyRange, Budget, Layering, Refresh, Refreshed, Restrata, Room, Strata,
     StrataRange, Stratified,
@@ -637,6 +636,25 @@ pub enum Laid {
     /// It put the version over the others. The key has versions to forget
     /// at another horizon than before, if this is one.
     Over(Option<Version>),
+}
+
+/// What to count keys by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Measure {
+    /// The bytes they take.
+    Bytes,
+    /// How many hold a value.
+    Values,
+}
+
+impl Measure {
+    /// This measure of `weight`.
+    const fn of(self, weight: Weight) -> u64 {
+        match self {
+            Self::Bytes => weight.bytes(),
+            Self::Values => weight.counted(),
+        }
+    }
 }
 
 /// What sweeping did to a key.

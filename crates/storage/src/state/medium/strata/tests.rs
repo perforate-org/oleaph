@@ -352,22 +352,22 @@ proptest! {
         }
         // It settles, at most a step per key and span besides, and a
         // checkpoint where what changed is all that is left.
-        let settled = (0..300).find(|_| match moving.step(1) {
-            Restrata::Unsettled => {
+        let settled = (0..300).find(|_| {
+            let step = moving.step(1);
+            if step == Restrata::Unsettled {
                 checkpoint(&mut moving.state);
-                false
             }
-            step => step == Restrata::Settled,
+            step == Restrata::Settled
         });
         prop_assert!(settled.is_some(), "settles");
-        for (mut copy, mut memory) in copies {
-            prop_assert_eq!(everything(&copy), everything(&memory), "a copy as it was");
+        for (mut copy, mut held) in copies {
+            prop_assert_eq!(everything(&copy), everything(&held), "a copy as it was");
             prop_assert!(copy.checkpoints().is_none(), "it takes no checkpoint");
-            let next = Version::new(memory.version().get().checked_add(1).unwrap());
+            let next = Version::new(held.version().get().checked_add(1).unwrap());
             let command = Command::Kv(batch(&[(split, Some(1))]));
-            let expected = memory.apply(next, command.clone()).sure();
+            let expected = held.apply(next, command.clone()).sure();
             prop_assert_eq!(copy.apply(next, command).unwrap(), expected, "it goes on");
-            prop_assert_eq!(everything(&copy), everything(&memory), "apart");
+            prop_assert_eq!(everything(&copy), everything(&held), "apart");
         }
         prop_assert_eq!(everything(&moving.state), everything(&memory), "settled");
         prop_assert!(moving.room.holds(moving.state.in_memory()), "in its room");
@@ -442,6 +442,12 @@ fn one_version(value: u8) -> Versions {
 
 fn step(moved: &mut Strata, layering: Layering<'_>) -> Restrata {
     moved.restrata(layering, NEWEST).unwrap()
+}
+
+/// Moves `strata` until a step moves nothing: what that says.
+fn come_to_rest<'a>(strata: &mut Strata, layering: impl Fn() -> Layering<'a>) -> Restrata {
+    let mut steps = std::iter::repeat_with(|| step(strata, layering()));
+    steps.find(|step| *step != Restrata::Going).unwrap()
 }
 
 /// Whether `strata` finds `key`.
@@ -536,20 +542,10 @@ fn changed_keys_wait_for_a_checkpoint() {
     strata
         .write(&[2], NEWEST, |kept| *kept = one_version(2))
         .unwrap();
-    let mut steps = std::iter::repeat_with(|| step(&mut strata, empty()));
-    assert_eq!(
-        steps.find(|step| *step != Restrata::Going),
-        Some(Restrata::Unsettled)
-    );
-    drop(steps);
+    assert_eq!(come_to_rest(&mut strata, empty), Restrata::Unsettled);
     assert_eq!(in_memory(&strata), [2], "the changed one");
     settle(&mut strata);
-    let mut steps = std::iter::repeat_with(|| step(&mut strata, empty()));
-    assert_eq!(
-        steps.find(|step| *step != Restrata::Going),
-        Some(Restrata::Settled)
-    );
-    drop(steps);
+    assert_eq!(come_to_rest(&mut strata, empty), Restrata::Settled);
     assert_eq!(in_memory(&strata), Vec::<u8>::new(), "none");
 }
 
@@ -561,9 +557,9 @@ fn pages_wait_while_they_are_refreshed() {
     let mut strata = ten_settled(dir.path());
     let first = strata.refresh().unwrap().run().unwrap();
     let paged = Spans::from(&span(2, 8).unwrap());
-    let moving = Layering::new(&paged, budget(4));
+    let moving = || Layering::new(&paged, budget(4));
     assert_eq!(
-        step(&mut strata, moving),
+        step(&mut strata, moving()),
         Restrata::Unsettled,
         "none leaves"
     );
@@ -573,8 +569,7 @@ fn pages_wait_while_they_are_refreshed() {
     let second = strata.refresh().unwrap().run().unwrap();
     assert_eq!(strata.adopt(first).unwrap(), Adopted::Stale, "the first");
     assert_eq!(strata.adopt(second).unwrap(), Adopted::Taken, "the second");
-    let moving = Layering::new(&paged, budget(4));
-    assert_eq!(step(&mut strata, moving), Restrata::Going, "they go on");
+    assert_eq!(step(&mut strata, moving()), Restrata::Going, "they go on");
 }
 
 /// A value that fills pages of its own goes there at once, unless its key

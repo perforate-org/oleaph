@@ -5,27 +5,28 @@ use std::ops::Bound;
 
 use oleaph_codec::Order;
 
+use super::Layers;
 use super::changed::Held;
-use super::tally::Layers;
 use crate::span::{End, Span, Spans};
 use crate::state::medium::{
     Depth, Keys as _, MemoryRange, PagedError, PagedRange, Record, Sure as _,
 };
 
-/// Where the keys of a piece of a range are read from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Source {
+/// A piece of a range, by where its keys are read from.
+#[derive(Debug)]
+pub(super) enum Piece {
     /// Memory holds every one there is.
-    Memory,
+    Memory(Span),
     /// The pages, but for those that changed, which memory holds.
-    Pages,
+    Pages(Span),
 }
 
-/// A piece of a range, read one way.
-#[derive(Debug)]
-pub(super) struct Piece {
-    pub(super) keys: Span,
-    pub(super) from: Source,
+impl Piece {
+    pub(super) const fn keys(&self) -> &Span {
+        match self {
+            Self::Memory(keys) | Self::Pages(keys) => keys,
+        }
+    }
 }
 
 /// The bounds of the keys of `span`.
@@ -44,13 +45,10 @@ pub(super) fn pieces(resident: &Spans, (start, end): (Bound<&[u8]>, Bound<&[u8]>
         return Vec::new();
     };
     let range = Spans::from(range);
-    let of = |spans: Spans, from| {
-        let pieces = spans.iter().map(move |keys| Piece { keys, from });
-        pieces.collect::<Vec<_>>()
-    };
-    let mut pieces = of(resident.within(&range), Source::Memory);
-    pieces.extend(of(range.without(resident), Source::Pages));
-    pieces.sort_by(|one, other| one.keys.start().cmp(other.keys.start()));
+    let (in_memory, in_pages) = (resident.within(&range), range.without(resident));
+    let in_memory = in_memory.iter().map(Piece::Memory);
+    let mut pieces: Vec<_> = in_memory.chain(in_pages.iter().map(Piece::Pages)).collect();
+    pieces.sort_by(|one, other| one.keys().start().cmp(other.keys().start()));
     pieces
 }
 
@@ -84,7 +82,7 @@ impl<'a> StrataRange<'a> {
 /// The keys of a piece of a [`StrataRange`].
 #[derive(Debug)]
 enum Layer<'a> {
-    Memory(MemoryRange<'a>),
+    Memory(Box<MemoryRange<'a>>),
     Merged(Box<Merged<'a>>),
 }
 
@@ -102,10 +100,12 @@ impl<'a> Iterator for StrataRange<'a> {
                 return record;
             }
             let piece = self.order.take(&mut self.pieces)?;
-            let (bounds, depth) = (bounds(&piece.keys), self.depth);
-            self.current = Some(match piece.from {
-                Source::Memory => Layer::Memory(self.layers.memory.walk(self.order, bounds, depth)),
-                Source::Pages => Layer::Merged(Box::new(Merged::new(
+            let (bounds, depth) = (bounds(piece.keys()), self.depth);
+            self.current = Some(match piece {
+                Piece::Memory(_) => {
+                    Layer::Memory(Box::new(self.layers.memory.walk(self.order, bounds, depth)))
+                }
+                Piece::Pages(_) => Layer::Merged(Box::new(Merged::new(
                     self.layers,
                     self.order,
                     bounds,

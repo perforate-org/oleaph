@@ -100,7 +100,7 @@ impl Cache {
         self.keys.bytes()
     }
 
-    pub(super) fn len(&self) -> usize {
+    pub(super) const fn len(&self) -> usize {
         self.keys.len()
     }
 
