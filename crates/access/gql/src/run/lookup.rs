@@ -18,7 +18,7 @@ use futures_util::future::try_join;
 use lara_graph::NodeLabel;
 use oleaph_graph::GlobalVertexId;
 
-pub(super) use self::closing::MOST_FOR_EACH;
+pub(super) use self::closing::{MOST_FOR_EACH, ends};
 use self::gathered::{Every, Gathered};
 use self::walk::by_edge;
 use self::wanted::Wanted;

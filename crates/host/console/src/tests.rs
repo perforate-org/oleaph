@@ -23,7 +23,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use super::answer::most;
 use super::site::{Coding, File, Site};
 use super::{
-    Console, Folder, Invitation, LASTS, MOST_BODY, MOST_LINK, Measure, Measures, Unenrolled,
+    Console, Folder, Invitation, LASTS, MOST_BODY, MOST_WORK, Measure, Measures, Unenrolled,
     Watched, record, serve,
 };
 
@@ -79,6 +79,13 @@ impl Watched for Counted {
     async fn link(&self, link: String) -> Result<String, String> {
         let refused = link.strip_prefix("no ").map(str::to_owned);
         refused.map_or_else(|| Ok(format!("{link} is linked")), Err)
+    }
+
+    type Steer = String;
+    type Steered = String;
+
+    async fn steer(&self, steer: String) -> Result<String, String> {
+        Ok(format!("{steer} is done"))
     }
 
     type Logs = (u64, Vec<(String, String)>);
@@ -323,6 +330,7 @@ async fn a_request_for_what_is_not_there_is_refused() {
         (Method::POST, "/api/history/7", "GET"),
         (Method::POST, "/api/apps/7", "GET"),
         (Method::GET, "/api/links", "POST"),
+        (Method::GET, "/api/rollouts", "POST"),
         (Method::GET, "/api/github", "POST"),
         (Method::POST, "/", "GET"),
     ] {
@@ -444,12 +452,13 @@ async fn a_console_is_served_over_tcp() {
 }
 
 #[test]
-fn only_what_names_a_repository_is_long() {
+fn only_what_names_some_work_is_long() {
     for path in ["/", "/api/operators", "/api/overview", "/api/none"] {
         assert_eq!(most(path), MOST_BODY, "{path}");
     }
-    assert_eq!(most("/api/links"), MOST_LINK);
-    assert_eq!(most("/api/github"), MOST_LINK);
+    for path in ["/api/links", "/api/rollouts", "/api/github"] {
+        assert_eq!(most(path), MOST_WORK, "{path}");
+    }
 }
 
 #[tokio::test]
@@ -498,6 +507,20 @@ async fn an_operator_links_a_repository_and_nobody_else() {
     assert_eq!(refused, (StatusCode::UNPROCESSABLE_ENTITY, why));
     let illegible = posts(&console, &browser, ("/api/links", "shop")).await;
     assert_eq!(illegible.0, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+//= docs/browser.md#who-can-sign-in
+//# An operator can move a new version of an app on to more people, or take it
+//# back.
+#[tokio::test]
+async fn an_operator_steers_a_version_on_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let console = Arc::new(console(dir.path()));
+    let hold = ("/api/rollouts", r#""hold""#);
+    let stranger = posts(&console, &Browser::new(2), hold).await;
+    assert_eq!(stranger.0, StatusCode::FORBIDDEN);
+    let done = posts(&console, &operator(&console), hold).await;
+    assert_eq!(done, (StatusCode::OK, r#""hold is done""#.to_owned()));
 }
 
 /// An operator's browser on the console of a node.

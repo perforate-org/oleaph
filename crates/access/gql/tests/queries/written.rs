@@ -1023,6 +1023,47 @@ fn a_row_goes_to_a_shard_only_for_what_the_last_one_lacks() {
     }
 }
 
+/// Nodes on two shards, every second on the same, with edges between those
+/// that `links` say.
+fn on_two_shards(count: usize, links: &[(usize, usize)]) -> Held {
+    let names = [Named::NodeLabel(name("N")), Named::EdgeLabel(name("R"))];
+    let node = Node {
+        labels: vec!["N"],
+        properties: BTreeMap::new(),
+    };
+    let links = links.iter().map(|(from, to)| Link {
+        from: *from,
+        label: "R",
+        to: *to,
+    });
+    Held::new(&names, &vec![node; count], &links.collect::<Vec<_>>()).patient()
+}
+
+#[test]
+fn a_shard_is_told_where_a_circle_closes_that_began_on_another() {
+    // From the first node to another, on the other shard, and from there, or
+    // from the next there, to very many, of which two lead back.
+    let links = |hub| {
+        let fan = (4..44).map(move |to| (hub, to));
+        let back = [(4, 0), (5, 0)];
+        let links = [(0, 1), (1, 3)].into_iter().chain(back).chain(fan);
+        links.filter(move |link| hub == 3 || *link != (1, 3))
+    };
+    let circle = "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(a)";
+    let turned = "MATCH (a)-[:R]->(b)-[:R]->(c), (a)<-[:R]-(c)";
+    let long = "MATCH (a)-[:R]->(b)-[:R]->(c)-[:R]->(d)-[:R]->(a)";
+    for (pattern, hub) in [(circle, 1), (turned, 1), (long, 3)] {
+        let links: Vec<_> = links(hub).collect();
+        let held = on_two_shards(44, &links);
+        let first = held.nodes()[0].to_bits();
+        let text = format!("{pattern} WHERE ELEMENT_ID(a) = {first} RETURN count(*) AS n");
+        let answer = held.spread(&text, &BTreeMap::new()).unwrap();
+        assert_eq!(answer.rows(), [[Value::Int64(2)]], "{text}");
+        // The first, the one after it, and the end that is not where that is.
+        assert_eq!(held.sent(), 3, "{text}");
+    }
+}
+
 #[test]
 fn a_row_goes_to_the_shard_that_has_its_properties() {
     let (held, _known) = people();
