@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use oleaph_data::Map;
 
 use super::{Scope, Structure};
@@ -55,6 +57,10 @@ fn a_scope_lies_as_the_js_sdk_lays_it_out() {
     assert_eq!(
         game.queue::<u8>("q").prefix(),
         b"\xFE\x01game\0\x01\x01q\0\x01\x15"
+    );
+    assert_eq!(
+        game.limit("l", 1, Duration::from_secs(1)).prefix(),
+        b"\xFE\x01game\0\x01\x01l\0\x01\x16"
     );
     assert_eq!(
         game.volume("v").prefix(),
