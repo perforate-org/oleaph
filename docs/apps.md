@@ -431,7 +431,9 @@ uninstalled.
 
 The shards of a `bft` space keep the last 32 themselves. `oleaph apps history <app>` asks
 them, and tells what enough of their members agree on. The [console in a browser](browser.md) shows
-what the node that you opened has of it.
+what the node that you opened has of it. In a `bft` space, what a version did by itself says
+`committee` and what the members found: `onward` for the next step, `failing` when it failed too
+many people, and `elsewhere` when another shard had stopped it.
 
 ### Link a repository
 
