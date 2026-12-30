@@ -13,8 +13,8 @@ use oleaph_logs::{Outcome as Ended, RequestId, Trigger};
 use oleaph_storage::{
     Ahead, AppName, Body, Call, Calling, Claim, Command, Config, DaemonCall, DaemonName,
     DaemonTurn, Deadline, Delivery, Digest, Duty, End, Incoming, Install, Interpret, Interpreted,
-    KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Primary, Response,
-    Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
+    KvState, Language, Level, Library, Lines, LogEntry, Method, Noted, Outcome, Prefix, Primary,
+    Response, Scout, Scribe, Shown, SpaceId, Span, Spans, TxnId, Version,
 };
 
 /// An app that prints its arguments and replies, but for the procedure
@@ -117,7 +117,8 @@ fn app() -> Install {
 /// What `command` leaves to be logged on `state`, and what it came to.
 fn told(state: &mut KvState, command: Command) -> (Outcome, Vec<LogEntry>) {
     let mut told = Vec::new();
-    let outcome = state.apply_noting(Version::new(2), NOW, command, |noted| {
+    let next = Version::new(state.version().get().saturating_add(1));
+    let outcome = state.apply_noting(next, NOW, command, |noted| {
         if let Noted::Logged(app, entry) = noted {
             assert_eq!(app, &shop());
             told.push(entry.clone());
@@ -256,4 +257,18 @@ fn a_process_has_one_scribe() {
     let _first = scribe();
     let other: Arc<dyn Scribe> = Arc::new(Kept::default());
     assert!(oleaph_storage::log_with(Arc::downgrade(&other)).is_err());
+}
+
+#[test]
+fn a_call_of_an_app_of_an_area_leaves_nothing() {
+    let mut state = shard();
+    let area = Prefix::new("a/");
+    let install = Command::Install(app()).under(&area).unwrap();
+    let _installed = state.apply(Version::new(2), install);
+    let asked = Command::Call(call("sell", &["one pear"]));
+    let (outcome, told) = told(&mut state, asked.clone().under(&area).unwrap());
+    assert!(matches!(outcome, Outcome::Called { .. }), "{outcome:?}");
+    assert!(told.is_empty(), "{told:?}");
+    let (_, own) = self::told(&mut state, asked);
+    assert_eq!(own.len(), 1, "one of the shard's own does");
 }

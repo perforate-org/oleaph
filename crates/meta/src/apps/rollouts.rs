@@ -142,6 +142,29 @@ impl Rollout {
         }
     }
 
+    /// The one of `app` of `space`, whose versions are `kept`, if one is on its
+    /// way, as the meta shard's replica whose keys are `kv` applied it: it may
+    /// have gone on.
+    ///
+    /// # Errors
+    ///
+    /// When `kv` cannot be read, or a record in it does not decode.
+    pub fn read<M: Medium>(
+        kv: &KvStateOn<M>,
+        (space, app): (SpaceId, &AppName),
+        kept: &Editions,
+    ) -> std::result::Result<Option<Self>, Unread<M::Error>> {
+        let Some(candidate) = kept.candidate() else {
+            return Ok(None);
+        };
+        let held = |key: &[u8]| kv.get(key).map_err(Unread::Medium);
+        let underway = held(&rollout_key(space, app))?.ok_or(DecodeError::Invalid)?;
+        let underway = decoded(&underway)?;
+        let seen = held(&seen::seen_key(space, app))?;
+        let seen = Seen::of(seen.as_deref(), candidate.cohort().turn())?;
+        Ok(Some(Self::new((&candidate, kept.live()), underway, &seen)))
+    }
+
     /// Its number, which no other of the app has.
     #[must_use]
     pub const fn turn(&self) -> u64 {
@@ -580,13 +603,16 @@ fn underway(
     txn: &mut impl Transaction,
     (space, app): (SpaceId, &AppName),
 ) -> Result<Option<Underway>> {
-    let Some(record) = txn.get(&rollout_key(space, app))? else {
-        return Ok(None);
-    };
-    let mut reader = Reader::new(&record);
+    let record = txn.get(&rollout_key(space, app))?;
+    Ok(record.map(|record| decoded(&record)).transpose()?)
+}
+
+/// What the `record` of a version on its way says.
+fn decoded(record: &[u8]) -> std::result::Result<Underway, DecodeError> {
+    let mut reader = Reader::new(record);
     let underway = Underway::decode(&mut reader)?;
     reader.finish()?;
-    Ok(Some(underway))
+    Ok(underway)
 }
 
 fn put(txn: &mut impl Transaction, (space, app): (SpaceId, &AppName), underway: &Underway) {

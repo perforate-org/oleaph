@@ -58,8 +58,8 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prepare, Readiness, Shown, Span, Stage,
-    TxnId, Unsettled, Version, Window, WriteBatch,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
+    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 
 mod answering;
@@ -73,6 +73,9 @@ mod places;
 mod procedure;
 mod search;
 
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::query;
+#[cfg(not(feature = "bft"))]
 use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
@@ -145,6 +148,7 @@ const PARTING: u8 = 41;
 const EDITIONS: u8 = 42;
 const WORDS: u8 = 43;
 const ROLLOUT: u8 = 44;
+const WITHIN: u8 = 45;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -477,6 +481,10 @@ pub enum Call {
     /// fault tolerant shard answers, by its state: the shard itself says when
     /// a part is missing.
     Parting(Parting),
+    /// A [`Call::Face`], a [`Call::Editions`] or a [`Call::Parting`] of the apps
+    /// of this area of the shard, not of the shard's own: those of one of the
+    /// spaces that share it.
+    Within(Prefix, Box<Self>),
     /// Runs a query that changes the shard's space, once, inside the
     /// node of the shard's leader, near what it reads: a [`Reply::Ran`].
     /// The query, as `oleaph-query` writes it, is run outside the shard's
@@ -851,6 +859,7 @@ impl Call {
             | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -897,10 +906,7 @@ impl Call {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
             }
-            Self::LatestRange(window) => {
-                out.push(LATEST_RANGE);
-                window.encode(out)?;
-            }
+            Self::LatestRange(window) => put_window(out, window)?,
             Self::LatestRanking(ranking) => put_body(out, LATEST_RANKING, ranking)?,
             Self::LatestSlice(span, slicing) => {
                 put_span(out, LATEST_SLICE, span)?;
@@ -910,7 +916,7 @@ impl Call {
             Self::LatestGraph(read) => put_read(out, read),
             Self::AsOf(asked) => asked.encode(out)?,
             Self::Moving(asked) => asked.encode(out)?,
-            Self::Fate(lock) => put_lock(out, lock)?,
+            Self::Fate(lock) => locked::put_lock(out, lock)?,
             Self::Locked(spans) => locked::put_spans(out, spans)?,
             Self::Search(search) => search.encode(out)?,
             Self::Words(wording) => put_body(out, WORDS, wording)?,
@@ -923,6 +929,7 @@ impl Call {
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
             Self::Parting(asked) => asked.encode(out)?,
+            Self::Within(area, asked) => put_within(out, area, asked)?,
             Self::Run(asked) => put_tagged(out, RUN, asked)?,
             Self::Share(sharing) => {
                 out.push(SHARED);
@@ -1018,6 +1025,7 @@ impl Call {
             | Self::Rollout(_)
             | Self::Readiness(_)
             | Self::Parting(_)
+            | Self::Within(..)
             | Self::Run(_)
             | Self::Rehearse(_)
             | Self::Share(_)
@@ -1036,6 +1044,16 @@ impl Call {
                 let call = Self::decode_plain(reader.read()?, reader)?;
                 if call.is_provable() {
                     Ok(Self::Certified(Box::new(call)))
+                } else {
+                    Err(DecodeError::Invalid)
+                }
+            }
+            // What is asked is of an area's apps.
+            WITHIN => {
+                let area = Prefix::new(reader.bytes()?);
+                let asked = Self::decode_plain(reader.read()?, reader)?;
+                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                    Ok(Self::Within(area, Box::new(asked)))
                 } else {
                     Err(DecodeError::Invalid)
                 }
@@ -1259,7 +1277,7 @@ impl Reply {
             }
             Self::AsOf(found) => as_of::put_found(&mut out, found)?,
             Self::Moved(moved) => moved.encode(&mut out)?,
-            Self::Beside(found, locks) => put_beside(&mut out, found, locks)?,
+            Self::Beside(found, locks) => locked::put_beside(&mut out, &found.encode()?, locks)?,
             Self::Fate(fate) => put_fate(&mut out, *fate),
             Self::Locked(keys) => locked::put_locked(&mut out, keys)?,
             Self::Unsettled(unsettled) => as_of::put_unsettled(&mut out, *unsettled),
@@ -1353,7 +1371,10 @@ impl Reply {
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
             THEN => Self::AsOf(as_of::read_found(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
-            BESIDE => read_beside(&mut reader)?,
+            BESIDE => {
+                let (found, locks) = locked::read_beside(&mut reader)?;
+                Self::Beside(Box::new(Self::decode(found)?), locks)
+            }
             FATED => Self::Fate(Fate::decode(&mut reader)?),
             LOCKS => Self::Locked(locked::read_locked(&mut reader)?),
             UNSETTLED => Self::Unsettled(as_of::read_unsettled(&mut reader)?),
@@ -1422,12 +1443,6 @@ impl Reply {
     }
 }
 
-/// Appends [`Call::Fate`] of `lock`.
-fn put_lock(out: &mut Vec<u8>, lock: &Lock) -> io::Result<()> {
-    out.push(FATE);
-    lock.encode(out)
-}
-
 /// Writes `shares`, of which there are no more than a node has of a chunk.
 fn put_shares(out: &mut Vec<u8>, shares: &[Share]) -> io::Result<()> {
     out.push(u8::try_from(shares.len()).map_err(io::Error::other)?);
@@ -1467,27 +1482,6 @@ fn put_fate(out: &mut Vec<u8>, fate: Fate) {
 fn put_worded(out: &mut Vec<u8>, fits: Option<&[Fit]>) -> io::Result<()> {
     out.push(WORDED);
     places::put_fits(out, fits)
-}
-
-/// Appends [`Reply::Beside`] with `found` and `locks`.
-fn put_beside(out: &mut Vec<u8>, found: &Reply, locks: &[Lock]) -> io::Result<()> {
-    put_tagged(out, BESIDE, &found.encode()?)?;
-    put_count(out, locks.len())?;
-    locks.iter().try_for_each(|lock| lock.encode(out))
-}
-
-/// Reads what [`put_beside`] wrote past its tag. What was found is never
-/// another such reply, so that no bytes nest without end.
-fn read_beside(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
-    let found = reader.bytes()?;
-    if found.first() == Some(&BESIDE) {
-        return Err(DecodeError::Invalid);
-    }
-    let found = Reply::decode(found)?;
-    let locks = (0..reader.read::<u32>()?)
-        .map(|_| Lock::decode(reader))
-        .collect::<Result<_, _>>()?;
-    Ok(Reply::Beside(Box::new(found), locks))
 }
 
 /// The call tagged `tag` that names `span` at the version `at`.
@@ -1894,6 +1888,18 @@ fn put_read(out: &mut Vec<u8>, read: &GraphRead) {
 fn put_body(out: &mut Vec<u8>, tag: u8, body: &impl Body) -> io::Result<()> {
     out.push(tag);
     body.encode(out)
+}
+
+/// Appends `window`, of the newest values, tagged.
+fn put_window(out: &mut Vec<u8>, window: &Window) -> io::Result<()> {
+    out.push(LATEST_RANGE);
+    window.encode(out)
+}
+
+/// Appends `asked`, of the apps of `area`, tagged.
+fn put_within(out: &mut Vec<u8>, area: &Prefix, asked: &Call) -> io::Result<()> {
+    put_tagged(out, WITHIN, &area.key(&[]))?;
+    asked.encode(out)
 }
 
 /// Appends `span`, tagged.

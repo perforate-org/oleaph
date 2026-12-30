@@ -397,7 +397,10 @@ impl Kept {
         let mut declared = Declared::new(call, here.clone(), holding);
         let keys: &mut (dyn Holding<Error = Unread> + Send) = &mut declared;
         let mut session = self.open(Session::new(now, keys), graph, call.access());
-        let logging = call.app_name().and_then(|_app| Logging::begun(digest, now));
+        // The logs of a node tell apps apart by their space's own number and
+        // their name, which an area's share with others.
+        let named = call.app_name().filter(|_app| call.place().is_none());
+        let logging = named.and_then(|_app| Logging::begun(digest, now));
         let running = self.body_of(digest, &script);
         let came = Came::of(call, (language, running), &mut session);
         let burned = session.burned();
