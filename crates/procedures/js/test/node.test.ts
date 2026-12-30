@@ -111,19 +111,41 @@ test("the process has no environment and works at the root", () => {
   assert.throws(() => process.exit(0), /not available in Oleaph apps/);
 });
 
-test("an error says what happened and where, also on the console", () => {
-  // As the app's engine has it: `stack` is a getter that names the places alone.
+test("the console says what happened and where, and in a call it is logged at its level", () => {
+  // As the app's engine has it: `stack` is a getter that names the places alone,
+  // and what is logged goes to the host.
   const run = `
+    import { registerHooks } from "node:module";
+    const said = [];
+    globalThis.print = (level, text) => said.push([level, text]);
+    registerHooks({
+      resolve: (name, context, next) => name.startsWith("oleaph:")
+        ? { url: "data:text/javascript,export const print = globalThis.print;", shortCircuit: true }
+        : next(name, context),
+    });
     const places = "draw@app.js:1:2\\n@app.js:3:4\\n";
     delete Error.captureStackTrace;
     Object.defineProperty(Error.prototype, "stack", { configurable: true, get: () => places });
-    const said = [];
     console.error = (...words) => said.push(words);
     await import(${JSON.stringify(new URL("../node/globals.mjs", import.meta.url).href)});
     const error = Object.create(TypeError.prototype, { message: { value: "no item" } });
     console.error("so", error);
+    for (const end of globalThis[Symbol.for("oleaph.building")]) end();
+    for (const level of ["debug", "log", "info", "warn", "error"]) console[level](level, { at: 1 });
+    // Where it is traced from is told as Node has it, which is this script.
+    console.trace("here");
+    said.push(said.pop().map((text) => text.split("\\n")[0]));
     process.stdout.write(JSON.stringify(said));
   `;
   const said = execFileSync(globalThis.process.execPath, ["--input-type=module", "--eval", run], { encoding: "utf8" });
-  assert.deepEqual(JSON.parse(said), [["so", "TypeError: no item\n    at draw (app.js:1:2)\n    at app.js:3:4"]]);
+  const places = "    at draw (app.js:1:2)\n    at app.js:3:4";
+  assert.deepEqual(JSON.parse(said), [
+    [`so TypeError: no item\n${places}`],
+    ["debug", 'debug {"at":1}'],
+    ["info", 'log {"at":1}'],
+    ["info", 'info {"at":1}'],
+    ["warn", 'warn {"at":1}'],
+    ["error", 'error {"at":1}'],
+    ["debug", "here Error: trace"],
+  ]);
 });

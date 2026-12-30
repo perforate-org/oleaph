@@ -8,8 +8,9 @@ import { Spinner } from "@/components/ui/spinner";
 import { ChevronRight, Icon } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import type { App, Apps, Author, Change, Overview } from "./api";
+import { Rollout } from "./rollout";
 import { counted } from "./spaces";
-import { apps, turnTo } from "./state";
+import { apps, space, turnTo } from "./state";
 import {
   ago,
   authorOf,
@@ -88,6 +89,9 @@ function AppRow(props: { of: Named; now: number }) {
         <View class="flex-row flex-wrap items-center gap-2">
           <ItemTitle>{props.of.name}</ItemTitle>
           <Status tone={standing(props.of.app).tone}>{standing(props.of.app).word}</Status>
+          <If when={props.of.app.rollout !== null}>
+            <Chip>Rollout</Chip>
+          </If>
           <If when={props.of.app.tried.length > 0}>
             <Chip>{counted(props.of.app.tried.length, "candidate")}</Chip>
           </If>
@@ -129,7 +133,7 @@ export function AppsPage(props: { seen: Overview }) {
   );
 }
 
-const STANDINGS = { live: "Live", candidate: "Candidate", previous: "Previous" } as const;
+const STANDINGS = { live: "Live", rolling: "Rollout", candidate: "Candidate", previous: "Previous" } as const;
 
 function VersionRow(props: { of: Version; now: number }) {
   return (
@@ -222,6 +226,7 @@ function Shown(props: { seen: Overview; name: string; app: App }) {
       >
         <If when={props.app.live}>{(live) => <Chip>{live()}</Chip>}</If>
       </PageHeader>
+      <If when={space()}>{(of) => <Rollout space={of()} app={props.name} now={props.seen.asOf} />}</If>
       <Panel title="Versions">
         <If when={versions().length > 0} else={<Small>None</Small>}>
           <ItemGroup class="gap-2">

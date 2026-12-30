@@ -1,6 +1,10 @@
 // What a web or Node app expects to find that its engine lacks, small enough
 // for every app to carry. It runs before any module of the app.
 
+import { print } from "oleaph:db/log@0.1.0";
+
+import { worded } from "./worded.mjs";
+
 URL.canParse ??= (url, base) => {
   try {
     return new URL(url, base) !== undefined;
@@ -33,12 +37,17 @@ if (stack?.get) {
   });
 }
 
-// The console writes an error as the source that would make it. It is to say
-// what happened and where, as Node's does.
-for (const level of ["debug", "error", "info", "log", "trace", "warn"]) {
-  const write = console[level];
-  if (typeof write !== "function") continue;
-  console[level] = (...said) => Reflect.apply(write, console, said.map((one) => (one instanceof Error ? one.stack : one)));
+// What the console says of a call is logged at the level it was said at. While
+// the app is built it goes to whoever builds it.
+const levels = { debug: "debug", error: "error", info: "info", log: "info", trace: "debug", warn: "warn" };
+let logs = false;
+for (const [name, level] of Object.entries(levels)) {
+  const write = console[name];
+  console[name] = (...said) => {
+    const text = worded(name === "trace" ? [...said, new Error("trace").stack] : said);
+    if (logs) print(level, text);
+    else Reflect.apply(write, console, [text]);
+  };
 }
 
 // What asks the host while the app is built, where there is none to ask: it
@@ -68,3 +77,6 @@ const building = [
 
 /** What ends the build, as the first call begins: src/build.ts adds to it, and runs it. */
 globalThis[Symbol.for("oleaph.building")] = building;
+building.push(() => {
+  logs = true;
+});
