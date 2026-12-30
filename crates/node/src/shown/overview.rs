@@ -71,22 +71,22 @@ pub struct View {
     /// The node itself, as others reach it.
     here: (NodeId, Peer),
     witness: Arc<Witness>,
-    others: Others,
+    others: Arc<Others>,
     linker: Linker,
     quic: Quic,
 }
 
 impl View {
     /// That of node `id` with the directory `dir`, which is reached as `peer`
-    /// and by `doors`, whose replicas `witness` sees, and which asks the others through `quic`
-    /// from now on, on the runtime this is called on. The CI services that
+    /// and by `doors`, whose replicas `witness` sees, and which hears from the
+    /// `others`. It asks them for logs through `quic`. The CI services that
     /// `authorities` vouch for tell it of repositories.
     #[must_use]
     pub fn new(
         (id, peer, dir): (NodeId, &Peer, &Path),
         doors: Doors,
-        (witness, quic): (Arc<Witness>, Quic),
-        authorities: Authorities,
+        (witness, others): (Arc<Witness>, Arc<Others>),
+        (quic, authorities): (Quic, Authorities),
     ) -> Self {
         Self {
             node: Me {
@@ -96,7 +96,7 @@ impl View {
             },
             linker: Linker::new(quic.clone(), authorities, Sources::at(dir)),
             here: (id, peer.clone()),
-            others: Others::start(Arc::clone(&witness), quic.clone()),
+            others,
             quic,
             witness,
         }

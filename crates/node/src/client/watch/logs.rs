@@ -89,6 +89,11 @@ pub(crate) async fn look(
     let lookout = Lookout::new(asking, (place(client, space), of));
     let mut gathered = lookout.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
+    written(&gathered, source)
+}
+
+/// What was `gathered` of `source`, for whoever asked at a node's console.
+fn written(gathered: &Gathered, source: &Source) -> String {
     let mut lines = gathered.missing();
     lines.insert(0, gathered.calls().trim_end().to_owned());
     lines.retain(|line| !line.is_empty());
@@ -96,6 +101,19 @@ pub(crate) async fn look(
         return format!("ok: {source} logged nothing like that");
     }
     lines.join("\n")
+}
+
+/// What happened to the nodes that `client` knows of, a node's own, as `wanted`
+/// asks for it and each of them tells through `quic`.
+pub(crate) async fn look_at_nodes(
+    quic: Quic,
+    client: &Client<Quic, Wall>,
+    wanted: &Wanted,
+) -> String {
+    // They are of no space, and so it matters not which is named.
+    let of = (SpaceId::new(0), Some(Source::Node));
+    let gathered = gathered(quic, client.peers(), of, wanted).await;
+    written(&gathered, &Source::Node)
 }
 
 /// What each of `nodes`, asked through `quic`, tells of the last calls that

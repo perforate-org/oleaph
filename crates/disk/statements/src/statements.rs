@@ -3,20 +3,23 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::hash_map::RandomState;
+use std::fmt;
 use std::fs;
 use std::hash::{BuildHasher as _, Hash};
 use std::io;
+use std::net::IpAddr;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use oleaph_logs::Logs;
+use oleaph_logs::{Effort, Logs, RequestId};
 use parking_lot::{Mutex, RwLock};
 
 use crate::hour::Hour;
-use crate::remarks::Remarks;
+use crate::remarks::{Cost, Noted, Remarks};
+use crate::revealed::Revealed;
 use crate::summary::Tally;
 use crate::{Ended, Language, Statement, Summary, Times};
 
@@ -47,6 +50,9 @@ pub struct Statements {
     live: Live,
     now: Mutex<Now>,
     remarks: Arc<Remarks>,
+    revealed: Revealed,
+    /// What the clock of `revealed` counts from.
+    opened: Instant,
 }
 
 /// A kind of statement, and how often it was asked lately.
@@ -72,8 +78,27 @@ impl Kind {
 pub struct Asked {
     counted: Counted,
     began: Instant,
+    effort: Mutex<SoFar>,
+    /// Its words with their values, if they are to be noted.
+    said: Option<String>,
     /// `None` when it is not to be counted.
     ended: Option<Ended>,
+}
+
+/// What is known so far of what a statement does.
+#[derive(Debug, Default)]
+struct SoFar {
+    /// How long it ran in vain.
+    waited: Option<Duration>,
+    read: Option<Effort>,
+}
+
+impl SoFar {
+    /// All of it, if it is known what was read.
+    fn into_effort(self) -> Option<Effort> {
+        let waited = self.waited.unwrap_or_default();
+        self.read.map(|read| read.waiting(waited))
+    }
 }
 
 /// Where a statement is counted and remarked on.
@@ -83,28 +108,85 @@ struct Counted {
     /// What it is, also when there is no room to count it by itself.
     statement: Arc<Statement>,
     remarks: Arc<Remarks>,
+    /// The number of the request that asked for it, if it has one.
+    request: Option<RequestId>,
 }
 
 impl Counted {
-    /// Counts `times`, of which the answered ones gave so many `rows`, and
-    /// notes what is remarkable of them.
-    fn add(&self, times: &Times, rows: u64) {
+    /// Counts `times`, of which the answered ones gave so many `rows` after
+    /// such an `effort`, and notes what is remarkable of them.
+    fn add(&self, times: &Times, (rows, effort): (u64, Option<Effort>)) {
         self.kind.tally.add_all(times);
         self.kind.tally.add_rows(rows);
         if times.has_answered() {
-            self.remarks.answered(&self.statement, times.each(), rows);
+            self.remarks
+                .answered(&self.statement, self.cost(times, 1), (rows, effort));
         }
         for (why, count) in times.why() {
-            let each = (times.each(), *count);
-            self.remarks.failed(&self.statement, why.clone(), each);
+            let cost = self.cost(times, *count);
+            self.remarks.failed(&self.statement, why.clone(), cost);
         }
+    }
+
+    /// What so many as `count` of `times` cost.
+    fn cost<'said>(&self, times: &'said Times, count: u64) -> Cost<'said> {
+        let cost = Cost::from((times.each(), count)).of(self.request);
+        cost.saying(times.said())
     }
 }
 
 impl Asked {
+    /// The same, asked for by a request with this number, if it has one.
+    pub const fn of(mut self, request: Option<RequestId>) -> Self {
+        self.counted.request = request;
+        self
+    }
+
+    /// The same, asked with the values that `given` tells, a line for each. They
+    /// are asked for only when they are to be noted.
+    pub fn with<L: fmt::Display>(mut self, given: impl IntoIterator<Item = L>) -> Self {
+        if let Some(said) = &mut self.said {
+            for line in given {
+                said.push('\n');
+                said.push_str(&line.to_string());
+            }
+        }
+        self
+    }
+
+    /// Whether it is noted once it is answered, as it takes so long by now.
+    #[must_use]
+    pub fn is_noted(&self) -> bool {
+        let Counted {
+            statement, remarks, ..
+        } = &self.counted;
+        remarks.notes(statement, self.began.elapsed())
+    }
+
+    /// It is about to run again, as others were changing what it was to change.
+    pub fn again(&self) {
+        self.effort.lock().waited = Some(self.began.elapsed());
+    }
+
+    /// It read so many `rows`, or vertices and edges, by the indexes called
+    /// `names`.
+    pub fn read<'n>(&self, rows: u64, names: impl IntoIterator<Item = &'n str>) {
+        self.effort.lock().read = Some(Effort::reading(rows).by(names));
+    }
+
     /// It ended now, as `ended` says.
     pub fn end(mut self, ended: Ended) {
         self.ended = Some(ended);
+    }
+
+    /// It has the locks that it needs, and only runs from here on, as another
+    /// that is begun: it is noted if it waited for them for long.
+    pub fn locked(self) {
+        let counted = &self.counted;
+        let times = Times::none(self.began.elapsed());
+        let cost = counted.cost(&times, 1);
+        counted.remarks.locked(&counted.statement, cost);
+        self.forget();
     }
 
     /// It is not counted: it did not run here in the end.
@@ -123,8 +205,9 @@ impl Drop for Asked {
             Ended::Failed(_) | Ended::Refused => 0,
         };
         let mut one = Times::none(self.began.elapsed());
-        one.add(ended);
-        self.counted.add(&one, rows);
+        one.add_said(ended, self.said.take());
+        let effort = std::mem::take(self.effort.get_mut()).into_effort();
+        self.counted.add(&one, (rows, effort));
     }
 }
 
@@ -136,6 +219,10 @@ struct Now {
 }
 
 impl Statements {
+    /// The longest that values are noted until somebody [asks](Self::reveal)
+    /// for it again.
+    pub const MOST_REVEALED: Duration = Revealed::MOST;
+
     /// Those of the files in `dir`, and all that are asked from now on, of
     /// which those that are slow or fail are written to `logs` too.
     ///
@@ -143,6 +230,16 @@ impl Statements {
     ///
     /// When `dir` cannot be made, or a file in it not read.
     pub fn open(dir: &Path, logs: &Arc<Logs>) -> io::Result<Self> {
+        Self::noting(Noted::Slow, dir, logs)
+    }
+
+    /// As [`Self::open`], where those that are `noted` are written to `logs`,
+    /// not only the slow ones.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn noting(noted: Noted, dir: &Path, logs: &Arc<Logs>) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let hour = hour_of(SystemTime::now());
         let statements = Self {
@@ -152,7 +249,9 @@ impl Statements {
                 hour,
                 counted: Hour::read(&file(dir, hour))?,
             }),
-            remarks: Arc::new(Remarks::in_logs(logs)),
+            remarks: Arc::new(Remarks::in_logs(logs, noted)),
+            revealed: Revealed::default(),
+            opened: Instant::now(),
         };
         statements.remove_before(hour.saturating_sub(KEPT))?;
         Ok(statements)
@@ -164,14 +263,38 @@ impl Statements {
         Asked {
             counted: self.counted(space, language, text),
             began: Instant::now(),
+            effort: Mutex::default(),
+            said: self.reveals(space).then(|| text.to_owned()),
             ended: Some(Ended::Failed(Cow::Borrowed(GONE))),
         }
+    }
+
+    /// From now on the statements of the space with the id `space` that are
+    /// noted are so with their values, for as long as `lasting`, but for an hour
+    /// at most. With no time, they are not any more. The logs tell that `who`
+    /// asked for it.
+    pub fn reveal(&self, space: u64, lasting: Duration, who: &str) {
+        let lasting = self.revealed.reveal(space, lasting, self.opened.elapsed());
+        self.remarks.revealed((space, lasting), who);
+    }
+
+    /// Whether the statements of the space with the id `space` are noted with
+    /// their values now.
+    #[must_use]
+    pub fn reveals(&self, space: u64) -> bool {
+        self.revealed.has(space, self.opened.elapsed())
     }
 
     /// The space with the id `space` was asked the statement `text` in
     /// `language` so many `times`.
     pub fn count(&self, space: u64, (language, text): (Language, &str), times: &Times) {
-        self.counted(space, language, text).add(times, 0);
+        self.counted(space, language, text).add(times, (0, None));
+    }
+
+    /// A client at `from` was not let in to the space with the id `space`, for
+    /// the reason `why`. The logs tell of it as of a statement that failed.
+    pub fn turned_away(&self, space: u64, from: IpAddr, why: impl Into<Cow<'static, str>>) {
+        self.remarks.turned_away(space, from, why.into());
     }
 
     fn counted(&self, space: u64, language: Language, text: &str) -> Counted {
@@ -185,11 +308,12 @@ impl Statements {
             kind,
             statement,
             remarks: Arc::clone(&self.remarks),
+            request: None,
         }
     }
 
-    /// Writes down what was counted, and what failed again. It is for each minute, and for the end:
-    /// a crash loses what was counted since.
+    /// Writes down what was counted, and what failed again. It is for each
+    /// minute, and for the end: a crash loses what was counted since.
     ///
     /// # Errors
     ///
@@ -388,16 +512,18 @@ fn table<T>(tables: &[T; TABLES], hash: u64) -> Option<&T> {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
     use std::fs;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use oleaph_logs::{Limits, Logs, Owner, Place, Query};
+    use oleaph_logs::{Entry, Level, Limits, Line, Logs, Owner, Place, Query};
 
     use super::{MOST, Statements};
-    use crate::{Ended, Language, Summary, Times};
+    use crate::{Ended, Language, Noted, Summary, Times};
 
     /// Those in `dir`, which note nothing anywhere.
     fn open(dir: &Path) -> Statements {
@@ -541,6 +667,146 @@ mod tests {
 
     //= docs/queries.md#see-each-one-that-is-slow-or-fails
     //# A statement that is misspelt is not shown here.
+    //= docs/queries.md#see-the-values-for-a-while
+    //# `--values off` ends it at once.
+    //= docs/queries.md#see-the-values-for-a-while
+    //# The logs show who asked for it, and when, as `setting`.
+    #[test]
+    fn values_are_noted_while_somebody_asks_for_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::open(dir.path(), &logs).unwrap();
+        let fail = |space, table: &str| {
+            let text = format!("SELECT 5\nFROM {table}");
+            let asked = statements.begin(space, (Language::Sql, &text));
+            let why = Ended::Failed(Cow::Borrowed("why"));
+            asked.with(["$1 = 'Rex'"]).end(why.clone());
+            let mut times = Times::none(Duration::ZERO);
+            let get = statements.reveals(space).then(|| format!("get {table}"));
+            times.add_said(why, get);
+            statements.count(space, (Language::Redis, table), &times);
+        };
+        fail(1, "a");
+        statements.reveal(1, Duration::from_mins(5), "me");
+        fail(1, "b");
+        fail(2, "b");
+        statements.reveal(1, Duration::ZERO, "me");
+        fail(1, "c");
+        let noted = |space| {
+            let found = logs.find(&Owner::database(Place::Space(space)), &Query::last(99));
+            let found = found.unwrap();
+            let entries = found.entries().iter();
+            let told = entries.map(|entry| {
+                let lines: Vec<_> = entry.lines().iter().map(Line::text).collect();
+                (entry.work().asked().to_owned(), lines.join("|"))
+            });
+            told.collect::<BTreeMap<_, _>>()
+        };
+        let expected = [
+            ("SELECT ? FROM a", ""),
+            ("a", ""),
+            ("values are noted for 300s", "asked by me"),
+            ("SELECT ? FROM b", "SELECT 5|FROM b|$1 = 'Rex'"),
+            ("b", "get b"),
+            ("values are not noted", "asked by me"),
+            ("SELECT ? FROM c", ""),
+            ("c", ""),
+        ];
+        let expected = expected.map(|(asked, said)| (asked.to_owned(), said.to_owned()));
+        assert_eq!(noted(1), expected.into());
+        assert!(noted(2).values().all(String::is_empty), "{:?}", noted(2));
+    }
+
+    #[test]
+    fn a_client_that_is_not_let_in_is_among_what_the_space_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::open(dir.path(), &logs).unwrap();
+        statements.turned_away(1, [192, 0, 2, 1].into(), "why");
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(2))
+            .unwrap();
+        let asked = found.entries().iter().map(|entry| entry.work().asked());
+        assert_eq!(asked.collect::<Vec<_>>(), ["192.0.2.1"]);
+    }
+
+    #[test]
+    fn what_is_slow_tells_what_it_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::open(dir.path(), &logs).unwrap();
+        let sql = || statements.begin(1, (Language::Sql, "SELECT a"));
+        let second = Duration::from_secs(1);
+        let quick = sql();
+        assert!(!quick.is_noted());
+        quick.forget();
+        let mut one = sql();
+        one.began = one.began.checked_sub(second).unwrap();
+        assert!(one.is_noted());
+        one.again();
+        one.read(7, ["by_a"]);
+        one.end(Ended::Answered(1));
+        let mut other = sql();
+        other.began = other.began.checked_sub(second).unwrap();
+        other.again();
+        other.end(Ended::Answered(1));
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(99))
+            .unwrap();
+        let efforts: Vec<_> = found.entries().iter().map(Entry::effort).collect();
+        let [Some(effort), None] = efforts[..] else {
+            panic!("{efforts:?}");
+        };
+        assert_eq!(effort.read(), 7);
+        assert_eq!(effort.indexes(), ["by_a"]);
+        assert!((1..9).contains(&effort.waited().as_secs()), "{effort}");
+    }
+
+    //= docs/queries.md#see-each-one-that-is-slow-or-fails
+    //# A statement that waited a second or more for a lock of `pg_advisory_lock` or its like
+    //# shows with the line `waited for a lock`.
+    #[test]
+    fn what_waited_for_a_lock_for_long_is_noted_and_not_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::open(dir.path(), &logs).unwrap();
+        let noted = || {
+            logs.find(&Owner::database(Place::Space(1)), &Query::last(99))
+                .unwrap()
+        };
+        for waited in [Duration::from_millis(500), Duration::from_secs(1)] {
+            assert_eq!(noted().entries(), []);
+            let mut one = statements.begin(1, (Language::Sql, "SELECT a"));
+            one.began = one.began.checked_sub(waited).unwrap();
+            one.locked();
+        }
+        let noted = noted();
+        let lines = noted
+            .entries()
+            .iter()
+            .flat_map(|entry| entry.lines().iter());
+        let lines: Vec<_> = lines.map(|line| (line.level(), line.text())).collect();
+        assert_eq!(lines, [(Level::Warn, "waited for a lock")]);
+        assert_eq!(asked(&statements, 1, (0, u64::from(u32::MAX))), []);
+    }
+
+    #[test]
+    fn all_of_them_are_noted_where_that_is_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
+        let logs = Arc::new(logs);
+        let statements = Statements::noting(Noted::Every, dir.path(), &logs).unwrap();
+        select(&statements, 1, 1);
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(99))
+            .unwrap();
+        assert_eq!(found.entries().len(), 1);
+    }
+
     #[test]
     fn what_is_slow_or_fails_is_in_the_logs_of_the_database() {
         let dir = tempfile::tempdir().unwrap();

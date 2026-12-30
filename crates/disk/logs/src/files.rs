@@ -67,14 +67,15 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
-/// The apps that have a folder in `dir`.
+/// Those that have a folder in `dir`.
 pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
     let mut owners = Vec::new();
     for space in listed(dir)? {
-        let place = space
-            .file_name()
-            .to_str()
-            .and_then(|text| text.parse::<Place>().ok());
+        let name = space.file_name();
+        if name == Owner::NODE {
+            owners.push(Owner::node());
+        }
+        let place = name.to_str().and_then(|text| text.parse::<Place>().ok());
         let Some(place) = place else { continue };
         let apps = listed(&space.path())?.into_iter();
         let owned = |app: DirEntry| Owner::within(place.clone(), app.file_name().to_str()?);
@@ -182,7 +183,7 @@ impl Shelves {
 
     /// The areas of which there are files.
     fn areas(&self) -> BTreeSet<Place> {
-        let places = self.of.keys().map(Owner::place);
+        let places = self.of.keys().filter_map(Owner::place);
         places
             .filter(|place| matches!(place, Place::Area { .. }))
             .cloned()
@@ -200,14 +201,11 @@ impl Shelves {
         let mut size = meant.fold(0_u64, |sum, (_, shelf)| sum.saturating_add(shelf.size()));
         let mut gone = Vec::new();
         while is_much(size) {
-            let shelves = self.of.iter_mut().filter(|(owner, _)| among(owner));
-            let oldest = shelves
-                .filter_map(|(owner, shelf)| Some((owner, shelf.sizes.first_entry()?)))
-                .min_by_key(|(_, file)| *file.key());
-            let Some((owner, file)) = oldest else { break };
-            let (name, bytes) = file.remove_entry();
+            let Some((file, bytes)) = self.oldest(&among, |_| true) else {
+                break;
+            };
             size = size.saturating_sub(bytes);
-            gone.push((owner.clone(), name));
+            gone.push(file);
         }
         gone
     }
@@ -226,11 +224,46 @@ impl Shelves {
         for place in self.areas() {
             let limits = limits.of(&place);
             removed.extend(self.thin(
-                |owner| *owner.place() == place,
+                |owner| owner.place() == Some(&place),
                 |size| limits.is_much_of_one(size),
             ));
         }
         removed.extend(self.thin(|_| true, |size| limits.is_much_of_all(size)));
+        self.remove(removed)
+    }
+
+    /// Removes the oldest files until they gave back `bytes`, but none of the
+    /// hour that it is `now`. Tells how many they gave back.
+    pub(crate) fn shed(&mut self, now: Moment, bytes: u64) -> io::Result<u64> {
+        let (mut freed, mut removed) = (0_u64, Vec::new());
+        while freed < bytes {
+            let Some((file, size)) = self.oldest(|_| true, |hour| hour < now.hour()) else {
+                break;
+            };
+            freed = freed.saturating_add(size);
+            removed.push(file);
+        }
+        self.remove(removed).map(|()| freed)
+    }
+
+    /// Takes out the oldest file of those that are `among` the ones meant, if
+    /// it is of an hour that `may` go, and how many bytes it has.
+    fn oldest(
+        &mut self,
+        among: impl Fn(&Owner) -> bool,
+        may: impl Fn(Hour) -> bool,
+    ) -> Option<((Owner, Name), u64)> {
+        let shelves = self.of.iter_mut().filter(|(owner, _)| among(owner));
+        let (owner, file) = shelves
+            .filter_map(|(owner, shelf)| Some((owner, shelf.sizes.first_entry()?)))
+            .filter(|(_, file)| may(file.key().hour))
+            .min_by_key(|(_, file)| *file.key())?;
+        let (name, bytes) = file.remove_entry();
+        Some(((owner.clone(), name), bytes))
+    }
+
+    /// Removes the files `removed`, which were taken out already.
+    fn remove(&self, removed: Vec<(Owner, Name)>) -> io::Result<()> {
         let mut done = Ok(());
         for (owner, name) in removed {
             let path = owner.folder(&self.dir).join(name.to_string());
@@ -353,6 +386,28 @@ mod tests {
         shelves.prune(at(15)).unwrap();
         assert_eq!(names(dir.path(), &one)[0], "13-0", "over what all may have");
         assert_eq!(names(dir.path(), &two), ["12-0", "13-0", "14-0"]);
+    }
+
+    //= docs/apps.md#read-its-logs
+    //# When less than 5% of the disk is free, the oldest go first.
+    #[test]
+    fn the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged() {
+        let dir = tempfile::tempdir().unwrap();
+        let (one, two) = (owner("one"), Owner::node());
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        for hour in 11..=13 {
+            shelves.append(&one, at(hour), &[1; 10]).unwrap();
+            shelves.append(&two, at(hour), &[1; 7]).unwrap();
+        }
+        assert_eq!(shelves.shed(at(13), 0).unwrap(), 0);
+        assert_eq!(shelves.shed(at(13), 18).unwrap(), 27, "no less than asked");
+        assert_eq!(
+            names(dir.path(), &one).len() + names(dir.path(), &two).len(),
+            3
+        );
+        assert_eq!(shelves.shed(at(13), 1000).unwrap(), 7);
+        assert_eq!(names(dir.path(), &one), ["13-0"]);
+        assert_eq!(names(dir.path(), &two), ["13-0"]);
     }
 
     #[test]

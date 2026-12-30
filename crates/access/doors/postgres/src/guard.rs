@@ -15,6 +15,32 @@ use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
 use crate::startup::Startup;
 
+/// Why a client is not let in.
+#[derive(Debug)]
+pub(crate) struct TurnedAway {
+    /// What it is told.
+    refusal: Refusal,
+    /// What those who look after the database are told, which holds nothing
+    /// that the client gave.
+    why: &'static str,
+}
+
+impl TurnedAway {
+    /// What it is told, and what those who look after the database are.
+    pub(crate) fn told(self) -> (Refusal, &'static str) {
+        (self.refusal, self.why)
+    }
+
+    /// There is no database for one who begins as `startup` says. Whether
+    /// there is one for others, they are not told.
+    fn from_database(startup: &Startup) -> Self {
+        Self {
+            refusal: no_database(startup),
+            why: "the database is not open to them",
+        }
+    }
+}
+
 /// How a server meets those who connect.
 #[derive(Debug)]
 pub struct Guard {
@@ -45,7 +71,7 @@ impl Guard {
         (line, privacy): (&mut Line, Privacy),
         startup: &Startup,
         now: Deadline,
-    ) -> io::Result<Option<Result<Rights, Refusal>>> {
+    ) -> io::Result<Option<Result<Rights, TurnedAway>>> {
         let Guests::Known(known) = &self.guests else {
             return Ok(Some(Ok(Rights::Whole)));
         };
@@ -63,21 +89,26 @@ impl Guard {
             };
             match holder(password, startup, now) {
                 Ok(who) => Some(who),
-                Err(refusal) => return Ok(Some(Err(refusal))),
+                Err(turned) => return Ok(Some(Err(turned))),
             }
         };
         let rights = known.rights(who, &startup.database);
-        Ok(Some(rights.ok_or_else(|| no_database(startup))))
+        Ok(Some(
+            rights.ok_or_else(|| TurnedAway::from_database(startup)),
+        ))
     }
 
     /// Why a client may not show here who it is.
-    fn unencrypted(&self) -> Refusal {
+    fn unencrypted(&self) -> TurnedAway {
         let said = if self.tls.is_some() {
             "a pass is taken over TLS alone: connect with sslmode=verify-full"
         } else {
             "a pass is taken over TLS alone, or from the same machine, and this server has no certificate"
         };
-        Refusal::new(State::Unauthorized, said)
+        TurnedAway {
+            refusal: Refusal::new(State::Unauthorized, said),
+            why: "a pass is taken over TLS alone",
+        }
     }
 }
 
@@ -86,15 +117,21 @@ fn holder(
     password: Result<String, Malformed>,
     startup: &Startup,
     now: Deadline,
-) -> Result<Principal, Refusal> {
+) -> Result<Principal, TurnedAway> {
     let password = password.map_err(|Malformed| {
         let said = "a password is expected here, and none that long";
-        Refusal::new(State::Protocol, said)
+        TurnedAway {
+            refusal: Refusal::new(State::Protocol, said),
+            why: "no password was given",
+        }
     })?;
     let trust = Trust::keys_only();
     let who = Pass::read(&password)
         .and_then(|pass| pass.holder(&startup.database, (now, &trust)))
-        .map_err(|why| Refusal::new(State::BadPassword, why.to_string()))?;
+        .map_err(|invalid| TurnedAway {
+            refusal: Refusal::new(State::BadPassword, invalid.to_string()),
+            why: invalid.gist(),
+        })?;
     let user = &startup.user;
     if User::new(user).is(&who) {
         return Ok(who);
@@ -103,11 +140,14 @@ fn holder(
     let said = format!(
         "the pass is of {who}, not of \"{user}\": connect as that user, or as \"{PUBLIC}\" without a pass"
     );
-    Err(Refusal::new(State::BadPassword, said))
+    Err(TurnedAway {
+        refusal: Refusal::new(State::BadPassword, said),
+        why: "the pass is of someone else",
+    })
 }
 
-/// There is no database for one who begins as `startup` says. Whether there
-/// is one for others, they are not told.
+/// What one is told who begins as `startup` says where there is no database
+/// for them.
 pub(crate) fn no_database(startup: &Startup) -> Refusal {
     let said = format!(
         "database \"{}\" does not exist, or is not open to you: a space is one",

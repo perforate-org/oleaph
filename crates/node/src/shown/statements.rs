@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use oleaph_logs::Logs;
 use oleaph_statements::Statements;
-use tokio::io::AsyncWriteExt as _;
 use tokio::task::JoinSet;
+
+use crate::complaints::complain;
 
 /// Where they lie, within the directory of a node.
 const STATEMENTS: [&str; 2] = ["logs", "statements"];
@@ -46,8 +47,7 @@ async fn settling(statements: Weak<Statements>) {
         };
         let settled = tokio::task::spawn_blocking(move || statements.settle()).await;
         if let Ok(Err(error)) = settled {
-            let told = format!("oleaph: the statements that were counted: {error}\n");
-            drop(tokio::io::stderr().write_all(told.as_bytes()).await);
+            drop(complain(&format!("the statements that were counted: {error}")).await);
         }
     }
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, channel, sync_channel};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -27,11 +27,13 @@ const MOST_WAITING: u64 = 16 << 20;
 /// What the thread is to do.
 enum Job {
     /// Keep the entry.
-    Keep(Arc<Owner>, Entry),
+    Keep(Arc<Owner>, Box<Entry>),
     /// Write what it holds, then answer.
     Flush(SyncSender<()>),
     /// Remove what there is of an app, then answer.
     Forget(Owner, SyncSender<io::Result<()>>),
+    /// Remove the oldest files until so many bytes are free, then answer.
+    Shed(u64, SyncSender<io::Result<u64>>),
     /// Write what it holds, and end.
     Stop,
 }
@@ -115,13 +117,11 @@ impl Logs {
         let place = owner.place();
         let mut others = gauges.iter();
         let beside = match place {
-            Place::Space(_) => None,
-            Place::Area { .. } => others.find(|(other, _)| other.place() == place),
+            None | Some(Place::Space(_)) => None,
+            Some(Place::Area { .. }) => others.find(|(other, _)| other.place() == place),
         };
-        let new = beside.map_or_else(
-            || Gauge::new(self.limits.of(place).second()),
-            |(_, gauge)| gauge.beside(),
-        );
+        let limits = place.map_or(self.limits, |place| self.limits.of(place));
+        let new = beside.map_or_else(|| Gauge::new(limits.second()), |(_, gauge)| gauge.beside());
         let gauge = Arc::new(new);
         let _none = gauges.insert(Arc::clone(owner), Arc::clone(&gauge));
         drop(gauges);
@@ -182,10 +182,26 @@ impl Logs {
     ///
     /// When a file cannot be removed.
     pub fn forget(&self, owner: Owner) -> io::Result<()> {
-        let (done, removed) = sync_channel(1);
-        let sent = self.jobs.send(Job::Forget(owner, done));
+        self.ask(|done| Job::Forget(owner, done))
+    }
+
+    /// Removes the oldest there is until that gave back `bytes`, for the disk
+    /// needs them, but nothing of this hour. Tells how many it gave back.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be removed.
+    pub fn shed(&self, bytes: u64) -> io::Result<u64> {
+        self.ask(|done| Job::Shed(bytes, done))
+    }
+
+    /// Has the thread do the `job` that answers what it is given, and waits
+    /// for that.
+    fn ask<T>(&self, job: impl FnOnce(SyncSender<io::Result<T>>) -> Job) -> io::Result<T> {
+        let (done, answer) = sync_channel(1);
+        let sent = self.jobs.send(job(done));
         sent.map_err(|_| io::Error::other("the logs are closed"))?;
-        removed.recv().map_err(io::Error::other)?
+        answer.recv().map_err(io::Error::other)?
     }
 
     /// Why something could not be written, or a file removed, since this was
@@ -234,7 +250,7 @@ impl Keeping {
         if is_much
             || self
                 .jobs
-                .send(Job::Keep(Arc::clone(&self.owner), entry))
+                .send(Job::Keep(Arc::clone(&self.owner), Box::new(entry)))
                 .is_err()
         {
             let _before = waiting.fetch_sub(size, Ordering::Relaxed);
@@ -266,6 +282,9 @@ impl Writer {
                 }
                 Some(Job::Forget(owner, done)) => {
                     let _told = done.send(self.forget(&owner));
+                }
+                Some(Job::Shed(bytes, done)) => {
+                    let _told = done.send(self.shelves.shed(Moment::now(), bytes));
                 }
                 Some(Job::Stop) => break,
                 None => {
@@ -318,7 +337,7 @@ impl Writer {
     fn write(&mut self, owner: &Arc<Owner>) {
         let gauge = self.shared.gauges.lock().get(owner).cloned();
         let dropped = gauge.map_or(0, |gauge| gauge.dropped());
-        let now = now();
+        let now = Moment::now();
         let (at, filling) = match self.filling.remove(owner) {
             Some(filling) => filling,
             None if dropped > 0 => (now, Filling::default()),
@@ -339,7 +358,7 @@ impl Writer {
 
     /// Removes the files that are not to be kept.
     fn look_over(&mut self) {
-        let pruned = self.shelves.prune(now());
+        let pruned = self.shelves.prune(Moment::now());
         self.note(pruned);
     }
 
@@ -365,29 +384,22 @@ fn until(given: &Receiver<Job>, due: Option<Instant>) -> Result<Option<Job>, Rec
     }
 }
 
-/// The time of day.
-fn now() -> Moment {
-    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let millis = since.unwrap_or_default().as_millis();
-    Moment::from_millis(u64::try_from(millis).unwrap_or(u64::MAX))
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
     use std::{fs, thread};
 
-    use super::{Instant, Job, Logs, MOST_WAITING, PATIENCE, now, sync_channel, until};
+    use super::{Instant, Job, Logs, MOST_WAITING, PATIENCE, sync_channel, until};
     use crate::entry::tests::said;
     use crate::limits::tests::SMALL;
-    use crate::{Entry, Level, Limits, Owner, Place, Query, RequestId};
+    use crate::{Entry, Level, Limits, Moment, Owner, Place, Query, RequestId};
 
     fn owner(app: &str) -> Owner {
         Owner::new(Place::Space(1), app).unwrap()
     }
 
     fn line(text: &str) -> Entry {
-        said(now().millis(), &[(Level::Info, text)])
+        said(Moment::now().millis(), &[(Level::Info, text)])
     }
 
     fn found(logs: &Logs, app: &str) -> Vec<String> {
@@ -429,7 +441,7 @@ mod tests {
         let logs = open(dir.path());
         let shop = logs.of(owner("shop"));
         shop.keep(line("one"));
-        shop.keep(said(now().millis(), &[]));
+        shop.keep(said(Moment::now().millis(), &[]));
         logs.of(owner("other")).keep(line("else"));
         assert_eq!(logs.owners().unwrap(), [owner("other"), owner("shop")]);
         assert_eq!(found(&logs, "shop"), ["one"]);
@@ -486,11 +498,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let logs = open(dir.path());
         let shop = logs.of(owner("shop"));
-        let before = now().before(3_600_000).millis();
+        let before = Moment::now().before(3_600_000).millis();
         shop.keep(said(before, &[(Level::Info, "before")]));
         shop.keep(line("now"));
         assert_eq!(found(&logs, "shop"), ["before", "now"]);
         assert_eq!(fs::read_dir(dir.path().join("1/shop")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn what_is_shed_is_told_and_nothing_of_this_hour_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = open(dir.path());
+        let shop = logs.of(owner("shop"));
+        let before = Moment::now().before(3_600_000).millis();
+        shop.keep(said(before, &[(Level::Info, "before")]));
+        shop.keep(line("now"));
+        assert_eq!(found(&logs, "shop"), ["before", "now"]);
+        assert!(logs.shed(2).unwrap() > 2, "the whole file");
+        assert_eq!(found(&logs, "shop"), ["now"]);
+        assert_eq!(logs.shed(2).unwrap(), 0);
     }
 
     #[test]

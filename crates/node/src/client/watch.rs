@@ -55,6 +55,25 @@ pub enum Watch {
     Pages(AppName),
 }
 
+/// Which of the things that happened to the nodes are asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Happenings(Wanted);
+
+impl Happenings {
+    /// Those that `options` narrow it down to.
+    #[must_use]
+    pub fn parse(options: &[&str]) -> Option<Self> {
+        Wanted::parse(options).map(Self)
+    }
+
+    /// What each node that this one knows of tells of them.
+    pub(crate) async fn show(&self, net: Net<'_>) -> String {
+        let client = crate::client(net);
+        let _learned = client.learn().await;
+        logs::look_at_nodes(net.1.clone(), &client, &self.0).await
+    }
+}
+
 /// What an app answered on one of the node's replicas.
 struct Seen {
     shard: Shard,
@@ -97,7 +116,12 @@ impl Watch {
         match (word, rest) {
             ("errors", []) => whose.parse().ok().map(Self::Errors),
             ("pages", []) => whose.parse().ok().map(Self::Pages),
-            ("logs", options) => Some(Self::Logs(whose.parse().ok()?, Wanted::parse(options)?)),
+            ("logs", options) => {
+                let source = whose.parse().ok();
+                // A node is of no space.
+                let source = source.filter(|source| *source != Source::Node)?;
+                Some(Self::Logs(source, Wanted::parse(options)?))
+            }
             _ => None,
         }
     }

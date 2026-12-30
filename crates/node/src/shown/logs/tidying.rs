@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +13,16 @@ use oleaph_logs::{Logs, Owner, Place};
 use oleaph_net::{Inbox, Replicas};
 use oleaph_shard::Shard;
 use oleaph_storage::{AppName, FieldedState, KvStateOn};
-use tokio::io::AsyncWriteExt as _;
 use tokio::task::JoinSet;
 
 use super::tenant_in;
+use crate::chores::balance::fare::{SCARCE, lacks};
+use crate::complaints::complain;
 
 /// How often it is seen to.
 const EVERY: Duration = Duration::from_secs(600);
+/// How often the disk is looked at.
+const ROOM: Duration = Duration::from_secs(10);
 
 /// What logs in each place, by the replicas of its shards here: a space with
 /// none here is not among them, nor one that shares a shard and left it.
@@ -39,7 +43,7 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
             };
             // One that is not listed is looked for on the next round.
             let owners = owners.unwrap_or_default();
-            let places = owners.iter().map(|owner| owner.place().clone()).collect();
+            let places = owners.iter().filter_map(Owner::place).cloned().collect();
             let installed = installed(&inbox, (&committees, places)).await;
             let Some(logs) = logs.upgrade() else { return };
             // What a round leaves undone the next does.
@@ -48,9 +52,32 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
             let trouble = logs.trouble();
             drop(logs);
             for why in undone.into_iter().chain(trouble) {
-                let told = format!("oleaph: the logs of apps: {why}\n");
-                drop(tokio::io::stderr().write_all(told.as_bytes()).await);
+                drop(complain(&format!("the logs: {why}")).await);
             }
+        }
+    });
+    task
+}
+
+/// Removes the oldest of `logs` whenever the disk that `dir` is on is about to
+/// be full, until they close or what this gives is dropped.
+#[must_use]
+pub(crate) fn make_room(logs: &Arc<Logs>, dir: PathBuf) -> JoinSet<()> {
+    let (logs, mut task) = (Arc::downgrade(logs), JoinSet::new());
+    let _started = task.spawn(async move {
+        let mut rounds = tokio::time::interval(ROOM);
+        rounds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            let _now = rounds.tick().await;
+            let lacking = lacks(&dir, SCARCE);
+            let Some(logs) = logs.upgrade() else { return };
+            let shed = tokio::task::spawn_blocking(move || logs.shed(lacking));
+            let what = match shed.await {
+                Ok(Ok(0)) | Err(_) => continue,
+                Ok(Ok(bytes)) => format!("{bytes} bytes were removed: the disk is nearly full"),
+                Ok(Err(why)) => why.to_string(),
+            };
+            drop(complain(&format!("the logs: {what}")).await);
         }
     });
     task
@@ -61,7 +88,7 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
 /// of an app yet. Those that are absent now are the next round's.
 fn round(logs: &Logs, installed: &Installed, absent: &mut BTreeSet<Owner>) -> io::Result<()> {
     let gone = logs.owners()?.into_iter().filter(|owner| {
-        let apps = installed.get(owner.place());
+        let apps = owner.place().and_then(|place| installed.get(place));
         apps.is_some_and(|apps| !apps.contains(owner))
     });
     let gone: BTreeSet<Owner> = gone.collect();
@@ -142,7 +169,7 @@ mod tests {
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Command, End, FieldedState, Install, Span, Version, WriteBatch};
 
-    use super::{Installed, installed, known, round, tidy};
+    use super::{Installed, installed, known, make_room, round, tidy};
 
     fn owner(space: u64, app: &str) -> Owner {
         Owner::new(Place::Space(space), app).unwrap()
@@ -239,7 +266,9 @@ mod tests {
         assert_eq!(apps, [database], "the space of its first shard");
 
         let logs = Logs::open(dir.path().join("logs"), Limits::default()).unwrap();
-        let seeing = tidy(&Arc::new(logs), store.inbox(), committees);
-        assert_eq!(seeing.len(), 1);
+        let logs = Arc::new(logs);
+        let seeing = tidy(&logs, store.inbox(), committees);
+        let shedding = make_room(&logs, dir.path().to_owned());
+        assert_eq!([seeing, shedding].map(|tasks| tasks.len()), [1, 1]);
     }
 }

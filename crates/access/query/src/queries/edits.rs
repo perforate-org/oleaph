@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use futures_util::future::{Either, join3, select};
@@ -24,7 +24,7 @@ use super::hand::Hand;
 use crate::asker::Asking;
 use crate::numbers::Numbering;
 use crate::queries::known::Counted;
-use crate::sent::{self, Asked, Counting, Report};
+use crate::sent::{self, Asked, Counting, Ran, Report};
 use crate::unanswered::{Broken, Denial, Unanswered};
 
 /// How long a node runs queries that were sent to it, before it changes
@@ -45,20 +45,44 @@ type Fit<'a> = (&'a [Asked<'a>], &'a Fitted);
 /// Runs edits, for whoever asks them.
 pub(crate) struct Editor<'q, 'shards, S> {
     access: &'q Access<'shards, S>,
+    /// How many vertices and edges each of the edits read that ran last.
+    reads: Mutex<Vec<u64>>,
 }
 
 impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     /// For whoever has `access` to the spaces.
     pub(crate) const fn new(access: &'q Access<'shards, S>) -> Self {
-        Self { access }
+        Self {
+            access,
+            reads: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Those that ran last read so much each.
+    fn keep(&self, reads: Vec<u64>) {
+        *self.reads.lock().unwrap_or_else(PoisonError::into_inner) = reads;
+    }
+
+    /// What was kept of that.
+    fn take_reads(&self) -> Vec<u64> {
+        std::mem::take(&mut *self.reads.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Adds what was kept of that to what is `counted` of each of `edits`.
+    fn count(&self, counted: &[Counted], edits: &[Edit]) {
+        let read = edits.iter().zip(self.take_reads());
+        for (one, (edit, rows)) in counted.iter().zip(read) {
+            one.read(rows, || edit.indexes());
+        }
     }
 
     /// The answers of `space` to `asked`, which may change its graph,
-    /// one after another.
+    /// one after another, and which are `counted` each.
     pub(super) async fn edit(
         &self,
         space: SpaceId,
         asked: &[Asked<'_>],
+        counted: &[Counted],
     ) -> Result<Vec<Answer>, Unanswered> {
         let mut fitted = self.edits(space, asked).await?;
         self.access.allow(space, &fitted.edits)?;
@@ -78,7 +102,10 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
                 Box::pin(self.carry_out(space, (asked, &fitted), &tries)).await?
             };
             let unmade = match done {
-                Ok(answers) => return Ok(answers),
+                Ok(answers) => {
+                    self.count(counted, &fitted.edits);
+                    return Ok(answers);
+                }
                 Err(unmade) => unmade,
             };
             if unmade == Unmade::Outdated {
@@ -87,6 +114,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             }
             let again = tries.again(self.access.shards(), unmade).await;
             again.map_err(|why| fitted.hand.told(why))?;
+            counted.iter().for_each(Counted::again);
         }
     }
 
@@ -115,7 +143,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         asked: &[Asked<'_>],
         grants: &Arc<Grants>,
     ) -> Result<Fitted, Unanswered> {
-        let mut hand = Hand::new(self.access.asking(), grants, self.access.latest(space));
+        let mut hand = self.access.hand(space, grants);
         if asked.iter().any(|(parsed, _)| parsed.is_edit()) {
             self.admit(space, &hand).await?;
         }
@@ -194,19 +222,19 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         tries: &Tries,
     ) -> Result<Option<Done>, Unanswered> {
         let home = edits.iter().find_map(Edit::heading);
-        let once = self.access.asker().delivery();
+        let once = self.access.delivery();
         let home = home.map(GlobalVertexId::vgp);
         let errand = Errand::new(self.access.shards(), space, home, tries);
-        let who = (self.access.asking(), self.access.counting());
-        let Ok(encoded) = sent::encode(&errand, who, asked) else {
+        let Ok(encoded) = self.access.encode(&errand, asked) else {
             return Ok(None);
         };
-        let report = match errand.send(self.access.shards(), encoded).await {
+        let Ran { report, reads } = match errand.send(self.access.shards(), encoded).await {
             // What does not decode may be of any run.
-            Returned::Ran(report) => Report::decode(&report).unwrap_or(Report::Unknown),
-            Returned::Declined => Report::Declined,
-            Returned::Nothing => Report::Unknown,
+            Returned::Ran(ran) => Ran::decode(&ran).unwrap_or_else(|_| Report::Unknown.into()),
+            Returned::Declined => Report::Declined.into(),
+            Returned::Nothing => Report::Unknown.into(),
         };
+        self.keep(reads);
         match report {
             Report::Done(answers) if answers.len() == edits.len() => Ok(Some(Ok(answers))),
             Report::Outrun => Ok(Some(Err(Unmade::Outrun(Contended)))),
@@ -224,13 +252,17 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     }
 
     /// What becomes of `queries`; `None` when they cannot run here.
-    pub(super) async fn report(&self, sent: &[u8]) -> Option<Report> {
+    pub(super) async fn report(&self, sent: &[u8]) -> Option<Ran> {
         let (errand, (asking, counting), texts) = sent::decode(sent).ok()?;
         let counted = texts.iter().filter(|_| counting == Counting::Run);
-        let counted = counted.map(|(text, _)| self.access.begin(errand.space(), text));
+        let counted = counted.map(|(text, given)| self.access.begin(errand.space(), (text, given)));
         let counted: Vec<_> = counted.collect();
-        let report = self.reported(&errand, asking, &texts).await;
-        if let Some(Report::Done(answers)) = &report {
+        let ran = self.reported(&errand, asking, &texts).await;
+        if let Some(Ran {
+            report: Report::Done(answers),
+            ..
+        }) = &ran
+        {
             for (one, answer) in counted.into_iter().zip(answers) {
                 one.answered(answer);
             }
@@ -238,7 +270,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
             // Whoever sent them runs them, or sends them again.
             counted.into_iter().for_each(Counted::forget);
         }
-        report
+        ran
     }
 
     async fn reported(
@@ -246,9 +278,23 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         errand: &Errand,
         asking: Asking,
         texts: &[(Text, BTreeMap<String, Value>)],
-    ) -> Option<Report> {
+    ) -> Option<Ran> {
         let access = self.access.of(asking);
         let theirs = Editor::new(&access);
+        let report = self.reported_by(&theirs, errand, texts).await?;
+        Some(Ran {
+            report,
+            reads: theirs.take_reads(),
+        })
+    }
+
+    /// The same as `theirs` runs them, for whoever asks them.
+    async fn reported_by(
+        &self,
+        theirs: &Editor<'_, 'shards, S>,
+        errand: &Errand,
+        texts: &[(Text, BTreeMap<String, Value>)],
+    ) -> Option<Report> {
         let asked = texts
             .iter()
             .map(|(text, parameters)| Ok((Parsed::of(text)?, parameters)));
@@ -332,7 +378,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     /// Has `answers` be kept once the changes of `basis` are made, if whoever
     /// asks may send the same again.
     fn leave(&self, basis: &Basis<'shards, S>, answers: &[Answer]) {
-        let Some(delivery) = self.access.asker().delivery() else {
+        let Some(delivery) = self.access.delivery() else {
             return;
         };
         let kept = Report::Done(answers.to_vec())
@@ -347,7 +393,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
     /// What whoever asks was told of the same before, if they were. Changes to
     /// `basis` are made only while they were not.
     async fn recalled(&self, basis: &Basis<'shards, S>) -> Result<Option<Report>, Unmade> {
-        let Some(delivery) = self.access.asker().delivery() else {
+        let Some(delivery) = self.access.delivery() else {
             return Ok(None);
         };
         let key = group::done(delivery.id().bytes());
@@ -395,15 +441,19 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let graph = self.access.numbering(basis);
         let mut draft = hand.draft(&graph);
         let mut answers = Vec::new();
+        let mut reads = Vec::new();
         for (edit, (_, parameters)) in edits.iter().zip(asked) {
+            let before = graph.rows();
             let step = self.step(basis.space(), ((edit, parameters), draft), &mut hand);
             let (answer, after) = match Box::pin(step).await? {
                 Ok(done) => done,
                 Err(unmade) => return Ok(Err(unmade)),
             };
             answers.push(hand.knowing(answer, graph.aftermath()));
+            reads.push(graph.rows().saturating_sub(before));
             draft = after;
         }
+        self.keep(reads);
         let concluded = self.conclude(basis.space(), draft, &hand).await?;
         Ok(concluded.map(|changes| Found::New(answers, Box::new(changes))))
     }

@@ -6,13 +6,16 @@ use std::time::Duration;
 use oleaph_client::Shards as _;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_doors::senders::{Act, Senders};
+use oleaph_logs::{Limits, Logs, Owner, Place, Query};
+use oleaph_shard::SpaceId;
+use oleaph_statements::Statements;
 use oleaph_tls::{Spoken, Tls};
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use tokio_rustls::rustls::crypto::aws_lc_rs;
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
 use super::super::Databases as _;
-use super::client::{Asks, Client, Server, over};
+use super::client::{Asks, Client, Server, over, over_known};
 use crate::guard::Guard;
 use crate::guests::{Guests, Known};
 use crate::pass::Pass;
@@ -122,6 +125,64 @@ fn only_a_pass_that_does_not_hold_is_one_that_failed() {
 
 //= docs/postgresql.md#say-who-may-connect
 //# Passes are taken over TLS or from the same machine only.
+//= docs/queries.md#see-each-one-that-is-slow-or-fails
+//# A PostgreSQL client that is not let in shows as `login`, with the address it came from.
+#[test]
+fn who_looks_after_a_database_learns_of_those_who_were_not_let_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = Arc::new(Logs::open(dir.path().join("logs"), Limits::default()).unwrap());
+    let statements = Arc::new(Statements::open(dir.path(), &logs).unwrap());
+    let known = oleaph_query::Known::counting(statements);
+    over_known(47, known, async |server| {
+        let first = who(1).to_string();
+        let good = pass(server, 1, "default");
+        let (other, theirs) = (pass(server, 1, "other"), pass(server, 2, "default"));
+        let second = who(2).to_string();
+        for (user, password) in [
+            (first.as_str(), "secret"),
+            (&first, &other),
+            ("somebody", &good),
+            (&second, &theirs),
+        ] {
+            let _left = shown(server, guard(&[]), user, password).await;
+        }
+        let mut open = Client::before(server, guard(&[]), Privacy::Open);
+        assert_eq!(
+            open.begin(0, &[("user", &first)]).await,
+            "error 28000, left"
+        );
+        // There is no such database, and so nobody to tell.
+        let mut lost = Client::before(server, guard(&[]), Privacy::Open);
+        let elsewhere = [("user", "public"), ("database", "no")];
+        assert_eq!(lost.begin(0, &elsewhere).await, "error 3D000, left");
+        let (_, told) = shown(server, guard(&[]), &first, &good).await;
+        assert!(told.starts_with("welcome, "), "{told}");
+    });
+    let here = Owner::database(Place::Space(SpaceId::DEFAULT.get().into()));
+    let found = logs.find(&here, &Query::last(99)).unwrap();
+    let mut told: Vec<_> = found.entries().iter().map(ToString::to_string).collect();
+    told.sort_by_key(|said| said.lines().last().map(str::to_owned));
+    let reasons = [
+        "28000 invalid_authorization_specification: a pass is taken over TLS alone",
+        "28P01 invalid_password: the pass is not signed for this database",
+        "28P01 invalid_password: the pass is of someone else",
+        "28P01 invalid_password: the password is no pass",
+        "3D000 invalid_catalog_name: the database is not open to them",
+    ];
+    assert_eq!(told.len(), reasons.len(), "{told:?}");
+    for (said, why) in told.iter().zip(reasons) {
+        assert!(
+            said.starts_with("login 192.0.2.1 failed request "),
+            "{said}"
+        );
+        assert!(said.ends_with(&format!("    failed {why}\n")), "{said}");
+        assert!(
+            !said.contains("secret") && !said.contains("somebody"),
+            "{said}"
+        );
+    }
+}
+
 #[test]
 fn a_pass_is_asked_for_only_where_nobody_else_reads_it() {
     over(32, async |server| {

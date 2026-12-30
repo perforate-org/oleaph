@@ -70,18 +70,25 @@ fn unhex(digits: &str) -> Option<Box<[u8]>> {
     digits.chunks(2).map(byte).collect()
 }
 
-/// An app of a space or its database, which logs are kept for.
+/// An app of a space, its database, or the node itself, which logs are kept
+/// for.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Owner {
-    place: Place,
-    /// `None` for the database.
-    app: Option<Box<str>>,
+pub struct Owner(Whose);
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum Whose {
+    App(Place, Box<str>),
+    Database(Place),
+    Node,
 }
 
 impl Owner {
     /// What stands for a space's database among the names of its apps: none has
     /// a name like it.
     pub const DATABASE: &str = "@database";
+
+    /// What the node itself is called, which is of no space.
+    pub const NODE: &str = "@node";
 
     /// The app `app` that runs in `place`; `None` when `app` is not made of
     /// lowercase letters, digits and hyphens alone, as the name of an app is:
@@ -90,17 +97,20 @@ impl Owner {
     pub fn new(place: Place, app: &str) -> Option<Self> {
         let allowed = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-';
         let named = !app.is_empty() && app.bytes().all(allowed);
-        named.then(|| Self {
-            place,
-            app: Some(app.into()),
-        })
+        named.then(|| Self(Whose::App(place, app.into())))
     }
 
     /// The database of the space whose apps run in `place`, which is asked
     /// statements.
     #[must_use]
     pub const fn database(place: Place) -> Self {
-        Self { place, app: None }
+        Self(Whose::Database(place))
+    }
+
+    /// The node itself, to which things happen.
+    #[must_use]
+    pub const fn node() -> Self {
+        Self(Whose::Node)
     }
 
     /// The one in `place` whose folder is `folder`.
@@ -112,22 +122,30 @@ impl Owner {
         }
     }
 
-    /// Where it runs.
+    /// Where it runs; `None` for the node.
     #[must_use]
-    pub const fn place(&self) -> &Place {
-        &self.place
+    pub const fn place(&self) -> Option<&Place> {
+        match &self.0 {
+            Whose::App(place, _) | Whose::Database(place) => Some(place),
+            Whose::Node => None,
+        }
     }
 
-    /// The name of the app; `None` for the database.
+    /// The name of the app, [`Owner::DATABASE`] or [`Owner::NODE`].
     #[must_use]
-    pub fn app(&self) -> Option<&str> {
-        self.app.as_deref()
+    pub fn name(&self) -> &str {
+        match &self.0 {
+            Whose::App(_, app) => app,
+            Whose::Database(_) => Self::DATABASE,
+            Whose::Node => Self::NODE,
+        }
     }
 
     /// The folder of its files, in `dir`.
     pub(crate) fn folder(&self, dir: &Path) -> PathBuf {
-        dir.join(self.place.to_string())
-            .join(self.app().unwrap_or(Self::DATABASE))
+        let place = self.place().map(ToString::to_string);
+        let within = place.map_or_else(|| dir.to_owned(), |place| dir.join(place));
+        within.join(self.name())
     }
 }
 
@@ -144,7 +162,7 @@ mod tests {
         }
         let place = Place::Space(7);
         let owner = Owner::new(place.clone(), "shop-2").unwrap();
-        assert_eq!((owner.place(), owner.app()), (&place, Some("shop-2")));
+        assert_eq!((owner.place(), owner.name()), (Some(&place), "shop-2"));
         assert_eq!(owner.folder(Path::new("logs")), Path::new("logs/7/shop-2"));
         assert_eq!(Owner::within(place, "shop-2"), Some(owner));
     }
@@ -153,7 +171,7 @@ mod tests {
     fn a_database_has_a_folder_of_its_own() {
         let place = Place::Space(7);
         let owner = Owner::database(place.clone());
-        assert_eq!((owner.place(), owner.app()), (&place, None));
+        assert_eq!((owner.place(), owner.name()), (Some(&place), "@database"));
         let folder = owner.folder(Path::new("logs"));
         assert_eq!(folder, Path::new("logs/7/@database"));
         assert_eq!(
@@ -184,5 +202,13 @@ mod tests {
         ] {
             assert_eq!(text.parse::<Place>(), Err(BadPlace), "{text}");
         }
+    }
+
+    #[test]
+    fn a_node_is_of_no_space() {
+        let owner = Owner::node();
+        assert_eq!((owner.place(), owner.name()), (None, "@node"));
+        assert_eq!(owner.folder(Path::new("logs")), Path::new("logs/@node"));
+        assert_eq!(Owner::within(Place::Space(7), "@node"), None);
     }
 }

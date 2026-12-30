@@ -13,7 +13,7 @@ use oleaph_logs::{Limits, Logs, Place};
 use oleaph_storage::{Prefix, Scribe};
 
 pub(super) use self::answering::Answering;
-pub(super) use self::tidying::tidy;
+pub(super) use self::tidying::{make_room, tidy};
 use crate::chores::balance::fare::size_of_disk;
 
 /// Where the logs of apps lie, within the directory of a node.

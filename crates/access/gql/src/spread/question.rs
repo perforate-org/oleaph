@@ -29,6 +29,7 @@ use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::carried::Carried;
 use crate::spread::details::Details;
+use crate::spread::tallied::Tallied;
 use crate::spread::viewed::{Known, Viewed};
 
 /// A query, for whoever holds all of the graph.
@@ -156,13 +157,18 @@ impl Posed {
         E: Error + Send,
         G: Graph<Error = Apart<E>>,
     {
-        match &self.seen {
-            None => self.answered(graph, effort).await,
+        let graph = Tallied::new(graph);
+        let told = match &self.seen {
+            None => self.answered(&graph, effort).await?,
             Some((visible, known)) => {
-                let viewed = Viewed::part(visible, known, graph);
-                self.answered(&viewed, effort).await
+                let viewed = Viewed::part(visible, known, &graph);
+                self.answered(&viewed, effort).await?
             }
-        }
+        };
+        Ok(match told {
+            Told::Answered(carried) => Told::Answered(carried.reading(graph.rows())),
+            Told::TooMuch => Told::TooMuch,
+        })
     }
 
     /// As [`Self::answer`], in `graph` as it is seen.

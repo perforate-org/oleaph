@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 crc32c.workspace = true
+getrandom.workspace = true
 oleaph-codec.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }
