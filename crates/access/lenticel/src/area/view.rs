@@ -581,6 +581,14 @@ mod tests {
         ]);
         let mut view = View::new(&reached, &placed, [&seen, &draft], None);
         let (first, last) = (key(b"a"), key(b"e"));
+        // The last is known once they are counted, the others are not.
+        let between = (Included(first.as_slice()), Included(last.as_slice()));
+        assert_eq!(view.count_between(between.0, between.1), Ok(4));
+        for (index, part) in [(3, b"e"), (0, b"a"), (2, b"d"), (1, b"c")] {
+            let nth = view.nth_between(between.0, between.1, index);
+            assert_eq!(nth, Ok(Some(key(part))), "at {index}");
+        }
+        assert_eq!(view.nth_between(between.0, between.1, 4), Ok(None));
         assert_eq!(
             view.keys_between(Included(&first), Excluded(&last)),
             Ok([b"a", b"c", b"d"].map(|part| key(part)).to_vec())
