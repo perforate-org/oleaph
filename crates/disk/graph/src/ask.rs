@@ -19,11 +19,18 @@ pub trait Ask: Copy {
 
     /// What it finds, of `found`; `None` when that is no answer to it.
     fn found(found: Found) -> Option<Self::Found>;
+
+    /// How many edges it tells of, each by itself, when it finds `found`.
+    fn edges(found: &Self::Found) -> usize;
 }
 
-/// Declares that `$ask` is the read `$read`, which finds a `$found`.
+/// Declares that `$ask` is the read `$read`, which finds a `$found`, and that
+/// it tells of `$edges` when it finds `$told`.
 macro_rules! asks {
     ($ask:ty, |$self:ident| $read:expr, $variant:ident($found:ty)) => {
+        asks!($ask, |$self| $read, $variant($found), |_found| 0);
+    };
+    ($ask:ty, |$self:ident| $read:expr, $variant:ident($found:ty), |$told:ident| $edges:expr) => {
         impl Ask for $ask {
             type Found = $found;
 
@@ -38,6 +45,10 @@ macro_rules! asks {
                     None
                 }
             }
+
+            fn edges($told: &$found) -> usize {
+                $edges
+            }
         }
     };
 }
@@ -45,18 +56,21 @@ macro_rules! asks {
 asks!(
     Neighbors,
     |self| GraphRead::Neighbors(self),
-    Neighbors(Vec<GlobalVertexId>)
+    Neighbors(Vec<GlobalVertexId>),
+    |found| found.len()
 );
 asks!(
     EdgesDirected,
     |self| GraphRead::Edges(self.0),
-    Edges(Vec<(GlobalVertexId, Option<EdgeValue>)>)
+    Edges(Vec<(GlobalVertexId, Option<EdgeValue>)>),
+    |found| found.len()
 );
 asks!(Degree, |self| GraphRead::Degree(self.0), Degree(u32));
 asks!(
     EdgesBetween,
     |self| GraphRead::Between(self.0),
-    Between(Vec<Option<EdgeValue>>)
+    Between(Vec<Option<EdgeValue>>),
+    |found| found.len()
 );
 asks!(
     PropertyOf,
@@ -77,7 +91,8 @@ asks!(
 asks!(
     Incident,
     |self| GraphRead::Incident(self.0, self.1),
-    Incident(Vec<Ends>)
+    Incident(Vec<Ends>),
+    |found| found.len()
 );
 
 /// A read whose caller learns what it asks for only as it runs, and tells
@@ -102,6 +117,10 @@ impl Ask for AnyRead {
 
     fn found(found: Found) -> Option<Found> {
         Some(found)
+    }
+
+    fn edges(found: &Found) -> usize {
+        found.edges()
     }
 }
 
@@ -207,9 +226,12 @@ mod tests {
 
     #[test]
     fn any_read_takes_whatever_was_found() {
-        let read = GraphRead::Labels(GlobalVertexId::from_bits(7).unwrap());
+        let vertex = GlobalVertexId::from_bits(7).unwrap();
+        let read = GraphRead::Labels(vertex);
         assert_eq!(AnyRead::new(read).read(), read);
         assert_eq!(AnyRead::found(Found::Degree(2)), Some(Found::Degree(2)));
         assert_eq!(Degree::found(Found::Property(None)), None);
+        let edges = AnyRead::edges(&Found::Neighbors(vec![vertex; 2]));
+        assert_eq!(edges, 2, "each by itself");
     }
 }

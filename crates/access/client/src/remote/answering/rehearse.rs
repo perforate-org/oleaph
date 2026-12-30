@@ -142,7 +142,7 @@ impl Rehearse {
         M::Error: Send,
     {
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
-        let kept = match kv.resolve(&self.call)? {
+        let kept = match kv.resolve(&self.call, self.now)? {
             Ok(kept) => kept.aside(),
             Err(abort) => return Ok(aborted(abort)),
         };

@@ -814,3 +814,23 @@ fn an_app_is_prepared_as_it_installs_and_once() {
         .count();
     assert_eq!(times, 1, "a body the process has is prepared no more");
 }
+
+#[test]
+fn a_shard_refuses_a_call_of_what_is_paused_and_tells_what_is() {
+    interpreting();
+    let mut state = KvState::default();
+    let _installed = install(&mut state, 1, version("paused"));
+    assert_eq!(state.pauses().count(), 0);
+    let until = Deadline::from_millis(1 << 40);
+    let pausing = format!("paused:POST+/p@{}", until.millis());
+    let pause = Install::Pause {
+        app: shop(),
+        pausing: pausing.parse().unwrap(),
+    };
+    let _paused = install(&mut state, 2, pause);
+    let refused = command(&mut state, 3, Command::Call(of_shop()));
+    assert_eq!(refused, Outcome::Aborted(Abort::Paused(until)));
+    let pauses = state.pauses_of(&shop());
+    assert_eq!(pauses.at(Deadline::ZERO).count(), 1);
+    assert_eq!(state.pauses().collect::<Vec<_>>(), [(&shop(), &pauses)]);
+}

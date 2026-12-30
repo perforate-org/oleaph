@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Ahead, Allowance, Call, Caller, Command, FieldedState, Install, Installed, Mailed, Prefix,
+    Ahead, Allowance, Call, Caller, Command, FieldedState, Install, Installed, Mailed, Pauses,
+    Pausing, Prefix,
 };
 
 use super::Disallowed;
@@ -160,6 +161,15 @@ fn checked(install: Install) -> Result<Install, Disallowed> {
             "the members have an app rewrite its data without being told",
         ));
     }
+    if let Install::Pause {
+        pausing: Pausing::Only(pauses),
+        ..
+    } = &install
+        && *pauses != Pauses::NONE
+    {
+        // The members keep what was asked for in memory, as the app's history.
+        return Err(Disallowed::new("an app is paused for one thing at a time"));
+    }
     Ok(install)
 }
 
@@ -181,6 +191,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Removal(_)
         | Install::Erasure(_)
         | Install::Config { .. }
+        | Install::Pause { .. }
         | Install::Bodies(_)
         | Install::Reads { .. }
         | Install::Part(_)

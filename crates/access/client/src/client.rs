@@ -22,7 +22,7 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
 use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Settling, TxnId,
+    Abort, Allowance, AppName, Deadline, Editions, Outcome, Pauses, Searchable, Settling, TxnId,
 };
 use parking_lot::Mutex;
 
@@ -170,6 +170,8 @@ struct Known {
     /// The digest of the version of each app installed, and what a
     /// call may use, by space.
     apps: BTreeMap<SpaceId, (BTreeMap<AppName, Editions>, Allowance)>,
+    /// What nobody may ask the apps there for a while.
+    pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
     /// The node that last answered for each shard.
     leaders: BTreeMap<ShardId, NodeId>,
@@ -367,6 +369,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 mixes: BTreeSet::new(),
                 maps: BTreeMap::from([(SpaceId::DEFAULT, ShardMap::new())]),
                 apps: BTreeMap::new(),
+                pauses: BTreeMap::new(),
                 peers: entry,
                 leaders: BTreeMap::new(),
                 claimed: BTreeSet::new(),
@@ -1184,6 +1187,12 @@ impl<R: Reach, T: Time> Client<R, T> {
                 (id, (apps, registry.allowance(id)))
             })
             .collect();
+        let spaces = registry.spaces().map(|(_, space)| space.id());
+        let pauses = spaces.flat_map(|id| {
+            let of_apps = registry.pauses(id);
+            of_apps.map(move |(app, pauses)| ((id, app.clone()), pauses.clone()))
+        });
+        known.pauses = pauses.collect();
         for (_, space) in heard {
             if let Some(map) = registry.map(space.id()) {
                 drop(known.maps.insert(space.id(), map));
@@ -1895,6 +1904,11 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             .and_then(|(apps, allowance)| Some((apps.get(app)?.clone(), *allowance)));
         drop(known);
         installed
+    }
+
+    fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
+        let pauses = self.known.lock().pauses.get(&(space, app.clone())).cloned();
+        pauses.unwrap_or_default()
     }
 
     fn searchable(&self, space: SpaceId) -> Option<Searchable> {

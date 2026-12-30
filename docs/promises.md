@@ -132,6 +132,11 @@ below are covered so far.
 | Each may ask while some of the fuel is left. | Test: [`whoever_burned_the_fuel_waits_and_nobody_else`](../crates/access/http/src/asked/rates.rs) |
 | When none is left, the next message closes the connection with the code `1008`. | Test: [`a_websocket_ends_once_whoever_opened_it_has_no_fuel_left`](../crates/access/http/src/tests/limited.rs) |
 | What it burns to draw one again counts for whoever asked when it was due. | Test: [`whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it`](../crates/access/http/src/pages/tests.rs) |
+| Whoever asks for it is answered `503 Service Unavailable`, with `retry-after`, and the app does not run for it. | Test: [`nobody_may_ask_for_what_is_paused_until_then`](../crates/access/http/src/tests/limited.rs) |
+| A pause ends by itself. | Test: [`one_ends_by_itself_and_of_two_about_the_same_the_last_counts`](../crates/storage/src/command/install/limits/pauses.rs) |
+| What the app does by itself goes on:** its timers, what it called out for, and what other apps ask of it. | Test: [`what_is_paused_is_not_done_for_those_who_ask_until_then`](../crates/storage/src/command/kept/tests.rs) |
+| With one more, the one that would end first ends. | Test: [`with_one_too_many_the_one_that_would_end_first_ends`](../crates/storage/src/command/install/limits/pauses.rs) |
+| The app's history tells who paused it, and when | Test: [`a_pause_is_told_with_who_asked_for_it`](../crates/replication/bft/src/replica/rules/apps/versions/publishing/tests/chronicle.rs) |
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
@@ -141,13 +146,14 @@ below are covered so far.
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
 | with the values of the spans that it is in | Test: [`what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans`](../crates/procedures/wasm/src/tests/logs.rs) |
 | Saying something costs a call a unit of fuel for each byte. | Test: [`what_a_call_says_costs_it_fuel_for_each_byte`](../crates/procedures/wasm/src/tests/logs.rs) |
-| `oleaph logs` asks every node, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`only_a_controller_of_a_bft_space_reads_what_its_apps_logged`](../crates/node/tests/console/apps/logs.rs) |
+| `oleaph logs` asks every node, as a controller of the space | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs); Test: [`an_operator_reads_what_happened_to_the_node`](../crates/node/tests/console/apps/logs.rs) |
 | `--follow` goes on with what comes. | Test: [`what_comes_later_is_shown_once`](../crates/node/src/client/watch/said.rs) |
 | `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls. | Test: [`lines_are_found_by_level_and_text`](../crates/disk/logs/src/query.rs); Test: [`lines_of_json_are_found_by_their_fields`](../crates/disk/logs/src/query.rs) |
 | An answer over HTTP tells the number of its request in the header `oleaph-request` | Test: [`an_answer_tells_the_number_that_the_call_was_given`](../crates/access/http/src/tests/numbered.rs) |
 | `--request <number>` shows what was logged for it. | Test: [`a_controller_reads_what_an_app_logged_for_a_request`](../crates/node/tests/console/apps/logs.rs) |
 | in a `bft` space on every member: `on n1,n2,n3,n4` | Test: [`a_call_that_ran_on_several_nodes_is_shown_once`](../crates/node/src/client/watch/said.rs) |
 | A node keeps the logs of an app for 7 days | Test: [`files_too_old_are_removed_as_it_opens`](../crates/disk/logs/src/writer.rs) |
+| When less than 5% of the disk is free, the oldest go first. | Test: [`the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged`](../crates/disk/logs/src/files.rs); Test: [`a_disk_lacks_what_is_missing_until_a_twentieth_is_free`](../crates/node/src/chores/balance/fare.rs) |
 | A call that printed nothing and succeeded within a second leaves nothing. | Test: [`what_went_well_and_said_nothing_is_quiet`](../crates/disk/logs/src/entry.rs) |
 | The query of a URL is never kept | Test: [`a_request_leaves_its_path_without_its_query`](../crates/storage/tests/logged.rs) |
 | A call keeps its first and last 128 lines | Test: [`the_beginning_and_the_end_are_kept_of_many_lines`](../crates/disk/logs/src/lines.rs) |
@@ -294,6 +300,11 @@ below are covered so far.
 | `oleaph key` makes the secret, or reads the one that is there, and prints the public key | Test: [`key_prints_the_same_key_every_time`](../crates/node/tests/console.rs) |
 | Nodes also split shards on their own, once they grow too large (`--split-above`) | Test: [`a_node_splits_a_shard_that_outgrows_its_ceiling`](../crates/node/tests/console/nodes.rs) |
 | or too busy (`--split-busier`) | Test: [`a_shard_is_busy_enough_to_split_by_writes_or_by_reads`](../crates/node/src/args/tests.rs) |
+| a shard without a leader for 3 seconds | Test: [`what_passes_by_itself_is_not_told_and_what_lasts_is_told_once`](../crates/node/src/shown/noticing.rs) |
+| holds another state than its committee signed | Test: [`a_replica_that_goes_astray_is_told_of_at_once`](../crates/node/src/shown/noticing.rs) |
+| a disk with less than 10% free (an error with less than 5%), a write to the disk that takes a second | Test: [`a_disk_that_fills_up_is_told_of_until_there_is_room_to_spare`](../crates/node/src/shown/noticing.rs) |
+| a node that does not answer for 20 seconds, and a clock more than half a second apart from another node's. | Test: [`a_node_that_is_silent_or_whose_clock_goes_apart_is_told_of`](../crates/node/src/shown/noticing.rs) |
+| Each is told once, and once more when it is over. | Test: [`what_passes_by_itself_is_not_told_and_what_lasts_is_told_once`](../crates/node/src/shown/noticing.rs) |
 | `cannot vote yet` until the node has caught up. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
 | Once three do, the node takes in `s0` alone, and shards move to it on their own. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
 | The other nodes take its replicas over first, so every shard keeps three replicas throughout. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
@@ -308,7 +319,7 @@ below are covered so far.
 | Three of them vote, or five in a cluster of five nodes or more. | Test: [`the_meta_shard_keeps_three_or_five_voters_and_every_node`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately. | Test: [`the_one_that_holds_the_most_lets_some_go`](../crates/host/allowance/src/lib.rs) |
-| or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/space.rs) |
+| or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/chores/balance/space.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |
@@ -412,7 +423,7 @@ below are covered so far.
 | Only post-quantum keys are taken. | Test: [`a_key_that_a_quantum_computer_breaks_lets_nobody_in`](../crates/access/doors/postgres/src/pass/tests.rs) |
 | What was not granted fails with `42501`. | Test: [`a_reader_changes_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | Hidden tables and columns are missing from `pg_catalog` too. | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
-| Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_asked_for_only_where_nobody_else_reads_it`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| Passes are taken over TLS or from the same machine only. | Test: [`a_pass_is_taken_over_what_is_encrypted`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_looks_after_a_database_learns_of_those_who_were_not_let_in`](../crates/access/doors/postgres/src/serve/tests/guarded.rs); Test: [`who_shows_nobody_is_told_nothing`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | so a renewed one needs no restart | Test: [`a_certificate_is_renewed_as_it_runs`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
 | One that lost to another fails with `40001` | Test: [`of_two_transactions_that_meet_one_is_refused`](../crates/access/doors/postgres/src/serve/tests.rs) |
 | A `READ ONLY` transaction reads one moment, and does not fail because of other writes. | Test: [`a_transaction_that_only_reads_sees_one_moment`](../crates/access/doors/postgres/src/serve/tests.rs) |
@@ -493,9 +504,17 @@ below are covered so far.
 | Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
 | Each node tells 5,000 statements apart in an hour, and counts all others as `(others)`. | Test: [`those_past_the_room_are_counted_together_until_the_hour_ends`](../crates/disk/statements/src/statements.rs) |
 | SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on. | Test: [`a_slow_one_is_noted_without_its_values`](../crates/disk/statements/src/remarks.rs) |
+| A slow SQL or GQL statement tells how many rows, or nodes and edges, it read and by which indexes. | Test: [`what_a_statement_read_is_told_however_it_is_asked`](../crates/access/query/tests/queries/counted.rs) |
 | Those of the same statement for the same reason that follow within a minute show as one, with their number and the time of the longest. | Test: [`those_that_fail_alike_are_noted_together`](../crates/disk/statements/src/remarks.rs) |
 | It holds no value | Test: [`a_log_tells_why_without_what_the_client_gave`](../crates/access/doors/resp/src/refusal.rs) |
-| A statement that is misspelt is not shown here. | Test: [`what_is_slow_or_fails_is_in_the_logs_of_the_database`](../crates/disk/statements/src/statements.rs) |
+| A statement that is misspelt is not shown here. | Test: [`values_are_noted_while_somebody_asks_for_them`](../crates/disk/statements/src/statements.rs) |
+| A statement that waited a second or more for a lock of `pg_advisory_lock` or its like shows with the line `waited for a lock`. | Test: [`what_waited_for_a_lock_for_long_is_noted_and_not_counted`](../crates/disk/statements/src/statements.rs) |
+| `oleaph logs @database --request <number>` finds what was noted of it. | Test: [`a_statement_has_the_number_of_the_request_that_asks_it`](../crates/access/query/tests/queries/counted.rs) |
+| A PostgreSQL client that is not let in shows as `login`, with the address it came from. | Test: [`who_looks_after_a_database_learns_of_those_who_were_not_let_in`](../crates/access/doors/postgres/src/serve/tests/guarded.rs) |
+| a controller has every node keep them for up to an hour | Test: [`values_are_noted_for_a_while_of_the_space_it_was_asked_for`](../crates/disk/statements/src/revealed.rs) |
+| A Redis command shows with its arguments, but `AUTH` and `HELLO` never do. | Test: [`commands_are_told_with_their_values_where_somebody_asked_for_them`](../crates/access/doors/resp/src/serve/tests.rs) |
+| `--values off` ends it at once. | Test: [`values_are_noted_while_somebody_asks_for_them`](../crates/disk/statements/src/statements.rs) |
+| The logs show who asked for it, and when, as `setting`. | Test: [`values_are_noted_while_somebody_asks_for_them`](../crates/disk/statements/src/statements.rs) |
 | What someone may not see is answered as if it did not exist | Test: [`what_is_hidden_is_as_if_it_were_gone`](../crates/access/gql/tests/queries/made_up/viewed.rs); Test: [`one_is_answered_as_if_there_were_what_they_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | A node is seen by anyone who may see one of its labels, and shows only those labels. | Test: [`a_vertex_shows_only_the_labels_that_are_seen`](../crates/access/gql/tests/queries/made_up/viewed.rs) |
 | An edge is seen when its label and both of its ends are. | Test: [`an_edge_is_seen_with_both_of_its_ends`](../crates/access/gql/tests/queries/made_up/viewed.rs) |

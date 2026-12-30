@@ -1328,6 +1328,15 @@ fn a_replica_tells_how_an_app_it_installed_meets_the_web() {
         Reply::Face(digest, met),
         "and how many nodes answer its reads"
     );
+    let pause = Install::Pause {
+        app: crate::fixture::shop(),
+        pausing: "paused:/login@9".parse().unwrap(),
+    };
+    let _paused = handler.apply(Command::Install(pause));
+    let paused = Faced::new(Face::Handler, Bodies::DEFAULT)
+        .read_by(Reads::OneNode)
+        .paused("/login@9".parse().unwrap());
+    assert_eq!(faced(&handler), Reply::Face(digest, paused));
 }
 
 #[test]

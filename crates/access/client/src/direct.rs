@@ -820,11 +820,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             && let Some(shard) = self.one_shard(space, batch.ops().iter().map(KvOp::key))?
             && let Some(write) = self.shards.fast(shard)
         {
-            // Given up on unless it ends otherwise, as when the caller
-            // drops it.
-            let mut finishing = Finishing::new(self.shards, shard, write, &batch);
-            let sent = finishing.send().await;
-            match self.settle(shard, &finishing, sent).await {
+            let finishing = Finishing::new(self.shards, shard, write);
+            let sent = finishing.send(&batch).await;
+            match self.settle((shard, &finishing), &batch, sent).await {
                 // It changed nothing, and the shard never holds its keys
                 // again: it may go as any write now. Whether the shard
                 // took the writes it names as given up on is not told.
@@ -843,8 +841,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
-        shard: ShardId,
-        write: &Finishing<'_, S>,
+        (shard, write): (ShardId, &Finishing<'_, S>),
+        batch: &WriteBatch,
         mut sent: Sent,
     ) -> Result<Settled, Error> {
         let mut pauses = pauses();
@@ -871,7 +869,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = write.settle().await;
+            sent = write.settle(batch).await;
         }
     }
 
@@ -1466,6 +1464,10 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let body = oleaph_storage::module(release.digest());
             Ok(oleaph_storage::Kept::installed(body, allowance, release))
         };
+        let barred = self.shards.paused(space, app);
+        if let Some(until) = call.paused(&barred, self.shards.now()) {
+            return Err(Error::Refused(Abort::Paused(until)));
+        }
         let mut settling = self.shards.settling(None);
         let mut pauses = pauses();
         loop {
@@ -1749,9 +1751,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if write.given_up() == &GivenUp::default() {
             return Ok(());
         }
-        let empty = WriteBatch::new();
-        let mut finishing = Finishing::new(self.shards, shard, write, &empty);
-        match finishing.settle().await {
+        let finishing = Finishing::new(self.shards, shard, write);
+        match finishing.settle(&WriteBatch::new()).await {
             Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
                 finishing.applied();
                 Ok(())

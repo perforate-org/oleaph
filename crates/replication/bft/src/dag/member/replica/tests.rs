@@ -1891,6 +1891,7 @@ mod rollouts;
 mod sharing;
 mod split;
 mod stolen;
+mod strays;
 
 #[test]
 fn a_shard_that_rests_lets_keys_go_from_its_nodes_memory() {

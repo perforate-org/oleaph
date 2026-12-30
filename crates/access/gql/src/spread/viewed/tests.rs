@@ -30,6 +30,7 @@ use crate::run::Broken;
 use crate::run::fault::Fault;
 use crate::run::graph::{Counted, Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::spread::apart::Apart;
+use crate::spread::tallied::Tallied;
 
 #[test]
 fn a_vertex_is_hidden_unless_it_is_known_to_be_seen() {
@@ -496,10 +497,12 @@ fn a_part_lists_no_index_and_says_not_to_go_by_it() {
 }
 
 #[test]
-fn what_is_seen_of_a_part_has_the_partitions_of_the_part() {
+fn what_is_seen_or_counted_of_a_part_has_the_partitions_of_the_part() {
     let visible = Catalog::default().visible(&Allowed::default());
     let corner = Corner::default();
     let known = Known::new(Mark::default(), Layouts::default());
     let viewed = Viewed::part(&visible, &known, &corner);
     assert_eq!([1, 2].map(|vgp| viewed.has(Vgp::new(vgp))), [true, false]);
+    let tallied = Tallied::new(&corner);
+    assert_eq!([1, 2].map(|vgp| tallied.has(Vgp::new(vgp))), [true, false]);
 }

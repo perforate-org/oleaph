@@ -75,6 +75,10 @@ export const box: IconNode = [
   ["path", { d: "M12 22V12" }]
 ];
 
+export const pulse: IconNode = [
+  ["path", { d: "M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" }]
+];
+
 export const branch: IconNode = [
   ["path", { d: "M6 3v12" }],
   ["circle", { cx: "18", cy: "6", r: "3" }],

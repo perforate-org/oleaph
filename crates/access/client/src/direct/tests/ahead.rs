@@ -13,7 +13,7 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
     Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
-    Prepare, Primary, Scribe, Span, TxnId, Version, WriteBatch,
+    Pauses, Prepare, Primary, Scribe, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -51,6 +51,8 @@ struct Pair {
     /// client paused that often.
     ending: Mutex<Option<(usize, Command)>>,
     pauses: Mutex<usize>,
+    /// What the client knows that nobody may ask the app.
+    paused: Pauses,
 }
 
 impl Pair {
@@ -93,6 +95,7 @@ impl Pair {
             next: Mutex::new(0),
             ending: Mutex::new(None),
             pauses: Mutex::new(0),
+            paused: Pauses::NONE,
         }
     }
 
@@ -171,6 +174,10 @@ impl Shards for Pair {
                 Allowance::DEFAULT,
             )
         })
+    }
+
+    fn paused(&self, _space: SpaceId, _app: &AppName) -> Pauses {
+        self.paused.clone()
     }
 
     fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
@@ -751,4 +758,16 @@ fn a_transaction_scans_a_span_that_crosses_shards() {
         scanned,
         wanted.map(|(key, value)| (key.into(), value.into()))
     );
+}
+
+#[test]
+fn a_paused_app_runs_no_call_across_shards() {
+    let mut pair = Pair::halved(HALF, Assurance::Cft);
+    let until = Deadline::from_millis(NOW + 1);
+    pair.paused = format!("POST+/later@{}", NOW + 1).parse().unwrap();
+    let refused = Err(Error::Refused(Abort::Paused(until)));
+    assert_eq!(pair.run("later", &["b", "z"]), refused);
+    assert_eq!(pair.awaiting(), [0, 0]);
+    pair.paused = format!("POST+/other@{}", NOW + 1).parse().unwrap();
+    assert_eq!(pair.run("later", &["b", "z"]), Ok(replied("ok")));
 }

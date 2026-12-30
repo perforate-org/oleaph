@@ -11,13 +11,18 @@ export interface Version {
   readonly put: Change | null;
 }
 
+/** Whether `change` put its version somewhere, rather than let nobody ask the app for a while. */
+function puts({ change }: Change): boolean {
+  return !/^(paused|unpaused|pauses):/.test(change);
+}
+
 /** The versions of `app`: the live one, the one on its way, those to try, and those before it. */
 export function versionsOf(app: App): readonly Version[] {
   const each = (ids: readonly string[], standing: Version["standing"]) =>
     ids.map((id): Version => ({
       id,
       standing,
-      put: app.history.findLast(({ version, change }) => version === id && change !== "switched") ?? null,
+      put: app.history.findLast((of) => of.version === id && of.change !== "switched" && puts(of)) ?? null,
     }));
   return [
     ...each(app.live === null ? [] : [app.live], "live"),
@@ -140,6 +145,13 @@ const DONE: { readonly [change in Change["change"]]?: string } = {
 
 /** What `change` did, in words. */
 export function done({ change }: Change): string {
+  const [, what, asked = "", until] = /^(paused|unpaused|pauses):([^@]*)(?:@(\d+))?$/.exec(change) ?? [];
+  if (what === "paused") {
+    return `Paused ${asked.replace("+", " ")} until ${dated(Number(until))}`;
+  }
+  if (what !== undefined) {
+    return what === "unpaused" ? `Unpaused ${asked.replace("+", " ")}` : "Unpaused";
+  }
   return DONE[change] ?? `Rolled out to ${change}`;
 }
 
@@ -166,7 +178,7 @@ export function listed(apps: Apps): readonly Named[] {
     .map(([name, app]) => ({
       name,
       app,
-      since: app.history.find(({ version, change }) => version === app.live && change !== "tried") ?? null,
+      since: app.history.find((of) => of.version === app.live && of.change !== "tried" && puts(of)) ?? null,
     }))
     .sort((one, other) => one.name.localeCompare(other.name, "en", { numeric: true }));
 }

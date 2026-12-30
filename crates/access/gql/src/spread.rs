@@ -10,6 +10,7 @@ pub(crate) mod fragment;
 pub(crate) mod list;
 pub(crate) mod question;
 pub(crate) mod shown;
+pub(crate) mod tallied;
 pub(crate) mod viewed;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +35,7 @@ use crate::spread::carried::{Carried, Placed, Standing};
 use crate::spread::fragment::{Fragment, advance};
 use crate::spread::list::Place;
 use crate::spread::question::Question;
+use crate::spread::tallied::Tallied;
 use crate::spread::viewed::Viewed;
 
 /// A graph in parts, each of which can carry out part of a query.
@@ -75,6 +77,21 @@ impl<G: Parted> Parted for Viewed<'_, G> {
         }
         let question = question.seen_as(self.visible().clone());
         self.whole().answer(question).await
+    }
+}
+
+impl<G: Parted> Parted for Tallied<'_, G> {
+    /// Each part counts what it reads.
+    async fn carry(&self, fragment: Fragment) -> Result<Carried, G::Error> {
+        let carried = self.whole().carry(fragment).await?;
+        self.add(carried.read());
+        Ok(carried)
+    }
+
+    async fn answer(&self, question: Question) -> Result<Option<Carried>, G::Error> {
+        let answer = self.whole().answer(question).await?;
+        self.add(answer.as_ref().map_or(0, Carried::read));
+        Ok(answer)
     }
 }
 

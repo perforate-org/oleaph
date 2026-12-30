@@ -38,43 +38,30 @@ pub(super) enum Sent {
 }
 
 /// A write on the fast path under way, which tells the shards how it
-/// ended once it is dropped: that the client gave up on it, unless it
-/// heard otherwise.
+/// ended once it is dropped: it is given up on unless it applied, as when
+/// the caller drops it.
 pub(super) struct Finishing<'a, S: Shards> {
     shards: &'a S,
     shard: ShardId,
     write: Witnesses,
-    batch: &'a WriteBatch,
     end: Ended,
 }
 
 impl<'a, S: Shards> Finishing<'a, S> {
-    /// `write` of `batch` on `shard`.
-    pub(super) const fn new(
-        shards: &'a S,
-        shard: ShardId,
-        write: Witnesses,
-        batch: &'a WriteBatch,
-    ) -> Self {
+    /// `write`, on its way to `shard`, one of `shards`.
+    pub(super) const fn new(shards: &'a S, shard: ShardId, write: Witnesses) -> Self {
         Self {
             shards,
             shard,
             write,
-            batch,
             end: Ended::GaveUp,
         }
     }
 
-    /// Sends the write to its shard's leader and, as a witness, to
+    /// Sends it, of `batch`, to the shard's leader and, as a witness, to
     /// each of its replicas, and counts what they answer.
-    pub(super) async fn send(&self) -> Sent {
-        let Self {
-            shards,
-            shard,
-            ref write,
-            batch,
-            ..
-        } = *self;
+    pub(super) async fn send(&self, batch: &WriteBatch) -> Sent {
+        let (shards, shard, write) = (self.shards, self.shard, &self.write);
         let id = write.id();
         let accept = Call::Accept {
             id,
@@ -127,23 +114,21 @@ impl<'a, S: Shards> Finishing<'a, S> {
         Sent::Unsure
     }
 
-    /// Asks the shard's leader to append the write again, and to answer
-    /// once it applied it.
-    pub(super) async fn settle(&self) -> Sent {
+    /// Asks the shard's leader to append it, of `batch`, again, and to
+    /// answer once it applied it.
+    pub(super) async fn settle(&self, batch: &WriteBatch) -> Sent {
+        let (shards, shard, write) = (self.shards, self.shard, &self.write);
         let call = Call::Accept {
-            id: self.write.id(),
-            given_up: self.write.given_up().clone(),
-            batch: self.batch.clone(),
+            id: write.id(),
+            given_up: write.given_up().clone(),
+            batch: batch.clone(),
             wait: Wait::Applied,
         };
-        self.shards
-            .call(self.shard, call)
-            .await
-            .map_or(Sent::Unsure, settled)
+        shards.call(shard, call).await.map_or(Sent::Unsure, settled)
     }
 
-    /// Notes that the write applied.
-    pub(super) const fn applied(&mut self) {
+    /// Tells the shards that it applied.
+    pub(super) fn applied(mut self) {
         self.end = Ended::Applied;
     }
 }
