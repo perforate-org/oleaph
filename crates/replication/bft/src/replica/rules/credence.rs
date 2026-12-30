@@ -1,13 +1,18 @@
 //! Whom a shard believes about who made a call.
 
+use std::borrow::Cow;
+
 use oleaph_crypto::{Principal, Trust};
 use oleaph_shard::Shard;
-use oleaph_storage::{Call, Caller, Deadline, Face, FieldedState, Forged, Kept, Language, face};
+use oleaph_storage::{
+    Call, Caller, DaemonName, Deadline, Face, FieldedState, Forged, Kept, Language, face,
+};
 use oleaph_web::{Unproven, vouched};
 
 use super::Disallowed;
 use super::apps::Apps;
 use super::calls::NOT_LET_IN;
+use super::shared::Tenant;
 use crate::order::Asked;
 
 /// What a shard checks its callers with, the same on every replica: whose
@@ -19,8 +24,8 @@ use crate::order::Asked;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Credence<'ledger> {
     trust: &'ledger Trust,
-    /// The space's name, if the shard's charter gives it one: a shard
-    /// that has none takes no signed request.
+    /// The name of the space the shard is of, if its charter gives it one: a
+    /// shard that has none takes no signed request to an app of its own.
     name: Option<&'ledger str>,
     /// The shard, and what it owes the handlers of its apps.
     owing: Option<(&'ledger Shard, &'ledger Apps)>,
@@ -83,7 +88,7 @@ impl<'ledger> Credence<'ledger> {
     ) -> Result<(), Disallowed> {
         match call.by_daemon() {
             Some(daemon) if call.proof().is_none() => {
-                if kv.outsiders().principal(daemon) == Some(sender) {
+                if let_in(kv, call, daemon) == Some(sender) {
                     Ok(())
                 } else {
                     Err(Disallowed::new(NOT_LET_IN))
@@ -108,13 +113,16 @@ impl<'ledger> Credence<'ledger> {
             let not_its = "a writer may not deliver a message or an answer";
             return owed.then_some(()).ok_or_else(|| Disallowed::new(not_its));
         }
-        let name = self
-            .name
-            .ok_or_else(|| Disallowed::new("the shard's space has no name to sign for"))?;
-        let (to, when) = ((name, met(kv, call)), (now, self.trust));
+        // One of those that share the shard goes by a name of its own.
+        let of_area = |area| Tenant::placed(area).and_then(|tenant| tenant.named(kv));
+        let name = call
+            .place()
+            .map_or_else(|| self.name.map(Cow::Borrowed), of_area);
+        let name = name.ok_or_else(|| Disallowed::new("the space has no name to sign for"))?;
+        let (to, when) = ((&*name, met(kv, call)), (now, self.trust));
         let by_user = match call.by_daemon() {
             Some(daemon) => {
-                let principal = kv.outsiders().principal(daemon);
+                let principal = let_in(kv, call, daemon);
                 let principal = principal.ok_or_else(|| Disallowed::new(NOT_LET_IN))?;
                 // Its request says who signed it, not what a space calls them.
                 let signers = call.clone().by(Caller::Principal(principal));
@@ -131,9 +139,19 @@ impl<'ledger> Credence<'ledger> {
     }
 }
 
+/// Who `daemon`, which `call` says it is by, signs as, if the space whose app
+/// it calls lets it in. Those that share a shard let none in yet, whichever
+/// the shard itself does.
+fn let_in(kv: &FieldedState, call: &Call, daemon: &DaemonName) -> Option<Principal> {
+    match call.place() {
+        Some(_) => None,
+        None => kv.outsiders().principal(daemon),
+    }
+}
+
 /// How the app `call` runs in `kv` meets the web.
 fn met(kv: &FieldedState, call: &Call) -> Face {
-    let kept = kv.resolve(call).ok();
+    let kept = kv.resolve(call).ok().and_then(Result::ok);
     match kept.as_ref().and_then(Kept::running) {
         Some(body) => face(Language::Wasm, body),
         // A call that cannot run is taken for what it says it is: it comes

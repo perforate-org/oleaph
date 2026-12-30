@@ -11,6 +11,7 @@
 //!
 //! `specs/mailbox` models this.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
@@ -209,6 +210,11 @@ impl Mail {
     /// Whom the daemon that it is for signs as, if `daemons` lets it in.
     pub(crate) fn addressee(&self, daemons: &Daemons) -> Option<Principal> {
         daemons.principal(&self.daemon)
+    }
+
+    /// The daemons whose programs answer `mails`, each once.
+    pub(crate) fn addressees<'mail>(mails: &[&'mail Self]) -> BTreeSet<&'mail DaemonName> {
+        mails.iter().map(|mail| &mail.daemon).collect()
     }
 
     /// The daemon whose program answers it.

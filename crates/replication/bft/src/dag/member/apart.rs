@@ -62,9 +62,14 @@ pub(super) trait Audience: fmt::Debug + Send + Sync {
     /// the height ran.
     fn part(&self, parted: &Parted);
 
-    /// A height ran the commands `ran`, and left what `holding` holds.
-    fn hear(&self, holding: &Holding, ran: &[Ran]);
+    /// A height ran the commands `ran`, which nobody learned of yet. It sets
+    /// apart whoever waits for those: they hear of it once the consensus
+    /// learned of the height, whoever that has hear no more.
+    fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a>;
 }
+
+/// Tells whoever hears of a height, by what the ledger holds now.
+pub(super) type Telling<'a> = Box<dyn FnOnce(&Holding) + 'a>;
 
 /// Nobody hears of any.
 #[derive(Debug)]
@@ -73,7 +78,9 @@ pub(super) struct Nobody;
 impl Audience for Nobody {
     fn part(&self, _parted: &Parted) {}
 
-    fn hear(&self, _holding: &Holding, _ran: &[Ran]) {}
+    fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
+        Box::new(|_holding| ())
+    }
 }
 
 /// When a member applies the heights its consensus commits.
@@ -334,7 +341,7 @@ impl Stage {
     fn run(&self, due: Due) -> io::Result<Executed> {
         let executed = self.apply(due)?;
         let ran = Settling::ran(executed.settling());
-        self.audience.hear(&self.holding, ran);
+        self.audience.gather(ran)(&self.holding);
         Ok(executed)
     }
 
@@ -496,13 +503,12 @@ fn work(
         room.give(size);
         let settling = executed.as_ref().ok().map(Executed::settling);
         let ran = settling.map(Settling::all_ran);
+        let telling = ran.as_deref().map(|each| stage.audience.gather(each));
         // The consensus can learn of a height by when anyone hears of it.
         let heard = tell.send(executed).is_ok();
-        if let Some(ran) = &ran {
-            stage.audience.hear(&stage.holding, ran);
-        }
+        let is_run = telling.map(|tells| tells(&stage.holding)).is_some();
         call();
-        if ran.is_none() || !heard {
+        if !(is_run && heard) {
             return;
         }
     }

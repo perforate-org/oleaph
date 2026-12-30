@@ -3427,6 +3427,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-data",
  "oleaph-graph",
+ "oleaph-paths",
  "proptest",
  "serde",
  "serde_json",
@@ -3923,6 +3924,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-paths"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-pieces"
 version = "0.0.1"
 dependencies = [
@@ -3976,6 +3985,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-paths",
  "proptest",
  "serde_json",
  "thiserror",
@@ -4133,6 +4143,7 @@ dependencies = [
  "oleaph-join",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-paths",
  "oleaph-query",
  "oleaph-raft",
  "oleaph-shard",

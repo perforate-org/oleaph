@@ -5,28 +5,20 @@
 //! of them. A half that splits off takes the mails of its keys along, with
 //! the numbers they have, and begins a line of its own with the next.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 
-use self::awaited::{Awaited, Load};
 use crate::across::Deadline;
 use crate::command::call::Call;
 use crate::command::install::DaemonName;
-use crate::command::outcall::mail::MailId;
+use crate::command::outcall::awaited::Awaited;
+use crate::command::outcall::mail::{Mail, MailId};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
 use crate::span::Span;
 use crate::version::Version;
-
-mod awaited;
-
-/// How many mails to daemons a shard keeps before it takes no more.
-const MOST_MAILS: usize = 10_000;
-
-/// How many bytes of them it keeps before it takes no more.
-const MOST_BYTES: usize = 64 << 20;
 
 /// How many daemons a shard's apps may send mails to.
 const MOST_DAEMONS: usize = 10_000;
@@ -50,21 +42,14 @@ impl Outbox {
         &self,
         outcalls: impl IntoIterator<Item = &'sent Outcall>,
     ) -> Result<(), Abort> {
-        let (mut new, mut daemons) = (Load::default(), BTreeSet::new());
-        for (outcall, mail) in outcalls
-            .into_iter()
-            .filter_map(|outcall| Some((outcall, outcall.mail()?)))
-        {
-            new = new.with(Load::of(outcall));
-            if !self.daemons.contains_key(mail.daemon()) {
-                let _new = daemons.insert(mail.daemon());
-            }
+        let mails: Vec<&Mail> = outcalls.into_iter().filter_map(Outcall::mail).collect();
+        if mails.is_empty() {
+            return Ok(());
         }
-        let most = Load::new(MOST_MAILS, MOST_BYTES);
-        let daemons = self.daemons.len().saturating_add(daemons.len());
-        if new.is_empty()
-            || (self.awaited.load().with(new).is_within(most) && daemons <= MOST_DAEMONS)
-        {
+        let to = Mail::addressees(&mails);
+        let new = to.iter().filter(|to| !self.daemons.contains_key(**to));
+        let daemons = self.daemons.len().saturating_add(new.count());
+        if self.awaited.has_room(&mails) && daemons <= MOST_DAEMONS {
             Ok(())
         } else {
             Err(Abort::Overposted)
@@ -220,8 +205,9 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{MOST_BYTES, MOST_DAEMONS, MOST_MAILS, Outbox};
+    use super::{MOST_DAEMONS, Outbox};
     use crate::across::Deadline;
+    use crate::command::outcall::awaited::{MOST_BYTES, MOST_MAILS};
     use crate::command::outcall::mail::{LIFE, Mail, MailId};
     use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
     use crate::outcome::Abort;

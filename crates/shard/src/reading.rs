@@ -175,7 +175,7 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let sees = |version| view.sees(Version::new(version));
-        Ok(self.past.read(self.graph, read, (view.at().get(), sees)))
+        Ok(self.past.read(self.graph, read, &(view.at().get(), sees)))
     }
 
     /// Runs each of `reads` in the graph as of `moment`, as
@@ -196,7 +196,7 @@ impl<'s, M> Reading<'s, M> {
         let sees = |version| view.sees(Version::new(version));
         Ok(self
             .past
-            .read_each(self.graph, reads, (view.at().get(), sees)))
+            .read_each(self.graph, reads, &(view.at().get(), sees)))
     }
 
     /// Where the edges of `label` lead in `direction` from each of `vertices`
@@ -219,7 +219,7 @@ impl<'s, M> Reading<'s, M> {
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
         Ok(self
             .past
-            .fans(self.graph, vertices, (label, direction), seen))
+            .fans(self.graph, vertices, (label, direction), &seen))
     }
 
     /// How many edges of `label` went in `direction` from each of `vertices` as
@@ -241,7 +241,7 @@ impl<'s, M> Reading<'s, M> {
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
         Ok(self
             .past
-            .degrees(self.graph, vertices, (label, direction), seen))
+            .degrees(self.graph, vertices, (label, direction), &seen))
     }
 
     /// Whether each of `vertices` was there and carried `label` as of
@@ -261,7 +261,7 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
-        Ok(self.past.carry(self.graph, vertices, label, seen))
+        Ok(self.past.carry(self.graph, vertices, label, &seen))
     }
 
     /// The vertices `common` finds in the graph as of `moment`, as
@@ -281,7 +281,7 @@ impl<'s, M> Reading<'s, M> {
     {
         let view = self.graph_view(moment)?;
         let seen = (view.at().get(), |version| view.sees(Version::new(version)));
-        Ok(self.past.common(self.graph, common, seen))
+        Ok(self.past.common(self.graph, common, &seen))
     }
 
     /// The vertices `roster` finds in the graph as of `moment`, as

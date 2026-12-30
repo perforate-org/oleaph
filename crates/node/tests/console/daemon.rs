@@ -4,9 +4,10 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::channel;
 
 use super::apps::{GUEST, committee_of_one, http, http_until, on_ledger, peer_of};
-use super::{Console, OLEAPH, ask_for, key_of, once};
+use super::{ANSWER_TIMEOUT, Console, OLEAPH, ask_for, key_of, once};
 
 /// Shows how many of its variables hold the token, and what Node.js would
 /// load and where it finds a Redis server, then lives on.
@@ -108,15 +109,19 @@ impl Clerk {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut said = BufReader::new(runner.stderr.take().unwrap()).lines();
+        let said = BufReader::new(runner.stderr.take().unwrap()).lines();
         let clerk = Self(runner);
-        let mut lines = said.by_ref().map(Result::unwrap);
+        let (tells, told) = channel();
+        // It goes on to say things, which are to go somewhere.
+        let _reading = std::thread::spawn(move || {
+            said.map_while(Result::ok)
+                .for_each(|line| drop(tells.send(line)));
+        });
+        let mut lines = std::iter::repeat_with(|| told.recv_timeout(ANSWER_TIMEOUT).unwrap());
         let principal = lines.find_map(|line| {
             let principal = line.strip_prefix("clerk signs as ")?;
             Some(principal.to_owned())
         });
-        // It goes on to say things, which are to go somewhere.
-        let _reading = std::thread::spawn(move || said.for_each(drop));
         (clerk, principal.unwrap())
     }
 }

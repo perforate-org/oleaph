@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::NodeLabel;
 use oleaph_data::{PropertyId, Record};
-use oleaph_graph::GlobalVertexId;
+use oleaph_graph::{EdgeValue, GlobalVertexId};
 
 use crate::row::element::{Edge, Owner};
 
@@ -33,6 +33,8 @@ pub(crate) enum Deed {
         record: Record,
         /// What of that is there by default.
         presets: BTreeSet<PropertyId>,
+        /// What it carries for the program that numbered its label.
+        value: Option<EdgeValue>,
     },
     /// It wrote something of vertices and edges, all at once.
     Rewrite(Vec<(Owner, Asked)>),

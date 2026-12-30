@@ -32,11 +32,12 @@
 //! assert_eq!(Tenant::split(&shop.record()), None);
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Bound;
 
-use oleaph_storage::{Command, End, Prefix, Span, Spans};
+use oleaph_storage::{Command, End, FieldedState, Prefix, Span, Spans};
 
 use super::Reaps;
 
@@ -62,6 +63,10 @@ const NUMBER: usize = 8;
 
 /// Follows the number in the key of the tenant's record: below [`OWN`].
 const RECORD: u8 = 0x00;
+
+/// Follows [`RECORD`] in the key of what the tenant goes by, which so lies
+/// before every one of its own.
+const NAME: u8 = 0x00;
 
 /// Follows the number in every key of the tenant's own.
 const OWN: u8 = 0x01;
@@ -98,6 +103,21 @@ impl Tenant {
         self.start(RECORD)
     }
 
+    /// The key of what it goes by, which the shard keeps: whoever signs a
+    /// request to an app of it signs it for that.
+    #[must_use]
+    pub fn name(self) -> Vec<u8> {
+        [self.record(), vec![NAME]].concat()
+    }
+
+    /// What it goes by, as `kv` says, if that can be read.
+    pub(in crate::replica::rules) fn named(self, kv: &FieldedState) -> Option<Cow<'_, str>> {
+        Some(match kv.get(&self.name()).ok()?? {
+            Cow::Borrowed(name) => Cow::Borrowed(str::from_utf8(name).ok()?),
+            Cow::Owned(name) => Cow::Owned(String::from_utf8(name).ok()?),
+        })
+    }
+
     /// The key past all of its own, which the shard keeps.
     #[must_use]
     pub fn fence(self) -> Vec<u8> {
@@ -132,6 +152,14 @@ impl Tenant {
     #[must_use]
     pub fn prefix(self) -> Prefix {
         Prefix::new(self.start(OWN))
+    }
+
+    /// The tenant whose [`Tenant::prefix`] `area` is.
+    #[must_use]
+    pub fn placed(area: &Prefix) -> Option<Self> {
+        let first = area.key(&[]);
+        let (tenant, own) = Self::split(&first)?;
+        own.is_empty().then_some(tenant)
     }
 
     /// The keys of its own, as the shard holds them: neither its record nor
@@ -187,11 +215,12 @@ impl Tenant {
         Some(Self(u64::from_le_bytes(number)))
     }
 
-    /// The tenant whose own keys `command` reads and writes, and no others:
-    /// `None` when it reaches past them, or is none a tenant may give.
+    /// The tenant whose own keys `command` reads and writes, and no others, or
+    /// whose apps it calls or changes: `None` when it reaches past them, or is
+    /// none a tenant may give.
     ///
-    /// Only writes, transactions and scripts are: an app, a graph partition
-    /// and a transaction across shards belong to the whole shard.
+    /// An app of the shard's own, a graph partition and a transaction across
+    /// shards belong to the whole shard.
     #[must_use]
     pub fn of(command: &Command) -> Option<Self> {
         match command {
@@ -200,12 +229,19 @@ impl Tenant {
                 Self::holding(transaction.first_key()?, |own| transaction.fits(own))
             }
             Command::Script(script) => Self::holding(script.keys().next()?, |own| script.fits(own)),
+            Command::Install(_) => Self::placed(command.place()?),
+            Command::Call(call) => {
+                let tenant = Self::placed(call.place()?)?;
+                let own = tenant.keys();
+                let mut spans = call.spans();
+                let fits =
+                    |span: Span| own.holds(Bound::Included(span.start()), span.end().bound());
+                spans.all(fits).then_some(tenant)
+            }
             Command::Prepare(_)
             | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
-            | Command::Call(_)
-            | Command::Install(_)
             | Command::Outcalled(_)
             | Command::Mailed(_)
             | Command::Graph(_)
@@ -350,7 +386,7 @@ mod tests {
             let primary = Primary::new(SpaceId::DEFAULT, "a");
             let whole = Whole::new(TxnId::new(1), primary, Deadline::from_millis(9), part);
             // As one that shares a shard would send it, its keys as they are.
-            Prefix::new("").command(Command::Whole(whole.unwrap().unwrap()))
+            Command::Whole(whole.unwrap().unwrap()).under(&Prefix::new(""))
         };
         let of = |keys: &[Vec<u8>]| Tenant::of(&read(keys).unwrap());
         assert_eq!(of(&[SHOP.key(b"a"), SHOP.key(b"b")]), Some(SHOP));

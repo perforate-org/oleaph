@@ -39,7 +39,7 @@ use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle
 #[cfg(feature = "bft")]
 use self::signs::{Signs, proposed};
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Homes};
+use self::tenant::{Home, Homes, Sight};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
@@ -1585,6 +1585,15 @@ impl<R: Reach, T: Time> Client<R, T> {
             .flatten()
     }
 
+    /// Where the space is that this client routes by `own`, and whether it lets
+    /// this client read; `None` when `own` is no shard of only this client's.
+    #[cfg(feature = "bft")]
+    fn housed(&self, own: ShardId) -> Option<(Home, Sight)> {
+        let known = self.known.lock();
+        let home = known.homes.of(own)?;
+        Some((home, known.homes.sight(own)))
+    }
+
     /// The Byzantine fault tolerant shard `shard`, as the client knows it, by
     /// the committee it believes there. One of no space's own, as a
     /// directory's, is founded as one of the default space.
@@ -1760,13 +1769,11 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             .told(|on, changed| on == shard && changed.meets_any(&call))
             .await;
         #[cfg(feature = "bft")]
-        let home = self.known.lock().homes.of(shard);
-        #[cfg(feature = "bft")]
-        if let Some(home) = home {
+        if let Some((home, sight)) = self.housed(shard) {
             // Its state would weigh on every call, of any shard.
             let ask = |asked| self.call_held(home.shard(), asked);
             let own = self.mapped(shard)?;
-            return Box::pin(self.lodging().call((own, home), call, ask)).await;
+            return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
         }
         self.call_held(shard, call).await
     }
@@ -1808,6 +1815,8 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
     /// as the newest. Nor when this client saw a later version since.
     #[cfg(feature = "bft")]
     async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
+        let (own, home) = (shard, self.known.lock().homes.of(shard));
+        let shard = home.map_or(shard, Home::shard);
         let (id, peer) = self.keeper(shard, self.beside?)?;
         // What it showed for one read stands for those that follow, for as
         // long as it would do for them.
@@ -1828,7 +1837,14 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         let Reply::Begun { shard: held, at } = newest else {
             return None;
         };
-        (at >= self.provers.lock().floor(shard)).then_some((held, at))
+        if at < self.provers.lock().floor(shard) {
+            return None;
+        }
+        let held = match home {
+            Some(_) => self.mapped(own)?,
+            None => held,
+        };
+        Some((held, at))
     }
 
     fn finished(&self, write: &Witnesses, end: Ended) {
@@ -1837,13 +1853,25 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
         #[cfg(feature = "bft")]
-        if let Some(committee) = self.committee(shard) {
-            return Some(committee);
+        {
+            let home = self.known.lock().homes.of(shard);
+            if let Some(committee) = self.committee(home.map_or(shard, Home::shard)) {
+                return Some(committee);
+            }
         }
         self.known.lock().placed.get(&shard).cloned()
     }
 
     async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
+        #[cfg(feature = "bft")]
+        if let Request::Shard(shard, call) = &request
+            && let Some((home, _)) = self.housed(*shard)
+        {
+            let (id, peer) = self.keeper(home.shard(), node)?;
+            let asked = Request::Shard(home.shard(), home.ask(call.clone())?);
+            let reply = self.ask_member(id, peer, &asked).await?;
+            return Some(home.tell(reply));
+        }
         let (id, peer) = match &request {
             Request::Shard(shard, _) => self.keeper(*shard, node)?,
             Request::Map | Request::Judge(_) | Request::Share(..) => self.reached(node)?,

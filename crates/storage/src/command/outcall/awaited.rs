@@ -2,13 +2,19 @@
 
 use oleaph_cow::Sharing;
 
-use crate::command::outcall::mail::MailId;
-use crate::command::outcall::{Outcall, OutcallId, Sent};
+use crate::command::outcall::mail::{Mail, MailId};
+use crate::command::outcall::{OutcallId, Sent};
+
+/// How many mails to daemons a shard keeps before it takes no more.
+pub(crate) const MOST_MAILS: usize = 10_000;
+
+/// How many bytes of them it keeps before it takes no more.
+pub(crate) const MOST_BYTES: usize = 64 << 20;
 
 /// Outcalls in the order they were asked for, and the mails among them by
 /// their numbers. A copy of the shard shares them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Awaited {
+pub(crate) struct Awaited {
     sent: Sharing<OutcallId, Sent>,
     /// Where each mail is, which keeps its number wherever it goes.
     mails: Sharing<MailId, OutcallId>,
@@ -17,23 +23,19 @@ pub(super) struct Awaited {
 
 /// How many mails there are, and how many bytes their requests hold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct Load {
+struct Load {
     mails: usize,
     bytes: usize,
 }
 
 impl Load {
-    pub(super) const fn new(mails: usize, bytes: usize) -> Self {
-        Self { mails, bytes }
+    /// What `mail` adds to it.
+    fn of(mail: &Mail) -> Self {
+        let bytes = mail.size();
+        Self { mails: 1, bytes }
     }
 
-    /// What `outcall` adds to it: nothing unless it is a mail.
-    pub(super) fn of(outcall: &Outcall) -> Self {
-        let mail = outcall.mail();
-        mail.map_or_else(Self::default, |mail| Self::new(1, mail.size()))
-    }
-
-    pub(super) const fn with(self, other: Self) -> Self {
+    const fn with(self, other: Self) -> Self {
         Self {
             mails: self.mails.saturating_add(other.mails),
             bytes: self.bytes.saturating_add(other.bytes),
@@ -46,15 +48,6 @@ impl Load {
             bytes: self.bytes.saturating_sub(other.bytes),
         }
     }
-
-    pub(super) const fn is_within(self, most: Self) -> bool {
-        self.mails <= most.mails && self.bytes <= most.bytes
-    }
-
-    /// Whether it holds no mail.
-    pub(super) const fn is_empty(self) -> bool {
-        self.mails == 0
-    }
 }
 
 /// The number of `sent`, if it is a mail.
@@ -63,39 +56,43 @@ fn number(sent: &Sent) -> Option<MailId> {
 }
 
 impl Awaited {
-    pub(super) const fn len(&self) -> usize {
+    pub(crate) const fn len(&self) -> usize {
         self.sent.len()
     }
 
-    /// How much of it is mails.
-    pub(super) const fn load(&self) -> Load {
-        self.load
+    /// Whether there is room for `mails` too.
+    pub(crate) fn has_room(&self, mails: &[&Mail]) -> bool {
+        let new = mails.iter().map(|mail| Load::of(mail));
+        let load = new.fold(self.load, Load::with);
+        load.mails <= MOST_MAILS && load.bytes <= MOST_BYTES
     }
 
-    pub(super) fn get(&self, id: OutcallId) -> Option<&Sent> {
+    pub(crate) fn get(&self, id: OutcallId) -> Option<&Sent> {
         self.sent.get(&id)
     }
 
     /// Where the mail `id` is, if it is one of them.
-    pub(super) fn mail(&self, id: MailId) -> Option<OutcallId> {
+    pub(crate) fn mail(&self, id: MailId) -> Option<OutcallId> {
         self.mails.get(&id).copied()
     }
 
-    pub(super) fn iter(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
         self.sent.iter()
     }
 
-    pub(super) fn insert(&mut self, id: OutcallId, sent: Sent) {
-        self.load = self.load.with(Load::of(sent.outcall()));
+    pub(crate) fn insert(&mut self, id: OutcallId, sent: Sent) {
+        let load = sent.outcall().mail().map(Load::of);
+        self.load = self.load.with(load.unwrap_or_default());
         if let Some(mail) = number(&sent) {
             let _new = self.mails.insert(&mail, id);
         }
         let _new = self.sent.insert(&id, sent);
     }
 
-    pub(super) fn remove(&mut self, id: OutcallId) -> Option<Sent> {
+    pub(crate) fn remove(&mut self, id: OutcallId) -> Option<Sent> {
         let sent = self.sent.remove(&id)?;
-        self.load = self.load.without(Load::of(sent.outcall()));
+        let load = sent.outcall().mail().map(Load::of);
+        self.load = self.load.without(load.unwrap_or_default());
         if let Some(mail) = number(&sent) {
             let _place = self.mails.remove(&mail);
         }
@@ -103,7 +100,7 @@ impl Awaited {
     }
 
     /// Takes out those that `leaves` says.
-    pub(super) fn split_off(&mut self, leaves: impl Fn(&Sent) -> bool) -> Self {
+    pub(crate) fn split_off(&mut self, leaves: impl Fn(&Sent) -> bool) -> Self {
         let left = self.iter().filter(|(_, sent)| leaves(sent));
         let left: Vec<OutcallId> = left.map(|(id, _)| id).collect();
         let taken = left.into_iter().map(|id| Some((id, self.remove(id)?)));
