@@ -2,7 +2,7 @@
 
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::Epoch;
-use oleaph_storage::{AppName, Deadline, End, Span, Steer};
+use oleaph_storage::{AppName, Barred, Deadline, End, Span, Steer};
 
 use super::*;
 
@@ -113,6 +113,25 @@ fn a_shard_that_did_it_is_not_told_and_one_that_may_not_have_is_told_again() {
     let ended = steering(&refusing, &next);
     assert!(matches!(ended, Err(Error::Failed(_))), "{ended:?}");
     assert_eq!(told(&refusing), [(ShardId::new(1), next)], "nothing after");
+}
+
+#[test]
+fn a_shard_that_did_it_by_itself_meanwhile_need_not_take_it() {
+    let stop = Steer::Stop(3);
+    let refused = Abort::Barred(Barred::Unallowed);
+    let mut stopped = at(3, 1);
+    let _was = stopped.stop();
+    let meanwhile = |then: Rollout| {
+        let taken = Reply::Applied(Outcome::Aborted(refused.clone()));
+        let replies = vec![has(Some(at(3, 1))), taken, has(Some(then))];
+        let shards = committees(&[[1].as_slice(); 3], replies);
+        let ended = steering(&shards, &stop);
+        assert_eq!(told(&shards), [(ShardId::new(1), stop.clone())], "once");
+        ended
+    };
+    assert_eq!(meanwhile(stopped), Ok(()));
+    let ended = meanwhile(at(3, 1));
+    assert_eq!(ended, Err(Error::Refused(refused.clone())), "it goes on");
 }
 
 #[test]
