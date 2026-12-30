@@ -20,6 +20,9 @@ gql = [
 ]
 # A database in memory, for the tests of an app: never in the app itself.
 testing = []
+# What the app says through the crate `tracing` is logged as what it says
+# through `log`.
+tracing = ["dep:tracing-core"]
 
 [dependencies]
 futures-util = { workspace = true, optional = true }
@@ -31,11 +34,14 @@ oleaph-gql = { workspace = true, optional = true }
 oleaph-graph = { workspace = true, optional = true }
 oleaph-paths.workspace = true
 thiserror.workspace = true
+tracing-core = { workspace = true, optional = true }
 wit-bindgen.workspace = true
 
 [dev-dependencies]
+oleaph-procedure = { path = ".", features = ["tracing"] }
 proptest.workspace = true
 serde_json.workspace = true
+tracing.workspace = true
 
 [lints]
 workspace = true

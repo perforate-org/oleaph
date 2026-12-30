@@ -1,5 +1,6 @@
 //! Values by partition, whose copies share them.
 
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -15,8 +16,8 @@ type Block<P> = Vec<Option<Arc<P>>>;
 /// a change after it copies the one value and which others its block has.
 #[derive(Debug)]
 pub(super) struct Table<P> {
-    /// The blocks, up to the last that holds anything. Each is full.
-    blocks: Vec<Option<Arc<Block<P>>>>,
+    /// The blocks that hold anything, or did, by their numbers. Each is full.
+    blocks: BTreeMap<u32, Arc<Block<P>>>,
     /// How many values there are.
     count: usize,
 }
@@ -33,22 +34,22 @@ impl<P> Clone for Table<P> {
 impl<P> Default for Table<P> {
     fn default() -> Self {
         Self {
-            blocks: Vec::new(),
+            blocks: BTreeMap::new(),
             count: 0,
         }
     }
 }
 
 /// The block that `vgp` lies in, and its place there.
-fn place(vgp: Vgp) -> (usize, usize) {
-    let number = usize::from(vgp.get());
-    (number >> BLOCK.ilog2(), number % BLOCK)
+fn place(vgp: Vgp) -> (u32, usize) {
+    let number = vgp.get();
+    let within = usize::try_from(number).unwrap_or(0) % BLOCK;
+    (number >> BLOCK.ilog2(), within)
 }
 
-/// The partition at `number`.
-fn numbered(number: usize) -> Option<Vgp> {
-    let number = u16::try_from(number).ok();
-    number.map(Vgp::new)
+/// The partition at each place of block `block`.
+fn partitions(block: u32) -> impl Iterator<Item = Vgp> {
+    (block << BLOCK.ilog2()..).map(Vgp::new)
 }
 
 impl<P> Table<P> {
@@ -60,8 +61,7 @@ impl<P> Table<P> {
     /// The value of `vgp`, if it holds one.
     pub(super) fn get(&self, vgp: Vgp) -> Option<&P> {
         let (block, within) = place(vgp);
-        let block = self.blocks.get(block)?.as_deref()?;
-        block.get(within)?.as_deref()
+        self.blocks.get(&block)?.get(within)?.as_deref()
     }
 
     /// Whether it holds a value of `vgp`.
@@ -74,31 +74,25 @@ impl<P> Table<P> {
         &self,
         vgps: &RangeInclusive<Vgp>,
     ) -> impl Iterator<Item = (Vgp, &P)> + use<'_, P> {
-        let (first, last) = (vgps.start().get(), vgps.end().get());
-        let (first, last) = (usize::from(first), usize::from(last));
-        let (skipped, _) = place(*vgps.start());
-        let blocks = (0_usize..).step_by(BLOCK).zip(&self.blocks);
-        let blocks = blocks.skip(skipped);
-        let blocks = blocks.take_while(move |(from, _)| *from <= last);
-        let values = blocks.filter_map(|(from, block)| Some((from, block.as_deref()?)));
-        let values = values.flat_map(|(from, block)| (from..).zip(block));
-        let values = values.filter(move |(number, _)| (first..=last).contains(number));
-        values.filter_map(|(number, value)| Some((numbered(number)?, value.as_deref()?)))
+        let vgps = vgps.clone();
+        let ((first, _), (last, _)) = (place(*vgps.start()), place(*vgps.end()));
+        // None, for a range that ends before it starts.
+        let blocks = self.blocks.range(first..=last.max(first));
+        let values = blocks.flat_map(|(number, block)| partitions(*number).zip(&**block));
+        let values = values.filter(move |(vgp, _)| vgps.contains(vgp));
+        values.filter_map(|(vgp, value)| Some((vgp, value.as_deref()?)))
     }
 
     /// All the values, by their partitions ascending.
     pub(super) fn iter(&self) -> impl Iterator<Item = (Vgp, &P)> + use<'_, P> {
-        self.range(&(Vgp::new(0)..=Vgp::new(Vgp::COUNT.saturating_sub(1))))
+        self.range(&(Vgp::FIRST..=Vgp::NOWHERE))
     }
 
     /// Where the value of `vgp` goes, in a block that no copy shares.
     fn slot(&mut self, vgp: Vgp) -> Option<&mut Option<Arc<P>>> {
         let (block, within) = place(vgp);
-        if self.blocks.len() <= block {
-            self.blocks.resize(block.checked_add(1)?, None);
-        }
-        let block = self.blocks.get_mut(block)?;
-        let block = block.get_or_insert_with(|| Arc::new(vec![None; BLOCK]));
+        let block = self.blocks.entry(block);
+        let block = block.or_insert_with(|| Arc::new(vec![None; BLOCK]));
         Arc::make_mut(block).get_mut(within)
     }
 }
@@ -143,7 +137,7 @@ impl<P: Clone> Table<P> {
     /// too.
     pub(super) fn copy_from(&mut self, other: &Self, vgp: Vgp) {
         let (block, within) = place(vgp);
-        let block = other.blocks.get(block).and_then(Option::as_deref);
+        let block = other.blocks.get(&block);
         let value = block.and_then(|block| block.get(within)?.clone());
         if let Some(value) = value {
             self.share(vgp, value);
@@ -152,8 +146,10 @@ impl<P: Clone> Table<P> {
 
     /// Takes the values from `at` on out.
     pub(super) fn split_off(&mut self, at: Vgp) -> Self {
-        let last = Vgp::new(Vgp::COUNT.saturating_sub(1));
-        let from: Vec<_> = self.range(&(at..=last)).map(|(vgp, _)| vgp).collect();
+        let from: Vec<_> = self
+            .range(&(at..=Vgp::NOWHERE))
+            .map(|(vgp, _)| vgp)
+            .collect();
         let mut split = Self::default();
         for vgp in from {
             if let Some(value) = self.unshare(vgp) {
@@ -182,21 +178,25 @@ mod tests {
 
     use super::{Table, Vgp};
 
-    type Model = BTreeMap<u16, u8>;
+    type Model = BTreeMap<u32, u8>;
 
     #[derive(Debug, Clone)]
     enum Op {
-        Insert(u16, u8),
-        Change(u16, u8),
-        Remove(u16),
-        CopyFrom(u16),
-        SplitOff(u16),
-        TakeIn(Vec<(u16, u8)>),
+        Insert(u32, u8),
+        Change(u32, u8),
+        Remove(u32),
+        CopyFrom(u32),
+        SplitOff(u32),
+        TakeIn(Vec<(u32, u8)>),
     }
 
     /// Some partitions, of several blocks and near the ends of them.
-    fn vgp() -> impl Strategy<Value = u16> {
-        prop_oneof![120..136_u16, 0..4_u16, 16_380..16_384_u16]
+    fn vgp() -> impl Strategy<Value = u32> {
+        prop_oneof![
+            120..136_u32,
+            0..4_u32,
+            Vgp::LAST.get().saturating_sub(3)..=Vgp::LAST.get(),
+        ]
     }
 
     fn op() -> impl Strategy<Value = Op> {
@@ -219,7 +219,7 @@ mod tests {
             .collect()
     }
 
-    fn table(values: impl IntoIterator<Item = (u16, u8)>) -> Table<u8> {
+    fn table(values: impl IntoIterator<Item = (u32, u8)>) -> Table<u8> {
         let mut table = Table::default();
         for (vgp, value) in values {
             table.insert(Vgp::new(vgp), value);

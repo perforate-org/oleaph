@@ -27,7 +27,7 @@ const CITY: NodeLabel = NodeLabel::new(1);
 /// that of ghosts.
 const RESERVED: AnyProperty = AnyProperty::new(u16::MAX);
 
-fn vertex(partitions: &mut Partitions, vgp: u16) -> GlobalVertexId {
+fn vertex(partitions: &mut Partitions, vgp: u32) -> GlobalVertexId {
     let vgp = Vgp::new(vgp);
     let labels = Vec::new();
     match partitions.apply(&Change::AddNode { vgp, labels }) {

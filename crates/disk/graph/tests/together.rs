@@ -20,7 +20,7 @@ use tempfile as _;
 use thiserror as _;
 
 /// `count` vertices, one after another in each of three partitions.
-fn vertices(count: u16) -> (Partitions, Vec<GlobalVertexId>) {
+fn vertices(count: u32) -> (Partitions, Vec<GlobalVertexId>) {
     let mut partitions = Partitions::default();
     let added = (0..count).map(|at| {
         let vgp = Vgp::new(at % 3);

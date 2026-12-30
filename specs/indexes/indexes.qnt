@@ -7,15 +7,22 @@
 /// is, and not beside the vertices they tell of. Every node keeps the
 /// catalog it read last, so a writer may not know of an index yet, and a
 /// reader may not know that one is gone. No clock bounds how old a catalog
-/// is, unlike in F1. Instead each partition keeps a mark beside its
-/// vertices, the version of the newest catalog anyone changed it by:
+/// is, unlike in F1. Instead each partition that anyone changed keeps a mark
+/// beside its vertices, the version of the newest catalog that was by:
 ///
 /// - a transaction that changes a vertex reads the mark of its partition,
 ///   which is on the same shard, and is refused if that is newer than the
 ///   catalog it goes by; if it is older it raises it;
-/// - a query that reads the index reads the mark of any one partition as
-///   of the same moment, and trusts the index only if that is no newer than
-///   its own catalog, and no older than what first said it is ready.
+/// - the first change to a partition finds no mark there, and is made only by
+///   the newest catalog, whose version lies under a key of its own;
+/// - a query that reads the index reads one mark as of the same moment, and
+///   trusts the index only if that is no newer than its own catalog, and no
+///   older than what first said it is ready.
+///
+/// So whoever builds or drops an index marks the partitions that it finds
+/// changed once the catalog says so, and no others: there may be two million
+/// of these. One more mark is there from the beginning and beside nothing,
+/// for queries to read.
 ///
 /// An index of edges is kept in the same way, by the partition of the vertex
 /// that each of them leaves, where its properties are: `a vertex` stands for
@@ -27,9 +34,10 @@
 /// partition whose entries it reads, which is one as good as any.
 ///
 /// A transaction that makes an index among other things does so in one step,
-/// `once`: all entries are there as it commits, and every partition is marked.
-/// Where what the index is of has no name yet there is nothing to enter, nobody
-/// to be told, and one partition marked is enough for queries to read it.
+/// `once`: all entries are there as it commits, and every partition that was
+/// changed is marked. Where what the index is of has no name yet there is
+/// nothing to enter, nobody to be told, and the mark that queries read is
+/// enough.
 ///
 /// The spec is about one index, over the values of vertices; the catalog
 /// changes for others too, which makes it newer and is no reason to trust
@@ -52,6 +60,8 @@ module indexes {
 
   pure val Vertices = PartitionOf.keys()
   pure val Partitions = Vertices.map(v => PartitionOf.get(v))
+  /// Where the mark is that queries read, beside no vertex.
+  pure val Read = -1
 
   /// What a version of the catalog says of the index. It never comes back
   /// once it is gone: another has another number.
@@ -73,8 +83,14 @@ module indexes {
   var catalogs: List[int]
   /// The version each client knows.
   var known: str -> int
-  /// The mark of each partition.
+  /// The mark of each partition, and the one that queries read.
   var marks: int -> int
+  /// Where there is a mark: beside the partitions that anyone changed, and
+  /// the one that queries read.
+  var open: Set[int]
+  /// Those of them that were found to be marked, and by what version of the
+  /// catalog there were no others.
+  var found: { places: Set[int], at: int }
   /// What each vertex has.
   var has: str -> int
   /// The entries, each a value and a vertex.
@@ -100,7 +116,9 @@ module indexes {
   action begin(said: int, first: str -> int): bool = all {
     catalogs' = [said],
     known' = Clients.mapBy(_ => 0),
-    marks' = Partitions.mapBy(_ => 0),
+    marks' = Partitions.union(Set(Read)).mapBy(_ => 0),
+    open' = Vertices.filter(v => first.get(v) != 0).map(v => PartitionOf.get(v)).union(Set(Read)),
+    found' = { places: Set(), at: 0 },
     has' = first,
     entries' = Set(),
     listed' = Set(),
@@ -118,6 +136,8 @@ module indexes {
     known' = known.set(c, catalog),
     catalogs' = catalogs,
     marks' = marks,
+    open' = open,
+    found' = found,
     has' = has,
     entries' = entries,
     listed' = listed,
@@ -134,9 +154,12 @@ module indexes {
     val by = known.get(c)
     all {
       marks.get(p) <= by,
+      open.contains(p) or by == catalog,
       catalogs[by] == Nameless implies x == 0,
       isKept(catalogs[by]) implies not(isTaken(v, x)),
       marks' = marks.set(p, by),
+      open' = open.union(Set(p)),
+      found' = found,
       has' = has.set(v, x),
       entries' = if (isKept(catalogs[by]))
         entries.exclude(Set((has.get(v), v))).union(if (x == 0) Set() else Set((x, v)))
@@ -148,10 +171,26 @@ module indexes {
     }
   }
 
-  /// `c` marks a partition with the version it knows.
+  /// Whoever builds or drops the index finds where there are marks.
+  action find: bool = all {
+    found' = { places: open, at: catalog },
+    catalogs' = catalogs,
+    known' = known,
+    marks' = marks,
+    open' = open,
+    has' = has,
+    entries' = entries,
+    listed' = listed,
+    ahead' = ahead,
+  }
+
+  /// `c` marks what was found with the version it knows.
   action mark(c: str, p: int): bool = all {
+    found.places.contains(p),
     marks.get(p) < known.get(c),
     marks' = marks.set(p, known.get(c)),
+    open' = open,
+    found' = found,
     catalogs' = catalogs,
     known' = known,
     has' = has,
@@ -171,6 +210,8 @@ module indexes {
     catalogs' = catalogs,
     known' = known,
     marks' = marks,
+    open' = open,
+    found' = found,
     has' = has,
     entries' = entries,
   }
@@ -187,12 +228,17 @@ module indexes {
     catalogs' = catalogs,
     known' = known,
     marks' = marks,
+    open' = open,
+    found' = found,
     has' = has,
     listed' = listed,
   }
 
-  /// Whether whoever changed a vertex last knew what the catalog says.
-  val areMarked = Partitions.forall(p => marks.get(p) >= since(catalog))
+  /// Whether whoever changed a vertex last knew what the catalog says, as far
+  /// as whoever marks can tell: others were changed since only by those who
+  /// knew it.
+  val areMarked = found.at >= since(catalog) and
+    found.places.forall(p => marks.get(p) >= since(catalog))
 
   /// `c` makes the next catalog from the one it knows, if that is the last.
   action advance(c: str, said: int): bool = all {
@@ -203,7 +249,8 @@ module indexes {
       and {
         phase == Building,
         said == Ready,
-        listed == Partitions,
+        found.at >= since(catalog),
+        found.places.subseteq(listed.union(Set(Read))),
         ahead == Set(),
       },
       // Dropped, or given up while it was built.
@@ -218,8 +265,9 @@ module indexes {
   }
 
   /// `c` commits a transaction that makes the index of all that there is, and
-  /// marks every partition, or `p` alone where nobody could give a value.
-  action once(c: str, p: int): bool = {
+  /// marks all that was changed, or what queries read alone where nobody could
+  /// give a value.
+  action once(c: str): bool = {
     val coming = catalog + 1
     all {
       catalog < Most,
@@ -228,7 +276,10 @@ module indexes {
         (v != w and has.get(v) != 0) implies has.get(v) != has.get(w))),
       catalogs' = catalogs.append(Ready),
       known' = known.set(c, coming),
-      marks' = if (phase == Nameless) marks.set(p, coming) else Partitions.mapBy(_ => coming),
+      marks' = if (phase == Nameless) marks.set(Read, coming)
+        else marks.keys().mapBy(p => if (open.contains(p)) coming else marks.get(p)),
+      open' = open,
+      found' = found,
       entries' = Vertices.filter(v => has.get(v) != 0).map(v => (has.get(v), v)),
       has' = has,
       listed' = listed,
@@ -248,6 +299,8 @@ module indexes {
     catalogs' = catalogs.append(said),
     known' = known.set(c, catalog + 1),
     marks' = marks,
+    open' = open,
+    found' = found,
     has' = has,
     entries' = entries,
     listed' = listed,
@@ -262,6 +315,8 @@ module indexes {
     catalogs' = catalogs,
     known' = known,
     marks' = marks,
+    open' = open,
+    found' = found,
     has' = has,
     listed' = listed,
     ahead' = ahead,
@@ -269,8 +324,9 @@ module indexes {
 
   action step = any {
     clear,
+    find,
     nondet c = Clients.oneOf()
-    nondet p = Partitions.oneOf()
+    nondet p = Partitions.union(Set(Read)).oneOf()
     nondet v = Vertices.oneOf()
     nondet x = Values.union(Set(0)).oneOf()
     nondet said = Absent.to(Gone).oneOf()
@@ -281,12 +337,12 @@ module indexes {
       list(c, p),
       fill(c, v),
       advance(c, said),
-      once(c, p),
+      once(c),
       other(c),
     },
   }
 
-  /// Whether `c` answers from the index, having read the mark of `p`.
+  /// Whether `c` answers from the index, having read the mark `p`.
   def trusts(c: str, p: int): bool = and {
     catalogs[known.get(c)] == Ready,
     since(known.get(c)) <= marks.get(p),
@@ -298,7 +354,7 @@ module indexes {
   /// What a query finds in an index it trusts is what a look at every
   /// vertex finds.
   val asIfEveryVertexWereRead =
-    Clients.forall(c => Partitions.forall(p => trusts(c, p) implies
+    Clients.forall(c => marks.keys().forall(p => trusts(c, p) implies
       entries == Vertices.filter(v => has.get(v) != 0).map(v => (has.get(v), v))))
 
   /// An entry is true as long as the index is kept: none is left behind by
@@ -316,7 +372,9 @@ module indexes {
 
   /// Marks and what clients know are of catalogs that were.
   val noneIsAhead = and {
-    Partitions.forall(p => marks.get(p) <= catalog),
+    marks.keys().forall(p => marks.get(p) <= catalog),
+    // There is a mark wherever something is.
+    Vertices.forall(v => has.get(v) != 0 implies open.contains(PartitionOf.get(v))),
     Clients.forall(c => known.get(c) <= catalog),
   }
 
@@ -329,7 +387,7 @@ module indexes {
 
   /// An index that tells of something is read.
   val isRead = not(entries != Set()
-    and Clients.exists(c => Partitions.exists(p => trusts(c, p))))
+    and Clients.exists(c => marks.keys().exists(p => trusts(c, p))))
   /// An index is gone and a client still means to read it.
   val isMissed = not(phase == Gone and Clients.exists(c => catalogs[known.get(c)] == Ready))
 }
@@ -338,28 +396,37 @@ module many {
   import indexes(Clients = Set("A", "B"), PartitionOf = Map("u" -> 0, "v" -> 0, "w" -> 1),
     Values = Set(1, 2), Unique = false, Most = 7).*
 
-  /// "A" builds the index over both partitions, of which "u" has something.
+  /// "A" builds the index over the one partition that has something.
   run built = start(Map("u" -> 1, "v" -> 0, "w" -> 0))
     .then(advance("A", Building))
+    .then(find)
     .then(mark("A", 0)).then(list("A", 0)).then(fill("A", "u"))
-    .then(mark("A", 1)).then(list("A", 1))
     .then(advance("A", Ready))
 
-  /// A built index is read once a partition is marked.
+  /// A built index is read once the mark says so.
   run anIndexIsBuiltTest = built
-    .expect(not(trusts("A", 1)))
-    .then(mark("A", 1))
-    .expect(safety and trusts("A", 1) and not(trusts("A", 0)) and entries == Set((1, "u")))
+    .expect(not(trusts("A", Read)))
+    .then(mark("A", Read))
+    .expect(safety and trusts("A", Read) and not(trusts("A", 0)) and entries == Set((1, "u")))
 
   /// A writer that does not know of the index is refused where it is kept.
   run anOldWriterIsRefusedTest = built
     .then(write("B", "v", 2))
     .fail()
+  /// So is it where nobody changed anything, and nothing is marked.
+  run anOldWriterIsNotTheFirstTest = built
+    .then(write("B", "w", 2))
+    .fail()
+  run aNewWriterIsTheFirstTest = built
+    .then(learn("B"))
+    .then(write("B", "w", 2))
+    .expect(safety and marks.get(1) == 2 and entries == Set((1, "u"), (2, "w")))
 
   /// Where it is not kept yet such a writer writes, and is found.
   run whatWasWrittenBeforeTheMarkIsListedTest =
-    start(Map("u" -> 0, "v" -> 0, "w" -> 0))
+    start(Map("u" -> 1, "v" -> 0, "w" -> 0))
       .then(advance("A", Building))
+      .then(find)
       .then(write("B", "v", 2))
       .then(mark("A", 0))
       .then(list("A", 0))
@@ -380,14 +447,23 @@ module many {
   run anIndexIsReadyOnlyWholeTest =
     start(Map("u" -> 1, "v" -> 0, "w" -> 0))
       .then(advance("A", Building))
+      .then(find)
       .then(mark("A", 0)).then(list("A", 0))
-      .then(mark("A", 1)).then(list("A", 1))
       .then(advance("A", Ready))
       .fail()
   run anIndexIsReadyOnlyListedTest =
     start(Map("u" -> 0, "v" -> 0, "w" -> 1))
       .then(advance("A", Building))
-      .then(mark("A", 0)).then(list("A", 0))
+      .then(find)
+      .then(advance("A", Ready))
+      .fail()
+  /// What was found before the catalog said that the index is built may lack a
+  /// partition that somebody changed without knowing of it.
+  run anIndexIsReadyOnlyFoundLaterTest =
+    start(Map("u" -> 0, "v" -> 0, "w" -> 0))
+      .then(find)
+      .then(write("B", "w", 1))
+      .then(advance("A", Building))
       .then(advance("A", Ready))
       .fail()
 
@@ -395,15 +471,17 @@ module many {
   run aPartitionIsMarkedFirstTest =
     start(Map("u" -> 1, "v" -> 0, "w" -> 0))
       .then(advance("A", Building))
+      .then(find)
       .then(list("A", 0))
       .fail()
 
   /// Writers keep an index until no reader trusts it.
   run anIndexIsKeptUntilNobodyReadsItTest = built
-    .then(mark("A", 1))
+    .then(mark("A", Read))
     .then(learn("B"))
     .then(advance("A", Leaving))
-    .expect(trusts("B", 1))
+    .expect(trusts("B", Read))
+    .then(find)
     .then(mark("A", 0))
     .then(advance("A", Gone))
     .fail()
@@ -411,49 +489,73 @@ module many {
   /// What the catalog says of another index leaves this one trusted where
   /// that was not heard of, and the other way round not.
   run anotherIndexIsNoMatterTest = built
-    .then(mark("A", 1))
+    .then(mark("A", Read))
     .then(learn("B"))
     .then(other("A"))
-    .expect(trusts("A", 1) and trusts("B", 1))
-    .then(mark("A", 1))
-    .expect(safety and trusts("A", 1) and not(trusts("B", 1)))
+    .expect(trusts("A", Read) and trusts("B", Read))
+    .then(mark("A", Read))
+    .expect(safety and trusts("A", Read) and not(trusts("B", Read)))
 
   /// Its entries go once nobody adds one, and none is left.
   run anIndexGoesTest = built
-    .then(mark("A", 0)).then(mark("A", 1))
+    .then(mark("A", 0)).then(mark("A", Read))
     .then(learn("B"))
     .then(advance("A", Leaving))
-    .then(mark("A", 0)).then(mark("A", 1))
-    .expect(not(trusts("B", 0)) and not(trusts("B", 1)))
+    .then(find)
+    .then(mark("A", 0)).then(mark("A", Read))
+    .expect(not(trusts("B", 0)) and not(trusts("B", Read)))
     .then(advance("A", Gone))
     .expect(not(isMissed))
-    .then(mark("A", 0)).then(mark("A", 1))
+    .then(find)
+    .then(mark("A", 0)).then(mark("A", Read))
     .then(clear)
     .expect(safety and entries == Set())
   run entriesGoOnlyOnceNobodyAddsOneTest = built
     .then(advance("A", Leaving))
-    .then(mark("A", 0)).then(mark("A", 1))
+    .then(find)
+    .then(mark("A", 0)).then(mark("A", Read))
     .then(advance("A", Gone))
-    .then(mark("A", 0))
+    .then(find)
+    .then(mark("A", Read))
+    .then(clear)
+    .fail()
+  /// Somebody may have changed a partition for the first time meanwhile, who
+  /// still kept the index.
+  run entriesGoOnlyOnceFoundTest = built
+    .then(advance("A", Leaving))
+    .then(find)
+    .then(mark("A", 0)).then(mark("A", Read))
+    .then(write("A", "w", 2))
+    .then(advance("A", Gone))
+    .then(mark("A", 0)).then(mark("A", Read))
     .then(clear)
     .fail()
 
   /// A transaction makes it, and it is read from then on.
   run anIndexIsMadeAtOnceTest = start(Map("u" -> 1, "v" -> 0, "w" -> 2))
-    .then(once("A", 0))
-    .expect(safety and trusts("A", 1) and entries == Set((1, "u"), (2, "w")))
+    .then(once("A"))
+    .expect(safety and trusts("A", Read) and trusts("A", 1))
+    .expect(entries == Set((1, "u"), (2, "w")))
     .then(write("B", "v", 2))
     .fail()
-  /// One marked partition tells of an index of what had no name.
+  /// What nobody changed is not marked, and no old writer is the first there.
+  run whatNobodyChangedIsNotMarkedTest = start(Map("u" -> 1, "v" -> 0, "w" -> 0))
+    .then(once("A"))
+    .expect(marks.get(1) == 0 and not(open.contains(1)))
+    .then(write("B", "w", 2))
+    .fail()
+  /// The mark that queries read tells of an index of what had no name.
   run anIndexOfWhatHadNoNameTest = begin(Nameless, Map("u" -> 0, "v" -> 0, "w" -> 0))
-    .then(once("A", 1))
-    .expect(trusts("A", 1) and not(trusts("A", 0)))
+    .then(once("A"))
+    .expect(trusts("A", Read) and not(trusts("A", 0)))
     .then(write("A", "u", 2))
     .expect(safety and trusts("A", 0))
     .then(write("B", "w", 0))
     .fail()
   run whatHasNoNameIsNotGivenTest = begin(Nameless, Map("u" -> 0, "v" -> 0, "w" -> 0))
-    .then(once("A", 1))
+    .then(write("B", "u", 0))
+    .then(once("A"))
+    .expect(open.contains(0) and marks.get(0) == 0)
     .then(write("B", "u", 2))
     .fail()
 }
@@ -469,13 +571,14 @@ module one {
     Values = Set(1, 2), Unique = true, Most = 7).*
 
   run twoAlikeAreFoundAtOnceTest = start(Map("u" -> 1, "v" -> 0, "w" -> 1))
-    .then(once("A", 0))
+    .then(once("A"))
     .fail()
 
   /// Two that have one value from before keep the index from being ready.
   run twoAlikeAreFoundTest =
     start(Map("u" -> 1, "v" -> 0, "w" -> 1))
       .then(advance("A", Building))
+      .then(find)
       .then(mark("A", 0)).then(list("A", 0)).then(fill("A", "u"))
       .then(mark("A", 1)).then(list("A", 1))
       .then(fill("A", "w"))

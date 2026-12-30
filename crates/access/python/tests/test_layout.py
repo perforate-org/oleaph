@@ -99,6 +99,8 @@ def test_what_is_no_value_does_not_read() -> None:
             t.json.value.decode(said)
     with pytest.raises(DecodeError):
         Map("a", t.raw, t.bytes).read_key(b"b\x00\x01")
+    with pytest.raises(DecodeError):
+        t.node_id.key.decode((1 << 53).to_bytes(8, "big"))
 
 
 def test_json_reads_back_and_is_text_alike_in_every_language() -> None:

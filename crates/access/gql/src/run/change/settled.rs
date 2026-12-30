@@ -331,7 +331,7 @@ mod tests {
     use crate::catalog::mark::Mark;
     use crate::run::facts::changed::{Added, Changes, Linked, new_vertex};
 
-    fn vertex(vgp: u16) -> GlobalVertexId {
+    fn vertex(vgp: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4))
     }
 
@@ -458,7 +458,7 @@ mod tests {
                 EdgeIntent::unlink(edge)
             );
         }
-        let vgps = |vgps: &[u16]| vgps.iter().copied().map(Vgp::new).collect::<Vec<_>>();
+        let vgps = |vgps: &[u32]| vgps.iter().copied().map(Vgp::new).collect::<Vec<_>>();
         let wanted = [(vertex(1), vgps(&[3, 2])), (vertex(2), vgps(&[1]))];
         assert_eq!(gone, wanted.into());
     }
