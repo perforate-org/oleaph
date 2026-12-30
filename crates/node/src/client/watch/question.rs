@@ -1,11 +1,12 @@
 //! What one asks a node about what it keeps of the work it did, and what it
 //! answers, as both go between them.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_logs::{Found, Moment, Query};
+use oleaph_logs::{Found, Later, Moment, Place, Query};
 use oleaph_meta::SpaceName;
 use oleaph_shard::SpaceId;
 use oleaph_statements::{Statement, Summary};
@@ -22,11 +23,17 @@ pub enum Inquiry {
     Statements(Counting),
     /// To note the values of what a space is asked: it is told nothing.
     Values(Revealing),
+    /// What a space logged since it was last asked: it is told a [`News`].
+    Tail(Tailing),
 }
 
 /// What is told of the logs of a space, by what logged it. What is not asked
 /// for but has logs is there with nothing.
 pub type Logged = Vec<(Source, Found)>;
+
+/// What is new in the logs of a space, by what logged it, and where to go on
+/// from. What logged nothing new is left out.
+pub type News = Vec<(Source, Later)>;
 
 /// How often each statement was asked, and what came of it.
 pub type Counted = Vec<(Statement, Summary)>;
@@ -34,6 +41,7 @@ pub type Counted = Vec<(Statement, Summary)>;
 const LOGS: u8 = 0;
 const STATEMENTS: u8 = 1;
 const VALUES: u8 = 2;
+const TAIL: u8 = 3;
 
 impl Inquiry {
     /// It, as [`Inquiry::decode`] reads it: a tag, then what is asked.
@@ -46,6 +54,7 @@ impl Inquiry {
             Self::Logs(question) => (LOGS, question.encode()?),
             Self::Statements(counting) => (STATEMENTS, counting.encode()?),
             Self::Values(revealing) => (VALUES, revealing.encode()?),
+            Self::Tail(tailing) => (TAIL, tailing.encode()?),
         };
         Ok([vec![tag], asked].concat())
     }
@@ -61,6 +70,7 @@ impl Inquiry {
             LOGS => Self::Logs(Question::decode(&mut reader)?),
             STATEMENTS => Self::Statements(Counting::decode(&mut reader)?),
             VALUES => Self::Values(Revealing::decode(&mut reader)?),
+            TAIL => Self::Tail(Tailing::decode(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -151,6 +161,73 @@ impl Revealing {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let (space, name, millis) = decode(reader)?;
         Ok(Self::new((space, name), Duration::from_millis(millis)))
+    }
+}
+
+/// How far whoever asks for all that a space logs has read it on a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tailing {
+    /// The space, and its name as that of a [`Counting`].
+    of: (SpaceId, Option<SpaceName>),
+    /// What logged it: everything there if none is named.
+    sources: BTreeSet<Source>,
+    /// Where each source is read on from: from its start, if it is not there.
+    places: BTreeMap<Source, Place>,
+}
+
+impl Tailing {
+    /// What `sources` of a space logged after `places`. A client has to
+    /// control the space, and tell its name.
+    #[must_use]
+    pub const fn new(
+        of: (SpaceId, Option<SpaceName>),
+        sources: BTreeSet<Source>,
+        places: BTreeMap<Source, Place>,
+    ) -> Self {
+        Self {
+            of,
+            sources,
+            places,
+        }
+    }
+
+    /// The space, and its name if told.
+    pub(crate) const fn space(&self) -> (SpaceId, Option<&SpaceName>) {
+        (self.of.0, self.of.1.as_ref())
+    }
+
+    /// Where `source` is read on from, if it is asked for. Nobody but a node
+    /// may ask for the logs of one, and none asks like this.
+    pub(crate) fn from(&self, source: &Source) -> Option<Place> {
+        let asked = self.sources.is_empty() || self.sources.contains(source);
+        let place = || self.places.get(source).copied().unwrap_or(Place::START);
+        (asked && *source != Source::Node).then(place)
+    }
+
+    /// The space as [`encode`] writes it, a count and each source, a count and
+    /// each place after its source.
+    fn encode(&self) -> io::Result<Vec<u8>> {
+        let mut out = encode(self.space(), 0)?;
+        put_count(&mut out, self.sources.len())?;
+        for source in &self.sources {
+            put_bytes(&mut out, source.to_string().as_bytes())?;
+        }
+        put_count(&mut out, self.places.len())?;
+        for (source, place) in &self.places {
+            put_bytes(&mut out, source.to_string().as_bytes())?;
+            place.encode(&mut out);
+        }
+        Ok(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let (space, name, _) = decode(reader)?;
+        let sources = (0..reader.read::<u32>()?).map(|_| named(reader));
+        let sources = sources.collect::<Result<_, DecodeError>>()?;
+        let places =
+            (0..reader.read::<u32>()?).map(|_| Ok((named(reader)?, Place::decode(reader)?)));
+        let places = places.collect::<Result<_, DecodeError>>()?;
+        Ok(Self::new((space, name), sources, places))
     }
 }
 
@@ -265,6 +342,17 @@ impl Part for (Source, Found) {
     }
 }
 
+impl Part for (Source, Later) {
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_bytes(out, self.0.to_string().as_bytes())?;
+        self.1.encode(out)
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok((named(reader)?, Later::decode(reader)?))
+    }
+}
+
 impl Part for (Statement, Summary) {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         self.0.encode(out)?;
@@ -333,10 +421,10 @@ impl<P: Part> Told<P> {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_logs::{Found, Moment, Query};
+    use oleaph_logs::{Found, Later, Moment, Place, Query};
     use oleaph_shard::SpaceId;
 
-    use super::{Counting, Inquiry, Logged, Of, Question, Revealing, Source, Told};
+    use super::{Counting, Inquiry, Logged, Of, Question, Revealing, Source, Tailing, Told};
 
     fn shop() -> Of {
         Of::Named("games".parse().unwrap(), "shop".parse().unwrap())
@@ -358,6 +446,12 @@ mod tests {
             let space = (SpaceId::new(7), name);
             Inquiry::Values(Revealing::new(space, Duration::from_secs(5)))
         };
+        let tailing = |sources: &[&str]| {
+            let space = (SpaceId::new(7), Some("games".parse().unwrap()));
+            let sources = sources.iter().map(|name| name.parse().unwrap());
+            let places = [("shop".parse().unwrap(), Place::START)];
+            Inquiry::Tail(Tailing::new(space, sources.collect(), places.into()))
+        };
         for asked in [
             Inquiry::Logs(question(Of::Any(Some("shop".parse().unwrap())))),
             Inquiry::Logs(question(Of::Any(None))),
@@ -367,6 +461,8 @@ mod tests {
             counting(Some("games".parse().unwrap())),
             revealing(None),
             revealing(Some("games".parse().unwrap())),
+            tailing(&[]),
+            tailing(&["shop", "@database"]),
         ] {
             let bytes = asked.encode().unwrap();
             assert_eq!(Inquiry::decode(&bytes), Ok(asked));
@@ -377,12 +473,35 @@ mod tests {
         }
         // The first tag is that of the inquiry, and the second follows the id
         // of the space.
-        for tag in [0, 5] {
+        for (tag, none) in [(0, 4), (5, 3)] {
             let asked = Inquiry::Logs(question(Of::Any(None)));
             let mut unknown = asked.encode().unwrap();
-            unknown[tag] = 3;
+            unknown[tag] = none;
             assert!(Inquiry::decode(&unknown).is_err(), "{tag}");
         }
+    }
+
+    #[test]
+    fn a_source_is_read_on_from_where_it_was() {
+        let mut bytes = [0; 20];
+        bytes[0] = 9;
+        let place = Place::decode(&mut oleaph_codec::Reader::new(&bytes)).unwrap();
+        let shop: Source = "shop".parse().unwrap();
+        let of = |sources: &[&Source]| {
+            let sources = sources.iter().map(|source| (*source).clone()).collect();
+            Tailing::new(
+                (SpaceId::new(7), None),
+                sources,
+                [(shop.clone(), place)].into(),
+            )
+        };
+        assert_eq!(of(&[]).from(&shop), Some(place));
+        assert_eq!(of(&[]).from(&Source::Database), Some(Place::START));
+        assert_eq!(of(&[&shop]).from(&Source::Database), None);
+        assert_eq!(of(&[]).from(&Source::Node), None);
+        assert_eq!(of(&[&Source::Node]).from(&Source::Node), None);
+        let told = Told::Found(vec![(shop, Later::new(Found::default(), place))]);
+        assert_eq!(Told::decode(&told.encode().unwrap()), Ok(told));
     }
 
     #[test]

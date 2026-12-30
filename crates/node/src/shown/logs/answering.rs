@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, Trust, VerifyingKey};
-use oleaph_logs::{Found, Logs, Query};
+use oleaph_logs::{Found, Later, Logs, Query};
 use oleaph_meta::{Controlling, Outside, SpaceName};
 use oleaph_net::{Asker, Inbox, Logging, Quic, Replicas};
 use oleaph_shard::SpaceId;
@@ -18,12 +18,16 @@ use oleaph_statements::{Statement, Statements, Summary};
 use oleaph_storage::Deadline;
 
 use crate::args::looking::Source;
-use crate::client::watch::question::{Counting, Inquiry, Of, Question, Revealing, Told};
+use crate::client::watch::question::{
+    Counting, Inquiry, News, Of, Question, Revealing, Tailing, Told,
+};
 
 /// The most calls told of at once.
 const MOST: usize = 10_000;
 /// About how many bytes of them are told at once.
 const MOST_BYTES: u64 = 16_777_216;
+/// About how many bytes one is told at once who goes on asking.
+const AT_ONCE: u64 = 4_194_304;
 
 /// What answers for the logs of a node, and for the statements it was asked.
 #[derive(Debug)]
@@ -63,6 +67,7 @@ impl Answering {
             Ok(Inquiry::Logs(question)) => self.logged(asker, question).await.encode(),
             Ok(Inquiry::Statements(counting)) => self.counted(asker, counting).await.encode(),
             Ok(Inquiry::Values(revealing)) => self.revealed(asker, revealing).await.encode(),
+            Ok(Inquiry::Tail(tailing)) => self.tailed(asker, tailing).await.encode(),
             Err(error) => Told::<(Source, Found)>::Failed(error.to_string()).encode(),
         }
     }
@@ -81,6 +86,15 @@ impl Answering {
         let logs = self.logs.upgrade();
         let query = query.at_most(MOST);
         look(logs, move |logs| find(logs, (space, of), &query)).await
+    }
+
+    /// What `asker` is told of the logs that came since those that `tailing`
+    /// tells of.
+    async fn tailed(&self, asker: Asker, tailing: Tailing) -> Told<(Source, Later)> {
+        if let Err(refused) = self.lets(asker, tailing.space()).await {
+            return refused;
+        }
+        look(self.logs.upgrade(), move |logs| news(logs, &tailing)).await
     }
 
     /// What `asker` is told of the statements that `counting` asks for.
@@ -196,19 +210,42 @@ async fn look<K: Send + Sync + 'static, P: Send + 'static>(
     }
 }
 
+/// What has logs of `space` in `logs`.
+fn logged(logs: &Logs, space: SpaceId) -> io::Result<Vec<Source>> {
+    let owners = logs.owners()?;
+    let here = owners
+        .iter()
+        .filter(|owner| owner.space() == Some(space.get().into()));
+    Ok(here.filter_map(Source::of).collect())
+}
+
+/// What `logs` has after what `tailing` tells of.
+fn news(logs: &Logs, tailing: &Tailing) -> io::Result<News> {
+    let (space, _) = tailing.space();
+    let mut asked = logged(logs, space)?;
+    asked.retain(|source| tailing.from(source).is_some());
+    let each = u64::try_from(asked.len()).ok();
+    let each = each.and_then(|count| AT_ONCE.checked_div(count));
+    let mut news = News::new();
+    for source in asked {
+        let (Some(owner), Some(place)) = (source.owner(space), tailing.from(&source)) else {
+            continue;
+        };
+        let later = logs.after(&owner, place, each.unwrap_or(AT_ONCE))?;
+        if later != Later::new(Found::default(), place) {
+            news.push((source, later));
+        }
+    }
+    Ok(news)
+}
+
 /// What `logs` has of what `query` asks for of the logs `of` `space`.
 fn find(
     logs: &Logs,
     (space, of): (SpaceId, Of),
     query: &Query,
 ) -> io::Result<Vec<(Source, Found)>> {
-    let logged = || -> io::Result<Vec<Source>> {
-        let owners = logs.owners()?;
-        let here = owners
-            .iter()
-            .filter(|owner| owner.space() == Some(space.get().into()));
-        Ok(here.filter_map(Source::of).collect())
-    };
+    let logged = || logged(logs, space);
     let (wanted, others) = match of {
         Of::Named(_, source) => (vec![source], Vec::new()),
         Of::Any(None) => (logged()?, Vec::new()),

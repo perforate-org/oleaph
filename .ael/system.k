@@ -31,6 +31,11 @@ ael.Component("metrics") {
     statement = "Lock-free latency histograms and the Prometheus text exposition."
 }
 
+ael.Component("otlp") {
+    title = "Logs for a collector"
+    statement = "Words what was logged as OpenTelemetry does, and hands it to a collector over HTTP. Each record carries a number of its own, so that one sent twice is told apart."
+}
+
 ael.Component("doors") {
     title = "Doors for clients"
     statement = "Takes the clients that connect over TCP, and no more at once than leave the process the files it needs open for itself. Those from one network never take all of that room, and each door keeps some of it for those who come by it. What clients send is held within one bound until it is answered, of which nobody takes so much that nothing is left. Hands what is published to those who listen among them, and cuts off whoever reads too slowly."
@@ -490,6 +495,7 @@ impl.Bind(ref.component("crypto")) {
     ]
 }
 impl.Bind(ref.component("metrics")) { owns = [impl.glob("crates/host/metrics/**")] }
+impl.Bind(ref.component("otlp")) { owns = [impl.glob("crates/host/otlp/**")] }
 impl.Bind(ref.component("doors")) { owns = [impl.glob("crates/host/doors/**")] }
 impl.Bind(ref.component("acme")) { owns = [impl.glob("crates/host/acme/**")] }
 impl.Bind(ref.component("tls")) { owns = [impl.glob("crates/host/tls/**")] }

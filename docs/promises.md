@@ -153,6 +153,11 @@ below are covered so far.
 | The query of a URL is never kept | Test: [`a_request_leaves_its_path_without_its_query`](../crates/storage/tests/logged.rs) |
 | A call keeps its first and last 128 lines | Test: [`the_beginning_and_the_end_are_kept_of_many_lines`](../crates/disk/logs/src/lines.rs) |
 | `oleaph logs` says how many | Test: [`what_was_not_kept_is_counted`](../crates/disk/logs/src/writer.rs) |
+| A service is sent what is new at once. | Test: [`a_file_is_to_have_some_of_it_and_a_service_is_not`](../crates/node/src/client/watch/forwarding.rs); Test: [`a_collector_is_sent_what_comes_as_it_does`](../crates/node/tests/console/apps/logs.rs) |
+| `<space>/<day>/<time>-<hash>.jsonl.gz` | Test: [`files_lie_in_the_folder_of_their_day`](../crates/node/src/client/watch/forwarding/sending.rs) |
+| The number of the request is the id of the trace, `service.name` is the app and `service.namespace` the space. | Test: [`a_line_and_what_its_call_came_to_are_records_of_the_app`](../crates/host/otlp/src/record.rs) |
+| goes on from there when it starts again. | Test: [`a_controller_sends_what_a_space_logged_on`](../crates/node/tests/console/apps/logs.rs) |
+| A record that a service calls malformed is left out, and it says so. | Test: [`a_call_that_is_refused_holds_up_no_other`](../crates/node/src/client/watch/forwarding/sending.rs) |
 | Whoever visits sees a `500`; the reason is the operator's alone. | Test: [`an_operator_reads_why_an_app_failed_and_how_long_its_pages_took`](../crates/node/tests/console/apps.rs) |
 | the app then sees who made it. Without one, the caller is nobody. | Test: [`a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one`](../crates/access/http/src/tests.rs) |
 | Every member checks the signature and derives the call from the request, so the node in between can change neither the caller nor what was asked. | Test: [`a_call_is_whose_signed_request_it_carries_whoever_hands_it_over`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |

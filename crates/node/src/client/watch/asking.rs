@@ -35,8 +35,20 @@ impl Asking {
         &self,
         inquiry: &Inquiry,
     ) -> Vec<(NodeId, Result<Vec<P>, Untold>)> {
-        let asked = self.nodes.iter().map(|(node, peer)| async move {
-            let told = self.ask_one(*node, peer, inquiry).await;
+        self.ask_each(|_| inquiry.clone()).await
+    }
+
+    /// The same, when each is asked what `inquiry` makes of it.
+    pub(super) async fn ask_each<P: Part>(
+        &self,
+        inquiry: impl Fn(NodeId) -> Inquiry,
+    ) -> Vec<(NodeId, Result<Vec<P>, Untold>)> {
+        let asked = self.nodes.iter().map(|(node, peer)| {
+            let inquiry = inquiry(*node);
+            async move { (node, self.ask_one(*node, peer, &inquiry).await) }
+        });
+        let asked = asked.map(|told| async move {
+            let (node, told) = told.await;
             let found = match told {
                 Ok(Told::Found(found)) => Ok(found),
                 Ok(Told::Barred) => Err(Untold::Barred),

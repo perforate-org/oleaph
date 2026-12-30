@@ -21,6 +21,7 @@
 //! oleaph radicle <app> --key <dir> --settings <file> [--branch <name>] [--preview] [--storage <dir>] -- <adapter>...
 //! oleaph link <app> --to <https url> [--repository <url>] [--branch <name>] [--candidate|--live] [--bucket <name>] [--build <command>] [--ca <pem>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph logs <app> [--follow] [--level <level>] [--since <15m|2h|7d|moment>] [--request <number>] [--where <field>=<value>]... [--text <text>] [--last <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
+//! oleaph forward <places> [<app>]... [--once] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph statements [--values <time>|off] [--since <15m|2h|7d|moment>] [--by total|count|mean|longest|failed] [--most <n>] --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>]
 //! oleaph space --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)
 //! oleaph redis --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] [--listen <addr>]
@@ -73,6 +74,14 @@
 //! many as `--last` says. `--request` takes the number that the header
 //! `oleaph-request` of a response tells, `--where` a field of lines that are
 //! JSON, and `--follow` goes on with what comes.
+//!
+//! `oleaph forward` sends what the apps of the space and its database log on
+//! to where the file `<places>` says, a place on each line, until it is
+//! stopped or, with `--once`, there is no more: `<name> otlp+<url> [<file>]`
+//! is a collector of OpenTelemetry, which wants the headers in the file, and
+//! the others are those of `oleaph keeper`, which get a file every five
+//! minutes, or as many as `every <minutes>` says. It goes on from where it was
+//! when it is started again with the same `--dir`.
 //!
 //! `oleaph statements` shows how often each statement in SQL and GQL was asked
 //! of the space, on all nodes together, how long it took and how often it
@@ -449,6 +458,7 @@ use crate::args::archival::moment::Moment;
 use crate::args::archival::recovery::{Making, Recovering};
 use crate::args::archival::{Archival, Opening, Place, Told};
 use crate::args::installation::Inquiry;
+use crate::args::keeping::forwarding::Forwarding;
 use crate::args::keeping::tending::{Carrying, Checking, Pruning};
 use crate::args::keeping::{Assigning, Bringing, Offer, Rounds, Showing};
 use crate::args::looking::{Counting, Looking};
@@ -540,6 +550,8 @@ pub enum Invocation {
     Link(Box<(Joining, Linking)>),
     /// Show what an app of a space logged, as one of the space's controllers.
     Logs(Looking),
+    /// Send what a space logs on to elsewhere, as one of its controllers.
+    Forward(Forwarding),
     /// Show how often the statements that a space was asked were asked, as one
     /// of the space's controllers.
     Statements(Counting),
@@ -1344,6 +1356,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
         Some("radicle") => Radicle::parse(args).map(Invocation::Radicle),
         Some("link") => Linking::parse(args).map(|asked| Invocation::Link(Box::new(asked))),
         Some("logs") => Looking::parse(args).map(Invocation::Logs),
+        Some("forward") => Forwarding::parse(args).map(Invocation::Forward),
         Some("statements") => Counting::parse(args).map(Invocation::Statements),
         Some("space") => lodger(args).map(Invocation::Space),
         Some("redis") => redis(args).map(Invocation::Redis),

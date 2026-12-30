@@ -9,17 +9,18 @@ use std::path::{Path, PathBuf};
 use crate::moment::Hour;
 use crate::{Limits, Moment, Owner};
 
-/// The name of a file: the hour in which the calls in it began, and which
-/// of the files of that hour it is.
+/// The name of a file: the hour in which the calls in it began, and when it
+/// was begun itself, in milliseconds: no two of an owner were at once, and
+/// nothing is appended to one once a later one is there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Name {
     hour: Hour,
-    turn: u32,
+    begun: u64,
 }
 
 impl fmt::Display for Name {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}-{}", self.hour.get(), self.turn)
+        write!(f, "{}-{}", self.hour.get(), self.begun)
     }
 }
 
@@ -29,12 +30,17 @@ impl Name {
         self.hour
     }
 
+    /// When it was begun itself.
+    pub(crate) const fn begun(self) -> u64 {
+        self.begun
+    }
+
     /// The file named `text`, if a file of ours is named so.
     fn read(text: &str) -> Option<Self> {
-        let (hour, turn) = text.split_once('-')?;
+        let (hour, begun) = text.split_once('-')?;
         let name = Self {
             hour: Hour::new(hour.parse().ok()?),
-            turn: turn.parse().ok()?,
+            begun: begun.parse().ok()?,
         };
         // Only one text names each.
         (name.to_string() == text).then_some(name)
@@ -117,18 +123,19 @@ impl Shelf {
             .fold(0, |sum, size| sum.saturating_add(*size))
     }
 
-    /// The file that calls of `hour` are to be appended to, which may be new.
-    fn at(&mut self, hour: Hour, limits: &Limits) -> Name {
+    /// The file that calls of `hour` are to be appended to, which may be begun
+    /// `now`.
+    fn at(&mut self, hour: Hour, now: Moment, limits: &Limits) -> Name {
         let open = self.open.filter(|open| {
             let size = self.sizes.get(open);
             open.hour == hour && size.is_some_and(|size| !limits.is_full(*size))
         });
         let name = open.unwrap_or_else(|| {
-            let mut names = self.sizes.keys().rev();
-            let last = names.find(|name| name.hour == hour);
+            let last = self.sizes.keys().map(|name| name.begun).max();
+            let next = last.map_or(0, |last| last.saturating_add(1));
             Name {
                 hour,
-                turn: last.map_or(0, |last| last.turn.saturating_add(1)),
+                begun: now.millis().max(next),
             }
         });
         self.open = Some(name);
@@ -156,11 +163,17 @@ impl Shelves {
         Ok(Self { dir, limits, of })
     }
 
-    /// Appends `block`, of calls of `owner` that began in the hour of `at`.
-    pub(crate) fn append(&mut self, owner: &Owner, at: Moment, block: &[u8]) -> io::Result<()> {
+    /// Appends `block`, of calls of `owner` that began in the hour of `at`, as
+    /// it is `now`.
+    pub(crate) fn append(
+        &mut self,
+        owner: &Owner,
+        (at, now): (Moment, Moment),
+        block: &[u8],
+    ) -> io::Result<()> {
         let folder = owner.folder(&self.dir);
         let files = self.of.entry(owner.clone()).or_default();
-        let name = files.at(at.hour(), &self.limits);
+        let name = files.at(at.hour(), now, &self.limits);
         let path = folder.join(name.to_string());
         let mut options = OpenOptions::new();
         let written = if files.sizes.contains_key(&name) {
@@ -262,9 +275,13 @@ mod tests {
         Owner::new(1, app).unwrap()
     }
 
+    /// The hours of the files, the oldest first.
     fn names(dir: &Path, owner: &Owner) -> Vec<String> {
         let files = files(&owner.folder(dir)).unwrap();
-        files.keys().map(ToString::to_string).collect()
+        files
+            .keys()
+            .map(|name| name.hour().get().to_string())
+            .collect()
     }
 
     fn at(hour: u64) -> Moment {
@@ -292,18 +309,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = owner("shop");
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        shelves.append(&app, at(5), &[1; 15]).unwrap();
-        shelves.append(&app, at(5), &[2; 15]).unwrap();
-        assert_eq!(names(dir.path(), &app), ["5-0"]);
-        shelves.append(&app, at(5), &[3; 5]).unwrap();
-        shelves.append(&app, at(6), &[4; 5]).unwrap();
-        shelves.append(&app, at(5), &[5; 5]).unwrap();
-        assert_eq!(names(dir.path(), &app), ["5-0", "5-1", "5-2", "6-0"]);
-        let first = fs::read(app.folder(dir.path()).join("5-0")).unwrap();
+        shelves.append(&app, (at(5), at(5)), &[1; 15]).unwrap();
+        shelves.append(&app, (at(5), at(5)), &[2; 15]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5"]);
+        shelves.append(&app, (at(5), at(5)), &[3; 5]).unwrap();
+        shelves.append(&app, (at(6), at(6)), &[4; 5]).unwrap();
+        shelves.append(&app, (at(5), at(5)), &[5; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5", "5", "5", "6"]);
+        let all = files(&app.folder(dir.path())).unwrap();
+        let first = fs::read(all.values().next().unwrap()).unwrap();
         assert_eq!(first, [[1; 15], [2; 15]].concat());
         let mut again = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        again.append(&app, at(6), &[6; 5]).unwrap();
-        assert_eq!(names(dir.path(), &app), ["5-0", "5-1", "5-2", "6-0", "6-1"]);
+        again.append(&app, (at(6), at(6)), &[6; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5", "5", "5", "6", "6"]);
+        let mut begun: Vec<_> = files(&app.folder(dir.path()))
+            .unwrap()
+            .into_keys()
+            .collect();
+        begun.sort_unstable_by_key(|name| name.begun());
+        let hours: Vec<_> = begun.iter().map(|name| name.hour().get()).collect();
+        assert_eq!(hours, [5, 5, 6, 5, 6], "each after the one before");
     }
 
     #[test]
@@ -312,14 +337,14 @@ mod tests {
         let app = owner("shop");
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
         for hour in [9, 10, 20] {
-            shelves.append(&app, at(hour), &[1; 5]).unwrap();
+            shelves.append(&app, (at(hour), at(hour)), &[1; 5]).unwrap();
         }
         shelves.prune(at(19)).unwrap();
-        assert_eq!(names(dir.path(), &app), ["9-0", "10-0", "20-0"]);
+        assert_eq!(names(dir.path(), &app), ["9", "10", "20"]);
         shelves.prune(at(20)).unwrap();
         assert_eq!(
             names(dir.path(), &app),
-            ["10-0", "20-0"],
+            ["10", "20"],
             "a part of it is young"
         );
     }
@@ -330,28 +355,32 @@ mod tests {
         let (one, two) = (owner("one"), owner("two"));
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
         for hour in 11..=15 {
-            shelves.append(&one, at(hour), &[1; 20]).unwrap();
+            shelves
+                .append(&one, (at(hour), at(hour)), &[1; 20])
+                .unwrap();
         }
         for hour in 12..=13 {
-            shelves.append(&two, at(hour), &[1; 25]).unwrap();
+            shelves
+                .append(&two, (at(hour), at(hour)), &[1; 25])
+                .unwrap();
         }
         shelves.prune(at(15)).unwrap();
         assert_eq!(names(dir.path(), &one).len(), 5, "as much as there may be");
         assert_eq!(names(dir.path(), &two).len(), 2);
         // Another process counts what it finds.
         shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        shelves.append(&one, at(15), &[1; 1]).unwrap();
+        shelves.append(&one, (at(15), at(15)), &[1; 1]).unwrap();
         shelves.prune(at(15)).unwrap();
         assert_eq!(
             names(dir.path(), &one)[0],
-            "12-0",
+            "12",
             "over what one app may have"
         );
         assert_eq!(names(dir.path(), &two).len(), 2);
-        shelves.append(&two, at(14), &[1; 20]).unwrap();
+        shelves.append(&two, (at(14), at(14)), &[1; 20]).unwrap();
         shelves.prune(at(15)).unwrap();
-        assert_eq!(names(dir.path(), &one)[0], "13-0", "over what all may have");
-        assert_eq!(names(dir.path(), &two), ["12-0", "13-0", "14-0"]);
+        assert_eq!(names(dir.path(), &one)[0], "13", "over what all may have");
+        assert_eq!(names(dir.path(), &two), ["12", "13", "14"]);
     }
 
     //= docs/apps.md#read-its-logs
@@ -362,8 +391,10 @@ mod tests {
         let (one, two) = (owner("one"), Owner::node());
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
         for hour in 11..=13 {
-            shelves.append(&one, at(hour), &[1; 10]).unwrap();
-            shelves.append(&two, at(hour), &[1; 7]).unwrap();
+            shelves
+                .append(&one, (at(hour), at(hour)), &[1; 10])
+                .unwrap();
+            shelves.append(&two, (at(hour), at(hour)), &[1; 7]).unwrap();
         }
         assert_eq!(shelves.shed(at(13), 0).unwrap(), 0);
         assert_eq!(shelves.shed(at(13), 18).unwrap(), 27, "no less than asked");
@@ -372,8 +403,8 @@ mod tests {
             3
         );
         assert_eq!(shelves.shed(at(13), 1000).unwrap(), 7);
-        assert_eq!(names(dir.path(), &one), ["13-0"]);
-        assert_eq!(names(dir.path(), &two), ["13-0"]);
+        assert_eq!(names(dir.path(), &one), ["13"]);
+        assert_eq!(names(dir.path(), &two), ["13"]);
     }
 
     #[test]
@@ -381,14 +412,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (one, two) = (owner("one"), owner("two"));
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        shelves.append(&one, at(1), &[1; 5]).unwrap();
-        shelves.append(&two, at(1), &[1; 5]).unwrap();
+        shelves.append(&one, (at(1), at(1)), &[1; 5]).unwrap();
+        shelves.append(&two, (at(1), at(1)), &[1; 5]).unwrap();
         shelves.forget(&one).unwrap();
         shelves.forget(&one).unwrap();
         assert_eq!(names(dir.path(), &one), [""; 0]);
-        assert_eq!(names(dir.path(), &two), ["1-0"]);
-        shelves.append(&one, at(1), &[1; 5]).unwrap();
-        assert_eq!(names(dir.path(), &one), ["1-0"], "installed again");
+        assert_eq!(names(dir.path(), &two), ["1"]);
+        shelves.append(&one, (at(1), at(1)), &[1; 5]).unwrap();
+        assert_eq!(names(dir.path(), &one), ["1"], "installed again");
     }
 
     #[test]
@@ -411,11 +442,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let app = owner("shop");
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
-        shelves.append(&app, at(5), &[1; 5]).unwrap();
+        shelves.append(&app, (at(5), at(5)), &[1; 5]).unwrap();
         fs::remove_dir_all(dir.path().join("1")).unwrap();
-        assert!(shelves.append(&app, at(5), &[1; 5]).is_err());
-        shelves.append(&app, at(5), &[1; 5]).unwrap();
-        assert_eq!(names(dir.path(), &app), ["5-1"]);
+        assert!(shelves.append(&app, (at(5), at(5)), &[1; 5]).is_err());
+        shelves.append(&app, (at(5), at(5)), &[1; 5]).unwrap();
+        assert_eq!(names(dir.path(), &app), ["5"]);
         // One that is gone already is as good as removed.
         shelves.prune(at(100)).unwrap();
         assert_eq!(names(dir.path(), &app), [""; 0]);
