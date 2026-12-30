@@ -19,8 +19,8 @@
  * });
  * ```
  *
- * It holds keys and values, so maps, sets, cells, volumes and what is made of
- * them work. Each write applies at once, also where a call then fails. The graph,
+ * It holds keys and values, so maps, sets, cells, journals, queues, limits,
+ * volumes and what is made of them work. Each write applies at once, also where a call then fails. The graph,
  * search, files and what an app sends are not there, and throw.
  */
 

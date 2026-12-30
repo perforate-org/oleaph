@@ -196,13 +196,6 @@ fn a_controller_deploys_on_a_bft_space() {
         let named = ["--space", "ledger"];
         once("deploy", &[joins.as_slice(), &named, rest].concat())
     };
-    let folder = tempfile::tempdir().unwrap();
-    let _script = built(folder.path(), GUEST, "// one");
-    let (done, why) = deploy(&["--gradual", "--from", folder.path().to_str().unwrap()]);
-    assert!(
-        !done && why.contains("everybody gets a version of its apps at once"),
-        "{why}"
-    );
     deploys(
         deploy,
         |target, answer| {
@@ -394,7 +387,7 @@ fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
     let (_, kept) = on("client", &["get", &format!("objects/pages/k/{script}")]);
     assert!(!kept.is_empty() && !kept.starts_with("error"), "{kept}");
 
-    // A committee has no steps by which some people get a version first.
+    // A controller signs who gets a version first, so no job says that.
     let _next = built(folder.path(), WEB_GUEST, "// two");
     let (gradual, why) = deploy(&live, &["--key", "mine", "--gradual"]);
     assert!(!gradual && why.contains("ask without a plan"), "{why}");

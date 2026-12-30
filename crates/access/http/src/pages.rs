@@ -48,6 +48,7 @@ use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 pub use self::views::{Viewed, Views};
 use crate::Apps;
 use crate::answer::Answer;
+use crate::asked::numbered::called;
 
 /// How often a request looks for the page kept before it has its own drawn.
 /// Two or three do, unless the page changes all the while: what comes of a
@@ -303,7 +304,7 @@ impl<A: Apps> View<A> {
         let answer = match self.address.call() {
             Ok(call) => {
                 let space = self.address.space();
-                Answer::visited(self.apps.call(space, call).await)
+                Answer::visited(called(self.apps.as_ref(), space, call).await)
             }
             Err(unasked) => Answer::unasked(unasked),
         };

@@ -35,9 +35,12 @@ use crate::chores::install::{Unrecorded, enlisted, recounted, told};
 use checkout::Untraced;
 
 pub mod checkout;
+mod committee;
 pub mod following;
 pub mod linking;
 pub mod radicle;
+
+use self::committee::Committee;
 
 /// The settings of a project, in the folder that a command is run in.
 pub(crate) const SETTINGS: &str = "oleaph.toml";
@@ -188,7 +191,11 @@ impl<'a> Joined<'a> {
 
     /// Asks what `steer` says of the version of `app` that is on its way.
     async fn steer(&self, app: &AppName, steer: Steer) -> Result<String, NodeError> {
-        self.is_gradual()?;
+        if self.client.assurance(self.id) != Some(Assurance::Cft) {
+            return Committee::new(&self.client, (self.name, self.id), app)
+                .steer(steer)
+                .await;
+        }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let meta = Outside::new(&nodes, &ask);
         let send = async |steering| {
@@ -196,15 +203,6 @@ impl<'a> Joined<'a> {
             asked.await.map_err(NodeError::from)
         };
         Box::pin(steered((self.name, app), steer, send)).await
-    }
-
-    /// That some people can get a version of its apps before everybody does.
-    fn is_gradual(&self) -> Result<(), Unrecorded> {
-        if self.client.assurance(self.id) == Some(Assurance::Cft) {
-            Ok(())
-        } else {
-            Err(Unrecorded::Hurried(self.name.clone()))
-        }
     }
 
     /// Tells how far `app` is with the data it keeps.
@@ -326,7 +324,6 @@ where
         }
         Going::Tried => (Debut::Trial, None),
         Going::Gradually(plan) => {
-            joined.is_gradual()?;
             // The first version has none before it that the others could get.
             let plan = before.is_some().then_some(plan);
             (plan.map_or(Debut::Live, |_| Debut::Trial), plan)

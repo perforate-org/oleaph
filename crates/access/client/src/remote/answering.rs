@@ -17,9 +17,11 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(super) mod parting;
 pub(crate) mod publishing;
 pub(super) mod query;
 pub(super) mod rehearse;
+pub(super) mod status;
 mod writers;
 
 /// The scripts whose calls wrote when this process's leaders last tried
@@ -70,6 +72,9 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
         Call::Face(app) => query::face(replica, &app).await,
         Call::Editions(app) => query::editions(replica, app).await,
+        Call::Rollout(_) => {
+            Reply::Failed("a committee's member tells how far a version is".to_owned())
+        }
         // Nor runs queries: the node beside it does, as a client.
         Call::Run(_) => Reply::Failed("no queries run here".to_owned()),
         Call::Readiness(digest) => Reply::Readiness(oleaph_storage::readiness(digest)),

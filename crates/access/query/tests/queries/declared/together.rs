@@ -1,5 +1,8 @@
 //! Tables and indexes that a transaction changes among other things.
 
+mod earlier;
+mod notices;
+
 use std::collections::BTreeMap;
 
 use oleaph_client::Error::Contended;
@@ -40,6 +43,12 @@ impl Within {
     /// Has all that it did be so for others.
     pub(super) async fn commit(self) {
         self.0.commit().await.unwrap();
+    }
+
+    /// None of what it did is to be, as `why` says.
+    pub(super) async fn comes_to_nothing(self, why: &str) {
+        let error = self.0.commit().await.map(drop).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
     }
 
     /// `text` comes to nothing, as `why` says, and what came before it stays.
@@ -455,5 +464,75 @@ fn what_one_statement_drops_goes_together() {
         }
         let left = asked.sql(all).await;
         assert_eq!(left, names(&["note", "note_pkey"]));
+    });
+}
+
+#[test]
+fn what_only_one_may_have_is_told_of_before_the_end() {
+    over(764, async |cluster| {
+        let queries = Queries::new(cluster);
+        let asked = Asked(cluster);
+        for text in [
+            "CREATE TABLE t (k INT PRIMARY KEY, v INT UNIQUE, w INT)",
+            "CREATE EDGE TABLE e (FROM t TO t, tag INT UNIQUE)",
+            "INSERT INTO t VALUES (1, 1, 0), (2, 2, 0), (3, 3, 0)",
+            "INSERT INTO e (src, dst, tag) VALUES (1, 2, 7), (2, 3, 8)",
+        ] {
+            asked.does(text).await;
+        }
+        let mut transaction = Transaction::new(&queries, HERE);
+        // Whether each may be, after those before it that may.
+        for (text, may) in [
+            ("UPDATE t SET w = 1 WHERE k = 1", true),
+            ("INSERT INTO t VALUES (1, 9, 0)", false),
+            ("INSERT INTO t VALUES (4, 1, 0)", false),
+            ("INSERT INTO t VALUES (4, 4, 0)", true),
+            ("INSERT INTO t VALUES (4, 5, 0)", false),
+            ("UPDATE t SET v = 4 WHERE k = 3", false),
+            // What wrote it may write it again.
+            ("UPDATE t SET w = 2 WHERE k = 4", true),
+            // They change places at once.
+            ("UPDATE t SET v = 3 - v WHERE k < 3", true),
+            ("UPDATE t SET v = 10 WHERE k = 1", true),
+            ("INSERT INTO t VALUES (5, 2, 0)", true),
+            // It had it before, and another has it now.
+            ("UPDATE t SET v = 2 WHERE k = 1", false),
+            ("UPDATE t SET v = 11 WHERE k = 5", true),
+            ("UPDATE t SET v = 2 WHERE k = 1", true),
+            ("INSERT INTO t VALUES (6, NULL, 0), (7, NULL, 0)", true),
+            ("INSERT INTO e (src, dst, tag) VALUES (1, 3, 7)", false),
+            ("INSERT INTO e (src, dst, tag) VALUES (1, 3, 9)", true),
+            ("INSERT INTO e (src, dst, tag) VALUES (3, 1, 9)", false),
+            ("DELETE FROM e WHERE tag = 7", true),
+            ("INSERT INTO e (src, dst, tag) VALUES (3, 1, 7)", true),
+            ("DELETE FROM t WHERE k = 4", true),
+            ("INSERT INTO t VALUES (4, 4, 1)", true),
+            // It holds for what is declared by the way.
+            ("CREATE UNIQUE INDEX one ON t (w)", false),
+            ("CREATE TABLE u (k INT PRIMARY KEY, v INT)", true),
+            ("INSERT INTO u VALUES (1, 1), (2, 1)", true),
+            ("INSERT INTO u VALUES (1, 2)", false),
+            ("CREATE UNIQUE INDEX sole ON u (v)", false),
+            ("CREATE UNIQUE INDEX sole ON u (v, k)", true),
+            ("INSERT INTO t VALUES (1, 20, 0)", false),
+        ] {
+            let saved = transaction.save();
+            let answered = transaction.ask(Text::sql(text), &BTreeMap::new()).await;
+            let claimed = match answered {
+                Ok(_) => transaction.claim().await,
+                Err(why) => Err(why),
+            };
+            assert_eq!(claimed.is_ok(), may, "{text}: {claimed:?}");
+            if let Err(why) = claimed {
+                assert!(matches!(why, Unanswered::Taken(_)), "{text}: {why:?}");
+                transaction.back(saved);
+            }
+        }
+        transaction.commit().await.unwrap();
+        let left = asked
+            .sql("SELECT k, v FROM t WHERE v < 12 ORDER BY k")
+            .await;
+        let wanted = [[1, 2], [2, 1], [3, 3], [4, 4], [5, 11]];
+        assert_eq!(left, wanted.map(|row| row.map(Value::Int32)));
     });
 }

@@ -52,7 +52,9 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   permissions change while someone other than a writer has one open, it fails with `40001`.
 - A single statement takes no more round trips than it does through the other clients. `SAVEPOINT`
   works.
-- Inside a transaction, a duplicate key (`23505`) is reported at `COMMIT`.
+- After `BEGIN`, a duplicate key (`23505`) is reported by the statement that adds it, so a client
+  can go back to a savepoint and go on. Several statements sent together without `BEGIN` hear of it
+  after the last one. What another transaction added since `BEGIN` is reported at `COMMIT`.
 - `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back
   with it. On a table with about 60,000 rows or more, send them alone.
 - `ALTER TABLE` takes several changes separated by commas, all or none. `ALTER COLUMN` changes a
@@ -72,7 +74,33 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `count(DISTINCT p)`.
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
+- `data['size']` reads inside a `jsonb` column as `data->'size'` does. It cannot be assigned to.
 - `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers.
+
+## Errors
+
+An error has the code of PostgreSQL's, and where a row broke a rule, its message says which: the
+schema, table, column and constraint are in the fields that drivers and ORMs read. The detail of a
+duplicate is `Key (mail)=(a@b.example) already exists.`
+
+## EXPLAIN
+
+```text
+default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
+ Limit
+   Limit: 10
+   ->  Sort
+         Sort Key: person.age
+         ->  Index Scan using person_city on person
+               Index Cond: (city = 3)
+               Filter: (person.city = 3)
+```
+
+- The tree has PostgreSQL's names for what is alike: `Seq Scan` reads all of a table, `Index Scan`
+  some of it, and `Edge Scan` goes from a node along its edges. `Count Scan` and `Edge Count Scan`
+  look up how many there are and read none. There are no costs, as none are guessed.
+- `EXPLAIN ANALYZE` runs the statement, changes included, and says how many rows came and how long it
+  took as a whole. `FORMAT JSON` gives the same as a document.
 
 ## Time
 

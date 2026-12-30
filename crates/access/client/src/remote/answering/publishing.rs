@@ -16,7 +16,7 @@ use oleaph_jobs::PublisherId;
 use oleaph_meta::Standing;
 use oleaph_storage::{AppName, Lacked};
 
-use crate::remote::procedure::parting::read_all;
+use super::parting::read_all;
 use crate::remote::procedure::utf8;
 use crate::remote::{NOTED, PUBLISH, put_count};
 

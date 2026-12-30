@@ -3,21 +3,26 @@
 mod column;
 mod comments;
 mod conditions;
+mod emptying;
 mod keys;
 mod references;
+pub(crate) mod renames;
 mod sequences;
 pub(crate) mod types;
 mod views;
 
+use std::collections::BTreeSet;
+
 use leaph_sql::schema::{
     AlterTable, ColumnChange, Dependents as Needing, Dropped, Mode, OnDelete, OnExisting,
-    OnMissing, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
+    OnMissing, Part, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::conditions::Requiring;
 use self::keys::Keys;
 use self::references::Referring;
+use self::renames::Renaming;
 use self::types::Relabelling;
 use super::Unfit;
 use super::indexing::{Dependents, IndexChange, Otherwise};
@@ -113,6 +118,11 @@ pub enum TableChange {
     Relabel(Relabelling),
     /// There is to be no enumerated type of this name any more.
     Unenumerate(Name, Dependents, Otherwise),
+    /// Something is to be called otherwise.
+    Rename(Renaming),
+    /// These tables are to have no rows any more, and those sequences to begin
+    /// again.
+    Empty(BTreeSet<Rows>, Vec<Sequence>),
     /// This is to be said of that, or nothing.
     Remark(Subject, Option<Box<str>>),
     /// It is of something that is not there.
@@ -188,6 +198,8 @@ impl TableChange {
             | Self::Show(..)
             | Self::Enumerate(..)
             | Self::Relabel(_)
+            | Self::Rename(_)
+            | Self::Empty(..)
             | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
@@ -263,6 +275,9 @@ impl Definition {
                 let added = added.map(|added| Ok(Named::Property(name(added)?)));
                 names = added.collect::<Result<_, Refused>>()?;
             }
+            SchemaChange::Rename(rename) if matches!(rename.part(), Part::Column(_)) => {
+                names.push(Named::Property(name(rename.to())?));
+            }
             _ => {}
         }
         Ok(names)
@@ -300,6 +315,8 @@ impl Definition {
             | SchemaChange::CreateType(_)
             | SchemaChange::AlterType(_)
             | SchemaChange::DropType(_)
+            | SchemaChange::Rename(_)
+            | SchemaChange::Truncate(_)
             | SchemaChange::Comment(_) => Pace::AtOnce,
             _ => Pace::Staged,
         }
@@ -418,6 +435,8 @@ impl Piece<'_> {
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
+            SchemaChange::Rename(rename) => renames::made(rename, catalog),
+            SchemaChange::Truncate(truncate) => emptying::made(truncate, catalog),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             _ => Err(refused("this change of a table").into()),
         }
@@ -446,8 +465,9 @@ fn altered(
     };
     match change {
         Altered::AddColumn(add) => {
-            let column = column::declared(add.column(), catalog)?;
+            let column = column::declared(&of, add.column(), catalog)?;
             is_placed(rows, &column)?;
+            column::are_of_kept(table.columns().iter().chain([&column]))?;
             let columns = std::slice::from_ref(&column);
             let keys = Keys::new(catalog, rows, (columns, table.keys())).all(add.constraints())?;
             let named = Referring::new(catalog, rows, (columns, &keys), Some(table));
@@ -575,8 +595,9 @@ fn declared(table: &Declared, catalog: &Catalog) -> Result<(Rows, Table), Unmade
     let label = name(table.name())?;
     let node = |text| catalog.node_label(&name(text)?).ok_or_else(unnamed);
     let columns = table.columns().iter();
-    let columns = columns.map(|written| column::declared(written, catalog));
+    let columns = columns.map(|written| column::declared(&label, written, catalog));
     let columns = columns.collect::<Result<Vec<_>, _>>()?;
+    column::are_of_kept(columns.iter())?;
     let having = |rows| -> Result<_, Unmade> {
         let keys = Keys::new(catalog, rows, (&columns, &[]));
         let keys = keys.all(table.constraints())?;
@@ -629,4 +650,22 @@ fn is_placed(rows: Rows, column: &Column) -> Result<(), Refused> {
         (Storage::Inline, Rows::Edges(_)) => Layout::of([column.lies()]).map(|_| ()),
     };
     placed.map_err(|why| refused(&why.to_string()))
+}
+
+/// The first of the names made of `parts` of which `is_taken` does not hold.
+fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<Name, Refused> {
+    let parts: Vec<_> = parts
+        .iter()
+        .copied()
+        .filter(|part| !part.is_empty())
+        .collect();
+    let base = parts.join("_");
+    let numbered = (1..=u16::MAX).map(|number| format!("{base}{number}"));
+    for text in std::iter::once(base.clone()).chain(numbered) {
+        let name = name(&text)?;
+        if !is_taken(&name) {
+            return Ok(name);
+        }
+    }
+    Err(refused("one more index of these columns"))
 }
