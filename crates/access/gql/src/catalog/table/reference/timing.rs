@@ -126,3 +126,21 @@ impl Timed {
             .then_some(self.when)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::unwrap_used, reason = "tests")]
+
+    use super::*;
+
+    #[test]
+    fn only_what_names_none_is_told_without_a_catalog() {
+        for when in [Heeded::Each, Heeded::Commit] {
+            let all = Timing::new(None, Path::default(), when);
+            assert_eq!(all.of_all().unwrap().of_all(), Some(when));
+            let one = vec![(None, "bounds_place_fkey".to_owned())];
+            let named = Timing::new(Some(one), Path::default(), when);
+            assert!(named.of_all().is_none());
+        }
+    }
+}
