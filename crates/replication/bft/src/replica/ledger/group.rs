@@ -3,7 +3,8 @@
 //! A command of keys alone need not apply before the next is looked at: what
 //! becomes of it shows only in keys and in its receipt. So such commands
 //! gather, and apply in several threads at once, before the first that could
-//! see what they did, or at the height's end.
+//! see what they did, or at the height's end. Calls of apps that ran beside each
+//! other ahead of their turn wait in [`Tries`].
 
 use std::collections::BTreeSet;
 use std::vec::IntoIter;
@@ -11,10 +12,13 @@ use std::vec::IntoIter;
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Version};
 
+pub(super) use self::tries::Tries;
 use super::Settled;
 use crate::order::IngressId;
 use crate::replica::receipts::Receipt;
 use crate::view::Time;
+
+mod tries;
 
 /// Commands of keys alone, each at its version, in the order they came.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
