@@ -7,10 +7,11 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use oleaph_storage::{
-    Abort, AppName, Body, Call, Calling, Command, Deadline, Decide, Decision, Draft, End, Incoming,
-    Install, Interpret, Interpreted, KvState, Language, Library, Lives, Memory, Method, Noted,
-    Notes, Op, Outcome, Prepare, Primary, Response, Span, Stamp, TxnId, Uncut, Unsettled, Version,
-    When, WriteBatch, Writers, interpret_with,
+    Abort, AnyMedium, AppName, Body, Budget, Call, Calling, Command, Deadline, Decide, Decision,
+    Draft, End, Incoming, Install, Interpret, Interpreted, KvState, Language, Layering, Library,
+    Lives, Memory, Method, Noted, Notes, Op, Outcome, Paged, Prepare, Primary, Response, Restrata,
+    Span, Spans, Stamp, TxnId, Uncut, Unsettled, Version, When, WriteBatch, Writers,
+    interpret_with,
 };
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
@@ -52,10 +53,10 @@ fn cut_held(state: &mut ShardState, cursor: &mut Cursor) -> Result<Vec<Vec<u8>>,
 }
 
 /// What keeps a state, as a replica's machine does.
-struct Machine(ShardState);
+struct Machine<S>(S);
 
-impl AsMut<ShardState> for Machine {
-    fn as_mut(&mut self) -> &mut ShardState {
+impl<S> AsMut<S> for Machine<S> {
+    fn as_mut(&mut self) -> &mut S {
         &mut self.0
     }
 }
@@ -65,12 +66,60 @@ fn a_shared_state_holds_the_shard_and_its_keys() {
     let mut state = ShardState::default();
     let _applied = state.apply(Version::new(1), put("apple")).sure();
     let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-    let shared = any.share().unwrap();
+    let shared = any.share();
     assert_eq!(shared.shard(), state.shard());
     assert_eq!(
         shared.kv().get(b"apple").unwrap().as_deref(),
         Some(&b"v"[..])
     );
+}
+
+/// A state in pages is cut into a checkpoint of them, of what it holds then:
+/// from the start again when its pages were refreshed for another meanwhile.
+#[test]
+fn a_state_in_pages_is_cut_into_a_checkpoint() {
+    let mut state = ShardState::default();
+    let _applied = state.apply(Version::new(1), put("apple")).sure();
+    let kv = state.kv().clone().into_medium();
+    let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(state.shard().clone(), kv);
+    let all = any.kv().footprint().unwrap().bytes();
+    assert!(all > 1, "{all} bytes");
+    assert_eq!(any.in_memory(), all, "in memory alone");
+    let copy = any.share_in_memory().unwrap();
+    assert_eq!(
+        copy.kv().get(b"apple").unwrap(),
+        any.kv().get(b"apple").unwrap()
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let paged = Spans::from(Span::FULL);
+    let budget = Budget::new(NonZeroUsize::MIN);
+    let layering = Layering::new(&paged, budget).with_pages(Paged::open(dir.path()).unwrap());
+    assert_eq!(any.restrata(layering).unwrap(), Restrata::Going);
+    assert!(any.share_in_memory().is_none(), "over pages");
+
+    let machine = std::cell::RefCell::new(Machine(any));
+    let (mut locks, mut begun) = (0, 0);
+    let lock = || {
+        locks += 1;
+        assert!(locks < 10, "it goes on for ever");
+        let mut held = machine.borrow_mut();
+        if locks == 2 {
+            drop(held.0.kv.refresh());
+            let _pear = held.0.apply(Version::new(2), put("pear")).unwrap();
+        }
+        held
+    };
+    let took = |held: &Machine<ShardStateOn<AnyMedium>>| {
+        begun += 1;
+        (held.0.kv().version(), Vec::new())
+    };
+    let (version, taken) = ShardStateOn::cut(lock, took).unwrap();
+    assert_eq!((version, begun), (Version::new(2), 2), "taken anew");
+    let Taken::Checkpoint(checkpoint) = taken else {
+        panic!("no checkpoint: {taken:?}");
+    };
+    assert_eq!(checkpoint.kv().keys().count(), 2, "both keys");
 }
 
 #[test]
@@ -475,14 +524,14 @@ fn a_graph_changes_at_its_version_and_its_partitions_split_by_number() {
         "a partition it gave away"
     );
     let any = ShardStateOn::new(state.shard().clone(), state.kv().clone().into_medium());
-    let mut graphed = any.share().unwrap();
+    let mut graphed = any.share();
     assert!(
         graphed.graph().held().next().is_none(),
         "a new state has no graph"
     );
     graphed.graph = state.graph().clone();
     assert_eq!(
-        graphed.share().unwrap().graph(),
+        graphed.share().graph(),
         state.graph(),
         "a copy shares the graph"
     );

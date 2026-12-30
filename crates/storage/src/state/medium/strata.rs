@@ -1,192 +1,121 @@
-//! Keys kept in pages, some spans of them in memory too: a shard whose
-//! operator moved spans of its keys between the two.
+//! Keys kept in memory over pages: every key in pages, and in memory too
+//! those of some spans, those that changed and those read of late.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
-use std::num::NonZeroUsize;
 use std::ops::Bound;
 
 use oleaph_codec::Order;
 use oleaph_graph::Partitions;
+use oleaph_pages::PAGE;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub use self::any::{AnyMedium, AnyRange};
+use self::cache::Cache;
+use self::changed::{Changed, Held};
+pub use self::layering::{Budget, Layering, Restrata, Room, Stratified};
+pub use self::range::StrataRange;
+use self::range::{Piece, bounds, pieces};
+use self::refresh::Ticket;
+pub use self::refresh::{Adopted, Refresh, Refreshed};
+use self::touches::Seen;
 use super::{
-    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Medium, Memory, MemoryRange,
-    Paged, PagedError, PagedRange, Record, Shift, Sure as _, Swept, Version, Versions,
-    reaching_of_all,
+    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory, Paged,
+    PagedError, Sure as _, Swept, Version, Versions, first_tallied,
 };
+use crate::command::txn::is_ordered;
 use crate::span::{End, Span, Spans};
 
 mod any;
+mod cache;
+mod changed;
+mod layering;
+mod range;
+mod refresh;
+mod tally;
+mod touches;
 
-/// Where a medium is to keep its keys, for [`Stratified::restrata`]: the
-/// spans whose keys go into pages, the rest into memory, and how many
-/// keys one step moves at most.
-#[derive(Debug)]
-pub struct Layering<'a> {
-    paged: &'a Spans,
-    budget: Budget,
-    pages: Option<Paged>,
-}
-
-impl<'a> Layering<'a> {
-    /// The keys of `paged` into pages and the rest into memory, `budget`
-    /// keys a step.
-    #[must_use]
-    pub const fn new(paged: &'a Spans, budget: Budget) -> Self {
-        Self {
-            paged,
-            budget,
-            pages: None,
-        }
-    }
-
-    /// The same, with `pages`, which keep no key, for keys kept in memory
-    /// alone to go into: see [`Strata::over`].
-    #[must_use]
-    pub fn with_pages(self, pages: Paged) -> Self {
-        Self {
-            pages: Some(pages),
-            ..self
-        }
-    }
-
-    /// The spans whose keys go into pages.
-    #[must_use]
-    pub const fn paged(&self) -> &'a Spans {
-        self.paged
-    }
-
-    /// How many keys a step moves at most.
-    #[must_use]
-    pub const fn budget(&self) -> Budget {
-        self.budget
-    }
-
-    /// The pages it was given, if any.
-    pub(super) const fn take_pages(&mut self) -> Option<Paged> {
-        self.pages.take()
-    }
-}
-
-/// How many keys a step of [`Stratified::restrata`] moves at most: one at
-/// least.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Budget(NonZeroUsize);
-
-impl Budget {
-    /// A step's budget fit to be taken under the lock that entries apply
-    /// under: some milliseconds of keys.
-    pub const STEP: Self = match NonZeroUsize::new(1024) {
-        Some(keys) => Self(keys),
-        None => Self(NonZeroUsize::MIN),
-    };
-
-    /// `keys` keys a step.
-    #[must_use]
-    pub const fn new(keys: NonZeroUsize) -> Self {
-        Self(keys)
-    }
-
-    /// How many keys.
-    #[must_use]
-    pub const fn get(self) -> usize {
-        self.0.get()
-    }
-}
-
-/// What a step of [`Stratified::restrata`] did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Restrata {
-    /// Nothing: every key is where it goes.
-    Settled,
-    /// It moved keys; more steps may follow.
-    Going,
-    /// Some keys go into pages, and the medium has none: give it some
-    /// with [`Layering::with_pages`].
-    Unpaged,
-}
-
-/// A medium that keeps some spans of its keys in memory and the rest in
-/// pages, and moves them between the two.
-pub trait Stratified: Medium {
-    /// Moves keys a step towards where `layering` says they go: the keys
-    /// of its paged spans into pages, and the rest into memory, at most
-    /// its budget of keys at a time. The keys it keeps and how they read
-    /// do not change.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot read or keep a key; the keys stay where they were
-    /// and read as they did.
-    fn restrata(
-        &mut self,
-        layering: Layering<'_>,
-        newest: Version,
-    ) -> Result<Restrata, Self::Error>;
-}
-
-/// Keys kept in pages, the keys of its resident spans in memory as well.
+/// Keys kept in pages, some of them in memory too.
 ///
-/// The keys of a resident span read and change in memory alone; the
-/// pages take what changed when they are next checkpointed, so that a
-/// checkpoint holds every key and a replica opened from one, which keeps
-/// every key in pages until it is told otherwise, reads what it read.
-/// [`Stratified::restrata`] moves spans in and out of memory a step at a
-/// time, so that entries go on applying between steps.
+/// Memory holds, over the pages:
+///
+/// - every key of its resident spans, all of them at first: a read there
+///   never looks at the pages;
+/// - the keys that changed since the pages took them (`Changed`). A
+///   write changes memory alone. The pages take what changed before each
+///   of their checkpoints, on a copy, while the keys go on changing
+///   ([`Medium::refresh`]);
+/// - outside its resident spans, copies of keys read of late (`Cache`).
+///
+/// When memory is to hold less, [`Stratified::restrata`] sweeps over the
+/// keys in key order, a few at a time, and drops those that did not change
+/// and were not read since it last came by. Resident spans end where it
+/// passed. So the keys that are read or written often stay in memory, one
+/// by one, whatever lies beside them: see Zhou et al., "Two is Better Than
+/// One: The Case for 2-Tree for Skewed Data Sets", CIDR 2023.
 #[derive(Debug)]
 pub struct Strata {
     pages: Paged,
+    /// The keys of the resident spans, and elsewhere those that changed.
     memory: Memory,
-    /// The spans whose keys are read from memory.
+    changed: Changed,
+    /// The [`Refresh`] whose pages these are to become: until then no key
+    /// goes into them.
+    awaited: Option<Ticket>,
+    /// The spans of which memory holds every key there is.
     resident: Spans,
-    /// Resident keys whose versions the pages do not hold as they are.
-    unsettled: Unsettled,
-    /// How many keys the pages hold in resident spans: what their count
-    /// counts and memory's counts too.
-    shadowed: u64,
+    /// The spans whose keys lie in pages alone once they are settled: all
+    /// it opens with, until it is told.
+    paged: Spans,
+    cache: Cache,
+    /// How many keys it keeps.
+    count: u64,
+    sweep: Hand,
 }
 
-/// The resident keys whose versions the pages do not hold as they are:
-/// these keys, and, while keys in memory alone are put in pages, every
-/// one from a key on.
+/// Where the sweep for keys to drop from memory is.
 #[derive(Debug, Default)]
-struct Unsettled {
-    keys: BTreeSet<Vec<u8>>,
-    from: Option<Vec<u8>>,
+struct Hand {
+    /// The next key to look at.
+    at: Vec<u8>,
+    /// How many more rounds with nothing to do until what was read before
+    /// the last turn is forgotten.
+    rounds: u8,
 }
 
-impl Unsettled {
-    /// Notes that `key` changed in memory.
-    fn mark(&mut self, key: &[u8]) {
-        if self.from.as_deref().is_none_or(|from| key < from) {
-            let _new = self.keys.insert(key.to_vec());
-        }
-    }
+/// How many rounds with nothing to do pass until reads are forgotten, half
+/// at a time: with one a second, a key not read for some two minutes counts
+/// as cold.
+const ROUNDS: u8 = 60;
+
+/// How many changed keys call for a checkpoint of the pages, however
+/// little memory holds: until the checkpoint is written, each may take a
+/// page of its own in memory once it is settled, 256 MiB together.
+const CROWD: usize = 1 << 16;
+
+/// Where the keys of a [`Strata`] are read from.
+#[derive(Debug, Clone, Copy)]
+struct Layers<'a> {
+    pages: &'a Paged,
+    memory: &'a Memory,
+    changed: &'a Changed,
+    resident: &'a Spans,
 }
 
 impl From<Paged> for Strata {
     /// Every key in pages, none in memory.
     fn from(pages: Paged) -> Self {
         Self {
+            count: pages.count(),
             pages,
             memory: Memory::default(),
+            changed: Changed::default(),
+            awaited: None,
             resident: Spans::default(),
-            unsettled: Unsettled::default(),
-            shadowed: 0,
+            paged: Spans::from(Span::FULL),
+            cache: Cache::default(),
+            sweep: Hand::default(),
         }
     }
-}
-
-/// The bounds of the keys of `span`.
-const fn bounds(span: &Span) -> (Bound<&[u8]>, Bound<&[u8]>) {
-    let end = match span.end() {
-        End::Before(end) => Bound::Excluded(end.as_slice()),
-        End::Unbounded => Bound::Unbounded,
-    };
-    (Bound::Included(span.start()), end)
 }
 
 /// The first key after `key`.
@@ -201,137 +130,165 @@ fn reached(span: &Span, last: Option<&[u8]>) -> Span {
         .unwrap_or_else(|| span.clone())
 }
 
+/// The last of `keys`, if they are as many as `budget`: there may be more
+/// after it.
+fn last_of(keys: &[Vec<u8>], budget: usize) -> Option<&[u8]> {
+    let last = keys.last().filter(|_| keys.len() >= budget)?;
+    Some(last)
+}
+
 /// What memory reads with: it keeps no version newer than the state's,
 /// and reads every one it keeps whatever the newest.
 const IN_MEMORY: Depth = Depth::whole(Version::ZERO);
 
-/// `count`, as a count of keys.
-fn counted(count: usize) -> u64 {
-    u64::try_from(count).unwrap_or(u64::MAX)
-}
-
 impl Strata {
     /// The keys `memory` keeps, all of them resident, over `pages`, which
-    /// keep none: the pages take them a step at a time, as
-    /// [`Stratified::restrata`] goes on, and all that are left when they are
-    /// checkpointed.
+    /// keep none: the pages take them with their first
+    /// [refresh](Medium::refresh).
     #[must_use]
     pub fn over(pages: Paged, memory: Memory) -> Self {
         Self {
             pages,
+            count: memory.count(),
+            changed: Changed::all(&memory),
             memory,
+            awaited: None,
             resident: Spans::from(Span::FULL),
-            unsettled: Unsettled {
-                keys: BTreeSet::new(),
-                from: Some(Vec::new()),
-            },
-            shadowed: 0,
+            paged: Spans::default(),
+            cache: Cache::default(),
+            sweep: Hand::default(),
         }
     }
 
-    /// The spans whose keys it keeps in memory.
+    /// A copy that shares its keys, wherever they lie: see
+    /// [`AnyMedium::share`].
+    fn share(&self) -> Self {
+        Self {
+            pages: self.pages.share(),
+            memory: self.memory.clone(),
+            changed: self.changed.clone(),
+            awaited: None,
+            resident: self.resident.clone(),
+            paged: self.paged.clone(),
+            cache: self.cache.clone(),
+            count: self.count,
+            sweep: Hand::default(),
+        }
+    }
+
+    /// The spans of which it holds every key in memory.
     #[must_use]
     pub const fn resident(&self) -> &Spans {
         &self.resident
     }
 
-    /// Notes what the pages did to a resident key.
-    const fn shifted(&mut self, shift: Shift) {
-        match shift {
-            Shift::Came => self.shadowed = self.shadowed.saturating_add(1),
-            Shift::Went => self.shadowed = self.shadowed.saturating_sub(1),
-            Shift::Stayed => {}
+    const fn layers(&self) -> Layers<'_> {
+        Layers {
+            pages: &self.pages,
+            memory: &self.memory,
+            changed: &self.changed,
+            resident: &self.resident,
         }
     }
 
-    /// Has the pages hold the resident `key` as memory does.
-    fn settle_key(&mut self, key: &[u8]) -> Result<(), PagedError> {
-        let versions = self.memory.versions(key, IN_MEMORY).sure();
-        let versions = versions.map(History::into_versions);
-        let shift = self.pages.set(key, versions.as_deref())?;
-        self.shifted(shift);
-        Ok(())
+    /// How many keys up to `end` hold a value.
+    fn values_before(&self, end: Bound<&[u8]>) -> Result<u64, PagedError> {
+        Ok(Measure::Values.of(self.layers().weigh((Bound::Unbounded, end))?))
     }
 
-    /// Puts at most `budget` of the keys in memory alone into the pages.
-    fn seed(&mut self, budget: usize) -> Result<(), PagedError> {
-        let Some(from) = self.unsettled.from.take() else {
+    /// Whether memory tells all there is to know of `key`: what it does
+    /// not hold is not there.
+    fn tells(&self, key: &[u8]) -> bool {
+        self.resident.contains(key) || self.changed.has(key)
+    }
+
+    /// The bytes of the keys in memory.
+    fn bytes(&self) -> u64 {
+        self.memory.bytes().saturating_add(self.cache.bytes())
+    }
+
+    /// How many keys are in memory.
+    const fn in_memory_keys(&self) -> usize {
+        self.memory.len().saturating_add(self.cache.len())
+    }
+
+    /// Has memory hold `key` as it is, if it is there, to be changed.
+    fn bring(&mut self, key: &[u8], newest: Version) -> Result<(), PagedError> {
+        if self.tells(key) {
             return Ok(());
-        };
-        let mut seeded = 0_usize;
-        let mut next = None;
-        let mut failed = None;
-        for record in self
-            .memory
-            .range(Bound::Included(&from), Bound::Unbounded, IN_MEMORY)
-            .take(budget)
-        {
-            let (key, versions) = record.sure();
-            match self.pages.set(&key, Some(&versions.into_versions())) {
-                Ok(shift) => {
-                    self.shadowed = self
-                        .shadowed
-                        .saturating_add(u64::from(shift == Shift::Came));
-                }
-                Err(error) => {
-                    failed = Some(error);
-                    break;
-                }
-            }
-            seeded = seeded.saturating_add(1);
-            next = Some(successor(&key));
         }
-        if let Some(error) = failed {
-            self.unsettled.from = Some(next.unwrap_or(from));
-            return Err(error);
+        let mut versions = self.cache.take(key);
+        if versions.is_none() {
+            let kept = self.pages.versions(key, Depth::whole(newest))?;
+            versions = kept.map(History::into_owned);
         }
-        self.unsettled.from = if seeded < budget { None } else { next };
+        if let Some(versions) = versions {
+            self.changed.mark(key, Held::of(key, &versions));
+            self.memory.keep(key, versions);
+        } else {
+            self.changed.mark(key, Held::Nothing);
+        }
         Ok(())
     }
 
-    /// Has the pages hold every resident key as memory does.
-    fn settle(&mut self) -> Result<(), PagedError> {
-        self.seed(usize::MAX)?;
-        while let Some(key) = self.unsettled.keys.first().cloned() {
-            self.settle_key(&key)?;
-            let _settled = self.unsettled.keys.remove(&key);
+    /// Has the pages hold the changed `key` as memory does. Outside the
+    /// resident spans it is then one read of late.
+    fn settle_key(&mut self, key: &[u8]) -> Result<(), PagedError> {
+        if !self.changed.is_kept(key) {
+            let versions = self.memory.versions(key, IN_MEMORY).sure();
+            let versions = versions.map(History::into_versions);
+            self.pages.set(key, versions.as_deref())?;
+        }
+        self.changed.settled(key);
+        if !self.resident.contains(key)
+            && let Some(versions) = self.memory.take(key)
+            && !self.paged.contains(key)
+        {
+            self.cache.keep(key, versions);
         }
         Ok(())
+    }
+
+    /// Settles the changed keys between two bounds.
+    fn settle_within(&mut self, between: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<(), PagedError> {
+        let keys = self.changed.walk(Order::Ascending, between);
+        let keys: Vec<Vec<u8>> = keys.map(|(key, _)| key.to_vec()).collect();
+        for key in &keys {
+            self.settle_key(key)?;
+        }
+        Ok(())
+    }
+
+    /// Settles at most `budget` of the keys that the pages took with the
+    /// last refresh and that did not change since: they need no place among
+    /// those that changed. While a refresh goes on none is: it takes them
+    /// for changed.
+    fn relieve(&mut self, budget: usize) -> Result<Restrata, PagedError> {
+        if self.awaited.is_some() {
+            return Ok(Restrata::Settled);
+        }
+        let kept = self.changed.kept(budget);
+        for key in &kept {
+            self.settle_key(key)?;
+        }
+        Ok(if kept.is_empty() {
+            Restrata::Settled
+        } else {
+            Restrata::Going
+        })
     }
 
     /// Leaves at most `budget` keys of `span`, which is resident, to the
-    /// pages alone.
-    fn evict(&mut self, span: &Span, budget: usize, newest: Version) -> Result<(), PagedError> {
-        let (start, end) = bounds(span);
-        let leaving: Vec<Vec<u8>> = self
-            .memory
-            .range(start, end, Depth::whole(newest))
-            .take(budget)
-            .map(|record| record.sure().0.into_owned())
-            .collect();
-        let region = reached(
-            span,
-            (leaving.len() >= budget)
-                .then(|| leaving.last())
-                .flatten()
-                .map(Vec::as_slice),
-        );
-        let unsettled: Vec<Vec<u8>> = self
-            .unsettled
-            .keys
-            .range::<[u8], _>(bounds(&region))
-            .cloned()
-            .collect();
-        for key in unsettled {
-            self.settle_key(&key)?;
-            let _settled = self.unsettled.keys.remove(&key);
-        }
+    /// pages alone, whatever was read of late.
+    fn evict(&mut self, span: &Span, budget: usize) -> Result<(), PagedError> {
+        let leaving = self.memory.first(bounds(span), budget);
+        let region = reached(span, last_of(&leaving, budget));
+        self.settle_within(bounds(&region))?;
         // The pages hold the region's keys as memory does: they read from
         // the pages from now on.
         for key in &leaving {
             let _left = self.memory.take(key);
         }
-        self.shadowed = self.shadowed.saturating_sub(counted(leaving.len()));
         self.resident = self.resident.without(&Spans::from(region));
         Ok(())
     }
@@ -346,16 +303,153 @@ impl Strata {
             .take(budget)
             .map(|record| record.map(|(key, versions)| (key.into_owned(), versions.into_owned())))
             .collect::<Result<_, _>>()?;
-        let last = (loading.len() >= budget)
-            .then(|| loading.last().map(|(key, _)| key.clone()))
-            .flatten();
-        let region = reached(span, last.as_deref());
-        self.shadowed = self.shadowed.saturating_add(counted(loading.len()));
+        let last = loading.last().filter(|_| loading.len() >= budget);
+        let region = reached(span, last.map(|(key, _)| key.as_slice()));
         for (key, versions) in loading {
-            self.memory.keep(&key, versions);
+            if !self.changed.has(&key) {
+                self.memory.keep(&key, versions);
+            }
+        }
+        for key in self.cache.first(bounds(&region), usize::MAX) {
+            let _copy = self.cache.take(&key);
         }
         self.resident.insert(&region);
         Ok(())
+    }
+
+    /// Drops the keys of a stretch of `budget` keys in memory that pages
+    /// hold as they are and no one read of late, and goes on to the next.
+    fn shed(&mut self, budget: usize) -> Restrata {
+        if self.changed.from().is_some() {
+            return Restrata::Unsettled;
+        }
+        let from = (Bound::Included(self.sweep.at.as_slice()), Bound::Unbounded);
+        let Some(piece) = pieces(&self.resident, from).into_iter().next() else {
+            return Restrata::Settled;
+        };
+        let last = match &piece {
+            Piece::Memory(keys) => self.shed_resident(keys, budget),
+            Piece::Pages(keys) => self.shed_cached(keys, budget),
+        };
+        match last.map_or_else(|| piece.keys().end().clone(), End::Before) {
+            End::Before(next) => {
+                self.sweep.at = next;
+                Restrata::Going
+            }
+            End::Unbounded => self.start_over(),
+        }
+    }
+
+    /// The sweep passed every key: what it does next.
+    fn start_over(&mut self) -> Restrata {
+        self.sweep.at.clear();
+        let keys = self.in_memory_keys();
+        if self.changed.len() > keys >> 1 {
+            // Another turn would drop what is read most to keep what was
+            // written.
+            return Restrata::Unsettled;
+        }
+        self.cache.turn(keys);
+        Restrata::Going
+    }
+
+    /// Ends the resident span at the keys it passes: those read of late
+    /// go into the cache, those changed stay until they are settled. Where
+    /// it goes on in the span, unless it passed all.
+    fn shed_resident(&mut self, span: &Span, budget: usize) -> Option<Vec<u8>> {
+        let passed = self.memory.first(bounds(span), budget);
+        let next = last_of(&passed, budget).map(successor);
+        for key in &passed {
+            if self.changed.has(key) {
+                continue;
+            }
+            let versions = self.memory.take(key);
+            if let Some(versions) = versions.filter(|_| self.cache.is_warm(key)) {
+                self.cache.keep(key, versions);
+            }
+        }
+        let region = reached(span, last_of(&passed, budget));
+        self.resident = self.resident.without(&Spans::from(region));
+        next
+    }
+
+    /// The same among the keys in the cache.
+    fn shed_cached(&mut self, span: &Span, budget: usize) -> Option<Vec<u8>> {
+        let passed = self.cache.first(bounds(span), budget);
+        for key in &passed {
+            if !self.cache.is_warm(key) {
+                let _cold = self.cache.take(key);
+            }
+        }
+        last_of(&passed, budget).map(successor)
+    }
+
+    /// Brings at most `budget` of the keys that readers found in pages
+    /// again and again into the cache.
+    fn promote(&mut self, budget: usize, newest: Version) -> Result<Restrata, PagedError> {
+        let wanted = self.cache.wanted(budget);
+        if wanted.is_empty() {
+            return Ok(Restrata::Settled);
+        }
+        for key in wanted {
+            if self.tells(&key) || self.paged.contains(&key) {
+                continue;
+            }
+            if let Some(versions) = self.pages.versions(&key, Depth::whole(newest))? {
+                self.cache.keep(&key, versions.into_owned());
+            }
+        }
+        Ok(Restrata::Going)
+    }
+
+    /// No key is left to move in this round: once in [`ROUNDS`] of them,
+    /// forgets the older half of what was read of late.
+    fn rest(&mut self) -> Restrata {
+        if self.changed.len() > CROWD {
+            return Restrata::Unsettled;
+        }
+        self.sweep.rounds = self.sweep.rounds.checked_sub(1).unwrap_or_else(|| {
+            let keys = self.in_memory_keys();
+            self.cache.turn(keys);
+            ROUNDS
+        });
+        Restrata::Settled
+    }
+
+    /// Notes that a key came or went, where one was there `before` and one
+    /// is `after`.
+    const fn recount(&mut self, before: Presence, after: Presence) {
+        match (before, after) {
+            (Presence::Absent, Presence::Kept) => self.count = self.count.saturating_add(1),
+            (Presence::Kept, Presence::Absent) => self.count = self.count.saturating_sub(1),
+            (Presence::Absent, Presence::Absent) | (Presence::Kept, Presence::Kept) => {}
+        }
+    }
+}
+
+/// Whether a key is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Presence {
+    Absent,
+    Kept,
+}
+
+impl From<Held> for Presence {
+    fn from(held: Held) -> Self {
+        match held {
+            Held::Unsaid | Held::Nothing => Self::Absent,
+            Held::Versions { .. } => Self::Kept,
+        }
+    }
+}
+
+impl From<Swept> for Presence {
+    /// Of a key that was kept.
+    fn from(swept: Swept) -> Self {
+        match swept {
+            Swept::Gone => Self::Absent,
+            Swept::Same | Swept::Changed => Self::Kept,
+        }
     }
 }
 
@@ -364,40 +458,83 @@ impl Keys for Strata {
     type Range<'a> = StrataRange<'a>;
 
     fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, PagedError> {
-        if self.resident.contains(key) {
-            Ok(self.memory.versions(key, depth).sure())
-        } else {
-            self.pages.versions(key, depth)
+        let seen = self.cache.touch(key);
+        if let Some(history) = self.memory.versions(key, depth).sure() {
+            return Ok(Some(history));
         }
+        if self.tells(key) {
+            return Ok(None);
+        }
+        if let Some(history) = self.cache.get(key) {
+            return Ok(Some(history));
+        }
+        let kept = self.pages.versions(key, depth)?;
+        if seen == Seen::Again && kept.is_some() {
+            self.cache.want(key);
+        }
+        Ok(kept)
     }
 
     fn walk<'a>(
         &'a self,
         order: Order,
-        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         depth: Depth,
     ) -> StrataRange<'a> {
-        StrataRange {
-            strata: self,
-            order,
-            depth,
-            pieces: pieces(&self.resident, start, end).into_iter(),
-            current: None,
-        }
+        StrataRange::new(self.layers(), order, bounds, depth)
     }
 
+    /// By the tallies of the pages and of memory.
+    fn holding(
+        &self,
+        start: Bound<&[u8]>,
+        end: Bound<&[u8]>,
+        _: Version,
+    ) -> Result<u64, PagedError> {
+        if !is_ordered(start, end) {
+            return Ok(0);
+        }
+        Ok(Measure::Values.of(self.layers().weigh((start, end))?))
+    }
+
+    /// By the same tallies.
+    fn nth_holding(
+        &self,
+        start: Bound<&[u8]>,
+        index: u64,
+        _: Version,
+    ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        let before = match start {
+            Bound::Unbounded => 0,
+            Bound::Included(start) => self.values_before(Bound::Excluded(start))?,
+            Bound::Excluded(start) => self.values_before(Bound::Included(start))?,
+        };
+        let rank = before.saturating_add(index).saturating_add(1);
+        self.layers().reaching(Measure::Values, rank)
+    }
+
+    /// The first the pages hold, or memory if it holds one before it; by
+    /// the tallies where that of the pages changed since.
     fn first_holding(
         &self,
         order: Order,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
         newest: Version,
     ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
-        let mut pieces = pieces(&self.resident, start, end).into_iter();
-        while let Some(Piece { keys, from }) = order.take(&mut pieces) {
-            let within = bounds(&keys);
-            let found = match from {
-                Source::Memory => self.memory.first_holding(order, within, newest).sure(),
-                Source::Pages => self.pages.first_holding(order, within, newest)?,
+        let mut pieces = pieces(&self.resident, (start, end)).into_iter();
+        while let Some(piece) = order.take(&mut pieces) {
+            let within = bounds(piece.keys());
+            let in_memory = self.memory.first_holding(order, within, newest).sure();
+            let kept = match piece {
+                Piece::Memory(_) => None,
+                Piece::Pages(_) => self.pages.first_holding(order, within, newest)?,
+            };
+            let changed = kept.as_ref().is_some_and(|key| self.changed.has(key));
+            let both = in_memory.into_iter().chain(kept);
+            let found = match order {
+                _ if changed => first_tallied(self, order, within, newest)?,
+                Order::Ascending => both.min(),
+                Order::Descending => both.max(),
             };
             if found.is_some() {
                 return Ok(found);
@@ -407,41 +544,24 @@ impl Keys for Strata {
     }
 
     fn keeping(&self) -> Keeping {
-        Keeping::InPages
+        if self.paged.is_empty() {
+            Keeping::InMemory
+        } else {
+            Keeping::InPages
+        }
     }
 
     fn count(&self) -> u64 {
-        self.pages
-            .count()
-            .saturating_sub(self.shadowed)
-            .saturating_add(self.memory.count())
+        self.count
     }
 
-    /// The pages' tally, less what they hold in resident spans, and what
-    /// memory holds: it walks the resident keys alone.
-    fn footprint(&self, newest: Version) -> Result<Footprint, PagedError> {
-        let mut shadowed = Footprint::ZERO;
-        for span in self.resident.iter() {
-            let (start, end) = bounds(&span);
-            for record in self.pages.range(start, end, Depth::whole(newest)) {
-                let (key, versions) = record?;
-                shadowed = shadowed.saturating_add(versions.footprint(&key));
-            }
-        }
-        Ok(self
-            .pages
-            .footprint(newest)?
-            .saturating_sub(shadowed)
-            .saturating_add(self.memory.footprint(newest).sure()))
+    fn footprint(&self, _: Version) -> Result<Footprint, PagedError> {
+        let all = self.layers().weigh((Bound::Unbounded, Bound::Unbounded))?;
+        Ok(Footprint::new(Measure::Bytes.of(all)))
     }
 
-    /// From the pages' tallies, when no span is resident; else it walks
-    /// every key.
-    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
-        if self.resident.is_empty() {
-            return self.pages.reaching(bytes, newest);
-        }
-        reaching_of_all(self, bytes, newest)
+    fn reaching(&self, bytes: u64, _: Version) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
+        self.layers().reaching(Measure::Bytes, bytes)
     }
 }
 
@@ -452,24 +572,41 @@ impl Medium for Strata {
         newest: Version,
         change: impl FnOnce(&mut Versions),
     ) -> Result<(), PagedError> {
-        if !self.resident.contains(key) {
-            return self.pages.write(key, newest, change);
-        }
-        self.unsettled.mark(key);
-        self.memory.write(key, newest, change).sure();
+        self.bring(key, newest)?;
+        let mut held = Held::Nothing;
+        self.memory
+            .write(key, newest, |versions| {
+                held = Held::of(key, versions);
+                change(versions);
+            })
+            .sure();
+        self.changed.mark(key, held);
+        self.recount(held.into(), Presence::Kept);
         Ok(())
     }
 
+    /// A value that fills pages of its own goes straight there when its
+    /// key is not in memory: it shares no page with another, so that
+    /// nothing is saved by writing them together later.
     fn overlay(
         &mut self,
         key: &[u8],
         row: (Version, Option<&[u8]>),
         told: impl FnOnce(Option<&[u8]>),
     ) -> Result<Laid, PagedError> {
-        if self.resident.contains(key) {
+        let fills_pages = row.1.is_some_and(|value| value.len() >= PAGE);
+        if !fills_pages
+            || self.awaited.is_some()
+            || self.tells(key)
+            || self.cache.get(key).is_some()
+        {
             return Ok(Laid::Not);
         }
-        self.pages.overlay(key, row, told)
+        let before = self.pages.count();
+        let laid = self.pages.overlay(key, row, told)?;
+        let came = self.pages.count().saturating_sub(before);
+        self.count = self.count.saturating_add(came);
+        Ok(laid)
     }
 
     fn sweep(
@@ -477,24 +614,41 @@ impl Medium for Strata {
         newest: Version,
         mut sweep: impl FnMut(&[u8], &mut Versions) -> Swept,
     ) -> Result<(), PagedError> {
-        let unsettled = &mut self.unsettled;
+        // The pages first: what changed is told apart as it was.
+        self.awaited = None;
+        let mut copies = Vec::new();
+        let (resident, changed, cache) = (&self.resident, &self.changed, &self.cache);
+        let before = self.pages.count();
+        self.pages.sweep(newest, |key, versions| {
+            if resident.contains(key) || changed.has(key) {
+                return Swept::Same;
+            }
+            let swept = sweep(key, versions);
+            if swept != Swept::Same && cache.get(key).is_some() {
+                copies.push(key.to_vec());
+            }
+            swept
+        })?;
+        let mut went = before.saturating_sub(self.pages.count());
+        for key in copies {
+            let _copy = self.cache.take(&key);
+        }
+        let marks = &mut self.changed;
         self.memory
             .sweep(newest, |key, versions| {
+                let held = Held::of(key, versions);
                 let swept = sweep(key, versions);
                 if swept != Swept::Same {
-                    unsettled.mark(key);
+                    marks.mark(key, held);
+                }
+                if swept == Swept::Gone {
+                    went = went.saturating_add(1);
                 }
                 swept
             })
             .sure();
-        let resident = &self.resident;
-        self.pages.sweep(newest, |key, versions| {
-            if resident.contains(key) {
-                Swept::Same
-            } else {
-                sweep(key, versions)
-            }
-        })
+        self.count = self.count.saturating_sub(went);
+        Ok(())
     }
 
     fn sweep_key<R>(
@@ -504,43 +658,102 @@ impl Medium for Strata {
         due: impl Fn(&Versions) -> bool,
         sweep: impl FnOnce(&[u8], &mut Versions) -> (Swept, R),
     ) -> Result<Option<R>, PagedError> {
-        if !self.resident.contains(key) {
-            return self.pages.sweep_key(key, newest, due, sweep);
-        }
-        let unsettled = &mut self.unsettled;
-        let told = self.memory.sweep_key(key, newest, due, |key, versions| {
-            let (swept, tells) = sweep(key, versions);
+        if self.tells(key) {
+            let mut swept = Swept::Same;
+            let mut held = Held::Nothing;
+            let told = self.memory.sweep_key(key, newest, due, |key, versions| {
+                held = Held::of(key, versions);
+                let (did, tells) = sweep(key, versions);
+                swept = did;
+                (did, tells)
+            });
             if swept != Swept::Same {
-                unsettled.mark(key);
+                self.changed.mark(key, held);
+                self.recount(Presence::Kept, swept.into());
             }
-            (swept, tells)
-        });
-        Ok(told.sure())
+            return Ok(told.sure());
+        }
+        let kept = match self.cache.get(key) {
+            Some(history) => Some(history),
+            None => self.pages.versions(key, Depth::whole(newest))?,
+        };
+        let Some(mut versions) = kept.map(History::into_owned).filter(|kept| due(kept)) else {
+            return Ok(None);
+        };
+        let held = Held::of(key, &versions);
+        let (swept, tells) = sweep(key, &mut versions);
+        if swept != Swept::Same {
+            let _copy = self.cache.take(key);
+            self.changed.mark(key, held);
+            self.recount(Presence::Kept, swept.into());
+        }
+        if swept == Swept::Changed {
+            self.memory.keep(key, versions);
+        }
+        Ok(Some(tells))
     }
 
-    fn split_off(
-        &mut self,
-        at: &[u8],
-        mut into: Self,
-        newest: Version,
-    ) -> Result<Self, PagedError> {
-        // Settled, the pages hold in resident spans what memory holds.
-        self.settle()?;
-        into.settle()?;
+    /// Memory takes them as they are; the pages, once they settle.
+    fn refill(&mut self, keys: Memory, newest: Version) -> Result<(), PagedError> {
+        self.pages.sweep(newest, |_, _| Swept::Gone)?;
+        self.count = keys.count();
+        self.changed = Changed::all(&keys);
+        self.memory = keys;
+        self.awaited = None;
+        self.resident = Spans::from(Span::FULL);
+        self.cache = Cache::default();
+        self.sweep = Hand::default();
+        Ok(())
+    }
+
+    /// Splits what memory holds as it is, over the forked pages: the keys
+    /// that changed are settled by each half later.
+    fn split_off(&mut self, at: &[u8], into: Self, newest: Version) -> Result<Self, PagedError> {
+        let all = self.count;
         let pages = self.pages.split_off(at, into.pages, newest)?;
         let memory = self.memory.split_off(at, into.memory, newest).sure();
-        self.shadowed = self.memory.count();
+        let changed = self.changed.split_off(at);
+        self.awaited = None;
+        self.sweep = Hand::default();
+        self.count = self.layers().count()?;
         Ok(Self {
             pages,
-            shadowed: memory.count(),
             memory,
+            changed,
+            awaited: None,
             resident: self.resident.clone(),
-            unsettled: Unsettled::default(),
+            paged: self.paged.clone(),
+            cache: self.cache.split_off(at),
+            count: all.saturating_sub(self.count),
+            sweep: Hand::default(),
         })
     }
 
-    fn checkpoints(&mut self) -> Result<Option<Checkpoints<'_>>, PagedError> {
-        self.settle()?;
+    fn refresh(&mut self) -> Option<Refresh> {
+        let _checkpoints = self.pages.checkpoints()?;
+        let ticket = Ticket::default();
+        self.awaited = Some(ticket.clone());
+        self.changed.refresh();
+        let copies = (
+            self.pages.share(),
+            self.memory.clone(),
+            self.changed.clone(),
+        );
+        Some(Refresh::new(copies, ticket))
+    }
+
+    fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
+        if !refreshed.answers(self.awaited.as_ref()) {
+            return Ok(Adopted::Stale);
+        }
+        let (pages, kept) = refreshed.into_parts();
+        self.pages.take_over(pages)?;
+        self.changed.adopt(kept);
+        self.awaited = None;
+        Ok(Adopted::Taken)
+    }
+
+    fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {
         self.pages.checkpoints()
     }
 
@@ -564,112 +777,45 @@ impl Stratified for Strata {
         newest: Version,
     ) -> Result<Restrata, PagedError> {
         let budget = layering.budget().get();
-        if self.unsettled.from.is_some() {
-            self.seed(budget)?;
+        self.paged.clone_from(layering.paged());
+        if self.relieve(budget)? == Restrata::Going {
             return Ok(Restrata::Going);
         }
-        let resident = Spans::from(Span::FULL).without(layering.paged());
-        if let Some(leaving) = self.resident.without(&resident).iter().next() {
-            self.evict(&leaving, budget, newest)?;
-            return Ok(Restrata::Going);
-        }
-        if let Some(entering) = resident.without(&self.resident).iter().next() {
-            self.load(&entering, budget, newest)?;
-            return Ok(Restrata::Going);
-        }
-        Ok(Restrata::Settled)
-    }
-}
-
-/// Where a range reads a piece of its keys from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
-    Memory,
-    Pages,
-}
-
-/// A piece of a range, read from one place.
-#[derive(Debug)]
-struct Piece {
-    keys: Span,
-    from: Source,
-}
-
-/// The keys between `start` and `end` as a span, unless there are none.
-fn span_of(start: Bound<&[u8]>, end: Bound<&[u8]>) -> Option<Span> {
-    let start = match start {
-        Bound::Unbounded => Vec::new(),
-        Bound::Included(key) => key.to_vec(),
-        Bound::Excluded(key) => successor(key),
-    };
-    let end = match end {
-        Bound::Unbounded => End::Unbounded,
-        Bound::Included(key) => End::Before(successor(key)),
-        Bound::Excluded(key) => End::Before(key.to_vec()),
-    };
-    Span::new(start, end)
-}
-
-/// The keys between `start` and `end`, in pieces each read from memory,
-/// in the spans of `resident`, or from pages, in key order.
-fn pieces(resident: &Spans, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Vec<Piece> {
-    let Some(range) = span_of(start, end) else {
-        return Vec::new();
-    };
-    let memory = resident.within(&Spans::from(&range));
-    let pages = Spans::from(&range).without(resident);
-    let mut pieces: Vec<Piece> = memory
-        .iter()
-        .map(|keys| Piece {
-            keys,
-            from: Source::Memory,
-        })
-        .chain(pages.iter().map(|keys| Piece {
-            keys,
-            from: Source::Pages,
-        }))
-        .collect();
-    pieces.sort_by(|one, other| one.keys.start().cmp(other.keys.start()));
-    pieces
-}
-
-/// The keys of a [`Strata`] between two bounds.
-#[derive(Debug)]
-pub struct StrataRange<'a> {
-    strata: &'a Strata,
-    order: Order,
-    depth: Depth,
-    pieces: std::vec::IntoIter<Piece>,
-    current: Option<Layer<'a>>,
-}
-
-/// The keys of a piece of a [`StrataRange`].
-#[derive(Debug)]
-enum Layer<'a> {
-    Memory(MemoryRange<'a>),
-    Pages(PagedRange<'a>),
-}
-
-impl<'a> Iterator for StrataRange<'a> {
-    type Item = Result<Record<'a>, PagedError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        loop {
-            let record = match self.current.as_mut() {
-                Some(Layer::Memory(range)) => range.next().map(|record| Ok(record.sure())),
-                Some(Layer::Pages(range)) => range.next(),
-                None => None,
-            };
-            if record.is_some() {
-                return record;
+        for span in layering.paged().iter() {
+            let copies = self.cache.first(bounds(&span), budget);
+            for key in &copies {
+                let _copy = self.cache.take(key);
             }
-            let piece = self.order.take(&mut self.pieces)?;
-            let (bounds, depth) = (bounds(&piece.keys), self.depth);
-            self.current = Some(match piece.from {
-                Source::Memory => Layer::Memory(self.strata.memory.walk(self.order, bounds, depth)),
-                Source::Pages => Layer::Pages(self.strata.pages.walk(self.order, bounds, depth)),
-            });
+            if !copies.is_empty() {
+                return Ok(Restrata::Going);
+            }
         }
+        if let Some(leaving) = self.resident.within(layering.paged()).iter().next() {
+            if self.awaited.is_some() || self.changed.from().is_some() {
+                return Ok(Restrata::Unsettled);
+            }
+            self.evict(&leaving, budget)?;
+            return Ok(Restrata::Going);
+        }
+        if !layering.room().holds(self.bytes()) {
+            return Ok(self.shed(budget));
+        }
+        if layering.room() == Room::All {
+            let everywhere = Spans::from(Span::FULL).without(layering.paged());
+            if let Some(entering) = everywhere.without(&self.resident).iter().next() {
+                self.load(&entering, budget, newest)?;
+                return Ok(Restrata::Going);
+            }
+        }
+        let promoted = self.promote(budget, newest)?;
+        if promoted == Restrata::Settled {
+            return Ok(self.rest());
+        }
+        Ok(promoted)
+    }
+
+    fn in_memory(&self) -> u64 {
+        self.bytes()
     }
 }
 

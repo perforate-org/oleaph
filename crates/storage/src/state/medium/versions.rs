@@ -537,10 +537,6 @@ impl Footprint {
     pub const fn saturating_add(self, other: Self) -> Self {
         Self(self.0.saturating_add(other.0))
     }
-
-    pub(in crate::state) const fn saturating_sub(self, other: Self) -> Self {
-        Self(self.0.saturating_sub(other.0))
-    }
 }
 
 /// The bytes of a length prefix, and of the count of a key's versions.
@@ -716,7 +712,7 @@ mod tests {
 
         #[test]
         fn the_tallies_match_a_walk_of_every_key(writes in writes(), share in 1_u64..=100) {
-            use crate::state::medium::{Keys as _, reaching_of_all};
+            use crate::state::medium::{Keys as _, reaching_from};
             let state = written(&writes);
             let keys = &state.keys;
             let newest = state.version;
@@ -730,7 +726,7 @@ mod tests {
             let bytes = walked.bytes().saturating_mul(share).div_euclid(99).max(1);
             prop_assert_eq!(
                 keys.reaching(bytes, newest).sure(),
-                reaching_of_all(keys, bytes, newest).sure()
+                reaching_from(keys, (std::ops::Bound::Unbounded, 0), bytes, newest).sure()
             );
         }
 

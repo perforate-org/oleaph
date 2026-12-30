@@ -6,7 +6,9 @@ use std::io;
 use std::path::Path;
 
 use oleaph_shard::{Shard, ShardId, ShardState, ShardStateOn, SpaceId, Taken};
-use oleaph_storage::{AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Spans};
+use oleaph_storage::{
+    AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Room, Spans,
+};
 use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
@@ -14,28 +16,26 @@ use crate::layout::Home;
 use crate::snapshot::codec::Meta;
 
 /// Moves `state`'s keys, kept at `home`, a step towards keeping the keys
-/// of the spans `paged` in pages and the rest in memory: see
-/// [`ShardStateOn::restrata`]; only the spans' keys in the shard's span
-/// count. A state in memory alone is given pages to put them in, the
-/// first time some go into pages.
+/// of the spans `paged` in pages alone and of the rest as many in memory as
+/// `room` holds: see [`ShardStateOn::restrata`]; only the spans' keys in the
+/// shard's span count. A state in memory alone is given pages to put them
+/// in, the first time some go into pages.
 pub(crate) fn restrata(
     state: &mut ShardStateOn<AnyMedium>,
     home: &Home,
-    paged: &Spans,
+    (paged, room): (&Spans, Room),
 ) -> Result<Restrata> {
     // Only the spans' keys in the shard count: a replica given none stays
     // as it is.
     let clipped = paged.within(state.shard().keys());
-    let step = state
-        .restrata(Layering::new(&clipped, Budget::STEP))
-        .map_err(Error::Medium)?;
+    let layering = || Layering::new(&clipped, Budget::STEP).within(room);
+    let step = state.restrata(layering()).map_err(Error::Medium)?;
     if step != Restrata::Unpaged {
         return Ok(step);
     }
     let dir = home.fresh_pages()?;
-    let layering =
-        Layering::new(&clipped, Budget::STEP).with_pages(Paged::open(&dir).map_err(Error::Medium)?);
-    state.restrata(layering).map_err(Error::Medium)
+    let given = layering().with_pages(Paged::open(&dir).map_err(Error::Medium)?);
+    state.restrata(given).map_err(Error::Medium)
 }
 
 /// The whole of `shard`, empty: the state a replica starts from when it

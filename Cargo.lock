@@ -3076,6 +3076,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-allowance"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
+]
+
+[[package]]
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
@@ -3096,6 +3103,7 @@ dependencies = [
  "lara-graph",
  "lz4_flex",
  "memchr",
+ "oleaph-allowance",
  "oleaph-codec",
  "oleaph-cohort",
  "oleaph-consensus",
@@ -3843,6 +3851,7 @@ dependencies = [
  "lenticel-runner",
  "mimalloc",
  "oleaph-acme",
+ "oleaph-allowance",
  "oleaph-bft",
  "oleaph-charter",
  "oleaph-client",
@@ -3948,6 +3957,7 @@ version = "0.0.1"
 dependencies = [
  "crc32c",
  "oleaph-codec",
+ "oleaph-cow",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4253,6 +4263,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "lara-graph",
+ "oleaph-allowance",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
