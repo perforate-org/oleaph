@@ -1,6 +1,7 @@
 //! What the coordinator of a transaction needs of the shards: where a key
 //! is, and a way to the leader of each.
 
+pub(crate) mod limits;
 pub(crate) mod meets;
 pub(crate) mod pauses;
 pub(crate) mod reach;
@@ -81,14 +82,15 @@ pub trait Shards: Sync {
     /// Every shard of every space, learned afresh.
     fn refresh(&self) -> impl Future<Output = Vec<Shard>> + Send;
 
-    /// The shards of `space`, learned afresh, by whatever tells of them: by
-    /// default what [`Shards::refresh`] asks.
-    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Vec<Shard>> + Send {
+    /// Every shard of `space`, learned afresh from whatever this client
+    /// believes about it, by default what [`Shards::refresh`] asks: `None` when
+    /// it knows no such space, or that did not tell.
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
         let all = self.refresh();
         async move {
             let mut shards = all.await;
             shards.retain(|shard| shard.space() == space);
-            shards
+            (!shards.is_empty()).then_some(shards)
         }
     }
 
@@ -217,7 +219,7 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         S::refresh(self)
     }
 
-    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Vec<Shard>> + Send {
+    fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
         S::refresh_of(self, space)
     }
 
@@ -488,6 +490,7 @@ impl Error {
             | Reply::Procedures(_)
             | Reply::Face(..)
             | Reply::Editions(..)
+            | Reply::Rollout(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
             | Reply::Ran(_)
@@ -584,11 +587,10 @@ mod tests {
             vec![Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)]
         }
 
-        async fn refresh_of(&self, space: SpaceId) -> Vec<Shard> {
+        async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
             self.note("refresh_of");
-            [1, 2]
-                .map(|id| Shard::whole(space, ShardId::new(id)))
-                .into()
+            let halves = [1, 2].map(|id| Shard::whole(space, ShardId::new(id)));
+            Some(halves.into())
         }
 
         async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
@@ -661,7 +663,7 @@ mod tests {
         assert_eq!(noted.assurance(space), Some(Assurance::Cft));
         assert_eq!(noted.refresh().now_or_never().map(|all| all.len()), Some(1));
         let of = noted.refresh_of(space).now_or_never();
-        assert_eq!(of.map(|all| all.len()), Some(2));
+        assert_eq!(of.flatten().map(|all| all.len()), Some(2));
         assert_eq!(
             noted.call(shard, call()).now_or_never(),
             Some(Some(Reply::NoReplica))

@@ -2,6 +2,7 @@
 
 mod block;
 mod copying;
+mod explain;
 mod listen;
 mod locks;
 mod portal;
@@ -14,7 +15,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Held, Lock, Session, SetOf, Verb};
+use leaph_sql::{Held, Lock, Outcome as Asking, Session, SetOf, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Memory, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Queries, Unanswered, Value};
@@ -22,6 +23,7 @@ use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
 use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
+use self::explain::{Came, Explaining};
 pub use self::listen::Channels;
 pub(crate) use self::listen::Gathered;
 use self::listen::{Listens, Word};
@@ -450,6 +452,11 @@ impl<'a, S: Shards> Connection<'a, S> {
                 Box::pin(kept).await?;
                 Ok(Outcome::said("DECLARE CURSOR"))
             }
+            Asked::Explain(explaining, of) => {
+                let told = self.explain(explaining, of, company, replies);
+                let told = Box::pin(told).await?;
+                Ok(Outcome::told("EXPLAIN", told))
+            }
             Asked::Data(data, parameters) => {
                 let answer = Box::pin(self.ask((data, parameters), company, replies));
                 let answer = answer.await?;
@@ -481,6 +488,29 @@ impl<'a, S: Shards> Connection<'a, S> {
         let cursor = Portal::declared(Arc::clone(query), answer, of);
         let _none = self.portals.insert(name.clone(), cursor);
         Ok(())
+    }
+
+    /// What there is to tell of `data` with its parameters as `explaining`
+    /// says.
+    async fn explain(
+        &mut self,
+        explaining: Explaining,
+        (data, parameters): (&Data, &BTreeMap<String, Value>),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<Answer, Refusal> {
+        let of = (data.text(), data.asks());
+        let explained = self.block.explain(of, parameters, &self.settings).await?;
+        let came = match explaining.outcome() {
+            Asking::Expected => None,
+            Asking::Actual => {
+                let began = self.block.now();
+                let answer = self.ask((data, parameters), company, replies).await?;
+                let after = self.block.now().saturating_sub(began);
+                Some(Came::new(&answer, after))
+            }
+        };
+        Ok(explaining.told(&explained, came))
     }
 
     /// The first row that `query`, which is of the door's own, comes to.

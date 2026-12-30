@@ -170,14 +170,14 @@ impl Visible {
     }
 
     /// What tells the vertices that are seen for `label` and show the text that
-    /// they have under `text` from the others in an index of these texts that has
-    /// what is under `kept` too; `None` where that takes a look at the graph.
+    /// they have under `text` from the others in an index of these texts that
+    /// keeps `beside`; `None` where that takes a look at the graph.
     pub(crate) fn texts(
         &self,
         (label, text): (NodeLabel, PropertyId),
-        kept: &[PropertyId],
+        beside: &[PropertyId],
     ) -> Option<Criterion> {
-        let rule = |id| Criterion::of(self.rule(id)?, kept);
+        let rule = |id| Criterion::of(self.rule(id)?, beside);
         // A program that numbers a label tells no index what carries it.
         let carries = |own: NodeLabel| {
             let is_told = is_given(own.id());

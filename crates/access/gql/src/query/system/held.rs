@@ -13,6 +13,7 @@ use oleaph_graph::{Ask, Found, GlobalVertexId, GraphRead, Refusal, Vgp};
 
 use crate::catalog::index::entry::{Seen, Stretch};
 use crate::catalog::system::{Lore, Sheet, System, names, property};
+use crate::run::change::reckon::Reckoner;
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 
 /// The rows of one table, and what its indexes have of them.
@@ -70,7 +71,9 @@ impl Table {
     /// Has the indexes find the `nth` row, which keeps `record`.
     fn enter(&mut self, label: NodeLabel, nth: usize, record: &Record) {
         let seen = Seen::Node(&[label], record);
-        let gained = names().entered(seen).unwrap_or_default();
+        let gained = names()
+            .entered(seen, &Reckoner::default())
+            .unwrap_or_default();
         let entries = gained.iter().zip(row(label, nth).into_iter().cycle());
         self.entries
             .extend(entries.map(|(place, vertex)| place.entry(vertex)));

@@ -1,7 +1,6 @@
 //! How often a query is tried until its changes are made.
 
-use oleaph_gql::Carrying;
-use oleaph_gql::Unkept;
+use oleaph_gql::{Carrying, Doubled, Unkept};
 use oleaph_storage::{Abort, Settling, Unsettled};
 
 use crate::shards::pauses::{Pauses, pauses};
@@ -24,7 +23,7 @@ pub enum Unmade {
     Alike,
     /// Another vertex has a value that only one may.
     #[error("another has this value, and only one may")]
-    Taken,
+    Taken(Doubled),
     /// Running it again would not help, or may make the changes twice.
     #[error(transparent)]
     Failed(Error),
@@ -34,7 +33,7 @@ impl From<Unkept> for Unmade {
     fn from(unkept: Unkept) -> Self {
         match unkept {
             Unkept::Outdated => Self::Outdated,
-            Unkept::Taken => Self::Taken,
+            Unkept::Taken(what) => Self::Taken(what),
             other @ (Unkept::Malformed(_) | _) => Self::Failed(Error::Failed(other.to_string())),
         }
     }
@@ -94,7 +93,7 @@ impl Tries {
                 self.carrying = Carrying::Number;
                 return Ok(());
             }
-            Unmade::Taken | Unmade::Failed(_) => return Err(unmade),
+            Unmade::Taken(_) | Unmade::Failed(_) => return Err(unmade),
         };
         if let Error::Misrouted(held) = &error {
             // The query may be the first to hear that its keys moved.
@@ -106,5 +105,24 @@ impl Tries {
         self.settling = Some(settling);
         shards.pause(pause).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_storage::Settling;
+
+    use super::{Tries, Unmade};
+    use crate::direct::tests::Scripted;
+
+    #[test]
+    fn a_query_that_was_outrun_has_its_vertices_go_elsewhere() {
+        let shards = Scripted::default();
+        let mut tries = Tries::default();
+        assert_eq!(tries.settling(&shards), Settling::Beside);
+        let again = tries.again(&shards, Unmade::Outdated).now_or_never();
+        assert_eq!(again, Some(Ok(())));
+        assert_eq!(tries.settling(&shards), Settling::Around);
     }
 }

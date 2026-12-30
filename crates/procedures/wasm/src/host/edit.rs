@@ -149,7 +149,7 @@ pub(super) fn change(
         let (held, newest) = held(session, &foreseen)?;
         match foreseen.writes(&held, newest) {
             Ok(_entries) => {}
-            Err(Unkept::Taken) => return Err(Refusal::Taken.into()),
+            Err(Unkept::Taken(_)) => return Err(Refusal::Taken.into()),
             Err(_outdated) => return Err(session.stop(Abort::Redrawn).into()),
         }
         let numbers = place(session, &changes)?;
@@ -220,7 +220,7 @@ fn changes(session: &mut Calling<'_, '_>, outline: &Outline) -> Result<Changes, 
             unserved
         } else if matches!(broken, Broken::Fault(Fault::Unlaid)) {
             session.stop(Abort::Redrawn).into()
-        } else if matches!(broken, Broken::Fault(Fault::Taken)) {
+        } else if matches!(broken, Broken::Fault(Fault::Taken(_))) {
             Refusal::Taken.into()
         } else if matches!(broken, Broken::Fault(Fault::Gone)) {
             Refusal::Missing.into()

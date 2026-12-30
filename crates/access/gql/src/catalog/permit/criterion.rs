@@ -34,13 +34,14 @@ pub enum Criterion {
 }
 
 impl Criterion {
-    /// That `rule` holds; `None` where what is under `kept` does not tell.
-    pub(super) fn of(rule: &Rule, kept: &[PropertyId]) -> Option<Self> {
+    /// That `rule` holds; `None` where an index that keeps what is
+    /// `beside` a text does not tell.
+    pub(super) fn of(rule: &Rule, beside: &[PropertyId]) -> Option<Self> {
         if rule.lead().is_some() || rule.ends().iter().any(Option::is_some) {
             return None;
         }
         let facts = rule.own().iter();
-        let facts = facts.map(|fact| is_told(fact, kept).then(|| Self::Fact(fact.clone())));
+        let facts = facts.map(|fact| is_told(fact, beside).then(|| Self::Fact(fact.clone())));
         facts.collect::<Option<_>>().map(Self::All)
     }
 
@@ -95,9 +96,9 @@ impl Criterion {
     }
 }
 
-/// Whether what an index has under `kept` says if `fact` is so, just as the
-/// graph does.
-fn is_told(fact: &Fact, kept: &[PropertyId]) -> bool {
+/// Whether what an index keeps `beside` a text says if `fact` is so, just as
+/// the graph does.
+fn is_told(fact: &Fact, beside: &[PropertyId]) -> bool {
     let is_ordered = !matches!(fact.comparison(), Comparison::Equal | Comparison::Unequal);
     let is_equal = fact.comparison() == Comparison::Equal;
     let is_known = |value: &Value| {
@@ -113,7 +114,7 @@ fn is_told(fact: &Fact, kept: &[PropertyId]) -> bool {
         };
         is_equal && len <= LONGEST
     };
-    kept.contains(&fact.property()) && fact.values().all(|value| is_known(&value))
+    beside.contains(&fact.property()) && fact.values().all(|value| is_known(&value))
 }
 
 /// Whether `value` is a whole number.
@@ -161,7 +162,7 @@ mod tests {
     fn an_index_tells_what_it_keeps_all_of() {
         use Comparison::{Equal, Less, Unequal};
 
-        let kept = [PropertyId::new(2)];
+        let beside = [PropertyId::new(2)];
         let text = |len: usize| Value::Text("a".repeat(len));
         let whole = Value::Int64(1);
         for (value, wanted) in [
@@ -175,13 +176,13 @@ mod tests {
             (Value::Bytes(vec![1; LONGEST + 1]), [false; 3]),
         ] {
             let one = std::slice::from_ref(&value);
-            let told = [Equal, Unequal, Less].map(|how| is_told(&fact(2, how, one), &kept));
+            let told = [Equal, Unequal, Less].map(|how| is_told(&fact(2, how, one), &beside));
             assert_eq!(told, wanted, "{value:?}");
         }
         let one = std::slice::from_ref(&whole);
-        assert!(!is_told(&fact(1, Equal, one), &kept), "only its words");
+        assert!(!is_told(&fact(1, Equal, one), &beside), "only its words");
         let some = fact(2, Equal, &[whole, Value::Float64(1.5)]);
-        assert!(!is_told(&some, &kept), "not of each");
+        assert!(!is_told(&some, &beside), "not of each");
     }
 
     #[test]
@@ -205,7 +206,7 @@ mod tests {
             label: a(),
             tests: Vec::new(),
         };
-        let kept = [PropertyId::new(properties.number(&a()).unwrap())];
+        let kept = PropertyId::new(properties.number(&a()).unwrap());
         for (condition, wanted) in [
             (Proviso::new(vec![test()], None), true),
             (Proviso::new(vec![test()], Some(trail)), false),
@@ -213,7 +214,7 @@ mod tests {
         ] {
             let condition = condition.unwrap();
             let rule = Rule::of(&condition, [&nodes, &edges, &properties]).unwrap();
-            let is_told = Criterion::of(&rule, &kept).is_some();
+            let is_told = Criterion::of(&rule, &[kept]).is_some();
             assert_eq!(is_told, wanted, "{condition:?}");
         }
     }

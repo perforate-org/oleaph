@@ -532,11 +532,10 @@ pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
         begun.push(WORDED);
         begun
     };
-    if key < [MARK, PARTITIONS].as_slice() {
-        return Some(words(Vgp::FIRST));
-    }
+    let Some(told) = key.strip_prefix(&[MARK, PARTITIONS]) else {
+        return Some(words(Vgp::FIRST)).filter(|first| key.cmp(first).is_lt());
+    };
     let mut number = [0; 4];
-    let told = key.strip_prefix(&[MARK, PARTITIONS])?;
     for (to, from) in number.iter_mut().zip(told) {
         *to = *from;
     }

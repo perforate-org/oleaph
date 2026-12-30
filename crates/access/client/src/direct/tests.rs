@@ -38,7 +38,7 @@ use crate::shards::{Ended, Error, Shards, Witnesses};
 /// One shard of the default space, whose leader answers each call
 /// with the next reply of a script, and nothing once it runs out.
 #[derive(Default)]
-struct Scripted {
+pub(in crate::direct) struct Scripted {
     assurance: Option<Assurance>,
     /// Where a second shard starts, if there is one.
     second: Option<&'static [u8]>,

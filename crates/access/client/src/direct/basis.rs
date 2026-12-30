@@ -83,8 +83,18 @@ impl<'shards, S: Shards> Basis<'shards, S> {
     ///
     /// [`Error`].
     pub async fn value(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        let mut values = self.graph.values(vec![key.to_vec()]).await?;
+        let mut values = self.values(vec![key.to_vec()]).await?;
         Ok(values.pop().flatten())
+    }
+
+    /// What the space holds under each of `keys`, in their order, as
+    /// [`Self::value`] of each.
+    ///
+    /// # Errors
+    ///
+    /// [`Error`].
+    pub async fn values(&self, keys: Vec<Vec<u8>>) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.graph.values(keys).await
     }
 
     /// The partitions of the graph beside which the space keeps something, as

@@ -5,17 +5,28 @@ use std::collections::BTreeSet;
 use oleaph_graph::GlobalVertexId;
 
 use crate::catalog::Catalog;
-use crate::catalog::bond::Numbered;
-use crate::catalog::index::entry::Seen;
-use crate::catalog::index::{Building, Carriers};
+use crate::catalog::index::entry::{Place, Seen};
+use crate::catalog::index::{Building, Carriers, Indexes};
+use crate::catalog::layout::Numbered;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::Broken;
+use crate::run::change::reckon::Reckoner;
 use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
 use crate::run::facts::held::Want;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
+
+/// The entries that `seen` is to have in all of `indexes`.
+///
+/// # Errors
+///
+/// [`Fault::Unordered`], and any other that something computed of it comes to.
+pub fn places(indexes: &Indexes, seen: Seen<'_>) -> Result<Vec<Place>, Fault> {
+    let upkeep = indexes.upkeep([None, Some(seen)], &Reckoner::default());
+    upkeep.map(|upkeep| upkeep.gained)
+}
 
 /// The changes that give each of `vertices` the entry that it is to have in
 /// the index that is `building` by `catalog`, by what `graph` has. One that is not there any
@@ -38,14 +49,15 @@ pub async fn fill<G: Graph>(
     let wants: BTreeSet<_> = wants.collect();
     let mut facts = Facts::laid(catalog.layouts());
     facts.learn(facts.look(graph, wants).await?)?;
+    let reckoner = Reckoner::default();
     let mut gained = Vec::new();
     for vertex in vertices {
         let seen = facts
             .labels(*vertex)
             .zip(facts.record(Owner::Node(*vertex)));
         let seen = seen.map(|(labels, record)| Seen::Node(labels, record));
-        let place = seen.map(|seen| building.place(seen)).transpose();
-        let place = place.map_err(Fault::from)?.flatten();
+        let place = seen.map(|seen| building.place(seen, &reckoner));
+        let place = place.transpose()?.flatten();
         gained.extend(place.map(|place| (*vertex, place)));
     }
     Ok(Changes::filling(building.mark(), gained)?)
@@ -76,6 +88,7 @@ pub async fn fill_edges<G: Graph>(
     let doubted = doubted.map(Edge::ends).collect();
     let there = facts.between(graph, &doubted).await?;
     let there: BTreeSet<_> = there.into_values().flatten().collect();
+    let reckoner = Reckoner::default();
     let mut entered = Vec::new();
     for edge in edges {
         let known = owner(edge);
@@ -84,8 +97,8 @@ pub async fn fill_edges<G: Graph>(
         }
         let seen = facts.record(Owner::Edge(known));
         let seen = seen.map(|record| Seen::Edge(known.label(), record));
-        let place = seen.map(|seen| building.place(seen)).transpose();
-        let place = place.map_err(Fault::from)?.flatten();
+        let place = seen.map(|seen| building.place(seen, &reckoner));
+        let place = place.transpose()?.flatten();
         entered.extend(place.map(|place| (*edge, place)));
     }
     Ok(Changes::entering(building.mark(), entered)?)

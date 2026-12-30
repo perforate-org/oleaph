@@ -1,4 +1,4 @@
-//! Tests of the catalog.
+//! What a catalog says of a graph as it changes.
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_codec::DecodeError;
@@ -6,7 +6,7 @@ use oleaph_data::PropertyId;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use super::index::by::By;
+use super::by::By;
 use super::index::{Finds, Phase, Sharing, Unindexed};
 use super::permit::{Allowed, Extent, Permit, Right, Selected};
 use super::table::Rows;
@@ -42,8 +42,10 @@ proptest! {
             let mut catalog = Catalog::default();
             let mut known = Vec::<(Named, u16)>::new();
             for (named, chosen) in steps {
-                let changed = chosen
-                    .map_or_else(|| catalog.learn([&named]), |chosen| catalog.call(chosen, &named));
+                let changed = chosen.map_or_else(
+|| catalog.learn([&named]),
+|chosen| catalog.call(chosen, &named),
+);
                 let before = number(&catalog, &named);
                 match changed {
                     Ok(next) => {
@@ -224,9 +226,14 @@ fn an_index_of_words_shows_only_what_may_be_read() {
     let note = catalog.node_label(&name("note")).unwrap();
     let [says, owner, rank] =
         ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
-    let by = By::from(says).keeping([owner, rank]).unwrap();
-    let indexed = catalog.index(&name("i"), (note, by), Finds::Words);
-    let (made, id) = indexed.unwrap();
+    let by: By = By::from(says).keeping([owner, rank]).unwrap();
+    let indexed = |held: &Catalog, called: &str| {
+        let index = held.index(&name(called), (note, by.clone()), Finds::Words);
+        index.unwrap()
+    };
+    let (made, id) = indexed(&catalog, "i");
+    let (made, same) = indexed(&made, "j");
+    assert_eq!(id, same, "it is there by both names");
     let nodes = |right| Permit::new(Selected::Nodes(name("note")), right);
     let read = |property| nodes(Right::Read(Extent::Property(name(property))));
     let see = || nodes(Right::See);
@@ -244,6 +251,15 @@ fn an_index_of_words_shows_only_what_may_be_read() {
         let index = seen.indexes().get(id);
         let shown = index.map(|index| index.by().beside().to_vec());
         assert_eq!(shown, beside, "{allowed:?}");
+        let each = seen.each_index().map(|(_, one)| {
+            let called = one.name().to_string();
+            (called, one.by().beside().to_vec())
+        });
+        let wanted = beside.into_iter().flat_map(|beside| {
+            let both = ["i", "j"].map(str::to_owned);
+            both.map(|called| (called, beside.clone()))
+        });
+        assert!(each.eq(wanted), "{allowed:?}");
     }
 }
 

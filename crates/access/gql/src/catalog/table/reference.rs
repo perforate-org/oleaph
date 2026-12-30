@@ -4,7 +4,7 @@ use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::choice;
-use crate::catalog::index::by::By;
+use crate::catalog::by::By;
 use crate::catalog::name::Name;
 
 /// What becomes of a row when the one that it names goes, or gets another key.
@@ -83,6 +83,23 @@ impl Reference {
         &self.name
     }
 
+    /// It, called `name`.
+    pub(super) fn called(&self, name: Name) -> Self {
+        Self {
+            name,
+            ..self.clone()
+        }
+    }
+
+    /// It, of the columns `by`, held against those of `key`.
+    pub(super) fn over(&self, by: By, key: By) -> Self {
+        Self {
+            by,
+            key,
+            ..self.clone()
+        }
+    }
+
     /// The columns, by their properties.
     #[must_use]
     pub const fn by(&self) -> &By {
@@ -118,9 +135,9 @@ impl Reference {
     /// checked u8`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.name.encode(out)?;
-        self.by.encode(out);
+        self.by.encode(out)?;
         out.extend_from_slice(&self.to.id().to_le_bytes());
-        self.key.encode(out);
+        self.key.encode(out)?;
         out.extend([self.actions.on_delete, self.actions.on_update].map(Action::tag));
         out.push(match self.checked {
             Checked::Each => 0,
@@ -174,7 +191,7 @@ impl Action {
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::index::by::{By, Sorted};
+    use crate::catalog::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
     use crate::catalog::table::tests::{begun, done};
     use crate::catalog::table::{Rows, Undeclared};
@@ -298,7 +315,8 @@ mod tests {
         let columns = columns
             .iter()
             .map(|it| catalog.property(&name(it)).unwrap());
-        let of = (rows.carriers(), By::new(columns.map(Sorted::from)).unwrap());
+        let by: By = By::new(columns.map(Sorted::from)).unwrap();
+        let of = (rows.carriers(), by);
         let (building, id) = catalog.index(&name(called), of, sharing).unwrap();
         let at = match phase {
             Phase::Ready => building.advance(id, phase).unwrap(),
@@ -318,7 +336,8 @@ mod tests {
             done(catalog, short).0
         };
         let after = |catalog: &Catalog, id| {
-            let released = catalog.release(id).unwrap();
+            let called = catalog.indexes().get(id).unwrap().name();
+            let released = catalog.release(id, called).unwrap();
             let index = released.indexes().get(id).unwrap();
             (index.name().to_string(), index.phase())
         };

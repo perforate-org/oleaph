@@ -23,7 +23,6 @@ use oleaph_graph::{
 
 pub(crate) use self::rules::{Held, Judge};
 use crate::catalog::Catalog;
-use crate::catalog::index::by::By;
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::index::fence::{Fences, Made};
 use crate::catalog::index::{Carriers, Index, IndexId, Indexes};
@@ -226,9 +225,9 @@ impl<'v> Names<'v> {
     }
 
     /// The label of the vertices whose texts index `id` has the words of, and the
-    /// property that they are under, if that is seen, and all that the index goes
-    /// by.
-    fn text_of(self, id: IndexId) -> Option<((NodeLabel, PropertyId), &'v By)> {
+    /// property that they are under, if that is seen, and what else the
+    /// index keeps.
+    fn text_of(self, id: IndexId) -> Option<((NodeLabel, PropertyId), &'v [PropertyId])> {
         let Self::Seen(view) = self else {
             return None;
         };
@@ -238,7 +237,7 @@ impl<'v> Names<'v> {
         };
         let whole = view.indexes.as_ref().and_then(|whole| whole.get(id));
         let by = whole.map_or_else(|| index.by(), Index::by);
-        Some(((label, index.by().alone()?), by))
+        Some(((label, index.text()?), by.beside()))
     }
 
     /// All the indexes of the graph, where they are to find what is seen by.
@@ -853,14 +852,14 @@ impl<'v, G: Graph> Viewed<'v, G> {
     /// The vertices whose texts, those that index `id` has the words of, are
     /// seen, as `telling` says them.
     async fn counted(&self, id: IndexId, telling: Telling) -> Result<Population, G::Error> {
-        let Some(((label, text), by)) = self.names.text_of(id) else {
+        let Some(((label, text), beside)) = self.names.text_of(id) else {
             return Ok(nothing());
         };
         let visible = self.visible;
         if visible.always_has_nodes(label) && visible.nodes_show(label, text) {
             return Ok(Population::All);
         }
-        let told = visible.texts((label, text), by.beside());
+        let told = visible.texts((label, text), beside);
         if let Some(told) = told.filter(|_| telling == Telling::Shortest) {
             return Ok(Population::Where(told));
         }

@@ -38,19 +38,23 @@
 //! itself and a little later: how that is laid out is nothing that all of them
 //! must agree on.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::ast::CmpOp;
-use leaph_gql::{Value, range_bounds, text_prefix_range_bounds, value_to_index_key_bytes};
+use leaph_gql::{
+    Value, range_bounds, read_index_key, text_prefix_range_bounds, value_to_index_key_bytes,
+};
 use oleaph_data::{
     NodeId, PropertyId, Record, Worded, WordedAs, edge_index_partition, edge_index_prefix,
     partition_beside,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
-use super::{Beside, End, IndexId, Sharing};
-use crate::catalog::bond::{Numbered, node_of};
+use super::part::Unordered;
+use super::{Beside, Carriers, End, IndexId, Sharing};
+use crate::catalog::layout::{Numbered, node_of};
 use crate::catalog::mark::Mark;
 use crate::catalog::numbers::Form;
 
@@ -76,13 +80,6 @@ const PACKED: u8 = 1;
 
 /// What the hash is of.
 const WHOLE: &str = "oleaph 2026-12 the whole of an indexed value";
-
-/// Why a value cannot be told of by an index: it is not finite, or is of a
-/// kind that has no order. A vertex of the index may not have it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("an index cannot order the value")]
-#[non_exhaustive]
-pub struct Unordered;
 
 /// How an index lays out its entries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -112,13 +109,15 @@ impl Place {
     pub(super) fn of(
         id: IndexId,
         layout: Layout,
-        kept: &[Option<&[u8]>],
+        kept: &[Option<Cow<'_, [u8]>>],
     ) -> Result<Option<Self>, Unordered> {
         let told = |bytes: &[u8]| {
             let value = Value::from_binary_bytes(bytes).map_err(|_| Unordered)?;
             value_to_index_key_bytes(&value).map_err(|_| Unordered)
         };
-        let values = kept.iter().map(|kept| kept.map_or(Ok(None), told));
+        let values = kept
+            .iter()
+            .map(|kept| kept.as_deref().map_or(Ok(None), told));
         let values = values.collect::<Result<Vec<_>, _>>()?;
         let layout = match layout {
             Layout::Whole(_) if values.first().is_none_or(Option::is_none) => return Ok(None),
@@ -136,7 +135,7 @@ impl Place {
     /// long to tell anything by is left out.
     pub(super) fn of_text(
         id: IndexId,
-        (property, kept): (PropertyId, &[Option<&[u8]>]),
+        (property, kept): (PropertyId, Option<&[u8]>),
         beside: &Beside<'_>,
     ) -> Option<Self> {
         let values = beside.values.iter();
@@ -162,6 +161,21 @@ impl Place {
             Layout::Whole(sharing) => sharing,
             Layout::At(_) | Layout::Words => Sharing::Many,
         }
+    }
+
+    /// It, where two are to have it and only one may.
+    pub(crate) fn doubled(&self) -> Doubled {
+        Doubled(self.key())
+    }
+
+    /// The key of its entry, where only one may have the value.
+    pub(crate) fn key(&self) -> Vec<u8> {
+        Shelf::whole(self.id).key(&self.value)
+    }
+
+    /// The index.
+    pub(crate) const fn index(&self) -> IndexId {
+        self.id
     }
 
     /// The entry there that tells of `vertex`: its key, and what it keeps.
@@ -222,6 +236,61 @@ impl Place {
             }
         }
     }
+}
+
+/// What an entry tells of.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Holder {
+    Vertex(GlobalVertexId),
+    Edge(Numbered),
+}
+
+impl Holder {
+    /// What has the value of an entry of `carriers`, where only one may and it
+    /// keeps `kept`.
+    pub(crate) fn of(carriers: Carriers, kept: &[u8]) -> Option<Self> {
+        match carriers {
+            Carriers::Nodes(_) => vertex(&[], kept).map(Self::Vertex),
+            Carriers::Edges(label) | Carriers::EdgesAt(_, label) => {
+                edge(label, &[], kept).map(Self::Edge)
+            }
+        }
+    }
+}
+
+/// What two would have where only one may: the key of its entry in an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubled(Vec<u8>);
+
+impl Doubled {
+    /// That whose entry is at `key`.
+    #[must_use]
+    pub const fn at(key: Vec<u8>) -> Self {
+        Self(key)
+    }
+
+    /// The index that sees to it, and the values under what that goes by, one after
+    /// another; `None` in their place where the entry has not all of them whole.
+    pub(crate) fn told(&self) -> Option<(IndexId, Option<Vec<Value>>)> {
+        let key = self.0.strip_prefix(&INDEXED)?;
+        let (id, key) = key.split_first_chunk()?;
+        Some((IndexId::new(u32::from_be_bytes(*id)), values(key)))
+    }
+}
+
+/// The values that `key` has one after another, if they are whole.
+fn values(mut key: &[u8]) -> Option<Vec<Value>> {
+    let mut values = Vec::new();
+    while !key.is_empty() {
+        let (value, rest) = read_index_key(key)?;
+        let length = key.len().checked_sub(rest.len())?;
+        if !(1..=LONGEST).contains(&length) {
+            return None;
+        }
+        values.push(value);
+        key = rest;
+    }
+    Some(values)
 }
 
 /// Entries that lie together, in the order of their values: all of an index,
@@ -358,6 +427,21 @@ impl<'v> Seen<'v> {
         match self {
             Self::Node(labels, _) => Self::Node(labels, record),
             Self::Edge(label, _) => Self::Edge(label, record),
+        }
+    }
+
+    /// What it keeps.
+    pub(super) const fn record(self) -> &'v Record {
+        match self {
+            Self::Node(_, record) | Self::Edge(_, record) => record,
+        }
+    }
+
+    /// The labels that it has as a vertex.
+    pub(super) const fn labels(self) -> &'v [NodeLabel] {
+        match self {
+            Self::Node(labels, _) => labels,
+            Self::Edge(..) => &[],
         }
     }
 }
@@ -518,9 +602,8 @@ fn bounds(sought: &Sought) -> Option<(Vec<u8>, Vec<u8>)> {
     }
 }
 
-/// Whether what is `kept` under the first property is a text.
-fn is_text(kept: &[Option<&[u8]>]) -> bool {
-    let kept = kept.first().copied().flatten();
+/// Whether what is `kept` under a property is a text.
+fn is_text(kept: Option<&[u8]>) -> bool {
     let value = kept.and_then(|kept| Value::from_binary_bytes(kept).ok());
     matches!(value, Some(Value::Text(_)))
 }
@@ -584,6 +667,7 @@ pub(super) fn has(id: IndexId, layout: Layout, stretch: &Stretch) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::borrow::Cow;
     use std::cmp::Ordering;
 
     use lara_graph::{EdgeLabel, NodeId, NodeLabel};
@@ -599,7 +683,8 @@ mod tests {
         Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, has, node_of, stretches,
         value_to_index_key_bytes,
     };
-    use crate::catalog::index::by::By;
+    use crate::catalog::by::By;
+    use crate::catalog::index::part::tests::Nothing;
     use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
@@ -705,7 +790,7 @@ mod tests {
 
     /// The entry of `vertex` when it has `value`.
     fn entry(indexes: &Indexes, of: GlobalVertexId, has: &Value) -> (Vec<u8>, Vec<u8>) {
-        let upkeep = indexes.upkeep(None, Some(Seen::Node(&[LABEL], &record(has))));
+        let upkeep = indexes.upkeep([None, Some(Seen::Node(&[LABEL], &record(has)))], &Nothing);
         match upkeep.unwrap().gained.as_slice() {
             [place] => place.entry(of),
             other => panic!("one entry comes: {other:?}"),
@@ -830,7 +915,7 @@ mod tests {
         let other = NodeLabel::new(0x8002);
         let upkeep = |labels: [&[NodeLabel]; 2], records: [&Record; 2]| {
             let [before, after] = [0, 1].map(|at| Some(Seen::Node(labels[at], records[at])));
-            let upkeep = indexes.upkeep(before, after).unwrap();
+            let upkeep = indexes.upkeep([before, after], &Nothing).unwrap();
             assert_eq!(upkeep.lost, [], "it is put again");
             let gained = upkeep.gained.first();
             gained.map(|place| WordedAs::from_bytes(&place.entry(vertex(9)).1).unwrap())
@@ -871,7 +956,9 @@ mod tests {
         let nothing = Record::default();
         let upkeep = |before: &Record, after: &Record| {
             let [before, after] = [before, after].map(|kept| Seen::Node(&[LABEL], kept));
-            let upkeep = indexes.upkeep(Some(before), Some(after)).unwrap();
+            let upkeep = indexes
+                .upkeep([Some(before), Some(after)], &Nothing)
+                .unwrap();
             [upkeep.lost.len(), upkeep.gained.len()]
         };
         assert_eq!(upkeep(&one, &other), [0, 1], "it has another");
@@ -910,6 +997,7 @@ mod tests {
     fn rows_with_a_null_in_a_key_are_as_many_as_there_are() {
         let two = Value::Int64(2).to_binary_bytes().unwrap();
         let of = |kept: [Option<&[u8]>; 2]| {
+            let kept = kept.map(|kept| kept.map(Cow::Borrowed));
             let place = Place::of(IndexId::new(0), Layout::Whole(Sharing::One), &kept);
             place.unwrap().map(|place| place.sharing())
         };
@@ -951,10 +1039,14 @@ mod tests {
         let nothing = Record::default();
         let at = |value: &Value| -> Vec<Place> {
             let kept = value.to_binary_bytes().unwrap();
-            Place::of(id, Layout::Whole(Sharing::One), &[Some(&kept)])
-                .unwrap()
-                .into_iter()
-                .collect()
+            Place::of(
+                id,
+                Layout::Whole(Sharing::One),
+                &[Some(Cow::Borrowed(&kept))],
+            )
+            .unwrap()
+            .into_iter()
+            .collect()
         };
         let lost = Upkeep {
             lost: at(&one),
@@ -992,20 +1084,24 @@ mod tests {
                 "a null is no value",
             ),
         ] {
-            assert_eq!(indexes.upkeep(had, after).as_ref(), Ok(expected), "{why}");
+            assert_eq!(
+                indexes.upkeep([had, after], &Nothing).as_ref(),
+                Ok(expected),
+                "{why}"
+            );
         }
-        let gained = indexes.upkeep(None, had).unwrap();
+        let gained = indexes.upkeep([None, had], &Nothing).unwrap();
         assert_eq!((gained.lost, gained.gained), (Vec::new(), at(&one)));
         let mut later = indexes;
         for phase in [Phase::Ready, Phase::Leaving, Phase::Gone] {
             assert_eq!(
-                later.upkeep(had, None),
+                later.upkeep([had, None], &Nothing),
                 Ok(lost.clone()),
                 "before {phase:?}"
             );
             later = later.advanced(id, phase).unwrap();
         }
-        assert_eq!(later.upkeep(had, None), Ok(none), "not kept");
+        assert_eq!(later.upkeep([had, None], &Nothing), Ok(none), "not kept");
     }
 
     #[test]
@@ -1027,7 +1123,7 @@ mod tests {
             let (indexes, id) = Indexes::default()
                 .with((&name, Purpose::Asked), of, sharing)
                 .unwrap();
-            let place = Place::of(id, Layout::Whole(sharing), &[Some(&kept)]);
+            let place = Place::of(id, Layout::Whole(sharing), &[Some(Cow::Borrowed(&kept))]);
             let place = place.unwrap().unwrap();
             let entries = [7, 1 << 40].map(|number| place.edge_entry(edge(number)));
             let index = indexes.get(id).unwrap();
@@ -1060,7 +1156,7 @@ mod tests {
             let entry = |between, number, has: Option<i64>| {
                 let kept = has.map(|has| record(&Value::Int64(has)));
                 let kept = kept.unwrap_or_default();
-                let place = building.place(Seen::Edge(label, &kept)).unwrap();
+                let place = building.place(Seen::Edge(label, &kept), &Nothing).unwrap();
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
                 let edges = [Form::Numbered, Form::Packed].map(|form| edge(form, between, number));
@@ -1109,7 +1205,10 @@ mod tests {
         let (indexes, _) = indexed(Sharing::Many);
         let endless = record(&Value::Float64(f64::INFINITY));
         let seen = Some(Seen::Node(&[LABEL], &endless));
-        assert_eq!(indexes.upkeep(None, seen), Err(Unordered));
-        assert_eq!(indexes.upkeep(seen, None), Ok(Upkeep::default()));
+        assert_eq!(indexes.upkeep([None, seen], &Nothing), Err(Unordered));
+        assert_eq!(
+            indexes.upkeep([seen, None], &Nothing),
+            Ok(Upkeep::default())
+        );
     }
 }

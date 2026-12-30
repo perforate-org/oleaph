@@ -1,5 +1,6 @@
-//! How the apps of Byzantine fault tolerant spaces meet the web, as
-//! their shards told lately.
+//! What the shards of Byzantine fault tolerant spaces told lately of their
+//! apps: how each meets the web, and which version some people get before
+//! everybody does.
 //!
 //! Every HTTP request for an app asks this first, and asking its shards
 //! costs a round through the network. So a node asks once, and then again
@@ -9,7 +10,6 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use oleaph_client::Faced;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Shown};
 
@@ -23,42 +23,48 @@ const KEPT: Duration = Duration::from_secs(60);
 /// An app of a space, or a version of one kept beside that it runs.
 pub(super) type Named = (SpaceId, Shown);
 
-/// The faces told, by app.
-#[derive(Debug, Default)]
-pub(super) struct Faces(Mutex<BTreeMap<Named, Told>>);
+/// What was told, by app.
+#[derive(Debug)]
+pub(super) struct Lately<T>(Mutex<BTreeMap<Named, Told<T>>>);
 
 /// What the shards of an app told of it.
 #[derive(Debug, Clone, Copy)]
-struct Told {
-    faced: Faced,
+struct Told<T> {
+    what: T,
     /// When they were asked.
     at: Deadline,
     /// When a request last wanted to know.
     wanted: Deadline,
 }
 
-impl Faces {
-    /// The face of `app`, for a request at `now`, if its shards told of it
-    /// lately.
-    pub(super) fn get(&self, app: &Named, now: Deadline) -> Option<Faced> {
+impl<T> Default for Lately<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Copy> Lately<T> {
+    /// What was told of `app`, for a request at `now`, if its shards told of
+    /// it lately.
+    pub(super) fn get(&self, app: &Named, now: Deadline) -> Option<T> {
         let told = {
-            let mut faces = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            faces.get_mut(app).map(|told| {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            all.get_mut(app).map(|told| {
                 told.wanted = now;
                 *told
             })
         }?;
-        (now.since(told.at) < STANDS).then_some(told.faced)
+        (now.since(told.at) < STANDS).then_some(told.what)
     }
 
-    /// Notes that the shards of `app`, asked at `now`, told of `faced`.
-    pub(super) fn tell(&self, app: Named, faced: Faced, now: Deadline) {
+    /// Notes that the shards of `app`, asked at `now`, told `what`.
+    pub(super) fn tell(&self, app: Named, what: T, now: Deadline) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let wanted = all.get(&app).map_or(now, |told| told.wanted);
         let _before = all.insert(
             app,
             Told {
-                faced,
+                what,
                 at: now,
                 wanted,
             },
@@ -68,9 +74,9 @@ impl Faces {
     /// The apps requests wanted to know of lately, as of `now`. The others
     /// are forgotten.
     pub(super) fn wanted(&self, now: Deadline) -> Vec<Named> {
-        let mut faces = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        faces.retain(|_, told| now.since(told.wanted) < KEPT);
-        faces.keys().cloned().collect()
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, told| now.since(told.wanted) < KEPT);
+        all.keys().cloned().collect()
     }
 }
 
@@ -80,7 +86,7 @@ mod tests {
     use oleaph_shard::SpaceId;
     use oleaph_storage::{Bodies, Deadline, Face};
 
-    use super::{Faces, KEPT, Named, STANDS};
+    use super::{KEPT, Lately, Named, STANDS};
 
     /// When each test starts.
     const START: Deadline = Deadline::from_millis(1_000);
@@ -94,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_face_stands_a_while_after_the_shards_told_of_it() {
-        let faces = Faces::default();
+        let faces = Lately::default();
         let start = START;
         assert_eq!(faces.get(&app("bank"), start), None, "untold");
         faces.tell(app("bank"), HANDLER, start);
@@ -113,7 +119,7 @@ mod tests {
 
     #[test]
     fn an_app_is_asked_about_while_requests_for_it_come() {
-        let faces = Faces::default();
+        let faces = Lately::default();
         let start = START;
         faces.tell(app("bank"), HANDLER, start);
         faces.tell(app("shop"), HANDLER, start);
