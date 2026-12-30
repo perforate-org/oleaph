@@ -110,7 +110,11 @@ impl<'shards, S: Shards> Catalogs<'shards, S> {
             let write = if next == catalog {
                 Next::Keep
             } else {
-                Next::Put(next.encode()?)
+                let bytes = next.encode()?;
+                match next.marked_after(&catalog) {
+                    Some(mark) => Next::PutWith(bytes, (group::newest_mark(), mark.encode())),
+                    None => Next::Put(bytes),
+                }
             };
             Ok((write, next))
         };

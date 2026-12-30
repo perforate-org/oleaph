@@ -12,7 +12,7 @@ about its nodes is a map of them.
 
 _INDEX_BITS = 32
 _INDICES = 1 << _INDEX_BITS
-_PARTITIONS = 1 << 16
+_PARTITIONS = 1 << 21
 
 
 def at(partition: int, index: int) -> NodeId:

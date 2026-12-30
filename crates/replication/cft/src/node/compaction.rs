@@ -14,6 +14,9 @@ use crate::position::Index;
 pub struct Compaction {
     /// The fewest entries applied past the last snapshot.
     entries: u64,
+    /// The bytes of commands that do for as many entries, however few they
+    /// are, if any do.
+    enough: Option<u64>,
     growth: Growth,
     /// The most bytes the commands applied past it take, however few they
     /// are, if they are bounded.
@@ -36,6 +39,7 @@ impl Compaction {
     pub const fn every(entries: u64) -> Self {
         Self {
             entries,
+            enough: None,
             growth: Growth::Entries,
             limit: None,
         }
@@ -49,9 +53,18 @@ impl Compaction {
     pub const fn with_state(entries: u64, most: u64) -> Self {
         Self {
             entries,
+            enough: None,
             growth: Growth::State { most },
             limit: None,
         }
+    }
+
+    /// The same, but commands of `bytes` do for the fewest entries: a few
+    /// large ones are worth an image as many small ones are.
+    #[must_use]
+    pub const fn enough(mut self, bytes: u64) -> Self {
+        self.enough = Some(bytes);
+        self
     }
 
     /// The same, but also once the commands applied past the last snapshot
@@ -96,7 +109,12 @@ impl Compaction {
         {
             return true;
         }
-        if applied.get().saturating_sub(base.get()) < self.entries {
+        let few = applied.get().saturating_sub(base.get()) < self.entries;
+        let little = match self.enough {
+            Some(enough) => logged < enough,
+            None => true,
+        };
+        if few && little {
             return false;
         }
         match self.growth {

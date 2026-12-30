@@ -5,7 +5,7 @@
 //! ```text
 //! as-of     = u64(moment) count u32 look*
 //! look      = 1 graph-read | 2 roster | 3 bytes(key) | 4 bytes(fragment)
-//!           | 5 u16(vgp) | 6 walk | 7 common
+//!           | 5 u32(vgp) | 6 walk | 7 common
 //!           | 8 sweep | 9 roster | 10 bytes(question)
 //! found     = count u32 sight*
 //! walk      = count u32 step* count u32 vertex*

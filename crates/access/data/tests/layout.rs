@@ -71,12 +71,9 @@ fn key(kind: &Json, value: &Json, out: &mut Vec<u8>) {
         "bytes" => part(&unhex(value.as_str().unwrap()), out),
         "bool" => part(&value.as_bool().unwrap(), out),
         "node" => {
-            let [_, _, high, low, a, b, c, d] = number::<u64>(value).to_be_bytes();
-            let partition = u16::from_be_bytes([high, low]);
-            part(
-                &NodeId::new(partition, u32::from_be_bytes([a, b, c, d])),
-                out,
-            );
+            let node = number::<u64>(value);
+            let half = |bits: u64| u32::try_from(bits & u64::from(u32::MAX)).unwrap();
+            part(&NodeId::new(half(node >> 32), half(node)), out);
         }
         other => panic!("no key kind {other}"),
     }

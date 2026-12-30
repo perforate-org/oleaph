@@ -32,13 +32,13 @@ pub(super) struct Held {
 }
 
 /// The partition of the rows that carry `label`.
-const fn partition(label: NodeLabel) -> Vgp {
-    Vgp::new(label.id())
+fn partition(label: NodeLabel) -> Vgp {
+    Vgp::new(label.id().into())
 }
 
 /// The label of the rows in `partition`.
-const fn label(partition: Vgp) -> NodeLabel {
-    NodeLabel::new(partition.get())
+fn label(partition: Vgp) -> Option<NodeLabel> {
+    u16::try_from(partition.get()).ok().map(NodeLabel::new)
 }
 
 /// The `nth` row of those that carry `label`.
@@ -122,7 +122,7 @@ impl Held {
     /// What `vertex` keeps, if it is one.
     fn record(&self, vertex: GlobalVertexId) -> Option<&Record> {
         let nth = usize::try_from(vertex.to_bits() & u64::from(u32::MAX)).ok()?;
-        self.table(label(vertex.vgp()))?.record(nth)
+        self.table(label(vertex.vgp())?)?.record(nth)
     }
 
     /// The rows that carry `label`.
@@ -146,7 +146,7 @@ impl Held {
     fn find(&self, read: &GraphRead) -> Found {
         if let GraphRead::Labels(vertex) = *read {
             let is_there = self.record(vertex).is_some();
-            let label = is_there.then(|| label(vertex.vgp()));
+            let label = label(vertex.vgp()).filter(|_| is_there);
             Found::Labels(label.into_iter().collect())
         } else {
             // There are no edges.

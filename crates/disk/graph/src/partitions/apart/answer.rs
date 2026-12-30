@@ -166,12 +166,12 @@ mod tests {
     use proptest::prelude::*;
 
     fn vertices() -> impl Strategy<Value = GlobalVertexId> {
-        (any::<u16>(), any::<u32>())
+        (0..Vgp::COUNT, any::<u32>())
             .prop_map(|(vgp, node)| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)))
     }
 
     fn vgps() -> impl Strategy<Value = Vgp> {
-        any::<u16>().prop_map(Vgp::new)
+        (0..Vgp::COUNT).prop_map(Vgp::new)
     }
 
     fn answers() -> impl Strategy<Value = Answer> {
