@@ -96,6 +96,12 @@ export function comesTo({ may }: Publisher): string {
   return COMES_TO[may];
 }
 
+const FOUND = {
+  onward: "Committee",
+  failing: "Committee: failed too many people",
+  elsewhere: "Committee: stopped on another shard",
+} as const;
+
 /** Who `by` is, in words. */
 export function authorOf(by: Author): string {
   switch (by.kind) {
@@ -107,6 +113,8 @@ export function authorOf(by: Author): string {
       return by.service === "key" ? `Key ${short(by.issuer)}` : by.name;
     case "rollout":
       return failing(by.failed);
+    case "committee":
+      return FOUND[by.found];
   }
 }
 
