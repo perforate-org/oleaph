@@ -32,7 +32,7 @@ pub struct BadBodies;
 impl Bodies {
     /// A space's until it says others: 2 MiB of request and 4 MiB of
     /// response. An app in JavaScript burned 680 million of the billion
-    /// that [`Fuel::DEFAULT`](super::Fuel::DEFAULT) lets it to read 2 MiB
+    /// that [`Fuel::DEFAULT`](crate::Fuel::DEFAULT) lets it to read 2 MiB
     /// of JSON, and could not read 4.
     pub const DEFAULT: Self = Self {
         request: 2,
