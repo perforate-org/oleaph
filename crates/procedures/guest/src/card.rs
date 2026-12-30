@@ -95,8 +95,9 @@ impl Card {
 /// The card that says the [`RequestLimit`]s: `oleaph-rates` says how.
 const LIMITS: &str = "oleaph:limits";
 
-/// How often each may ask the app for something over HTTP. Whoever asks more
-/// often is answered `429`, and the app does not run for it.
+/// How often each may ask the app for something over HTTP, or how much fuel the
+/// answers may burn. Whoever asks for more is answered `429`, and the app does
+/// not run for it.
 ///
 /// Each node counts by itself, in memory, what comes to it. So this keeps those
 /// who hammer an app from costing it much. For what must hold to the last
@@ -119,6 +120,7 @@ const LIMITS: &str = "oleaph:limits";
 ///         vec![
 ///             RequestLimit::per_address("/*", 600, minute),
 ///             RequestLimit::per_caller("POST /buy", 5, minute),
+///             RequestLimit::fuel_per_address("/*", 20_000_000_000, 60 * 24 * minute),
 ///         ]
 ///     }
 ///
@@ -138,7 +140,7 @@ impl RequestLimit {
     /// makes no sense, or that is for more than a day, is not installed.
     #[must_use]
     pub fn per_address(what: &str, times: u32, per: Duration) -> Self {
-        Self::new("address", what, (times, per))
+        Self::new("address", what, (&times.to_string(), per))
     }
 
     /// Each caller, who signed the request, may, as
@@ -147,11 +149,29 @@ impl RequestLimit {
     /// set a limit for addresses too.
     #[must_use]
     pub fn per_caller(what: &str, times: u32, per: Duration) -> Self {
-        Self::new("caller", what, (times, per))
+        Self::new("caller", what, (&times.to_string(), per))
     }
 
-    fn new(each: &str, what: &str, (times, per): (u32, Duration)) -> Self {
-        Self(format!("{times} {} {each} {what}", per.as_millis()))
+    /// Each address may ask for `what` while the answers to it burned less than
+    /// `fuel`, which comes back little by little, all of it in `per`. Whom it
+    /// counts is as [`per_address`](Self::per_address) says.
+    ///
+    /// What a call burned is known once it ends. So the last ones may burn
+    /// more, which is then waited for.
+    #[must_use]
+    pub fn fuel_per_address(what: &str, fuel: u64, per: Duration) -> Self {
+        Self::new("address", what, (&format!("{fuel}fuel"), per))
+    }
+
+    /// Each caller may, as [`fuel_per_address`](Self::fuel_per_address) says.
+    /// Whom it counts is as [`per_caller`](Self::per_caller) says.
+    #[must_use]
+    pub fn fuel_per_caller(what: &str, fuel: u64, per: Duration) -> Self {
+        Self::new("caller", what, (&format!("{fuel}fuel"), per))
+    }
+
+    fn new(each: &str, what: &str, (most, per): (&str, Duration)) -> Self {
+        Self(format!("{most} {} {each} {what}", per.as_millis()))
     }
 
     /// `cards`, and the one that says `limits`, if there are any.
@@ -185,6 +205,8 @@ mod tests {
         let limits = [
             RequestLimit::per_address("/*", 5, minute),
             RequestLimit::per_caller("POST /buy", 5, minute),
+            RequestLimit::fuel_per_address("/*", 7, minute),
+            RequestLimit::fuel_per_caller("/draw", 8, minute),
         ];
         let said = |says: &[RequestLimit]| {
             let cards = RequestLimit::__cards(says, vec![Card::query("stock", "")]);
@@ -196,10 +218,11 @@ mod tests {
         };
         let stock = ("stock".to_owned(), String::new());
         assert_eq!(said(&[]), std::slice::from_ref(&stock));
-        let limits_said = "5 60000 address /*\n5 60000 caller POST /buy".to_owned();
+        let limits_said = "5 60000 address /*\n5 60000 caller POST /buy\n\
+                           7fuel 60000 address /*\n8fuel 60000 caller /draw";
         assert_eq!(
             said(&limits),
-            [stock, ("oleaph:limits".to_owned(), limits_said)]
+            [stock, ("oleaph:limits".to_owned(), limits_said.to_owned())]
         );
     }
 

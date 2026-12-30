@@ -25,6 +25,7 @@ hickory-resolver.workspace = true
 oleaph-allowance.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
+oleaph-changes.workspace = true
 oleaph-client = { workspace = true, features = ["bft"] }
 oleaph-codec.workspace = true
 oleaph-console.workspace = true
@@ -65,6 +66,7 @@ oleaph-route.workspace = true
 oleaph-seal.workspace = true
 oleaph-search.workspace = true
 oleaph-shard.workspace = true
+oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 oleaph-tls.workspace = true
 rustls.workspace = true

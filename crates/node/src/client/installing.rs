@@ -13,8 +13,8 @@ use oleaph_deploy::{
 use oleaph_jobs::{Machine, Reach, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
-use oleaph_link::Roll;
-use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName, stand_in};
+use oleaph_link::{Publishing, Roll};
+use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::{Pass, Spread};
@@ -130,9 +130,13 @@ impl<'a> Joined<'a> {
         }
     }
 
-    /// Whether it has apps that stand in for others for pull requests.
-    fn shows_pulls(&self) -> bool {
-        self.client.assurance(self.id) == Some(Assurance::Cft)
+    /// What the versions of a branch come to there, unless told: the shards of
+    /// a BFT one make none live that only a CI service's signature is for.
+    fn usual(&self) -> Publishing {
+        match self.client.assurance(self.id) {
+            Some(Assurance::Bft) => Publishing::Candidate,
+            Some(Assurance::Cft | _) | None => Publishing::Live,
+        }
     }
 
     /// Asks or changes who puts versions of the apps of a BFT one, which its
@@ -143,9 +147,6 @@ impl<'a> Joined<'a> {
             Enrolling::Add(id, enrolment) => {
                 let publisher = enrolment.publisher();
                 let live = match (publisher.reach(), publisher.issuer()) {
-                    (Reach::PullRequests, _) => {
-                        return Err(Unrecorded::Pullless(self.name.clone()).into());
-                    }
                     (Reach::Live, Some(_)) => Some(Unrecorded::Forgeable(self.name.clone())),
                     _ => None,
                 };
@@ -176,8 +177,9 @@ impl<'a> Joined<'a> {
 
     /// Tells which versions `app` was given, when, and by whom.
     async fn history(&self, app: AppName) -> Result<String, NodeError> {
-        if self.client.assurance(self.id) != Some(Assurance::Cft) {
-            return Err(Unrecorded::Untold(self.name.clone()).into());
+        if self.client.assurance(self.id) == Some(Assurance::Bft) {
+            let told = Controller::new(&self.client).history(self.id, &app).await?;
+            return Ok(recounted(&app, &told));
         }
         let (nodes, ask) = (self.client.peers(), self.endpoint.transport());
         let told = Outside::new(&nodes, &ask)
@@ -378,7 +380,7 @@ where
         return Ok(said(&deployed, &begun));
     }
     let (app, debut) = match right {
-        Right::PullRequest(number) => (stand_in(app, number), Debut::Live),
+        Right::PullRequest(number) => (app.stand_in(number), Debut::Live),
         Right::Candidate => (None, Debut::Trial),
         Right::Live | Right::Closing(_) | _ => (None, Debut::Live),
     };

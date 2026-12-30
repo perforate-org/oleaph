@@ -91,6 +91,7 @@ impl Shards for Held {
             Call::Propose(Command::Call(called)) => Some(Reply::Applied(Outcome::Called {
                 at: Stamp::new(Version::new(5), Deadline::ZERO),
                 reply: Interpreted::Replied(called.args().join(&b'+')),
+                burned: 0,
             })),
             _ => None,
         }
