@@ -2,7 +2,7 @@
 
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::Unmade;
-use oleaph_gql::{Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
+use oleaph_gql::{About, Catalog, Fault, Missing, Undeclared, Unfit, Unindexed, Why};
 use oleaph_graph::Refusal;
 use oleaph_storage::Abort;
 
@@ -39,7 +39,12 @@ pub enum Unanswered {
         why: Why,
         /// It in words.
         told: String,
+        /// What of the table it is about.
+        about: Box<About>,
     },
+    /// Another has a value that only one may.
+    #[error("another has this value, and only one may")]
+    Taken(Box<About>),
     /// A query before it in the same transaction had no answer.
     #[error("a query before it in the transaction failed: the transaction is to go back first")]
     Undone,
@@ -87,7 +92,10 @@ impl Unanswered {
             Self::Breach {
                 why: breach.why(),
                 told: breach.told(catalog),
+                about: Box::new(breach.about(catalog)),
             }
+        } else if let Self::Broken(Broken::Fault(Fault::Taken(Some(what)))) = self {
+            Self::Taken(Box::new(About::doubled(&what, catalog).unwrap_or_default()))
         } else {
             self
         }
@@ -112,7 +120,7 @@ impl From<Unmade> for Unanswered {
         Self::Broken(match unmade {
             Unmade::Outrun(error) | Unmade::Failed(error) => Broken::Unread(error),
             Unmade::Outdated | Unmade::Alike => Broken::Unread(Contended),
-            Unmade::Taken => Broken::Fault(Fault::Taken),
+            Unmade::Taken(what) => Broken::Fault(Fault::Taken(Some(what))),
         })
     }
 }

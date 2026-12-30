@@ -711,7 +711,7 @@ oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since
   a page kept from an earlier request. `--request <number>` shows what was logged for it.
 - A write shows on the node that ran it, and in a `bft` space on every member: `on n1,n2,n3,n4`.
 - The operator reads the same at the console of a node, with `logs default shop` and the same
-  options but `--follow`.
+  options but `--follow`, and on the Logs page of [the console in a browser](browser.md).
 - A node keeps the logs of an app for 7 days, up to 1 GiB, and gives all logs a tenth of its disk at
   most. They are not replicated: a node that is gone takes its logs with it.
 - A call that printed nothing and succeeded within a second leaves nothing. The query of a URL is

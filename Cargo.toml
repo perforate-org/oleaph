@@ -127,11 +127,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "5051
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "c8ffbad68623bfa6c178c369d640983b578d3c78", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "c8ffbad68623bfa6c178c369d640983b578d3c78", default-features = false, features = ["cypher", "zones"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "c8ffbad68623bfa6c178c369d640983b578d3c78", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "fbf149bd980bbbe09aa90932aec78145da4c8784", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "fbf149bd980bbbe09aa90932aec78145da4c8784", default-features = false, features = ["cypher", "zones"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "fbf149bd980bbbe09aa90932aec78145da4c8784", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "c8ffbad68623bfa6c178c369d640983b578d3c78", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "fbf149bd980bbbe09aa90932aec78145da4c8784", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "b0862d3467f42426513c3da49bbe4fccd56eded5", default-features = false, features = ["std"] }
 sextant-index = { git = "https://github.com/perforate-org/sextant", rev = "a178fcb258f6c2e18fb62459351cb62ffb469058" }
@@ -235,6 +235,7 @@ wycheproof = { version = "0.7", default-features = false, features = ["ecdsa", "
 serde = "1"
 serde_json = "1"
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
+form_urlencoded = "1.2"
 futures-channel = "0.3"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 openraft-rt = "0.10.1"

@@ -239,6 +239,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | A link works once, within ten minutes. | Test: [`a_browser_signs_in_with_a_link_and_then_with_its_key`](../crates/host/console/src/tests.rs); Test: [`an_invitation_lasts_ten_minutes`](../crates/host/console/src/tests.rs) |
+| all nodes that answer, the last first | Test: [`the_last_call_comes_first_with_all_that_is_known_of_it`](../crates/node/src/client/watch/paged.rs) |
 | Each has the version that is live, those kept to try or to go back to, its [publishers](apps.md#let-a-ci-service-publish-an-app), and its history | Test: [`an_operator_links_a_repository_and_sees_what_it_deploys`](../crates/node/tests/console/browser.rs) |
 | One that does not answer within three seconds | **Nothing yet.** No test has a node answer late. |
 | is shown as "No response", with what it said last and when | Test: [`what_a_node_said_last_is_kept_once_it_is_silent`](../crates/node/src/shown/others.rs) |
@@ -248,6 +249,7 @@ below are covered so far.
 | **Disconnect** removes the app from the node. | Test: [`an_app_is_kept_until_it_is_forgotten`](../crates/node/src/shown/github.rs) |
 | Each node writes down its own, in `console/history` in its directory, and removes it after a day. | Test: [`a_day_is_kept_and_no_more`](../crates/host/console/src/history.rs) |
 | Remove the file to shut the browser out at once. | Test: [`an_operator_whose_file_is_removed_is_none`](../crates/host/console/src/tests.rs) |
+| An operator reads the state of the whole cluster and the logs of its apps | Test: [`an_operator_s_browser_reads_what_apps_logged`](../crates/node/tests/console/browser.rs) |
 | An operator can link a repository to any app | Test: [`an_operator_links_a_repository_and_nobody_else`](../crates/host/console/src/tests.rs) |
 | The page therefore opens on any node that runs, even when the others are gone. | Test: [`a_console_opens_while_no_shard_has_a_leader`](../crates/node/tests/console/browser.rs) |
 | Browsers sign only on `localhost` or over HTTPS. | Test: [`a_console_is_opened_where_a_browser_signs`](../crates/host/console/src/origin.rs) |
@@ -417,6 +419,10 @@ below are covered so far.
 | as a node or client connects over QUIC | Test: [`that_a_key_is_not_trusted_goes_on_record`](../crates/net/src/endpoint/knocks.rs) |
 | `senders` in the node's console lists who did, how many times and when. | Test: [`those_who_do_too_much_are_listed`](../crates/node/src/console/senders.rs) |
 | The node counts for 16,384 senders at once, and remembers the last 256 who did too much, until it stops. | Test: [`a_crowd_takes_no_more_room`](../crates/host/doors/src/senders.rs) |
+| It goes back from the last address in `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it. | Test: [`a_request_is_from_the_last_who_is_no_proxy`](../crates/host/doors/src/proxies.rs) |
+| its share of the memory for requests, and how often it asks. | Test: [`a_request_that_a_proxy_passes_on_is_of_whom_it_says`](../crates/host/edge/src/tests/clients.rs) |
+| An app then sees that one address in `x-forwarded-for`. | Test: [`only_a_known_proxy_is_believed`](../crates/host/edge/src/tests.rs) |
+| The number of connections from one address is not limited for a proxy on the list. | Test: [`a_proxy_is_of_no_network`](../crates/host/doors/src/proxies.rs) |
 
 ## [GQL and SQL](queries.md)
 
