@@ -301,11 +301,6 @@ impl Transfer {
         self.taking.as_ref().map(Catchup::height)
     }
 
-    /// Stops taking a state: the member's own blocks brought it as far.
-    fn stop(&mut self) {
-        self.taking = None;
-    }
-
     /// Forgets what it asked for of the state it takes, so that it asks
     /// again: the answers may have been lost.
     fn again(&mut self) {
@@ -404,17 +399,17 @@ impl Transfer {
         self.asks(own_keys)
     }
 
-    /// What to ask for again of the state it takes, a beat after it
-    /// asked: nothing once the member's own blocks brought its ledger,
-    /// at `own`, which has the keys that `own_keys` says, as far as that state.
-    pub(in crate::dag) fn beat(
-        &mut self,
-        own: Height,
-        own_keys: &impl Owns,
-    ) -> Vec<(NodeId, Message)> {
+    /// Notes that the member's own blocks brought its ledger to `own`: it
+    /// takes no state that is no further.
+    pub(in crate::dag) fn reached(&mut self, own: Height) {
         if self.taking().is_some_and(|taking| taking <= own) {
-            self.stop();
+            self.taking = None;
         }
+    }
+
+    /// What to ask for again of the state it takes, a beat after it
+    /// asked: its ledger has the keys that `own_keys` says.
+    pub(in crate::dag) fn beat(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
         self.again();
         self.asks(own_keys)
     }

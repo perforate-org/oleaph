@@ -20,7 +20,7 @@ use crate::checkpoint::{Height, Interval, Part, Succession};
 use crate::committee::Domain;
 use crate::dag::Certificate;
 use crate::dag::Scores;
-use crate::dag::sync::{BURST, Namer, Supply, Transfer};
+use crate::dag::sync::{BURST, Namer, Supply, Transfer, Waits};
 use crate::dag::{
     Applied, Base, Block, BlockId, Closing, Command, Config, Message, Parcel, Round, Vertex, Wait,
 };
@@ -1214,10 +1214,7 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
         hear(&mut transfer, unsaid, none).is_empty(),
         "not what it says"
     );
-    assert!(
-        transfer.beat(none, &|_: &_| false).is_empty(),
-        "it takes none"
-    );
+    assert!(transfer.beat(&|_: &_| false).is_empty(), "it takes none");
     // The state at six it takes, and asks for the manifest: again
     // when no answer comes.
     let ask = vec![Message::Part(written, Part::Manifest)];
@@ -1226,14 +1223,60 @@ fn a_member_takes_only_a_state_the_committee_names_that_is_further_than_its_own(
     let again = hear(&mut transfer, (*shown).clone(), none);
     assert!(again.is_empty(), "it takes it already");
     assert!(transfer.taken(&|_: &_| false).is_none(), "no part yet");
-    assert_eq!(
-        asked(transfer.beat(before, &|_: &_| false)),
-        ask,
-        "it goes on"
-    );
+    assert_eq!(asked(transfer.beat(&|_: &_| false)), ask, "it goes on");
     // Its own blocks bring it as far: it takes the state no more.
-    assert!(transfer.beat(written, &|_: &_| false).is_empty());
-    assert!(transfer.beat(before, &|_: &_| false).is_empty());
+    transfer.reached(before);
+    assert!(!transfer.beat(&|_: &_| false).is_empty(), "not yet");
+    transfer.reached(written);
+    assert!(transfer.beat(&|_: &_| false).is_empty());
+}
+
+#[test]
+fn a_member_that_its_blocks_bring_on_takes_no_state() {
+    let mut table = Table::shaped(keeping, shedding);
+    table.cut = vec![4];
+    for nonce in 1..=9 {
+        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
+        table.carry();
+        table.expire(&[0, 1, 2]);
+    }
+    let offered = table.members[0].lending.offered().cloned().unwrap();
+    let (kept, shown) = (offered.whole().height(), offered.shown().clone());
+    let member = &mut table.members[3];
+    let hear = |by: &mut Member| -> usize {
+        let told = Told::Heard(NodeId::new(1), shown.clone());
+        let done = by.handle(Time::new(1), told).unwrap();
+        parts(done.sends())
+    };
+    member.waits = Waits::leapt();
+    assert_eq!(hear(member), 0, "one that comes late");
+    member.waits = Waits::default();
+    assert_eq!(hear(member), 1, "it asks for the manifest");
+    // It lets that rest while the blocks come, and then goes on.
+    member.waits = Waits::leapt();
+    assert_eq!(parts(&member.take_on()), 0);
+    member.waits = Waits::default();
+    assert_eq!(parts(&member.take_on()), 1);
+    member.waits = Waits::leapt();
+    member.handed.0 = kept;
+    assert_eq!(parts(&member.take_on()), 0);
+    member.waits = Waits::default();
+    assert_eq!(parts(&member.take_on()), 0, "they brought it as far");
+    // One that knows its epoch ended needs the state it ended with.
+    member.handed.0 = Height::ZERO;
+    let ended = Message::Succeeded(Box::new(closed_to(1, &[1, 2, 3])));
+    let _done = member
+        .handle(Time::new(1), Told::Heard(NodeId::new(1), ended))
+        .unwrap();
+    assert!(!member.ahead.is_empty());
+    member.waits = Waits::leapt();
+    assert_eq!(hear(member), 1);
+}
+
+/// How many of `sends` ask for a part of a state.
+fn parts(sends: &[(NodeId, Message)]) -> usize {
+    let part = |(_, message): &&(NodeId, Message)| matches!(message, Message::Part(..));
+    sends.iter().filter(part).count()
 }
 
 #[test]

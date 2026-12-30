@@ -916,6 +916,9 @@ impl Member {
     /// Learns `heard`, of a state that another holds, at `now`: asks for what
     /// it lacks of that, or moves on to it.
     fn hand_over(&mut self, heard: Message, now: Time, done: &mut Done) -> oleaph_wal::Result<()> {
+        if self.needs_none() {
+            return Ok(());
+        }
         // The state it takes goes on from the last height it
         // committed.
         let learned = self.gather(Until::All, done)?.events();
@@ -1219,10 +1222,21 @@ impl Member {
         self.shown()
     }
 
+    /// Whether it needs no state of the others for now: the blocks they send
+    /// bring it on. A state would only bring it to where they do soon, and to
+    /// look what it has of it holds up what it does with them.
+    fn needs_none(&self) -> bool {
+        !self.awaits() && self.ahead.last().is_none() && self.waits.is_brought_on(&self.core)
+    }
+
     /// What to ask for again of the state it takes, if it takes one.
     fn take_on(&mut self) -> Vec<(NodeId, Message)> {
+        self.transfer.reached(self.handed.0);
+        if self.needs_none() {
+            return Vec::new();
+        }
         let ledger = self.holding.ledger();
-        self.transfer.beat(self.handed.0, &*ledger)
+        self.transfer.beat(&*ledger)
     }
 
     /// Moves on to the state it takes from the others, once it has
@@ -1258,7 +1272,7 @@ impl Member {
         self.journal.rebase(&self.core, &base)?;
         self.settle(taken.shown().clone())?;
         self.pinned = Applied::NONE;
-        self.waits = Waits::default();
+        self.waits = Waits::leapt();
         self.due.clear();
         self.due
             .push_back(Event::Applied(Attested::new(self.applied(), Applied::NONE)));

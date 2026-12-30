@@ -169,20 +169,24 @@ impl Keys {
         }
     }
 
-    /// Goes by what `own` has now: once that went on, what it was found to have
-    /// is to be looked at again.
+    /// Goes by what `own` has now. Once that went on, it is sure of nothing it
+    /// was found to have until it [settles](Self::settle): to look at all of
+    /// it for each height that its ledger goes on to would hold those up.
     fn follow(&mut self, own: &impl Owns) {
         let now = own.at();
-        if now == self.by {
+        let has_some = !self.found.is_empty();
+        if self.by == now || (has_some && self.by.is_none()) {
             return;
         }
-        self.by = now;
+        self.by = now.filter(|_| !has_some);
+        self.doubt();
+    }
+
+    /// Has it look again for what goes before each part.
+    fn doubt(&mut self) {
         self.found.values_mut().for_each(Found::doubt);
         for wanted in self.wanted.values_mut() {
             wanted.near = None;
-        }
-        if now.is_some() {
-            self.check(own);
         }
     }
 
@@ -190,7 +194,9 @@ impl Keys {
     fn settle(&mut self, own: &impl Owns) {
         self.follow(own);
         if self.by.is_none() {
+            self.doubt();
             self.check(own);
+            self.by = own.at();
         }
     }
 
@@ -543,6 +549,8 @@ impl<C> Catchup<C> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::{Digest, Path, Tree, Twig};
     use oleaph_shard::ShardState;
@@ -957,6 +965,59 @@ mod tests {
         let mut fresh = taking(&last, Spare::default());
         assert_eq!(take(&mut fresh, &later, &none), last.len());
         assert_eq!(fresh.finish(&none).unwrap().1.keys(), haul.keys());
+    }
+
+    /// One that is `pace` heights further each time it is looked at, and
+    /// counts how often it is asked what it holds.
+    struct Going {
+        own: Own,
+        pace: u64,
+        at: Cell<u64>,
+        asked: Cell<usize>,
+    }
+
+    impl Owns for Going {
+        fn holds(&self, twig: &Twig) -> bool {
+            self.asked.update(|times| times.saturating_add(1));
+            self.own.holds(twig)
+        }
+
+        fn tips(&self, twig: &Twig) -> Vec<Digest> {
+            self.own.tips(twig)
+        }
+
+        fn at(&self) -> Option<Height> {
+            self.at.update(|at| at.saturating_add(self.pace));
+            Some(Height::new(self.at.get()))
+        }
+    }
+
+    #[test]
+    fn what_it_has_it_looks_at_again_once_however_far_its_ledger_goes_on() {
+        let [one, two] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let mut keys: Vec<(u32, u8)> = (0..2000).map(|key| (key * 7, 1)).collect();
+        let (_, before) = larder(one.path(), &keys);
+        for at in (0..2000).step_by(100) {
+            keys[at].1 = 2;
+        }
+        let (next, leaves) = larder(two.path(), &keys);
+        let [still, going] = [0, 1].map(|pace| {
+            let own = Going {
+                own: Own::of(&before),
+                pace,
+                at: Cell::new(1),
+                asked: Cell::new(0),
+            };
+            let mut catchup = taking(&leaves, Spare::default());
+            let _came = take(&mut catchup, &next, &own);
+            let taking = own.asked.replace(0);
+            let ((), haul) = catchup.finish(&own).unwrap();
+            assert_eq!(haul.keys(), Own::of(&leaves).0.root());
+            (taking, own.asked.get())
+        });
+        assert_eq!(still.1, 0, "it is sure of what it has");
+        assert_eq!(going.0, still.0, "nor does it look while it takes");
+        assert!((1..=still.0).contains(&going.1), "{going:?} {still:?}");
     }
 
     #[test]
