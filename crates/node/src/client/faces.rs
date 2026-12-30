@@ -28,7 +28,7 @@ pub(super) type Named = (SpaceId, Shown);
 pub(super) struct Lately<T>(Mutex<BTreeMap<Named, Told<T>>>);
 
 /// What the shards of an app told of it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Told<T> {
     what: T,
     /// When they were asked.
@@ -43,7 +43,7 @@ impl<T> Default for Lately<T> {
     }
 }
 
-impl<T: Copy> Lately<T> {
+impl<T: Clone> Lately<T> {
     /// What was told of `app`, for a request at `now`, if its shards told of
     /// it lately.
     pub(super) fn get(&self, app: &Named, now: Deadline) -> Option<T> {
@@ -51,7 +51,7 @@ impl<T: Copy> Lately<T> {
             let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
             all.get_mut(app).map(|told| {
                 told.wanted = now;
-                *told
+                told.clone()
             })
         }?;
         (now.since(told.at) < STANDS).then_some(told.what)
@@ -91,8 +91,9 @@ mod tests {
     /// When each test starts.
     const START: Deadline = Deadline::from_millis(1_000);
 
-    const HANDLER: Faced = Faced::new(Face::Handler, Bodies::DEFAULT);
-    const PROCEDURES: Faced = Faced::new(Face::Procedures, Bodies::DEFAULT);
+    fn faced(face: Face) -> Faced {
+        Faced::new(face, Bodies::DEFAULT)
+    }
 
     fn app(name: &str) -> Named {
         (SpaceId::new(3), name.parse().expect("a name"))
@@ -103,31 +104,31 @@ mod tests {
         let faces = Lately::default();
         let start = START;
         assert_eq!(faces.get(&app("bank"), start), None, "untold");
-        faces.tell(app("bank"), HANDLER, start);
+        faces.tell(app("bank"), faced(Face::Handler), start);
         let last = START.after(STANDS).before();
-        assert_eq!(faces.get(&app("bank"), last), Some(HANDLER));
+        assert_eq!(faces.get(&app("bank"), last), Some(faced(Face::Handler)));
         assert_eq!(faces.get(&app("shop"), start), None, "another app's");
         assert_eq!(
             faces.get(&app("bank"), START.after(STANDS)),
             None,
             "too old"
         );
-        faces.tell(app("bank"), PROCEDURES, START.after(STANDS));
+        faces.tell(app("bank"), faced(Face::Procedures), START.after(STANDS));
         let again = faces.get(&app("bank"), START.after(STANDS).after(STANDS).before());
-        assert_eq!(again, Some(PROCEDURES), "told again");
+        assert_eq!(again, Some(faced(Face::Procedures)), "told again");
     }
 
     #[test]
     fn an_app_is_asked_about_while_requests_for_it_come() {
         let faces = Lately::default();
         let start = START;
-        faces.tell(app("bank"), HANDLER, start);
-        faces.tell(app("shop"), HANDLER, start);
+        faces.tell(app("bank"), faced(Face::Handler), start);
+        faces.tell(app("shop"), faced(Face::Handler), start);
         let later = START.after(KEPT).before();
         assert_eq!(faces.wanted(later), [app("bank"), app("shop")]);
         let _face = faces.get(&app("shop"), later);
         // To be told of again is not to be wanted.
-        faces.tell(app("bank"), HANDLER, later);
+        faces.tell(app("bank"), faced(Face::Handler), later);
         assert_eq!(faces.wanted(START.after(KEPT)), [app("shop")]);
         assert_eq!(faces.get(&app("bank"), later), None, "forgotten");
     }
