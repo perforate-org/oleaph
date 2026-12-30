@@ -15,7 +15,7 @@ use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
-pub(super) use self::closing::MOST_FOR_EACH;
+pub(super) use self::closing::{MOST_FOR_EACH, ends};
 use self::walk::by_edge;
 use super::eval::function;
 use super::eval::known::Known;
