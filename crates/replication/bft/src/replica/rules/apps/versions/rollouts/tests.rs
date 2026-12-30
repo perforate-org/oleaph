@@ -217,7 +217,7 @@ fn signed(member: u64, signer: u64, report: &[u8]) -> Vec<u8> {
 //= docs/apps.md#in-a-bft-space
 //# A shard takes a step, or goes back, once `f + 1` of its members say so.
 //= docs/apps.md#see-who-published-what
-//# There, what a version did by itself says
+//# In a `bft` space, what a version did by itself says
 //# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
 //# many people, and `elsewhere` when another shard had stopped it.
 #[test]
@@ -270,7 +270,7 @@ fn a_version_goes_on_once_its_time_is_over_and_enough_members_say_so() {
 //= docs/apps.md#in-a-bft-space
 //# A shard takes a step, or goes back, once `f + 1` of its members say so.
 //= docs/apps.md#see-who-published-what
-//# There, what a version did by itself says
+//# In a `bft` space, what a version did by itself says
 //# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
 //# many people, and `elsewhere` when another shard had stopped it.
 #[test]
@@ -301,7 +301,7 @@ fn a_version_that_enough_members_say_fails_goes_to_nobody() {
 //= docs/apps.md#in-a-bft-space
 //# also those that gave the version to everybody already
 //= docs/apps.md#see-who-published-what
-//# There, what a version did by itself says
+//# In a `bft` space, what a version did by itself says
 //# `committee` and what the members found: `onward` for the next step, `failing` when it failed too
 //# many people, and `elsewhere` when another shard had stopped it.
 #[test]

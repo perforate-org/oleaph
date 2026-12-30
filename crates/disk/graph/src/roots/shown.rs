@@ -1,7 +1,7 @@
 //! Reads that show the pages they read, so that one who trusts the pages
 //! can run the same read on them alone.
 //!
-//! A replica runs a read on its partition's memory through a tracer,
+//! A replica runs a read on its tract's memory through a tracer,
 //! which notes every page the graph's code reads, and sends what it found
 //! with those pages. Whoever checks the pages against a root it trusts
 //! runs the read again on a memory of those pages alone: the graph's code
@@ -15,27 +15,30 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::{GrowFailed, Memory};
 use lara_graph::{Graph, NodeId};
 
 use crate::found::Finding;
+use crate::id::{GlobalVertexId, Tract};
 use crate::partitions::Partitions;
-use crate::partitions::ghosts::View;
 use crate::partitions::memory::{PAGE, SharedMemory};
-use crate::partitions::reads::{Ghost, Unread, read_in};
+use crate::partitions::reads::{Unread, read_in};
+use crate::partitions::tract::names::View;
 use crate::read::GraphRead;
 use crate::refusal::{Failure, Refusal};
+use crate::roots::Nodes;
 
 /// A read as a replica ran it: what it found, how many pages its
-/// partition holds, and the pages it read to find it.
+/// tract holds, and the pages it read to find it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Traced {
     found: Finding,
     count: u32,
     pages: BTreeMap<u32, [u8; PAGE]>,
-    ghost: Option<NodeId>,
+    nodes: Nodes,
 }
 
 impl Traced {
@@ -45,7 +48,7 @@ impl Traced {
         &self.found
     }
 
-    /// How many pages the partition holds.
+    /// How many pages the tract holds.
     #[cfg(test)]
     pub(crate) const fn count(&self) -> u32 {
         self.count
@@ -56,10 +59,10 @@ impl Traced {
         self.pages.iter().map(|(&page, bytes)| (page, bytes))
     }
 
-    /// The ghost it read the edges to, which the pages show for the one it
-    /// is but do not name.
-    pub(crate) const fn ghost(&self) -> Option<NodeId> {
-        self.ghost
+    /// The nodes of the vertices it names, which the pages show for those they
+    /// are but do not name.
+    pub(crate) const fn nodes(&self) -> Nodes {
+        self.nodes
     }
 }
 
@@ -70,27 +73,45 @@ pub(crate) enum Unshown {
     /// The read reached for a page it was not shown.
     #[error("the read reached for page {0}, which it was not shown")]
     Page(u32),
-    /// The node said to be the ghost of the vertex read is not.
-    #[error("node {0:?} is not the ghost it was said to be")]
-    Ghost(NodeId),
+    /// The node said to be the vertex, or to stand for it, does not.
+    #[error("node {1:?} is not {0}")]
+    Node(GlobalVertexId, NodeId),
+    /// No page tells what it finds.
+    #[error("no page shows it")]
+    Untold,
+}
+
+/// The vertices whose nodes `read` needs to know, in the order of [`Nodes`].
+const fn named(read: &GraphRead) -> [Option<GlobalVertexId>; 2] {
+    let far = match read {
+        GraphRead::Between(ends) => Some(ends.to()),
+        GraphRead::Neighbors(_)
+        | GraphRead::Edges(_)
+        | GraphRead::Degree(_)
+        | GraphRead::Property(..)
+        | GraphRead::Properties(_)
+        | GraphRead::Labels(_)
+        | GraphRead::Incident(..)
+        | GraphRead::Room(_) => None,
+    };
+    [read.vertex(), far]
 }
 
 /// Runs `read` in `partitions` as [`Partitions::read`] does, noting the pages
-/// of the vertex's partition it reads; `None` when the partition is not held,
-/// which no page shows.
+/// of the vertex's tract it reads; `None` when no tract has it, or no page
+/// shows what it finds, as of a vertex that is not there.
 pub(crate) fn trace(read: &GraphRead, partitions: &Partitions) -> Option<Traced> {
-    let memory = LowLevel::new(partitions.graph(read.vgp())?).memory();
+    let view = partitions.view(read.vgp()).ok()?;
+    let names = view.names()?;
+    let memory = LowLevel::new(view.graph()).memory();
     let noted = RefCell::default();
     let tracer = Tracer {
         memory: memory.clone(),
         read: &noted,
     };
-    let ghost = match partitions.ghost(read) {
-        Ghost::Node(node) => Some(node),
-        Ghost::Absent | Ghost::Unknown => None,
-    };
-    // Its own ghost is the one it is: no read of its own is unshown.
-    let found = run(read, tracer, ghost).ok()?;
+    let nodes = named(read).map(|vertex| names.node(vertex?));
+    // Its own nodes are those they are.
+    let found = run(read, (view.tract(), tracer), nodes).ok()?;
     let pages = noted
         .into_inner()
         .into_iter()
@@ -103,24 +124,23 @@ pub(crate) fn trace(read: &GraphRead, partitions: &Partitions) -> Option<Traced>
         found,
         count: u32::try_from(memory.pages()).unwrap_or(u32::MAX),
         pages,
-        ghost,
+        nodes,
     })
 }
 
 /// Runs `read` on `pages` alone, the pages a replica showed of the vertex's
-/// partition, which holds `count` pages, and says `ghost` is the node that
-/// stands there for the vertex read of another: what the replica found, if
-/// `pages` are what it read.
+/// tract, which holds `count` pages, and says which `nodes` the vertices it
+/// names are: what the replica found, if `pages` are what it read.
 ///
 /// # Errors
 ///
-/// [`Unshown`] when the read reaches for a page it was not shown, or `ghost`
-/// is not the one.
+/// [`Unshown`] when the read reaches for a page it was not shown, or a node
+/// is not the one, or none is said of its vertex.
 pub(crate) fn read_shown(
     read: &GraphRead,
-    count: u32,
+    (tract, count): (Tract, u32),
     pages: impl IntoIterator<Item = (u32, [u8; PAGE])>,
-    ghost: Option<NodeId>,
+    nodes: Nodes,
 ) -> Result<Finding, Unshown> {
     let missed = Cell::new(None);
     let shown = Shown {
@@ -128,32 +148,42 @@ pub(crate) fn read_shown(
         pages: pages.into_iter().collect(),
         missed: &missed,
     };
-    let found = run(read, shown, ghost);
+    let found = run(read, (tract, shown), nodes);
     missed.get().map_or(found, |page| Err(Unshown::Page(page)))
 }
 
-/// Opens the partition's graph on `memory` and runs `read` in it. With no
-/// `ghost` it reads every edge the vertex has, as nothing else shows that
-/// none goes to the vertex of another partition it asks for.
-fn run<M: Memory>(read: &GraphRead, memory: M, ghost: Option<NodeId>) -> Result<Finding, Unshown> {
+/// Opens the graph of `tract` on `memory` and runs `read` in it, where the
+/// vertices it names are `nodes`. With none for the far end of the edges
+/// between two it reads every edge the vertex has, as nothing else shows that
+/// none goes there.
+fn run<M: Memory>(
+    read: &GraphRead,
+    (tract, memory): (Tract, M),
+    nodes: Nodes,
+) -> Result<Finding, Unshown> {
     let Ok(graph) = Graph::open(memory) else {
         return Ok(Err(Refusal::Failed {
             vgp: read.vgp(),
             failure: Failure::Damaged,
         }));
     };
-    match read_in(
-        View::alone(&graph),
-        read,
-        ghost.map_or(Ghost::Unknown, Ghost::Node),
-    ) {
+    let ([own, far], [node, other]) = (named(read), nodes);
+    let own = own.zip(node).ok_or(Unshown::Untold)?;
+    let said: Vec<_> = iter::once(own).chain(far.zip(other)).collect();
+    let view = View::alone(tract, &graph, &said);
+    for (vertex, at) in &said {
+        if view.vertex(*at) != Ok(*vertex) {
+            return Err(Unshown::Node(*vertex, *at));
+        }
+    }
+    match read_in(view, read) {
         Ok(found) => Ok(Ok(found)),
         Err(Unread::Refused(error)) => Ok(Err(error.into())),
-        Err(Unread::NotGhost(node)) => Err(Unshown::Ghost(node)),
+        Err(Unread::Untold) => Err(Unshown::Untold),
     }
 }
 
-/// A partition's memory that notes each page read from it.
+/// A tract's memory that notes each page read from it.
 struct Tracer<'a> {
     memory: SharedMemory,
     read: &'a RefCell<BTreeSet<u32>>,
@@ -194,7 +224,7 @@ impl Memory for Tracer<'_> {
     }
 }
 
-/// A partition's memory of the pages shown alone, which notes the first
+/// A tract's memory of the pages shown alone, which notes the first
 /// page read that it was not shown and reads it as zeros.
 struct Shown<'a> {
     count: u32,
@@ -304,11 +334,15 @@ mod tests {
     use super::*;
     use crate::change::Change;
     use crate::found::Found;
-    use crate::id::{Ends, GlobalVertexId, Vgp};
+    use crate::id::{Ends, Vgp};
     use crate::partitions::Applied;
+    use crate::partitions::sheet::{Layer, Sheet};
     use crate::read::Neighbors;
     use crate::roots::seen::Seen;
     use crate::value::AnyProperty;
+
+    /// Partition 1, which has a graph of its own.
+    const ONE: Tract = Tract::of(Vgp::new(1));
 
     #[test]
     fn the_tracer_is_a_copy_that_notes_the_pages_it_lends() {
@@ -381,9 +415,10 @@ mod tests {
     }
 
     /// Partition 1 with a hub of `edges` edges of label 2, a few to
-    /// partition 4, and the hub.
+    /// partition 4, which has a graph of its own, and the hub.
     fn hub(edges: usize) -> (Partitions, GlobalVertexId) {
         let mut partitions = Partitions::default();
+        partitions.cover(Vec::new());
         let hub = add(&mut partitions, 1);
         for at in 0..edges {
             let vgp = if at % 7 == 0 { 4 } else { 1 };
@@ -397,7 +432,8 @@ mod tests {
     /// The count and the pages of partition `vgp`.
     fn pages_of(partitions: &Partitions, vgp: Vgp) -> (u32, BTreeMap<u32, [u8; PAGE]>) {
         let mut pages = BTreeMap::new();
-        let count = Seen::default().changes(partitions, vgp, |page, bytes| {
+        let own = Sheet::new(Tract::of(vgp), Layer::Own);
+        let count = Seen::default().changes(own, partitions.memory(own), |page, bytes| {
             let _old = pages.insert(page, *bytes);
         });
         (count.unwrap_or(0), pages)
@@ -455,11 +491,15 @@ mod tests {
                         .all(|(page, bytes)| pages.get(&page) == Some(bytes)),
                     "the partition's own"
                 );
-                let ghost = traced.ghost();
                 assert_eq!(
-                    read_shown(&read, count, shown(&traced), ghost),
+                    read_shown(&read, (ONE, count), shown(&traced), traced.nodes()),
                     Ok(traced.found().clone()),
                     "the same, from the pages alone"
+                );
+                assert_eq!(
+                    read_shown(&read, (ONE, count), shown(&traced), [None, None]),
+                    Err(Unshown::Untold),
+                    "not which node it is"
                 );
                 without_each(&read, &traced);
             }
@@ -471,63 +511,51 @@ mod tests {
         for (left_out, _) in traced.pages() {
             let fewer = shown(traced).filter(|&(page, _)| page != left_out);
             assert_eq!(
-                read_shown(read, traced.count(), fewer, traced.ghost()),
+                read_shown(read, (ONE, traced.count()), fewer, traced.nodes()),
                 Err(Unshown::Page(left_out)),
                 "without page {left_out}"
             );
         }
     }
 
-    /// The edges to a vertex of another partition are found by its ghost,
-    /// without those to others, and no other node passes for it.
+    /// The edges to a vertex of another graph are found by the node that
+    /// stands for it, without those to others, and no other node passes for
+    /// it, nor for the one whose edges they are.
     #[test]
-    fn the_ghost_a_read_names_is_the_one_or_is_refused() {
+    fn the_node_a_read_names_is_the_one_or_is_refused() {
         let (partitions, hub) = hub(200);
         let (count, pages) = pages_of(&partitions, Vgp::new(1));
         // The first vertex of partition 4 is the hub's first neighbor.
         let to = GlobalVertexId::new(Vgp::new(4), NodeId::new(0));
         let read = GraphRead::Between(Ends::new(hub, EdgeLabel::new(2), to));
         let traced = trace(&read, &partitions).unwrap_or_else(|| panic!("held"));
-        let Some(ghost) = traced.ghost() else {
-            panic!("partition 1 has a ghost of {to:?}");
+        let [Some(own), Some(ghost)] = traced.nodes() else {
+            panic!("partition 1 has a node for {to:?}");
         };
         assert_eq!(traced.found(), &Ok(Found::Between(vec![None])));
-        let all = || pages.clone();
-        assert_eq!(
-            read_shown(&read, count, all(), None),
-            Ok(traced.found().clone()),
-            "every edge tells the same"
-        );
-        // The hub, and a node there is not.
-        for other in [hub.node(), NodeId::new(9999)] {
+        let told = |nodes| read_shown(&read, (ONE, count), pages.clone(), nodes);
+        let found = Ok(traced.found().clone());
+        assert_eq!(told([Some(own), Some(ghost)]), found);
+        assert_eq!(told([Some(own), None]), found, "every edge tells the same");
+        // The other of the two, and a node there is not.
+        for other in [own, NodeId::new(9999)] {
             assert_ne!(other, ghost);
-            assert_eq!(
-                read_shown(&read, count, all(), Some(other)),
-                Err(Unshown::Ghost(other)),
-                "{other:?}"
-            );
+            let forged = told([Some(own), Some(other)]);
+            assert_eq!(forged, Err(Unshown::Node(to, other)), "{other:?}");
+        }
+        for other in [ghost, NodeId::new(9999)] {
+            let forged = told([Some(other), Some(ghost)]);
+            assert_eq!(forged, Err(Unshown::Node(hub, other)), "{other:?}");
         }
     }
 
     #[test]
-    fn a_partition_not_held_shows_no_page() {
-        let (partitions, _) = hub(1);
-        let elsewhere = GlobalVertexId::new(Vgp::new(9), NodeId::new(0));
-        assert_eq!(trace(&GraphRead::Labels(elsewhere), &partitions), None);
-    }
-
-    #[test]
-    fn a_ghost_is_refused_from_the_pages_as_from_the_graph() {
-        let (partitions, _) = hub(1);
-        // Node 1 of partition 4 is the hub's ghost there.
-        let ghost = GlobalVertexId::new(Vgp::new(4), NodeId::new(1));
-        for read in reads(ghost, &[ghost]) {
-            let traced = trace(&read, &partitions).unwrap_or_else(|| panic!("held"));
-            assert_eq!(traced.found(), &Err(Refusal::Ghost(ghost)), "{read:?}");
-            assert_eq!(
-                read_shown(&read, traced.count(), shown(&traced), None),
-                Ok(traced.found().clone())
-            );
+    fn a_vertex_not_there_and_a_partition_not_held_show_no_page() {
+        let (partitions, hub) = hub(1);
+        for (vgp, node) in [(1, 1), (9, 0)] {
+            let gone = GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node));
+            assert_eq!(trace(&GraphRead::Labels(gone), &partitions), None);
         }
+        assert!(trace(&GraphRead::Labels(hub), &partitions).is_some());
     }
 }

@@ -76,6 +76,16 @@ impl Paged {
         Ok(self.tree.take_over(copy.tree)?)
     }
 
+    /// How many bytes of its pages it keeps in memory, to read them again.
+    pub(super) fn cached(&self) -> u64 {
+        self.tree.cached()
+    }
+
+    /// Keeps no more than `most` bytes of them from now on.
+    pub(super) fn cache_at_most(&mut self, most: u64) {
+        self.tree.cache_at_most(most);
+    }
+
     /// Keeps `versions` as the versions of `key`.
     fn put(&mut self, key: &[u8], versions: &Versions) -> Result<(), PagedError> {
         let _stored = self.tree.update(key, |_| whole(versions))?;

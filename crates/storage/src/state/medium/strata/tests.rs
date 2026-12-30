@@ -3,6 +3,7 @@ use std::ops::Bound::Unbounded;
 use std::path::Path;
 
 use oleaph_codec::{Order, Reader};
+use oleaph_pages::PAGE;
 use proptest::prelude::*;
 
 use super::Strata;
@@ -149,11 +150,7 @@ fn bound(edge: &Edge) -> std::ops::Bound<&[u8]> {
 /// What a test writes for `value`: one byte, or, one time in eight, enough
 /// to fill a page.
 fn value_of(value: u8) -> Vec<u8> {
-    let len = if value.is_multiple_of(8) {
-        oleaph_pages::PAGE
-    } else {
-        1
-    };
+    let len = if value.is_multiple_of(8) { PAGE } else { 1 };
     vec![value; len]
 }
 
@@ -372,7 +369,7 @@ proptest! {
             prop_assert_eq!(everything(&copy), everything(&held), "apart");
         }
         prop_assert_eq!(everything(&moving.state), everything(&memory), "settled");
-        prop_assert!(moving.room.holds(moving.state.in_memory()), "in its room");
+        prop_assert!(moving.room.holds(moving.state.in_memory().total()), "in its room");
         prop_assert_eq!(moving.state.middle().unwrap(), memory.middle().sure(), "settled middle");
         moving.checkpoint(&memory);
         moving.reopen();
@@ -502,7 +499,7 @@ fn keys_not_read_of_late_leave_memory() {
     let dir = tempfile::tempdir().unwrap();
     let mut strata = ten_settled(dir.path());
     let none = Spans::default();
-    let all = strata.in_memory();
+    let all = strata.in_memory().keys();
     let half = Layering::new(&none, budget(4)).within(Room::Bytes(all >> 1));
     let layering = || Layering::new(&none, half.budget()).within(half.room());
     for key in [0, 3, 6] {
@@ -592,7 +589,7 @@ fn ten_in_pages(dir: &Path, read: &[u8]) -> Strata {
         "all go"
     );
     assert_eq!(in_memory(&strata), Vec::<u8>::new(), "at once");
-    assert_eq!(strata.in_memory(), 0, "no byte is left");
+    assert_eq!(strata.in_memory().keys(), 0, "no byte is left");
     for key in read.iter().chain(read) {
         assert!(is_read(&strata, *key), "key {key}");
     }
@@ -600,6 +597,39 @@ fn ten_in_pages(dir: &Path, read: &[u8]) -> Strata {
     assert_eq!(come_to_rest(&mut strata, some), Restrata::Settled);
     assert_eq!(in_memory(&strata), read, "those read again");
     strata
+}
+
+/// The pages that keys were read from count towards the room too, and take
+/// a quarter of it at most; none stays once every key is in memory.
+#[test]
+fn pages_kept_in_memory_count_towards_the_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_in_pages(dir.path(), &[]);
+    let mut checkpoints = strata.checkpoints().unwrap();
+    let frozen = checkpoints.freeze(Vec::new(), &oleaph_graph::Partitions::default());
+    let written = frozen.unwrap().unwrap().write().unwrap();
+    checkpoints.install(written).unwrap();
+    let none = Spans::default();
+    let to = |room| Layering::new(&none, budget(20)).within(room);
+    assert_eq!(read(&strata, 1), one_version(1));
+    let taken = strata.in_memory();
+    let page = u64::try_from(PAGE).unwrap();
+    assert_eq!((taken.keys(), taken.total()), (0, page), "its page");
+    let kept = || to(Room::Bytes(4 * page));
+    assert_eq!(come_to_rest(&mut strata, kept), Restrata::Settled);
+    assert_eq!(strata.in_memory(), taken, "a quarter");
+    let less = || to(Room::Bytes(4 * page - 1));
+    assert_eq!(come_to_rest(&mut strata, less), Restrata::Settled);
+    assert_eq!(strata.in_memory().total(), 0, "it has no room");
+    assert_eq!(read(&strata, 1), one_version(1), "read from the file");
+    assert_eq!(strata.in_memory().total(), 0, "and not kept");
+
+    let all = || to(Room::All);
+    assert_eq!(come_to_rest(&mut strata, all), Restrata::Settled);
+    assert_eq!(in_memory(&strata).len(), 10, "all in memory");
+    let back = strata.in_memory();
+    assert_eq!(back.keys(), back.total(), "no page beside them");
+    assert_eq!(Room::All.for_pages(), 16 << 20, "while some are not");
 }
 
 /// Keys that changed go into pages as they are when their span does, and so
@@ -705,7 +735,7 @@ fn pages_wait_while_they_are_refreshed() {
         Restrata::Unsettled,
         "none leaves"
     );
-    let large = vec![1; oleaph_pages::PAGE];
+    let large = vec![1; PAGE];
     let laid = strata.overlay(b"large", (NEWEST, Some(&large)), |_| {});
     assert_eq!(laid.unwrap(), Laid::Not, "nor does one come");
     let second = strata.refresh().unwrap().run().unwrap();
@@ -720,7 +750,7 @@ fn pages_wait_while_they_are_refreshed() {
 fn a_large_value_goes_past_memory() {
     let dir = tempfile::tempdir().unwrap();
     let mut strata = Strata::from(pages(dir.path()));
-    let large = vec![1; oleaph_pages::PAGE];
+    let large = vec![1; PAGE];
     let laid = strata.overlay(b"a", (NEWEST, Some(&large)), |held| {
         assert_eq!(held, None, "a new key");
     });
@@ -770,14 +800,14 @@ fn a_state_in_memory_alone_is_copied_with_its_keys() {
     let command = Command::Kv(batch(&[(1, Some(1)), (9, Some(2))]));
     let _outcome = moving.state.apply(Version::new(1), command).unwrap();
     let bytes = moving.state.footprint().unwrap().bytes();
-    assert_eq!(moving.state.in_memory(), bytes, "all of them");
+    assert_eq!(moving.state.in_memory().total(), bytes, "all of them");
     let copy = moving.state.share_in_memory().unwrap();
     assert_eq!(everything(&copy), everything(&moving.state));
     moving.paged = Spans::from(Span::FULL);
     while moving.step(4) != Restrata::Settled {
         checkpoint(&mut moving.state);
     }
-    assert_eq!(moving.state.in_memory(), 0, "none of them");
+    assert_eq!(moving.state.in_memory().keys(), 0, "none of them");
     assert!(moving.state.share_in_memory().is_none(), "over pages");
 }
 

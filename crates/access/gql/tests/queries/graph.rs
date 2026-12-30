@@ -165,7 +165,7 @@ impl Held {
             told_apart: AtomicUsize::new(0),
         };
         for vgp in PARTITIONS {
-            held.partitions.hold_new(Vgp::new(vgp)).unwrap();
+            held.partitions.hold(Vgp::new(vgp)).unwrap();
         }
         for (node, vgp) in nodes.iter().zip(PARTITIONS.iter().cycle()) {
             held.add(node, Vgp::new(*vgp));
