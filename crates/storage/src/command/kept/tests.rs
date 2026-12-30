@@ -476,11 +476,12 @@ fn grants_decode_once_each_in_order_and_never_empty() {
     };
     let granted = entry(granting("read:users/"));
     // The grants, then no messages taken, no daemon heard of, nothing spent,
-    // none curbed, none configured and none rewritten.
-    let head = out.len() - 4 - granted.len() - 24;
+    // none curbed, none configured, none rewritten and none that chose how
+    // it is read.
+    let head = out.len() - 4 - granted.len() - 28;
     let with = |entries: &[Vec<u8>]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        [&out[..head], &count, &entries.concat(), &[0; 24]].concat()
+        [&out[..head], &count, &entries.concat(), &[0; 28]].concat()
     };
     let read = |bytes: Vec<u8>| Procedures::decode(&mut Reader::new(&bytes));
     let cart = entry(Install::Grants {
@@ -761,11 +762,11 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         entry
     };
     let shop = entry(telling("shop", b"{}"));
-    // The configs, then no app rewritten.
-    let head = out.len() - 4 - shop.len() - 4;
+    // The configs, then no app rewritten and none that chose how it is read.
+    let head = out.len() - 4 - shop.len() - 8;
     let read = |entries: &[&[u8]]| {
         let count = u32::try_from(entries.len()).unwrap().to_le_bytes();
-        let bytes = [&out[..head], &count, &entries.concat(), &[0; 4]].concat();
+        let bytes = [&out[..head], &count, &entries.concat(), &[0; 8]].concat();
         Procedures::decode(&mut Reader::new(&bytes))
     };
     let cart = entry(telling("cart", b"1"));
