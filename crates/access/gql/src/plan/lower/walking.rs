@@ -287,13 +287,14 @@ fn found_by(to: &mut Landing, from: Slot, steps: &mut Vec<Step>) -> Vec<Step> {
     };
     let reads = |condition: &mut Expr| times_read(slot, condition) > 0;
     let mut after = steps.split_off(at);
-    let is_open = after.iter_mut().enumerate().all(|(nth, step)| {
-        if let Step::Filter(conditions) = step {
-            return !conditions.iter_mut().any(|one| is_equal(one) && reads(one));
-        }
-        nth == 0 && matches!(step, Step::Scan(_, listed) if *listed != Listed::None)
+    let mut asks = after.iter_mut().skip(1);
+    let is_open = asks.all(|step| {
+        let Step::Filter(conditions) = step else {
+            return false;
+        };
+        !conditions.iter_mut().any(|one| is_equal(one) && reads(one))
     });
-    if !is_open {
+    if !is_open || matches!(after.first(), Some(Step::Scan(_, Listed::None))) {
         steps.append(&mut after);
         return after;
     }
@@ -316,4 +317,46 @@ fn found_by(to: &mut Landing, from: Slot, steps: &mut Vec<Step>) -> Vec<Step> {
 /// Whether `condition` is that something is equal to something.
 const fn is_equal(condition: &Expr) -> bool {
     matches!(condition, Expr::Apply(Function::Compare(CmpOp::Eq), _))
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::types::EdgeDirection;
+    use leaph_gql_planner::plan::{PlanOp, WcojEdge};
+
+    use super::once;
+    use crate::plan::Once;
+
+    /// An operator that drops the rows that have one of the edges `e` twice.
+    fn drops() -> PlanOp {
+        PlanOp::DistinctEdges {
+            edges: vec!["e".into()],
+        }
+    }
+
+    /// What closes a cycle by the edge `variable`.
+    fn cycle(variable: &str) -> PlanOp {
+        PlanOp::WorstCaseOptimalJoin {
+            variables: Vec::new(),
+            edges: vec![WcojEdge {
+                src: "a".into(),
+                dst: "b".into(),
+                variable: variable.into(),
+                label: None,
+                label_expr: None,
+                direction: EdgeDirection::PointingRight,
+                var_len: None,
+                indexed_edge_equality: None,
+                dst_filter: Vec::new(),
+                hop_aux_binding: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn what_is_said_of_an_edge_after_another_has_its_name_is_not_of_it() {
+        let walk = || cycle("e");
+        assert_eq!(once("e", &[walk(), cycle("f"), drops()]), Once::Edges);
+        assert_eq!(once("e", &[walk(), cycle("e"), drops()]), Once::Nothing);
+    }
 }
