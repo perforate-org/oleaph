@@ -6,6 +6,7 @@ f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_wi
 a617012a2d7a5a8d crates/access/client/src/client/tenant/tests.rs a_client_goes_on_where_its_shard_is_gone
 cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_that_tags_names_has_one_for_each_who_asks
 7d84682211945e25 crates/access/client/src/client/tenant/tests.rs what_left_before_is_erased_where_the_shard_goes_on
+ec418757b9ee7695 crates/access/client/src/client/tests.rs a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts
 86624f9c7cfec996 crates/access/client/src/client/tests.rs a_committee_s_read_holds_once_f_plus_one_agree
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
@@ -14,6 +15,7 @@ cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_tha
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
 9b6c7718aa596a31 crates/access/client/src/direct/tests.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 3f34e4311f60b117 crates/access/client/src/direct/tests/queries.rs an_app_s_call_that_only_reads_is_answered_at_an_agreed_version
+d15fe4a39664c9eb crates/access/client/src/direct/tests/queries.rs an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone
 3354b65353874827 crates/access/client/src/signed.rs a_signed_write_speaks_for_its_key_in_its_shard_alone
 b2ab155e6951b2f8 crates/access/doors/postgres/src/connection/locks/tests.rs one_who_falls_silent_loses_its_locks_for_good
 a00d057ad19f2ff8 crates/access/doors/postgres/src/pass/tests.rs a_key_that_a_quantum_computer_breaks_lets_nobody_in
@@ -251,6 +253,7 @@ bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_fi
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
+fa94fc04cf8145bb crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
 38881fe7507dc47e crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
 91b4d2b27d599582 crates/meta/src/apps/data/tests.rs the_format_waits_for_every_shard
 b2df7921c4ada54b crates/meta/src/apps/history/tests.rs the_newest_changes_of_an_app_stay

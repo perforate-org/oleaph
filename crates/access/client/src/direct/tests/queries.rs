@@ -107,6 +107,8 @@ fn a_query_reads_what_the_replica_beside_the_client_applied_last() {
 
 //= docs/apps.md#let-one-node-answer-reads
 //# the node that is asked runs the call alone and passes on what it replied
+//= docs/apps.md#let-one-node-answer-reads
+//# When the node cannot answer alone, the members agree after all.
 #[test]
 fn an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone() {
     let call = crate::fixture::call("get", &["a"]).with_access(oleaph_storage::Access::Read);
