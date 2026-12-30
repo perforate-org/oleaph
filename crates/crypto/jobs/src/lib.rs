@@ -55,6 +55,7 @@ pub use job::{Job, Protection, Repository, Trigger, Unnamed, Untold, Work};
 pub use key::{InvalidKeys, ServiceKey};
 pub use origin::{BadOrigin, Origin};
 pub use publisher::{
-    BadPublisher, Grant, Incomplete, Keyring, Machine, Publisher, Reach, Refused, Source, Unvouched,
+    BadPublisher, Grant, Incomplete, Keyring, Machine, Publisher, Reach, Refused, Shown, Source,
+    Unvouched,
 };
 pub use token::{Malformed, Token, Untrusted, Vouched};

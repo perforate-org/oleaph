@@ -10,7 +10,6 @@
 //! calls burned since it began, so the shards of a space together
 //! hold what all of them burned.
 
-pub(crate) mod bucket;
 pub(crate) mod charge;
 
 use std::collections::BTreeMap;

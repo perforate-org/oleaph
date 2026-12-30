@@ -6,6 +6,7 @@ use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::Callers;
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Digest, Editions, FieldedState, Install, Installed,
@@ -37,6 +38,8 @@ use self::letters::Letters;
 pub(crate) use self::letters::{Brought, Carried, Incoming, Shown, Unbrought, replied};
 pub use self::posts::Posted;
 use self::posts::{Logs, Posts};
+use self::publishing::Publishing;
+pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
 pub(crate) use self::sitting::Sitting;
 
 mod answers;
@@ -45,6 +48,7 @@ mod errands;
 mod handlers;
 mod letters;
 mod posts;
+mod publishing;
 mod sitting;
 
 /// What a ledger keeps for its apps.
@@ -57,6 +61,7 @@ pub(crate) struct Apps {
     burned: Burned,
     posts: Posts,
     logs: Logs,
+    publishing: Publishing,
 }
 
 impl Apps {
@@ -70,11 +75,12 @@ impl Apps {
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),
+            publishing: Publishing::new(),
         }
     }
 
     /// What a shard split off this one's keeps for the same apps: their
-    /// bodies, what messages came to, as it holds the keys of some, and what
+    /// bodies and publishers, what messages came to, as it holds the keys of some, and what
     /// the handlers that went with it are owed. The members send the
     /// requests that went with it again.
     pub(crate) fn split_off(&self) -> Self {
@@ -82,6 +88,7 @@ impl Apps {
             bodies: self.bodies.split_off(),
             letters: self.letters.clone(),
             handlers: self.handlers.clone(),
+            publishing: self.publishing.clone(),
             ..Self::new()
         }
     }
@@ -92,6 +99,7 @@ impl Apps {
     pub(crate) fn join(&mut self, other: &Self) {
         self.bodies.join(other.bodies.split_off());
         self.letters.join(&other.letters);
+        self.publishing.join(&other.publishing);
     }
 
     /// Starts a height at `now`, on `here` with the keys `kv`: drops what
@@ -103,6 +111,7 @@ impl Apps {
         now: Time,
     ) -> Vec<MessageId> {
         self.bodies.advance(now);
+        self.publishing.advance(now);
         self.answers.clear_but(kv);
         self.handlers.clear_but((here, kv));
         self.burned = Burned::new();
@@ -320,16 +329,27 @@ impl Apps {
             .collect()
     }
 
-    /// As [`Bodies::read`]. To put a body together burns fuel, if a space that
-    /// shares the shard has it done.
+    /// As [`Publishing::read`] and [`Bodies::read`], for a shard that takes
+    /// `callers`. To put a body together burns fuel, if a space that shares the
+    /// shard has it done.
     ///
     /// # Errors
     ///
-    /// As [`Bodies::read`].
-    pub(crate) fn read(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
-        if let Command::Install(Install::Within { area, install }) = &command {
-            self.burned.make(area, self.bodies.weigh(install)?);
-        }
+    /// As those.
+    pub(crate) fn read(
+        &mut self,
+        command: Command,
+        callers: Callers,
+        now: Time,
+    ) -> Result<Command, Disallowed> {
+        let command = match command {
+            Command::Install(Install::Within { area, install }) => {
+                self.burned.make(&area, self.bodies.weigh(&install)?);
+                Command::Install(Install::Within { area, install })
+            }
+            Command::Install(install) => self.publishing.read(install, callers)?,
+            other @ (Command::Tick | _) => other,
+        };
         self.bodies.read(command, now)
     }
 
@@ -339,14 +359,69 @@ impl Apps {
     /// # Errors
     ///
     /// As [`Apps::read`].
-    pub(crate) fn landed(&mut self, command: Command, now: Time) -> Result<Command, Disallowed> {
+    pub(crate) fn landed(
+        &mut self,
+        command: Command,
+        callers: Callers,
+        now: Time,
+    ) -> Result<Command, Disallowed> {
         if let Command::Install(Install::Within { area, install }) = &command
             && let Install::Part(packed) = &**install
         {
             self.bodies.land(packed.clone(), (area, now))?;
             return Ok(Command::Tick);
         }
-        self.read(command, now)
+        self.read(command, callers, now)
+    }
+
+    /// As [`Publishing::awaits`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::awaits`].
+    pub(crate) fn awaits(
+        &self,
+        delivery: &Delivery,
+        by: (&Committee, Time),
+    ) -> Result<(), Disallowed> {
+        self.publishing.awaits(delivery, by)
+    }
+
+    /// As [`Publishing::deliver`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::deliver`].
+    pub(crate) fn deliver(
+        &mut self,
+        delivery: Delivery,
+        by: (&Committee, Time),
+    ) -> Result<Option<Command>, Disallowed> {
+        self.publishing.deliver(&mut self.bodies, delivery, by)
+    }
+
+    /// As [`Publishing::saw`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Publishing::saw`].
+    pub(crate) fn saw(
+        &mut self,
+        member: NodeId,
+        sighting: &[u8],
+        now: Time,
+    ) -> Result<(), Disallowed> {
+        self.publishing.saw(member, sighting, now)
+    }
+
+    /// What it keeps to let jobs put versions of them.
+    pub(crate) const fn publishing(&self) -> &Publishing {
+        &self.publishing
+    }
+
+    /// As [`Publishing::lacked`].
+    pub(crate) fn lacked_for(&self, pass: Pass) -> Option<Vec<Lacked>> {
+        self.publishing.lacked(&self.bodies, pass)
     }
 
     /// As [`Bodies::part`].
@@ -373,10 +448,12 @@ impl Apps {
         self.bodies.lacked(parts, next.and_then(live))
     }
 
-    /// Drops the bodies of no version of an app that `kv` keeps.
+    /// Drops the bodies of no version of an app that `kv` keeps, and counts
+    /// the changes of their live versions.
     pub(crate) fn installed(&mut self, kv: &FieldedState) {
         let versions: Vec<_> = kv.apps().flat_map(|(_, kept)| kept.all()).collect();
         self.bodies.clear_but(None, &versions);
+        self.publishing.installed(kv);
     }
 
     /// The same, once what the apps of `tenant` are has changed: what writes
@@ -452,8 +529,8 @@ impl Apps {
         self.answers.take(on, member, answer)
     }
 
-    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`]
-    /// and [`Handlers::cut`] do, one after the other.
+    /// Writes them as [`Bodies::cut`], [`Answers::cut`], [`Letters::cut`],
+    /// [`Handlers::cut`] and [`Publishing::encode`] do, one after the other.
     ///
     /// # Errors
     ///
@@ -463,6 +540,7 @@ impl Apps {
         pieces.extend(self.answers.cut(out)?);
         pieces.extend(self.letters.cut(out)?);
         pieces.extend(self.handlers.cut(out)?);
+        self.publishing.encode(out)?;
         Ok(pieces)
     }
 
@@ -470,8 +548,8 @@ impl Apps {
     ///
     /// # Errors
     ///
-    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`] and
-    /// [`Handlers::decode`].
+    /// As [`Bodies::decode`], [`Answers::decode`], [`Letters::decode`],
+    /// [`Handlers::decode`] and [`Publishing::decode`].
     pub(crate) fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
@@ -481,6 +559,7 @@ impl Apps {
             answers: Answers::decode(reader, chunks)?,
             letters: Letters::decode(reader, chunks)?,
             handlers: Handlers::decode(reader, chunks)?,
+            publishing: Publishing::decode(reader)?,
             burned: Burned::new(),
             posts: Posts::new(),
             logs: Logs::new(),

@@ -18,6 +18,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
+use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fielded, Finished, KeyValue,
@@ -52,6 +53,7 @@ use crate::replica::{
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Receipt, Settled, Terms, Turn,
     Unbrought, Unlisted, given, moment as clocked, statement,
 };
+use crate::replica::{Delivered, Delivery, Enrolled, Pass, Sighting};
 use crate::view::Pace;
 use crate::view::{Epoch, Time};
 
@@ -146,6 +148,16 @@ fn unwritten(error: io::Error) -> Error {
 fn untaken(settled: &Settled) -> Error {
     let why = if let Settled::Unlisted(unlisted) = settled {
         unlisted.to_string()
+    } else {
+        format!("the order settled as {settled:?}")
+    };
+    Error::Failed(why.into())
+}
+
+/// The failure of an order that `settled` as nothing it asked for.
+fn failed(settled: &Settled) -> Error {
+    let why = if let Settled::Disallowed(why) = settled {
+        why.to_string()
     } else {
         format!("the order settled as {settled:?}")
     };
@@ -1215,6 +1227,92 @@ impl<H: Host> Replica<H> {
     /// Why the shard does not take it as theirs.
     pub fn vouches(&self, call: &Call) -> std::result::Result<(), Disallowed> {
         self.holding.vouches(call, self.host.now())
+    }
+
+    /// The CI services whose jobs may put versions of the shard's apps. Each
+    /// member is to look at the keys that these list, and
+    /// [tell](Self::saw) of them.
+    #[must_use]
+    pub fn issuers(&self) -> Vec<Issuer> {
+        self.holding.ledger().apps().publishing().issuers()
+    }
+
+    /// How long ago this member said that it saw `key` of `issuer`, by the
+    /// state after the last height it applied: `None` if it did not, or if its
+    /// word counts no more.
+    #[must_use]
+    pub fn since_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Duration> {
+        let last = self.holding.last_saw(issuer, key)?.get();
+        let since = self.host.now().get().saturating_sub(last);
+        Some(Duration::from_nanos(since))
+    }
+
+    /// Tells the shard that this member saw `key` on the list of `issuer` just
+    /// now, and waits until a height holds it.
+    ///
+    /// # Errors
+    ///
+    /// When this node sits in no committee, the shard has no use for the key,
+    /// or as [`Replica::offer`].
+    pub async fn saw(&self, issuer: Issuer, key: ServiceKey) -> Result<()> {
+        let sighting = Sighting::new(issuer, key, self.host.now()).encode();
+        let signed = self.countersign(|domain| Sighting::statement(&sighting, domain));
+        let (node, signature) = signed.map_err(refused)?;
+        let by = Endorsement::new(node, signature);
+        let settled = self.submit(&Order::Seen(sighting, by)).await?;
+        if settled == Settled::Seen {
+            return Ok(());
+        }
+        Err(failed(&settled))
+    }
+
+    /// Gives the shard `delivery`, which a job brought, and waits until a
+    /// height holds it, unless the shard would not take it as it stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Replica::offer`].
+    pub async fn deliver(&self, delivery: &Delivery) -> Result<Delivered> {
+        // Anyone may bring one: what the shard has no use for goes in no
+        // block.
+        if let Err(why) = self.holding.awaits(delivery, self.host.now()) {
+            return Ok(Delivered::Refused(why));
+        }
+        let delivery = delivery.encode().map_err(unwritten)?;
+        match self.submit(&Order::Deliver(delivery)).await? {
+            Settled::Delivered => Ok(Delivered::Taken),
+            Settled::Applied(applied) => Ok(Delivered::Applied(applied)),
+            Settled::Disallowed(why) => Ok(Delivered::Refused(why)),
+            settled @ (Settled::Garbled | _) => Err(failed(&settled)),
+        }
+    }
+
+    /// Which parts of the version of `pass` its bringer is to send, each with
+    /// one that the shard holds to pack it over, by the state after the last
+    /// height this member applied: `None` if there is no such pass.
+    #[must_use]
+    pub fn lacked_for(&self, pass: Pass) -> Option<Vec<Lacked>> {
+        self.holding.ledger().apps().lacked_for(pass)
+    }
+
+    /// Who may put versions of the shard's apps without a controller's key,
+    /// by that state.
+    #[must_use]
+    pub fn publishers(&self) -> BTreeMap<PublisherId, Enrolled> {
+        self.holding
+            .ledger()
+            .apps()
+            .publishing()
+            .publishers()
+            .clone()
+    }
+
+    /// How often the live version of `app` has changed, by that state: what a
+    /// job says, and a controller who approves a version, so that neither
+    /// undoes a change they did not know of.
+    #[must_use]
+    pub fn turn(&self, app: &AppName) -> u64 {
+        self.holding.ledger().apps().publishing().turn(app)
     }
 
     /// Which of `parts` the shard does not hold, each with one it holds to pack
