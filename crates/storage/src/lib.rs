@@ -65,11 +65,11 @@ pub use command::install::{
     Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers, is_label,
 };
 pub use command::kept::area::Installed;
-pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
+pub use command::kept::running::leaving::Leaving;
 pub use command::kept::running::log::{Scribe, log, log_with};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
@@ -85,6 +85,9 @@ pub use command::outcall::daemon::{DaemonCall, DaemonTurn};
 pub use command::outcall::inbound::Incoming;
 pub use command::outcall::journal::{Fault, Others, Page, ROUTE, Told, Toll};
 pub use command::outcall::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
+pub use command::outcall::mail::{
+    LARGEST as LARGEST_MAIL, LIFE as MAIL_LIFE, Line, Mail, MailId, Posted,
+};
 pub use command::outcall::message::{Delivery, LIFE as MESSAGE_LIFE, Message, MessageId};
 pub use command::outcall::signed::{Clock, Forged, MOST_AHEAD, RequestHead, SignedRequest};
 pub use command::outcall::{

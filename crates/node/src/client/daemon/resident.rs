@@ -7,8 +7,8 @@ use lenticel_core::AmbiguousPolicy;
 use lenticel_core::Board;
 use lenticel_http::Destination;
 use lenticel_runner::{
-    Discord, Hooks, Platform, Program, Slack, Stopped, Telegram, Twitch, TwitchCredentials, Worker,
-    keep,
+    Discord, Hooks, Platform, Program, Quiet, Slack, Stopped, Telegram, Twitch, TwitchCredentials,
+    Worker, keep,
 };
 use oleaph_client::Shards as _;
 use oleaph_join::resolve;
@@ -22,7 +22,7 @@ use tracing_subscriber::filter::LevelFilter;
 
 use crate::NodeError;
 use crate::args::Resident;
-use crate::args::platform::{self, Platform as Named};
+use crate::args::platform::{self, Platform as Named, Work};
 use crate::client::look;
 
 /// How long after a daemon's last sign of life another may take its place.
@@ -67,10 +67,16 @@ pub async fn run(resident: &Resident) -> Result<(), NodeError> {
     if let Some(listener) = redis {
         plot = plot.with_redis(listener);
     }
-    let worker = Worker::new(
-        program.hooked(&hooks)?,
-        connected(resident.platform(), board)?,
-    )
+    let program = program.hooked(&hooks)?;
+    let worker = match resident.work() {
+        Work::Events(platform) => Worker::new(program, connected(platform, board)?),
+        Work::Both(platform) => Worker::new(program, connected(platform, board)?).with_jobs(),
+        Work::Requests => {
+            let mut drawn = [0; 32];
+            getrandom::fill(&mut drawn).map_err(std::io::Error::other)?;
+            Worker::new(program, Quiet::new(plot.secret(drawn).await?.as_str()))
+        }
+    }
     // Discord knows a second message by its nonce, and its other
     // requests change nothing the second time. Slack and Telegram
     // post a message twice, which is better than a program that no longer
