@@ -31,10 +31,12 @@
 //!                       their versions and what became of them, in JSON
 //! POST /api/links       signed by an operator, whose body names a repository
 //!                       in JSON: has its CI jobs put the versions of an app
+//! POST /api/rollouts    signed by an operator, whose body says in JSON what is
+//!                       to become of an app's version on its way to everybody
 //! ```
 //!
-//! The last is the one that does more than look, and that waits for others: for
-//! the leader of the meta shard, and for the service that keeps the repository.
+//! The last two do more than look, and wait for others: for the leader of the
+//! meta shard, and the first of them for the service that keeps the repository.
 //!
 //! | Status | Why |
 //! |--------|-----|
@@ -44,7 +46,7 @@
 //! | 404 | there is no such page |
 //! | 405 | another method |
 //! | 406 | the file is there only packed, as every browser takes it |
-//! | 413 | the body is longer than a secret, or than what names a repository |
+//! | 413 | the body is longer than a secret, or than what names some work |
 //! | 422 | what was asked for makes no sense, or was not done |
 //! | 500 | the node's directory could not be read or written |
 //!
@@ -86,8 +88,8 @@ use crate::site::Site;
 /// The most bytes the body of a request may hold: a secret, and some.
 const MOST_BODY: usize = 256;
 
-/// The same, where it names a repository and how its app is built.
-const MOST_LINK: usize = 16 << 10;
+/// The same, where it names what an operator wants done.
+const MOST_WORK: usize = 16_384;
 
 /// How often the node is measured.
 const MEASURED: Duration = Duration::from_secs(10);
@@ -122,6 +124,16 @@ pub trait Watched: Send + Sync + 'static {
     /// Has the jobs of the repository that `link` names put versions of its
     /// app, or says why not.
     fn link(&self, link: Self::Link) -> impl Future<Output = Result<Self::Linked, String>>;
+
+    /// The shape of what is to become of a version of an app on its way to
+    /// everybody.
+    type Steer: DeserializeOwned;
+
+    /// The shape of how far that version is then.
+    type Steered: Serialize;
+
+    /// Does what `steer` says, or says why not.
+    fn steer(&self, steer: Self::Steer) -> impl Future<Output = Result<Self::Steered, String>>;
 
     /// The shape of what it tells the web app of logs.
     type Logs: Serialize;
