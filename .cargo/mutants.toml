@@ -405,6 +405,9 @@ exclude_re = [
     # Whoever wants a change done as a whole has a transaction for it, so a
     # site outside of one is never asked for that: it is there to refuse.
     "replace <impl Site for Live<.*>>::whole",
+    # A cut that is told each time that it must begin again never ends: a
+    # timeout, not a failure.
+    "replace ShardStateOn<M>::chunks -> .* with Ok\\(None\\)",
 ]
 timeout_multiplier = 3.0
 # The replica code is exercised mostly by oleaph-sim's cluster tests, so
