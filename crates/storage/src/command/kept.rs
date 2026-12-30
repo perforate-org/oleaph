@@ -50,10 +50,9 @@ use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
-    Allowance, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install, Revision,
-    Searchable, Settings, Start, Writers,
+    Allowance, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants,
+    Install, Revision, Searchable, Settings, Start, Writers,
 };
-use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
 use crate::command::outcall::journal::{Journal, Told};
@@ -458,6 +457,11 @@ impl Procedures {
         self.settings.destinations()
     }
 
+    /// The daemons of other spaces that may call the shard's apps.
+    pub(crate) const fn outsiders(&self) -> &Daemons {
+        self.settings.daemons()
+    }
+
     /// Whether the shard's replicas index its values for search.
     pub(crate) const fn searchable(&self) -> Searchable {
         self.settings.searchable()
@@ -680,6 +684,7 @@ impl Procedures {
             | Install::Heap(_)
             | Install::Bodies(_)
             | Install::Destinations(_)
+            | Install::Daemons(_)
             | Install::Searchable(_)
             | Install::Grants { .. }
             | Install::Config { .. }
@@ -778,6 +783,7 @@ impl Procedures {
             | Install::Heap(_)
             | Install::Bodies(_)
             | Install::Destinations(_)
+            | Install::Daemons(_)
             | Install::Searchable(_)) => self.settings.set(setting),
         }
     }

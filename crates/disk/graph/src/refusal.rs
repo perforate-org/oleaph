@@ -1,8 +1,8 @@
 //! Why the partitions refuse a change or a read, and how it travels.
 //!
 //! ```text
-//! refusal = 1 unheld u16(vgp) | 2 held u16(vgp) | 3 reserved-label
-//!         | 4 ghost u64(vertex) | 5 failed u16(vgp) failure | 6 absent
+//! refusal = 1 unheld u32(vgp) | 2 held u32(vgp) | 3 reserved-label
+//!         | 4 ghost u64(vertex) | 5 failed u32(vgp) failure | 6 absent
 //!         | 7 reserved-property | 8 scattered u64(vertex)
 //!         | 9 crowded u64(vertex) | 10 present
 //! failure = 1 full | 2 missing | 3 damaged | 4 refused | 5 mistyped
@@ -162,8 +162,8 @@ impl Refusal {
     /// As [`Answer::decode`](crate::Answer::decode).
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
-            UNHELD => Self::Unheld(Vgp::new(reader.read::<u16>()?)),
-            HELD => Self::Held(Vgp::new(reader.read::<u16>()?)),
+            UNHELD => Self::Unheld(Vgp::decode(reader)?),
+            HELD => Self::Held(Vgp::decode(reader)?),
             RESERVED_LABEL => Self::ReservedLabel,
             RESERVED_PROPERTY => Self::ReservedProperty,
             NO_EDGE => Self::Absent,
@@ -172,7 +172,7 @@ impl Refusal {
             SCATTERED => Self::Scattered(GlobalVertexId::decode(reader)?),
             CROWDED => Self::Crowded(GlobalVertexId::decode(reader)?),
             FAILED => Self::Failed {
-                vgp: Vgp::new(reader.read::<u16>()?),
+                vgp: Vgp::decode(reader)?,
                 failure: match reader.read::<u8>()? {
                     FULL => Failure::Full,
                     MISSING => Failure::Missing,
@@ -194,5 +194,5 @@ fn put_vertex(out: &mut Vec<u8>, tag: u8, vertex: GlobalVertexId) {
 
 fn put_vgp(out: &mut Vec<u8>, tag: u8, vgp: Vgp) {
     out.push(tag);
-    out.extend_from_slice(&vgp.get().to_le_bytes());
+    vgp.encode(out);
 }

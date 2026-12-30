@@ -10,7 +10,7 @@ use oleaph_graph::{Applied, Change, Partitions, Vgp};
 use oleaph_storage::{AnyMedium, Medium as _, Paged, PagedError, Pages, Sure as _, Tree};
 
 /// Partitions holding a vertex in each of `vgps`.
-fn partitions(vgps: &[u16]) -> Partitions {
+fn partitions(vgps: &[u32]) -> Partitions {
     let mut partitions = Partitions::default();
     for &vgp in vgps {
         let applied = partitions
@@ -161,7 +161,7 @@ fn the_files_of_the_keys_and_of_the_graph_are_merged() {
     let dir = tempfile::tempdir().unwrap();
     let mut keys = Paged::open(dir.path()).unwrap();
     let mut graph = partitions(&[1]);
-    for round in 0..64_u16 {
+    for round in 0..64_u32 {
         let applied = graph
             .apply(&Change::AddNode {
                 vgp: Vgp::new(round % 4),

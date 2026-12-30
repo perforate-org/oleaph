@@ -657,6 +657,7 @@ before reads the data as it is, so keep it in a format that it knows.
 | `limit <name> <app> stores <bytes> burns <fuel>` | what one app stores, and burns a day | none | |
 | `writers <name> apps` | who writes the space: its apps alone, or `anyone` | `anyone` | |
 | `outcalls <name> <host>…` | where its apps may call out to | nowhere | |
+| `daemons <daemon>=<principal>…` | which daemons of other spaces may call its apps; only in a `bft` space, with `oleaph apps` | none | 64 |
 
 A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
@@ -849,7 +850,8 @@ nobody. [`@oleaph/signer`](../crates/access/http/js/README.md) signs requests an
 messages in a web page.
 
 A daemon of the same space needs no signature: the app sees the daemon's name. See
-[Calling an app](daemons.md#calling-an-app).
+[Calling an app](daemons.md#calling-an-app). In a `bft` space, a controller names the
+[daemons that it lets in](daemons.md#apps-of-a-bft-space), and the principal each signs as.
 
 In a `bft` space the signed request itself goes to the committee. Every member checks the
 signature and derives the call from the request, so the node in between can change neither the
