@@ -29,6 +29,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod leaving;
 pub(crate) mod log;
 
 use self::log::{Logged, Logging};

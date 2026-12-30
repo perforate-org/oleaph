@@ -388,13 +388,26 @@ fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
     assert!(!kept.is_empty() && !kept.starts_with("error"), "{kept}");
 
     // A controller signs who gets a version first, so no job says that.
-    let _next = built(folder.path(), WEB_GUEST, "// two");
+    let refused = folder.path().join("refused.wasm");
+    patched(b"the-file-of-one", b"the-file-of-two", &refused);
+    let refused = refused.to_str().unwrap();
+    let _refused = built(folder.path(), refused, "// three");
     let (gradual, why) = deploy(&live, &["--key", "mine", "--gradual"]);
     assert!(!gradual && why.contains("ask without a plan"), "{why}");
 
     // A candidate is kept, and shown to all once the controller approves it.
+    // The node counts the files of what the space did not take as left since
+    // then, and not those of the live version.
+    let _next = built(folder.path(), WEB_GUEST, "// two");
     let _kept = puts(&candidate, &["--preview"]);
     answers(&mut console, "send", site, ("echo?arg=a", "a"));
+    let is_left = |file: &str| {
+        let record = format!("objects/pages/k/versions/site/{}.json", edition_of(file));
+        let (_, record) = on("client", &["get", &record]);
+        assert!(record.contains("\"names\""), "{record}");
+        record.contains("\"replaced\":1")
+    };
+    assert!(is_left(refused) && !is_left(&first), "what is in use");
     let edition = edition_of(WEB_GUEST).to_string();
     let (switched, shown) = on("apps", &["switch", "site", &edition]);
     assert!(switched, "{shown}");
