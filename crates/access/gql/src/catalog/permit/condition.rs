@@ -192,6 +192,16 @@ pub enum Unconditional {
 }
 
 impl Test {
+    /// `tests` of properties that are called as `now` says; `None` when that says
+    /// nothing of one.
+    fn renamed(tests: &[Self], now: impl Fn(&Name) -> Option<Name>) -> Option<Vec<Self>> {
+        let mut tests = tests.to_vec();
+        for test in &mut tests {
+            test.property = now(&test.property)?;
+        }
+        Some(tests)
+    }
+
     /// That what is under `property` compares so with `value`.
     ///
     /// # Errors
@@ -381,6 +391,17 @@ impl Trail {
         }
     }
 
+    /// It along `legs`, as many as it has, where the properties of what they lead
+    /// to are called as `now` says; `None` when that says nothing of one.
+    pub(super) fn renamed(
+        &self,
+        legs: Vec<Leg>,
+        now: impl Fn(&Name) -> Option<Name>,
+    ) -> Option<Self> {
+        let last = Test::renamed(&self.last, now)?;
+        Some(Self { legs, last })
+    }
+
     /// The edges.
     #[must_use]
     pub fn legs(&self) -> &[Leg] {
@@ -429,6 +450,13 @@ pub struct Tip {
 }
 
 impl Tip {
+    /// It, where the label is called `label` and properties as `now` says; `None`
+    /// when one says nothing.
+    pub(super) fn renamed(&self, label: Name, now: impl Fn(&Name) -> Option<Name>) -> Option<Self> {
+        let tests = Test::renamed(&self.tests, now)?;
+        Some(Self { label, tests })
+    }
+
     /// Appends `label | tests`.
     fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.label.encode(out)?;
@@ -466,6 +494,27 @@ impl Proviso {
             let ends = [None, None];
             Ok(Self { own, trail, ends })
         }
+    }
+
+    /// It, where its properties are called as `now` says, and with what `trail`
+    /// makes of where its edges lead and `tip` of the vertices that it joins;
+    /// `None` when one says nothing.
+    pub(super) fn renamed(
+        &self,
+        now: impl Fn(&Name) -> Option<Name>,
+        trail: impl Fn(&Trail) -> Option<Trail>,
+        tip: impl Fn(&Tip) -> Option<Tip>,
+    ) -> Option<Self> {
+        let own = Test::renamed(&self.own, now)?;
+        let trail = match &self.trail {
+            Some(before) => Some(trail(before)?),
+            None => None,
+        };
+        let mut ends = self.ends.clone();
+        for end in ends.iter_mut().flatten() {
+            *end = tip(end)?;
+        }
+        Some(Self { own, trail, ends })
     }
 
     /// That each of `own` is true of an edge, and that the vertices that it

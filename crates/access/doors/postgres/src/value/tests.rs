@@ -6,6 +6,7 @@ use oleaph_gql::store;
 
 use super::{Filled, Format, Kind, Value, declared, read, write};
 use crate::kind::Scalar;
+use crate::refusal::Refusal;
 
 /// `value` as `kind` in `format`, and back.
 fn there_and_back(kind: Kind, format: Format, value: &Value) -> Value {
@@ -126,7 +127,7 @@ fn an_array_is_read_as_it_is_written() {
     );
     assert_eq!(array(" { } "), Some(Value::List(Vec::new())));
     for other in [
-        "", "{", "a", "{a", "{a,}", "{,a}", "{{a}}", "{\"a}", "{\"a\"b}",
+        "", "{", "a", "{a", "{a,}", "{,a}", "{{a}", "{a}}", "{\"a}", "{\"a\"b}",
     ] {
         assert_eq!(array(other), None, "{other}");
     }
@@ -381,10 +382,79 @@ fn an_array_is_laid_out_as_postgresql_does() {
     let _more = one.pop();
     one[3] = 2;
     assert_eq!(read(&one), None, "it has two dimensions");
+    let rows = Value::List(vec![list(&["a", "b", "c"]), list(&["d", "e", "f"])]);
+    assert_eq!(shown(texts, &rows), "{{a,b,c},{d,e,f}}");
+    let mut two = laid(texts, &rows);
+    let head = [0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 25, 0, 0, 0, 2, 0, 0, 0, 1];
+    assert!(two.starts_with(&head), "{two:?}");
+    assert_eq!(read(&two), Some(rows));
+    two[15] = 3;
+    assert_eq!(read(&two), None, "it has fewer entries");
+    let hollow = Value::List(vec![list(&[]), list(&[])]);
+    assert_eq!(shown(texts, &hollow), "{}");
+    assert_eq!(laid(texts, &hollow), none);
     let half = store(Value::Text("2.5".to_owned()), &declared(Scalar::Numeric)).unwrap();
     let halves = laid(Kind::Many(Scalar::Numeric), &Value::List(vec![half]));
     let digits = [0, 0, 0, 12, 0, 2, 0, 0, 0, 0, 0, 1, 0, 2, 0x13, 0x88];
     assert!(halves.ends_with(&digits), "{halves:?}");
+}
+
+/// Whether `written` was refused with `code`.
+fn is_for(written: &Result<Filled, Refusal>, code: &str) -> bool {
+    let field = (b'C', code.to_owned());
+    written
+        .as_ref()
+        .is_err_and(|refusal| refusal.fields().contains(&field))
+}
+
+#[test]
+fn an_array_may_be_of_arrays_as_long_as_each_other() {
+    let integers = Kind::Many(Scalar::Int4);
+    let of = |spelt: &str| read((integers, None), Format::Text, spelt.as_bytes(), None).unwrap();
+    for spelt in ["{{1,2},{3,NULL}}", "{{{1}},{{2}}}", "{NULL,1}"] {
+        assert_eq!(shown(integers, &of(spelt)), spelt);
+        let value = of(spelt);
+        assert_eq!(there_and_back(integers, Format::Binary, &value), value);
+    }
+    // As many dimensions as PostgreSQL has, and one more.
+    let deep = |dimensions: usize| {
+        let one = Value::Int32(1);
+        (0..dimensions).fold(one, |inner, _| Value::List(vec![inner]))
+    };
+    assert_eq!(there_and_back(integers, Format::Binary, &deep(6)), deep(6));
+    let mut bytes = Vec::new();
+    let _filled = write(integers, Format::Binary, (&deep(7), 0), &mut bytes).unwrap();
+    assert!(read((integers, None), Format::Binary, &bytes, None).is_err());
+    for spelt in ["{{1,2},{3}}", "{{1},NULL}", "{NULL,{1}}"] {
+        for format in [Format::Text, Format::Binary] {
+            let refused = write(integers, format, (&of(spelt), 0), &mut Vec::new());
+            assert!(is_for(&refused, "2202E"), "{spelt}");
+        }
+    }
+}
+
+#[test]
+fn an_integer_has_room_in_its_column() {
+    let one: fn(i64) -> Value = Value::Int64;
+    let several: fn(i64) -> Value = |number| Value::List(vec![Value::Int64(number)]);
+    for (scalar, most) in [(Scalar::Int2, 32_767), (Scalar::Int4, 2_147_483_647)] {
+        for (kind, of) in [(Kind::One(scalar), one), (Kind::Many(scalar), several)] {
+            for format in [Format::Text, Format::Binary] {
+                let written = |number| write(kind, format, (&of(number), 0), &mut Vec::new());
+                assert_eq!(written(most), Ok(Filled::Value));
+                assert!(is_for(&written(most + 1), "22003"));
+                assert!(is_for(&written(-most - 2), "22003"));
+            }
+        }
+    }
+    let short = Kind::One(Scalar::Int2);
+    let long = write(
+        short,
+        Format::Text,
+        (&Value::Int32(40_000), 0),
+        &mut Vec::new(),
+    );
+    assert!(is_for(&long, "22003"));
 }
 
 #[test]

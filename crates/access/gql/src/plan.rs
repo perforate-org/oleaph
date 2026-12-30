@@ -4,7 +4,7 @@
 //! A plan holds only steps this crate carries out, so one that exists can
 //! be run. It borrows nothing and may cross threads.
 
-mod access;
+pub(crate) mod access;
 mod beside;
 pub(crate) mod change;
 pub(crate) mod column;
@@ -14,7 +14,6 @@ pub(crate) mod given;
 pub(crate) mod lower;
 pub(crate) mod ranked;
 pub(crate) mod returned;
-mod seek;
 pub(crate) mod told;
 pub(crate) mod window;
 

@@ -9,12 +9,19 @@ use crate::catalog::table::{Rows, Undeclared};
 
 /// What `comment` says, and of what.
 pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, Unmade> {
-    let subject = match comment.on() {
+    let subject = found(comment.on(), catalog)?;
+    let text = comment.text().map(Into::into);
+    Ok(TableChange::Remark(subject, text))
+}
+
+/// What `of` is in `catalog`.
+pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade> {
+    Ok(match of {
         Commented::Table(table) => Subject::Table(rows(table, catalog)?),
         Commented::Column { table, column } => {
             let column = name(column)?;
-            let of = catalog.column_called(&name(table)?, &column);
-            let Some((rows, property)) = of else {
+            let called = catalog.column_called(&name(table)?, &column);
+            let Some((rows, property)) = called else {
                 let _rows = rows(table, catalog)?;
                 return Err(Undeclared::NoColumn(column).into());
             };
@@ -22,7 +29,7 @@ pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, 
         }
         Commented::Constraint { table, name: rule } => {
             let (rows, rule) = (rows(table, catalog)?, name(rule)?);
-            let is_there = catalog.table(rows).is_some_and(|of| of.keeps(&rule));
+            let is_there = catalog.table(rows).is_some_and(|kept| kept.keeps(&rule));
             if !is_there {
                 return Err(Undeclared::NoKey(rule).into());
             }
@@ -30,16 +37,16 @@ pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, 
         }
         Commented::Index(index) => {
             let index = name(index)?;
-            let id = catalog.index_called(&index, None);
+            let id = catalog.index_told(&index);
             Subject::Index(id.ok_or(Undeclared::NoIndex(index))?)
         }
         Commented::Sequence(sequence) => {
-            let of = catalog.sequence(sequence);
-            let called = of.and_then(|of| catalog.sequence_called(of));
+            let there = catalog.sequence(sequence);
+            let called = there.and_then(|there| catalog.sequence_called(there));
             let Some(called) = called else {
                 return Err(Undeclared::NoSequence(name(sequence)?).into());
             };
-            Subject::Sequence(name(&called)?)
+            Subject::Sequence(called.clone())
         }
         Commented::View(view) => {
             let view = name(view)?;
@@ -51,10 +58,8 @@ pub(super) fn made(comment: &Comment, catalog: &Catalog) -> Result<TableChange, 
             let called = catalog.enumerated(&of).map(|(called, _)| called.clone());
             Subject::Type(called.ok_or(Undeclared::NoType(of))?)
         }
-        _ => return Err(refused("a comment on this").into()),
-    };
-    let text = comment.text().map(Into::into);
-    Ok(TableChange::Remark(subject, text))
+        _ => return Err(refused("something of this kind").into()),
+    })
 }
 
 /// The rows of the table called `table`.
