@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 
 use futures_util::FutureExt as _;
+use oleaph_changes::History;
 use oleaph_consensus::NodeId;
 use oleaph_data::Format;
 use oleaph_jobs::PublisherId;
@@ -853,4 +854,27 @@ fn a_publisher_stands_as_the_shard_that_knows_of_most_changes_says() {
     let controller = Controller::new(&shards);
     let other = controller.publishers(SpaceId::DEFAULT, None).now_or_never();
     assert!(matches!(other, Some(Err(_))), "{other:?}");
+}
+
+#[test]
+fn the_history_is_what_the_shard_tells_that_knows_of_the_most_changes() {
+    let entries = |count: u64| -> History {
+        let lines = (0..count).map(|at| format!("{at} live 000000000000 operator\n"));
+        lines.collect::<String>().parse().unwrap()
+    };
+    let history = |told: [Noted; 2]| {
+        let shards = noting(told);
+        let controller = Controller::new(&shards);
+        let app = crate::fixture::shop();
+        let read = controller.history(SpaceId::DEFAULT, &app).now_or_never();
+        let asked = Call::Publish(Publishing::History(app));
+        assert_eq!(shards.calls.lock().first(), Some(&asked));
+        read.expect("ready")
+    };
+    for (first, second) in [(1, 3), (3, 1), (3, 3)] {
+        let told = [first, second].map(|count| Noted::History(entries(count)));
+        assert_eq!(history(told), Ok(entries(3)), "{first} and {second}");
+    }
+    let odd = history([Noted::Taken, Noted::Taken]);
+    assert!(odd.is_err(), "{odd:?}");
 }
