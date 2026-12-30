@@ -17,7 +17,7 @@ pub struct Statement {
 
 impl Statement {
     /// What stands for all statements that there is no room for.
-    const OTHERS: &'static str = "(others)";
+    pub(crate) const OTHERS: &'static str = "(others)";
 
     /// `text`, in `language`, that was asked of the space with the id `space`.
     pub(crate) fn of(space: u64, language: Language, text: &str) -> Self {

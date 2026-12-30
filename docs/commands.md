@@ -134,12 +134,14 @@ shard. Ranges of keys are written `<start>..<end>`, or `<start>..` for all that 
 | `put <key> <value>`, `del <key>`, `get <key>` | write, remove and read a key. Each may end with `in <name>` |
 | `split <key>` | splits the shard that holds a key, there. It may end with `in <name>` |
 | `split slot <n>` | splits `default` where a slot of [Redis Cluster](redis.md#redis-cluster) begins |
+| `logs @node [<option>…]` | shows [what happened to the nodes](cluster.md#what-happened-to-the-nodes) |
 | `shards` | lists every shard: its keys, epoch, space and replicas |
 | `load` | shows how busy each shard is, and where it would split evenly |
 | `collect` | forgets old decisions on transactions across shards at once |
 | `reap` | removes expired values at once |
 | `gql <name> <statement>` | asks the graph of a space ([GQL and SQL](queries.md)) |
 | `statements <name> [<option>…]` | shows [how often each statement was asked](queries.md#see-what-costs-time) of a space, on every node, and how long it took |
+| `logs <name> @database [<option>…]` | shows [the statements that were slow or failed](queries.md#see-each-one-that-is-slow-or-fails) |
 | `searchable <name> text` | indexes a space for [search](search.md): `text`, `reranked`, `judged` or `none` |
 | `search <name> <query>` | searches it |
 
@@ -203,6 +205,8 @@ keep a range on disk alone, or move a range to another space:
 | `outcalls <name> <place>…` | where the apps may [call out to](apps.md#call-out-over-http) |
 | `writers <name> apps` | lets only apps write the space, or `anyone` |
 | `fuel`, `read-fuel`, `memory`, `http`, `sizes`, `limit` | set [limits](apps.md#limits) |
+| `pause <name> <app> [<METHOD>] [<path>] for <time>` | [lets nobody ask an app](apps.md#pause-an-app) for this for a while |
+| `unpause <name> <app>`, `pauses <name> <app>` | let it be asked again, and list what is paused |
 
 ### Committees
 

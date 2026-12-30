@@ -5,7 +5,7 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use oleaph_client::{Client, Controller, Error, Shards as _};
+use oleaph_client::{Client, Controller, Direct, Error, Shards as _};
 use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
@@ -19,7 +19,9 @@ use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::{Pass, Spread};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, AppName, Barred, Config, Debut, Digest, Edition, Editions, Install};
+use oleaph_storage::{
+    Abort, AppName, Barred, Config, Debut, Digest, Edition, Editions, Install, Pauses,
+};
 
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Steer, Untold};
@@ -29,8 +31,8 @@ use crate::args::project::keyed::Checkout;
 use crate::args::{Installing, Joining};
 use crate::chores::KEPT_EVERY;
 use crate::chores::install::asked::publishers;
-use crate::chores::install::versions::{listed, naming, steered};
-use crate::chores::install::{Unrecorded, enlisted, recordable, recounted, told};
+use crate::chores::install::versions::{listed, naming, now, steered};
+use crate::chores::install::{Unrecorded, enlisted, paused, recordable, recounted, told};
 
 use checkout::Untraced;
 
@@ -244,6 +246,22 @@ impl<'a> Joined<'a> {
             Err(error) => Err(error.into()),
         }
     }
+
+    /// What nobody may ask `app` for a while: as the registry tells of a CFT
+    /// one, and the shards of a BFT one.
+    async fn pauses(&self, app: &AppName) -> Result<Pauses, NodeError> {
+        if self.client.assurance(self.id) == Some(Assurance::Cft) {
+            let installed = self.client.installed(self.id, app);
+            let _kept = installed.ok_or_else(|| Untold::Uninstalled(app.clone()))?;
+            return Ok(self.client.paused(self.id, app));
+        }
+        let shown = app.clone().into();
+        match Direct::new(&self.client).face(self.id, &shown).await {
+            Ok((_, faced)) => Ok(faced.pauses().clone()),
+            Err(Error::Refused(Abort::Uninstalled)) => Err(Untold::Uninstalled(app.clone()).into()),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 impl Roll for Joined<'_> {
@@ -281,6 +299,10 @@ pub async fn install(installing: Installing) -> Result<String, NodeError> {
         Inquiry::History(app) => return joined.history(app).await,
         Inquiry::Rollout(app, steer) => return joined.steer(&app, steer).await,
         Inquiry::Migrations(app) => return joined.migrations(app).await,
+        Inquiry::Pauses(app) => {
+            let pauses = joined.pauses(&app).await?;
+            return Ok(paused(&app, &pauses, now()));
+        }
         Inquiry::Publishers(publishing) => {
             return publishers(&joined, joined.name, publishing).await;
         }

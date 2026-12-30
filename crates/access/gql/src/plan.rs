@@ -32,6 +32,7 @@ use self::lower::Ending;
 use self::window::Window;
 use crate::catalog::index::IndexId;
 use crate::catalog::index::readable::Readable;
+use crate::catalog::name::Name;
 
 /// The place of a variable in the rows of one query. No two variables of
 /// the same rows share one, not even those of one name in two scopes; a
@@ -63,6 +64,24 @@ pub(crate) struct Plan {
     pub columns: Vec<(String, Slot)>,
     /// What its rows are for.
     pub ending: Ending,
+}
+
+impl Plan {
+    /// The names of the indexes that it looks into.
+    pub(crate) fn indexes(&self) -> BTreeSet<&Name> {
+        let mut names = BTreeSet::new();
+        for step in &self.steps {
+            step.name_indexes(&mut names);
+        }
+        names
+    }
+
+    /// It, where every vertex that gets a label is to be there, as one that
+    /// becomes a row of a table is in SQL.
+    pub(crate) fn enlisting(mut self) -> Self {
+        enlist(&mut self.steps);
+        self
+    }
 }
 
 /// A query of the system's tables, which can run once someone knows what is in
@@ -98,15 +117,6 @@ impl SystemQuery {
     /// The columns of its answer.
     pub(crate) fn columns(&self) -> &[ResultColumn] {
         &self.columns
-    }
-}
-
-impl Plan {
-    /// It, where every vertex that gets a label is to be there, as one that
-    /// becomes a row of a table is in SQL.
-    pub(crate) fn enlisting(mut self) -> Self {
-        enlist(&mut self.steps);
-        self
     }
 }
 
@@ -798,17 +808,36 @@ impl Step {
 
     /// Whether it, or a step within it, is one that `is_it` says.
     fn has(&self, is_it: &dyn Fn(&Self) -> bool) -> bool {
-        let any = |steps: &[Self]| steps.iter().any(|step| step.has(is_it));
-        let has_within = match self {
-            Self::Optional(branch) | Self::Merge(branch, _) => any(&branch.steps),
-            Self::Pair { left, right, .. } => any(&left.steps) || any(&right.steps),
-            Self::Each { steps, .. } | Self::Combine { with: steps, .. } => any(steps),
-            Self::Beside(beside) => any(&beside.steps) || any(&beside.then),
-            Self::Fixpoint(fixpoint) => any(&fixpoint.first) || any(&fixpoint.step),
-            Self::Aside(aside) => any(&aside.steps),
-            Self::Leading(leading) => any(&leading.more) || any(&leading.steps),
-            Self::Draw(..)
-            | Self::Scan(..)
+        let mut within = self.lists().into_iter().flatten();
+        is_it(self) || within.any(|step| step.has(is_it))
+    }
+
+    /// Adds the names of the indexes that it, or a step within it, looks into to
+    /// `names`.
+    pub(crate) fn name_indexes<'s>(&'s self, names: &mut BTreeSet<&'s Name>) {
+        if let Self::Lookup(_, _, lookup, _)
+        | Self::Along(_, lookup)
+        | Self::Near(_, lookup)
+        | Self::Page(_, lookup, _) = self
+        {
+            names.extend(lookup.index.name());
+        }
+        for step in self.lists().into_iter().flatten() {
+            step.name_indexes(names);
+        }
+    }
+
+    /// The steps within it, as [`Self::within`].
+    fn lists(&self) -> Vec<&[Self]> {
+        match self {
+            Self::Optional(branch) | Self::Merge(branch, _) => vec![&branch.steps],
+            Self::Pair { left, right, .. } => vec![&left.steps, &right.steps],
+            Self::Each { steps, .. } | Self::Combine { with: steps, .. } => vec![steps],
+            Self::Beside(beside) => vec![&beside.steps, &beside.then],
+            Self::Fixpoint(fixpoint) => vec![&fixpoint.first, &fixpoint.step],
+            Self::Aside(aside) => vec![&aside.steps],
+            Self::Leading(leading) => vec![&leading.more, &leading.steps],
+            Self::Scan(..)
             | Self::Census(..)
             | Self::Seek(..)
             | Self::Lookup(..)
@@ -831,9 +860,9 @@ impl Step {
             | Self::Sort(_)
             | Self::Slice { .. }
             | Self::Current
-            | Self::Change(_) => false,
-        };
-        has_within || is_it(self)
+            | Self::Draw(..)
+            | Self::Change(_) => Vec::new(),
+        }
     }
 
     /// Whether the rows that it makes are in an order.

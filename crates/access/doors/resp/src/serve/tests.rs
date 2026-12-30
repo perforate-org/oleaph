@@ -90,7 +90,7 @@ fn commands_are_counted_by_name_with_an_even_share_of_the_time() {
         (Some("get"), (no, After::Open)),
     ];
     let took = Duration::from_micros(400);
-    let named = ran.iter().map(|(name, ran)| (*name, ran));
+    let named = ran.iter().map(|(name, ran)| ((*name, None), ran));
     count(&memory, named, took);
     let (answered, share) = (Ended::Answered(0), Duration::from_micros(100));
     let failed = Refusal::WrongType.ended();
@@ -118,6 +118,53 @@ fn what_arrives_is_counted_on_the_keys_it_ran_on() {
         ["set", "get", "quit"],
         "what did not run is not there"
     );
+}
+
+//= docs/queries.md#see-the-values-for-a-while
+//# A Redis command shows with its arguments, but `AUTH` and `HELLO` never do.
+#[test]
+fn commands_are_told_with_their_values_where_somebody_asked_for_them() {
+    let (memory, server) = (Memory::revealing(), Server::default());
+    let mut connection = Connection::new(&memory, &server, 1);
+    let mut arrived = Reader::default();
+    arrived.push(b"SET k v\r\nGET a\r\nLPUSH k a\r\nLPUSH l a\r\nLPUSH k b\r\n");
+    arrived.push(b"HELLO 3 AUTH me secret\r\n");
+    let mut replies = Vec::new();
+    let after = run(&mut connection, &mut arrived, &mut replies);
+    assert_eq!(after.now_or_never(), Some(After::Open));
+    let told = memory.counted().into_iter();
+    let told: Vec<_> = told
+        .map(|(name, times)| (name, format!("{times:?}")))
+        .collect();
+    let said = |name: &str| {
+        let (_, told) = told.iter().find(|(known, _)| *known == name).unwrap();
+        told.split_once("said: ")
+            .unwrap()
+            .1
+            .trim_end_matches(" }")
+            .to_owned()
+    };
+    assert_eq!(said("set"), r#"Some("SET k v")"#);
+    assert_eq!(said("get"), r#"Some("GET a")"#);
+    assert_eq!(said("lpush"), r#"Some("LPUSH k a")"#);
+    assert_eq!(said("hello"), "None", "a password");
+}
+
+#[test]
+fn of_those_with_one_name_the_first_that_failed_is_told() {
+    let memory = Memory::revealing();
+    let (ok, no) = (Reply::OK, Reply::from(Refusal::WrongType));
+    let ran = [("get a", &ok), ("get b", &no), ("get c", &no)];
+    let ran = ran.map(|(said, reply)| (said, (reply.clone(), After::Open)));
+    let named = ran
+        .iter()
+        .map(|(said, ran)| ((Some("get"), Some((*said).to_owned())), ran));
+    count(&memory, named, Duration::ZERO);
+    let mut expected = Times::none(Duration::ZERO);
+    expected.add(Ended::Answered(0));
+    expected.add_said(Refusal::WrongType.ended(), Some("get b".to_owned()));
+    expected.add(Refusal::WrongType.ended());
+    assert_eq!(memory.counted(), [("get", expected)]);
 }
 
 /// Reads from `stream` until it has `expected`, or the stream ends.

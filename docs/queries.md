@@ -235,7 +235,8 @@ COUNT  FAILED   ROWS  TOTAL    MEAN    P95  LONGEST     IN  STATEMENT
 90412       3  90409  27.1s   300µs  639µs  21.4ms  redis  get
 ```
 
-- Statements that differ in values alone are one, with a `?` for each value. No value is kept.
+- Statements that differ in values alone are one, with a `?` for each value. No value is kept,
+  unless you [ask for it](#see-the-values-for-a-while).
 - It shows the 20 of the last day that took the longest all in all. `--by count`, `mean`, `longest`
   or `failed` sorts them otherwise, `--most` shows more, and `--since` goes back 7 days at most, by
   whole hours.
@@ -259,6 +260,7 @@ oleaph logs @database --dir ./me --peer 1=10.0.0.1:7000,<key> --space notes --si
 
 ```text
 2026-12-28T08:03:13.120Z sql SELECT title FROM post WHERE body LIKE ? 212 rows request 019b6417-… 310ms on n2
+    read   48210 rows without an index
 2026-12-28T08:03:14.007Z sql INSERT INTO post (id) VALUES (?) failed request 019b6418-… 4ms on n1
     failed 23505 unique_violation
 2026-12-28T08:04:13.552Z sql INSERT INTO post (id) VALUES (?) failed 41 times request 019b6419-… 9ms on n1
@@ -266,13 +268,45 @@ oleaph logs @database --dir ./me --peer 1=10.0.0.1:7000,<key> --space notes --si
 ```
 
 - SQL and GQL are slow from 100 ms on, and a Redis command from 10 ms on.
+- A slow SQL or GQL statement tells how many rows, or nodes and edges, it read and by which indexes.
+  One that reads many more than it returns may want an [index](#indexes). `waited` is how long it ran
+  in vain, as others changed the same data and it began again.
 - The first failure shows at once. Those of the same statement for the same reason that follow
   within a minute show as one, with their number and the time of the longest.
 - The reason is the code and the name that PostgreSQL has for it. It holds no value: only who asked
   is told more. A statement that is misspelt is not shown here.
+- A statement that waited a second or more for a lock of `pg_advisory_lock` or its like shows with
+  the line `waited for a lock`.
+- An answer over HTTP tells the number of its request in the header `oleaph-request`:
+  `oleaph logs @database --request <number>` finds what was noted of it.
+- A PostgreSQL client that is not let in shows as `login`, with the address it came from.
 - The [options of `oleaph logs`](apps.md#read-its-logs) pick some of them, and they are kept as
   long as the logs of an app. The Logs page of [the console in a browser](browser.md) shows them as
   Database.
+
+### See the values for a while
+
+To find out which value makes a statement slow or fail, a controller has every node keep them for up
+to an hour:
+
+```sh
+oleaph statements --values 30m --dir ./me --peer 1=10.0.0.1:7000,<key> --space notes
+```
+
+```text
+2026-12-28T08:09:41.870Z sql INSERT INTO post (id) VALUES (?) failed request 019b641b-… 4ms on n1
+    info   INSERT INTO post (id) VALUES ($1)
+    info   $1 = 7
+    failed 23505 unique_violation
+```
+
+- It is for the statements in the logs of `@database` alone: those that are slow, and the first of
+  those that fail alike. A Redis command shows with its arguments, but `AUTH` and `HELLO` never do.
+- `--values off` ends it at once. So does a node that starts again, for itself.
+- The logs show who asked for it, and when, as `setting`.
+- What was kept meanwhile stays as long as the rest of the logs, and all controllers of the space
+  can read it, as can those who run its nodes.
+- The operator does the same at the console of a node: `statements notes --values 30m`.
 
 ## Permissions
 

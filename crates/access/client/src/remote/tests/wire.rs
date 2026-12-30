@@ -448,9 +448,15 @@ fn faced() -> impl Strategy<Value = crate::Faced> {
     let sizes = (1..=32_u16, 1..=32_u16);
     (face, sizes, limits, reads).prop_map(|(face, (request, response), limits, reads)| {
         let bodies = oleaph_storage::Bodies::new(request, response).unwrap();
-        crate::Faced::new(face, bodies)
+        let pauses = if response > 16 {
+            "none"
+        } else {
+            "POST+/a@7,/*@8"
+        };
+        let faced = crate::Faced::new(face, bodies)
             .limited(limits)
-            .read_by(reads)
+            .read_by(reads);
+        faced.paused(pauses.parse().unwrap())
     })
 }
 

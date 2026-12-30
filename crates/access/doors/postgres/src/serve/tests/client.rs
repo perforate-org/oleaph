@@ -78,12 +78,21 @@ impl Databases for Server {
 
 /// Runs `test` over a server that holds nothing.
 pub(super) fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Server) -> F) {
+    over_known(seed, Known::nothing(), test);
+}
+
+/// The same, where `known` is what the server knows already.
+pub(super) fn over_known<F: Future<Output = ()>>(
+    seed: u64,
+    known: Known,
+    test: impl FnOnce(&'static Server) -> F,
+) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         test(Box::leak(Box::new(Server {
             cluster,
-            known: Arc::new(Known::nothing()),
+            known: Arc::new(known),
             running: Arc::default(),
             channels: Arc::default(),
         })))
@@ -218,6 +227,7 @@ impl Client {
                 databases: server,
                 guard: &guard,
                 running: &server.running,
+                from: [192, 0, 2, 1].into(),
             };
             // What goes wrong here ends the connection, as the client sees.
             if let Ok(Some((line, connection))) =

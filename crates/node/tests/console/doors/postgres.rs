@@ -142,8 +142,8 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
     assert!(wrong.contains("42703"), "{wrong}");
 
     // What it was asked is there at once, and after it starts again.
-    let counted = |node: &mut Console| {
-        let table = node.ask("statements default --by count", 5);
+    let counted = |node: &mut Console, lines| {
+        let table = node.ask("statements default --by count", lines);
         let line = |statement: &str| {
             let line = table.lines().find(|line| line.ends_with(statement));
             let line = line.unwrap_or_else(|| panic!("{statement}: {table}"));
@@ -155,7 +155,7 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
         assert_eq!(line("SELECT nosuch FROM pet"), ["1", "1", "0"]);
         assert!(!table.contains("Rex"), "no values: {table}");
     };
-    counted(&mut console);
+    counted(&mut console, 5);
     // One that failed is told by itself, with why.
     let failed = console.ask("logs default @database --text nosuch", 2);
     assert!(
@@ -166,12 +166,27 @@ fn a_node_answers_the_clients_of_postgresql_itself() {
         failed.contains("    failed 42703 undefined_column"),
         "{failed}"
     );
+    // Its values are told only while somebody asks for them.
+    assert!(!failed.contains("info "), "{failed}");
+    let noted = console.ask("statements default --values 30m", 1);
+    assert_eq!(noted.trim_end(), "ok: values are noted for 1800s");
+    let revealed = asked("default", "SELECT nosuch FROM pet WHERE name = 'Rex'");
+    assert!(revealed.contains("42703"), "{revealed}");
+    let operated = console.ask("logs default @database --text operator", 2);
+    assert!(
+        operated.contains("    info   asked by an operator"),
+        "{operated}"
+    );
+    let told = console.ask("logs default @database --text nosuch", 5);
+    assert!(told.contains(" WHERE name = 'Rex'"), "{told}");
+    let hidden = console.ask("statements default --values off", 1);
+    assert_eq!(hidden.trim_end(), "ok: values are not noted");
     drop(console.quit());
     let (mut again, _) = start();
     assert!(again.rounds_until("beat", |node| {
         node.ask("statements default --most 0", 1) == "ok: the space was asked nothing like that"
     }));
-    counted(&mut again);
+    counted(&mut again, 6);
 }
 
 #[test]

@@ -1,5 +1,5 @@
 // What the apps of the space logged, on every node.
-import { signal, Text, View } from "nsh";
+import { type JSX, signal, Text, View } from "nsh";
 
 import { Copyable, Fact, Facts, Mark, PageHeader, Panel, Small } from "@/components/console/parts";
 import * as glyphs from "@/components/console/icons";
@@ -12,7 +12,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ChevronDown, ChevronRight, Icon } from "@/lib/ui/icons";
 import { colors } from "@/lib/ui/theme";
 import type { Call, Level } from "./api";
-import { byDay, duration, gist, type Keyed, nameOf, older, outcomeOf, type Part, partsOf, toneOf } from "./calls";
+import { byDay, duration, factsOf, gist, type Keyed, nameOf, older, outcomeOf, type Part, partsOf, toneOf } from "./calls";
 import { clock, counted } from "./spaces";
 import { logs, overview, seek, sought } from "./state";
 
@@ -35,6 +35,9 @@ const TRIGGERS: { readonly [by in Call["trigger"]]: string } = {
   sql: "SQL",
   gql: "GQL",
   redis: "Redis",
+  login: "Login",
+  setting: "Setting",
+  node: "Node",
 };
 
 /** What a choice of all is called in a menu, as no app is. */
@@ -62,7 +65,8 @@ function AppMenu() {
   );
 }
 
-function Narrow() {
+/** What narrows down what is listed: more than text and level if `props.children` tells more. */
+export function Narrow(props: { name: string; children?: JSX.Element }) {
   return (
     <View class="flex-row flex-wrap items-center gap-2">
       <Input
@@ -70,11 +74,11 @@ function Narrow() {
         value={sought().text}
         onValueChange={(text) => seek({ text })}
         placeholder="Search"
-        accessibilityLabel="Search the logs"
+        accessibilityLabel={props.name}
         autoCapitalize="none"
         autoCorrect={false}
       />
-      <AppMenu />
+      {props.children}
       <Tabs
         value={sought().level ?? "all"}
         onValueChange={(level) => seek({ level: level === "warn" || level === "error" ? level : null })}
@@ -129,6 +133,9 @@ function Detail(props: { call: Call }) {
         <If when={call.version !== null}>
           <Fact label="Version" value={call.version ?? ""} />
         </If>
+        <Each of={factsOf(call.effort)} key={({ label }) => label}>
+          {(fact) => <Fact label={fact().label} value={fact().value} />}
+        </Each>
       </Facts>
       <Copyable title="Request" code={call.request} />
     </View>
@@ -192,39 +199,44 @@ function Missing(props: { of: readonly string[] }) {
   );
 }
 
-export function LogsPage() {
+/** What nodes told, a day at a time, as `row` shows each. `none` stands there when there is nothing. */
+export function Days(props: { none: string; row: (of: Keyed) => JSX.Element }) {
   const calls = () => logs()?.calls ?? [];
   const days = () => byDay(calls(), overview()?.asOf ?? 0);
+  return (
+    <If when={logs()} else={<Spinner tint={colors.foreground} accessibilityLabel="Asking the nodes" />}>
+      <Missing of={logs()?.missing ?? []} />
+      <If when={calls().length > 0} else={<Small>{props.none}</Small>}>
+        <Each of={days()} key={({ name }) => name}>
+          {(day) => (
+            <Panel title={day().name}>
+              <View>
+                <Each of={day().calls} key={({ key }) => key}>
+                  {(one, at) => <View class={at() === 0 ? "" : "border-t border-border"}>{props.row(one())}</View>}
+                </Each>
+              </View>
+            </Panel>
+          )}
+        </Each>
+      </If>
+      <If when={calls().length >= sought().last}>
+        <Button variant="outline" class="self-center" onPress={() => seek(older(sought()))}>
+          Older
+        </Button>
+      </If>
+    </If>
+  );
+}
+
+export function LogsPage() {
   const narrowed = () => sought().app !== null || sought().level !== null || sought().text !== "";
   return (
     <View class="gap-6 max-md:gap-4">
       <PageHeader title="Logs" />
-      <Narrow />
-      <If when={logs()} else={<Spinner tint={colors.foreground} accessibilityLabel="Asking the nodes" />}>
-        <Missing of={logs()?.missing ?? []} />
-        <If when={calls().length > 0} else={<Small>{narrowed() ? "No matches" : "No logs yet"}</Small>}>
-          <Each of={days()} key={({ name }) => name}>
-            {(day) => (
-              <Panel title={day().name}>
-                <View>
-                  <Each of={day().calls} key={({ key }) => key}>
-                    {(one, at) => (
-                      <View class={at() === 0 ? "" : "border-t border-border"}>
-                        <CallRow of={one()} />
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              </Panel>
-            )}
-          </Each>
-        </If>
-        <If when={calls().length >= sought().last}>
-          <Button variant="outline" class="self-center" onPress={() => seek(older(sought()))}>
-            Older
-          </Button>
-        </If>
-      </If>
+      <Narrow name="Search the logs">
+        <AppMenu />
+      </Narrow>
+      <Days none={narrowed() ? "No matches" : "No logs yet"} row={(of) => <CallRow of={of} />} />
     </View>
   );
 }

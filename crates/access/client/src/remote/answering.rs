@@ -335,13 +335,14 @@ pub(super) fn unwritten_call<M: Medium>(
     if kv.is_locked() && call.access() == Access::Write {
         return Ok(None);
     }
-    let kept = match kv.resolve(call)? {
+    let moment = moment.max(kv.now());
+    let kept = match kv.resolve(call, moment)? {
         Ok(resolved) => answering(state, index, resolved, call),
         Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
     };
     let mut holding = kv;
     Ok(
-        match kept.run_beside(call, moment.max(kv.now()), (&mut holding, &mut sketch))? {
+        match kept.run_beside(call, moment, (&mut holding, &mut sketch))? {
             Ok(ran) => {
                 if let Some(abort) = kv.contends(call, &ran, sketch.touched()) {
                     return Ok(Some(Outcome::Aborted(abort)));

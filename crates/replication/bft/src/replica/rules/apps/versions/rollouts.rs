@@ -258,7 +258,7 @@ impl Outlook {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Deed {
     /// The app has these versions from then on, by the step if one was taken.
-    Has(Editions, Option<(Step, Verdict)>),
+    Has(Editions, Option<Box<(Step, Verdict)>>),
     /// The app writes its data in the newest format that its version of this
     /// digest knows.
     Writes(Digest),
@@ -279,9 +279,9 @@ impl Act {
 
     /// The step that a version of the app takes, and what the members found, if
     /// it takes one.
-    pub(crate) const fn step(&self) -> Option<(Step, Verdict)> {
-        match self.deed {
-            Deed::Has(_, step) => step,
+    pub(crate) fn step(&self) -> Option<(Step, Verdict)> {
+        match &self.deed {
+            Deed::Has(_, step) => step.as_deref().cloned(),
             Deed::Writes(_) => None,
         }
     }
@@ -381,7 +381,7 @@ impl Tracked {
         if self.said.stops(committee) {
             let why = self.said.why_it_stops();
             let (stopped, step) = self.stop(editions.clone());
-            return Some(Deed::Has(stopped, step.map(|step| (step, why))));
+            return Some(Deed::Has(stopped, step.map(|step| Box::new((step, why)))));
         }
         let Phase::Underway(underway) = self.rollout.phase() else {
             self.outlook = Outlook::Settled;
@@ -392,7 +392,7 @@ impl Tracked {
         };
         let nth = underway.nth();
         let (wider, step) = self.go_on(editions.clone(), nth, now).ok()?;
-        Some(Deed::Has(wider, Some((step, Verdict::Onward))))
+        Some(Deed::Has(wider, Some(Box::new((step, Verdict::Onward)))))
     }
 
     /// From when on the ledger has something to do with it, by what the

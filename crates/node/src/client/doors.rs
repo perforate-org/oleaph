@@ -18,6 +18,7 @@ use futures_util::future::OptionFuture;
 use oleaph_acme::{Error, Issuer, Serves};
 use oleaph_edge::{Entrance, Moved};
 use oleaph_http::Apps as _;
+use oleaph_logs::wrong;
 use oleaph_tls::{Certificates, Tls};
 use tokio::net::TcpListener;
 
@@ -207,6 +208,7 @@ impl Serves for Served {
 
     fn failed(&self, name: &str, error: &Error) {
         let said = format!("no new certificate for {name} for now: {error}\n");
+        wrong(said.trim_end());
         // Nothing is left to tell when the node cannot write either.
         drop(io::stderr().write_all(said.as_bytes()));
     }

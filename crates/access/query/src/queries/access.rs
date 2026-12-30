@@ -2,21 +2,23 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::future::{OptionFuture, join, try_join};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
-use oleaph_client::{Basis, Moment, Shards, Snapshot, Unmade};
+use oleaph_client::{Basis, Errand, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Query,
-    Refused, Sequence, Shape, SystemQuery, Text, Unfit, Value, Viewed, tell,
+    Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Parted,
+    Query, Refused, Sequence, Shape, SubGraph, SystemQuery, Text, Unfit, Value, Viewed, tell,
 };
 use oleaph_grants::Grants;
+use oleaph_logs::RequestId;
 use oleaph_meta::Assurance;
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Deadline, group};
+use oleaph_storage::{Deadline, Delivery, group};
 use oleaph_system::Told;
 
 use super::TRIES;
@@ -25,8 +27,9 @@ use crate::asker::{Asker, Asking};
 use crate::catalogs::{self, Catalogs};
 use crate::grants::{Ungranted, standing};
 use crate::numbers::Numbering;
+use crate::queries::hand::Hand;
 use crate::queries::known::{Counted, Known};
-use crate::sent::{Asked, Counting};
+use crate::sent::{self, Asked};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -36,6 +39,8 @@ pub(crate) struct Access<'shards, S> {
     shards: &'shards S,
     known: Arc<Known>,
     asking: Asking,
+    /// The number of the request that asks, if it has one.
+    request: Option<RequestId>,
 }
 
 impl<'shards, S: Shards> Access<'shards, S> {
@@ -45,6 +50,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
             shards,
             known,
             asking: Asking::new(Asker::Trusted(Heeded::Nobody)),
+            request: None,
         }
     }
 
@@ -54,6 +60,28 @@ impl<'shards, S: Shards> Access<'shards, S> {
             shards: self.shards,
             known: Arc::clone(&self.known),
             asking,
+            request: self.request,
+        }
+    }
+
+    /// The same, asked by the request with the number `request`.
+    pub(super) fn numbered(self, request: Option<RequestId>) -> Self {
+        Self { request, ..self }
+    }
+
+    /// The same, asked of the part of the graph that is in `part` alone.
+    pub(super) fn within(&self, part: Option<&SubGraph>) -> Self {
+        self.of(self.asking.within(part))
+    }
+
+    /// The same, for whoever sees to it that others are told of what they are
+    /// to hear, if the space is open to them.
+    pub(super) fn heeded(self) -> Self {
+        if self.is_trusted() {
+            let heeded = Asking::new(Asker::Trusted(Heeded::Whoever));
+            self.of(heeded.within(self.asking.part()))
+        } else {
+            self
         }
     }
 
@@ -67,24 +95,46 @@ impl<'shards, S: Shards> Access<'shards, S> {
         self.shards
     }
 
-    /// Counts the query `text` of `space`, which is asked from now on.
-    pub(crate) fn begin(&self, space: SpaceId, text: &Text) -> Counted {
-        self.known.begin(space, text)
+    /// Counts the query `text` of `space`, which is asked from now on, with the
+    /// values of `parameters`.
+    pub(crate) fn begin(
+        &self,
+        space: SpaceId,
+        (text, parameters): (&Text, &BTreeMap<String, Value>),
+    ) -> Counted {
+        self.known.begin(space, (text, parameters)).of(self.request)
     }
 
-    /// Where what is asked here is counted.
-    pub(super) fn counting(&self) -> Counting {
-        self.known.counting_at()
+    /// What they do to `space` by `grants`, by the names known of it.
+    pub(super) fn hand(&self, space: SpaceId, grants: &Arc<Grants>) -> Hand {
+        Hand::new(&self.asking, grants, self.latest(space))
+    }
+
+    /// `errand` and the queries `asked` that it runs, for a node that does as
+    /// this one would.
+    pub(super) fn encode(&self, errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
+        sent::encode(errand, (&self.asking, self.known.counting_at()), asked)
+    }
+
+    /// What they see by `grants`, and by what names, those in `catalog`.
+    pub(super) fn sight<'g>(&self, grants: &'g Grants, catalog: Arc<Catalog>) -> Sight<'g> {
+        Sight::of(&self.asking, grants, catalog)
+    }
+
+    /// Whether they may change something by `grants`.
+    pub(super) fn may_write(&self, grants: &Grants) -> bool {
+        let allowed = self.asking.may(grants);
+        allowed.is_none_or(|allowed| allowed.may_write())
+    }
+
+    /// What tells what they ask from all else, if it is to be done once.
+    pub(super) const fn delivery(&self) -> Option<Delivery> {
+        self.asker().delivery()
     }
 
     /// Who asks.
-    pub(crate) const fn asker(&self) -> &Asker {
+    pub(super) const fn asker(&self) -> &Asker {
         self.asking.asker()
-    }
-
-    /// The same, and of what.
-    pub(crate) const fn asking(&self) -> &Asking {
-        &self.asking
     }
 
     /// Whether that is one whom the space is open to.
@@ -256,13 +306,13 @@ impl<'shards, S: Shards> Access<'shards, S> {
     /// What the system answers to `query` with `parameters` of the tables in
     /// `catalog`, as far as whoever asks sees them by `grants`, of which one
     /// whom the space is open to is told.
-    pub(super) async fn told(
+    pub(crate) async fn told(
         &self,
         (grants, catalog): (&Grants, Arc<Catalog>),
         query: &SystemQuery,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let seen = Sight::of(&self.asking, grants, catalog);
+        let seen = self.sight(grants, catalog);
         let audience = Audience::new(seen.names(), (self.asker(), grants));
         audience.told(query, parameters).await
     }
@@ -270,16 +320,16 @@ impl<'shards, S: Shards> Access<'shards, S> {
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
     /// `sight` of it. None if the query heeds tables which did not hold yet at the
     /// moment that the graph is of, or it may have failed for that.
-    pub(super) async fn run(
+    pub(super) async fn run<G: Parted<Error = Error>>(
         &self,
-        (space, graph): (SpaceId, Moment<'_, S>),
+        (space, graph): (SpaceId, &G),
         query: &Query,
         sight: &Sight<'_>,
     ) -> Result<Option<Answer>, Unanswered> {
         let answer = match sight {
             Sight::Whole(_) => {
                 let answer = async {
-                    let found = Box::pin(query.spread(&graph)).await?;
+                    let found = Box::pin(query.spread(graph)).await?;
                     let is_sure = query.is_sure(found.mark());
                     let answer = Box::pin(self.tell(space, found, sight)).await?;
                     Ok(is_sure.then_some(answer))
@@ -287,7 +337,7 @@ impl<'shards, S: Shards> Access<'shards, S> {
                 answer.await
             }
             Sight::Part(_, view) => {
-                let graph = Viewed::new(view, &graph);
+                let graph = Viewed::new(view, graph);
                 let answer = async {
                     let found = Box::pin(query.spread(&graph)).await?;
                     let is_sure = query.is_sure(found.mark());

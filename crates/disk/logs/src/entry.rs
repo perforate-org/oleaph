@@ -1,6 +1,7 @@
 //! What is kept of one call of an app, or of one statement that a space was
 //! asked.
 
+mod effort;
 mod said;
 mod told;
 
@@ -10,6 +11,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+pub use self::effort::Effort;
 use crate::lines::{self, Level, Lines};
 use crate::{Moment, RequestId};
 
@@ -45,10 +47,16 @@ pub enum Trigger {
     Gql,
     /// A command of Redis.
     Redis,
+    /// A client that wanted to connect.
+    Login,
+    /// Someone who changed what is logged.
+    Setting,
+    /// Nobody: something happened to the node.
+    Node,
 }
 
 impl Trigger {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
         Self::Http,
         Self::Procedure,
         Self::Answer,
@@ -59,6 +67,9 @@ impl Trigger {
         Self::Sql,
         Self::Gql,
         Self::Redis,
+        Self::Login,
+        Self::Setting,
+        Self::Node,
     ];
 
     /// What it is called.
@@ -75,6 +86,9 @@ impl Trigger {
             Self::Sql => "sql",
             Self::Gql => "gql",
             Self::Redis => "redis",
+            Self::Login => "login",
+            Self::Setting => "setting",
+            Self::Node => "node",
         }
     }
 
@@ -90,6 +104,9 @@ impl Trigger {
             Self::Sql => 7,
             Self::Gql => 8,
             Self::Redis => 9,
+            Self::Login => 10,
+            Self::Setting => 11,
+            Self::Node => 12,
         }
     }
 
@@ -154,7 +171,8 @@ impl Work {
         Some(digits)
     }
 
-    /// The path of the request, the name of the procedure, or the statement.
+    /// The path of the request, the name of the procedure, the statement, or
+    /// what happened.
     #[must_use]
     pub fn asked(&self) -> &str {
         &self.asked
@@ -200,19 +218,22 @@ pub enum Outcome {
     Rows(u64),
     /// It failed, for the reason given.
     Failed(String),
+    /// Nothing was called: something happened, which matters so much.
+    Happened(Level),
 }
 
 const ANSWERED: u8 = 0;
 const DONE: u8 = 1;
 const FAILED: u8 = 2;
 const ROWS: u8 = 3;
+const HAPPENED: u8 = 4;
 
 impl Outcome {
     /// The status that it answered an HTTP request with, if it did.
     const fn status(&self) -> Option<u16> {
         match self {
             Self::Answered(status) => Some(*status),
-            Self::Done | Self::Rows(_) | Self::Failed(_) => None,
+            Self::Done | Self::Rows(_) | Self::Failed(_) | Self::Happened(_) => None,
         }
     }
 
@@ -220,7 +241,7 @@ impl Outcome {
     const fn rows(&self) -> Option<u64> {
         match self {
             Self::Rows(rows) => Some(*rows),
-            Self::Answered(_) | Self::Done | Self::Failed(_) => None,
+            Self::Answered(_) | Self::Done | Self::Failed(_) | Self::Happened(_) => None,
         }
     }
 
@@ -230,6 +251,7 @@ impl Outcome {
         match self {
             Self::Answered(500..) | Self::Failed(_) => Level::Error,
             Self::Answered(_) | Self::Done | Self::Rows(_) => Level::Info,
+            Self::Happened(level) => *level,
         }
     }
 
@@ -238,7 +260,7 @@ impl Outcome {
     pub fn reason(&self) -> Option<&str> {
         match self {
             Self::Failed(reason) => Some(reason),
-            Self::Answered(_) | Self::Done | Self::Rows(_) => None,
+            Self::Answered(_) | Self::Done | Self::Rows(_) | Self::Happened(_) => None,
         }
     }
 
@@ -246,7 +268,7 @@ impl Outcome {
     fn cut(self) -> Self {
         match self {
             Self::Failed(reason) => Self::Failed(lines::cut(&reason, MOST_TEXT)),
-            Self::Answered(_) | Self::Done | Self::Rows(_) => self,
+            Self::Answered(_) | Self::Done | Self::Rows(_) | Self::Happened(_) => self,
         }
     }
 
@@ -265,6 +287,7 @@ impl Outcome {
                 out.push(FAILED);
                 put_bytes(out, reason.as_bytes())?;
             }
+            Self::Happened(level) => out.extend_from_slice(&[HAPPENED, level.tag()]),
         }
         Ok(())
     }
@@ -275,13 +298,15 @@ impl Outcome {
             DONE => Ok(Self::Done),
             ROWS => Ok(Self::Rows(reader.read()?)),
             FAILED => Ok(Self::Failed(lines::text(reader)?)),
+            HAPPENED => Ok(Self::Happened(Level::tagged(reader.read()?)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }
 }
 
 /// What is kept of one call of an app, what it was to do, what it came to and
-/// what it printed; or of a statement that a space was asked, likewise.
+/// what it printed; or of a statement that a space was asked, likewise; or of
+/// something that happened to the node.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     at: Moment,
@@ -295,6 +320,8 @@ pub struct Entry {
     fuel: u64,
     /// How many there were alike, all of which this stands for.
     times: u64,
+    /// What it did, when it was a statement that told of that.
+    effort: Option<Effort>,
     lines: Lines,
 }
 
@@ -312,6 +339,7 @@ impl Entry {
             took: 0,
             fuel: 0,
             times: 1,
+            effort: None,
             lines,
         }
     }
@@ -340,6 +368,15 @@ impl Entry {
         Self {
             took: u64::try_from(took.as_micros()).unwrap_or(u64::MAX),
             fuel,
+            ..self
+        }
+    }
+
+    /// The same, of a statement that was answered after such an `effort`.
+    #[must_use]
+    pub fn after(self, effort: Effort) -> Self {
+        Self {
+            effort: Some(effort),
             ..self
         }
     }
@@ -374,16 +411,28 @@ impl Entry {
         &self.outcome
     }
 
-    /// How long it ran.
+    /// How long it ran, unless it is something that happened, which takes no
+    /// time.
     #[must_use]
-    pub const fn took(&self) -> Duration {
-        Duration::from_micros(self.took)
+    pub const fn took(&self) -> Option<Duration> {
+        match self.outcome {
+            Outcome::Happened(_) => None,
+            Outcome::Answered(_) | Outcome::Done | Outcome::Rows(_) | Outcome::Failed(_) => {
+                Some(Duration::from_micros(self.took))
+            }
+        }
     }
 
     /// The fuel it burned.
     #[must_use]
     pub const fn fuel(&self) -> u64 {
         self.fuel
+    }
+
+    /// What it did, when it was a statement that told of that.
+    #[must_use]
+    pub const fn effort(&self) -> Option<&Effort> {
+        self.effort.as_ref()
     }
 
     /// What it printed.
@@ -429,7 +478,10 @@ impl Entry {
     #[must_use]
     pub fn is_quiet(&self) -> bool {
         let is_of_app = self.work.version.is_some();
-        is_of_app && self.lines.is_empty() && self.level() < Level::Error && self.took() < SLOW
+        is_of_app
+            && self.lines.is_empty()
+            && self.level() < Level::Error
+            && self.took().is_none_or(|took| took < SLOW)
     }
 
     /// About how many bytes it takes.
@@ -439,6 +491,7 @@ impl Entry {
             size_of::<Self>(),
             self.work.size(),
             self.outcome.reason().map_or(0, str::len),
+            self.effort.as_ref().map_or(0, Effort::size),
         ]);
         let size = texts.fold(0_usize, usize::saturating_add);
         u64::try_from(size).unwrap_or(u64::MAX)
@@ -462,6 +515,10 @@ impl Entry {
         out.extend_from_slice(&self.request.bytes());
         self.work.encode(out)?;
         self.outcome.encode(out)?;
+        out.push(u8::from(self.effort.is_some()));
+        self.effort
+            .iter()
+            .try_for_each(|effort| effort.encode(out))?;
         self.lines.encode(out)
     }
 
@@ -480,6 +537,11 @@ impl Entry {
             request: RequestId::from_bytes(reader.read()?),
             work: Work::decode(reader)?,
             outcome: Outcome::decode(reader)?,
+            effort: match reader.read::<u8>()? {
+                0 => None,
+                1 => Some(Effort::decode(reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            },
             lines: Lines::decode(reader)?,
         })
     }
@@ -492,7 +554,7 @@ pub(crate) mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Entry, MOST_TEXT, Outcome, Trigger, Work};
+    use super::{Effort, Entry, MOST_TEXT, Outcome, Trigger, Work};
     use crate::{Level, Lines, Moment, RequestId};
 
     /// An entry of `at` whose call printed `said`.
@@ -512,6 +574,7 @@ pub(crate) mod tests {
             Just(Outcome::Done),
             any::<u64>().prop_map(Outcome::Rows),
             ".*".prop_map(Outcome::Failed),
+            proptest::sample::select(Level::ALL.to_vec()).prop_map(Outcome::Happened),
         ]
     }
 
@@ -530,9 +593,15 @@ pub(crate) mod tests {
             ".*",
         );
         let version = proptest::option::of(Just([9; 32]));
-        let cost = (any::<u32>(), any::<u64>(), any::<u64>(), version);
+        let effort = (any::<u64>(), any::<u32>(), proptest::option::of(".{0,9}"));
+        let effort = effort.prop_map(|(read, waited, index)| {
+            let waited = Duration::from_micros(waited.into());
+            Effort::reading(read).waiting(waited).by(index.as_deref())
+        });
+        let effort = proptest::option::of(effort);
+        let cost = (any::<u32>(), any::<u64>(), any::<u64>(), version, effort);
         (of, outcome(), printed, cost).prop_map(|(of, outcome, printed, cost)| {
-            let (took, fuel, times, ran) = cost;
+            let (took, fuel, times, ran, done) = cost;
             let (at, request, shard, trigger, asked) = of;
             let mut lines = Lines::default();
             for (level, text) in &printed {
@@ -545,7 +614,11 @@ pub(crate) mod tests {
             let entry = Entry::new(Moment::from_millis(at), work, outcome, lines);
             let entry = entry.of(RequestId::from_bytes(request)).on(shard);
             let took = Duration::from_micros(took.into());
-            entry.costing(took, fuel).times(times)
+            let entry = entry.costing(took, fuel).times(times);
+            Entry {
+                effort: done,
+                ..entry
+            }
         })
     }
 
@@ -567,7 +640,7 @@ pub(crate) mod tests {
             prop_assert_eq!(read.lines().count(), entry.lines().count());
             let parts = |of: &Entry| (
                 of.at(), of.request(), of.shard(), of.took(), of.fuel(),
-                of.outcome().clone(), of.work().clone(),
+                of.outcome().clone(), of.work().clone(), of.effort().cloned(),
             );
             prop_assert_eq!(parts(&read), parts(&entry));
         }
@@ -583,8 +656,8 @@ pub(crate) mod tests {
         for trigger in Trigger::ALL {
             assert_eq!(Trigger::tagged(trigger.tag()), Ok(trigger));
         }
-        assert!(Trigger::tagged(10).is_err());
-        assert!(Outcome::decode(&mut Reader::new(&[4])).is_err());
+        assert!(Trigger::tagged(13).is_err());
+        assert!(Outcome::decode(&mut Reader::new(&[5])).is_err());
         let names = Trigger::ALL.map(Trigger::name);
         assert_eq!(
             names,
@@ -598,7 +671,10 @@ pub(crate) mod tests {
                 "migration",
                 "sql",
                 "gql",
-                "redis"
+                "redis",
+                "login",
+                "setting",
+                "node"
             ]
         );
     }
@@ -608,7 +684,7 @@ pub(crate) mod tests {
         let took = Duration::from_micros(7);
         let entry = said(1, &[]).on(3).costing(took, 5);
         assert_eq!((entry.shard(), entry.fuel()), (3, 5));
-        assert_eq!((entry.at().millis(), entry.took()), (1, took));
+        assert_eq!((entry.at().millis(), entry.took()), (1, Some(took)));
     }
 
     //= docs/apps.md#read-its-logs
