@@ -1644,14 +1644,14 @@ mod tests {
     fn the_contents_of_rows_are_told_by_their_own_indexes_that_are_ready() {
         let [one, other] = [0x8000, 0x8001].map(|label| Carriers::Nodes(NodeLabel::new(label)));
         let contents = Finds::Contents(Contents::Valued);
-        let made = [
+        let wanted = [
             (one, 0x8001, Finds::Values(Sharing::Many)),
             (one, 0x8002, contents),
             (other, 0x8003, contents),
         ];
         let mut indexes = Indexes::default();
         let mut ids = Vec::new();
-        for (of, by, finds) in made {
+        for (of, by, finds) in wanted {
             let name = Name::new(&format!("i{by}")).unwrap();
             let by = PropertyId::new(by);
             let made = indexes.with((&name, Purpose::Asked), (of, by), finds);
@@ -1659,10 +1659,10 @@ mod tests {
             indexes = next;
             ids.push(id);
         }
-        let is_opened = |indexes: &Indexes, of| {
-            let opened: Vec<_> = indexes.opened(of).collect();
+        let is_opened = |held: &Indexes, of| {
+            let opened: Vec<_> = held.opened(of).collect();
             ids.iter()
-                .map(|id| indexes.get(*id).unwrap().by())
+                .map(|id| held.get(*id).unwrap().by())
                 .map(|by| opened.iter().any(|index| index.by() == by))
                 .collect::<Vec<_>>()
         };

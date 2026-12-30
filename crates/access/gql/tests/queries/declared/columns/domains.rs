@@ -217,10 +217,13 @@ fn a_domain_goes_by_another_name_with_all_that_are_of_it() {
     );
     asked.does("ALTER DOMAIN positive RENAME TO \"Positive\"");
     asked.does("ALTER DOMAIN \"Positive\" RENAME TO more");
-    let why = "value for domain small violates check constraint \"positive_check\"";
-    asked.change_fails("INSERT INTO t VALUES (0)", why);
-    let why = "value for domain more violates check constraint \"positive_check\"";
-    asked.change_fails("INSERT INTO person VALUES (0, 'a@b', 1)", why);
+    for (domain, insert) in [
+        ("small", "INSERT INTO t VALUES (0)"),
+        ("more", "INSERT INTO person VALUES (0, 'a@b', 1)"),
+    ] {
+        let why = format!("value for domain {domain} violates check constraint \"positive_check\"");
+        asked.change_fails(insert, &why);
+    }
     asked.query_fails("SELECT 0::positive", "positive");
     // A rule says what it is of by its name.
     asked.does("CREATE DOMAIN odd AS INT CHECK (VALUE::more <> 2)");
