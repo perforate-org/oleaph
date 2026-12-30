@@ -56,3 +56,52 @@ pub(in crate::direct) fn place(
         Ok,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_graph::Vgp;
+    use oleaph_shard::{Shard, ShardId, SpaceId};
+    use oleaph_storage::{Deadline, TxnId};
+
+    use super::draw;
+    use crate::remote::{Call, Reply};
+    use crate::shards::Shards;
+
+    /// Shards whose next transaction has this id.
+    struct Next(u128);
+
+    impl Shards for Next {
+        fn locate(&self, _space: SpaceId, _key: &[u8]) -> Option<ShardId> {
+            None
+        }
+
+        fn assurance(&self, _space: SpaceId) -> Option<oleaph_meta::Assurance> {
+            None
+        }
+
+        async fn refresh(&self) -> Vec<Shard> {
+            Vec::new()
+        }
+
+        async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
+            None
+        }
+
+        fn now(&self) -> Deadline {
+            Deadline::from_millis(0)
+        }
+
+        fn next_txn(&self) -> TxnId {
+            TxnId::new(self.0)
+        }
+    }
+
+    #[test]
+    fn a_partition_is_drawn_by_both_halves_of_an_id() {
+        for (high, low) in [(0, 0), (0, 5), (5, 0), (6, 3), (u64::MAX, 3)] {
+            let id = (u128::from(high) << 64) | u128::from(low);
+            assert_eq!(draw(&Next(id)), Vgp::drawn(high ^ low), "{id:x}");
+        }
+        assert!(Next(1).meets().is_none(), "these keep no note of it");
+    }
+}

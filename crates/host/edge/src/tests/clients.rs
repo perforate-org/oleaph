@@ -160,6 +160,33 @@ async fn each_request_goes_on_record_and_says_whom_it_comes_from() {
     assert!(requests() >= before + 3);
 }
 
+//= docs/protection.md#behind-a-proxy
+//# its share of the memory for requests, and how often it asks.
+#[tokio::test]
+async fn a_request_that_a_proxy_passes_on_is_of_whom_it_says() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut entrance = Entrance::plain(listener);
+    entrance.proxies = "127.0.0.1".parse().unwrap();
+    let who = |request: Request<Arriving>| {
+        let asker = Asker::of(request.extensions());
+        let told = format!("{asker:?} {:?}", request.into_body());
+        std::future::ready(Ok(Response::new(Full::new(Bytes::from(told)))))
+    };
+    let _serving = tokio::spawn(entrance.each(who));
+    let stream = TokioIo::new(TcpStream::connect(addr).await.unwrap());
+    let (mut one, driving) = http1::handshake(stream).await.unwrap();
+    drop(tokio::spawn(driving));
+    let mut request = asking("");
+    let _none = request
+        .headers_mut()
+        .insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+    let told = one.send_request(request).await.unwrap();
+    let told = told.into_body().collect().await.unwrap().to_bytes();
+    let told = String::from_utf8_lossy(&told);
+    assert_eq!(told.matches("203.0.113.9").count(), 2, "{told}");
+}
+
 #[test]
 fn one_that_fails_too_often_to_prove_who_it_is_is_remembered() {
     let network = Network::of([203, 0, 113, 1].into());

@@ -3,10 +3,13 @@
 use oleaph_graph::GlobalVertexId;
 
 use super::entry::Shelf;
+use super::part::Part;
 use super::{Index, IndexId, Sharing, Sought};
-use crate::catalog::bond::Numbered;
-use crate::catalog::index::by::{By, Sorted};
+use crate::catalog::by::By;
+use crate::catalog::layout::Numbered;
 use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
 
 /// An index that is ready, as the [`Indexes`](super::Indexes) of a query say
 /// it is, and up to which mark that holds.
@@ -31,14 +34,20 @@ impl Readable {
     }
 
     /// What it goes by.
-    pub(crate) const fn by(&self) -> &By {
+    pub(crate) const fn by(&self) -> &By<Part> {
         self.index.by()
     }
 
-    /// The first `count` properties that it tells by, and the rest; `None` where it
-    /// tells by fewer.
-    pub(super) fn parted(&self, count: usize) -> Option<(&[Sorted], &[Sorted])> {
-        self.index.by().sorted().split_at_checked(count)
+    /// What is true of all that it tells of, where that is not all that carries
+    /// its label.
+    pub(crate) fn among<T>(&self, told: impl FnOnce(&Clause) -> T) -> Option<T> {
+        self.index.among(told)
+    }
+
+    /// The properties that it goes by, where it is of all that has something
+    /// under the first of them.
+    pub(crate) fn plain(&self) -> Option<By> {
+        self.index.plain()
     }
 
     /// Since which mark it is there.
@@ -49,6 +58,11 @@ impl Readable {
     /// What may be looked for in it.
     pub(crate) const fn sought(&self) -> Sought {
         self.index.sought
+    }
+
+    /// What it is called; `None` where the graph has none such, but only someone.
+    pub(crate) fn name(&self) -> Option<&Name> {
+        (self.sought() != Sought::Seen).then(|| self.index.name())
     }
 
     /// How many may have one value.
@@ -119,7 +133,7 @@ mod tests {
         assert!(!may_read(&building, &building));
         let of_ready: Vec<_> = ready.readable(label).collect();
         assert_eq!(of_ready.len(), 1);
-        assert_eq!(of_ready[0].by().alone(), Some(of.1));
+        assert_eq!(of_ready[0].plain().unwrap().alone(), Some(of.1));
         let other_label = NodeLabel::new(0x8009);
         assert_eq!(ready.readable(other_label).next(), None, "there is none");
         for not_read in [&building, &leaving] {

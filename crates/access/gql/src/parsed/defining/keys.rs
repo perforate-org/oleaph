@@ -3,18 +3,23 @@
 
 use leaph_gql::ast::NullOrder;
 use leaph_sql::schema::{
-    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, Method, Rule, Uniqueness,
+    Checked, Constraint, CreateIndex, Direction as Way, IndexColumn, IndexKey, Method, Rule,
+    Uniqueness,
 };
 
 use super::column::{has_documents, is_text};
+use super::conditions::clause;
+use super::free;
 use super::{name, refused};
 use crate::catalog::Catalog;
-use crate::catalog::index::by::{By, Direction, Nulls, Sorted};
-use crate::catalog::index::{End, Finds, Index, Sharing};
+use crate::catalog::by::{By, Direction, Nulls, Sorted};
+use crate::catalog::index::{End, Finds, Index, Phase, Sharing};
 use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
+use crate::catalog::source::called;
 use crate::catalog::table::key::{Key, Rank};
 use crate::catalog::table::{Column, Rows, Undeclared};
-use crate::parsed::indexing::{IndexChange, Labeled, Wanted};
+use crate::parsed::indexing::{IndexChange, Key as Part, Labeled, Wanted};
 use crate::plan::lower::Refused;
 
 /// What the ends of an edge are called among the columns of its table.
@@ -107,7 +112,7 @@ impl<'c> Keys<'c> {
         let among = |index: &Index| {
             index.carriers() == self.rows.carriers()
                 && index.sharing() == Sharing::One
-                && index.by().is_as(by)
+                && index.plain().is_some_and(|own| own.is_as(by))
         };
         let is_taken = |name: &Name| {
             let index = self.catalog.index_named(name);
@@ -128,25 +133,11 @@ pub(super) fn column<'c>(
     columns.iter().find(|column| column.property() == property)
 }
 
-/// The first of the names made of `parts` of which `is_taken` does not hold.
-pub(super) fn free(parts: &[&str], is_taken: impl Fn(&Name) -> bool) -> Result<Name, Refused> {
-    let parts: Vec<_> = parts
-        .iter()
-        .copied()
-        .filter(|part| !part.is_empty())
-        .collect();
-    let base = parts.join("_");
-    let numbered = (1..=u16::MAX).map(|number| format!("{base}{number}"));
-    for text in std::iter::once(base.clone()).chain(numbered) {
-        let name = name(&text)?;
-        if !is_taken(&name) {
-            return Ok(name);
-        }
-    }
-    Err(refused("one more index of these columns"))
-}
-
 /// How the index that `create` declares of the table of `rows` comes to be.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "leaph may come to say more than this knows"
+)]
 pub(super) fn index(
     create: &CreateIndex,
     (rows, columns): (Rows, &[Column]),
@@ -172,55 +163,44 @@ pub(super) fn index(
     }
     let mut by = Vec::new();
     for written in own {
-        let property = name(written.name())?;
-        match column(columns, &property, catalog) {
-            None => return Ok(Err(Undeclared::NoColumn(property))),
-            Some(column) if has_documents(column.kind()) => {
-                return Err(refused("an index of a column of this type"));
-            }
-            Some(column) if finds == Finds::Words && !is_text(column.kind()) => {
-                return Err(refused("an index of the words of a column of no texts"));
-            }
-            Some(_) => {}
-        }
-        if by.iter().any(|other: &Wanted| other.property == property) {
-            return Err(refused("an index that goes twice by a column"));
+        let key = match written.key() {
+            IndexKey::Computed(formula) => Part::Computed(clause(formula, catalog)?),
+            _ => match plain(written, (columns, finds), catalog)? {
+                Ok(property) => Part::Property(property),
+                Err(undeclared) => return Ok(Err(undeclared)),
+            },
+        };
+        if by.iter().any(|other: &Wanted| other.key == key) {
+            return Err(refused("an index that goes twice by the same"));
         }
         let (direction, nulls) = sorted(written);
         by.push(Wanted {
-            property,
+            key,
             direction,
             nulls,
         });
     }
-    let mut beside = Vec::new();
-    for written in create.included() {
-        let property = name(written)?;
-        match column(columns, &property, catalog) {
-            None => return Ok(Err(Undeclared::NoColumn(property))),
-            Some(column) if has_documents(column.kind()) => {
-                return Err(refused("an index that includes a column of this type"));
-            }
-            Some(_) => {}
-        }
-        let mut by = by.iter().map(|by| &by.property).chain(&beside);
-        if by.any(|other| *other == property) {
-            return Err(refused("an index that includes a column twice"));
-        }
-        beside.push(property);
-    }
+    let beside = match included(create, (columns, &by), catalog)? {
+        Ok(beside) => beside,
+        Err(undeclared) => return Ok(Err(undeclared)),
+    };
+    let only = create.condition();
+    let only = only.map(|formula| clause(formula, catalog)).transpose()?;
     let called = if let Some(called) = create.name() {
         name(called)?
     } else {
-        let named = create.columns().iter().map(IndexColumn::name);
+        let named = create.columns().iter().map(called_by);
         let named: Vec<_> = named
             .chain(create.included().iter().map(String::as_str))
             .collect();
         let among = |index: &Index| {
-            let properties = index.by().properties().map(Some);
+            let parts = index.by().parts().cloned().map(Some);
+            let wanted = by.iter().map(|by| Some(by.sorted(catalog)?.part));
             of.carriers(catalog) == Some(index.carriers())
                 && index.finds() == finds
-                && properties.eq(by.iter().map(|by| catalog.property(&by.property)))
+                && index.phase() == Phase::Building
+                && index.among(Clause::clone) == only
+                && parts.eq(wanted)
         };
         let is_taken = |name: &Name| {
             let index = catalog.index_named(name);
@@ -233,9 +213,77 @@ pub(super) fn index(
         of,
         by,
         beside,
+        only,
         finds,
         otherwise: super::existing(create.existing()),
     }))
+}
+
+/// The one of `columns` that `written` names, by its name.
+fn plain(
+    written: &IndexColumn,
+    (columns, finds): (&[Column], Finds),
+    catalog: &Catalog,
+) -> Result<Result<Name, Undeclared>, Refused> {
+    let unread = || refused("an index of this");
+    let property = name(named(written).ok_or_else(unread)?)?;
+    match column(columns, &property, catalog) {
+        None => Ok(Err(Undeclared::NoColumn(property))),
+        Some(column) if has_documents(column.kind()) => {
+            Err(refused("an index of a column of this type"))
+        }
+        Some(column) if finds == Finds::Words && !is_text(column.kind()) => {
+            Err(refused("an index of the words of a column of no texts"))
+        }
+        Some(_) => Ok(Ok(property)),
+    }
+}
+
+/// Those of `columns` that the index that `create` declares is to keep besides what
+/// it goes `by`, by their names.
+fn included(
+    create: &CreateIndex,
+    (columns, by): (&[Column], &[Wanted]),
+    catalog: &Catalog,
+) -> Result<Result<Vec<Name>, Undeclared>, Refused> {
+    let mut beside = Vec::new();
+    for written in create.included() {
+        let property = name(written)?;
+        match column(columns, &property, catalog) {
+            None => return Ok(Err(Undeclared::NoColumn(property))),
+            Some(column) if has_documents(column.kind()) => {
+                return Err(refused("an index that includes a column of this type"));
+            }
+            Some(_) => {}
+        }
+        let is_by = by
+            .iter()
+            .any(|by| by.key == Part::Property(property.clone()));
+        if is_by || beside.contains(&property) {
+            return Err(refused("an index that includes a column twice"));
+        }
+        beside.push(property);
+    }
+    Ok(Ok(beside))
+}
+
+/// The column that `column` is, unless it is computed.
+fn named(column: &IndexColumn) -> Option<&str> {
+    if let IndexKey::Column(name) = column.key() {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+/// What an index is called by for `column`, as `PostgreSQL` has it: the function
+/// that it calls if that is all that is computed.
+fn called_by(column: &IndexColumn) -> &str {
+    match column.key() {
+        IndexKey::Column(name) => name,
+        IndexKey::Computed(formula) => called(formula.written()),
+        _ => "expr",
+    }
 }
 
 /// What an index of `columns` of the table of `rows`, called `table`, is of, and
@@ -247,7 +295,7 @@ fn labeled<'w>(
     columns: &'w [IndexColumn],
 ) -> Result<(Labeled, &'w [IndexColumn]), Refused> {
     let end = |column: &IndexColumn| {
-        let end = ENDS.iter().find(|(name, _)| *name == column.name());
+        let end = ENDS.iter().find(|(name, _)| named(column) == Some(*name));
         end.map(|(_, end)| *end)
     };
     if let Rows::Nodes(_) = rows {

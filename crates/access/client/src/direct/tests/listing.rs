@@ -210,6 +210,29 @@ fn a_change_stands_on_every_entry_that_was_read_and_on_none_besides() {
 }
 
 #[test]
+fn a_change_stands_on_which_partitions_hold_something() {
+    let begin = || {
+        let halves = Halves::new();
+        for vgp in [1, 9, 9] {
+            let _node = halves.node(vgp, 0);
+        }
+        halves.pass();
+        halves
+    };
+    let mark = index().0;
+    for (vgp, is_new) in [(1, false), (9, false), (5, true), (10, true)] {
+        let halves = begin();
+        let basis = Basis::now(&halves, SpaceId::DEFAULT);
+        let read = basis.partitions().now_or_never().unwrap();
+        assert_eq!(read, Ok([1, 9].map(Vgp::new).to_vec()), "on both shards");
+        let _another = halves.node(vgp, 0);
+        let changes = Changes::marking(mark, [Vgp::new(3)]);
+        let made = basis.commit(&changes, &Tries::default()).now_or_never();
+        assert_eq!(made.unwrap().is_err(), is_new, "{vgp}");
+    }
+}
+
+#[test]
 fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     let labels = Named::NodeLabel(Name::new("Person").unwrap());
     let catalog = Catalog::default().learn([&labels]).unwrap();
@@ -226,6 +249,22 @@ fn a_query_that_adds_vertices_asks_what_room_there_is_for_them() {
     assert!(made.unwrap().is_err(), "no shard answers");
     let asked = format!("{:?}", shards.calls.lock().first());
     assert!(asked.contains("Room("), "{asked}");
+}
+
+#[test]
+fn values_are_read_in_the_order_of_their_keys_wherever_they_lie() {
+    let halves = Halves::cut(b"b".to_vec());
+    for key in [b"a", b"c"] {
+        halves.put(key.to_vec(), [key, &b"!"[..]].concat());
+    }
+    halves.pass();
+    let basis = Basis::now(&halves, SpaceId::DEFAULT);
+    let keys = [b"c", b"b", b"a"].map(|key| key.to_vec());
+    let read = basis.values(keys.to_vec()).now_or_never().unwrap();
+    let held = [Some(b"c!".to_vec()), None, Some(b"a!".to_vec())];
+    assert_eq!(read, Ok(held.to_vec()));
+    let one = |key: &[u8]| basis.value(key).now_or_never().unwrap();
+    assert_eq!([one(b"b"), one(b"c")], [Ok(None), Ok(held[0].clone())]);
 }
 
 #[test]

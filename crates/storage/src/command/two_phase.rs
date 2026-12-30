@@ -83,7 +83,7 @@ use oleaph_graph::EdgeIntents;
 use crate::across::{Deadline, Primary, Stamp, TxnId};
 use crate::command::body::Release;
 use crate::command::install::AppName;
-use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::leaving::Leaving;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::message::Delivery;
 use crate::command::txn::Transaction;

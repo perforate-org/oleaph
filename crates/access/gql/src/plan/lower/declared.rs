@@ -144,7 +144,7 @@ mod tests {
     use crate::catalog::table::tests::done;
     use crate::parsed::Parsed;
     use crate::plan::expr::{Expr, Labels};
-    use crate::plan::lower::Purpose;
+    use crate::plan::lower::{Ending, Purpose};
     use crate::plan::told::Told;
     use crate::plan::{Listed, Slot, Step};
 
@@ -193,7 +193,8 @@ mod tests {
             ("MATCH (p:person) RETURN p.id", vec![]),
         ] {
             let parsed = Parsed::gql(text).unwrap();
-            let lowered = parsed.answered(Purpose::Read, &catalog, &BTreeMap::new());
+            let lowered =
+                parsed.answered(Purpose::Read(Ending::Result), &catalog, &BTreeMap::new());
             let (lowered, _) = lowered.unwrap();
             assert_eq!(lowered.told, told.into_iter().collect(), "{text}");
         }

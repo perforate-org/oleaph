@@ -7,9 +7,7 @@ use futures_util::future::{join, join_all};
 use oleaph_client::Direct;
 use oleaph_data::{Worded, WordedAs};
 use oleaph_graph::{GlobalVertexId, Vgp};
-use oleaph_query::{
-    Broken, Catalogs, Error, Fault, Known, Queries, Text, Unanswered, Unindexed, Value,
-};
+use oleaph_query::{Broken, Catalogs, Error, Known, Queries, Text, Unanswered, Unindexed, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{End, Span};
@@ -517,10 +515,7 @@ fn a_value_that_only_one_may_have_is_given_once() {
         let queries = Queries::new(&cluster);
         let none = BTreeMap::new();
         let taken = |error: Unanswered| {
-            assert!(
-                matches!(error, Unanswered::Broken(Broken::Fault(Fault::Taken))),
-                "{error}"
-            );
+            assert!(matches!(error, Unanswered::Taken(_)), "{error}");
         };
         change(
             &cluster,
@@ -611,7 +606,6 @@ fn a_change_with_nothing_to_do_says_so_or_holds() {
         let mut said = Vec::new();
         for text in [
             MAKE,
-            "CREATE INDEX other FOR (n:Person) ON (n.age)",
             "DROP INDEX other",
             // It is no constraint.
             "DROP CONSTRAINT ages",
@@ -625,15 +619,15 @@ fn a_change_with_nothing_to_do_says_so_or_holds() {
         let [ages, other] = ["ages", "other"].map(name);
         let wanted = [
             Unindexed::Named(ages.clone()),
-            Unindexed::Alike(ages.clone()),
             Unindexed::Unknown(other),
             Unindexed::Unknown(ages),
         ];
         assert_eq!(said, wanted);
         for text in [
             "CREATE INDEX ages IF NOT EXISTS FOR (n:Person) ON (n.age)",
-            "CREATE INDEX other IF NOT EXISTS FOR (n:Person) ON (n.age)",
             "DROP INDEX other IF EXISTS",
+            // One of the same is kept once.
+            "CREATE INDEX other FOR (n:Person) ON (n.age)",
         ] {
             change(&cluster, text).await;
         }

@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use oleaph_codec::DecodeError;
 
 use super::{Link, Numbers, mark, numbered};
-use crate::catalog::bond::Numbered;
 use crate::catalog::index::Sharing;
-use crate::catalog::index::entry::Place;
+use crate::catalog::index::entry::{Doubled, Place};
+use crate::catalog::layout::Numbered;
 use crate::catalog::mark::Mark;
 use crate::run::facts::changed::{Changes, Revised};
 
@@ -21,7 +21,7 @@ pub enum Unkept {
     Outdated,
     /// Another vertex or edge has a value that only one may.
     #[error("another has this value, and only one may")]
-    Taken,
+    Taken(Doubled),
     /// What a partition keeps for its mark is none.
     #[error("a mark does not decode: {0}")]
     Malformed(#[from] DecodeError),
@@ -156,7 +156,7 @@ impl Indexed {
                 || writes.contains_key(&key)
                 || holds(&key).is_none_or(|other| *other == value);
             if !is_free {
-                return Err(Unkept::Taken);
+                return Err(Unkept::Taken(Doubled::at(key)));
             }
             let _lost = writes.insert(key, Some(value));
         }
@@ -181,7 +181,7 @@ mod tests {
     use oleaph_data::PropertyId;
     use oleaph_graph::{GlobalVertexId, Vgp};
 
-    use super::{Entry, Held, Indexed, Numbers, Unkept};
+    use super::{Doubled, Entry, Held, Indexed, Numbers, Unkept};
 
     /// The marks of three catalogs, the older the first.
     fn marks() -> [Mark; 3] {
@@ -287,11 +287,17 @@ mod tests {
         let given = Ok(written(&[("a", Some("me"))]));
         assert_eq!(writes(&[], &[]), given);
         assert_eq!(writes(&[], &[("a", "me")]), given, "it was added before");
-        assert_eq!(writes(&[], &[("a", "you")]), Err(Unkept::Taken));
+        assert_eq!(
+            writes(&[], &[("a", "you")]),
+            Err(Unkept::Taken(Doubled::at(b"a".to_vec())))
+        );
         let yours = [entry(One, "a", "you")];
         assert_eq!(writes(&yours, &[("a", "you")]), given, "you gave it up");
         // The index is being built, and has a third's already.
-        assert_eq!(writes(&yours, &[("a", "third")]), Err(Unkept::Taken));
+        assert_eq!(
+            writes(&yours, &[("a", "third")]),
+            Err(Unkept::Taken(Doubled::at(b"a".to_vec())))
+        );
         let gone = indexed(&yours, &[]).writes(&held(&[("a", "third")]), None);
         assert_eq!(gone, Ok(Held::new()), "the third's stays");
     }

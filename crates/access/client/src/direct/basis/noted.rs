@@ -169,5 +169,7 @@ mod tests {
         let span = Span::new("a", End::Unbounded).unwrap();
         let entries = Entries::new([].into(), vec![vec![(span, Vec::new())]]);
         assert_eq!(noted.entries(&entries), Err(Error::Overread));
+        let bare = Span::new("a", End::Unbounded).unwrap();
+        assert_eq!(noted.bare(vec![bare]), Err(Error::Overread));
     }
 }

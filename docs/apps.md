@@ -70,6 +70,7 @@ currency = "JPY"
 - When it fails, the app is not installed, and nothing that it wrote is kept. `oleaph deploy` and
   `oleaph apps` say why, and so does `apps` on the console. Change the app or the config, and install
   it again.
+- What it prints is in [the logs of the app](#read-its-logs), as `setup`.
 - It has the fuel and the memory of one call. It writes the app's own data, and the graph if the app
   is granted that.
 - The config is no place for a secret: whoever may read the space's records can read it.
@@ -501,8 +502,8 @@ themselves.
 
 ## Give a new version to some people first
 
-In a `cft` space, a new version can be tried without anybody noticing, then go to a few people, then
-to more, and stop by itself when it fails too many of them:
+A new version can be tried without anybody noticing, then go to a few people, then to more, and stop
+by itself when it fails too many of them:
 
 ```toml
 [deploy.shop]
@@ -530,8 +531,8 @@ people failed so far: 1 with it, 9 with the other
 | `abort` | go back to the version before |
 | `begin <version> [<steps>]` | give some people a version that the space keeps, such as one that was tried |
 
-At the console it is `rollout <space> <app> …`. One version can be on its way at a time: another one
-takes its place.
+At the console of a `cft` space it is `rollout <space> <app> …`. One version can be on its way at a
+time: another one takes its place.
 
 ### In the shadow
 
@@ -556,6 +557,10 @@ way. The number decides who gets the new version. Whoever has it keeps it at the
 next version starts with other people. A client that keeps no cookies can send a name of its own in
 the header `oleaph-person`.
 
+A [signed request](../crates/access/http/js/README.md) in a `cft` space goes by the cookie too. In a
+`bft` space it goes by what the signature covers: the header, which `@oleaph/signer` sets from the
+page's cookie, or else who signed it.
+
 ### When it stops by itself
 
 A person counts as failed once the app answered them with a status of 500 or more, or with nothing
@@ -575,6 +580,20 @@ for an app with few users, look at it yourself. Errors that happen only in the b
 
 Going back changes the version alone. What the new version wrote stays, so keep it something that
 the old version can read.
+
+### In a `bft` space
+
+A controller signs the plan once, and the committees do the rest: no node and no operator can move a
+version on or back alone.
+
+- Each member judges by the people whom it answered itself, and by the requests that it tried in the
+  shadow. A shard takes a step, or goes back, once `f + 1` of its members say so.
+- Before a member speaks for the next step, it asks the committees of the space's other shards, and
+  believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
+- When one shard goes back, the others follow within seconds, also those that gave the version to
+  everybody already.
+- What a controller says, such as `next` or `abort`, goes to every shard in turn. Say it again if a
+  shard did not answer. `rollout` tells how far the hindmost shard is.
 
 ## Try a version, and go back
 
@@ -671,10 +690,41 @@ Astro adapter says so of files whose names hold their hash.
 
 ## Watch an app
 
+### Read its logs
+
+Every node keeps what the calls it ran printed, and how each ended: with `console.log` in JavaScript,
+with `println!` and `eprintln!` in Rust. `oleaph logs` asks all of them, as a controller of the space:
+
+```sh
+oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since 1h
+```
+
+```text
+2026-12-28T08:03:13.120Z http /pay 500 request 019b6417-40a0-7c3e-9f05-5b1f0c6f2a11 shard 1 version 5f0c2ad1b9e4 12ms on n2
+    info   paying order 71
+    error  card declined
+```
+
+- `--follow` goes on with what comes. `--level warn`, `--text declined` and `--where user=5`, for
+  lines in JSON, pick calls. `--last` shows more than the last 100.
+- An answer over HTTP tells the number of its request in the header `oleaph-request`, unless it is
+  a page kept from an earlier request. `--request <number>` shows what was logged for it.
+- A write shows on the node that ran it, and in a `bft` space on every member: `on n1,n2,n3,n4`.
+- The operator reads the same at the console of a node, with `logs default shop` and the same
+  options but `--follow`, and on the Logs page of [the console in a browser](browser.md).
+- A node keeps the logs of an app for 7 days, up to 1 GiB, and gives all logs a tenth of its disk at
+  most. They are not replicated: a node that is gone takes its logs with it.
+- A call that printed nothing and succeeded within a second leaves nothing. The query of a URL is
+  never kept, as people put secrets there. What an app prints is kept as it is.
+- A call keeps its first and last 128 lines, and a line its first 16 KiB. An app that prints more
+  than 1 MiB a second loses calls, and `oleaph logs` says how many.
+
+### See what fails
+
 Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:
 
 ```text
-errors default shop    # what each failure printed and why it happened, how often, and the path
+errors default shop    # what each failure printed and why it happened, how often, the path, and the request
 pages default shop     # how many requests a kept page answered, and how long the drawing takes
 ```
 
@@ -733,3 +783,25 @@ names. All replicas see the same response.
   app gets the response that `f + 1` of them agree on, or `Disagreed` after 30 seconds. Only the
   status, the body and `content-type` are compared, so a response that holds the time or a random
   number never agrees. It may have 1 MiB. Every member sees the request: put no secret in it.
+
+## Ask a daemon
+
+An app can also ask something of the program of a [daemon](daemons.md#taking-requests-from-apps) in
+its space. The program may take minutes, use any library and keep files, none of which an app can.
+
+```ts
+db.callDaemon("mailer", { method: "post", path: "/welcome", body, handler: "sent" });
+```
+
+The request is stored together with what the call writes, so it is lost only if the call is. The
+program gets it as an HTTP request, and its response is handed to the procedure `sent`. In Rust it is
+`Update::call_daemon`.
+
+- The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
+- Leave `handler` out when the app does not need the response.
+- The daemon need not run yet. A request waits for four days, or as many milliseconds as `within`
+  says, and then the handler gets `expired`.
+- A request may take 128 KiB with its headers, and a response 1 MiB.
+- A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
+  `429` and writes nothing.
+- Only in `cft` spaces so far. In a `bft` space the handler gets `refused`.

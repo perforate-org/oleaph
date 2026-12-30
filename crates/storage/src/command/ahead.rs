@@ -41,7 +41,7 @@ use oleaph_logs::Entry;
 use crate::across::{Deadline, Primary, TxnId};
 use crate::command::body::Release;
 use crate::command::call::Call;
-use crate::command::kept::leaving::Leaving;
+use crate::command::kept::running::leaving::Leaving;
 use crate::command::kept::running::{Kept, Ran};
 use crate::command::script::Holding;
 use crate::command::script::graphing::{Graphing, MOST_LISTED};

@@ -14,10 +14,10 @@ pub(crate) mod key;
 pub(crate) mod kind;
 pub(crate) mod preset;
 pub(crate) mod reference;
+pub(crate) mod renaming;
 pub(crate) mod rows;
 pub(crate) mod rules;
 pub(crate) mod sequence;
-pub(crate) mod source;
 pub(crate) mod undeclared;
 pub(crate) mod view;
 
@@ -41,14 +41,15 @@ use self::rows::Owner;
 pub use self::rows::Rows;
 use self::sequence::{Separate, Sequence, Sequences};
 pub use self::undeclared::Undeclared;
-use super::fixed::Fixed;
+use super::by::By;
+use super::columns::Fixed;
 use super::index::End;
-use super::index::by::By;
 use super::layout::{Layout, Unlaid};
 use super::mark::Mark;
 use super::name::Name;
 use super::permit::visible::Visible;
 use super::permit::writable::Writable;
+use crate::catalog::source::Clause;
 
 /// Whether there has to be a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,15 @@ pub enum Orphan {
     Holds,
     /// It goes as well.
     Goes,
+}
+
+/// What of a table goes by a clause.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Teller {
+    /// The condition of this name.
+    Condition(Name),
+    /// The column for this property, which is computed.
+    Column(PropertyId),
 }
 
 /// Whether a query may go by what a table says of its rows, and leave out to
@@ -203,6 +213,15 @@ impl Column {
     /// It, one of `rows`, to whoever sees what is `visible`; `None` where they
     /// never read it. Where a value is hidden there is none.
     fn seen(&self, rows: Rows, visible: &Visible) -> Option<Self> {
+        // Whoever does not see all that it is computed of cannot tell what it is.
+        let is_told = self.computed().is_none_or(|clause| {
+            let mut reads = clause.properties();
+            reads.all(|property| rows.are_shown(visible, property))
+        });
+        if !is_told {
+            let is_shown = rows.may_be_shown(visible, self.property);
+            return is_shown.then(|| self.unseen());
+        }
         let need = if rows.are_shown(visible, self.property) {
             self.need
         } else {
@@ -256,13 +275,23 @@ impl Column {
         }
     }
 
+    /// What it has in each row, computed from what else that has, if it is.
+    #[must_use]
+    pub const fn computed(&self) -> Option<&Clause> {
+        if let Some(Preset::Computed(clause)) = &self.preset {
+            Some(clause)
+        } else {
+            None
+        }
+    }
+
     /// What is made for a row of the table of `rows` that says nothing of it.
     pub(crate) fn mint(&self, rows: Rows) -> Option<Mint> {
         match self.preset {
             Some(Preset::Uuid(uuids)) => Some(Mint::Uuid(uuids)),
             Some(Preset::Next(sequence)) => Some(Mint::Number(sequence)),
             Some(Preset::Number { .. }) => self.sequence(rows).map(Mint::Number),
-            Some(Preset::Source(..)) | None => None,
+            Some(Preset::Source(..) | Preset::Computed(_)) | None => None,
         }
     }
 
@@ -271,6 +300,15 @@ impl Column {
     pub const fn sequence(&self, rows: Rows) -> Option<Sequence> {
         if let Some(Preset::Number { steps, since, .. }) = self.preset {
             Some(Sequence::new((rows, self.property), steps, since))
+        } else {
+            None
+        }
+    }
+
+    /// What that is called.
+    pub(crate) const fn sequence_name(&self) -> Option<&Name> {
+        if let Some(Preset::Number { called, .. }) = &self.preset {
+            Some(called)
         } else {
             None
         }
@@ -302,6 +340,18 @@ impl Column {
         } else {
             Giving::Free
         }
+    }
+
+    /// It, for `property` from the catalog of `mark` on. What numbers it by itself
+    /// goes by that as well.
+    fn moved(&self, property: PropertyId, mark: Mark) -> Self {
+        let preset = self.preset.clone().map(Preset::ended);
+        let moved = Self {
+            property,
+            preset,
+            ..self.clone()
+        };
+        moved.begun(mark)
     }
 
     /// It, as it comes with the catalog of `mark`.
@@ -393,6 +443,22 @@ pub struct Table {
 }
 
 impl Table {
+    /// Has `restate` say each of its clauses again, or fails with what says one that
+    /// it says nothing for.
+    fn restate(&mut self, restate: impl Fn(&Clause) -> Option<Clause>) -> Result<(), Teller> {
+        for condition in &mut self.conditions {
+            let lost = || Teller::Condition(condition.name().clone());
+            *condition = condition.saying(restate(condition.says()).ok_or_else(lost)?);
+        }
+        for column in &mut self.columns {
+            if let Some(Preset::Computed(clause)) = &mut column.preset {
+                let lost = || Teller::Column(column.property);
+                *clause = restate(clause).ok_or_else(lost)?;
+            }
+        }
+        Ok(())
+    }
+
     /// One with `columns`, `keys` that tell its rows apart, open to more, whose
     /// rows are vertices.
     pub(crate) const fn new(columns: Vec<Column>, keys: Vec<Key>) -> Self {
@@ -530,7 +596,7 @@ impl Table {
     }
 
     /// Whether each row has something in every column of `by`.
-    fn needs(&self, by: &By) -> bool {
+    pub(crate) fn needs(&self, by: &By) -> bool {
         by.properties().all(|property| {
             let column = self.column(property);
             column.is_some_and(|column| column.need == Need::Required)
@@ -615,6 +681,15 @@ impl Table {
         }
     }
 
+    /// A column that is computed of what is under `property`, if there is one.
+    pub(super) fn computed_of(&self, property: PropertyId) -> Option<PropertyId> {
+        let mut computed = self.columns.iter().filter(|column| {
+            let clause = column.computed();
+            clause.is_some_and(|clause| clause.has(property))
+        });
+        computed.next().map(Column::property)
+    }
+
     /// The columns that rows may lack only since they were there before those
     /// were declared.
     pub(crate) fn new_columns(&self) -> impl Iterator<Item = &Column> {
@@ -650,7 +725,7 @@ impl Table {
     }
 
     /// The labels that the ends of an edge may be there for.
-    pub(super) fn anchors(&self) -> impl Iterator<Item = NodeLabel> {
+    pub(crate) fn anchors(&self) -> impl Iterator<Item = NodeLabel> {
         self.ends.iter().flat_map(|(from, to)| [*from, *to])
     }
 
@@ -889,6 +964,31 @@ impl Tables {
     /// Each table.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (Rows, &Table)> {
         self.held.iter().map(|(rows, table)| (*rows, table))
+    }
+
+    /// These, where the sequence called `name` is called `now`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::NoSequence`].
+    pub(super) fn recounted(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
+        if let Some((name, _)) = self.separate_named(name) {
+            return Ok(Self {
+                sequences: self.sequences.recalled(name, now),
+                ..self.clone()
+            });
+        }
+        let own = self.iter().find_map(|(rows, table)| {
+            let mut columns = table.columns.iter();
+            let at = columns.position(|column| column.sequence_name() == Some(name))?;
+            Some((rows, table, at))
+        });
+        let (rows, table, at) = own.ok_or_else(|| Undeclared::NoSequence(name.clone()))?;
+        let mut table = table.clone();
+        if let Some(column) = table.columns.get_mut(at) {
+            column.preset = column.preset.take().map(|preset| preset.recalled(now));
+        }
+        Ok(self.having(rows, table))
     }
 
     /// The sequences that are there by themselves, with their names.
@@ -1504,10 +1604,8 @@ impl Tables {
     ///
     /// # Errors
     ///
-    /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`], and
-    /// [`Undeclared::Referred`] when a condition names it.
+    /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`].
     pub(super) fn retitled(&self, name: &Name, now: &Name) -> Result<Self, Undeclared> {
-        self.is_untold(name)?;
         let types = self.types.renamed(name, now)?;
         self.of_types(types, |kind, types| kind.renamed((name, now), types))
     }
@@ -1516,14 +1614,12 @@ impl Tables {
     ///
     /// # Errors
     ///
-    /// [`Undeclared::Referred`] when a condition names it, and
     /// [`Undeclared::Typed`] when a column has values of it.
     pub(super) fn unenumerating(
         &self,
         name: &Name,
         called: impl Fn(Rows) -> Name,
     ) -> Result<Self, Undeclared> {
-        self.is_untold(name)?;
         let mut columns = self.iter().flat_map(|(rows, table)| {
             let columns = table.columns.iter();
             columns.map(move |column| (rows, column))
@@ -1554,48 +1650,21 @@ impl Tables {
         Ok(Self { types, ..next })
     }
 
-    /// Nothing, unless a condition names the enumerated type called `name`.
-    fn is_untold(&self, name: &Name) -> Result<(), Undeclared> {
-        let mut conditions = self.each_condition();
-        let found = conditions.find(|(_, condition)| condition.says().is_typed_by(name));
-        found.map_or(Ok(()), |(rows, condition)| {
-            Err(Undeclared::Referred(rows, condition.name().clone()))
-        })
-    }
-
-    /// Each condition, with the rows that are to meet it.
-    fn each_condition(&self) -> impl Iterator<Item = (Rows, &Condition)> {
-        self.iter().flat_map(|(rows, table)| {
-            let conditions = table.conditions.iter();
-            conditions.map(move |condition| (rows, condition))
-        })
-    }
-
-    /// The conditions that say something by the enumerated type called `name`, or
-    /// of a column that has values of it, with the rows that are to meet each.
-    pub(super) fn told_by(&self, name: &Name) -> impl Iterator<Item = (Rows, &Condition)> {
-        self.each_condition().filter(move |(rows, condition)| {
-            let mut read = condition.says().properties();
-            let is_of = |property| {
-                let column = self.get(*rows).and_then(|table| table.column(property));
-                column.and_then(Column::enumerated) == Some(name)
-            };
-            condition.says().is_typed_by(name) || read.any(is_of)
-        })
-    }
-
-    /// These, where the condition of the rows beside each of `conditions` that has
-    /// its name is that.
-    pub(super) fn restated(&self, conditions: Vec<(Rows, Condition)>) -> Self {
+    /// These, where `restate` says again each clause of the rows beside it.
+    ///
+    /// # Errors
+    ///
+    /// The rows of one that it says nothing for, and what says that.
+    pub(super) fn restated(
+        &self,
+        restate: impl Fn(Rows, &Clause) -> Option<Clause>,
+    ) -> Result<Self, (Rows, Teller)> {
         let mut next = self.clone();
-        for (rows, condition) in conditions {
-            let table = next.held.get_mut(&rows).into_iter();
-            let mut there = table.flat_map(|table| &mut table.conditions);
-            if let Some(there) = there.find(|there| there.name() == condition.name()) {
-                *there = condition;
-            }
+        for (rows, table) in &mut next.held {
+            let restated = table.restate(|clause| restate(*rows, clause));
+            restated.map_err(|teller| (*rows, teller))?;
         }
-        next
+        Ok(next)
     }
 
     /// `column`, of the enumerated type that there is by the name of its own.
