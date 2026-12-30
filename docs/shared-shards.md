@@ -79,6 +79,7 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   paid for waits until it may run.
 - Messages to other apps, calling out over HTTP and publishing do not work yet. What an app prints is
   kept in no log yet.
+- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
 - [Migrations](apps.md#change-the-data-an-app-keeps) do not run yet. An app goes on writing the format
   that its data has, and a version that cannot write it is refused.
 - `fuel`, `read-fuel` and `memory` can be lowered but not raised.
