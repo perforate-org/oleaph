@@ -13,8 +13,8 @@
 //! keep every app.
 
 pub(crate) mod area;
-pub(crate) mod leaving;
 pub(crate) mod modules;
+mod outbox;
 mod received;
 pub(crate) mod rewriting;
 pub(crate) mod running;
@@ -30,16 +30,16 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Share;
-use oleaph_cow::Sharing;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::area::receipts::Receipts;
 use self::area::timers::Timers;
-use self::leaving::Leaving;
 use self::modules::{Held, Library, Modules};
+use self::outbox::Outbox;
 use self::received::Received;
 use self::rewriting::{Rewriting, Rewritings, Stopped};
+use self::running::leaving::Leaving;
 use self::running::{Body, Kept, formats};
 use self::setups::{Begun, Setups};
 use self::shadow::{Shadowing, Shadows, Trying};
@@ -52,7 +52,7 @@ use crate::command::install::{
     Allowance, AppName, Candidate, Config, Curb, Debut, Destinations, Editions, Grants, Install,
     Revision, Searchable, Settings, Start, Writers,
 };
-
+use crate::command::outcall::caller::DaemonName;
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
 use crate::command::outcall::journal::{Journal, Told};
@@ -86,8 +86,8 @@ pub(crate) struct Procedures {
     /// before this. The default on a Byzantine fault tolerant shard.
     revision: Revision,
     settings: Settings,
-    /// The outcalls that await answers: a copy of the shard shares them.
-    outbox: Sharing<OutcallId, Sent>,
+    /// The outcalls that await answers.
+    outbox: Outbox,
     /// What each app may reach outside its area, for the apps granted
     /// any.
     grants: BTreeMap<AppName, Grants>,
@@ -272,9 +272,11 @@ impl Procedures {
     /// its area that no grant lets it write, [`Abort::Full`] when it
     /// writes, or changes the graph, while its area stores more than its
     /// space lets it,
-    /// [`Abort::Guarded`] when another call writes an app's area, and
+    /// [`Abort::Guarded`] when another call writes an app's area,
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
-    /// publishes, or one of an area for more than timers. Nothing changes then.
+    /// publishes, or one of an area for more than timers, and
+    /// [`Abort::Overposted`] when it asks more of daemons than there is room
+    /// for. Nothing changes then.
     pub(crate) fn ran(
         &mut self,
         (at, now): (Version, Deadline),
@@ -307,6 +309,7 @@ impl Procedures {
         if !is_kept {
             return Err(Abort::Unanswerable);
         }
+        self.outbox.admits(asked.outcalls())?;
         let (outcalls, published) = asked.into_parts();
         let sent = by_app.into_iter().flat_map(|app| {
             let each = outcalls.iter().cloned();
@@ -316,7 +319,8 @@ impl Procedures {
             sent.collect()
         } else {
             let home = call.home();
-            self.send((at, now), sent.map(|one| (home.clone(), one)));
+            self.outbox
+                .put((at, now), sent.map(|one| (home.clone(), one)));
             Vec::new()
         };
         if let (true, Some(body), Some(digest)) = (call.is_beside(), call.body(), call.digest()) {
@@ -406,6 +410,15 @@ impl Procedures {
             }
             Some(_) => self.admits(app, writes),
         }
+    }
+
+    /// Whether there is room for what `left` leaves here.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Overposted`] when it asks more of daemons than there is.
+    pub(crate) fn holds(&self, left: &Leaving) -> Result<(), Abort> {
+        self.outbox.admits(left.outcalls())
     }
 
     /// Whether `app`, as it stands, may write `writes`.
@@ -758,21 +771,6 @@ impl Procedures {
         }
     }
 
-    /// Keeps what was `sent`, the outcalls that a call applied at `at` on
-    /// the shard's clock `now` asked for, until they are answered, each
-    /// message stamped for its delivery with the key beside it: one the
-    /// shard holds.
-    fn send(
-        &mut self,
-        (at, now): (Version, Deadline),
-        sent: impl IntoIterator<Item = (Vec<u8>, Sent)>,
-    ) {
-        for (index, (home, outcall)) in (0_u32..).zip(sent) {
-            let stamped = outcall.stamped(&home, (at, index), now);
-            let _new = self.outbox.insert(&OutcallId::new(at, index), stamped);
-        }
-    }
-
     /// Notes that a call which is to run once did, applied at `at` on the
     /// shard's clock `now`.
     fn note(&mut self, ran: Once, at: (Version, Deadline)) {
@@ -785,7 +783,7 @@ impl Procedures {
 
     /// Awaits no answer to the outcall `id` any more.
     pub(crate) fn forget(&mut self, id: OutcallId) {
-        let _awaited = self.outbox.remove(&id);
+        self.outbox.forget(id);
     }
 
     /// The outcall `id`, which awaits an answer that may come at `now`.
@@ -796,7 +794,7 @@ impl Procedures {
     /// [`Abort::Early`] when it is a timer not due by `now`, which the
     /// outbox keeps.
     pub(crate) fn awaiting(&self, id: OutcallId, now: Deadline) -> Result<&Sent, Abort> {
-        let sent = self.outbox.get(&id).ok_or(Abort::Unawaited)?;
+        let sent = self.outbox.get(id).ok_or(Abort::Unawaited)?;
         if sent.outcall().due().is_some_and(|due| now < due) {
             return Err(Abort::Early);
         }
@@ -808,9 +806,14 @@ impl Procedures {
         self.outbox.iter()
     }
 
+    /// The daemons whose mailboxes may hold something of the shard's apps.
+    pub(crate) fn daemons(&self) -> impl Iterator<Item = &DaemonName> {
+        self.outbox.daemons()
+    }
+
     /// The outcall `id`, if it awaits an answer.
     pub(crate) fn awaited(&self, id: OutcallId) -> Option<&Sent> {
-        self.outbox.get(&id)
+        self.outbox.get(id)
     }
 
     /// What the half of a split from `at` on keeps: every body and app, all
@@ -819,10 +822,8 @@ impl Procedures {
     /// then no longer awaits, and the bytes `held` its keys hold, which
     /// this half then no longer counts.
     pub(crate) fn split_off(&mut self, at: &[u8], held: Usage) -> Self {
-        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
-        let moved = self.outbox.take(leaves);
         Self {
-            outbox: moved.into_iter().collect(),
+            outbox: self.outbox.split_off(at),
             received: self.received.split_off(at),
             usage: self.usage.split_off(held),
             rewritings: self.rewritings.split_off(at),
@@ -839,10 +840,7 @@ impl Procedures {
     /// The apps installed, and what they may do, stay as they are here.
     pub(crate) fn join(&mut self, other: Self, at: Version) {
         self.bodies.extend(other.bodies);
-        // No call ran at `at`, so no outcall here has one of these ids.
-        let sent = (0_u32..).zip(other.outbox.iter());
-        self.outbox
-            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        self.outbox.join(&other.outbox, at);
         self.received.join(&other.received);
         self.heard.join(&other.heard);
         self.usage.join(&other.usage);
@@ -852,10 +850,7 @@ impl Procedures {
     /// took, by a handler whose first key is in `span`, or a daemon called an
     /// app that has keys there: nothing carries any of that to another shard.
     pub(crate) fn is_at_work_in(&self, span: &Span, now: Deadline) -> bool {
-        let mut awaited = self.outbox.iter();
-        awaited.any(|(_, sent)| span.contains(Call::handling(sent).home().as_slice()))
-            || self.received.is_from(span, now)
-            || self.heard.is_of(span)
+        self.outbox.is_from(span) || self.received.is_from(span, now) || self.heard.is_of(span)
     }
 
     /// The digest of the apps installed, the settings they run by and what
@@ -950,7 +945,7 @@ impl Procedures {
         if let Some(ran) = ran {
             self.note(ran, (at, now));
         }
-        self.send((at, now), sent);
+        self.outbox.put((at, now), sent);
         published
     }
 
@@ -970,9 +965,10 @@ impl Procedures {
 
     /// Writes `count u32 | (digest | body)*`, in digest order, each
     /// body length prefixed, then `count u32 | (app | versions)*` in
-    /// name order, then their revision u64 and the settings, as [`Settings`] encodes them,
-    /// `count u32 | (id | sent)*` in id order, `count u32 | grants*` in app
-    /// name order, each as the [`Install::Grants`] that made it, then the
+    /// name order, then their revision u64 and the settings, as
+    /// [`Settings`] encodes them, the outcalls, as [`Outbox`] does,
+    /// `count u32 | grants*` in app name
+    /// order, each as the [`Install::Grants`] that made it, then the
     /// messages taken, the daemons heard of and what each app spent, as
     /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
     /// app name order, each as the [`Install::Curb`] that made it, and what
@@ -999,12 +995,7 @@ impl Procedures {
         self.settings
             .encode(&mut buffer)
             .map_err(io::Error::other)?;
-        let outbox = u32::try_from(self.outbox.len()).map_err(io::Error::other)?;
-        buffer.extend_from_slice(&outbox.to_le_bytes());
-        for (id, sent) in self.outbox.iter() {
-            id.encode(&mut buffer);
-            sent.encode(&mut buffer).map_err(io::Error::other)?;
-        }
+        self.outbox.encode(&mut buffer)?;
         let granted = u32::try_from(self.grants.len()).map_err(io::Error::other)?;
         buffer.extend_from_slice(&granted.to_le_bytes());
         for (app, grants) in &self.grants {
@@ -1067,15 +1058,7 @@ impl Procedures {
         modules::expect(apps.values().flat_map(Editions::running));
         let revision = Revision::new(reader.read()?);
         let settings = Settings::decode(reader)?;
-        let mut outbox = Sharing::default();
-        let mut newest: Option<OutcallId> = None;
-        for _ in 0..reader.read::<u32>()? {
-            let id = OutcallId::decode(reader)?;
-            if newest.replace(id).is_some_and(|before| before >= id) {
-                return Err(DecodeError::Invalid);
-            }
-            let _new = outbox.insert(&id, Sent::decode(reader)?);
-        }
+        let outbox = Outbox::decode(reader)?;
         let mut grants: BTreeMap<AppName, Grants> = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let Install::Grants {
