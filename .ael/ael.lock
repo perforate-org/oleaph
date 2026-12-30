@@ -75,8 +75,8 @@
     },
     "operation.node::keep": {
       "signatures": {
-        "crates::node::src::space::keep": {
-          "file": "crates/node/src/space.rs",
+        "crates::node::src::chores::balance::space::keep": {
+          "file": "crates/node/src/chores/balance/space.rs",
           "signature_hash": "1dd23c3399139ee7136c31b24093bbb4783f9aa47a9065b0e071c498856069df"
         }
       }

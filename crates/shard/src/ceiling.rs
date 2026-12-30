@@ -42,17 +42,24 @@ impl Ceiling {
         None => Self(NonZeroU64::MIN),
     };
 
-    /// 128 MiB, for a BFT shard: every member, not one leader, cuts and
-    /// hashes at each checkpoint the chunks its blocks wrote, holding the
-    /// state in memory. Writes spread over all of a shard this size make
-    /// every chunk new: measured on four cores, the checkpoint then stops
-    /// a member for about 190 ms, as long as a whole 64 MiB state did
-    /// before checkpoints kept the chunks no block wrote. A member that
-    /// takes the state, or restarts, rebuilds its tree in about 4 s.
-    pub const BFT: Self = match NonZeroU64::new(128 << 20) {
+    /// 1 GiB, for a BFT shard. A checkpoint of it names the files its keys
+    /// are in, and it splits by naming them on both sides, so what stops a
+    /// member then grows little with it; a member that was away takes only the
+    /// keys that differ. Measured on four cores, with 1000-byte values: a
+    /// checkpoint stops a member of a shard of 1.3 GB for about 40 ms. Of four
+    /// members that share those cores, one that held nothing had all of a shard
+    /// of 2 GB after 80 s under a light load, and after 133 s while 64 clients
+    /// wrote all over it.
+    pub const BFT: Self = match NonZeroU64::new(1 << 30) {
         Some(bytes) => Self(bytes),
         None => Self(NonZeroU64::MIN),
     };
+
+    /// 128 MiB, for the graph of a BFT shard alone. The graph stays in memory
+    /// wherever the keys go, and each checkpoint copies and hashes all of its
+    /// pages while the member stands still: measured on four cores, for 65 ms with
+    /// 127 MiB of pages, and for 530 ms with 957 MiB.
+    pub const GRAPH: Self = Self::DEFAULT;
 
     /// A ceiling of `bytes`.
     #[must_use]
@@ -83,6 +90,15 @@ impl Ceiling {
         } else {
             Ok(None)
         }
+    }
+
+    /// Where a shard whose state is `reading` should split for its graph:
+    /// where that halves when it alone takes more than the ceiling, otherwise
+    /// `None`. Also `None` when the graph is a single partition.
+    #[must_use]
+    pub fn graph_split_point<M>(self, reading: Reading<'_, M>) -> Option<Vec<u8>> {
+        let is_above = reading.graph_footprint() > Footprint::new(self.0.get());
+        is_above.then(|| reading.graph_middle()).flatten()
     }
 }
 
@@ -139,6 +155,8 @@ mod tests {
     use oleaph_storage::Sure as _;
     use std::num::NonZeroU64;
 
+    use oleaph_graph::{Change, Vgp};
+    use oleaph_storage::group::beside;
     use oleaph_storage::{Command, Version, WriteBatch};
 
     use super::{BadCeiling, Ceiling};
@@ -178,6 +196,26 @@ mod tests {
     }
 
     #[test]
+    fn a_shard_splits_for_its_graph_only_when_that_alone_is_above_the_ceiling() {
+        let mut state = state(&["a", "b", "c", "d"]);
+        for (step, vgp) in (5..).zip([3, 5, 9, 11]) {
+            let vgp = Vgp::new(vgp);
+            let labels = Vec::new();
+            let added = Command::Graph(Change::AddNode { vgp, labels });
+            let _outcome = state.apply(Version::new(step), added).sure();
+        }
+        let reading = Reading::from(&state);
+        let graph = reading.graph_footprint().bytes();
+        let all = reading.footprint().sure().bytes();
+        assert!(graph < all, "the keys take some of it");
+        assert_eq!(ceiling(graph).graph_split_point(reading), None, "at it");
+        let middle = beside(Vgp::new(9)).to_vec();
+        let above = ceiling(graph - 1).graph_split_point(reading);
+        assert_eq!(above, Some(middle), "just above it");
+        assert_eq!(Ceiling::GRAPH.bytes().get(), 128 << 20, "128 MiB");
+    }
+
+    #[test]
     fn a_ceiling_reads_as_a_count_and_a_unit() {
         for (word, bytes) in [
             ("1B", 1),
@@ -187,7 +225,7 @@ mod tests {
         ] {
             assert_eq!(word.parse(), Ok(ceiling(bytes)), "{word}");
         }
-        assert_eq!("128MiB".parse(), Ok(Ceiling::BFT), "the BFT default");
+        assert_eq!("1GiB".parse(), Ok(Ceiling::BFT), "the BFT default");
         for (word, error) in [
             ("0MiB", BadCeiling::Count),
             ("MiB", BadCeiling::Count),

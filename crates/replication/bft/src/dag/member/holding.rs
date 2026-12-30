@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
@@ -39,6 +40,8 @@ use crate::view::Time;
 #[derive(Debug, Clone)]
 pub struct Holding {
     runner: Arc<RwLock<Runner>>,
+    /// How those who read it wait for whoever changes it.
+    patience: Patience,
 }
 
 impl Holding {
@@ -46,7 +49,17 @@ impl Holding {
     pub(super) fn new(runner: Runner) -> Self {
         Self {
             runner: Arc::new(RwLock::new(runner)),
+            patience: Patience::default(),
         }
+    }
+
+    /// The same, whose readers wait with `patience`.
+    pub(super) fn with(self, patience: Patience) -> Self {
+        Self { patience, ..self }
+    }
+
+    fn applied(&self) -> RwLockReadGuard<'_, Runner> {
+        self.patience.read(&self.runner)
     }
 
     /// Applies `due`, the ledger's next height, by what it came to when it
@@ -80,7 +93,7 @@ impl Holding {
     /// A copy of the ledger to run its next height on, as
     /// [`Runner::rehearsing`] says.
     pub(super) fn rehearsing(&self) -> Option<Rehearsing> {
-        self.runner.read().rehearsing()
+        self.applied().rehearsing()
     }
 
     /// Moves on to `taken`, a state of the others', as [`Runner::leap`] does, and
@@ -124,13 +137,13 @@ impl Holding {
 
     /// The state the member settled on.
     pub(super) fn offered(&self) -> Option<Offered> {
-        self.runner.read().archive().offered().cloned()
+        self.applied().archive().offered().cloned()
     }
 
     /// What `look` makes of the ledger and the states kept of it: no height
     /// applies meanwhile.
     pub(super) fn look<T>(&self, look: impl FnOnce(&Runner) -> T) -> T {
-        look(&self.runner.read())
+        look(&self.applied())
     }
 
     /// The ledger, once nothing applies to it any more: a copy, if someone
@@ -150,7 +163,7 @@ impl Holding {
 
     /// The ledger: no height applies while whoever asked holds it.
     pub fn ledger(&self) -> MappedRwLockReadGuard<'_, Ledger> {
-        RwLockReadGuard::map(self.runner.read(), Runner::ledger)
+        RwLockReadGuard::map(self.applied(), Runner::ledger)
     }
 
     /// The height the ledger is at.
@@ -217,9 +230,9 @@ impl Holding {
     }
 
     /// The key to split the shard at, and the shard, as its ledger has it,
-    /// if an import's sender asked for a split or the state is above
-    /// `ceiling`: the key the sender asked, or else the key that halves the
-    /// state.
+    /// if an import's sender asked for a split, the state is above `ceiling`
+    /// or its graph alone above [`Ceiling::GRAPH`]: the key the sender asked,
+    /// or else the key that halves the state, or its graph.
     ///
     /// # Errors
     ///
@@ -228,7 +241,9 @@ impl Holding {
         let ledger = self.ledger();
         let at = match ledger.asked() {
             Some(asked) => Some(asked.to_vec()),
-            None => ceiling.split_point(ledger.reading())?,
+            None => ceiling
+                .split_point(ledger.reading())?
+                .or_else(|| Ceiling::GRAPH.graph_split_point(ledger.reading())),
         };
         let split = at.map(|at| (at, ledger.shard().clone()));
         drop(ledger);
@@ -238,14 +253,14 @@ impl Holding {
     /// What `consider` makes of what the member consents to, and what the
     /// heights it applied in its epoch hold of the committee's consent.
     pub fn consent<R>(&self, consider: impl FnOnce(Consent<'_>) -> R) -> R {
-        let runner = self.runner.read();
+        let runner = self.applied();
         consider(runner.consents().of(runner.config()))
     }
 
     /// The first moment a height would do something the shard's apps asked
     /// for at.
     pub(super) fn errand(&self) -> Option<Deadline> {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let vouchers = runner.config().vouchers();
         runner.ledger().errand(vouchers.committee())
     }
@@ -257,7 +272,7 @@ impl Holding {
         silent: &BTreeSet<NodeId>,
         does: impl FnOnce(&Ledger, Sitting<'_>) -> T,
     ) -> T {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let config = runner.config();
         let committee = config.vouchers().committee();
         let sitting = Sitting::new(config.node(), committee, silent);
@@ -297,7 +312,7 @@ impl Holding {
 
     /// Whether this member made `report`.
     pub(super) fn reported(&self, report: &Report) -> bool {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let rollouts = runner.ledger().rollouts();
         rollouts.knows(runner.config().node(), report)
     }
@@ -316,7 +331,7 @@ impl Holding {
 
     /// Whether the shard would take `delivery` in a block made at `now`.
     pub(super) fn awaits(&self, delivery: &Delivery, now: Time) -> Result<(), Disallowed> {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let vouchers = runner.config().vouchers();
         runner
             .ledger()
@@ -327,7 +342,7 @@ impl Holding {
     /// When the member last said that it saw `key` of `issuer`, if that still
     /// counts.
     pub(super) fn last_saw(&self, issuer: &Issuer, key: &ServiceKey) -> Option<Time> {
-        let runner = self.runner.read();
+        let runner = self.applied();
         let node = runner.config().node();
         runner
             .ledger()

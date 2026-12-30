@@ -16,7 +16,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Held, Lock, Outcome as Asking, Session, SetOf, Tending, Verb};
+use leaph_sql::{Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Memory, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
@@ -583,9 +583,10 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<Answer, Refusal> {
-        let locked = match data.locks() {
-            [] => None,
-            locks => Some(self.lock(locks, parameters, replies).await?),
+        let locked = if data.locks().is_empty() {
+            None
+        } else {
+            Some(self.lock(data, parameters, replies).await?)
         };
         let parameters = locked.as_ref().unwrap_or(parameters);
         let recalled = match data.recalls() {
@@ -726,16 +727,16 @@ impl<'a, S: Shards> Connection<'a, S> {
         }
     }
 
-    /// Does as `locks` say before what they are of is asked: its `parameters`
-    /// with what came of them.
+    /// Does as `data` says of locks before it is asked: its `parameters` with
+    /// what came of them.
     async fn lock(
         &mut self,
-        locks: &[Lock],
+        data: &Data,
         parameters: &BTreeMap<String, Value>,
         replies: &mut Replies,
     ) -> Result<BTreeMap<String, Value>, Refusal> {
         let with = (&self.entry, &self.settings);
-        let (told, notes) = Box::pin(self.block.lock(locks, parameters, with)).await?;
+        let (told, notes) = Box::pin(self.block.lock(data, parameters, with)).await?;
         for note in &notes {
             replies.noted(note);
         }

@@ -4,7 +4,6 @@ use std::cmp::Ordering;
 use std::ops::Bound;
 
 use super::{Fork, Place, Sealed};
-use crate::merkle::Leaves;
 use crate::merkle::arena::{Arena, At, Nodes as _};
 use crate::merkle::bits::{Side, side};
 use crate::merkle::bunch::{cut_down, furthest};
@@ -12,6 +11,7 @@ use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::stand::Stand;
 use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Span, Witness};
+use crate::merkle::{Digest, Leaves};
 
 /// The leaves of a plot could not be read.
 pub(super) struct Shut;
@@ -122,6 +122,36 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
         }
     }
 
+    /// The first key after `key`, unless that lies in a plot.
+    pub(super) fn after(&self, key: &[u8]) -> Option<&'tree [u8]> {
+        let mut place = self.sealed.root?;
+        let mut next = None;
+        loop {
+            let (first, last) = self.ends(place)?;
+            if key < first {
+                return Some(first);
+            }
+            if last <= key {
+                return next;
+            }
+            let fork = match place {
+                Place::Fork(at) => self.fork(at)?,
+                Place::Bed(at) => {
+                    let mut names = self.beds.get(at)?.bunch()?.names();
+                    return names.find(|name| key < *name);
+                }
+            };
+            let right = fork.child(Side::Right).node.place();
+            let start = self.edge(right, Side::Left)?;
+            place = if key < start {
+                next = Some(start);
+                fork.child(Side::Left).node.place()
+            } else {
+                right
+            };
+        }
+    }
+
     /// The subtree from the key `first` to `last`, cut as [`Tree::twigs`]
     /// says.
     ///
@@ -154,6 +184,32 @@ impl<'tree, F: FnMut(&Plot) -> Option<Leaves>> Reading<'tree, F> {
             }
         }
         Some(twigs)
+    }
+
+    /// The hashes of the beds whose keys all lie from `first` to `last`.
+    pub(super) fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        let mut tips = Vec::new();
+        let mut pending = Vec::from_iter(self.sealed.root.map(|root| (root, self.sealed.hash)));
+        while let Some((place, hash)) = pending.pop() {
+            let Some((start, end)) = self.ends(place) else {
+                continue;
+            };
+            // None of one that is all before or all after them is looked at.
+            if [(end, first), (last, start)]
+                .iter()
+                .any(|(one, next)| one < next)
+            {
+                continue;
+            }
+            if let Place::Fork(at) = place {
+                let sides = self.fork(at).map(|fork| [fork.right, fork.left]);
+                let sides = sides.into_iter().flatten();
+                pending.extend(sides.map(|side| (side.node.place(), side.hash)));
+            } else if first <= start && end <= last {
+                tips.push(hash);
+            }
+        }
+        tips
     }
 
     /// The subtree from the key `first` to `last` inside of the bunch at

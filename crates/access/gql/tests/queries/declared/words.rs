@@ -40,6 +40,15 @@ fn told(asked: &Asked, text: &str) -> String {
 }
 
 #[test]
+fn what_an_index_tells_of_words_counts_as_read() {
+    let asked = notes();
+    let text = "MATCH (n:note) WHERE text_score(n.says, 'a') > 0 RETURN n.id ORDER BY n.id";
+    let (answer, read) = asked.held().tallied(text);
+    assert_eq!(listed(answer.rows()), ["1", "5"]);
+    assert_eq!(read, 2, "the texts that have the word");
+}
+
+#[test]
 fn a_query_says_how_well_texts_go_with_some_words() {
     let asked = notes();
     for (text, wanted) in [

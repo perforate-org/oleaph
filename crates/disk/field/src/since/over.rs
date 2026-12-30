@@ -4,7 +4,7 @@ use std::cmp::Ordering;
 
 /// The keys of `under` and of `upper`, each in the order of their keys, in
 /// that order: a key of both holds what `upper` says.
-pub(crate) fn over<K: Ord, T>(
+pub(super) fn over<K: Ord, T>(
     under: impl IntoIterator<Item = (K, T)>,
     upper: impl IntoIterator<Item = (K, T)>,
 ) -> impl Iterator<Item = (K, T)> {

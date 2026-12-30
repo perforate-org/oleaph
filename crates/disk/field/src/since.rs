@@ -19,9 +19,13 @@ use oleaph_crypto::merkle::len::{put_len, read_len};
 use oleaph_crypto::merkle::{Digest, Leaves, Plot, Reach, Sketch, Stand, Written};
 
 use crate::FieldError;
-use crate::drawing::{Change, Drawing, Kept};
-use crate::over::over;
 use crate::page::Page;
+
+use self::drawing::{Change, Drawing, Kept};
+use self::over::over;
+
+mod drawing;
+mod over;
 
 /// Where the digest of a leaf's content is.
 #[derive(Debug, Clone, Copy)]

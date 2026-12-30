@@ -11,6 +11,9 @@ So a member keeps the last state a quorum signed for, and every block after it, 
 for a later one. The signatures that end an epoch name its final state too, so that state can be
 shown to the members of the next committee.
 
+A large state takes longer to copy than the others need to settle on the next one. So a member also
+keeps an older signed state while somebody is still copying it.
+
 A member takes in blocks only while a quorum of its committee says that it is still in the same epoch
 ([`tenure`](../tenure/README.md)). A member that ended the epoch and waits for others to do so says
 yes too. Otherwise the others could not get the last blocks they need to end it.

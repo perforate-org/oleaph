@@ -468,6 +468,8 @@ pub(super) struct Outline<'a> {
     count: usize,
     /// The last one's version, and the value it wrote, if it wrote one.
     last: (Version, Option<&'a [u8]>),
+    /// As [`Versions::due`](super::Versions::due) says.
+    due: Option<Version>,
 }
 
 impl<'a> Outline<'a> {
@@ -477,6 +479,10 @@ impl<'a> Outline<'a> {
 
     pub(super) const fn last(self) -> (Version, Option<&'a [u8]>) {
         self.last
+    }
+
+    pub(super) const fn due(self) -> Option<Version> {
+        self.due
     }
 
     /// That of the rows [`Rows::encode`] wrote.
@@ -496,6 +502,8 @@ impl<'a> Outline<'a> {
     ) -> Result<Self, DecodeError> {
         let mut last = None;
         let mut next: Option<(Version, Tag)> = None;
+        // The version after the oldest one so far.
+        let mut second = None;
         let count = reader.read::<u32>()?;
         for _ in 0..count {
             let version = Version::new(reader.read()?);
@@ -510,6 +518,7 @@ impl<'a> Outline<'a> {
             {
                 return Err(DecodeError::Invalid);
             }
+            second = next.map(|(later, _)| later);
             next = Some((version, tag));
             let _last = last.get_or_insert_with(|| (version, (tag == Tag::Whole).then_some(bytes)));
             take((version, tag, bytes));
@@ -517,6 +526,10 @@ impl<'a> Outline<'a> {
         Ok(Self {
             count: usize::try_from(count).map_err(|_| DecodeError::Invalid)?,
             last: last.ok_or(DecodeError::Invalid)?,
+            due: second.or_else(|| {
+                let alone = next.filter(|(_, tag)| *tag == Tag::Removed);
+                alone.map(|(version, _)| version)
+            }),
         })
     }
 }
