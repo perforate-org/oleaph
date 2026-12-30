@@ -26,9 +26,10 @@ use super::{Depth, Keys, KvStateOn, Medium, Noted, View};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::ahead::Ahead;
+use crate::command::app::AppName;
 use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
-use crate::command::install::{Allowance, AppName, Config, Grants, Writers};
+use crate::command::install::{Allowance, Config, Grants, Writers};
 use crate::command::install::{Curb, Destinations, Editions, Install, Revision, Searchable};
 use crate::command::kept::area::{Installed, guarded};
 use crate::command::kept::modules::Modules;
@@ -288,6 +289,19 @@ impl<M> KvStateOn<M> {
     /// The apps installed here, each with the versions of it kept.
     pub fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.procedures.apps()
+    }
+
+    /// Whether the version of `digest`, which `app` keeps here, can run for some
+    /// people beside the one that the others get: each has to read what the
+    /// other writes.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Outdated`] when it does not read all that the app may keep here,
+    /// [`Abort::Parting`] when it cannot write the format of now, and why its
+    /// formats cannot be told.
+    pub fn fits_beside(&self, app: &AppName, digest: Digest) -> Result<(), Abort> {
+        reading::beside(&self.procedures, app, digest)
     }
 
     /// The revision of the space's records that the apps installed here are

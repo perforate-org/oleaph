@@ -311,10 +311,13 @@ fn an_app_of_an_area_keeps_the_format_of_its_data() {
     let told = install(&mut state, 3, with(next));
     assert_eq!(told, Outcome::Committed(Version::new(3)));
     assert_eq!(written(&state), (next, Format::FIRST), "it stays");
-    // One that cannot write that any more does not come.
+    // One that cannot write that any more does not come, even if that is meant.
     let anew = "formats map 6e 1 2!\nset n x";
-    let refused = install(&mut state, 4, within(&area, version(anew)));
-    assert_eq!(refused, Outcome::Aborted(Abort::Outdated(Format::FIRST)));
+    let leaving = Install::of((shop(), anew.into()), Debut::Leaving(Format::FIRST));
+    for (at, next) in (4..).zip([version(anew), leaving]) {
+        let refused = install(&mut state, at, within(&area, next));
+        assert_eq!(refused, Outcome::Aborted(Abort::Outdated(Format::FIRST)));
+    }
     assert_eq!(written(&state), (next, Format::FIRST));
 }
 
