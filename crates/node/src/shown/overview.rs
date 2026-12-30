@@ -27,6 +27,7 @@ use super::cluster::Cluster;
 use super::github::{Errand, Ran, Sources};
 use super::linking::{Link, Linked, Linker};
 use super::others::{Other, Others};
+use super::steering::{Steer, Way, steered};
 use crate::args::looking::Wanted;
 use crate::chores::balance::fare::{Fare, Witness, now};
 use crate::client::watch::Paged;
@@ -69,10 +70,10 @@ pub struct View {
     node: Me,
     /// The node itself, as others reach it.
     here: (NodeId, Peer),
-    quic: Quic,
     witness: Arc<Witness>,
     others: Others,
     linker: Linker,
+    quic: Quic,
 }
 
 impl View {
@@ -130,6 +131,13 @@ impl Watched for View {
 
     async fn link(&self, link: Link) -> Result<Linked, String> {
         self.linker.link(self.witness.meta(), link).await
+    }
+
+    type Steer = Steer;
+    type Steered = Option<Way>;
+
+    async fn steer(&self, steer: Steer) -> Result<Option<Way>, String> {
+        steered(self.witness.meta(), &self.quic, steer).await
     }
 
     type Logs = Paged;

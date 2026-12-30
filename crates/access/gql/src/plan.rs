@@ -170,7 +170,7 @@ impl Landing {
 }
 
 /// Which way a hop takes edges.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Along {
     /// From where they leave to where they enter.
     Out,
