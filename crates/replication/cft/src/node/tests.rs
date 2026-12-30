@@ -11,6 +11,7 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Options;
 
 use super::answer::{Lookout, channel};
+use super::compaction::Backlog;
 use super::disk::{self, Disk, Restart, Until};
 use super::imager::{Busy, Imager};
 use super::status::Status;
@@ -910,11 +911,9 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         fence: Fence::default(),
         clock: Box::new(Wall::new()),
         held: None,
-        logged: 0,
         imager: Imager::AtOnce,
         assembly: Assembly::default(),
-        fetched: None,
-        compaction: Compaction::never(),
+        backlog: Backlog::new(Compaction::never()),
         trail: None,
     }
 }
@@ -1311,51 +1310,6 @@ fn a_replica_restarts_from_its_machine_and_the_entries_after_its_snapshot() {
         all,
         "it applies none of its snapshot's commands again"
     );
-}
-
-#[test]
-fn a_replica_takes_a_snapshot_when_told_to() {
-    let cluster = Cluster::new();
-    let handle = |of: &Cluster| of.handles.lock().unwrap()[&node(1)].clone();
-    let snapshotted = |of: &Cluster| handle(of).status().unwrap().snapshotted();
-    let mut attempts = 0..ATTEMPTS;
-    // Its imager takes the image, then the core the snapshot.
-    while snapshotted(&cluster) == Index::ZERO {
-        assert!(attempts.next().is_some(), "n1 never took a snapshot");
-        let _at = cluster.commit(b"one");
-        handle(&cluster).compact();
-    }
-}
-
-#[test]
-fn a_replica_told_to_renews_the_image_of_a_snapshot_that_holds_all_it_applied() {
-    let cluster = Cluster::new();
-    let handle = cluster.handles.lock().unwrap()[&node(1)].clone();
-    let images = || cluster.machines[&node(1)].images.load(Ordering::SeqCst);
-    let mut attempts = 0..ATTEMPTS;
-    let at = loop {
-        assert!(attempts.next().is_some(), "n1 never took a snapshot");
-        let at = cluster.commit(b"one");
-        handle.compact();
-        if handle.status().unwrap().snapshotted() == at {
-            break at;
-        }
-    };
-    let taken = images();
-    handle.compact();
-    assert_eq!(images(), taken, "it holds every entry applied");
-    while images() == taken {
-        assert!(attempts.next().is_some(), "n1 never took another image");
-        handle.renew();
-        std::thread::yield_now();
-    }
-    assert_eq!(handle.status().unwrap().snapshotted(), at, "the same");
-    let next = cluster.commit(b"two");
-    while handle.status().unwrap().snapshotted() < next {
-        assert!(attempts.next().is_some(), "n1 takes no more snapshots");
-        handle.renew();
-        std::thread::yield_now();
-    }
 }
 
 #[test]
@@ -1776,6 +1730,7 @@ fn proposals_of_a_member_stay_waiting() {
     assert_eq!(driver.waiting.len(), 1);
 }
 
+mod compacting;
 mod fast;
 mod fetching;
 mod leaving;
@@ -1954,65 +1909,6 @@ fn a_fence_holds_up_only_what_was_checked_before_it_in_its_term() {
         "one of an earlier term may be gone from the log"
     );
     assert!(!Fence::None.after(Term::new(2), Index::ZERO), "none");
-}
-
-#[test]
-fn compaction_waits_for_its_entries_and_then_for_its_state() {
-    let base = Index::new(10);
-    let at = |entries: u64| Index::new(10 + entries);
-    let every = Compaction::every(4);
-    assert!(!every.due(base, at(3), (u64::MAX, 0)), "too few entries");
-    assert!(every.due(base, at(4), (0, u64::MAX)), "enough entries");
-    let state = Compaction::with_state(4, 100);
-    assert!(!state.due(base, at(3), (u64::MAX, 0)), "too few entries");
-    assert!(
-        !state.due(base, at(4), (49, 50)),
-        "fewer bytes than the image"
-    );
-    assert!(
-        state.due(base, at(4), (50, 50)),
-        "as many bytes as the image"
-    );
-    assert!(state.due(base, at(4), (100, 1000)), "the most bytes");
-    assert!(!state.due(base, at(4), (99, 1000)), "below the most bytes");
-    let within = state.within(200);
-    assert!(!within.due(base, at(3), (199, 0)), "short of the limit");
-    assert!(within.due(base, at(3), (200, 1000)), "at the limit");
-    assert!(!Compaction::never().due(base, at(u64::MAX - 10), (u64::MAX, 0)));
-}
-
-#[test]
-fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
-    // Each command takes 2 bytes, and 14 in the image.
-    let images = |compaction| {
-        let cluster = Cluster::compacting(compaction);
-        for n in 0..60_u8 {
-            let _at = cluster.commit(&[b'c', n]);
-        }
-        cluster.machines[&cluster.leader()]
-            .images
-            .load(Ordering::SeqCst)
-    };
-    let growing = images(Compaction::with_state(1, u64::MAX));
-    assert!(
-        (1..=5).contains(&growing),
-        "{growing} images as its state grew"
-    );
-    let capped = images(Compaction::with_state(1, 4));
-    // Every 2 commands, but for those it skips while it takes one.
-    assert!(capped >= 10, "{capped} images every 4 bytes of commands");
-}
-
-#[test]
-fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
-    let mut driver = bare_driver();
-    assert!(
-        driver.core.compactable(driver.applied).is_err(),
-        "nothing applied"
-    );
-    driver.compact().unwrap();
-    driver.renew().unwrap();
-    assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
 }
 
 #[test]

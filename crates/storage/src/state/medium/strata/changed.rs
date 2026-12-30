@@ -210,13 +210,13 @@ impl Changed {
 
     /// Those at or after `at`, taken out.
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
-        let from = self.from.as_ref().map(|from| from.clone().max(at.to_vec()));
+        let above = self.from.as_ref().map(|from| from.clone().max(at.to_vec()));
         // The keys past the first half's end are none of its own.
         self.from = self.from.take().filter(|from| from.as_slice() < at);
         self.since = None;
         Self {
             keys: self.keys.split_off(at),
-            from,
+            from: above,
             kept: self.kept.split_off(at),
             since: None,
         }
@@ -239,11 +239,11 @@ mod tests {
 
     #[test]
     fn what_pages_hold_packs_and_weighs_the_same() {
-        let held = |live| Held::Versions { live, bytes: 9 };
+        let versions = |live| Held::Versions { live, bytes: 9 };
         for (held, weight) in [
             (Held::Nothing, Weight::ZERO),
-            (held(Live::Value), Weight::new(1, 9)),
-            (held(Live::Removal), Weight::new(0, 9)),
+            (versions(Live::Value), Weight::new(1, 9)),
+            (versions(Live::Removal), Weight::new(0, 9)),
         ] {
             let parts = held.pack().unwrap();
             assert_eq!(Held::unpack(parts), held, "{held:?}");

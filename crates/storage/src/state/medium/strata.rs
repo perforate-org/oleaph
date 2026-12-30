@@ -14,15 +14,13 @@ use self::cache::Cache;
 use self::changed::{Changed, Held};
 pub use self::layering::{Budget, Layering, Restrata, Room, Stratified};
 pub use self::range::StrataRange;
-use self::range::{Source, bounds, pieces};
+use self::range::{Piece, bounds, pieces};
 use self::refresh::Ticket;
 pub use self::refresh::{Adopted, Refresh, Refreshed};
-use self::tally::Layers;
-pub(super) use self::tally::Measure;
 use self::touches::Seen;
 use super::{
-    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Medium, Memory, Paged, PagedError,
-    Sure as _, Swept, Version, Versions, first_tallied,
+    Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory, Paged,
+    PagedError, Sure as _, Swept, Version, Versions, first_tallied,
 };
 use crate::command::txn::is_ordered;
 use crate::span::{End, Span, Spans};
@@ -95,6 +93,15 @@ const ROUNDS: u8 = 60;
 /// little memory holds: until the checkpoint is written, each may take a
 /// page of its own in memory once it is settled, 256 MiB together.
 const CROWD: usize = 1 << 16;
+
+/// Where the keys of a [`Strata`] are read from.
+#[derive(Debug, Clone, Copy)]
+struct Layers<'a> {
+    pages: &'a Paged,
+    memory: &'a Memory,
+    changed: &'a Changed,
+    resident: &'a Spans,
+}
 
 impl From<Paged> for Strata {
     /// Every key in pages, none in memory.
@@ -203,7 +210,7 @@ impl Strata {
     }
 
     /// How many keys are in memory.
-    fn in_memory_keys(&self) -> usize {
+    const fn in_memory_keys(&self) -> usize {
         self.memory.len().saturating_add(self.cache.len())
     }
 
@@ -212,13 +219,11 @@ impl Strata {
         if self.tells(key) {
             return Ok(());
         }
-        let versions = match self.cache.take(key) {
-            Some(versions) => Some(versions),
-            None => {
-                let kept = self.pages.versions(key, Depth::whole(newest))?;
-                kept.map(History::into_owned)
-            }
-        };
+        let mut versions = self.cache.take(key);
+        if versions.is_none() {
+            let kept = self.pages.versions(key, Depth::whole(newest))?;
+            versions = kept.map(History::into_owned);
+        }
         if let Some(versions) = versions {
             self.changed.mark(key, Held::of(key, &versions));
             self.memory.keep(key, versions);
@@ -324,11 +329,11 @@ impl Strata {
         let Some(piece) = pieces(&self.resident, from).into_iter().next() else {
             return Restrata::Settled;
         };
-        let last = match piece.from {
-            Source::Memory => self.shed_resident(&piece.keys, budget),
-            Source::Pages => self.shed_cached(&piece.keys, budget),
+        let last = match &piece {
+            Piece::Memory(keys) => self.shed_resident(keys, budget),
+            Piece::Pages(keys) => self.shed_cached(keys, budget),
         };
-        match last.map_or_else(|| piece.keys.end().clone(), End::Before) {
+        match last.map_or_else(|| piece.keys().end().clone(), End::Before) {
             End::Before(next) => {
                 self.sweep.at = next;
                 Restrata::Going
@@ -484,10 +489,10 @@ impl Keys for Strata {
     fn walk<'a>(
         &'a self,
         order: Order,
-        between: (Bound<&[u8]>, Bound<&[u8]>),
+        bounds: (Bound<&[u8]>, Bound<&[u8]>),
         depth: Depth,
     ) -> StrataRange<'a> {
-        StrataRange::new(self.layers(), order, between, depth)
+        StrataRange::new(self.layers(), order, bounds, depth)
     }
 
     /// By the tallies of the pages and of memory.
@@ -529,22 +534,18 @@ impl Keys for Strata {
     ) -> Result<Option<Cow<'_, [u8]>>, PagedError> {
         let mut pieces = pieces(&self.resident, (start, end)).into_iter();
         while let Some(piece) = order.take(&mut pieces) {
-            let within = bounds(&piece.keys);
+            let within = bounds(piece.keys());
             let in_memory = self.memory.first_holding(order, within, newest).sure();
-            let found = match piece.from {
-                Source::Memory => in_memory,
-                Source::Pages => {
-                    let kept = self.pages.first_holding(order, within, newest)?;
-                    if kept.as_ref().is_some_and(|key| self.changed.has(key)) {
-                        first_tallied(self, order, within, newest)?
-                    } else {
-                        let both = in_memory.into_iter().chain(kept);
-                        match order {
-                            Order::Ascending => both.min(),
-                            Order::Descending => both.max(),
-                        }
-                    }
-                }
+            let kept = match piece {
+                Piece::Memory(_) => None,
+                Piece::Pages(_) => self.pages.first_holding(order, within, newest)?,
+            };
+            let changed = kept.as_ref().is_some_and(|key| self.changed.has(key));
+            let both = in_memory.into_iter().chain(kept);
+            let found = match order {
+                _ if changed => first_tallied(self, order, within, newest)?,
+                Order::Ascending => both.min(),
+                Order::Descending => both.max(),
             };
             if found.is_some() {
                 return Ok(found);
@@ -643,13 +644,13 @@ impl Medium for Strata {
         for key in copies {
             let _copy = self.cache.take(&key);
         }
-        let changed = &mut self.changed;
+        let marks = &mut self.changed;
         self.memory
             .sweep(newest, |key, versions| {
                 let held = Held::of(key, versions);
                 let swept = sweep(key, versions);
                 if swept != Swept::Same {
-                    changed.mark(key, held);
+                    marks.mark(key, held);
                 }
                 if swept == Swept::Gone {
                     went = went.saturating_add(1);
@@ -754,11 +755,12 @@ impl Medium for Strata {
     }
 
     fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
-        if self.awaited.as_ref() != Some(&refreshed.ticket) {
+        if !refreshed.answers(self.awaited.as_ref()) {
             return Ok(Adopted::Stale);
         }
-        self.pages.take_over(refreshed.pages)?;
-        self.changed.adopt(refreshed.kept);
+        let (pages, kept) = refreshed.into_parts();
+        self.pages.take_over(pages)?;
+        self.changed.adopt(kept);
         self.awaited = None;
         Ok(Adopted::Taken)
     }
@@ -817,10 +819,11 @@ impl Stratified for Strata {
                 return Ok(Restrata::Going);
             }
         }
-        match self.promote(budget, newest)? {
-            Restrata::Settled => Ok(self.rest()),
-            went => Ok(went),
+        let promoted = self.promote(budget, newest)?;
+        if promoted == Restrata::Settled {
+            return Ok(self.rest());
         }
+        Ok(promoted)
     }
 
     fn in_memory(&self) -> u64 {

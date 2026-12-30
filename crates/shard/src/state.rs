@@ -16,9 +16,9 @@ use oleaph_graph::{
 };
 use oleaph_storage::group::{Slot, Slots, holds_partition};
 use oleaph_storage::{
-    Abort, Adopted, AnyMedium, Call, Checkpoints, Command, Cut, Deadline, Fielded, Footprint,
-    Freezing, Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn,
-    Lanes, Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
+    Abort, Adopted, AnyMedium, Call, Command, Cut, Deadline, Fielded, Footprint, Freezing,
+    Gathered, Gathering, Gathers, Hand, Handing, Housing, Interpreted, Keys, KvStateOn, Lanes,
+    Layering, Medium, Memory, Modules, Noted, Notes, Outcome, PagedCheckpoint, PagedError,
     PagesError, Passage, Piece, Refresh, Restrata, Shelf, Shelved, Shelving, Span, Spans,
     Stratified, Sure as _, TreeError, Trials, Tried, TxnId, Uncut, Unhanded, Version, Way,
     WriteBatch, Writers,
@@ -1117,58 +1117,70 @@ impl<M: Keys> ShardStateOn<M> {
             let most = guard.as_mut().most_chunks();
             let start = guard.as_mut().start(meta)?;
             drop(guard);
-            let (freezing, paged) = match start {
-                Start::Frozen(freezing, paged) => (freezing, paged),
-                Start::Refreshing(refresh, paged) => {
-                    let Some(freezing) = Self::freeze(&mut lock, refresh, &paged)? else {
-                        continue;
-                    };
-                    (freezing, paged)
-                }
-                Start::Held(cursor) => {
-                    let mut chunks = Vec::new();
-                    let keep = |chunk| {
-                        chunks.push(chunk);
-                        Ok(())
-                    };
-                    if Self::drain(cursor, &mut lock, most, keep)?.is_break() {
-                        return Ok((kept, Taken::Chunks(chunks)));
-                    }
-                    continue;
-                }
+            let whole = match start {
+                Start::Paged(paged) => Self::paged(&mut lock, *paged)?.map(Taken::Checkpoint),
+                Start::Held(cursor) => Self::chunks(&mut lock, *cursor, most)?.map(Taken::Chunks),
             };
-            let mut checkpoint = Self::checkpoint(&mut lock, freezing, &paged.head)?;
-            checkpoint.graph = paged.graph;
-            return Ok((kept, Taken::Checkpoint(Box::new(checkpoint))));
+            if let Some(whole) = whole {
+                return Ok((kept, whole));
+            }
         }
     }
 
-    /// Puts the keys of `refresh` into the pages, outside the lock that
-    /// `lock` takes, and sets those aside to be written as the checkpoint
-    /// of `paged`. `None` when the state was split or replaced since the
-    /// refresh began.
+    /// The checkpoint of `paged`: its keys go into the pages outside the
+    /// lock that `lock` takes. `None` when the state was split or replaced
+    /// before they had.
     ///
     /// # Errors
     ///
-    /// When the pages cannot keep a key, or as
-    /// [`KvStateOn::checkpoints`] fail to be frozen.
-    fn freeze<G>(
+    /// When the pages cannot keep a key, or fail to be checkpointed.
+    fn paged<G>(
         lock: &mut impl FnMut() -> G,
-        refresh: Refresh,
-        paged: &PagedState,
-    ) -> Result<Option<Freezing>, Unheld>
+        paged: PagedState,
+    ) -> Result<Option<Box<ShardStateOn<PagedCheckpoint>>>, Unheld>
     where
         M: Medium,
         G: DerefMut,
         G::Target: AsMut<Self>,
     {
-        let refreshed = refresh.run().map_err(io::Error::other)?;
-        let mut guard = lock();
-        let kv = &mut guard.as_mut().kv;
-        match kv.adopt(refreshed).map_err(io::Error::other)? {
-            Adopted::Taken => Ok(Some(paged.freeze(kv.checkpoints())?)),
-            _ => Ok(None),
-        }
+        let PagedState { keys, beside } = paged;
+        let freezing = match keys {
+            PagedKeys::Frozen(freezing) => freezing,
+            PagedKeys::Refreshing(refresh) => {
+                let refreshed = refresh.run().map_err(io::Error::other)?;
+                let mut guard = lock();
+                let kv = &mut guard.as_mut().kv;
+                let adopted = kv.adopt(refreshed).map_err(io::Error::other)?;
+                if adopted == Adopted::Stale {
+                    return Ok(None);
+                }
+                beside.freeze(kv)?
+            }
+        };
+        let mut checkpoint = Self::checkpoint(lock, freezing, &beside.head)?;
+        checkpoint.graph = beside.graph;
+        Ok(Some(Box::new(checkpoint)))
+    }
+
+    /// Every chunk from `cursor` on, at most `most`, cut as
+    /// [`Self::drain`] does. `None` when the state must be held again
+    /// first.
+    fn chunks<G>(
+        lock: &mut impl FnMut() -> G,
+        cursor: Cursor,
+        most: u64,
+    ) -> io::Result<Option<Vec<Vec<u8>>>>
+    where
+        M: Medium,
+        G: DerefMut,
+        G::Target: AsMut<Self>,
+    {
+        let mut chunks = Vec::new();
+        let drained = Self::drain(cursor, lock, most, |chunk| {
+            chunks.push(chunk);
+            Ok(())
+        })?;
+        Ok(drained.is_break().then_some(chunks))
     }
 
     /// Gives the chunks [`ShardState::chunks_after`] cuts of the state as it
@@ -1268,17 +1280,17 @@ impl<M: Keys> ShardStateOn<M> {
         M: Medium,
     {
         if self.kv.checkpoints().is_none() {
-            return Ok(Start::Held(self.hold()?));
+            return Ok(Start::Held(Box::new(self.hold()?)));
         }
         let head = self.head()?;
         meta.extend_from_slice(&head);
         let graph = self.graph.clone();
-        let paged = Box::new(PagedState { meta, head, graph });
-        if let Some(refresh) = self.kv.refresh() {
-            return Ok(Start::Refreshing(refresh, paged));
-        }
-        let freezing = paged.freeze(self.kv.checkpoints())?;
-        Ok(Start::Frozen(freezing, paged))
+        let beside = BesideKeys { meta, head, graph };
+        let keys = match self.kv.refresh() {
+            Some(refresh) => PagedKeys::Refreshing(Box::new(refresh)),
+            None => PagedKeys::Frozen(beside.freeze(&mut self.kv)?),
+        };
+        Ok(Start::Paged(Box::new(PagedState { keys, beside })))
     }
 
     /// Writes `freezing` outside the lock and makes it the newest
@@ -1546,32 +1558,46 @@ impl<M: Keys> ShardStateOn<M> {
 /// How taking a state began: see [`ShardStateOn::cut`].
 #[derive(Debug)]
 enum Start {
-    /// Its pages set aside, as they hold its keys.
-    Frozen(Freezing, Box<PagedState>),
-    /// Its keys go on changing in memory: they go into its pages first.
-    Refreshing(Refresh, Box<PagedState>),
+    /// Kept in pages, to be checkpointed.
+    Paged(Box<PagedState>),
     /// Held in memory, to be cut.
-    Held(Cursor),
+    Held(Box<Cursor>),
 }
 
-/// What a checkpoint of the pages of a state's keys holds besides them.
+/// A state kept in pages, as it was when it was taken.
 #[derive(Debug)]
 struct PagedState {
+    keys: PagedKeys,
+    beside: BesideKeys,
+}
+
+/// How the keys of a state get into a checkpoint of its pages.
+#[derive(Debug)]
+enum PagedKeys {
+    /// The pages hold them, and are set aside.
+    Frozen(Freezing),
+    /// They go into the pages first, while they go on changing in memory.
+    Refreshing(Box<Refresh>),
+}
+
+/// What a checkpoint of the pages of a state holds besides its keys.
+#[derive(Debug)]
+struct BesideKeys {
     meta: Vec<u8>,
-    /// The head chunk.
+    /// The head chunk, with which the meta ends.
     head: Vec<u8>,
     graph: Partitions,
 }
 
-impl PagedState {
-    /// Sets the pages of `checkpoints` aside, to be written with this.
+impl BesideKeys {
+    /// Sets the pages of `kv` aside, to be written with this.
     ///
     /// # Errors
     ///
-    /// [`PagesError::Stale`] when there are none, or the last ones frozen
-    /// were never made the newest; or when the graph cannot be stored.
-    fn freeze(&self, checkpoints: Option<Checkpoints<'_>>) -> Result<Freezing, Unheld> {
-        let mut checkpoints = checkpoints.ok_or(PagesError::Stale)?;
+    /// [`PagesError::Stale`] when it has none, or the last ones frozen were
+    /// never made the newest; or when the graph cannot be stored.
+    fn freeze<M: Medium>(&self, kv: &mut KvStateOn<M>) -> Result<Freezing, Unheld> {
+        let mut checkpoints = kv.checkpoints().ok_or(PagesError::Stale)?;
         let freezing = checkpoints.freeze(self.meta.clone(), &self.graph)?;
         Ok(freezing.ok_or(PagesError::Stale)?)
     }

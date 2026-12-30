@@ -105,14 +105,17 @@ impl<'a> Layering<'a> {
         self.room
     }
 
-    /// Whether keys in memory alone that take `bytes` are to have pages.
-    pub(super) fn wants_pages(&self, bytes: u64) -> bool {
-        !self.paged.is_empty() || bytes > self.beside || !self.room.holds(bytes)
-    }
-
-    /// The pages it was given, if any.
-    pub(super) const fn take_pages(&mut self) -> Option<Paged> {
-        self.pages.take()
+    /// The pages it was given, for keys in memory alone that take `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`Restrata::Settled`] while such keys are to have no pages, and
+    /// [`Restrata::Unpaged`] when it was given none.
+    pub(super) fn pages_for(self, bytes: u64) -> Result<Paged, Restrata> {
+        if self.paged.is_empty() && bytes <= self.beside && self.room.holds(bytes) {
+            return Err(Restrata::Settled);
+        }
+        self.pages.ok_or(Restrata::Unpaged)
     }
 }
 

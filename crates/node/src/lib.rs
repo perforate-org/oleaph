@@ -580,8 +580,8 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         store.inbox(),
         replicas.clone(),
     );
-    let mut placing = space::placing::Placing::within(allowance);
-    let mut places = rounds(space::placing::EVERY);
+    let mut placing = space::Placing::within(allowance);
+    let mut places = rounds(space::Placing::EVERY);
     let mut flushes = space::Flushes::default();
     let (encoder, router) = encoder_and_router(&settings)?;
     let words = Words::new(settings.dir().join(WORDS));

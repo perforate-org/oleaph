@@ -60,6 +60,7 @@ use crate::position::{Index, Position, Term};
 
 use self::answer::{Answer, Lookout};
 pub use self::answer::{Ticket, Waiting};
+use self::compaction::Backlog;
 pub use self::compaction::Compaction;
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
@@ -75,10 +76,6 @@ mod imager;
 mod reads;
 mod status;
 mod trail;
-
-/// How long after it last asked for chunks of an image a replica is still
-/// taken to fetch it, in milliseconds: it asks again well before.
-const FETCHES: u64 = 2_000;
 
 /// Carries messages to the other replicas of the shard.
 ///
@@ -998,11 +995,9 @@ impl<L: Link, M: Machine> Shared<L, M> {
             fence: Fence::default(),
             clock,
             held: None,
-            logged: 0,
             imager,
             assembly: Assembly::default(),
-            fetched: None,
-            compaction,
+            backlog: Backlog::new(compaction),
             trail,
         };
         let shared = Arc::new(Self {
@@ -1337,15 +1332,12 @@ struct Driver<L, M: Machine> {
     /// The image of the core's snapshot, once the replica took or was
     /// sent one since it started.
     held: Option<Held<M::Image>>,
-    /// How many bytes the commands it applied since its last image take.
-    logged: u64,
     /// Who takes its images.
     imager: Imager<M::Imaging>,
     /// The image a leader is sending it.
     assembly: Assembly<M::Stage>,
-    /// When another replica last asked for chunks of its image.
-    fetched: Option<Time>,
-    compaction: Compaction,
+    /// What came since its last image.
+    backlog: Backlog,
     /// Where it keeps what it applied, for whoever copies its log.
     trail: Option<Trail>,
 }
@@ -1671,25 +1663,19 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Whether enough entries are applied for a snapshot, and no replica
     /// is fetching the last.
     fn due(&self) -> bool {
-        !self.puts_off()
-            && self
-                .compaction
-                .due(self.core.snapshotted(), self.applied, self.growth())
+        let base = self.core.snapshotted();
+        !self.puts_off() && self.backlog.due(base, self.applied, self.size())
     }
 
-    /// The bytes of commands logged since the last snapshot, and those of
-    /// its image.
-    fn growth(&self) -> (u64, u64) {
-        let imaged = self.held.as_ref().map_or(0, Held::size);
-        (self.logged, imaged)
+    /// The bytes of its image, none if it holds none.
+    fn size(&self) -> u64 {
+        self.held.as_ref().map_or(0, Held::size)
     }
 
     /// Whether the next image waits for a replica that is fetching the
-    /// last, which would begin again.
+    /// last.
     fn puts_off(&self) -> bool {
-        let now = self.clock.now();
-        let fetching = self.fetched.is_some_and(|at| now < at.after(FETCHES));
-        fetching && self.compaction.put_off(self.growth())
+        self.backlog.puts_off(self.clock.now(), self.size())
     }
 
     /// Has the machine take an image of the entries applied, if the core
@@ -1745,7 +1731,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
             return Ok(());
         };
         self.held = Some(named.at(self.core.base()));
-        self.logged = 0;
+        self.backlog.imaged();
         self.carry(step)
     }
 
@@ -1841,7 +1827,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         if term != self.core.term() || !held.ends_at(at) {
             return Ok(());
         }
-        self.fetched = Some(self.clock.now());
+        self.backlog.fetched(self.clock.now());
         for chunk in held.chunks(term, lacks).map_err(Stopped::Machine)? {
             self.link.send(to, Mail::Image(chunk));
         }
@@ -1862,7 +1848,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         self.applied = at;
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
         self.held = Some(Held::name(base.clone(), image).map_err(Stopped::Machine)?);
-        self.logged = 0;
+        self.backlog.imaged();
         let machine = &self.machine;
         self.core.sweep(|id| machine.holds(id));
         self.replaced();
@@ -1913,21 +1899,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 trail.note(index, entry);
             }
             let term = entry.term();
-            let (logged, machine) = (&mut self.logged, &mut self.machine);
+            let (backlog, machine) = (&mut self.backlog, &mut self.machine);
             if self.entered.replace(term) != Some(term) {
                 machine.enter(term);
             }
-            let mut count = |command: &[u8]| {
-                let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
-                *logged = logged.saturating_add(length);
-            };
             let output = match entry.payload() {
                 Payload::Command(command) => {
-                    count(command);
+                    backlog.applied(command);
                     Some(machine.apply(index, command))
                 }
                 Payload::Fast(fast) => {
-                    count(fast.command());
+                    backlog.applied(fast.command());
                     Some(machine.apply_fast(index, fast))
                 }
                 Payload::Drop(id) => {

@@ -21,7 +21,9 @@ impl PartialEq for Ticket {
     }
 }
 
-/// A copy of keys kept in memory over pages, as they were when
+/// A copy of keys kept in memory over pages, to bring its pages up to date.
+///
+/// It holds them as they were when
 /// [`Medium::refresh`](super::Medium::refresh) took it. What changed of them
 /// goes into its pages on any thread, without a lock on the keys; then the
 /// keys [adopt](super::Medium::adopt) its pages.
@@ -67,7 +69,7 @@ impl Refresh {
             let versions = versions.map(History::into_versions);
             pages.set(key, versions.as_deref())?;
             let holds = versions.map_or(Held::Nothing, |versions| Held::of(key, &versions));
-            kept.update(key, |held| *held = holds);
+            kept.update(key, |kept| *kept = holds);
         }
         if let Some(from) = changed.from() {
             for record in memory.range(Bound::Included(from), Bound::Unbounded, IN_MEMORY) {
@@ -87,10 +89,22 @@ impl Refresh {
 #[derive(Debug)]
 #[must_use]
 pub struct Refreshed {
-    pub(super) pages: Paged,
+    pages: Paged,
     /// The keys that had changed, each with what the pages hold now.
-    pub(super) kept: CowMap<Held>,
-    pub(super) ticket: Ticket,
+    kept: CowMap<Held>,
+    ticket: Ticket,
+}
+
+impl Refreshed {
+    /// Whether it is of the refresh that `awaited` waits for.
+    pub(super) fn answers(&self, awaited: Option<&Ticket>) -> bool {
+        awaited == Some(&self.ticket)
+    }
+
+    /// The pages, and the keys that had changed, each with what those hold.
+    pub(super) fn into_parts(self) -> (Paged, CowMap<Held>) {
+        (self.pages, self.kept)
+    }
 }
 
 /// What became of a [`Refreshed`].

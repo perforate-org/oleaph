@@ -7,38 +7,9 @@ use std::ops::Bound;
 
 use oleaph_cow::Weight;
 
-use super::changed::Changed;
-use super::range::{Source, bounds, pieces};
-use crate::span::Spans;
-use crate::state::medium::{Memory, Paged, PagedError};
-
-/// What to count keys by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::state) enum Measure {
-    /// The bytes they take.
-    Bytes,
-    /// How many hold a value.
-    Values,
-}
-
-impl Measure {
-    /// This measure of `weight`.
-    pub(in crate::state) const fn of(self, weight: Weight) -> u64 {
-        match self {
-            Self::Bytes => weight.bytes(),
-            Self::Values => weight.counted(),
-        }
-    }
-}
-
-/// Where the keys of a [`Strata`](super::Strata) are read from.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Layers<'a> {
-    pub(super) pages: &'a Paged,
-    pub(super) memory: &'a Memory,
-    pub(super) changed: &'a Changed,
-    pub(super) resident: &'a Spans,
-}
+use super::Layers;
+use super::range::{Piece, bounds, pieces};
+use crate::state::medium::{Measure, PagedError};
 
 impl<'a> Layers<'a> {
     /// What the keys between two bounds weigh.
@@ -49,9 +20,9 @@ impl<'a> Layers<'a> {
     pub(super) fn weigh(self, between: (Bound<&[u8]>, Bound<&[u8]>)) -> Result<Weight, PagedError> {
         let mut sum = Weight::ZERO;
         for piece in pieces(self.resident, between) {
-            let within = bounds(&piece.keys);
+            let within = bounds(piece.keys());
             sum = sum.plus(self.memory.weigh(within));
-            if piece.from == Source::Pages {
+            if matches!(piece, Piece::Pages(_)) {
                 let kept = self.pages.weigh(within)?;
                 sum = sum.plus(kept.minus(self.changed.weigh(within)));
             }
