@@ -785,10 +785,19 @@ fn few_keys_wait_in_memory_while_a_state_is_mended() {
     let everything = pair.memory.footprint().sure();
     assert_eq!((mending.waiting(), mending.changed()), (9, everything));
     assert!(mending.gathering().is_none(), "too few for a file");
+    let mending = mending.of_at_most(everything.bytes());
+    assert!(mending.gathering().is_none(), "as much as may wait");
     let mut mending = mending.of_at_most(0);
+    assert!(mending.fields().is_none(), "no file yet");
+    let mut tree = tree_over(&pair.memory);
     while let Some(gathering) = mending.gathering() {
-        mending.install(&gathering.write().unwrap()).unwrap();
+        let gathered = gathering.write().unwrap();
+        mending.install(&gathered).unwrap();
+        let (fields, since) = mending.since(&gathered).unwrap();
+        replant(&mut tree, gathered.merged(), (fields, &since[..]), HANDS).unwrap();
     }
+    assert_eq!(tree.root(), tree_over(&pair.memory).root(), "the root");
+    assert!(mending.fields().is_some());
     assert_eq!((mending.waiting(), mending.changed().bytes()), (0, 0));
     let mut again = Mending::new(mending.finish(), Version::new(1));
     again.take(Mend::Are(all)).unwrap();
