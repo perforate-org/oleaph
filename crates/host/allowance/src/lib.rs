@@ -161,4 +161,12 @@ mod tests {
         let share = Allowance::default().share();
         assert_eq!(share.note(u64::MAX), Within(0));
     }
+
+    #[test]
+    fn a_state_is_the_same_whatever_its_replica_holds() {
+        let allowance = Allowance::new(100);
+        let [one, other] = [allowance.share(), allowance.share()];
+        assert_eq!(one.note(60), Within(40));
+        assert_eq!(one, other);
+    }
 }

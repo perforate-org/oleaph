@@ -73,6 +73,18 @@ fn compaction_waits_for_its_entries_and_then_for_its_state() {
 }
 
 #[test]
+fn what_was_logged_counts_from_the_last_image() {
+    let (base, applied) = (Index::new(10), Index::new(11));
+    let mut backlog = Backlog::new(Compaction::with_state(1, 100));
+    backlog.applied(&[0; 50]);
+    assert!(backlog.due(base, applied, 50), "as much as the image");
+    backlog.imaged();
+    assert!(!backlog.due(base, applied, 50), "the image holds all of it");
+    backlog.applied(&[0; 49]);
+    assert!(!backlog.due(base, applied, 50), "less than the image");
+}
+
+#[test]
 fn a_replica_takes_images_as_its_commands_catch_up_with_its_state() {
     // Each command takes 2 bytes, and 14 in the image.
     let images = |compaction| {
