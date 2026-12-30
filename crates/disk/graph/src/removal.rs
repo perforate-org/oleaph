@@ -21,8 +21,8 @@ pub const MOST_EDGES: u32 = 1 << 14;
 /// The removal of a vertex, its labels, its properties and every edge at
 /// it.
 ///
-/// In the vertex's own partition its node goes; in each other partition an
-/// edge joins it to, its ghost does, each with the edges at it. No edge is
+/// In the vertex's own graph its node goes; in each other that has a
+/// partition an edge joins it to, its ghost does, each with the edges at it. No edge is
 /// named: those there are as the removal is carried out all go, which are
 /// those there were as it was prepared, as every change to one of them is
 /// [in its way](crate::EdgeIntents::contends). What is named is the partitions
@@ -36,8 +36,9 @@ pub struct Removal {
 }
 
 impl Removal {
-    /// The removal of `vertex`, whose edges lead to vertices of the
-    /// partitions `reach`, all of them and its own on one shard.
+    /// The removal of `vertex`, whose
+    /// edges lead to vertices of the partitions `reach`, all of them and its
+    /// own on one shard.
     #[must_use]
     pub fn new(vertex: GlobalVertexId, reach: impl IntoIterator<Item = Vgp>) -> Self {
         Self {

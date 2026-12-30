@@ -224,10 +224,6 @@ pub(super) fn part(
     match state.split(split, Fielded::default()).faulty()? {
         Ok((_halves, right)) => {
             touched.parted(split.at());
-            // The partitions the right half took are gone from this one.
-            for vgp in right.graph().held() {
-                touched.partition(vgp);
-            }
             Ok(Some(right))
         }
         Err(Unsplit::Locked) => Err(Unlisted::Locked.into()),

@@ -298,7 +298,7 @@ fn each_half_of_a_split_shard_forgets_its_own_changes() {
         let _added = left.apply(&Change::AddEdge(Ends::new(from, LABEL, to)));
     }
     let right = Shard {
-        graph: left.graph.split_off(first),
+        graph: left.graph.split_off(first).unwrap(),
         past: left.past.split_off(first),
         version: left.version,
     };
@@ -520,7 +520,7 @@ proptest! {
         shard.past.forget(forgotten);
         let first = Vgp::new(at);
         let right = Shard {
-            graph: shard.graph.split_off(first),
+            graph: shard.graph.split_off(first).unwrap(),
             past: shard.past.split_off(first),
             version: shard.version,
         };
