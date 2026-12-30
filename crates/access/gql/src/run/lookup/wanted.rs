@@ -5,6 +5,8 @@ use std::slice;
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 
+use super::gathered::Every;
+use crate::catalog::index::contents::{Test, wanted};
 use crate::catalog::index::entry::{Shelf, Sought, Stretch};
 use crate::plan::expr::Expr;
 use crate::plan::looking::{Alike, Way};
@@ -22,6 +24,8 @@ pub(super) struct Wanted {
     alike: Vec<Vec<Value>>,
     /// How the value under the next one is to compare, and with what.
     by: Vec<Sought>,
+    /// What is to be in the values of an index of contents: in which, how, and what.
+    holding: Vec<(u8, Test, Value)>,
 }
 
 impl Wanted {
@@ -37,15 +41,38 @@ impl Wanted {
             told.retain(|value| *value != Value::Null);
             Ok::<_, Fault>(told)
         });
+        let holding = way.holding.iter().map(|holding| {
+            let with = eval(&holding.with)?;
+            function::known(slice::from_ref(&with))?;
+            Ok::<_, Fault>((holding.part, holding.test, with))
+        });
         Ok(Self {
             alike: alike.collect::<Result<_, _>>()?,
+            holding: holding.collect::<Result<_, _>>()?,
             by: sought(&way.by, eval)?,
         })
     }
 
-    /// Where among `all` of an index, or of a vertex, it lies: none lies elsewhere. `None` when an index is no
-    /// help.
-    pub(super) fn within(self, all: &Shelf) -> Option<Vec<Stretch>> {
+    /// Where among `all` of an index, or of a vertex, it lies, in each of these: none lies
+    /// elsewhere. `None` when an index is no help.
+    pub(super) fn within(self, all: &Shelf) -> Option<Every> {
+        if self.holding.is_empty() {
+            return Some(vec![self.valued(all)?]);
+        }
+        let each = self.holding.iter();
+        let each = each.filter_map(|(part, test, with)| wanted(*part, *test, with));
+        let each = each.flatten().map(|terms| {
+            let stretches = terms.into_iter().map(|term| all.of_term(term));
+            Some(Stretch::apart(stretches.collect::<Option<_>>()?))
+        });
+        let mut every = each.collect::<Option<Every>>()?;
+        every.sort_unstable();
+        every.dedup();
+        (!every.is_empty()).then_some(every)
+    }
+
+    /// Where it lies by the values themselves.
+    fn valued(self, all: &Shelf) -> Option<Vec<Stretch>> {
         if has_null(&self.by) {
             return Some(Vec::new());
         }
@@ -136,8 +163,9 @@ mod tests {
             let wanted = Wanted {
                 alike: alike.iter().copied().map(numbers).collect(),
                 by: vec![Sought::Compared(CmpOp::Lt, Value::Int64(5))],
+                holding: Vec::new(),
             };
-            wanted.within(&shelf).unwrap()
+            wanted.valued(&shelf).unwrap()
         };
         assert_eq!(within(&[MOST + 1]).len(), MOST + 1, "one may be of any");
         let most = within(&[2, MOST >> 1]);

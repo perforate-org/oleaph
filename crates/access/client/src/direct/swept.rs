@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use oleaph_codec::Order;
-use oleaph_gql::{Listing, Mark, Page, Paged, Stretch};
+use oleaph_gql::{Beginning, Listing, Mark, Page, Paged, Stretch};
 use oleaph_storage::{End, KeyValue, Limit, Span, Window};
 
 use crate::remote::{Look, MOST_SWEPT, Sight};
@@ -123,6 +123,12 @@ impl Sweeping {
     /// The start of reading the first `most` entries of `span`.
     pub(super) fn first(span: Span, most: u32) -> Self {
         Self::begun([(Some(span), Order::Ascending, most)].into_iter())
+    }
+
+    /// The start of reading `beginnings`.
+    pub(super) fn beginnings(beginnings: &[Beginning]) -> Self {
+        let each = beginnings.iter();
+        Self::begun(each.map(|one| (spanned(&one.stretch), Order::Ascending, one.most)))
     }
 
     /// The start of reading `pages`.

@@ -558,3 +558,22 @@ Seq Scan on person
 SELECT name FROM person WHERE name = ANY ('{ann,"b c","d''e",NULL,"","null"}') OR name = ANY (ARRAY[]::text[])
 Seq Scan on person
   Filter: ((person.name = ANY (('{ann, "b c", "d''e", NULL, "", "null"}')::text[])) OR (person.name = ANY ((ARRAY[])::text[])))
+
+SELECT name FROM city WHERE tags @> '{1,2}'
+Index Scan using had on city
+  Index Cond: (tags @> ('{1, 2}')::integer[])
+  Filter: (city.tags @> ('{1, 2}')::integer[])
+
+SELECT name FROM city WHERE 3 = ANY (tags) AND doc ? 'a' AND id > 1
+Index Scan using had on city
+  Index Cond: ((3 = ANY (tags)) AND (doc ? 'a'))
+  Filter: (((3 = ANY (city.tags)) AND (city.doc ? 'a')) AND (city.id > 1))
+
+SELECT name FROM city WHERE doc @> '{"a": 1}' OR tags && '{1}'
+Index Scan using had on city
+  Index Cond: ((doc @> '{"a": 1}') OR (tags && ('{1}')::integer[]))
+  Filter: ((city.doc @> '{"a": 1}') OR (city.tags && ('{1}')::integer[]))
+
+SELECT name FROM city WHERE doc ->> 'a' = 'b' AND doc #>> '{a,b}' IS NULL
+Seq Scan on city
+  Filter: (((city.doc ->> 'a') = 'b') AND ((city.doc #>> '{a, b}') IS NULL))

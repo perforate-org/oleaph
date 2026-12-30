@@ -72,6 +72,11 @@ CREATE UNIQUE INDEX ON person (lower(mail)) WHERE NOT gone;
 [see only some rows](queries.md#words-in-texts). An index of values takes `INCLUDE` too, but it
 only says so: the other columns take no room there, and a query reads them from the row.
 
+`CREATE INDEX ON note USING gin (tags, doc)` is an index of what is in arrays and `jsonb` documents.
+A query reads it for `tags @> '{red,new}'`, `tags && '{red,new}'`, `'red' = ANY (tags)`,
+`doc @> '{"state": "open"}'` and `doc ? 'state'` (`?|` and `?&` as well), and for `AND` and `OR` of
+these. `jsonb_path_ops` after `doc` leaves out what only `?` needs, so that the index is smaller.
+
 ## Computed columns
 
 `total numeric GENERATED ALWAYS AS (price * amount) STORED` is computed whenever its row is written,

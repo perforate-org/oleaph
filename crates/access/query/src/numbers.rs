@@ -18,8 +18,8 @@ use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
-    Aftermath, Catalog, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Recalled,
-    RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Uuids,
+    Aftermath, Beginning, Catalog, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged,
+    Recalled, RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -434,6 +434,10 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
         self.basis.listing(stretches).await
     }
 
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Error> {
+        self.basis.beginnings(beginnings).await
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
         self.basis.paged(pages).await
     }
@@ -534,6 +538,10 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, G::Error> {
         self.graph.listing(stretches).await
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, G::Error> {
+        self.graph.beginnings(beginnings).await
     }
 
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {

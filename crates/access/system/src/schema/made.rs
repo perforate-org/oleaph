@@ -323,7 +323,7 @@ impl<'c> Source<'c> {
         let known = (Oid::of_index(id)?, self.ground.placed(index.name()));
         let only = index.among(|only| self.ground.searched.expressed(only.written()));
         let index = Index::new(self.known()?, (columns, beside, only), role, index.clone());
-        Some(Relation::new(known, own, Shape::Index(index)))
+        Some(Relation::new(known, own, Shape::Index(Box::new(index))))
     }
 
     /// What an index goes by that goes by `sorted`.

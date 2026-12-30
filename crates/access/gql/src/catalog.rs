@@ -281,6 +281,12 @@ impl Catalog {
         self.indexes.readable(carriers.into())
     }
 
+    /// The indexes that tell what is in the arrays and documents of `carriers`, if
+    /// queries read them.
+    pub(crate) fn opened(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
+        self.indexes.opened(carriers)
+    }
+
     /// The indexes of the words that vertices have under `property`, each with the
     /// label of those that it is of, if queries read them.
     pub(crate) fn worded(

@@ -212,7 +212,8 @@ unknown one is refused with `0A000`.
 | Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
 | `INCLUDE`, which has no effect but in an index of words: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
-| `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
+| [`USING gin`](../tables.md#indexes) of arrays and `jsonb`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` |
+| `USING gin` with `gin_trgm_ops`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (name gin_trgm_ops)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
 | `CREATE MATERIALIZED VIEW` and [`REFRESH`](../tables.md#materialized-views) | yes | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person; REFRESH MATERIALIZED VIEW old` `CREATE MATERIALIZED VIEW ages AS SELECT age FROM person WITH NO DATA; DROP MATERIALIZED VIEW ages` |

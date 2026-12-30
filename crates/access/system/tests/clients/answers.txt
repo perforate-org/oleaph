@@ -110,6 +110,7 @@ person | - | - | - | -
 -- alembic, sa-reflect, 34
 403 | btree
 -- alembic, sa-reflect, 35
+10091 | jsonb_path_ops
 -- alembic, sa-reflect, 36
 335544320 | person_email_key | true | true | true | {0} | - | 403 | - | 1 | false | {email} | {false} | {3126}
 335544320 | person_name | false | true | false | {0} | - | 403 | - | 1 | false | {name} | {false} | {3126}
@@ -548,8 +549,11 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 10028 | 403 | name_ops | 11 | 10 | 1994 | 19 | true | 0
 10038 | 403 | time_ops | 11 | 10 | 1996 | 1083 | true | 0
 10041 | 403 | timetz_ops | 11 | 10 | 2000 | 1266 | true | 0
+10064 | 2742 | array_ops | 11 | 10 | 2745 | 2277 | true | 2283
 10065 | 403 | uuid_ops | 11 | 10 | 2968 | 2950 | true | 0
 10088 | 403 | jsonb_ops | 11 | 10 | 4033 | 3802 | true | 0
+10090 | 2742 | jsonb_ops | 11 | 10 | 4036 | 3802 | true | 25
+10091 | 2742 | jsonb_path_ops | 11 | 10 | 4037 | 3802 | false | 23
 -- whole, 136
 100 | default | 11 | 10 | d | true | -1 | - | - | - | - | -
 950 | C | 11 | 10 | c | true | -1 | C | C | - | - | -
@@ -885,6 +889,7 @@ ann
 2601 | 2 | heap | t | -
 2601 | 403 | btree | i | -
 2601 | 16383 | bm25 | i | -
+2601 | 2742 | gin | i | -
 -- pg_dump, 176
 2616 | 10003 | 403 | bool_ops | 11 | 10
 2616 | 10006 | 403 | bytea_ops | 11 | 10
@@ -908,6 +913,9 @@ ann
 2616 | 10000 | 403 | array_ops | 11 | 10
 2616 | 3126 | 403 | text_ops | 11 | 10
 2616 | 10088 | 403 | jsonb_ops | 11 | 10
+2616 | 10064 | 2742 | array_ops | 11 | 10
+2616 | 10090 | 2742 | jsonb_ops | 11 | 10
+2616 | 10091 | 2742 | jsonb_path_ops | 11 | 10
 -- pg_dump, 177
 -- pg_dump, 178
 -- pg_dump, 179

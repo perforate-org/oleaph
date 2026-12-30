@@ -1,6 +1,7 @@
 //! Nodes that an index tells of.
 
 mod beside;
+mod contents;
 mod either;
 pub(crate) mod sought;
 mod toward;

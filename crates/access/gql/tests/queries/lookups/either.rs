@@ -94,10 +94,10 @@ fn several_values_are_looked_for_at_once() {
         ("id = 7 AND a IN (1, 7)", 1, 1),
     ] {
         let (before, scans) = (held.looks(), held.scans());
-        let rows = asked.sql(&format!(
+        let ids = asked.sql(&format!(
             "SELECT id FROM fast WHERE {condition} ORDER BY id"
         ));
-        let told = (rows.len(), held.looks() - before, held.scans() - scans);
+        let told = (ids.len(), held.looks() - before, held.scans() - scans);
         // It is asked in one place, and then where the rows are.
         assert_eq!(told, (found, looks * 2, 0), "{condition}");
     }

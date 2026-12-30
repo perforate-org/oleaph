@@ -3,6 +3,7 @@
 use leaph_gql::ast::CmpOp;
 
 use super::expr::Expr;
+use crate::catalog::index::contents::Test;
 use crate::catalog::index::readable::Readable;
 
 /// A look into an index, for what has such values there in one of some ways. It
@@ -22,6 +23,19 @@ pub(crate) struct Way {
     pub alike: Vec<Alike>,
     /// What the value under the next one stands so to: `value op expr`.
     pub by: Vec<(CmpOp, Expr)>,
+    /// What is in the values of an index of contents, which has nothing else to go by.
+    pub holding: Vec<Holding>,
+}
+
+/// What is asked of a value of which an index has the contents.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Holding {
+    /// Which of those that the index goes by the value is under.
+    pub part: u8,
+    /// What it is asked for.
+    pub test: Test,
+    /// And with what.
+    pub with: Expr,
 }
 
 /// What a value is to be equal to.
@@ -58,6 +72,9 @@ impl Lookup {
         let [way] = self.ways.as_slice() else {
             return None;
         };
+        if !way.holding.is_empty() {
+            return None;
+        }
         let alike = way.alike.iter().map(Alike::this);
         Some(Reading {
             index: self.index.clone(),
@@ -71,7 +88,8 @@ impl Way {
     fn exprs(&mut self) -> Vec<&mut Expr> {
         let by = self.by.iter_mut().map(|(_, value)| value);
         let alike = self.alike.iter_mut().flat_map(Alike::exprs);
-        alike.chain(by).collect()
+        let holding = self.holding.iter_mut().map(|holding| &mut holding.with);
+        alike.chain(by).chain(holding).collect()
     }
 }
 
@@ -114,6 +132,7 @@ impl From<&Reading> for Lookup {
         let way = Way {
             alike: reading.alike.iter().cloned().map(Alike::This).collect(),
             by: reading.by.clone(),
+            holding: Vec::new(),
         };
         Self {
             index: reading.index.clone(),

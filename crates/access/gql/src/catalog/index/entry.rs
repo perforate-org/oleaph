@@ -35,6 +35,9 @@
 //! each vertex has a run of entries for each, which the shard holds that holds
 //! the vertex: whatever is asked of one is one look at one shard.
 //!
+//! An index of [contents](super::Finds::Contents) has one for each [`Term`] of what
+//! something has, the 8 bytes of which are the `value`, as many have the same.
+//!
 //! Those of [words](super::Finds::Words) say only which vertices have a text
 //! there. Each replica of a shard makes of the texts what a search needs, by
 //! itself and a little later: how that is laid out is nothing that all of them
@@ -53,6 +56,7 @@ use oleaph_data::{
 };
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
+use super::contents::Term;
 use super::part::Unordered;
 use super::{Beside, Carriers, End, IndexId, Sharing};
 use crate::catalog::layout::{Numbered, node_of};
@@ -130,6 +134,15 @@ impl Place {
         let values = values.map(|value| value.map_or_else(|| NULL.to_vec(), cut));
         let value = values.collect::<Vec<_>>().concat();
         Ok(Some(Self { id, value, layout }))
+    }
+
+    /// That of `term`, in an index of contents whose number is `id`.
+    pub(super) fn of_term(id: IndexId, term: Term) -> Self {
+        Self {
+            id,
+            value: term.bytes().to_vec(),
+            layout: Layout::Whole(Sharing::Many),
+        }
     }
 
     /// That of a text, in an index of words whose number is `id`: `None` where
@@ -333,6 +346,11 @@ impl Shelf {
             begun.extend(cut(value_to_index_key_bytes(value).ok()??));
         }
         Some(Self(begun))
+    }
+
+    /// Where those lie that have `term`, in an index of contents.
+    pub(crate) fn of_term(&self, term: Term) -> Option<Stretch> {
+        beginning(&self.key(&term.bytes()))
     }
 
     /// What the entry at `key`, which keeps `kept` and is of the edges of a
@@ -1202,7 +1220,8 @@ mod tests {
             let entry = |between, number, has: Option<i64>| {
                 let kept = has.map(|has| record(&Value::Int64(has)));
                 let kept = kept.unwrap_or_default();
-                let place = building.place(Seen::Edge(label, &kept), &Nothing).unwrap();
+                let places = building.places(Seen::Edge(label, &kept), &Nothing);
+                let place = places.unwrap().pop();
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
                 let edges = [Form::Numbered, Form::Packed].map(|form| edge(form, between, number));

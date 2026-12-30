@@ -2,6 +2,7 @@
 //! all that there are.
 
 mod closing;
+mod gathered;
 pub(super) mod near;
 pub(super) mod paged;
 pub(super) mod scored;
@@ -17,6 +18,7 @@ use lara_graph::NodeLabel;
 use oleaph_graph::GlobalVertexId;
 
 pub(super) use self::closing::MOST_FOR_EACH;
+use self::gathered::{Every, Gathered};
 use self::walk::by_edge;
 use self::wanted::Wanted;
 pub(super) use self::wanted::values;
@@ -37,11 +39,14 @@ type Entry = (Vec<u8>, Vec<u8>);
 type Entries = [Entry];
 
 /// Where what a row wants is looked for.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Where {
     /// Nowhere: nothing compares with a NULL.
     Nowhere,
     /// Among the entries of an index in some stretches, ascending and apart.
     There(Vec<Stretch>),
+    /// Among those that are in every set of one of these.
+    Within(Vec<Every>),
     /// Among all that there is.
     Everywhere,
 }
@@ -54,19 +59,37 @@ impl Where {
         let Some(each) = each.collect::<Option<Vec<_>>>() else {
             return Self::Everywhere;
         };
-        let stretches = Stretch::apart(each.concat());
-        if stretches.is_empty() {
+        // Nothing is in a set of none.
+        let each = each
+            .into_iter()
+            .filter(|every| !every.iter().any(Vec::is_empty));
+        let (whole, every): (Vec<_>, Vec<_>) = each.partition(|every| every.len() == 1);
+        let stretches = Stretch::apart(whole.into_iter().flatten().flatten().collect());
+        if every.is_empty() && stretches.is_empty() {
             Self::Nowhere
-        } else {
+        } else if every.is_empty() {
             Self::There(stretches)
+        } else {
+            let one = (!stretches.is_empty()).then(|| vec![stretches]);
+            Self::Within(every.into_iter().chain(one).collect())
         }
     }
-}
 
-/// The entries in `stretches`, of those that are `held`.
-fn within<'e>(stretches: &[Stretch], held: &BTreeMap<&Stretch, &'e Entries>) -> Vec<&'e Entries> {
-    let entries = stretches.iter().filter_map(|one| held.get(one));
-    entries.copied().collect()
+    /// The stretches of which all is read.
+    fn whole(&self) -> &[Stretch] {
+        match self {
+            Self::There(stretches) => stretches,
+            Self::Nowhere | Self::Within(_) | Self::Everywhere => &[],
+        }
+    }
+
+    /// Those of which something is, that is in each of several sets.
+    fn every(&self) -> &[Every] {
+        match self {
+            Self::Within(all) => all,
+            Self::Nowhere | Self::There(_) | Self::Everywhere => &[],
+        }
+    }
 }
 
 /// Where the entries of `lookup` lie for each of `rows`, on the shelf that `shelf`
@@ -94,8 +117,8 @@ async fn places<G: Graph>(
 struct Told<T> {
     /// Where each row's is.
     wanted: Vec<Where>,
-    /// What there is in the stretches of a row.
-    found: BTreeMap<Vec<Stretch>, Vec<T>>,
+    /// What there is where a row's is.
+    found: BTreeMap<Where, Vec<T>>,
 }
 
 impl<T> Told<T> {
@@ -108,27 +131,27 @@ impl<T> Told<T> {
         read: impl Fn(&Facts, &[&Entries]) -> Vec<T>,
     ) -> Result<Self, Broken<G::Error>> {
         let mut wanted = places(known, lookup, rows, |_| lookup.index.shelf(None)).await?;
-        let all = wanted.iter().filter_map(|wanted| match wanted {
-            Where::There(stretches) => Some(stretches),
-            Where::Nowhere | Where::Everywhere => None,
-        });
-        let all: BTreeSet<_> = all.cloned().collect();
-        let stretches: BTreeSet<_> = all.iter().flatten().cloned().collect();
-        let stretches: Vec<_> = stretches.into_iter().collect();
-        let mut found = BTreeMap::new();
-        if !stretches.is_empty() {
-            let (graph, _) = known.parts();
-            let listing = graph.listing(&stretches).await.map_err(Broken::Unread)?;
-            if known.facts_mut().trusts(&lookup.index, listing.mark) {
-                let entries = listing.entries.iter().map(Vec::as_slice);
-                let held = stretches.iter().zip(entries).collect();
-                let its = |some: &Vec<_>| read(known.facts(), &within(some, &held));
-                found.extend(all.into_iter().map(|some| (some.clone(), its(&some))));
-            } else {
-                // The graph says that it is not to go by, or no more.
-                wanted.fill_with(|| Where::Everywhere);
-            }
+        let all: BTreeSet<_> = wanted.iter().cloned().collect();
+        let (graph, _) = known.parts();
+        let gathered = {
+            let whole = all.iter().flat_map(Where::whole).cloned();
+            let every: Vec<_> = all.iter().flat_map(Where::every).collect();
+            Gathered::of(graph, whole.collect(), &every).await
+        };
+        let (mark, gathered) = gathered.map_err(Broken::Unread)?;
+        if mark.is_some_and(|mark| !known.facts_mut().trusts(&lookup.index, mark)) {
+            // The graph says that it is not to go by, or no more.
+            wanted.fill_with(|| Where::Everywhere);
+            return Ok(Self {
+                wanted,
+                found: BTreeMap::new(),
+            });
         }
+        let facts = known.facts();
+        let its =
+            |at: &Where| gathered.at((at.whole(), at.every()), |entries| read(facts, entries));
+        let found = all.iter().map(|place| (place.clone(), its(place)));
+        let found = found.collect();
         Ok(Self { wanted, found })
     }
 
@@ -138,8 +161,8 @@ impl<T> Told<T> {
         self.wanted.iter().map(|wanted| match wanted {
             Where::Nowhere => Some(&[][..]),
             Where::Everywhere => None,
-            Where::There(stretches) => {
-                let found = self.found.get(stretches);
+            Where::There(_) | Where::Within(_) => {
+                let found = self.found.get(wanted);
                 Some(found.map_or(&[][..], Vec::as_slice))
             }
         })

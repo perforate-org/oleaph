@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    By, Carriers, Catalog, Column, Definition, Direction, End, Finds, Name, Nulls, Parsed, Phase,
-    Query, Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
+    By, Carriers, Catalog, Column, Contents, Definition, Direction, End, Finds, Name, Nulls,
+    Parsed, Phase, Query, Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Standing, Told};
 
@@ -275,6 +275,42 @@ fn an_index_is_told_with_what_it_includes() {
         let told = format!(
             "CREATE {unique}INDEX words ON public.person USING {by_what} (name) INCLUDE \
              (height){nulls} | {by_what} | {is_unique} | 1 | 2 | {{1,2}}"
+        );
+        assert_eq!(rows(&client, text), [told]);
+    }
+}
+
+#[test]
+fn an_index_of_contents_is_told_with_its_classes() {
+    let (declared, note) = unindexed(
+        &Catalog::default(),
+        "CREATE TABLE note (id int, tags text[], doc jsonb)",
+    );
+    let of = [1, 2].map(|nth| declared.table(note).unwrap().columns()[nth].property());
+    let by: By = By::new(of.map(Sorted::from)).unwrap();
+    let text = "SELECT pg_get_indexdef(i.indexrelid), a.amname, string_agg(o.opcname, ',' ORDER BY k.nth), \
+                string_agg(o.opckeytype::text, ',' ORDER BY k.nth), bool_and(o.opcdefault) \
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam \
+                CROSS JOIN unnest(i.indclass) WITH ORDINALITY k (class, nth) \
+                JOIN pg_opclass o ON o.oid = k.class AND o.opcmethod = a.oid \
+                GROUP BY i.indexrelid, a.amname";
+    for (contents, class, said, keeps, is_usual) in [
+        (Contents::Keyed, "jsonb_ops", "", 25, true),
+        (
+            Contents::Valued,
+            "jsonb_path_ops",
+            " jsonb_path_ops",
+            23,
+            false,
+        ),
+    ] {
+        let finds = Finds::Contents(contents);
+        let called = Name::new("had").unwrap();
+        let index = declared.index(&called, (note.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let told = format!(
+            "CREATE INDEX had ON public.note USING gin (tags, doc{said}) | gin | \
+             array_ops,{class} | 2283,{keeps} | {is_usual}"
         );
         assert_eq!(rows(&client, text), [told]);
     }

@@ -4,7 +4,7 @@ use oleaph_graph::GlobalVertexId;
 
 use super::entry::Shelf;
 use super::part::Part;
-use super::{Index, IndexId, Sharing, Sought};
+use super::{Finds, Index, IndexId, Sharing, Sought};
 use crate::catalog::by::By;
 use crate::catalog::layout::Numbered;
 use crate::catalog::mark::Mark;
@@ -63,6 +63,11 @@ impl Readable {
     /// What it is called; `None` where the graph has none such, but only someone.
     pub(crate) fn name(&self) -> Option<&Name> {
         (self.sought() != Sought::Seen).then(|| self.index.name())
+    }
+
+    /// What it finds what it is of by.
+    pub(crate) const fn finds(&self) -> Finds {
+        self.index.finds()
     }
 
     /// How many may have one value.

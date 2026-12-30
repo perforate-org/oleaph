@@ -41,8 +41,8 @@ use crate::run::facts::changed::is_new;
 use crate::run::facts::{Facts, number};
 use crate::run::fault::Fault;
 use crate::run::graph::{
-    Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf, Scored,
-    Scoring, counted,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
+    RecordOf, Scored, Scoring, counted,
 };
 use crate::spread::apart::Apart;
 
@@ -1197,6 +1197,23 @@ impl<G: Graph> Graph for Viewed<'_, G> {
             mark: self.names.unknown(),
             entries: vec![Vec::new(); stretches.len()],
         })
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, G::Error> {
+        let stretches = beginnings.iter().map(|one| one.stretch.clone());
+        let stretches: Vec<_> = stretches.collect();
+        let indexes = self.names.indexes(&stretches);
+        let is_open = indexes.is_some_and(|indexes| {
+            let is_open = |(index, made): &(&Index, Option<Made<'_>>)| {
+                made.is_none() && index.secret().is_none()
+            };
+            indexes.iter().all(is_open)
+        });
+        if is_open {
+            return self.graph.beginnings(beginnings).await;
+        }
+        // Fewer are seen than there are, which is not to tell that these are all.
+        self.listing(&stretches).await
     }
 
     async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, G::Error> {

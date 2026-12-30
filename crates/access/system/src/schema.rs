@@ -39,6 +39,8 @@ pub(crate) enum Method {
     Btree,
     /// The words of texts.
     Words,
+    /// What is in arrays and documents.
+    Gin,
 }
 
 impl Method {
@@ -47,6 +49,7 @@ impl Method {
         Oid::new(match self {
             Self::Heap => 2,
             Self::Btree => 403,
+            Self::Gin => 2742,
             // PostgreSQL has none: the last number that it keeps for itself.
             Self::Words => 16_383,
         })
@@ -58,6 +61,7 @@ impl Method {
             Self::Heap => "heap",
             Self::Btree => "btree",
             Self::Words => "bm25",
+            Self::Gin => "gin",
         }
     }
 }

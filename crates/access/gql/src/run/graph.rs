@@ -217,6 +217,24 @@ pub struct Listing {
     pub entries: Vec<Vec<(Vec<u8>, Vec<u8>)>>,
 }
 
+/// The first entries that there are in a stretch of an index.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "it says all that tells it")]
+pub struct Beginning {
+    /// Where they lie.
+    pub stretch: Stretch,
+    /// How many are wanted at most.
+    pub most: u32,
+}
+
+impl Beginning {
+    /// Whether these are all that there are, where so many were `found`. Whoever was
+    /// asked may have told of more than were wanted: of all.
+    pub(crate) fn has_all(&self, found: usize) -> bool {
+        u32::try_from(found) != Ok(self.most)
+    }
+}
+
 /// A page of the entries that an index has beside the vertices of a
 /// partition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,6 +463,18 @@ pub trait Graph: Sync {
         &self,
         stretches: &[Stretch],
     ) -> impl Future<Output = Result<Listing, Self::Error>> + Send;
+
+    /// The first entries that it has in each of `beginnings`, in their order: all of
+    /// them, or so many as are wanted.
+    fn beginnings(
+        &self,
+        beginnings: &[Beginning],
+    ) -> impl Future<Output = Result<Listing, Self::Error>> + Send {
+        async move {
+            let stretches = beginnings.iter().map(|one| one.stretch.clone());
+            self.listing(&stretches.collect::<Vec<_>>()).await
+        }
+    }
 
     /// What it has where each of `pages` is, in their order.
     fn paged(&self, pages: &[Page])

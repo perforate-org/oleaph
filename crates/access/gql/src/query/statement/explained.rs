@@ -562,7 +562,11 @@ impl Telltale<'_> {
                 let by = way.by.iter();
                 by.map(move |(op, value)| format!("({part} {op} {})", self.0.expr(value)))
             });
-            let all: Vec<_> = alike.chain(next).collect();
+            let holding = way.holding.iter().filter_map(|holding| {
+                let of = parts.get(usize::from(holding.part))?;
+                Some(holding.test.says(of, &self.0.expr(&holding.with)))
+            });
+            let all: Vec<_> = alike.chain(next).chain(holding).collect();
             between(&all, " AND ")
         });
         let ways = between(&ways.collect::<Vec<_>>(), " OR ");

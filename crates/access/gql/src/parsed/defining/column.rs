@@ -292,6 +292,18 @@ pub(super) fn has_documents(kind: &ValueType) -> bool {
     *kind == ValueType::Json
 }
 
+/// Whether something is in values of `kind` that an index can tell of: they are documents,
+/// or arrays of what is none.
+pub(super) fn has_contents(kind: &ValueType) -> bool {
+    if let ValueType::NotNull(inner) = kind {
+        return has_contents(inner);
+    }
+    if let ValueType::List { element_type, .. } = kind {
+        return !has_documents(element_type);
+    }
+    *kind == ValueType::Json
+}
+
 /// Whether values of `kind` are texts, which have words.
 pub(super) fn is_text(kind: &ValueType) -> bool {
     if let ValueType::NotNull(inner) = kind {

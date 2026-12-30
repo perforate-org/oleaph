@@ -335,7 +335,11 @@ impl Look {
             label,
             Lookup {
                 index,
-                ways: vec![looking::Way { alike, by }],
+                ways: vec![looking::Way {
+                    alike,
+                    by,
+                    holding: Vec::new(),
+                }],
             },
             Untold::Everywhere,
         );

@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Allowed, Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged,
-    Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Told, Uuid, Uuids,
-    View, Viewed,
+    Allowed, Apart, Beginning, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page,
+    Paged, Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Told, Uuid,
+    Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 
@@ -99,6 +99,10 @@ impl Graph for Gathered<'_> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
         self.held.listing(stretches).await
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Infallible> {
+        self.held.beginnings(beginnings).await
     }
 
     async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Infallible> {

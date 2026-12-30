@@ -6,6 +6,7 @@ use leaph_gql::Value;
 use leaph_gql::ast::{
     AggregateFunc, ListQuantifier, StringPredicateKind, TruthValue, WindowFunction,
 };
+use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::PostgresFunction;
 use leaph_sql::type_name;
 
@@ -226,7 +227,10 @@ impl<'c> Wording<'c> {
                 format!("({} IN ({}))", self.expr(of), self.list(list))
             }
             (Function::List, all) => format!("ARRAY[{}]", self.list(all)),
-            (function, args) => format!("{}({})", called(&function), self.list(args)),
+            (function, args) => {
+                let call = || format!("{}({})", called(&function), self.list(args));
+                operator(function).map_or_else(call, |operator| self.between(args, operator))
+            }
         }
     }
 
@@ -306,6 +310,26 @@ impl<'c> Wording<'c> {
         let of = self.list(of.into_iter().map(|expr| &*expr));
         format!("{}({of}) OVER (…)", called(&made.function))
     }
+}
+
+/// How SQL writes a `function` of what is in documents and arrays, between these.
+fn operator(function: Function) -> Option<&'static str> {
+    let all = [
+        (Function::Json(JsonFunction::Get), "->"),
+        (Function::Json(JsonFunction::GetText), "->>"),
+        (Function::Json(JsonFunction::Extract), "#>"),
+        (Function::Json(JsonFunction::ExtractText), "#>>"),
+        (Function::Json(JsonFunction::Contains), "@>"),
+        (Function::Json(JsonFunction::Contained), "<@"),
+        (Function::Json(JsonFunction::Exists), "?"),
+        (Function::Json(JsonFunction::ExistsAny), "?|"),
+        (Function::Json(JsonFunction::ExistsAll), "?&"),
+        (Function::Postgres(PostgresFunction::Contains), "@>"),
+        (Function::Postgres(PostgresFunction::Contained), "<@"),
+        (Function::Postgres(PostgresFunction::Overlap), "&&"),
+    ];
+    let found = all.into_iter().find(|(one, _)| *one == function);
+    found.map(|(_, operator)| operator)
 }
 
 /// What asks whether a text is like another in that way.

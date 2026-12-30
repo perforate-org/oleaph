@@ -933,8 +933,9 @@ mod tests {
             let record = Record::of([(property, value)]).unwrap();
             let building = indexes.building(id).unwrap().unwrap();
             building
-                .place(Seen::Node(&[label], &record), &Reckoner::default())
+                .places(Seen::Node(&[label], &record), &Reckoner::default())
                 .unwrap()
+                .pop()
                 .unwrap()
         };
         let [one, other] = vertices;

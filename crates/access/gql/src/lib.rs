@@ -32,7 +32,8 @@ pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Doubled, Place, Seen, Sought, Stretch, Upkeep};
 pub use catalog::index::part::{Extent as IndexExtent, Part as IndexPart, Unordered};
 pub use catalog::index::{
-    Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, Contents, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing,
+    Unindexed,
 };
 pub use catalog::layout::Unlaid;
 pub use catalog::layout::{Bond, Numbered};
@@ -115,8 +116,8 @@ pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten,
 pub use run::facts::claims::Claimed;
 pub use run::fault::Fault;
 pub use run::graph::{
-    Among, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf,
-    Scored, Scoring, Untellable,
+    Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
+    RecordOf, Scored, Scoring, Untellable,
 };
 pub use spread::Parted;
 pub use spread::apart::Apart;

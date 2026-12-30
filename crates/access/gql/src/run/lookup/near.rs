@@ -66,7 +66,8 @@ pub(in crate::run) async fn near<G: Graph>(
         let stretches = match place {
             Where::Nowhere => continue,
             Where::There(stretches) => stretches,
-            Where::Everywhere => {
+            // No index beside a vertex has contents.
+            Where::Within(_) | Where::Everywhere => {
                 others.push(row.clone());
                 continue;
             }
