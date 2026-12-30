@@ -47,10 +47,17 @@ decides. If the committee changed meanwhile, the member follows it to the new on
 
 | Line | Meaning |
 | --- | --- |
-| `keys files` | This node keeps the shard's keys in files, with what changed lately in memory. For shards that do not fit in memory; reads that go to a file are slower. Members may differ, and may change it when they restart. |
+| `keys files` | This node keeps the shard's keys in files from the start, with what changed lately in memory, instead of waiting until [memory](#memory) runs short. Members may differ, and may change it when they restart. |
 | `archive <days>` | A node that would keep its [archive](backup.md) longer than this does not start. Deleted data is then gone from the archives after that time and up to one more day. Each node checks only itself, and nothing cleans up after nodes that left or stopped archiving. |
 | `controller <principal>` | Who may install [apps](apps.md). |
 | `writer <principal>` | Once there is such a line, only the principals these lines name may write. |
+
+### Memory
+
+`bft` shards share the node's [limit for keys in memory](cluster.md#memory) with its `cft` shards.
+Past it, a shard writes keys into files under `<dir>`, and keeps in memory those that were written
+lately. The limit counts their hashes too. Members may differ: where a node keeps its keys changes
+no hash and no proof.
 
 ### Network buffers
 

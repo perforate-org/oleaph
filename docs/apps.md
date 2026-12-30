@@ -669,9 +669,9 @@ A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the 
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
 stops, and none of its writes apply.
 
-Reads that span shards, and reads of a `cft` shard that keeps its keys in pages, have the fuel of
-writes. A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for
-the next height. There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB.
+Reads that span shards have the fuel of writes. A `bft` shard burns at most 1 billion a height on
+calls that may write; the rest wait for the next height. There `fuel` goes up to 1 billion, and the
+body of a request up to 3 MiB.
 
 ## Call an app over HTTP
 
