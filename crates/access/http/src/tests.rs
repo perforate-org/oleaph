@@ -16,6 +16,7 @@ use oleaph_query::json::Request as Query;
 use oleaph_query::{
     Answer, Broken, Fault, Refused, ResultColumn, Unanswered, Unfit, Ungranted, Value,
 };
+use oleaph_rates::Rules;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Access, AppName, Bodies, Call, Candidate, Delivery, Edition, Face, Incoming, Interpreted,
@@ -44,6 +45,9 @@ struct Echo {
     /// The app some people get another version of, and that, once a test
     /// says.
     candidate: std::sync::OnceLock<(AppName, Candidate)>,
+    /// How often each may ask the apps, and that version, once a test says.
+    limits: std::sync::OnceLock<Rules>,
+    of_candidate: std::sync::OnceLock<Rules>,
 }
 
 impl Echo {
@@ -197,11 +201,18 @@ impl Apps for Echo {
         let handles = shown
             .edition()
             .is_some_and(|edition| given == Some(edition));
-        if handles || [&site(), &socket::chat()].contains(&shown.app()) {
+        let limits = if handles {
+            &self.of_candidate
+        } else {
+            &self.limits
+        };
+        let limits = limits.get().cloned().unwrap_or_default();
+        let faced = if handles || [&site(), &socket::chat()].contains(&shown.app()) {
             Faced::new(Face::Handler, Bodies::new(3, 1).unwrap())
         } else {
             Faced::new(Face::Procedures, Bodies::DEFAULT)
-        }
+        };
+        faced.limited(limits)
     }
 
     async fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
@@ -967,6 +978,7 @@ async fn that_a_signature_does_not_hold_goes_on_record() {
 
 mod domains;
 mod hosted;
+mod limited;
 mod numbered;
 mod objects;
 mod proven;

@@ -5,7 +5,7 @@
 //! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
-//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--bft-memory <MiB>] [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
+//! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
 //! oleaph search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>]
 //! oleaph archive <archive> [--archive-keys <file>] [--archive-seal <file>]
 //! oleaph seal <file>
@@ -189,7 +189,7 @@
 //!
 //! A node splits a shard it leads once the shard's state takes more than
 //! `--split-above` bytes, [`Ceiling::DEFAULT`] unless given, or, for a
-//! shard that keeps its keys in pages, `--split-above-in-pages` bytes,
+//! shard with keys its operator moved to pages, `--split-above-in-pages` bytes,
 //! [`Ceiling::PAGED`] unless given. While its replica leads the meta
 //! shard, it also has a shard busier than `--split-busier` writes or reads
 //! a second over ten seconds, [`Heat::DEFAULT`] unless given, split where
@@ -349,9 +349,9 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
-//! `--bft-memory` says how many MiB of memory the keys of the BFT shards of
-//! this node may take together: past that, the shard that takes the most
-//! writes some into files, those that changed lately last. Unless given,
+//! `--memory` says how many MiB of memory the keys of the shards of this node
+//! may take together: past that, the shard that takes the most keeps some on
+//! disk alone, those that were read or written lately last. Unless given,
 //! half the memory the node may use.
 //!
 //! `--lost-after` says how many seconds a node of a cluster of more than
@@ -895,7 +895,8 @@ pub struct Settings {
     peers: Vec<(NodeId, Peer)>,
     callers: Callers,
     founding: usize,
-    seated: Seated,
+    /// The files of the charters of the BFT shards it is seated at.
+    charters: Vec<PathBuf>,
     trusted: Vec<PathBuf>,
     ceilings: Ceilings,
     upkeep: Upkeep,
@@ -994,34 +995,6 @@ impl Callers {
             }
             "--proxies" => {
                 self.proxies = read("--proxies", &value("--proxies")?, |text| text.parse().ok())?;
-            }
-            other => return Err(UsageError::Option(other.to_owned())),
-        }
-        Ok(())
-    }
-}
-
-/// The BFT shards a node is seated at.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Seated {
-    /// The files of their charters.
-    charters: Vec<PathBuf>,
-    /// How many bytes of memory their keys may take together, if told.
-    memory: Option<NonZeroU64>,
-}
-
-impl Seated {
-    /// Notes the `value` of `option`, `--bft` or `--bft-memory`.
-    fn note(
-        &mut self,
-        option: &str,
-        value: impl FnOnce(&'static str) -> Result<String, UsageError>,
-    ) -> Result<(), UsageError> {
-        match option {
-            "--bft" => self.charters.push(PathBuf::from(value("--bft")?)),
-            "--bft-memory" => {
-                let memory = value("--bft-memory")?;
-                self.memory = Some(read("--bft-memory", &memory, mib)?);
             }
             other => return Err(UsageError::Option(other.to_owned())),
         }
@@ -1154,7 +1127,7 @@ impl Settings {
     /// The charters of the BFT shards it holds a replica of.
     #[must_use]
     pub fn charters(&self) -> &[PathBuf] {
-        &self.seated.charters
+        &self.charters
     }
 
     /// How large a shard it leads grows before it splits it.
@@ -1221,13 +1194,6 @@ impl Settings {
     #[must_use]
     pub const fn judge(&self) -> Option<&Launch> {
         self.judge.as_ref()
-    }
-
-    /// How many bytes of memory the keys of its BFT shards may take
-    /// together, if it is told.
-    #[must_use]
-    pub const fn bft_memory(&self) -> Option<NonZeroU64> {
-        self.seated.memory
     }
 
     /// When it moves replicas, and takes them in.
@@ -1393,7 +1359,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
     let mut peers = Vec::new();
     let mut callers = Callers::default();
     let mut founding = 0;
-    let mut seated = Seated::default();
+    let mut charters = Vec::new();
     let mut trusted = Vec::new();
     let mut ceilings = Ceilings::DEFAULT;
     let mut shown = Shown::default();
@@ -1420,12 +1386,12 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
                 callers.note(&arg, value)?;
             }
             "--founding" => founding = read("--founding", &value("--founding")?, count)?,
-            "--bft" | "--bft-memory" => seated.note(&arg, value)?,
+            "--bft" => charters.push(PathBuf::from(value("--bft")?)),
             "--charter" => trusted.push(PathBuf::from(value("--charter")?)),
             "--split-above" | "--split-above-in-pages" | "--split-busier" => {
                 ceilings.note(&arg, value)?;
             }
-            "--lost-after" | "--keep-free" => upkeep.note(&arg, value)?,
+            "--lost-after" | "--keep-free" | "--memory" => upkeep.note(&arg, value)?,
             "--metrics" | "--console" => shown.note(&arg, value)?,
             "--redis" | "--redis-cluster" | "--redis-db" => databases.note(&arg, value)?,
             option if option.starts_with("--http") => http.note(option, value)?,
@@ -1460,7 +1426,7 @@ fn run(mut args: impl Iterator<Item = String>) -> Result<Settings, UsageError> {
         peers,
         callers,
         founding,
-        seated,
+        charters,
         trusted,
         ceilings,
         upkeep,

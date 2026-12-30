@@ -32,7 +32,7 @@ use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
-use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Span, Spans, WriteBatch};
+use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -613,15 +613,21 @@ impl<C: Config> Replica<C> {
     }
 
     /// Moves this replica's keys a step towards keeping the keys of the
-    /// spans `paged` in pages and the rest in memory: call it again while
-    /// it says [`Restrata::Going`].
+    /// spans `paged` in pages alone and of the rest as many in memory as
+    /// `room` holds: call it again while it says [`Restrata::Going`]. Where
+    /// it says [`Restrata::Unsettled`], it has begun to write an image of
+    /// its state, and settles once that is done.
     ///
     /// # Errors
     ///
     /// When the replica's pages cannot be made, or its keys cannot be
     /// read or kept.
-    pub fn restrata(&self, paged: &Spans) -> Result<Restrata> {
-        self.machine.restrata(paged)
+    pub fn restrata(&self, paged: &Spans, room: Room) -> Result<Restrata> {
+        let restrata = self.machine.restrata((paged, room))?;
+        if restrata == Restrata::Unsettled {
+            self.handle.renew();
+        }
+        Ok(restrata)
     }
 
     /// Makes this replica sync its log as `flush` says from now on: after
@@ -1146,11 +1152,7 @@ impl<C: Config> Replicated for Replica<C> {
     ) -> oleaph_consensus::Result<R> {
         self.readable().await?;
         let copy = self.machine.read(ShardStateOn::share);
-        let machine = self.machine.clone();
-        let work = move || match copy {
-            Some(copy) => read(Reading::from(&copy).copied()),
-            None => machine.read(|state| read(Reading::from(state))),
-        };
+        let work = move || read(Reading::from(&copy).copied());
         match C::DRIVE {
             Drive::Runtime => Ok(work()),
             Drive::Threads => aside(work)

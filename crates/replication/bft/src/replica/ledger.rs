@@ -1,5 +1,6 @@
 //! The shard state the decided blocks make.
 
+use oleaph_allowance::{Share, Standing};
 use oleaph_storage::Sure as _;
 use std::collections::BTreeSet;
 use std::io;
@@ -23,7 +24,6 @@ use oleaph_storage::{
     Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
 };
 
-pub use self::allowance::{Allowance, KeysIn, Share, Slack};
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
 pub use self::parted::Parted;
@@ -33,6 +33,7 @@ pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 use self::runs::Received;
 pub use self::settled::Settled;
+pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -61,7 +62,6 @@ use crate::rejection::{Fault, Rejection, Undone};
 use crate::view::Epoch;
 use crate::view::Time;
 
-mod allowance;
 mod brought;
 mod course;
 mod group;
@@ -71,6 +71,7 @@ mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
+mod slack;
 mod timers;
 
 /// About how many bytes a key in memory takes beside what
@@ -816,7 +817,8 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
-        let is_due = self.share.owes(self.in_memory()) || self.is_slack()?;
+        let is_due =
+            matches!(self.share.note(self.in_memory()), Standing::Owes(_)) || self.is_slack()?;
         Ok(is_due.then(|| self.state.gathering()).flatten())
     }
 

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use futures_channel::oneshot;
 use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
+use oleaph_allowance::Allowance;
 use oleaph_codec::Reader;
 use oleaph_consensus::{
     Duty, Error, NodeId, Peer, Replicated as _, Result, Route, Transaction as _,
@@ -50,9 +51,8 @@ use crate::order::{Asked, Forgery, Order, SignedBatch, SignedIngress};
 use crate::order::{Division, Reshaping};
 use crate::rejection::Rejection;
 use crate::replica::{
-    Allowance, Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed,
-    Granted, Keys, Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms,
-    Unlisted,
+    Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed, Granted, Keys,
+    Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms, Unlisted,
 };
 use crate::view::Pace;
 use crate::view::{Epoch, Time};

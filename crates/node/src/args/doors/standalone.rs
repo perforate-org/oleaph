@@ -14,9 +14,7 @@ use oleaph_shard::Ceiling;
 use crate::args::upkeep::Upkeep;
 
 use crate::args::archival::key::create;
-use crate::args::{
-    Callers, Ceilings, Heat, Seated, Settings, Shown, Start, UsageError, addr, model, read,
-};
+use crate::args::{Callers, Ceilings, Heat, Settings, Shown, Start, UsageError, addr, model, read};
 
 /// Where it answers unless told.
 const LISTEN: SocketAddr = SocketAddr::new(std::net::IpAddr::V4(Ipv4Addr::LOCALHOST), 7700);
@@ -119,7 +117,7 @@ pub(in crate::args) fn search(
         peers: Vec::new(),
         callers: Callers::default(),
         founding: 0,
-        seated: Seated::default(),
+        charters: Vec::new(),
         trusted: Vec::new(),
         upkeep: Upkeep::DEFAULT,
         // Shards score what they find each by its own statistics, and no

@@ -22,7 +22,6 @@
 //! space removes them.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::mem;
@@ -30,6 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format, put_bytes};
+use oleaph_cow::Sharing;
 use oleaph_wal::disk;
 
 use crate::cache::{Cache, DEFAULT_PAGES};
@@ -47,8 +47,18 @@ const STAGED: u8 = 1;
 /// What the temporary files of a write start with.
 const TEMPORARY: &str = ".tmp-";
 
-/// Pages changed in memory since the last freeze, by number.
-type Delta = BTreeMap<PageId, Box<Bytes>>;
+/// Pages changed in memory since the last freeze, by number: a copy of
+/// the space shares them.
+type Delta = Sharing<PageId, Box<Bytes>>;
+
+/// Whether a space is the one its directory is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Standing {
+    /// It is: it takes its checkpoints there.
+    Own,
+    /// It is a copy, and takes none.
+    Copy,
+}
 
 /// Page `id` as `base` and `overlays` over it hold it.
 fn read_files<'a>(
@@ -128,6 +138,7 @@ impl Checkpoint {
 #[derive(Debug)]
 pub struct Pages {
     dir: PathBuf,
+    standing: Standing,
     base: Option<Arc<Numbered<Base>>>,
     /// Oldest first.
     overlays: Vec<Arc<Numbered<Overlay>>>,
@@ -175,10 +186,11 @@ impl Pages {
             .collect::<Result<_, _>>()?;
         Ok(Self {
             dir: dir.to_path_buf(),
+            standing: Standing::Own,
             base,
             overlays,
             frozen: None,
-            delta: Delta::new(),
+            delta: Delta::default(),
             next: listed.last_number().saturating_add(1),
             checkpoint: listed.checkpoint,
             prior: listed.prior,
@@ -288,9 +300,9 @@ impl Pages {
     ///
     /// When the page is not in memory yet and cannot be read.
     pub fn write(&mut self, id: PageId) -> Result<&mut Bytes, PagesError> {
-        if !self.delta.contains_key(&id) {
+        if self.delta.get(&id).is_none() {
             let page = Box::new(self.read(id)?.into_owned());
-            let _new = self.delta.insert(id, page);
+            let _new = self.delta.insert(&id, page);
         }
         self.delta
             .get_mut(&id)
@@ -301,11 +313,7 @@ impl Pages {
     /// One past the highest page written: 0 when none was.
     #[must_use]
     pub fn end(&self) -> u64 {
-        let last = |delta: &Delta| {
-            delta
-                .last_key_value()
-                .map_or(0, |(page, _)| page.get().saturating_add(1))
-        };
+        let last = |delta: &Delta| delta.last().map_or(0, |page| page.get().saturating_add(1));
         let frozen = self.frozen.as_ref().map_or(0, |(_, frozen)| last(frozen));
         let overlays = self.overlays.iter().map(|overlay| overlay.file.end());
         let base = self.base.as_ref().map_or(0, |base| base.file.count());
@@ -366,9 +374,10 @@ impl Pages {
             .as_ref()
             .map(|(_, frozen)| Delta::clone(frozen))
             .unwrap_or_default();
-        delta.extend(self.delta.iter().map(|(id, page)| (*id, page.clone())));
+        delta.extend(self.delta.iter().map(|(id, page)| (id, page.clone())));
         Ok(Self {
             dir,
+            standing: Standing::Own,
             base,
             overlays,
             frozen: None,
@@ -380,12 +389,48 @@ impl Pages {
         })
     }
 
+    /// A copy that reads as this one does now, and goes on apart from it in
+    /// memory alone: it shares what neither changes, at a cost that does not
+    /// grow with the space, and takes no checkpoint. The files it reads stay
+    /// readable after a merge removes them, as long as it is held.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            standing: Standing::Copy,
+            base: self.base.clone(),
+            overlays: self.overlays.clone(),
+            frozen: self.frozen.clone(),
+            delta: self.delta.clone(),
+            checkpoint: self.checkpoint.clone(),
+            prior: self.prior.clone(),
+            next: self.next,
+            cache: Cache::new(DEFAULT_PAGES),
+        }
+    }
+
+    /// Reads as `copy` does, a [copy](Self::share) of it that went on apart,
+    /// and lets go of what it changed itself since: the pages the copy
+    /// changed are then its own, to be checkpointed.
+    ///
+    /// # Errors
+    ///
+    /// [`PagesError::Stale`] when a checkpoint of it was frozen, installed
+    /// or merged since the copy was taken: it then stays as it is.
+    pub fn take_over(&mut self, copy: Self) -> Result<(), PagesError> {
+        if (copy.next, copy.checkpoint.seq) != (self.next, self.checkpoint.seq) {
+            return Err(PagesError::Stale);
+        }
+        self.delta = copy.delta;
+        Ok(())
+    }
+
     /// Sets the pages changed since the last freeze aside, to be written
-    /// as the next checkpoint with `meta`, while writes go on. `None`
-    /// while the last one frozen is not installed yet, or the newest is
+    /// as the next checkpoint with `meta`, while writes go on. `None` in a
+    /// [copy](Pages::share), while the last one frozen is not installed yet, or the newest is
     /// staged and not settled.
     pub fn freeze(&mut self, meta: Vec<u8>) -> Option<Freezing> {
-        if self.frozen.is_some() || self.prior.is_some() {
+        if self.standing == Standing::Copy || self.frozen.is_some() || self.prior.is_some() {
             return None;
         }
         let number = self.take_number();
@@ -457,7 +502,7 @@ impl Pages {
         )?;
         self.overlays = overlays;
         if let Some((_, pages)) = self.frozen.take() {
-            self.cache.forget(pages.keys().copied());
+            self.cache.forget(pages.iter().map(|(page, _)| page));
         }
         self.checkpoint = written.checkpoint;
         self.prior = prior;
@@ -467,11 +512,11 @@ impl Pages {
     /// The next merge of the overlays: into a new base once they hold
     /// half as many pages as it, else the newest few of about one size
     /// into one overlay, so that there are few of them and each page is
-    /// rewritten a few times. `None` while none is due, and in a fork
+    /// rewritten a few times. `None` while none is due, in a copy, in a fork
     /// before its first checkpoint, whose files no list names yet, or
     /// while the newest checkpoint is staged.
     pub fn merging(&mut self) -> Option<Merging> {
-        if self.checkpoint.seq == 0 || self.prior.is_some() {
+        if self.standing == Standing::Copy || self.checkpoint.seq == 0 || self.prior.is_some() {
             return None;
         }
         let base = self.base.as_ref().map_or(0, |base| base.file.count());
@@ -590,8 +635,14 @@ impl Freezing {
     /// When the file cannot be written.
     pub fn write(self) -> Result<Written, PagesError> {
         let path = self.dir.join(overlay_name(self.number));
-        let changed = self.pages.iter().map(|(page, bytes)| (*page, &**bytes));
-        write_file(&self.dir, &path, |file| Overlay::write(file, changed))?;
+        let changed: Vec<(PageId, &Bytes)> = self
+            .pages
+            .iter()
+            .map(|(page, bytes)| (page, &**bytes))
+            .collect();
+        write_file(&self.dir, &path, |file| {
+            Overlay::write(file, changed.iter().copied())
+        })?;
         let file = Overlay::open(&path)?;
         Ok(Written {
             overlay: Arc::new(Numbered {

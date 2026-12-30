@@ -3076,6 +3076,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-allowance"
+version = "0.0.1"
+dependencies = [
+ "parking_lot",
+]
+
+[[package]]
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
@@ -3096,6 +3103,7 @@ dependencies = [
  "lara-graph",
  "lz4_flex",
  "memchr",
+ "oleaph-allowance",
  "oleaph-codec",
  "oleaph-cohort",
  "oleaph-consensus",
@@ -3168,6 +3176,7 @@ dependencies = [
  "oleaph-jobs",
  "oleaph-meta",
  "oleaph-pieces",
+ "oleaph-rates",
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
@@ -3528,6 +3537,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-objects",
  "oleaph-query",
+ "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-web",
@@ -3843,6 +3853,7 @@ dependencies = [
  "lenticel-runner",
  "mimalloc",
  "oleaph-acme",
+ "oleaph-allowance",
  "oleaph-bft",
  "oleaph-charter",
  "oleaph-client",
@@ -3948,6 +3959,7 @@ version = "0.0.1"
 dependencies = [
  "crc32c",
  "oleaph-codec",
+ "oleaph-cow",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4127,6 +4139,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-rates"
+version = "0.0.1"
+dependencies = [
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-resp"
 version = "0.0.1"
 dependencies = [
@@ -4253,6 +4272,7 @@ version = "0.0.1"
 dependencies = [
  "futures-util",
  "lara-graph",
+ "oleaph-allowance",
  "oleaph-bft",
  "oleaph-client",
  "oleaph-codec",
@@ -4293,6 +4313,7 @@ dependencies = [
  "oleaph-logs",
  "oleaph-metrics",
  "oleaph-pages",
+ "oleaph-rates",
  "oleaph-tree",
  "oleaph-wal",
  "parking_lot",
@@ -4385,6 +4406,7 @@ dependencies = [
  "oleaph-grants",
  "oleaph-graph",
  "oleaph-objects",
+ "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
  "rand 0.10.4",
