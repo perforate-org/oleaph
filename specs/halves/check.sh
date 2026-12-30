@@ -47,9 +47,9 @@ if runs simulate; then
 fi
 
 if runs verify; then
-  # A third step takes 9 GB and more than ten minutes: which vertices go to
-  # which half is any set of them.
-  steps_checked=$((depth < 2 ? depth : 2))
-  step "model checking: safety in every run of $steps_checked steps"
-  quint verify --main tiny --invariant safety --max-steps "$steps_checked" --verbosity 1 "$spec"
+  # Which vertices and edges are there is any set of them, which Apalache
+  # takes more memory for than a machine has. TLC looks at each state there
+  # is, a few hundred thousand, and so at runs of any length.
+  step "model checking: safety in every run"
+  quint verify --backend tlc --main tiny --invariant safety --verbosity 1 "$spec"
 fi
