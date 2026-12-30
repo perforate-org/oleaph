@@ -503,6 +503,16 @@ impl Way {
         held
     }
 
+    /// Has `briefing` learn from the graph of `run` what the rows want to know
+    /// that go on elsewhere.
+    async fn brief<E, G>(&self, run: &Run<'_, G>, briefing: &mut Briefing) -> Result<(), E>
+    where
+        E: Error + Send,
+        G: Graph<Error = Apart<E>>,
+    {
+        briefing.hear(run, &self.came).await
+    }
+
     /// Where the rows came to that `steps` have a use for.
     fn finish(self, steps: &[Step]) -> Vec<(Standing, Placed)> {
         let first = self.done.first();
@@ -712,7 +722,7 @@ impl Trail {
             run.hearing(Arc::clone(&self.afar))
         };
         let stage = self.way.go((run(), doubted), &self.steps, most).await?;
-        self.briefing.hear(&run(), &self.way.came).await?;
+        self.way.brief(&run(), &mut self.briefing).await?;
         if stage == Stage::Over {
             self.way.choose(&self.steps);
             let returned = self.way.returned(&self.steps, &self.returned);
