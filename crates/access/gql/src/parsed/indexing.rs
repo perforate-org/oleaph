@@ -6,8 +6,10 @@ use leaph_gql::types::EdgeDirection;
 
 use super::Unfit;
 use crate::catalog::by::{Direction, Nulls, Sorted};
+use crate::catalog::index::part::Part;
 use crate::catalog::index::{Carriers, End, Finds, Sharing};
 use crate::catalog::name::{BadName, Name};
+use crate::catalog::source::Clause;
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::Refused;
 
@@ -15,16 +17,19 @@ use crate::plan::lower::Refused;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_enums, reason = "one comes or goes")]
 pub enum IndexChange {
-    /// There is to be one of what carries a label, by some properties.
+    /// There is to be one of what carries a label, by some properties or what is
+    /// computed of them.
     Make {
         /// What it is called.
         name: Name,
         /// The label, and what carries it.
         of: Labeled,
-        /// The properties, the first first.
+        /// What it goes by, the first first.
         by: Vec<Wanted>,
         /// Those that it is to keep besides ([`By::beside`](crate::By::beside)).
         beside: Vec<Name>,
+        /// Only what this is true of, if anything.
+        only: Option<Clause>,
         /// What it is to find them by.
         finds: Finds,
         /// What if there is one already.
@@ -42,12 +47,22 @@ pub enum IndexChange {
     },
 }
 
-/// A property that an index is to go by, as [`Sorted`] says it by its number.
+/// Something that an index is to go by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "it is kept, or computed")]
+pub enum Key {
+    /// What is kept under the property of this name.
+    Property(Name),
+    /// What something comes to for the properties that it reads.
+    Computed(Clause),
+}
+
+/// What an index is to go by, as [`Sorted`] says it by numbers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(clippy::exhaustive_structs, reason = "it says no more than the other")]
 pub struct Wanted {
-    /// The property.
-    pub property: Name,
+    /// What it is.
+    pub key: Key,
     /// Which way round it is to be read.
     pub direction: Direction,
     /// Where what has none comes.
@@ -57,9 +72,12 @@ pub struct Wanted {
 impl Wanted {
     /// It by the number that `catalog` has for it, if there is one.
     #[must_use]
-    pub fn sorted(&self, catalog: &Catalog) -> Option<Sorted> {
+    pub fn sorted(&self, catalog: &Catalog) -> Option<Sorted<Part>> {
         Some(Sorted {
-            property: catalog.property(&self.property)?,
+            part: match &self.key {
+                Key::Property(name) => Part::Property(catalog.property(name)?),
+                Key::Computed(clause) => Part::Computed(clause.clone()),
+            },
             direction: self.direction,
             nulls: self.nulls,
         })
@@ -169,11 +187,12 @@ fn change(statement: IndexStatement) -> Result<IndexChange, Refused> {
                 name: named(&name)?,
                 of,
                 by: vec![Wanted {
-                    property: named(property)?,
+                    key: Key::Property(named(property)?),
                     direction: Direction::Ascending,
                     nulls: Nulls::Last,
                 }],
                 beside: Vec::new(),
+                only: None,
                 finds: finds(kind),
                 otherwise: if if_not_exists {
                     Otherwise::Holds
@@ -215,7 +234,7 @@ const fn finds(kind: IndexKind) -> Finds {
 #[cfg(test)]
 mod tests {
     use super::{
-        Direction, End, Finds, IndexChange, Labeled, Name, Nulls, Otherwise, Sharing, Wanted,
+        Direction, End, Finds, IndexChange, Key, Labeled, Name, Nulls, Otherwise, Sharing, Wanted,
     };
     use crate::catalog::Catalog;
     use crate::catalog::index::Carriers;
@@ -247,11 +266,12 @@ mod tests {
             name: name(called),
             of: of.clone(),
             by: vec![Wanted {
-                property: name(property),
+                key: Key::Property(name(property)),
                 direction: Direction::Ascending,
                 nulls: Nulls::Last,
             }],
             beside: Vec::new(),
+            only: None,
             finds,
             otherwise,
         };

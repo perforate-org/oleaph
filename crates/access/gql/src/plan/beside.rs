@@ -18,7 +18,7 @@
 //! them, and is asked for many of these at once, each with a mark to tell what was found
 //! for it. The steps for those of one row alone come after that, as above.
 //!
-//! An index is still gone by where there is one ([`super::seek`]).
+//! An index is still gone by where there is one ([`super::access::seek`]).
 
 use std::collections::{BTreeSet, VecDeque};
 

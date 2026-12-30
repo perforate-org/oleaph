@@ -306,7 +306,8 @@ impl Look {
         let equal: BTreeMap<PropertyId, &[Kept]> =
             equal.map(|fact| (fact.property(), fact.any())).collect();
         let told = |index: &Readable| -> Vec<_> {
-            let by = index.by().properties();
+            let by = index.plain().into_iter();
+            let by = by.flat_map(|by| by.properties().collect::<Vec<_>>());
             by.map_while(|property| equal.get(&property)).collect()
         };
         let all = indexes.readable(Carriers::Nodes(label));

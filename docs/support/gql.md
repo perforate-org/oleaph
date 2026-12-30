@@ -58,6 +58,7 @@ Two dashes begin a comment in GQL, as in SQL. Cypher's `(a)-->(b)` therefore end
 | `ORDER BY`, `LIMIT` and `OFFSET` | yes | `MATCH (n:Person) RETURN n.name ORDER BY n.age DESC NULLS LAST OFFSET 1 LIMIT 1` |
 | `ORDER BY` and `LIMIT` before `RETURN` | yes | `MATCH (n:Person) ORDER BY n.age LIMIT 1 RETURN n.name` |
 | `RETURN DISTINCT` and `RETURN *` | yes | `MATCH (n)-[:IN]->(t) RETURN DISTINCT t.name` `MATCH (n:Person) RETURN *` |
+| `FINISH`, which gives no rows | yes | `MATCH (n:Person) SET n.age = 1 FINISH` |
 | `GROUP BY` | yes | `MATCH (n)-[:IN]->(t) RETURN t.name, COUNT(*) GROUP BY t.name` |
 | `HAVING` | yes | `MATCH (n)-[:IN]->(t) RETURN t.name, COUNT(*) AS c GROUP BY t.name HAVING COUNT(*) > 1` |
 | `NEXT` | yes | `MATCH (n:Person) RETURN n.age AS age NEXT RETURN MAX(age) AS oldest` |

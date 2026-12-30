@@ -2,6 +2,22 @@
 # what backs it, or listed under `todo` below as well.
 
 [[spec]]
+target = "docs/protection.md#behind-a-proxy"
+quote = "It goes back from the last address in `X-Forwarded-For`, past those of proxies on the list, and takes the first that is not on it."
+
+[[spec]]
+target = "docs/protection.md#behind-a-proxy"
+quote = "its share of the memory for requests, and how often it asks."
+
+[[spec]]
+target = "docs/protection.md#behind-a-proxy"
+quote = "An app then sees that one address in `x-forwarded-for`."
+
+[[spec]]
+target = "docs/protection.md#behind-a-proxy"
+quote = "The number of connections from one address is not limited for a proxy on the list."
+
+[[spec]]
 target = "docs/protection.md#connections"
 quote = "An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most."
 

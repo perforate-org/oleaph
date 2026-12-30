@@ -54,6 +54,28 @@ const track = {
   at: minutes.map((at) => overview.asOf - (180 - at) * 60_000),
   reads: minutes.map((at) => 1000 + at), writes: minutes.map(() => 80), bytes: minutes.map((at) => at * 1024),
 };
+const shop = (minutes, more) => ({
+  at: overview.asOf - minutes * 60_000, app: "shop", trigger: "http", asked: "/pay", status: 200, failed: null, level: "info",
+  request: "019414f2-9d40-7c3a-9f1e-5b7c2d8e4a10", shard: "1", version: "3fa94c17be02", took: 12400, nodes: ["1"], printed: 0, lines: [], ...more,
+});
+const calls = [
+  shop(1, {
+    status: 500, level: "error", took: 48200, printed: 9,
+    lines: [{ number: 0, level: "info", text: "charging order 5120" }, { number: 7, level: "error", text: "card declined: insufficient funds" }, { number: 8, level: "info", text: "rolled back" }],
+  }),
+  shop(4, { asked: "/orders", took: 1830000, printed: 1, lines: [{ number: 0, level: "warn", text: "stock is low: 3 left of order 5118" }] }),
+  shop(9, { app: "mail", trigger: "message", asked: "send", status: null, took: 640, nodes: ["2"], printed: 1, lines: [{ number: 0, level: "info", text: "sent 1 receipt" }] }),
+  shop(1500, { trigger: "procedure", asked: "restock", status: null, failed: "no supplier for item 77", level: "error", took: 3100 }),
+];
+const RANK = { warn: ["warn", "error"], error: ["error"] };
+const logged = ({ app, level, text }) => ({
+  apps: ["mail", "shop"],
+  missing: ["n4 did not answer: timed out"],
+  calls: calls.filter((call) =>
+    (app === undefined || call.app === app) &&
+    (level === undefined || [call.level, ...call.lines.map((line) => line.level)].some((one) => RANK[level].includes(one))) &&
+    (text === undefined || JSON.stringify(call).includes(text))),
+});
 const hour = 3_600_000;
 const home = { service: "github", issuer: "https://token.actions.githubusercontent.com", repository: "1296269" };
 const job = (id, code, commit, run) => ({ kind: "publisher", id, ...home, name: "octocat/storefront", code, commit, run });
@@ -109,6 +131,7 @@ export function createHost() {
     call(name, data) {
       if (name === "leave") { out = true; return null; }
       if (name === "history") return track;
+      if (name === "logs") return logged(data.options);
       if (name === "apps") return data === "1" ? apps : null;
       if (name === "github") return { state: "told", ...github };
       if (name === "connect") return `${data}: no such organization`;

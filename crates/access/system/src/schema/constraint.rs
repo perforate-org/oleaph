@@ -346,7 +346,7 @@ impl Constraint {
 
 /// `condition` within the brackets that `PostgreSQL` has around one, on a line
 /// of its own where it may end in a comment.
-fn within(condition: &str) -> String {
+pub(super) fn within(condition: &str) -> String {
     let condition = bare(condition.trim());
     let end = if condition.contains("--") { "\n" } else { "" };
     format!("({condition}{end})")
@@ -354,7 +354,7 @@ fn within(condition: &str) -> String {
 
 /// `condition` without the brackets that are around all of it, unless there is
 /// something in it that brackets are hard to tell in.
-fn bare(condition: &str) -> &str {
+pub(super) fn bare(condition: &str) -> &str {
     let inner = condition.strip_prefix('(');
     let Some(inner) = inner.and_then(|inner| inner.strip_suffix(')')) else {
         return condition;

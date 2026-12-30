@@ -64,7 +64,7 @@ pub(super) fn read(kind: Kind, spelt: &str, zone: Option<&SessionZone>) -> Optio
 fn stored(spelt: &str, declared: &ValueType, zone: Option<&SessionZone>) -> Option<Value> {
     let said = spelling::read(spelt, declared);
     let said = said.unwrap_or_else(|| Value::Text(spelt.to_owned()));
-    kept(said, declared, zone)
+    kept(said.clone(), &spelling::as_deep(declared, &said), zone)
 }
 
 /// `value` as one of `declared`, by clocks that are set to `zone`.

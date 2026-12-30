@@ -215,7 +215,8 @@ pub fn called_by(request: &SignedRequest, body: &[u8], call: Call) -> Result<Cal
     let (sender, delivery) = request.identity(body)?;
     let call = call.by(Caller::Principal(sender));
     Ok(match call.access() {
-        Access::Read => call,
+        // Every member that makes the call of the request finds its number.
+        Access::Read => call.numbered(delivery.id().into()),
         Access::Write | _ => call.delivering(delivery),
     })
 }
