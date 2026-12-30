@@ -595,11 +595,11 @@ fn pages_read_from_files_stay_in_memory_as_far_as_they_may() {
     }
     checkpoint(&mut pages);
     let page = u64::try_from(PAGE).unwrap();
-    let read = |pages: &Pages| {
+    let read = |of: &Pages| {
         for id in 0..3 {
-            assert_eq!(pages.read(PageId::new(id)).unwrap()[0], 7);
+            assert_eq!(of.read(PageId::new(id)).unwrap()[0], 7);
         }
-        pages.cached()
+        of.cached()
     };
     assert_eq!(read(&pages), 3 * page);
     pages.cache_at_most(2 * page);

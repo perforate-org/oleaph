@@ -687,11 +687,11 @@ fn a_tree_keeps_as_many_pages_in_memory_as_it_may() {
     }
     tree = reopen(tree, dir.path());
     let page = u64::try_from(PAGE).unwrap();
-    let read = |tree: &Tree| {
+    let read = |of: &Tree| {
         for n in 0..1000 {
-            assert!(tree.get(&spread_key(n)).unwrap().is_some());
+            assert!(of.get(&spread_key(n)).unwrap().is_some());
         }
-        tree.cached()
+        of.cached()
     };
     assert!(read(&tree) > 2 * page);
     tree.cache_at_most(2 * page);
