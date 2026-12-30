@@ -557,22 +557,28 @@ mod tests {
     fn a_sequence_of_other_steps_goes_on_from_the_last_number() {
         let given = |of: Sequence, number| of.kept(number, Resume::With) + of.steps().by();
         for (before, now, last, wanted) in [
-            ((1, 1), (1, 5), Some(3), Ok(8)),
-            ((1, 1), (50, 5), Some(3), Ok(8)),
-            ((7, -2), (7, 3), Some(1), Ok(4)),
-            ((1, 1), (1, 5), None, Ok(1)),
-            ((4, 1), (50, 5), None, Ok(4)),
-            ((1, 50), (1, 5), Some(101), Err(101)),
-            ((1, 1), (1, 1), Some(100), Ok(101)),
+            ((1, 1), (1, 5), Some(3), 8),
+            ((1, 1), (50, 5), Some(3), 8),
+            ((7, -2), (7, 3), Some(1), 4),
+            ((1, 1), (1, 5), None, 1),
+            ((4, 1), (50, 5), None, 4),
+            ((1, 1), (1, 1), Some(100), 101),
             // As if it had given the one before the least.
-            ((1, 7), (1, 5), Some(-105), Ok(-98)),
+            ((1, 7), (1, 5), Some(-105), -98),
         ] {
             let [before, now] = [before, now].map(|(start, by)| counting(start, by));
             let kept = last.map_or(0, |last| given(before, last));
             let onto = before.onto(&now, kept);
             let next = onto.map(|goes_on| goes_on + now.steps().start());
-            assert_eq!(next, wanted, "{before:?} to {now:?} after {last:?}");
+            assert_eq!(next, Ok(wanted), "{before:?} to {now:?} after {last:?}");
         }
+        // What was given last is more than it may ever give now.
+        let less = Steps::new(1, 5, -100, 50).map(|steps| Sequence {
+            of: Of::Itself(1),
+            steps,
+        });
+        let before = counting(1, 1);
+        assert_eq!(before.onto(&less.unwrap(), given(before, 51)), Err(51));
     }
 
     #[test]
