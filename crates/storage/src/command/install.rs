@@ -18,6 +18,7 @@ use oleaph_data::Format;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::error::{Error, Result};
+use crate::span::Prefix;
 
 mod bucket;
 mod config;
@@ -462,6 +463,13 @@ pub enum Install {
         /// What becomes of the version.
         steer: Steer,
     },
+    /// This change, to the apps of an area of the shard instead of its own.
+    Within {
+        /// What the area's keys start with.
+        area: Prefix,
+        /// The change, which is of no area itself.
+        install: Box<Self>,
+    },
 }
 
 /// The tag of [`Install::App`].
@@ -522,8 +530,10 @@ const APPROVAL: u8 = 26;
 const STEER: u8 = 27;
 /// The tag of [`Install::Leaving`].
 const LEAVING: u8 = 28;
+/// The tag of [`Install::Within`].
+const WITHIN: u8 = 29;
 /// The tag of [`Install::Daemons`].
-const DAEMONS: u8 = 29;
+const DAEMONS: u8 = 30;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -585,6 +595,13 @@ fn put_version(out: &mut Vec<u8>, tag: u8, (app, digest): (&AppName, &Digest)) -
     put_app(out, tag, app)?;
     digest.encode(out);
     Ok(())
+}
+
+/// Appends `tag | prefix | change` for a change in `area`.
+fn put_within(out: &mut Vec<u8>, (area, change): (&Prefix, &Install)) -> Result<()> {
+    out.push(WITHIN);
+    Prefix::put(Some(area), out).map_err(Error::too_large)?;
+    change.encode(out)
 }
 
 /// Appends `tag | name | digest | turn u64` for a version of `app` to switch to
@@ -652,7 +669,8 @@ impl Install {
             | Self::Enrolment { .. }
             | Self::Dismissal(_)
             | Self::Approval { .. }
-            | Self::Steer { .. } => None,
+            | Self::Steer { .. }
+            | Self::Within { .. } => None,
         }
     }
 
@@ -679,9 +697,9 @@ impl Install {
     /// one that is none any more, `26 | name | digest | turn u64` for a
     /// version to switch to after so many changes, `27 | name | steer` for one
     /// on its way to everybody, `28 | name | body | format u32` for a version
-    /// that leaves that format for good, or `29 | daemons` for which daemons
-    /// may call apps, the name, the body, the config and the line length
-    /// prefixed.
+    /// that leaves that format for good, `29 | prefix | change` for a change in
+    /// an area, or `30 | daemons` for which daemons may call apps, the name,
+    /// the body, the config, the line and the prefix length prefixed.
     ///
     /// # Errors
     ///
@@ -764,6 +782,7 @@ impl Install {
             Self::Rewriting(app) => put_app(out, REWRITING, app)?,
             Self::Format { app, with } => put_version(out, FORMAT, (app, with))?,
             Self::Approval { app, digest, turn } => put_approval(out, (app, digest), *turn)?,
+            Self::Within { area, install } => put_within(out, (area, install))?,
         }
         Ok(())
     }
@@ -775,6 +794,18 @@ impl Install {
     /// When it does not decode.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
+            WITHIN => {
+                let area = Prefix::read(reader)?.ok_or(DecodeError::Invalid)?;
+                let install = Box::new(Self::plain(reader.read()?, reader)?);
+                Ok(Self::Within { area, install })
+            }
+            tag => Self::plain(tag, reader),
+        }
+    }
+
+    /// Reads what follows `tag` of a change of no area.
+    fn plain(tag: u8, reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match tag {
             APP => Ok(Self::App {
                 app: AppName::decode(reader)?,
                 body: reader.bytes()?.to_vec(),

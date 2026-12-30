@@ -23,6 +23,7 @@ use crate::command::outcall::message::{Delivery, MessageId, Took};
 use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
 use crate::command::script::asked::Asked;
 use crate::outcome::{Abort, Interpreted};
+use crate::span::Prefix;
 use crate::version::Version;
 
 /// `outcalls`, asked for by a call of `app` whose first key is the first of
@@ -608,7 +609,7 @@ fn curbs_decode_once_each_in_order_and_never_free() {
 
 #[test]
 fn an_app_writes_no_entry_that_charges_another() {
-    use crate::command::kept::charge::Charge;
+    use crate::command::kept::usage::charge::Charge;
     use crate::command::txn::WriteBatch;
     let shop: AppName = "shop".parse().unwrap();
     let body = b"an app that writes objects".to_vec();
@@ -754,4 +755,18 @@ fn configs_decode_once_each_in_order_and_never_empty() {
         let entries = entries.map(Vec::as_slice);
         assert_eq!(read(&entries), Err(DecodeError::Invalid), "{what}");
     }
+}
+
+#[test]
+fn the_apps_of_a_shard_and_of_an_area_answer_their_own_calls_alone() {
+    let app = || "shop".parse::<AppName>().unwrap();
+    let mut procedures = Procedures::default();
+    procedures.install(Install::App {
+        app: app(),
+        body: b"a".to_vec(),
+    });
+    let call = Call::app(app(), Vec::new(), Vec::new(), Vec::new());
+    let within = call.clone().within(Prefix::new("a/"));
+    assert!(procedures.resolve(&call).is_ok());
+    assert_eq!(procedures.resolve(&within).err(), Some(Abort::Uninstalled));
 }

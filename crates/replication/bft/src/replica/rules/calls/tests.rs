@@ -8,12 +8,12 @@ use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Access, Ahead, Barred, Bodies, Call, Caller, Claim, Command, DaemonCall, DaemonTurn,
     Deadline, Delivery, Digest, Editions, Face, Fuel, Incoming, Install, Interpreted, Lineup,
-    Listed, MessageId, Method, Outcall, OutcallId, Outcalled, Outcome, Primary, Recipient,
+    Listed, MessageId, Method, Outcall, OutcallId, Outcalled, Outcome, Prefix, Primary, Recipient,
     RequestHead, Revision, Scout, Sent, SpaceId, Span, Stamp, TxnId, Version,
 };
 
 use super::super::fixture::{TOLD, called, installed, shop};
-use super::{Burned, HEIGHT_FUEL, REPLY_FUEL};
+use super::{BODY_FUEL, Burned, HEIGHT_FUEL, REPLY_FUEL};
 use crate::fixture::{caller, client, tick, vouchers};
 use crate::order::Asked;
 use crate::replica::ledger::{Ledger, Settled};
@@ -273,6 +273,22 @@ fn no_controller_installs_a_version_whose_body_no_member_was_sent() {
 }
 
 #[test]
+fn a_space_owes_what_its_apps_burned_and_were_made_of_once() {
+    let [shop, game] = ["shop/", "game/"].map(Prefix::new);
+    let mut burned = Burned::new();
+    burned.burn(Some(&shop), 5);
+    burned.reply(Some(&shop), 1 << 10);
+    let ran = REPLY_FUEL + 5;
+    assert_eq!((burned.get(), burned.of(&shop)), (ran, ran));
+    burned.make(&shop, 3 << 10);
+    assert_eq!((burned.get(), burned.of(&shop)), (ran, ran), "beside it");
+    assert_eq!(burned.take_owed(&shop), ran + 3 * BODY_FUEL);
+    assert_eq!(burned.take_owed(&shop), 0, "told once");
+    burned.burn(None, 7);
+    assert_eq!((burned.of(&game), burned.take_owed(&game)), (0, 0));
+}
+
+#[test]
 fn no_controller_has_an_app_rewrite_its_data() {
     let mut ledger = installed();
     let step = Command::Install(Install::Rewriting(shop()));
@@ -286,11 +302,11 @@ fn no_controller_has_an_app_rewrite_its_data() {
 #[test]
 fn a_reply_burns_of_its_height_by_the_whole_kibibyte() {
     let mut burned = Burned::new();
-    burned.reply(1023);
+    burned.reply(None, 1023);
     assert_eq!(burned.get(), 0, "a small one is free");
-    burned.reply(2047);
+    burned.reply(None, 2047);
     assert_eq!(burned.get(), REPLY_FUEL);
-    burned.reply(10 << 20);
+    burned.reply(None, 10 << 20);
     assert!(
         burned.holds_back(&Command::Call(burning(0))),
         "ten MiB fill it"
@@ -446,6 +462,8 @@ fn no_one_else_calls_as_a_daemon() {
     refused(mine(), from_daemon("other", "other", 1));
     refused(mine(), from_daemon("bot", "other", 1));
     refused(mine(), from_daemon("other", "bot", 1));
+    let shared = from_daemon("bot", "bot", 1).within(Prefix::new("shop/"));
+    refused(mine(), shared); // Those that share the shard let in none.
 }
 
 #[test]
