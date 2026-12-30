@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! query = u64(at) u64(now) bytes(command)
-//! face  = (0 procedures | 1 handler) digest bodies
+//! face  = (0 procedures | 1 handler) digest bodies bytes(rules)
 //! ready = 0 not told to prepare | 1 preparing | 2 ready | 3 unfit
 //! rolled = 0 none | 1 rollout
 //! ```
@@ -14,16 +14,17 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_meta::Left;
+use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
     Face, KvStateOn, Language, Medium, Outcome, Prefix, Readiness, Searched, Shown, Stamp,
-    Unreadable, Version,
+    Uncatalogued, Unreadable, Version,
 };
 
 use super::{answering, held_apart, logs, told};
-use crate::remote::procedure::spelled;
+use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
 
 const PROCEDURES: u8 = 0;
@@ -38,30 +39,69 @@ const READY: u8 = 2;
 const UNFIT: u8 = 3;
 
 /// How an app meets the web where it is installed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Faced {
     face: Face,
     bodies: Bodies,
+    limits: Rules,
 }
 
 impl Faced {
     /// An app that meets it by `face`, its requests and responses as large
-    /// as `bodies` lets them be.
+    /// as `bodies` lets them be, as often as anyone likes.
     #[must_use]
-    pub const fn new(face: Face, bodies: Bodies) -> Self {
-        Self { face, bodies }
+    pub fn new(face: Face, bodies: Bodies) -> Self {
+        Self {
+            face,
+            bodies,
+            limits: Rules::default(),
+        }
+    }
+
+    /// The app that `body` is, as it says.
+    #[must_use]
+    pub fn read(body: Body<'_>, bodies: Bodies) -> Self {
+        let limits = oleaph_storage::limits(Language::Wasm, body);
+        Self {
+            face: oleaph_storage::face(Language::Wasm, body),
+            bodies,
+            limits: match limits {
+                Ok(limits) => limits,
+                // Nothing runs the app here, so that nobody asks it anything.
+                Err(Uncatalogued::Uninterpreted) => Rules::default(),
+                Err(Uncatalogued::Unread(_) | _) => Rules::Unreadable,
+            },
+        }
+    }
+
+    /// The same, as often as `limits` let each.
+    #[must_use]
+    pub fn limited(self, limits: Rules) -> Self {
+        Self { limits, ..self }
+    }
+
+    /// The same, its requests and responses as large as `bodies` lets them be.
+    #[must_use]
+    pub fn exchanging(self, bodies: Bodies) -> Self {
+        Self { bodies, ..self }
     }
 
     /// Whether it has an HTTP handler, or procedures alone.
     #[must_use]
-    pub const fn face(self) -> Face {
+    pub const fn face(&self) -> Face {
         self.face
     }
 
     /// How large the bodies of its requests and responses may be.
     #[must_use]
-    pub const fn bodies(self) -> Bodies {
+    pub const fn bodies(&self) -> Bodies {
         self.bodies
+    }
+
+    /// How often each may ask it for something.
+    #[must_use]
+    pub const fn limits(&self) -> &Rules {
+        &self.limits
     }
 }
 
@@ -256,8 +296,7 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
         installed.map(|installed| match installed {
             Some((digest, Some(body), allowance)) => {
                 let body = Body::new(digest, &body, allowance);
-                let face = oleaph_storage::face(Language::Wasm, body);
-                Reply::Face(digest, Faced::new(face, allowance.bodies()))
+                Reply::Face(digest, Faced::read(body, allowance.bodies()))
             }
             Some((_, None, _)) => Reply::Refused(Abort::Unscripted),
             None => Reply::Refused(Abort::Uninstalled),
@@ -304,7 +343,11 @@ pub(in crate::remote) fn put_editions(
 }
 
 /// Appends the `digest` of an app's body and how it is `faced`, tagged.
-pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Faced) {
+pub(in crate::remote) fn put_face(
+    out: &mut Vec<u8>,
+    digest: Digest,
+    faced: &Faced,
+) -> io::Result<()> {
     out.extend_from_slice(&[
         FACED,
         match faced.face {
@@ -314,6 +357,7 @@ pub(in crate::remote) fn put_face(out: &mut Vec<u8>, digest: Digest, faced: Face
     ]);
     digest.encode(out);
     faced.bodies.encode(out);
+    put_bytes(out, faced.limits.to_string().as_bytes())
 }
 
 /// Appends the question how ready the body of `digest` is, tagged.
@@ -382,15 +426,32 @@ pub(in crate::remote) fn read_face(
         other => return Err(DecodeError::Tag(other)),
     };
     let digest = Digest::decode(reader)?;
-    Ok((digest, Faced::new(face, Bodies::decode(reader)?)))
+    let faced = Faced::new(face, Bodies::decode(reader)?);
+    Ok((digest, faced.limited(Rules::read(&utf8(reader)?))))
 }
 
 #[cfg(test)]
 mod tests {
     use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Face, RequestHead, Version};
 
-    use super::Query;
+    use oleaph_rates::Rules;
+    use oleaph_storage::Bodies;
+
+    use super::{Faced, Query};
     use crate::fixture::call;
+
+    #[test]
+    fn an_app_is_faced_as_it_is_said_to_be() {
+        let limits = Rules::read("1 1 address /");
+        let faced = Faced::new(Face::Handler, Bodies::DEFAULT);
+        assert_eq!(faced.limits(), &Rules::default());
+        let faced = faced.limited(limits.clone()).exchanging(Bodies::MOST);
+        assert_eq!(
+            (faced.face(), faced.bodies()),
+            (Face::Handler, Bodies::MOST)
+        );
+        assert_eq!(faced.limits(), &limits);
+    }
 
     #[test]
     fn a_query_is_an_app_s_call_that_reads_for_no_one() {

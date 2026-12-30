@@ -23,6 +23,9 @@ exclude_re = [
     "replace Procedures::migrations -> Migrations with Default::default\\(\\)",
     "replace Interpret::formats -> Result<Formats, String> with Ok\\(Default::default\\(\\)\\)",
     "replace Procedures::catalog -> Vec<Card> with vec!\\[\\]",
+    # So has one that says no limits on requests.
+    "replace Interpret::limits -> Result<Rules, String> with Ok\\(Default::default\\(\\)\\)",
+    "replace Procedures::limits -> Vec<RequestLimit> with vec!\\[\\]",
     # A procedure's reads and writes call the host's imports, which only a
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
