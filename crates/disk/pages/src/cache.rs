@@ -198,6 +198,8 @@ mod tests {
         assert_eq!(cache.get(PageId::new(1)), Some(page(1)), "read lately");
         assert_eq!(cache.get(PageId::new(2)), None, "evicted");
         assert_eq!(cache.get(PageId::new(3)), Some(page(3)), "the newest");
+        cache.put(PageId::new(3), &page(3));
+        assert!(cache.get(PageId::new(1)).is_some(), "3 was there already");
     }
 
     #[test]

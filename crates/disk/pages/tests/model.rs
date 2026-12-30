@@ -585,3 +585,24 @@ fn opening_removes_the_files_current_does_not_name() {
 fn a_page_number_shows_as_p_and_the_number() {
     assert_eq!(PageId::new(7).to_string(), "p7");
 }
+
+#[test]
+fn pages_read_from_files_stay_in_memory_as_far_as_they_may() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    for id in 0..3 {
+        pages.write(PageId::new(id)).unwrap()[0] = 7;
+    }
+    checkpoint(&mut pages);
+    let page = u64::try_from(PAGE).unwrap();
+    let read = |pages: &Pages| {
+        for id in 0..3 {
+            assert_eq!(pages.read(PageId::new(id)).unwrap()[0], 7);
+        }
+        pages.cached()
+    };
+    assert_eq!(read(&pages), 3 * page);
+    pages.cache_at_most(2 * page);
+    assert_eq!(pages.cached(), 2 * page);
+    assert_eq!(read(&pages), 2 * page, "no more from then on");
+}
