@@ -1,7 +1,7 @@
 //! Room for the edges that parts of transactions promise: a shard adds
 //! them only once told of the commit, when it can no longer refuse.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, EdgeLabel, Error, Graph, NodeId};
@@ -29,11 +29,11 @@ struct Room {
 /// The label of an edge at one of its ends, and whether it leaves there.
 type Key = (u16, bool);
 
-/// An edge to be added, at one of its ends in one partition.
+/// An edge to be added, at one of its ends in one graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Ending {
-    /// The partition, which is not the vertex's own for the end that is a
-    /// ghost there.
+    /// The partition that names the graph, its first. The vertex is a ghost
+    /// there when its own partition is of another graph.
     vgp: Vgp,
     vertex: GlobalVertexId,
     key: Key,
@@ -48,43 +48,45 @@ enum Standing {
     Promised,
 }
 
-/// Edges to be added to partitions, each at each of its ends in each
-/// partition of it.
+/// Edges to be added to graphs, each at each of its ends in each graph
+/// it is kept in.
 #[derive(Debug, Default)]
 pub(super) struct Endings {
-    /// Those at one vertex in a partition together, and of these those of one
+    /// Those at one vertex in a graph together, and of these those of one
     /// key.
     all: Vec<Ending>,
-    /// What those of a label in a partition carry, each type once.
+    /// What those of a label in a graph carry, each type once.
     carried: BTreeMap<(Vgp, u16), Vec<Option<EdgeType>>>,
 }
 
 impl Endings {
-    /// The edges that `asked` adds, beside those that `promised` does. One
-    /// that removes an edge makes no room for certain, and needs none.
+    /// The edges that `asked` adds, beside those that `promised` does, each in
+    /// the graphs that `homes` says its ends live in, by name. One that removes an
+    /// edge makes no room for certain, and needs none.
     pub(super) fn of<'a>(
         asked: impl IntoIterator<Item = &'a EdgeIntent>,
         promised: impl IntoIterator<Item = &'a EdgeIntent>,
+        homes: impl Fn(&EdgeIntent) -> BTreeSet<Vgp>,
     ) -> Self {
         let mut endings = Self::default();
         for intent in asked {
-            endings.note(intent, Standing::Asked);
+            endings.note(intent, homes(intent), Standing::Asked);
         }
         for intent in promised {
-            endings.note(intent, Standing::Promised);
+            endings.note(intent, homes(intent), Standing::Promised);
         }
         endings.all.sort_unstable();
         endings
     }
 
-    fn note(&mut self, intent: &EdgeIntent, standing: Standing) {
+    fn note(&mut self, intent: &EdgeIntent, homes: BTreeSet<Vgp>, standing: Standing) {
         let Act::Link(value, _) = intent.act() else {
             return;
         };
         let ends = intent.ends();
         let label = ends.label().id();
         let of = value.as_ref().map(EdgeValue::value_type);
-        for vgp in intent.vgps() {
+        for vgp in homes {
             let types = match standing {
                 Standing::Asked => Some(self.carried.entry((vgp, label)).or_default()),
                 // It is in the way only of those looked at.
@@ -106,18 +108,27 @@ impl Endings {
     }
 
     /// The type of what the edges of each label looked at carry in each
-    /// partition, or none.
-    ///
-    /// # Errors
-    ///
-    /// The partition where some of a label carry what others do not.
+    /// partition, or none: `None` where some of a label carry what others do
+    /// not.
     pub(super) fn carried(
         &self,
-    ) -> impl Iterator<Item = Result<(Vgp, EdgeLabel, Option<EdgeType>), Vgp>> + '_ {
+    ) -> impl Iterator<Item = (Vgp, EdgeLabel, Option<Option<EdgeType>>)> + '_ {
         self.carried.iter().map(|((vgp, label), types)| {
-            let of = <[_; 1]>::try_from(types.as_slice()).map_err(|_| *vgp);
-            of.map(|[of]| (*vgp, EdgeLabel::new(*label), of))
+            let of = <[_; 1]>::try_from(types.as_slice()).ok();
+            (*vgp, EdgeLabel::new(*label), of.map(|[of]| of))
         })
+    }
+
+    /// The vertices where those of `label` looked at end in `vgp`.
+    pub(super) fn asked(
+        &self,
+        vgp: Vgp,
+        label: EdgeLabel,
+    ) -> impl Iterator<Item = GlobalVertexId> + '_ {
+        let of = move |at: &&Ending| (at.vgp, at.key.0) == (vgp, label.id());
+        let all = self.all.iter().filter(of);
+        all.filter(|at| at.standing == Standing::Asked)
+            .map(|at| at.vertex)
     }
 
     /// The edges at each vertex in each partition where one looked at ends.
@@ -143,19 +154,14 @@ pub(super) struct AtVertex<'a> {
 }
 
 impl AtVertex<'_> {
-    /// The partition.
+    /// The partition that names the graph.
     pub(super) const fn vgp(self) -> Vgp {
         self.vgp
     }
 
-    /// The vertex, which may be of another partition and a ghost in this one.
+    /// The vertex, which may be of another graph and a ghost in this one.
     pub(super) const fn vertex(self) -> GlobalVertexId {
         self.vertex
-    }
-
-    /// Whether the vertex is the partition's own.
-    pub(super) fn is_owned(self) -> bool {
-        self.vgp == self.vertex.vgp()
     }
 
     /// Checks that `node` of `graph`, or a ghost to be made, has room for
@@ -235,7 +241,7 @@ mod tests {
         let beside = |count| {
             let intent = EdgeIntent::link(ends);
             let promised = std::iter::repeat_n(&intent, count);
-            let endings = Endings::of([&intent], promised);
+            let endings = Endings::of([&intent], promised, |of| of.vgps().collect());
             endings
                 .by_vertex()
                 .try_for_each(|at| at.check(&graph, None))
@@ -243,6 +249,19 @@ mod tests {
         let last = edges.checked_sub(1).unwrap();
         assert_eq!(beside(last), Ok(()));
         assert_eq!(beside(edges), Err(Error::BucketFull));
+    }
+
+    #[test]
+    fn those_asked_for_are_told_from_those_promised() {
+        let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(0));
+        let label = EdgeLabel::new(1);
+        let link = |from, to| EdgeIntent::link(Ends::new(vertex(from), label, vertex(to)));
+        let home = |_: &EdgeIntent| [Vgp::new(0)].into();
+        let endings = Endings::of(&[link(0, 1)], &[link(2, 3)], home);
+        let asked = |vgp, of| endings.asked(vgp, of).collect::<Vec<_>>();
+        assert_eq!(asked(Vgp::new(0), label), [vertex(0), vertex(1)]);
+        assert_eq!(asked(Vgp::new(1), label), [], "elsewhere");
+        assert_eq!(asked(Vgp::new(0), EdgeLabel::new(2)), [], "another label");
     }
 
     #[test]

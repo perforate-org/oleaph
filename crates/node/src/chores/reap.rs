@@ -12,7 +12,9 @@
 //! until something there expires.
 //!
 //! The same round sweeps what is left of the spans of keys a shard gave to
-//! another, or that never came: values nothing reads any more.
+//! another, or that never came: values nothing reads any more. It goes on
+//! with the graphs that shards write afresh since they split or handed
+//! partitions over, too.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -35,6 +37,10 @@ pub const EVERY: Duration = Duration::from_secs(1);
 /// How many looks one round takes at most.
 const LOOKS: usize = 16;
 
+/// How many steps one round takes at most with a graph written afresh. Each
+/// writes some thousand vertices and edges, in between the shard's other work.
+const STEPS: usize = 32;
+
 /// Where reaping goes on in each shard.
 #[derive(Debug, Default)]
 pub struct Reaping {
@@ -56,11 +62,7 @@ impl Reaping {
             if replica.duty() != Duty::Mine {
                 continue;
             }
-            // A sweep that did not apply is made again on the next round.
-            let littered = replica.read_local(|state| state.kv().moving().is_littered());
-            if littered.is_ok_and(|littered| littered) {
-                drop(replica.propose(Command::Hand(Hand::Sweep)).await);
-            }
+            swept(&replica).await;
             let pass = self.led.entry(replica.shard().id()).or_default();
             reaped = reaped.saturating_add(led(&replica, pass).await);
         }
@@ -85,6 +87,22 @@ impl Reaping {
             if round.is_empty() {
                 let _handle = round.spawn(attended(Arc::clone(replica), pass));
             }
+        }
+    }
+}
+
+/// Has the shard that `replica` leads clear a little of what is left there of
+/// keys that went to other shards, and go on with a graph written afresh.
+async fn swept(replica: &Replica) {
+    for step in 0..STEPS {
+        let left = replica.read_local(|state| {
+            let writing = state.graph().is_writing();
+            writing || (step == 0 && state.kv().moving().is_littered().unwrap_or(false))
+        });
+        // A sweep that did not apply is made again on the next round.
+        let sweep = Command::Hand(Hand::Sweep);
+        if !left || replica.propose(sweep).await.is_err() {
+            break;
         }
     }
 }
@@ -119,9 +137,19 @@ async fn led(replica: &Replica, pass: &mut ReapPass) -> usize {
     reaped
 }
 
-/// Has the shard that `replica` keeps remove what expired of the next keys, as
-/// `pass` goes on: where the next round does.
+/// Has the shard that `replica` keeps go on with a graph written afresh, and
+/// remove what expired of the next keys, as `pass` goes on: where the next
+/// round does.
 async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
+    for _ in 0..STEPS {
+        let writing = replica.read(|state| state.graph().is_writing()).await;
+        let sweep = Command::Hand(Hand::Sweep).encode();
+        let Some(sweep) = sweep.ok().filter(|_| writing.is_ok_and(|on| on)) else {
+            break;
+        };
+        // One that did not apply is made again on the next round.
+        drop(replica.issue(sweep.payload().to_vec()).await);
+    }
     for _ in 0..LOOKS {
         let now = Deadline::of(SystemTime::now());
         let version = replica.read(|state| state.kv().version()).await;

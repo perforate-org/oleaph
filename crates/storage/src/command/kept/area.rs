@@ -24,7 +24,7 @@ use super::Procedures;
 use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install};
+use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install, Reads};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -92,6 +92,12 @@ impl Installed {
     #[must_use]
     pub const fn destinations(&self) -> &Destinations {
         self.0.destinations()
+    }
+
+    /// How the calls of `app` that only read are answered.
+    #[must_use]
+    pub fn reads(&self, app: &AppName) -> Reads {
+        self.0.reads(app)
     }
 
     /// Whether only a call of the app that `key` is of writes it, or the shard.

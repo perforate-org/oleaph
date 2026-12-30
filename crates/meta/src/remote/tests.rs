@@ -229,6 +229,7 @@ fn installings() -> impl Strategy<Value = Installing> {
         names().prop_map(Installing::Unknown),
         spaces().prop_map(Installing::Uncontrolled),
         spaces().prop_map(Installing::Reserved),
+        spaces().prop_map(Installing::Led),
         spaces().prop_map(Installing::Unkept),
         spaces().prop_map(Installing::Lent),
         crate::apps::bodies::tests::lacked().prop_map(Installing::Lacking),
@@ -478,8 +479,8 @@ fn unknown_tags_and_a_registry_out_of_order_are_rejected() {
     );
     assert_eq!(Answer::decode(&[25]), Err(DecodeError::Tag(25)), "answer");
     assert_eq!(
-        Answer::decode(&[15, 12]),
-        Err(DecodeError::Tag(12)),
+        Answer::decode(&[15, 13]),
+        Err(DecodeError::Tag(13)),
         "installing"
     );
     assert_eq!(

@@ -24,8 +24,8 @@ pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
-    Adopted, AnyMedium, AnyRange, Budget, Layering, Refresh, Refreshed, Restrata, Room, Strata,
-    StrataRange, Stratified,
+    Adopted, AnyMedium, AnyRange, Budget, InMemory, Layering, Refresh, Refreshed, Restrata, Room,
+    Strata, StrataRange, Stratified,
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;

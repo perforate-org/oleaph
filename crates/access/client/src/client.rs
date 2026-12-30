@@ -19,7 +19,9 @@ use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Spac
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 #[cfg(feature = "bft")]
 use oleaph_storage::Version;
-use oleaph_storage::{Abort, Allowance, AppName, Deadline, Editions, Searchable, Settling, TxnId};
+use oleaph_storage::{
+    Abort, Allowance, AppName, Deadline, Editions, Outcome, Searchable, Settling, TxnId,
+};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
@@ -1036,10 +1038,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let whom = Addressee::new(&target, vouchers);
         let members = vouchers.committee().members().collect();
         let told = self.batched((signer, &members), whom, command).await;
-        matches!(
-            told,
-            Some(Reply::Applied(oleaph_storage::Outcome::Committed(_)))
-        )
+        matches!(told, Some(Reply::Applied(Outcome::Committed(_))))
     }
 
     /// How `shard` went on past the epoch `vouchers` decide: the successions
@@ -1882,6 +1881,14 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn nodes(&self) -> BTreeSet<NodeId> {
         self.known.lock().everyone().into_keys().collect()
+    }
+
+    async fn alone(&self, shard: ShardId, query: &Call) -> Option<Reply> {
+        let query = Request::Shard(shard, query.clone());
+        let reply = self.ask_one(self.beside?, query).await;
+        // Where the space moved away from, its new shard has to say.
+        let barred = |outcome: &_| matches!(outcome, Outcome::Aborted(Abort::Barred(_)));
+        reply.filter(|reply| matches!(reply, Reply::Applied(outcome) if !barred(outcome)))
     }
 
     fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {

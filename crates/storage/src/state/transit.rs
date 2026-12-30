@@ -560,6 +560,8 @@ impl<'a, M: Keys> Mover<'a, M> {
             Hand::Open(passage) => Ok(self.open_for(passage).map(nothing)),
             Hand::Still(passage) => Ok(self.locks.hold_still(passage).map(nothing)),
             Hand::Stage(id, piece) => self.stage(id, piece),
+            // The shard's graph is what it is for.
+            Hand::Apart(_) => Ok(Ok(WriteBatch::new())),
             Hand::Sweep => self.sweep().map(Ok),
         }
     }

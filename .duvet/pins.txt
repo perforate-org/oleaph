@@ -6,6 +6,7 @@ f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_wi
 a617012a2d7a5a8d crates/access/client/src/client/tenant/tests.rs a_client_goes_on_where_its_shard_is_gone
 cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_that_tags_names_has_one_for_each_who_asks
 7d84682211945e25 crates/access/client/src/client/tenant/tests.rs what_left_before_is_erased_where_the_shard_goes_on
+c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_told_what_that_node_applied_while_its_word_counts
 86624f9c7cfec996 crates/access/client/src/client/tests.rs a_committee_s_read_holds_once_f_plus_one_agree
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
@@ -14,6 +15,7 @@ cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_tha
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
 9b6c7718aa596a31 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 7201c3d6c674555c crates/access/client/src/direct/tests/queries.rs an_app_s_call_that_only_reads_is_answered_at_an_agreed_version
+8c24037290aa0683 crates/access/client/src/direct/tests/queries.rs an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone
 3354b65353874827 crates/access/client/src/signed.rs a_signed_write_speaks_for_its_key_in_its_shard_alone
 b2ab155e6951b2f8 crates/access/doors/postgres/src/connection/locks/tests.rs one_who_falls_silent_loses_its_locks_for_good
 a00d057ad19f2ff8 crates/access/doors/postgres/src/pass/tests.rs a_key_that_a_quantum_computer_breaks_lets_nobody_in
@@ -279,6 +281,7 @@ bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_fi
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
 35d960e17cd5f164 crates/meta/src/apps/bodies/tests.rs a_body_is_sent_in_the_parts_said_to_be_lacking
 56c9a6baf8cafe63 crates/meta/src/apps/bodies/tests.rs a_version_goes_over_the_one_before
+fa94fc04cf8145bb crates/meta/src/apps/controllers/tests.rs a_controller_installs_what_guards_no_machine
 837a0e4790c67a92 crates/meta/src/apps/data/tests.rs a_change_waits_for_the_version_that_some_people_get
 8c840219e22258d6 crates/meta/src/apps/data/tests.rs a_version_without_a_way_back_writes_its_format_at_once
 38881fe7507dc47e crates/meta/src/apps/data/tests.rs after_it_the_last_version_runs_once_all_is_written_back
@@ -403,7 +406,7 @@ d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
-98e10e15920b986a crates/node/src/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
+ec0fa6120fd3b5dd crates/node/src/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 6b7ce714bd43b2ae crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time

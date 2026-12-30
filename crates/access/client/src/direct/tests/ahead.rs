@@ -550,7 +550,7 @@ fn a_call_adds_vertices_across_shards() {
         assert_eq!(pair.run("tag", &[&added[0], &c]), Ok(replied("2 1")));
         assert_eq!(
             pair.run("link", &[&b, &a]),
-            Ok(replied(&format!("{} {a}", added[2])))
+            Ok(replied(&format!("{a} {}", added[2])))
         );
     }
 }
@@ -564,10 +564,10 @@ fn a_call_whose_vertex_would_get_another_number_runs_again() {
         let Ok(Interpreted::Replied(first)) = pair.run("join", &[&c, &c, &a]) else {
             panic!("{assurance:?}");
         };
-        // Beside `c`, and before the ghost of `a` its edge brought.
+        // Beside `c`: the ghost of `a` that its edge brought is no vertex.
         let first: u64 = String::from_utf8(first).unwrap().parse().unwrap();
         *pair.late.lock() = Some(crate::fixture::call("join", &[&c, &c, &a]));
-        pair.told.lock().clone_from(&(first + 2).to_string());
+        pair.told.lock().clone_from(&(first + 1).to_string());
         let second = pair.run("join", &[&c, &c, &a]);
         let Ok(Interpreted::Replied(second)) = second else {
             panic!("{assurance:?}: {second:?}");

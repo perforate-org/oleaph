@@ -52,7 +52,7 @@ use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
     Allowance, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants,
-    Install, Revision, Searchable, Settings, Start, Writers,
+    Install, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -104,6 +104,8 @@ pub(crate) struct Procedures {
     /// How the apps that do not keep within what their space lets
     /// them spend stand.
     curbs: BTreeMap<AppName, Curb>,
+    /// How many nodes answer the calls of the apps that only read.
+    readings: Readings,
     /// The values of the apps that may be in a format of before.
     rewritings: Rewritings,
     /// What the apps answered HTTP requests in this process.
@@ -497,6 +499,11 @@ impl Procedures {
         self.grants.iter()
     }
 
+    /// How many nodes answer the calls of `app` that only read.
+    pub(crate) fn reads(&self, app: &AppName) -> Reads {
+        self.readings.of(app)
+    }
+
     /// The apps installed, each with the versions of it kept.
     pub(crate) fn apps(&self) -> impl Iterator<Item = (&AppName, &Editions)> {
         self.apps.iter()
@@ -658,6 +665,7 @@ impl Procedures {
     fn forgo(&mut self, app: &AppName) {
         let _granted = self.grants.remove(app);
         self.setups.forget(app);
+        self.readings.choose(app, Reads::Agreed);
         let _stood = self.curbs.remove(app);
         self.rewritings.restore(app, None);
         self.journal.forget(app);
@@ -696,6 +704,7 @@ impl Procedures {
             | Install::Config { .. }
             | Install::Curb { .. }
             | Install::Limits { .. }
+            | Install::Reads { .. }
             | Install::Sizes(_)
             | Install::Part(_)
             | Install::Assembly { .. }
@@ -760,6 +769,7 @@ impl Procedures {
                 let _was = self.curbs.insert(app, curb);
             }
             Install::Config { app, config } => self.setups.tell(app, config),
+            Install::Reads { app, reads } => self.readings.choose(&app, reads),
             Install::Grants { app, grants } if grants == Grants::NONE => {
                 let _was = self.grants.remove(&app);
             }
@@ -898,6 +908,7 @@ impl Procedures {
             granting.encode(&mut encoded).map_err(io::Error::other)?;
         }
         self.setups.encode_all(&mut encoded)?;
+        self.readings.encode(&mut encoded)?;
         Ok(blake3::derive_key(FINGERPRINT, &encoded))
     }
 
@@ -995,8 +1006,8 @@ impl Procedures {
     /// messages taken, the daemons heard of and what each app spent, as
     /// [`Received`], [`Heard`] and [`Usage`] encode them, `count u32 | curb*` in
     /// app name order, each as the [`Install::Curb`] that made it, and what
-    /// the setups are told and which values are to be rewritten, as [`Setups`]
-    /// and [`Rewritings`] encode them.
+    /// the setups are told, which values are to be rewritten and how reads are
+    /// answered, as [`Setups`], [`Rewritings`] and [`Readings`] encode them.
     pub(crate) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         let count = u32::try_from(self.bodies.len()).map_err(io::Error::other)?;
         out.write_all(&count.to_le_bytes())?;
@@ -1042,6 +1053,7 @@ impl Procedures {
         }
         self.setups.encode(&mut buffer)?;
         self.rewritings.encode(&mut buffer)?;
+        self.readings.encode(&mut buffer)?;
         out.write_all(&buffer)
     }
 
@@ -1117,6 +1129,7 @@ impl Procedures {
         }
         let setups = Setups::decode(reader)?;
         let rewritings = Rewritings::decode(reader)?;
+        let readings = Readings::decode(reader)?;
         Ok(Self {
             area: None,
             bodies,
@@ -1131,6 +1144,7 @@ impl Procedures {
             heard,
             usage,
             curbs,
+            readings,
             rewritings,
             journal: Journal::default(),
             shadows: Shadows::default(),

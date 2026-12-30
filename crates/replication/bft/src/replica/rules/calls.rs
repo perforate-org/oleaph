@@ -210,6 +210,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Config { .. }
         | Install::Bodies(_)
         | Install::Destinations(_)
+        | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }
         | Install::Preparation(_) => return Ok(install),
