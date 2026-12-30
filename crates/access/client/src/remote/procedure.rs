@@ -9,7 +9,6 @@
 //! parameter  = bytes(name) bytes(description) u8(kind) u8(need)
 //! ```
 
-pub(crate) mod parting;
 mod route;
 
 use std::io;

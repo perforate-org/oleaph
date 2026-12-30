@@ -6,6 +6,7 @@ pub mod endorse;
 pub mod errand;
 pub mod follow;
 pub mod found;
+pub mod look;
 mod pledge;
 mod record;
 pub mod remove;
