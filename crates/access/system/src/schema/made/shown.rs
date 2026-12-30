@@ -33,11 +33,8 @@ pub(super) fn shown(
         let (query, called) = (made.query(), quoted(name.as_str()));
         format!("SELECT * FROM ({query}) AS {called} ({})", names.join(", "))
     };
-    let columns = (1..).zip(made.columns().iter().zip(&shape.columns));
-    let columns = columns.map(|(number, (column, returned))| {
-        let labels = Labels::of_type(&returned.value_type, ground.types);
-        Column::new(number, column.as_str().to_owned(), kind(returned)).labelled(labels)
-    });
+    let columns = made.columns().iter().zip(columns(&shape.columns, ground));
+    let columns = columns.map(|(called, of)| of.elsewhere(of.number(), called.as_str().to_owned()));
     let mut reads = Vec::new();
     for (source, known) in made.sources() {
         let read = known.iter().filter(|(_, how)| *how == Regard::Read);
@@ -52,6 +49,20 @@ pub(super) fn shown(
     let known = (Oid::since(made.since())?, name.as_str().to_owned());
     let view = Shape::View(View::new(ground.searched.asked(query), reads));
     Some(Relation::new(known, Home::Public, columns.collect(), view))
+}
+
+/// The columns of what `query` returns, over what the catalog of `ground` declares.
+pub(super) fn returned(query: &str, ground: Ground<'_>) -> Option<Vec<Column>> {
+    let shape = Parsed::sql(query).ok()?.shape(ground.catalog).ok()?;
+    Some(columns(&shape.columns, ground).collect())
+}
+
+/// `returned` as columns.
+fn columns<'r>(returned: &'r [Returned], ground: Ground<'r>) -> impl Iterator<Item = Column> + 'r {
+    (1..).zip(returned).map(move |(number, returned)| {
+        let labels = Labels::of_type(&returned.value_type, ground.types);
+        Column::new(number, returned.name.clone(), kind(returned)).labelled(labels)
+    })
 }
 
 /// What `source` is known by, and which of its columns `read` are.

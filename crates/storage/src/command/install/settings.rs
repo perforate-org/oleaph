@@ -2,14 +2,18 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Allowance, Daemons, Install, Writers};
+use super::{Daemons, Install, Writers};
 use crate::error::Result;
 
+mod allowance;
+mod bodies;
 mod destinations;
 mod searchable;
 
-pub use self::destinations::{BadDestination, Destination, Destinations};
-pub use self::searchable::{BadSearchable, Searchable};
+pub use allowance::{Allowance, BadHeap, Heap};
+pub use bodies::{BadBodies, Bodies};
+pub use destinations::{BadDestination, Destination, Destinations};
+pub use searchable::{BadSearchable, Searchable};
 
 /// Who may write a shard's keys, what a call may use, where its apps
 /// may call out to, which daemons may call them and whether its replicas index
@@ -80,7 +84,8 @@ impl Settings {
             | Install::Trial { .. }
             | Install::Switch { .. }
             | Install::Rewriting(_)
-            | Install::Format { .. } => {}
+            | Install::Format { .. }
+            | Install::Steer { .. } => {}
         }
     }
 

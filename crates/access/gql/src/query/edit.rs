@@ -13,14 +13,17 @@ use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
 use crate::catalog::table::Rows;
+use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::Drawing;
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::run::change::reckon::Reckoner;
 use crate::run::change::within::{self, Whereabouts};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
+use crate::run::facts::claims::Claimed;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
@@ -202,6 +205,34 @@ impl<'q, G: Graph> Draft<'q, G> {
         within::is_any(self.run.known(), rows, extent).await
     }
 
+    /// It from here on by `catalog`, which calls something otherwise than the one
+    /// that it went by and says the same: also what rows have in a column that is
+    /// as `moving` says, with where they may be.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Shared`] when that is not the table's alone.
+    pub async fn recall(
+        &mut self,
+        catalog: &Catalog,
+        moving: Option<(Moving, Whereabouts)>,
+    ) -> Result<(), Broken<G::Error>> {
+        within::recalled(self.run.known(), catalog, moving).await
+    }
+
+    /// Has everything go that has a label of one of `tables`, each with where that
+    /// may be: all of those whose rows are in need of others among them.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`].
+    pub async fn empty(
+        &mut self,
+        tables: &BTreeMap<Rows, Whereabouts>,
+    ) -> Result<(), Broken<G::Error>> {
+        within::emptied(self.run.known(), tables).await
+    }
+
     /// What is to be changed by all the edits, which are over: rows name others
     /// that are there, as far as that could wait.
     ///
@@ -239,7 +270,29 @@ impl Written {
     ///
     /// As [`Draft::conclude`].
     pub fn changes(&self) -> Result<Changes, Fault> {
-        self.facts.changes()
+        self.facts.changes(&Reckoner::default())
+    }
+
+    /// What came to have a value that only one may since this was last asked. It
+    /// is for the graph to say who has those: [`Self::grant`] goes by that.
+    ///
+    /// Whoever never asks hears of it once the changes are to be made.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Taken`] when the edits gave one to two.
+    pub fn claim(&mut self) -> Result<Claimed, Fault> {
+        self.facts.claim(&Reckoner::default())
+    }
+
+    /// Nothing, if nobody has what is `claimed`, where the graph has `held` under
+    /// each of its keys, but for what the edits took it from.
+    ///
+    /// # Errors
+    ///
+    /// [`Fault::Taken`] when somebody has.
+    pub fn grant(&self, claimed: &Claimed, held: &[Option<Vec<u8>>]) -> Result<(), Fault> {
+        self.facts.grant((claimed, held), &Reckoner::default())
     }
 
     /// Has the new vertices in `numbers` be known by the ids that they are

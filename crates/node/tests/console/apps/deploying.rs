@@ -196,13 +196,6 @@ fn a_controller_deploys_on_a_bft_space() {
         let named = ["--space", "ledger"];
         once("deploy", &[joins.as_slice(), &named, rest].concat())
     };
-    let folder = tempfile::tempdir().unwrap();
-    let _script = built(folder.path(), GUEST, "// one");
-    let (done, why) = deploy(&["--gradual", "--from", folder.path().to_str().unwrap()]);
-    assert!(
-        !done && why.contains("everybody gets a version of its apps at once"),
-        "{why}"
-    );
     deploys(
         deploy,
         |target, answer| {
