@@ -82,11 +82,12 @@ though some members lie. In the code, the ledger's part is
 - **A rollout names the version that it sets out from.** A controller may begin the next one while
   one shard gave the last one to everybody and another did not. Both then go back to the named
   version first, or on to it. Without the name, each would keep what it had, for good.
-- **The next rollout tells how the last one ended.** A shard that has the next one shows no more that
-  it gave up the last one. But the version that the next one set out from says so. The shards that
-  the next one did not reach follow it.
-- **A plan that comes late takes nothing back.** A shard changes the version for everybody to begin a
-  rollout only if the last rollout left it with another. It keeps one that a controller chose since.
+- **The next rollout tells how the last one ended.** A shard that has the next one no longer shows
+  that it gave up the last one. But the version that the next one set out from says so. The shards
+  that the next one did not reach follow it.
+- **A plan that comes late takes nothing back.** To begin a rollout, a shard changes the version for
+  everybody only if the last rollout left it with another. It keeps one that a controller chose
+  since.
 - **That it fails counts only until everybody has it.** Otherwise a shard could stop it after the
   members of the others looked for the last time.
 - **The new format comes last.** When a shard gave the version to everybody, another may still stop
