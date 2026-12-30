@@ -8,7 +8,7 @@
 //! to be faster than it was.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::time::Duration;
 
 /// Those whose budgets are kept at once.
@@ -73,6 +73,29 @@ impl Pace {
     }
 }
 
+/// How much of something may be used up, where how much one time uses is known
+/// once it did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Allowance {
+    whole: NonZeroU64,
+    per: Duration,
+}
+
+impl Allowance {
+    /// `whole` at once, and as much in all of `per` for good.
+    #[must_use]
+    pub const fn new(whole: NonZeroU64, per: Duration) -> Self {
+        Self { whole, per }
+    }
+
+    /// How long a budget takes to refill by `used`.
+    fn refills(self, used: u64) -> Duration {
+        let nanos = self.per.as_nanos().saturating_mul(used.into());
+        let nanos = nanos.div_ceil(u128::from(self.whole.get()));
+        Duration::from_nanos(u64::try_from(nanos).unwrap_or(u64::MAX))
+    }
+}
+
 /// Too little of a budget is left for once more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spent {
@@ -130,6 +153,32 @@ impl<K: Ord> Budgets<K> {
         pace.after(full.unwrap_or(now), now)
     }
 
+    /// Looks whether some is left at `now` of what `whom` may use up.
+    ///
+    /// # Errors
+    ///
+    /// When nothing is, [`Spent`].
+    pub fn left(&self, whom: &K, most: Allowance, now: Moment) -> Result<(), Spent> {
+        let owed = self.full.get(whom).copied().unwrap_or(now);
+        let over = owed.saturating_sub(now).checked_sub(most.per);
+        over.map_or(Ok(()), |over| {
+            // A moment later, some is.
+            let again = over.saturating_add(Duration::from_nanos(1));
+            Err(Spent { again })
+        })
+    }
+
+    /// Notes that `whom` `used` so much of what they may at `now`, be it more
+    /// than was left: then they wait for longer.
+    pub fn owe(&mut self, whom: K, (most, used): (Allowance, u64), now: Moment) {
+        let refills = most.refills(used);
+        if refills.is_zero() || !(self.has(&whom) || self.has_room(now)) {
+            return;
+        }
+        let full = self.full.entry(whom).or_insert(now);
+        *full = now.max(*full).saturating_add(refills);
+    }
+
     /// Whether the budget of `whom` is kept.
     #[must_use]
     pub fn has(&self, whom: &K) -> bool {
@@ -173,7 +222,7 @@ impl<K: Ord> Budgets<K> {
 mod tests {
     use std::time::Duration;
 
-    use super::{Budgets, MOST, Pace, Spent};
+    use super::{Allowance, Budgets, MOST, Pace, Spent};
 
     const fn millis(millis: u64) -> Duration {
         Duration::from_millis(millis)
@@ -223,6 +272,54 @@ mod tests {
         // More than one can tell apart are as many as there are.
         let fine = Pace::of(u32::MAX.try_into().unwrap(), millis(1));
         assert_eq!(budgets.take(2, fine, START), Ok(()));
+    }
+
+    #[test]
+    fn what_was_used_is_owed_until_the_budget_refills() {
+        let mut budgets = Budgets::default();
+        let most = Allowance::new(100.try_into().unwrap(), millis(1_000));
+        budgets.owe(1, (most, 0), START);
+        assert!(budgets.is_empty(), "nothing used");
+        budgets.owe(1, (most, 99), START);
+        assert_eq!(budgets.left(&1, most, START), Ok(()));
+        // More than is left: the rest is owed.
+        budgets.owe(1, (most, 51), START);
+        let again = |now| budgets.left(&1, most, now).map_err(Spent::again);
+        let bit = Duration::from_nanos(1);
+        assert_eq!(again(START), Err(millis(500) + bit));
+        assert_eq!(again(START + millis(500)), Err(bit));
+        assert_eq!(again(START + millis(500) + bit), Ok(()));
+        assert_eq!(budgets.left(&2, most, START), Ok(()), "another's");
+        // It is full by then, and not more than that.
+        let rested = START + millis(5_000);
+        budgets.owe(1, (most, 100), rested);
+        assert!(budgets.left(&1, most, rested).is_err());
+        assert!(budgets.left(&1, most, rested + bit).is_ok());
+        // However little that is, it is something.
+        budgets.owe(
+            3,
+            (Allowance::new(u64::MAX.try_into().unwrap(), bit), 1),
+            START,
+        );
+        assert!(budgets.has(&3));
+        budgets.owe(
+            3,
+            (Allowance::new(1.try_into().unwrap(), START), u64::MAX),
+            START,
+        );
+        assert!(budgets.left(&3, most, START).is_err());
+    }
+
+    #[test]
+    fn a_full_table_notes_no_more_who_owe() {
+        let mut budgets = Budgets::default();
+        let most = Allowance::new(1.try_into().unwrap(), millis(1_000));
+        for whom in 0..=MOST {
+            budgets.owe(whom, (most, 1), START);
+        }
+        assert_eq!((budgets.len(), budgets.has(&MOST)), (MOST, false));
+        budgets.owe(0, (most, 1), START);
+        assert!(budgets.left(&0, most, START + millis(1_000)).is_err());
     }
 
     //= docs/protection.md#who-asks-too-often

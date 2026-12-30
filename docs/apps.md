@@ -714,13 +714,42 @@ Each may ask `times` at once. After that, it may ask again once in every `per / 
   requests are spread over, up to three times as many get through. A new version of the app that has
   the same limit goes on counting.
 - A request counts even if a [kept page](#kept-pages) answers it, or the app fails. Of a WebSocket,
-  opening it counts, and its messages do not.
+  opening it counts, and its messages do not: limit [their fuel](#limit-how-much-fuel-each-may-burn).
 - An app may have 64 of these limits, each for a day at most. One with a limit that makes no sense
   is not installed.
 
 For a limit that holds to the last count on all nodes together, or that counts by something else,
 such as the name that somebody logs in with, use a [`Limit`](app-data.md#limit) in the app. The two
 go well together: this one keeps whoever hammers the app from costing it much.
+
+## Limit how much fuel each may burn
+
+Some requests cost far more than others. An app with a [limit](#limits) on the fuel it burns a day
+answers nobody once that is gone, so one person who asks for the costly ones could use it up for
+all. Give each a part of it:
+
+```ts
+limitRequests("/*", { each: "address", fuel: 20e9, per: 24 * 3_600_000 });
+```
+
+```rust
+RequestLimit::fuel_per_address("/*", 20_000_000_000, Duration::from_secs(24 * 60 * 60))
+```
+
+Each may ask while some of the fuel is left. It comes back little by little, all of it in `per`.
+Whoever has none left is answered as one who [asks too often](#limit-how-often-each-may-ask), and
+all that is said there of paths, `address`, `caller` and nodes holds here too. The two kinds may be
+set for the same path.
+
+- **What a call burned is known once it ends.** So a call may burn more than was left, and so may
+  those that run at once. What they burned too much is waited for: the next request is let through
+  only once it came back. Set a limit on how often too, against many at once.
+- **The messages of a WebSocket** burn the fuel of whoever opened it. When none is left, the next
+  message closes the connection with the code `1008`. A client that signs its messages, and not the
+  request that opens the connection, counts by its address.
+- **A [kept page](#kept-pages)** burns nothing when it is shown. What it burns to draw one again counts
+  for whoever asked when it was due.
+- What the app does by itself, and what other apps ask of it, counts for nobody.
 
 ## Call an app over HTTP
 

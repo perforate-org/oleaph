@@ -41,7 +41,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep, sleep};
 
-pub use budgets::{Budgets, Moment, Pace, Spent};
+pub use budgets::{Allowance, Budgets, Moment, Pace, Spent};
 pub use files::widen;
 pub use load::{Full, Load, Patience, Store, allow_unanswered};
 pub use network::Network;
