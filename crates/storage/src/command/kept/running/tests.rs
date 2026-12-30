@@ -360,16 +360,24 @@ fn call(keys: &[&str], body: Option<&str>) -> Call {
     }
 }
 
+/// `outcome` but for the fuel it burned, which is tested apart.
+fn unmetered(mut outcome: Outcome) -> Outcome {
+    if let Outcome::Called { burned, .. } = &mut outcome {
+        *burned = 0;
+    }
+    outcome
+}
+
 fn apply(state: &mut KvState, version: u64, call: Call) -> Outcome {
-    state
-        .apply(Version::new(version), Command::Call(call))
-        .unwrap_or_else(|never| match never {})
+    let outcome = state.apply(Version::new(version), Command::Call(call));
+    unmetered(outcome.unwrap_or_else(|never| match never {}))
 }
 
 fn called(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(reply.as_bytes().to_vec()),
+        burned: 0,
     }
 }
 
@@ -377,6 +385,7 @@ fn failed(at: u64, reply: &str) -> Outcome {
     Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Failed(reply.as_bytes().to_vec()),
+        burned: 0,
     }
 }
 

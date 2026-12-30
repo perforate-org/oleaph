@@ -609,6 +609,7 @@ impl<M: Keys> ShardStateOn<M> {
                 let made = if let Outcome::Called {
                     at,
                     reply: Interpreted::Replied(_),
+                    ..
                 } = &outcome
                 {
                     Some(at.version())

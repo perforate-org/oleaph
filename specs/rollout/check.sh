@@ -46,7 +46,7 @@ if runs mutants; then
     "a step before its time is over|s/          u.ripe, not\(u.held\), enough/          not(u.held), enough/"
     "a step while a controller holds it|s/u.ripe, not\(u.held\), enough/u.ripe, enough/"
     "what was said of an earlier step|s/u.step == step \| _ => false/true | _ => false/"
-    "a shard that has yet to begin overlooked|s/(reached\(ledger: Ledger, id: Id, step: int\): bool = and \{\s+)ledger.last == id,/\$1ledger.last == id or ledger.phase == Never,/; s/Never => false/Never => true/"
+    "a shard that has yet to begin overlooked|s/(reached\(ledger: Ledger, id: Id, step: int\): bool = or \{\s+wentOnFrom\(ledger, id\),\s+and \{\s+)ledger.last == id,/\$1ledger.last == id or ledger.phase == Never,/; s/Never => false/Never => true/"
     "a shard at an earlier step overlooked|s/u.step >= step/true/"
     "another rollout of the same turn taken for this one|s/ledger.last == id,/ledger.last.turn == id.turn,/"
     "one that everybody has stays though another shard stopped it|s/isUnderway\(here\) or here.phase == Through,\s+becomes/isUnderway(here), becomes/"
@@ -54,9 +54,15 @@ if runs mutants; then
     "that it fails counts once everybody has it|s/isUnderway\(here\),(\s+becomes\(word.shard, \{ ...here, failing)/isUnderway(here) or here.phase == Through,\$1/"
     "a plan begun again|s/id.turn > here.last.turn/id.turn >= here.last.turn/"
     "a wish for the next step given twice|s/u.step == o.step, becomes/becomes/"
-    "one is everywhere though another shard has yet to give it to everybody|s/(Shards.exclude\(Set\(s\)\).forall\(o =>\s+certified.get\(o\).exists\(l => l.last == here.last) and l.phase == Through\)/\$1)/"
+    "one is everywhere though another shard has yet to give it to everybody|s/gaveToAll\(l, here.last\)(\)\),\s+say)/l.last == here.last\$1/"
     "one member is enough to say that it is everywhere|s/enough\(here.everywhere\)/here.everywhere != Set()/"
     "one that is everywhere goes back|s/isUnderway\(here\) or here.phase == Through,(\s+becomes\(word.shard, \{ ...here, elsewhere)/here.phase != Stopped,\$1/"
+    "the next one says nothing of this one|s/leftIt\(ledger, id\) or \(ledger.last/(ledger.last/"
+    "the next one always gives this one up|s/isPast\(ledger, id\) and ledger.last.base != id.body/isPast(ledger, id)/"
+    "the next one never gives this one up|s/isPast\(ledger, id\) and ledger.last.base == id.body/isPast(ledger, id)/"
+    "the next one begins from whatever a shard has|s/id.base == here.live or turnsTo\(here, id.base\),//; s/live: id.base, last: id/last: id/"
+    "the next one takes back what a controller chose since|s/id.base == here.live or turnsTo\(here, id.base\),//"
+    "the next one begins from before the new format|s/(base == ledger.last.base\s+)\| _ => false/\$1| Everywhere => base == ledger.last.base | _ => false/"
   )
   check_mutants "$ledgers" four
 fi

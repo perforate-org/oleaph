@@ -2,11 +2,20 @@
 
 use std::sync::Arc;
 
+use futures_util::SinkExt as _;
 use hyper::Method;
 use hyper::header::HeaderMap;
 use oleaph_rates::Rules;
 use oleaph_storage::{Candidate, Cohort, Digest};
+use tokio::net::TcpStream;
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::frame::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
+use super::socket::{opened, text};
+use super::speaking::closed;
 use super::{Echo, exchange, request, request_with, signer_of, soon};
 
 /// Apps that say `limits`.
@@ -76,6 +85,65 @@ async fn whoever_is_turned_away_hears_when_to_ask_again() {
     assert!(answers.contains("\r\nretry-after: 60\r\n"), "{answers}");
     let says = "\r\n\r\nasked too often: ask again in 60 s";
     assert!(answers.ends_with(says), "{answers}");
+}
+
+#[tokio::test]
+async fn whoever_burned_their_fuel_is_turned_away_and_nobody_else() {
+    // Each call burns 10.
+    let apps = limited("15fuel 60000 caller /*");
+    let requests = [1, 1, 1, 2].map(|seed| signed(seed, "/games/shop/stock"));
+    let refused = too_often(&apps, &requests).await;
+    assert_eq!(refused, [false, false, true, false]);
+    assert_eq!(apps.calls.lock().unwrap().len(), 3);
+}
+
+/// A connection to `chat` of `apps` that the signer of `1` opened, and what
+/// it has no fuel left after: two messages, answered each.
+async fn chatted(apps: &Arc<Echo>) -> WebSocketStream<TcpStream> {
+    let (signer, _) = signer_of(1);
+    let line = (&Method::GET, "x", "/games/chat/room");
+    let headers: HeaderMap = signer.headers(line, b"", soon()).unwrap();
+    let headers = headers.iter().map(|(name, value)| {
+        let value = value.to_str().unwrap();
+        format!("{name}: {value}\r\n")
+    });
+    let (head, stream) = opened(apps, &headers.collect::<String>()).await;
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let mut socket = WebSocketStream::from_raw_socket(stream, Role::Client, None).await;
+    assert_eq!(text(&mut socket).await, "welcome");
+    for _ in 0..2 {
+        socket.send(Message::text("hello")).await.unwrap();
+        assert_eq!(text(&mut socket).await, "HELLO");
+    }
+    socket
+}
+
+/// Lets each burn what opening a connection and two messages do.
+const THREE_CALLS: &str = "25fuel 60000 caller /*";
+
+//= docs/apps.md#limit-how-much-fuel-each-may-burn
+//# When none is left, the next message closes the connection with the code
+//# `1008`.
+#[tokio::test]
+async fn a_websocket_ends_once_whoever_opened_it_has_no_fuel_left() {
+    let mut socket = chatted(&limited(THREE_CALLS)).await;
+    socket.send(Message::text("hello")).await.unwrap();
+    let (code, why) = closed(&mut socket).await;
+    assert_eq!(code, CloseCode::Policy);
+    assert!(why.contains("no fuel is left"), "{why}");
+}
+
+#[tokio::test]
+async fn an_app_hears_that_a_connection_ends_though_no_fuel_is_left() {
+    let apps = limited(THREE_CALLS);
+    let mut socket = chatted(&apps).await;
+    let leaving = CloseFrame {
+        code: CloseCode::Away,
+        reason: "away".into(),
+    };
+    socket.close(Some(leaving)).await.unwrap();
+    assert_eq!(closed(&mut socket).await, (CloseCode::Away, "away".into()));
+    assert_eq!(apps.calls.lock().unwrap().len(), 4);
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 //! The scenarios of `specs/rollout/ledgers.qnt`, on a ledger.
 
 use oleaph_data::Format;
+use oleaph_rollout::Elsewhere;
 use oleaph_shard::Applied;
 use oleaph_storage::{Command, Debut, Manifest, Outcome, Packed};
 
@@ -146,6 +147,11 @@ impl Space {
         self.ledger.rollouts().of(&shop()).cloned()
     }
 
+    /// What a member of this shard sees of `other`, the only other one.
+    fn compared(&self, other: &Self) -> Option<Elsewhere> {
+        self.rollout()?.compared(&[other.rollout()])
+    }
+
     fn phase(&self) -> Phase {
         self.rollout().unwrap().phase().clone()
     }
@@ -167,10 +173,16 @@ impl Space {
     }
 }
 
+/// `body` sets out in turn `turn`, from `LIVE`.
 fn begin(turn: u64, body: &[u8]) -> Steer {
+    begin_from(turn, body, LIVE)
+}
+
+fn begin_from(turn: u64, body: &[u8], base: &[u8]) -> Steer {
     Steer::Begin {
         turn,
         digest: digest(body),
+        base: digest(base),
         plan: "5% 10s, 50% 20s".parse().unwrap(),
     }
 }
@@ -344,14 +356,14 @@ fn some_people_get_no_version_that_does_not_go_with_the_other() {
         app: shop(),
         with: digest(with),
     };
-    space.steers(begin(2, NEXT));
+    space.steers(begin_from(2, NEXT, ANEW));
     let refused = Outcome::Aborted(Abort::Outdated(Format::FIRST));
     let settled = space.asks(format(ANEW));
     assert_eq!(settled, Settled::Applied(Applied::Data(refused)));
     space.steers(Steer::Stop(2));
     space.installs(format(ANEW));
     assert_eq!(space.writes(), Format::new(2));
-    space.refuses(begin(3, NEXT));
+    space.refuses(begin_from(3, NEXT, ANEW));
 }
 
 #[test]
@@ -406,13 +418,103 @@ fn another_version_for_everybody_ends_it() {
     assert_eq!(space.phase(), Phase::Stopped);
     assert!(space.runs(b"newest"));
     // So does another that some get first.
-    space.begins(2);
-    space.steers(begin(3, OTHER));
+    space.steers(begin_from(2, NEXT, b"newest"));
+    space.steers(begin_from(3, OTHER, b"newest"));
     assert_eq!(space.rollout().unwrap().turn(), 3);
     assert_eq!(space.rollout().unwrap().version(), digest(OTHER));
     assert_eq!(space.step(), Some(0));
     space.installs(Install::Removal(shop()));
     assert_eq!(space.rollout(), None);
+}
+
+/// Two shards of a space. The first gave `NEXT` to everybody by itself, which
+/// the second had yet to do as a controller put `OTHER` on its way there, from
+/// `base`.
+fn cut_short(base: &[u8]) -> [Space; 2] {
+    let mut spaces = [Space::new(), Space::new()];
+    for space in &mut spaces {
+        space.begins(1);
+        space.steers(Steer::Next { turn: 1, nth: 0 });
+    }
+    let [first, second] = &mut spaces;
+    first.passes(20);
+    assert_eq!(first.compared(second), Some(Elsewhere::There));
+    first.agrees(Finding::Onward(1));
+    assert!(first.runs(NEXT));
+    assert_eq!(first.compared(second), None);
+    second.steers(begin_from(2, OTHER, base));
+    spaces
+}
+
+//= docs/apps.md#in-a-bft-space
+//# also when `begin` puts another version on its way before this one is over
+#[test]
+fn a_shard_goes_back_when_the_next_version_cut_this_one_short_elsewhere() {
+    let [mut first, second] = cut_short(LIVE);
+    assert_eq!(first.compared(&second), Some(Elsewhere::Stopped));
+    first.agrees(Finding::Stopped);
+    assert!(first.runs(LIVE));
+    assert_eq!(second.editions().live(), digest(LIVE));
+    first.steers(begin(2, OTHER));
+    assert_eq!(
+        first.editions().candidate().unwrap().digest(),
+        digest(OTHER)
+    );
+}
+
+//= docs/apps.md#in-a-bft-space
+//# All go back to the same version, however far each was.
+#[test]
+fn shards_go_back_to_the_same_version_after_the_next_one() {
+    let mut spaces = cut_short(LIVE);
+    spaces[0].steers(begin(2, OTHER));
+    for space in &mut spaces {
+        assert_eq!(space.editions().live(), digest(LIVE));
+        assert_eq!(space.rollout().unwrap().base(), digest(LIVE));
+        space.steers(Steer::Stop(2));
+        assert!(space.runs(LIVE));
+    }
+}
+
+#[test]
+fn the_next_version_may_set_out_from_this_one() {
+    let [mut first, mut second] = cut_short(NEXT);
+    assert_eq!(first.compared(&second), Some(Elsewhere::There));
+    first.agrees(Finding::Everywhere);
+    assert_eq!(second.editions().live(), digest(NEXT));
+    second.steers(Steer::Stop(2));
+    assert!(first.runs(NEXT) && second.runs(NEXT));
+
+    // The version before may not read what the app writes from now on.
+    first.refuses(begin(2, OTHER));
+    first.steers(begin_from(2, OTHER, NEXT));
+}
+
+#[test]
+fn a_version_sets_out_from_no_other_than_a_controller_chose() {
+    let mut space = Space::new();
+    space.refuses(begin_from(1, NEXT, OTHER));
+    space.refuses(begin_from(1, NEXT, b"unknown"));
+    space.begins(1);
+    space.refuses(begin_from(2, OTHER, b"unknown"));
+    let (app, chosen) = (shop(), digest(OTHER));
+    space.installs(Install::Switch {
+        app,
+        digest: chosen,
+    });
+    space.refuses(begin(2, NEXT));
+    assert!(
+        space.runs(OTHER),
+        "a plan that comes late takes nothing back"
+    );
+
+    // Nor from one that does not read what the app keeps by now.
+    let mut written = Space::through();
+    written.installs(Install::Format {
+        app: shop(),
+        with: digest(ANEW),
+    });
+    written.refuses(begin(2, NEXT));
 }
 
 #[test]

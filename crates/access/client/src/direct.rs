@@ -27,12 +27,12 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Mailed, Order, Outcome, Parcel, Script, Shown, Span, Stamp,
+    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Script, Shown, Span, Stamp,
     Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
-use self::fast::Sent;
+use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
 pub use self::moment::Moment;
 use self::removing::{Heard, Removing};
@@ -48,7 +48,7 @@ use crate::remote::{
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
-use crate::shards::{Ended, Error, Shards, Witnesses};
+use crate::shards::{Error, Shards};
 
 /// What a change does to its key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -822,20 +822,16 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         {
             // Given up on unless it ends otherwise, as when the caller
             // drops it.
-            let mut finishing = Finishing {
-                shards: self.shards,
-                write,
-                end: Ended::GaveUp,
-            };
-            let sent = fast::send(self.shards, shard, &finishing.write, &batch).await;
-            match self.settle((shard, &finishing.write), &batch, sent).await {
+            let mut finishing = Finishing::new(self.shards, shard, write, &batch);
+            let sent = finishing.send().await;
+            match self.settle(shard, &finishing, sent).await {
                 // It changed nothing, and the shard never holds its keys
                 // again: it may go as any write now. Whether the shard
                 // took the writes it names as given up on is not told.
                 Ok(Settled::Elsewhere) => {}
                 Err(Error::Uncertain) => return Err(Error::Uncertain),
                 settled => {
-                    finishing.end = Ended::Applied;
+                    finishing.applied();
                     return settled.map(drop);
                 }
             }
@@ -843,12 +839,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self.write(space, batch).await.map(drop)
     }
 
-    /// Settles `write` of `batch` on `shard`, which came to `sent`: asks
+    /// Settles `write` on `shard`, which came to `sent`: asks
     /// its leader again, with the same id, until it applied.
     async fn settle(
         self,
-        (shard, write): (ShardId, &Witnesses),
-        batch: &WriteBatch,
+        shard: ShardId,
+        write: &Finishing<'_, S>,
         mut sent: Sent,
     ) -> Result<Settled, Error> {
         let mut pauses = pauses();
@@ -875,7 +871,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             if pauses_first == Pause::First {
                 self.shards.pause(pause).await;
             }
-            sent = fast::settle(self.shards, shard, write, batch).await;
+            sent = write.settle().await;
         }
     }
 
@@ -1104,7 +1100,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// # Errors
     ///
     /// When the shard may not have taken it, or cannot now.
-    pub async fn hand_back(self, space: SpaceId, mailed: &Mailed) -> Result<(), Error> {
+    pub async fn hand_back(
+        self,
+        space: SpaceId,
+        mailed: &oleaph_storage::Mailed,
+    ) -> Result<(), Error> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(space, mailed.home())?;
@@ -1260,8 +1260,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<Interpreted, Error> {
-        let (reply, _at) = self.run_told(space, call).await?;
-        Ok(reply)
+        let ran = self.run_metered(space, call).await?;
+        Ok(ran.into_reply())
+    }
+
+    /// Runs `call` as [`Direct::run_call`] does: what it replied, and the fuel
+    /// it burned as it came to that.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Direct::run_call`].
+    pub async fn run_metered(
+        self,
+        space: SpaceId,
+        call: &oleaph_storage::Call,
+    ) -> Result<Metered, Error> {
+        let (ran, _at) = self.run_told(space, call).await?;
+        Ok(ran)
     }
 
     /// Runs `call`, which delivers a message, as [`Direct::run_call`] does:
@@ -1277,21 +1292,22 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         call: &oleaph_storage::Call,
     ) -> Result<(Interpreted, Deadline), Error> {
-        let (reply, at) = self.run_told(space, call).await?;
+        let (ran, at) = self.run_told(space, call).await?;
         if let Some(at) = at {
-            return Ok((reply, at));
+            return Ok((ran.into_reply(), at));
         }
         let told = self.recall(space, call).await?;
-        told.ok_or(Error::Uncertain)
+        let (recalled, then) = told.ok_or(Error::Uncertain)?;
+        Ok((recalled.into_reply(), then))
     }
 
-    /// Runs `call` as [`Direct::run_call`] does: what it replied, and what
+    /// Runs `call` as [`Direct::run_call`] does: what it came to, and what
     /// the clock of the shard that ran it showed then, when one shard did.
     async fn run_told(
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<(Interpreted, Option<Deadline>), Error> {
+    ) -> Result<(Metered, Option<Deadline>), Error> {
         // A Byzantine fault tolerant shard's members hold the bodies of
         // the apps it has installed, and run no other.
         if self.shards.assurance(space) != Some(Assurance::Cft) && call.app_name().is_none() {
@@ -1320,7 +1336,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 .propose(shard, Command::Call(call.clone()), called)
                 .await
             {
-                Ok(Ok((reply, at))) => return Ok((reply, Some(at.moment()))),
+                Ok(Ok((ran, at))) => return Ok((ran, Some(at.moment()))),
                 Ok(Err(abort)) if strays(call, &abort) => {
                     return Ok((self.run_across(space, call).await?, None));
                 }
@@ -1340,11 +1356,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Runs `call` of an app, which only reads, on a Byzantine fault
     /// tolerant shard of `space`: its members agree on a version, and
     /// on what the call replies as of it.
-    async fn query(
-        self,
-        space: SpaceId,
-        call: &oleaph_storage::Call,
-    ) -> Result<Interpreted, Error> {
+    async fn query(self, space: SpaceId, call: &oleaph_storage::Call) -> Result<Metered, Error> {
         let key = call.home();
         let mut pauses = pauses();
         loop {
@@ -1364,8 +1376,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 let begun = self.begin(shard, meets).await?;
                 self.replied(&begun, call).await?
             };
-            let error = if let Reply::Applied(Outcome::Called { reply: replied, .. }) = reply {
-                return Ok(replied);
+            let error = if let Reply::Applied(Outcome::Called { reply, burned, .. }) = reply {
+                return Ok(Metered::new(reply, burned));
             } else if let Reply::Applied(Outcome::Aborted(abort)) = reply {
                 Error::Refused(abort)
             } else {
@@ -1421,7 +1433,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Interpreted, Error> {
+    ) -> Result<Metered, Error> {
         let Some(app) = call.app_name() else {
             return Err(Error::Failed(
                 "the keys the call may touch lie on more than one shard".to_owned(),
@@ -1443,7 +1455,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let coordinator = Coordinator::new(self.shards);
             let ran = ahead::run(coordinator, space, (call, settling), kept).await;
             let error = match ran {
-                Ok(Ok((reply, Ending::Out(Transacted::Committed(_))))) => return Ok(reply),
+                Ok(Ok((ran, Ending::Out(Transacted::Committed(_))))) => return Ok(ran),
                 Ok(Ok((_, Ending::Out(Transacted::Aborted)))) => Error::Contended,
                 Ok(Ok((_, Ending::Out(Transacted::Rejected)))) => {
                     return Err(Error::TooLarge);
@@ -1454,7 +1466,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 Ok(Ok((_, Ending::Out(Transacted::Unknown)))) => return Err(Error::Uncertain),
                 Ok(Ok((_, Ending::Refused(Abort::Delivered)))) => {
                     match self.recall(space, call).await? {
-                        Some((reply, _at)) => return Ok(reply),
+                        Some((recalled, _at)) => return Ok(recalled),
                         None => Error::Contended,
                     }
                 }
@@ -1466,8 +1478,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 // delivered before.
                 Ok(Err(abort)) => {
                     let before = self.recall(space, call).await?;
-                    let (reply, _at) = before.ok_or(Error::Refused(abort))?;
-                    return Ok(reply);
+                    let (recalled, _at) = before.ok_or(Error::Refused(abort))?;
+                    return Ok(recalled);
                 }
                 Err(error) => {
                     let error = misrouted(error)?;
@@ -1491,7 +1503,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         self,
         space: SpaceId,
         call: &oleaph_storage::Call,
-    ) -> Result<Option<(Interpreted, Deadline)>, Error> {
+    ) -> Result<Option<(Metered, Deadline)>, Error> {
         if call.cause().is_none() {
             return Ok(None);
         }
@@ -1499,7 +1511,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let asked = Command::Call(call.clone());
         let told = self.propose(shard, asked, called).await;
         let told = told.ok().and_then(Result::ok);
-        Ok(told.map(|(reply, at)| (reply, at.moment())))
+        Ok(told.map(|(ran, at)| (ran, at.moment())))
     }
 
     /// Changes `key` of `space` as `change` says given its value: the
@@ -1720,14 +1732,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if write.given_up() == &GivenUp::default() {
             return Ok(());
         }
-        let mut finishing = Finishing {
-            shards: self.shards,
-            write,
-            end: Ended::GaveUp,
-        };
-        match fast::settle(self.shards, shard, &finishing.write, &WriteBatch::new()).await {
+        let empty = WriteBatch::new();
+        let mut finishing = Finishing::new(self.shards, shard, write, &empty);
+        match finishing.settle().await {
             Sent::Done | Sent::Applied(Outcome::Committed(_)) => {
-                finishing.end = Ended::Applied;
+                finishing.applied();
                 Ok(())
             }
             Sent::Applied(_) | Sent::Misrouted(_) | Sent::Unsure => Err(Error::Unanswered),
@@ -1835,10 +1844,10 @@ fn committed(outcome: Outcome) -> Result<Version, Outcome> {
     }
 }
 
-/// What a call replied, and when.
-fn called(outcome: Outcome) -> Result<(Interpreted, Stamp), Outcome> {
+/// What a call came to, and when.
+fn called(outcome: Outcome) -> Result<(Metered, Stamp), Outcome> {
     match outcome {
-        Outcome::Called { reply, at } => Ok((reply, at)),
+        Outcome::Called { at, reply, burned } => Ok((Metered::new(reply, burned), at)),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => Err(other),
     }
 }
@@ -1867,20 +1876,6 @@ type Read = ((ShardId, Version), Option<Vec<u8>>);
 /// shard, whose replicas keep no callers waiting, waits before it looks
 /// again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// A write on the fast path under way, which tells the shards how it
-/// ended once it is dropped.
-struct Finishing<'a, S: Shards> {
-    shards: &'a S,
-    write: Witnesses,
-    end: Ended,
-}
-
-impl<S: Shards> Drop for Finishing<'_, S> {
-    fn drop(&mut self) {
-        self.shards.finished(&self.write, self.end);
-    }
-}
 
 /// What became of a write on the fast path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -159,6 +159,14 @@ quote = "also those that gave the version to everybody already"
 
 [[spec]]
 target = "docs/apps.md#in-a-bft-space"
+quote = "also when `begin` puts another version on its way before this one is over"
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
+quote = "All go back to the same version, however far each was."
+
+[[spec]]
+target = "docs/apps.md#in-a-bft-space"
 quote = "`rollout` tells how far the hindmost shard is."
 
 [[spec]]
@@ -485,3 +493,15 @@ quote = "A quantum computer could forge the signature of such a service, so `liv
 [[spec]]
 target = "docs/apps.md#show-a-pull-request"
 quote = "reads the service's keys from the service"
+
+[[spec]]
+target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
+quote = "Each may ask while some of the fuel is left."
+
+[[spec]]
+target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
+quote = "When none is left, the next message closes the connection with the code `1008`."
+
+[[spec]]
+target = "docs/apps.md#limit-how-much-fuel-each-may-burn"
+quote = "What it burns to draw one again counts for whoever asked when it was due."

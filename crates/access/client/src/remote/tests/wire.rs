@@ -195,15 +195,17 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
         scout(),
         proptest::collection::vec(bytes(), 0..3),
         any::<bool>(),
+        any::<u64>(),
     )
-        .prop_map(|(told, read, written, failed)| {
+        .prop_map(|(told, read, written, failed, burned)| {
             let digest = Digest::component(&told);
             let reply = if failed {
                 oleaph_storage::Interpreted::Failed(told)
             } else {
                 oleaph_storage::Interpreted::Replied(told)
             };
-            Rehearsed::Ran(Rehearsal::new(digest.into(), reply, read, written))
+            let came = oleaph_storage::Metered::new(reply, burned);
+            Rehearsed::Ran(Rehearsal::new(digest.into(), came, read, written))
         });
     prop_oneof![
         ran,
@@ -943,7 +945,8 @@ fn rolled() -> impl Strategy<Value = Reply> {
     let rollout = |turn: Option<u64>| {
         let turn = turn?;
         let underway = Underway::new(Plan::default(), Deadline::from_nanos(turn))?;
-        let rollout = Rollout::new(turn, Digest::component(b"new"), underway);
+        let versions = (Digest::component(b"new"), Digest::component(b"old"));
+        let rollout = Rollout::new(turn, versions, underway);
         Some(Box::new(rollout))
     };
     any::<Option<u64>>().prop_map(move |turn| Reply::Rollout(rollout(turn)))
