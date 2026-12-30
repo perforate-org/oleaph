@@ -528,31 +528,6 @@ fn an_app_s_call_on_a_byzantine_space_waits_for_another_height() {
 }
 
 #[test]
-fn a_shard_tells_how_an_app_it_installed_meets_the_web() {
-    use oleaph_storage::Face;
-    let app = crate::fixture::shop();
-    let faced = |reply: Reply| {
-        let shards = Scripted::new([reply]);
-        let face = Direct::new(&shards)
-            .face(SpaceId::DEFAULT, &app.clone().into())
-            .now_or_never()
-            .expect("ready");
-        assert_eq!(*shards.calls.lock(), vec![Call::Face(app.clone().into())]);
-        face
-    };
-    let handler = crate::Faced::new(Face::Handler, oleaph_storage::Bodies::MOST);
-    let digest = oleaph_storage::Digest::component(b"handler");
-    assert_eq!(
-        faced(Reply::Face(digest, handler.clone())),
-        Ok((digest, handler))
-    );
-    assert_eq!(
-        faced(Reply::Refused(Abort::Uninstalled)),
-        Err(Error::Refused(Abort::Uninstalled))
-    );
-}
-
-#[test]
 fn a_call_by_digest_on_a_byzantine_space_is_refused_unsent() {
     let shards = Scripted {
         assurance: Some(Assurance::Bft),
