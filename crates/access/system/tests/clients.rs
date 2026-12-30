@@ -23,7 +23,7 @@ use std::sync::Arc;
 use futures_util::FutureExt as _;
 use oleaph_gql::{
     By, Carriers, Catalog, Column, Contents, Definition, Direction, End, Finds, Name, Nulls,
-    Parsed, Phase, Query, Rows, Sharing, Sorted, TableChange, Text, Unfit, Value, tell,
+    Parsed, Phase, Query, Rows, Sharing, Sorted, Subject, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Standing, Told};
 
@@ -838,5 +838,30 @@ fn what_rows_meet_is_told_as_postgresql_does() {
         ),
     ] {
         assert_eq!(rows(&client, text), wanted, "{text}");
+    }
+}
+
+#[test]
+fn a_schema_has_what_is_said_of_it_and_its_types() {
+    let shop = Name::new("shop").unwrap();
+    let mood = Name::new("shop.mood").unwrap();
+    let housed = Catalog::default().house(&shop).unwrap();
+    let typed = housed.enumerate(&mood, &["ok".to_owned()]).unwrap();
+    let said = "SELECT description FROM pg_description \
+                WHERE classoid = 'pg_namespace'::regclass ORDER BY 1";
+    let public = Subject::Schema(Name::new("public").unwrap());
+    let of = |subject: &Subject| typed.remark(subject, Some("mine")).unwrap();
+    for (catalog, wanted) in [
+        (typed.clone(), vec!["standard public schema"]),
+        (of(&public), vec!["mine"]),
+        (
+            of(&Subject::Schema(shop)),
+            vec!["mine", "standard public schema"],
+        ),
+    ] {
+        let client = Client::of(catalog);
+        assert_eq!(rows(&client, said), wanted);
+        let regtypes = "SELECT 'shop.mood'::regtype, 'shop.mood[]'::regtype";
+        assert_eq!(rows(&client, regtypes), ["shop.mood | shop.mood[]"]);
     }
 }
