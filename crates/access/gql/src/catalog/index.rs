@@ -1189,7 +1189,7 @@ mod tests {
     use super::part::tests::Nothing;
     use super::{
         Called, Carriers, Finds, Index, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing,
-        Unindexed,
+        Sought, Unindexed,
     };
     use crate::catalog::by::{By, Direction, Sorted};
 
@@ -1581,16 +1581,18 @@ mod tests {
     #[test]
     fn what_an_index_can_be_used_for_is_kept() {
         let (id, [building, ..]) = life();
-        for tag in 0..=6 {
-            let (finds, sought) = Index::use_of(tag).unwrap();
-            let index = building.get(id).unwrap().clone();
-            let index = Index {
-                finds,
-                sought,
-                ..index
-            };
-            assert_eq!(index.use_tag(), tag);
+        for tag in 0..=u8::MAX {
+            if let Some((finds, sought)) = Index::use_of(tag) {
+                let index = building.get(id).unwrap().clone();
+                let used = Index {
+                    finds,
+                    sought,
+                    ..index
+                };
+                assert_eq!(used.use_tag(), tag);
+            }
         }
-        assert_eq!(Index::use_of(7), None);
+        let alone = (Finds::Values(Sharing::Alone), Sought::One);
+        assert_eq!(Index::use_of(6), Some(alone));
     }
 }
