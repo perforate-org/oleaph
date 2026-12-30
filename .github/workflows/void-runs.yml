@@ -1,0 +1,44 @@
+name: void runs
+
+# Stops the CI of pull requests that conflict with main, or with one ahead of
+# them in the merge queue: .github/void-runs.sh says why, and when it starts
+# again.
+on:
+  # A push to a pull request, a new group in the merge queue and a merge into
+  # main each start `ci`: whatever makes a conflict. This runs from main, not
+  # from the pull request, whose own token may not cancel anything.
+  workflow_run:
+    workflows: [ci]
+    types: [requested]
+  # Nothing tells that a pull request left the queue.
+  schedule:
+    - cron: "7,37 * * * *"
+  workflow_dispatch:
+
+# One at a time, so that nothing is told twice. A run looks at every open pull
+# request, so those that waited behind it are one.
+concurrency:
+  group: void-runs
+
+permissions: {}
+
+jobs:
+  stop:
+    name: stop the runs that a conflict voids
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: write
+    steps:
+      # Every commit, to merge them, and only those files that a merge reads.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - run: .github/void-runs.sh
+        env:
+          GH_TOKEN: ${{ github.token }}

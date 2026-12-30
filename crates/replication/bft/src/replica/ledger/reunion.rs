@@ -11,10 +11,10 @@ use std::io;
 use oleaph_shard::{FieldedShard, ShardId, Unjoined, settle};
 use oleaph_storage::{PagedError, Span, Spans};
 
-use super::super::listing::Parted;
 use super::super::rules::apps::Apps;
 use super::super::terms::Terms;
 use super::Ledger;
+use super::Parted;
 use crate::checkpoint::Height;
 use crate::rejection::Fault;
 

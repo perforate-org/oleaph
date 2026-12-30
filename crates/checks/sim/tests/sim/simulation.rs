@@ -21,7 +21,7 @@ use oleaph_raft::rt::{AsyncRuntime as _, Instant as _};
 use oleaph_raft::{Flush, NodeId};
 use oleaph_shard::{Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome, Rng, SimError, each_seed};
-use oleaph_storage::{End, Restrata, Span, Spans, WriteBatch};
+use oleaph_storage::{End, Restrata, Room, Span, Spans, WriteBatch};
 use openraft_rt_sim::{SimInstant, SimRuntime};
 
 const DEFAULT_SEEDS: u64 = 12;
@@ -89,7 +89,7 @@ fn run(seed: u64, flush: Flush) -> Run {
             // Replicas that opened since the last step start syncing each
             // append.
             cluster.set_flush(flush);
-            let _placed = cluster.restrata(&paged(step)).unwrap();
+            let _placed = cluster.restrata(&paged(step), room(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
@@ -98,11 +98,14 @@ fn run(seed: u64, flush: Flush) -> Run {
             .settle()
             .await
             .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
-        // A call's steps take every replica where its keys go: the next
-        // finds each settled.
-        let last = paged(STEPS.saturating_sub(1));
-        let _placing = cluster.restrata(&last).unwrap();
-        let placed = cluster.restrata(&last).unwrap();
+        // A few calls take every replica where its keys go: some first wait
+        // for an image of what changed, which pages keep.
+        let last = STEPS.saturating_sub(1);
+        let mut placed = BTreeMap::new();
+        for _ in 0..PLACINGS {
+            placed = cluster.restrata(&paged(last), room(last)).unwrap();
+            SimRuntime::sleep(Duration::from_millis(MAX_GAP_MS)).await;
+        }
         assert!(
             !placed.is_empty() && placed.values().all(|place| *place == Restrata::Settled),
             "seed {seed}: every replica keeps its keys where they go: {placed:?}"
@@ -133,6 +136,21 @@ fn paged(step: u64) -> Spans {
         _ => Spans::from(&span("key-4", None)),
     }
 }
+
+/// How much memory each replica has for its keys at `step`: all it wants, too
+/// little for all of them, or none, each for some steps, at others than those
+/// where [`paged`] changes.
+const fn room(step: u64) -> Room {
+    match step.div_euclid(15) % 4 {
+        0 => Room::All,
+        1 | 3 => Room::Bytes(500),
+        _ => Room::Bytes(0),
+    }
+}
+
+/// How often the replicas are told where their keys go once the cluster
+/// settled.
+const PLACINGS: usize = 20;
 
 /// How a node stops.
 #[derive(Debug, Clone, Copy)]
