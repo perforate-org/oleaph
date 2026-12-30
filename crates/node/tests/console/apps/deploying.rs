@@ -351,18 +351,11 @@ fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
     let (candidate, live) = (enrol("candidate"), enrol("live"));
     let node = format!("http://{web}");
     let deploy = |publisher: &str, rest: &[&str]| {
-        let to = [
-            "site",
-            "--space",
-            "ledger",
-            "--to",
-            &node,
-            "--publisher",
-            publisher,
-        ];
+        let to = ["site", "--space", "ledger", "--to", &node];
+        let by = ["--publisher", publisher, "--from", "."];
         let mut deploy = Command::new(OLEAPH);
         let deploy = deploy.current_dir(folder.path()).arg("deploy");
-        let ran = deploy.args(to).args(["--from", "."]).args(rest).output();
+        let ran = deploy.args(to).args(by).args(rest).output();
         let ran = ran.unwrap();
         let said = [ran.stdout, ran.stderr].concat();
         (ran.status.success(), String::from_utf8(said).unwrap())
@@ -394,6 +387,13 @@ fn a_machine_puts_an_app_on_a_bft_space_whose_controller_approves() {
     let _refused = built(folder.path(), refused, "// three");
     let (gradual, why) = deploy(&live, &["--key", "mine", "--gradual"]);
     assert!(!gradual && why.contains("ask without a plan"), "{why}");
+
+    // One that no member can run is refused with what they say of it.
+    let broken = folder.path().join("broken.wasm");
+    std::fs::write(&broken, b"no component").unwrap();
+    let _broken = built(folder.path(), broken.to_str().unwrap(), "// four");
+    let (runs, reason) = deploy(&live, &["--key", "mine"]);
+    assert!(!runs && reason.contains("cannot run the app"), "{reason}");
 
     // A candidate is kept, and shown to all once the controller approves it.
     // The node counts the files of what the space did not take as left since
