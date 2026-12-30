@@ -4,7 +4,7 @@ use oleaph_storage::Edition;
 
 use super::migrations::unchanged;
 use super::{GUEST, WEB_GUEST, committee_of_one, edition_of, http, on_ledger, took};
-use crate::{Console, ask_for};
+use crate::{Console, ask_for, principal_of};
 
 /// Tries, switches to and goes back from another version of `shop`, an app
 /// of `ledger` which runs the version `first` and that the node of `console` answers for at `addr`, by what
@@ -132,6 +132,8 @@ fn a_controller_installs_on_a_bft_space() {
     let (wrote, shown) = ledger("client", ours, &["put", "a", "1"]);
     assert!(wrote, "nothing changed: {shown}");
     assert_eq!(ledger("apps", ours, &["writers", "apps"]), installed);
+    let daemon = format!("bot={}", principal_of(ours));
+    assert_eq!(ledger("apps", ours, &["daemons", &daemon]), installed);
     let aborted = (true, "aborted: try again".to_owned());
     assert_eq!(
         ledger("client", ours, &["put", "a", "2"]),

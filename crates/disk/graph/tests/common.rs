@@ -44,7 +44,7 @@ impl Shard {
             vertices: Vec::new(),
         };
         for at in 0..count {
-            let vgp = Vgp::new(at % partitions);
+            let vgp = Vgp::new(u32::from(at % partitions));
             let labels = Vec::new();
             let added = shard.apply(&Change::AddNode { vgp, labels });
             let Applied::Added(vertex) = added else {

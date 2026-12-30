@@ -112,7 +112,7 @@ fn a_stretch_of_an_index_that_is_not_seen_is_none() {
     let person = catalog.node_label(&name("Person")).unwrap();
     let age = (person, catalog.property(&name("Age")).unwrap());
     let (catalog, id) = catalog.index(&name("i"), age, Sharing::Many).unwrap();
-    let (_, stretch) = catalog.stretches(id).pop().unwrap();
+    let (_, stretch) = catalog.stretches(id, &[]).pop().unwrap();
     assert!(catalog.indexes().of(&stretch).is_some());
     let nodes = |right| Permit::new(Selected::Nodes(name("Person")), right);
     let see = nodes(Right::See);

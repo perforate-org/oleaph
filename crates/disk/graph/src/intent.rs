@@ -411,7 +411,7 @@ mod tests {
     use crate::read::Neighbors;
     use crate::value::tests::carried;
 
-    fn ends(from: u16, to: u16) -> Ends {
+    fn ends(from: u32, to: u32) -> Ends {
         let vertex = |vgp| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(4));
         Ends::new(vertex(from), EdgeLabel::new(2), vertex(to))
     }
@@ -431,7 +431,7 @@ mod tests {
                 )
             }),
         ];
-        (any::<(u16, u16)>(), acts, 0..3_u8).prop_map(|((from, to), act, share)| {
+        ((0..Vgp::COUNT, 0..Vgp::COUNT), acts, 0..3_u8).prop_map(|((from, to), act, share)| {
             let ends = ends(from, to);
             let whole = match act {
                 Act::Unlink(Pick::Least) => EdgeIntent::unlink(ends),

@@ -57,7 +57,7 @@ fn read_vertices(reader: &mut Reader<'_>) -> Result<Vec<GlobalVertexId>, DecodeE
 impl Body for Wording {
     /// ```text
     /// wording = u32(index) bytes(words) among counted
-    /// among   = 0 vertices | 1 u32(most) count u32 (u16(first) u16(last))*
+    /// among   = 0 vertices | 1 u32(most) count u32 (u32(first) u32(last))*
     /// counted = 0 | 1 vertices | 2 criterion
     /// ```
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -237,20 +237,21 @@ mod tests {
     use oleaph_gql::{Among, Criterion, IndexId, Population, Scoring};
     use oleaph_graph::{GlobalVertexId, Vgp};
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{End, Span};
+    use oleaph_storage::{End, Span, group};
 
     use super::super::Body as _;
     use super::{Fit, Wording, put_fits, read_fits};
 
-    fn vertex(vgp: u16, node: u32) -> GlobalVertexId {
+    fn vertex(vgp: u32, node: u32) -> GlobalVertexId {
         GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node))
     }
 
     #[test]
     fn a_wording_says_what_it_asks_and_of_which_shard() {
-        let span = Span::new([0xFF, 0, 2], End::Before(vec![0xFF, 0, 5])).unwrap();
+        let [first, past] = [2, 5].map(|vgp| group::beside(Vgp::new(vgp)).to_vec());
+        let span = Span::new(first, End::Before(past)).unwrap();
         let shard = Shard::new(SpaceId::DEFAULT, ShardId::FIRST, span, Epoch::ZERO);
-        let of = |among, counted, runs: &[(u16, u16)]| {
+        let of = |among, counted, runs: &[(u32, u32)]| {
             let scoring = Scoring {
                 index: IndexId::new(0x0102_0304),
                 words: "a b".into(),
@@ -263,7 +264,7 @@ mod tests {
         let these = |vertices: &[GlobalVertexId], counted| {
             of(Among::These(vertices.to_vec()), counted, &[])
         };
-        let best = |runs: &[(u16, u16)], counted| of(Among::Best(7), counted, runs);
+        let best = |runs: &[(u32, u32)], counted| of(Among::Best(7), counted, runs);
         let all = Population::All;
         let labeled = Criterion::Any(vec![Criterion::Label(NodeLabel::new(9))]);
         let only = |vertices: &[GlobalVertexId]| Population::Only(vertices.into());

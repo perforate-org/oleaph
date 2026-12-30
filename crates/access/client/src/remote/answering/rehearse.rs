@@ -24,7 +24,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 use oleaph_graph::{Finding, GraphRead, Roster, Vgp, found};
 use oleaph_shard::Look;
-use oleaph_storage::group::Slot;
+use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Command, Deadline, Graphing as _, Holding, Interpreted, KvOp, KvStateOn, Leaving,
     Lifetime, Limit, Medium, Missing, Outcome, Release, Scout, Scouting, Spans, Stamp, Version,
@@ -175,7 +175,7 @@ impl Rehearse {
         let (reply, writes, asked, stopped) = ran.into_parts();
         // The partitions it changed, by the keys they go with.
         let drawn: BTreeSet<Vgp> = drawn.vgps().collect();
-        let drawn = drawn.into_iter().filter_map(|vgp| Slot::new(vgp.get()));
+        let drawn = drawn.into_iter().map(beside);
         let left = Leaving::of(&self.call, &reply, asked);
         Ok(match stopped {
             Some(abort) => aborted(abort),
@@ -188,7 +188,7 @@ impl Rehearse {
                     .iter()
                     .map(KvOp::key)
                     .map(<[u8]>::to_vec)
-                    .chain(drawn.map(|slot| slot.start().to_vec()))
+                    .chain(drawn.map(Vec::from))
                     .chain(left.homes())
                     .collect(),
             }))),
