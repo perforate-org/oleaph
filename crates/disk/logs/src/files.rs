@@ -68,7 +68,7 @@ fn gone(removed: io::Result<()>) -> io::Result<()> {
 }
 
 /// The apps that have a folder in `dir`.
-fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
+pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
     let mut owners = Vec::new();
     for space in listed(dir)? {
         let id = space.file_name().to_str().and_then(|id| id.parse().ok());

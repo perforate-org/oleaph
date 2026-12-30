@@ -5,7 +5,7 @@ use proptest::prelude::*;
 use super::{
     AppName, BadAppName, BadCurb, BadFuel, BadWriters, Bodies, Curb, Debut, Editions, Fuel, Grant,
     Grants, Heap, Install, Limits, Lineup, Listed, Manifest, Packed, ReadFuel, Revision,
-    Searchable, Sizes, Start, Writers, is_label,
+    Searchable, Sizes, Start, Steer, Writers, is_label,
 };
 
 fn names() -> impl Strategy<Value = AppName> {
@@ -126,6 +126,50 @@ fn installs() -> impl Strategy<Value = Install> {
         (names(), any::<[u8; 20]>()).prop_map(|(app, digest)| Install::Switch {
             app,
             digest: Digest::new(digest),
+        }),
+        publishing(),
+        (names(), steers()).prop_map(|(app, steer)| Install::Steer { app, steer }),
+    ]
+}
+
+/// What a controller says of a version on its way.
+fn steers() -> impl Strategy<Value = Steer> {
+    let begin = (any::<u64>(), any::<[u8; 20]>()).prop_map(|(turn, digest)| Steer::Begin {
+        turn,
+        digest: Digest::new(digest),
+        plan: "shadow 1m, 5% 10m, 50% 1h".parse().unwrap(),
+    });
+    prop_oneof![
+        begin,
+        (any::<u64>(), any::<u8>()).prop_map(|(turn, nth)| Steer::Next { turn, nth }),
+        any::<u64>().prop_map(Steer::Hold),
+        any::<u64>().prop_map(Steer::Resume),
+        any::<u64>().prop_map(Steer::Stop),
+    ]
+}
+
+/// Those by which a controller lets jobs put versions of an app.
+fn publishing() -> impl Strategy<Value = Install> {
+    prop_oneof![
+        (
+            names(),
+            any::<[u8; 16]>(),
+            prop::option::of("[a-z]{3,9}"),
+            ".{0,32}"
+        )
+            .prop_map(|(app, publisher, bucket, line)| Install::Enrolment {
+                app,
+                publisher,
+                bucket: bucket.map(|name| name.parse().unwrap()),
+                line: line.into(),
+            }),
+        any::<[u8; 16]>().prop_map(Install::Dismissal),
+        (names(), any::<[u8; 20]>(), any::<u64>()).prop_map(|(app, digest, turn)| {
+            Install::Approval {
+                app,
+                digest: Digest::new(digest),
+                turn,
+            }
         }),
     ]
 }

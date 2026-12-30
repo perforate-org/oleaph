@@ -71,6 +71,7 @@ use self::events::{EVENTS, Event};
 use self::grip::{Control, Grip, Said};
 use self::speaker::{Speaker, Told, Unheard};
 use crate::answer::Answer;
+use crate::asked::numbered::called;
 use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
 use oleaph_edge::{Asker, target_of};
@@ -320,8 +321,8 @@ impl Asking {
 
     /// What the handler answers `call` with.
     async fn call(&self, apps: &impl Apps, call: Call) -> Answered {
-        let called = apps.call(self.space, call).await;
-        let refused = |answered| Err(Answer::visited(answered));
+        let (request, called) = called(apps, self.space, call).await;
+        let refused = |answered| Err(Answer::visited((request, answered)));
         let Ok(Interpreted::Replied(reply)) = &called else {
             return refused(called);
         };

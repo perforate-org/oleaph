@@ -10,6 +10,7 @@ use oleaph_client::{Answered, Chunk, ChunkName, Error, Faced, Hit, Quality, Sear
 use oleaph_crypto::Principal;
 use oleaph_doors::senders::{Act, Senders};
 use oleaph_edge::Arriving;
+use oleaph_logs::RequestId;
 use oleaph_objects::{Failed, Found, Put, Store, When};
 use oleaph_query::json::Request as Query;
 use oleaph_query::{
@@ -30,6 +31,8 @@ use super::{Apps, Door, Entrance, Handed, MOST_AHEAD, MOUNTED, Signer, Standing,
 #[derive(Debug, Default)]
 struct Echo {
     calls: Mutex<Vec<(SpaceId, Call)>>,
+    /// The number of the request each of them was made for.
+    numbers: Mutex<Vec<Option<RequestId>>>,
     objects: Kept,
     /// Where it serves each app at an origin of its own, once a test says.
     hosting: std::sync::OnceLock<super::Hosting>,
@@ -41,6 +44,21 @@ struct Echo {
     /// The app some people get another version of, and that, once a test
     /// says.
     candidate: std::sync::OnceLock<(AppName, Candidate)>,
+}
+
+impl Echo {
+    /// The number of the request of each call.
+    fn numbers(&self) -> Vec<Option<RequestId>> {
+        self.numbers.lock().unwrap().clone()
+    }
+}
+
+/// `call`, whose number is that of no request: any two are the same but for it.
+fn unnumbered(call: Call) -> Call {
+    if call.delivery().is_some() {
+        return call;
+    }
+    call.numbered(RequestId::hashed([0; 16]))
 }
 
 /// Keys in memory, as a space holds them, reached by `app`'s calls
@@ -186,7 +204,7 @@ impl Apps for Echo {
         }
     }
 
-    fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
+    async fn candidate(&self, _space: SpaceId, app: &AppName) -> Option<Candidate> {
         let (of, candidate) = self.candidate.get()?;
         (of == app).then_some(*candidate)
     }
@@ -215,7 +233,8 @@ impl Apps for Echo {
         self.calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push((space, call.clone()));
+            .push((space, unnumbered(call.clone())));
+        self.numbers.lock().unwrap().push(call.request());
         let args: Vec<u8> = call.args().concat();
         if call.home() == b"app/chat/" {
             return Ok(socket::chatted(&args));
@@ -240,6 +259,7 @@ impl Apps for Echo {
                 ("CDN-Cache-Control".into(), b"max-age=1".to_vec()),
                 ("oleaph-kept-while".into(), b"a".to_vec()),
                 ("oleaph-drawn-by".into(), b"me".to_vec()),
+                ("Oleaph-Request".into(), b"mine".to_vec()),
             ];
             let status = if args.ends_with(b"teapot") { 42 } else { 201 };
             let response = Response::new(status, headers, args);
@@ -374,7 +394,7 @@ async fn a_get_calls_a_query_and_answers_its_reply() {
         vec![b"7".to_vec()],
     )
     .with_access(Access::Read);
-    assert_eq!(calls, [(SpaceId::new(7), expected)]);
+    assert_eq!(calls, [(SpaceId::new(7), unnumbered(expected))]);
 }
 
 #[tokio::test]
@@ -590,7 +610,7 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
     );
     assert!(!response.contains("upgrade"), "{response}");
     assert!(!response.contains("bad name"), "{response}");
-    for node in ["cdn-cache-control", "oleaph-"] {
+    for node in ["cdn-cache-control", "oleaph-kept", "oleaph-drawn", "mine"] {
         assert!(!response.contains(node), "told the node alone: {response}");
     }
     assert!(response.ends_with("hi"), "{response}");
@@ -601,11 +621,8 @@ async fn an_app_with_a_handler_answers_every_path_under_it() {
             ("content-length".into(), body.len().to_string().into_bytes()),
             (MOUNTED.into(), b"/games/site".to_vec()),
         ];
-        Call::web(
-            site(),
-            &Incoming::new(method, target, headers, body.to_vec()),
-        )
-        .unwrap()
+        let incoming = Incoming::new(method, target, headers, body.to_vec());
+        unnumbered(Call::web(site(), &incoming).unwrap())
     };
     let _bare = exchange(&apps, &request("GET", "/games/site", "")).await;
     let _head = exchange(&apps, &request("HEAD", "/games/site/", "")).await;
@@ -950,6 +967,7 @@ async fn that_a_signature_does_not_hold_goes_on_record() {
 
 mod domains;
 mod hosted;
+mod numbered;
 mod objects;
 mod proven;
 mod rollout;

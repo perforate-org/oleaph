@@ -17,7 +17,7 @@ export const SCOPE = 0xfe;
 export const Step = { name: 1, text: 2, integer: 3, bytes: 4, kind: 5 } as const;
 
 /** What a structure is, of those there are: the byte its keys follow. */
-export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13, journal: 0x14, queue: 0x15 } as const;
+export const Standard = { map: 0x10, set: 0x11, cell: 0x12, volume: 0x13, journal: 0x14, queue: 0x15, limit: 0x16 } as const;
 
 /** Where a key lies. */
 export type Located = {
@@ -68,6 +68,7 @@ function unsplit(key: Uint8Array): Omit<Located, "plot"> {
       case Standard.volume:
       case Standard.journal:
       case Standard.queue:
+      case Standard.limit:
         return { parts, key: left.byte(tag).raw(reader.rest()).frame.slice() };
       default:
         throw new DecodeError("the key is of no scope");

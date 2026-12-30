@@ -360,8 +360,11 @@ async fn a_handler_points_to_an_object_the_server_answers_with() {
         for said in ["content-type: text/x", "cache-control: public, max-age=9"] {
             assert_eq!(whole.matches(said).count(), 1, "{whole}");
         }
+        let (_, told) = whole.split_once("oleaph-request: ").unwrap();
+        let others = whole.replace("oleaph-request: ", "");
+        assert_eq!(told.find("\r\n"), Some(36), "a number: {whole}");
         for unsaid in ["accel", "page", "no-cache", "sandbox", "oleaph-", "upgrade"] {
-            assert!(!whole.contains(unsaid), "{unsaid}: {whole}");
+            assert!(!others.contains(unsaid), "{unsaid}: {whole}");
         }
     }
     let part = asked("GET", "/file/own", &[("range", "bytes=6-")]).await;

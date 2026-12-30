@@ -57,14 +57,13 @@ pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Wr
 pub use command::call::{Call, Callee, Duty, Language, Target};
 pub use command::hand::{Hand, Passage, Piece};
 pub use command::install::{
-    Allowance, AppName, Backed, BadAppName, BadBodies, BadConfig, BadCurb, BadDestination,
-    BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable, BadShown, BadSizes,
-    BadWriters, Bodies, Candidate, Config, Curb, Debut, Destination, Destinations, Edition,
-    Editions, Exceeds, Fuel, Grant, Grants, Heap, Install, Lacked, Limits, Lineup, Listed,
-    Manifest, Measure, Packed, ReadFuel, Revision, Role, Searchable, Shown, Sizes, Start, Unmade,
-    Unpacked, Writers, is_label,
+    Allowance, AppName, Backed, BadAppName, BadBodies, BadBucketName, BadConfig, BadCurb,
+    BadDestination, BadEdition, BadFuel, BadGrant, BadHeap, BadLimits, BadPart, BadSearchable,
+    BadShown, BadSizes, BadWriters, Bodies, BucketName, Candidate, Config, Curb, Debut,
+    Destination, Destinations, Edition, Editions, Exceeds, Fuel, Grant, Grants, Heap, Install,
+    Lacked, Limits, Lineup, Listed, Manifest, Measure, Packed, ReadFuel, Revision, Role,
+    Searchable, Shown, Sizes, Start, Steer, Unmade, Unpacked, Writers, is_label,
 };
-pub use command::kept::bucket::{BadBucketName, BucketName};
 pub use command::kept::charge::{Charge, ENTRIES, OBJECTS};
 pub use command::kept::leaving::Leaving;
 pub use command::kept::modules::{

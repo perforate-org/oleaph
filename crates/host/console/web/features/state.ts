@@ -1,13 +1,16 @@
 // What the console knows and shows. One place, so that every view reads the same.
 import { computed, host, signal, UrlScheme } from "nsh";
 
-import type { Answer, Apps, Linking, Overview, Sources, Track, Wish } from "./api";
+import type { Answer, Apps, Linking, Logs, Overview, Sources, Track, Wish } from "./api";
+import { ALL, optionsOf, type Sought } from "./calls";
 import { type Space, spacesOf } from "./spaces";
 
 /** How long the console waits before it asks the node again. */
 const EVERY = 5_000;
 /** How long what it drew of the past stays: the node adds to it once a minute. */
 const FRESH = 60_000;
+/** How long the operator pauses before what they typed is searched for. */
+const PAUSE = 300;
 
 /** Whether the browser is let in, and what it last saw. */
 export type Session =
@@ -38,7 +41,7 @@ export const spaces = computed(() => {
 });
 
 /** What the console may show. */
-export const PAGES = ["overview", "committee", "apps", "link", "nodes", "shards", "github"] as const;
+export const PAGES = ["overview", "logs", "committee", "apps", "link", "nodes", "shards", "github"] as const;
 export type Page = (typeof PAGES)[number];
 
 /** The pages that only a space of one kind has. */
@@ -216,7 +219,7 @@ export function asked(): string {
 async function ask() {
   const now = page();
   await Promise.all([
-    now === "apps" || now === "link" ? installed.ask() : history.ask(),
+    now === "logs" ? read() : now === "apps" || now === "link" ? installed.ask() : history.ask(),
     ...(now === "github" || now === "link" ? [refresh()] : []),
   ]);
 }
@@ -224,6 +227,48 @@ async function ask() {
 /** Has the jobs of a repository put versions of an app, as `wish` says. */
 export async function link(wish: Wish): Promise<Linking> {
   return (await host.call("link", wish)) as Linking;
+}
+
+/** Which logs were asked for last, and of which space: another has other apps. */
+const narrowed = signal<{ readonly of: string; readonly sought: Sought } | null>(null);
+/** Which logs the console shows. */
+export const sought = computed<Sought>(() => {
+  const last = narrowed();
+  return last !== null && last.of === space()?.id ? last.sought : ALL;
+});
+const gathered = signal<{ readonly of: string; readonly logs: Logs } | null>(null);
+
+/** Those of the space the console shows: nothing until the nodes told. */
+export const logs = computed<Logs | null>(() => {
+  const seen = gathered();
+  return seen !== null && seen.of === space()?.id ? seen.logs : null;
+});
+
+let pause: number | undefined;
+
+/** Has the console show other logs, which are as before but for `change`. */
+export function seek(change: Partial<Sought>) {
+  const of = space()?.id;
+  if (of === undefined) {
+    return;
+  }
+  narrowed.set({ of, sought: { ...sought(), ...change } });
+  clearTimeout(pause);
+  pause = setTimeout(read, change.text === undefined ? 0 : PAUSE);
+}
+
+/** Asks the node for the logs. */
+async function read() {
+  const of = space()?.id;
+  const asked = sought();
+  if (of === undefined) {
+    return;
+  }
+  const told = (await host.call("logs", { space: of, options: optionsOf(asked) })) as Logs | null;
+  // Others may have been asked for since.
+  if (told !== null && of === space()?.id && asked === sought()) {
+    gathered.set({ of, logs: told });
+  }
 }
 
 /** What follows from `answer`, for who saw `before`. */

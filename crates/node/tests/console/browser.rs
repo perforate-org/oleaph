@@ -148,6 +148,56 @@ fn an_operator_s_browser_sees_the_node() {
     assert!(bytes <= held, "none of the meta shard's: {bytes} of {held}");
 }
 
+//= docs/browser.md#who-can-sign-in
+//# An operator reads the state of the whole cluster and the logs of its apps
+#[test]
+fn an_operator_s_browser_reads_what_apps_logged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr, web) = opened(&[], dir.path());
+    sign_in(&addr, dir.path());
+    let install = format!("install default site {}", apps::WEB_GUEST);
+    let installed = "ok: default's shards install it";
+    drop(super::ask_for(&mut console, &install, 1, installed));
+    let web = web.strip_prefix("http://").unwrap();
+    let hello = (web, "GET", "/default/site/");
+    drop(apps::http_until(&mut console, hello, "HTTP/1.1 200 "));
+    let failed = apps::http(web, "GET", "/default/site/panic", "");
+    assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
+
+    let logs = |query: &str| {
+        let path = format!("/api/logs/0?{query}");
+        signed(&addr, OPERATOR, ("GET", &path), "")
+    };
+    let read = |query: &str| -> Value {
+        let (status, told) = logs(query);
+        assert_eq!(status, "200", "{told}");
+        serde_json::from_str(&told).unwrap()
+    };
+    let seen = read("level=error&app=site");
+    assert_eq!(seen["apps"], json!(["site"]), "{seen}");
+    assert_eq!(seen["missing"], json!([]), "{seen}");
+    // The first request may have come before the node knew that the app has
+    // pages, and so have called a procedure.
+    let calls = seen["calls"].as_array().unwrap();
+    let mut failures = calls.iter().filter(|call| call["trigger"] == "http");
+    let call = failures.next().unwrap();
+    assert_eq!(failures.next(), None, "one failed: {seen}");
+    assert_eq!(call["asked"], "/panic", "{call}");
+    assert_eq!(call["nodes"], json!(["1"]), "{call}");
+    let number = call["request"].as_str().unwrap();
+    let header = format!("oleaph-request: {number}\r\n");
+    assert!(failed.contains(&header), "{number}: {failed}");
+    let printed = call["lines"].as_array().unwrap();
+    assert!(!printed.is_empty(), "{call}");
+
+    let other = read("app=other");
+    assert_eq!(other["apps"], json!(["site"]), "what it has logs of");
+    assert_eq!(other["calls"], json!([]), "{other}");
+    assert_eq!(logs("loud=1").0, "400");
+    let stranger = signed(&addr, 8, ("GET", "/api/logs/0"), "");
+    assert_eq!(stranger.0, "403");
+}
+
 #[test]
 fn a_console_tells_how_the_other_nodes_fare() {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
