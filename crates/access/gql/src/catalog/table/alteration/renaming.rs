@@ -779,4 +779,30 @@ mod tests {
             "an index of what is called otherwise"
         );
     }
+
+    #[test]
+    fn a_table_goes_to_another_schema_with_what_is_its_own() {
+        let shop = name("shop");
+        let housed = Catalog::default().house(&shop).unwrap();
+        let (held, item) = done(&housed, "CREATE TABLE shop.item (id SERIAL)");
+        let (held, _) = done(&held, "CREATE TABLE shop.part (id SERIAL)");
+        let held = counting(&held, "CREATE SEQUENCE s");
+        let public = name("public");
+        let settled = |subject: &Subject, to: &Name| {
+            let settled = resettled(&held, subject, to)?;
+            Ok(settled
+                .into_iter()
+                .map(|(_, now)| now.to_string())
+                .collect::<Vec<_>>())
+        };
+        let table = Subject::Table(item);
+        assert_eq!(settled(&table, &public).unwrap(), ["item", "item_id_seq"]);
+        let gone = name("gone");
+        assert_eq!(settled(&table, &gone), Err(Undeclared::NoSchema(gone)));
+        let free = Subject::Sequence(name("s"));
+        assert_eq!(settled(&free, &shop).unwrap(), ["shop.s"]);
+        let own = name("shop.item_id_seq");
+        let numbering = Undeclared::Numbering(own.clone());
+        assert_eq!(settled(&Subject::Sequence(own), &public), Err(numbering));
+    }
 }
