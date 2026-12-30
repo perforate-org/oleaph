@@ -6,10 +6,12 @@ use std::io::{self, BufReader, ErrorKind};
 use std::path::Path;
 use std::str::FromStr;
 
+use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 use serde_json::Value;
 
 use crate::block::{Placed, Summary, blocks};
 use crate::files::{Name, files};
+use crate::lines::text;
 use crate::{Entry, Level, Line, Moment, Owner, RequestId};
 
 /// How long before the moment that a request's number tells a call for it may
@@ -17,6 +19,11 @@ use crate::{Entry, Level, Line, Moment, Owner, RequestId};
 const EARLY: u64 = 10 * 60 * 1000;
 /// How long after it the last call for it may begin, in milliseconds.
 const LATE: u64 = 60 * 60 * 1000;
+
+/// How a query encodes that it asks for the calls of any request, and for
+/// those of one.
+const OF_ANY: u8 = 0;
+const OF_ONE: u8 = 1;
 
 /// That a field of a line of JSON has a value, written `field=value`. A dot
 /// leads into an object: `user.id=5`.
@@ -129,6 +136,90 @@ impl Query {
         self
     }
 
+    /// The same, of the last `most` entries.
+    #[must_use]
+    pub fn up_to(self, most: usize) -> Self {
+        Self { most, ..self }
+    }
+
+    /// How many entries it asks for, at the most.
+    #[must_use]
+    pub const fn most(&self) -> usize {
+        self.most
+    }
+
+    /// The same, of no more than `most` entries, however many it asks for.
+    #[must_use]
+    pub fn at_most(self, most: usize) -> Self {
+        Self {
+            most: self.most.min(most),
+            ..self
+        }
+    }
+
+    /// Appends it to `out`, for [`Query::decode`]:
+    /// `since u64 | until u64 | level u8 | most u32 | 0`, or
+    /// `1 | request` in place of that 0, then `text | count u32 |
+    /// (field | value)*`, each length prefixed.
+    ///
+    /// # Errors
+    ///
+    /// When a text in it is too long to encode.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        for moment in [self.since, self.until] {
+            out.extend_from_slice(&moment.millis().to_le_bytes());
+        }
+        out.push(self.level.tag());
+        let most = u32::try_from(self.most).unwrap_or(u32::MAX);
+        out.extend_from_slice(&most.to_le_bytes());
+        match self.request {
+            None => out.push(OF_ANY),
+            Some(request) => {
+                out.push(OF_ONE);
+                out.extend_from_slice(&request.bytes());
+            }
+        }
+        put_bytes(out, self.text.as_bytes())?;
+        put_count(out, self.conditions.len())?;
+        self.conditions.iter().try_for_each(|condition| {
+            put_bytes(out, condition.field.as_bytes())?;
+            put_bytes(out, condition.value.as_bytes())
+        })
+    }
+
+    /// Reads what [`Query::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it wrote something else.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let [since, until] = [reader.read()?, reader.read()?].map(Moment::from_millis);
+        let level = Level::tagged(reader.read()?)?;
+        let most = usize::try_from(reader.read::<u32>()?).unwrap_or(usize::MAX);
+        let request = match reader.read::<u8>()? {
+            OF_ANY => None,
+            OF_ONE => Some(RequestId::from_bytes(reader.read()?)),
+            other => return Err(DecodeError::Tag(other)),
+        };
+        let said = text(reader)?;
+        let mut conditions = Vec::new();
+        for _ in 0..reader.read::<u32>()? {
+            conditions.push(Condition {
+                field: text(reader)?,
+                value: text(reader)?,
+            });
+        }
+        Ok(Self {
+            since,
+            until,
+            level,
+            request,
+            text: said,
+            conditions,
+            most,
+        })
+    }
+
     /// When the calls that are asked for may have begun.
     fn window(&self) -> (Moment, Moment) {
         self.request
@@ -159,7 +250,7 @@ impl Query {
 
     /// Whether what `entry` was asked and came to is itself asked for.
     fn wants_outcome(&self, entry: &Entry) -> bool {
-        entry.level() >= self.level && self.conditions.is_empty() && entry.concerns(&self.text)
+        self.conditions.is_empty() && entry.concerns(self.level, &self.text)
     }
 
     /// What is asked for of `entry`, if anything.
@@ -206,6 +297,47 @@ impl Found {
     #[must_use]
     pub const fn dropped(&self) -> u64 {
         self.dropped
+    }
+
+    /// The last of the entries that take no more than about `bytes` in all.
+    #[must_use]
+    pub fn within(mut self, bytes: u64) -> Self {
+        let mut left = bytes;
+        let fitting = |entry: &&Entry| {
+            let fits = entry.size() <= left;
+            left = left.saturating_sub(entry.size());
+            fits
+        };
+        let kept = self.entries.iter().rev().take_while(fitting).count();
+        let over = self.entries.len().saturating_sub(kept);
+        drop(self.entries.drain(..over));
+        self
+    }
+
+    /// Appends `dropped u64 | count u32 | entries` to `out`, for
+    /// [`Found::decode`].
+    ///
+    /// # Errors
+    ///
+    /// When there are too many to encode.
+    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.dropped.to_le_bytes());
+        put_count(out, self.entries.len())?;
+        self.entries.iter().try_for_each(|entry| entry.encode(out))
+    }
+
+    /// Reads what [`Found::encode`] wrote off the front of `reader`.
+    ///
+    /// # Errors
+    ///
+    /// When it wrote something else.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let dropped = reader.read()?;
+        let mut entries = Vec::new();
+        for _ in 0..reader.read::<u32>()? {
+            entries.push(Entry::decode(reader)?);
+        }
+        Ok(Self { entries, dropped })
     }
 }
 
@@ -289,7 +421,9 @@ mod tests {
     use std::io::Cursor;
     use std::path::Path;
 
-    use super::{BadCondition, Condition, Query, find};
+    use oleaph_codec::Reader;
+
+    use super::{BadCondition, Condition, Found, Query, find};
     use crate::block::{Filling, blocks};
     use crate::entry::tests::said;
     use crate::files::Shelves;
@@ -377,6 +511,63 @@ mod tests {
         assert_eq!(dropped(&Query::last(100)), 5);
         assert_eq!(dropped(&between(0, 2)), 1);
         assert_eq!(dropped(&between(5, HOUR)), 2);
+    }
+
+    #[test]
+    fn a_query_reads_as_it_was_written() {
+        let all = Query::last(usize::MAX);
+        let one = between(3, 9)
+            .of(RequestId::hashed([5; 16]))
+            .from_level(Level::Warn)
+            .saying("paid".to_owned())
+            .whose("user=5".parse().unwrap())
+            .whose("shop=a b".parse().unwrap());
+        for query in [Query::last(7), one] {
+            let mut out = Vec::new();
+            query.encode(&mut out).unwrap();
+            let mut reader = Reader::new(&out);
+            assert_eq!(Query::decode(&mut reader), Ok(query));
+            assert!(reader.finish().is_ok());
+            for short in 0..out.len() {
+                assert!(Query::decode(&mut Reader::new(&out[..short])).is_err());
+            }
+        }
+        let mut out = Vec::new();
+        all.encode(&mut out).unwrap();
+        // The tag before a number follows the times, the level and the count.
+        assert_eq!(std::mem::replace(&mut out[21], 2), 0);
+        assert!(Query::decode(&mut Reader::new(&out)).is_err());
+    }
+
+    #[test]
+    fn a_query_asks_for_no_more_than_it_may() {
+        assert_eq!(Query::last(7).up_to(9), Query::last(9));
+        assert_eq!(Query::last(7).at_most(9), Query::last(7));
+        assert_eq!(Query::last(7).at_most(5).most(), 5);
+    }
+
+    #[test]
+    fn what_was_found_is_told_as_far_as_it_fits() {
+        let entries: Vec<Entry> = [1, 2, 3].map(|at| said(at, &[(Level::Info, "a")])).into();
+        let size = entries[0].size();
+        let found = Found {
+            entries: entries.clone(),
+            dropped: 4,
+        };
+        let mut out = Vec::new();
+        found.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        let mut again = Vec::new();
+        let read = Found::decode(&mut reader).unwrap();
+        read.encode(&mut again).unwrap();
+        assert_eq!(again, out);
+        assert_eq!(read.entries().len(), 3);
+        assert!(reader.finish().is_ok());
+        for (bytes, kept) in [(0, 0), (size, 1), (3 * size - 1, 2), (3 * size, 3)] {
+            let fitting = found.clone().within(bytes);
+            assert_eq!(fitting.entries(), &entries[3 - kept..], "the last {kept}");
+            assert_eq!(fitting.dropped(), 4);
+        }
     }
 
     #[test]
@@ -491,6 +682,8 @@ mod tests {
         assert_eq!(millis(dir.path(), &last.of(hashed)), [50 * HOUR]);
     }
 
+    //= docs/apps.md#read-its-logs
+    //# `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls.
     #[test]
     fn lines_are_found_by_level_and_text() {
         let dir = tempfile::tempdir().unwrap();
@@ -532,6 +725,8 @@ mod tests {
         }
     }
 
+    //= docs/apps.md#read-its-logs
+    //# `--level warn`, `--text declined` and `--where user=5`, for lines in JSON, pick calls.
     #[test]
     fn lines_of_json_are_found_by_their_fields() {
         let dir = tempfile::tempdir().unwrap();

@@ -113,7 +113,7 @@ b2b364c3a1874459 crates/access/gql/tests/queries/made_up/viewed/provided.rs all_
 e9d8c2f335cb0fc3 crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs nobody_is_told_by_an_error_of_what_they_do_not_see
 896808d0911d0756 crates/access/gql/tests/queries/made_up/viewed/written/scenes.rs nobody_makes_something_that_is_not_their_own
 c6aef17bb43882cc crates/access/gql/tests/queries/tables/asides.rs changes_beside_a_statement_do_what_postgresql_has_them_do
-2ff166243081ed79 crates/access/http/src/answer.rs a_call_that_ended_well_or_failed_answers_its_reply
+203324be65d58f2e crates/access/http/src/answer.rs a_call_that_ended_well_or_failed_answers_its_reply
 32fe0741ffc69f57 crates/access/http/src/calls/outcall/tests.rs an_outcall_brings_back_the_answer_and_names_itself
 fda43b125a45edfe crates/access/http/src/calls/outcall/tests.rs only_places_named_are_called_and_a_name_may_not_lead_inside
 028bd6db71b9622c crates/access/http/src/pages/tests.rs a_page_kept_is_served_until_what_it_shows_changes
@@ -124,6 +124,7 @@ e6a332abb4528e2d crates/access/http/src/tests.rs a_signed_query_calls_as_its_sig
 40f632663afe622d crates/access/http/src/tests/domains.rs a_server_is_there_for_its_base_and_the_origins_and_domains_of_its_apps
 9fb38e71fa8bb32b crates/access/http/src/tests/hosted.rs a_version_tried_answers_at_an_origin_of_its_own_and_only_reads
 d6785fc99b80204f crates/access/http/src/tests/hosted.rs a_version_tried_opens_no_websocket
+73d38130b58eb98c crates/access/http/src/tests/numbered.rs an_answer_tells_the_number_that_the_call_was_given
 931530168defe182 crates/access/http/src/tests/objects.rs a_version_that_ran_before_still_has_its_files
 e1010edb149bc896 crates/access/http/src/tests/objects.rs an_object_goes_in_the_smallest_form_the_browser_reads
 1c38b4186364f93f crates/access/http/src/tests/proven.rs a_handler_there_sees_the_headers_the_signature_covers_alone
@@ -192,6 +193,12 @@ f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
 fc57afa72cdb200a crates/disk/filecoin/src/shelf/tests.rs without_a_key_files_are_only_read
+1d222dd5e038aef1 crates/disk/logs/src/entry.rs what_went_well_and_said_nothing_is_quiet
+cbf3025ec339d4dc crates/disk/logs/src/lines.rs the_beginning_and_the_end_are_kept_of_many_lines
+9591d701bd30e43f crates/disk/logs/src/query.rs lines_are_found_by_level_and_text
+bd180e60eeb76b07 crates/disk/logs/src/query.rs lines_of_json_are_found_by_their_fields
+0c4707bb461601b2 crates/disk/logs/src/writer.rs files_too_old_are_removed_as_it_opens
+b69306e647e2df83 crates/disk/logs/src/writer.rs what_was_not_kept_is_counted
 9d5fae6cdcf1c4d8 crates/disk/pieces/src/tests.rs a_chunk_outlasts_the_loss_of_its_spare_pieces
 17c29bc6838ef8d7 crates/disk/seal/src/recovery.rs a_key_reads_back_whole_or_from_enough_shares
 11181d1f8650cb4d crates/disk/seal/src/recovery.rs a_miscopied_text_is_found_out
@@ -348,6 +355,8 @@ f767ec0c651e7488 crates/node/src/client/installing/following.rs only_those_liste
 e80d8f5f0a1cc88c crates/node/src/client/installing/radicle.rs a_patch_has_a_number_of_its_own
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
+53317c2de6c45555 crates/node/src/client/watch/said.rs a_call_that_ran_on_several_nodes_is_shown_once
+406a77be7e5fdbc1 crates/node/src/client/watch/said.rs what_comes_later_is_shown_once
 c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_listed
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 70e9652d61ba346f crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
@@ -360,6 +369,8 @@ a05bf9b46800348d crates/node/tests/console/apps.rs an_operator_reads_why_an_app_
 84cd2f4779b86fec crates/node/tests/console/apps/deploying.rs a_branch_is_followed_wherever_git_is_spoken
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
+45bfe5a990b8b5d5 crates/node/tests/console/apps/logs.rs a_controller_reads_what_an_app_logged_for_a_request
+ec2f67eb9b96aec0 crates/node/tests/console/apps/logs.rs only_a_controller_of_a_bft_space_reads_what_its_apps_logged
 a317c5c5041e6691 crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
 acf827d863bb8fd5 crates/node/tests/console/archive.rs a_bft_space_starts_again_as_a_new_one_as_of_a_moment
 c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shard_no_longer_than_its_charter_lets_it
@@ -546,6 +557,7 @@ de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_ch
 7c7cc509240f3969 crates/storage/src/command/outcall/heard.rs a_turn_has_its_bytes
 b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
+5c61044e826c5ad1 crates/storage/tests/logged.rs a_request_leaves_its_path_without_its_query
 aedf2690b4a2234b crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
 dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete

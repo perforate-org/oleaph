@@ -370,6 +370,7 @@ use crate::pages::{Address, Pages};
 use crate::signed::{Claim, Signing};
 use crate::socket::Opening;
 
+pub use answer::REQUEST;
 pub use answer::{EARLIER, PACKED, POINTER};
 pub use asked::{Hosting, LISTED, Names, NotHosting};
 pub use calls::{Inside, Sender, Unmade, is_public};
@@ -774,7 +775,7 @@ async fn visited<A: Apps>(
     let told = (signing, apps.witness(space));
     let own = async {
         match visit.clone().signed(head, body, told) {
-            Ok(call) => Answer::visited(apps.call(space, call).await),
+            Ok(call) => Answer::visited(asked::numbered::called(apps, space, call).await),
             Err(unasked) => Answer::unasked(unasked),
         }
     };
@@ -845,7 +846,7 @@ async fn called(
                     None => Ok(call),
                 };
                 match call {
-                    Ok(call) => Answer::of(apps.call(id, call).await),
+                    Ok(call) => Answer::of(asked::numbered::called(apps, id, call).await),
                     Err(unasked) => Answer::unasked(unasked),
                 }
             }
