@@ -72,6 +72,7 @@ use self::grip::{Control, Grip, Said};
 use self::speaker::{Speaker, Told, Unheard};
 use crate::answer::Answer;
 use crate::asked::numbered::called;
+use crate::asked::rates::Tab;
 use crate::asked::{Channel, Visit};
 use crate::{Apps, MOST_MESSAGE};
 use oleaph_edge::{Asker, target_of};
@@ -135,6 +136,8 @@ struct Asking {
     /// connection's name and the type of the body.
     headers: HeaderMap,
     whom: Asker,
+    /// Who pays for what the events of the connection burn.
+    tab: Tab,
 }
 
 impl Opening {
@@ -144,7 +147,7 @@ impl Opening {
     pub(crate) fn of(
         (method, uri, headers): (&Method, &Uri, &HeaderMap),
         (space, visit): (SpaceId, &Visit),
-        (upgrade, whom): (OnUpgrade, Asker),
+        (upgrade, whom, tab): (OnUpgrade, Asker, Tab),
     ) -> Option<Self> {
         let says = |name: HeaderName, word: &str| {
             headers.get_all(name).iter().any(|value| lists(value, word))
@@ -186,6 +189,7 @@ impl Opening {
                 visit: visit.clone(),
                 headers: asked,
                 whom,
+                tab,
             },
             upgrade,
         })
@@ -296,6 +300,20 @@ impl Asking {
         unheard.to_string()
     }
 
+    /// `happened`, unless whoever pays for what the handler burns has no fuel
+    /// left. It is told that the connection ends, all the same.
+    fn afforded(&self, happened: Happened) -> Happened {
+        let event = match &happened {
+            Happened::Told(event) => event,
+            Happened::Signed(told) => told.event(),
+            Happened::Nothing | Happened::Broken(_) => return happened,
+        };
+        match self.tab.left() {
+            Err(_) if after(event) == Going::On => Happened::Broken(Unheard::Spent),
+            Ok(()) | Err(_) => happened,
+        }
+    }
+
     /// What the handler answers `events` with, which the node tells it.
     async fn ask(&self, apps: &impl Apps, events: &[Event]) -> Answered {
         let call = self
@@ -321,7 +339,7 @@ impl Asking {
 
     /// What the handler answers `call` with.
     async fn call(&self, apps: &impl Apps, call: Call) -> Answered {
-        let (request, called) = called(apps, self.space, call).await;
+        let (request, called) = called(apps, (self.space, call), &self.tab).await;
         let refused = |answered| Err(Answer::visited((request, answered)));
         let Ok(Interpreted::Replied(reply)) = &called else {
             return refused(called);
@@ -506,7 +524,8 @@ where
                 let _told = asking.ask(apps, &[Event::Disconnect]).await;
                 return;
             };
-            let (after, answered) = match self.happened(apps, message) {
+            let happened = self.happened(apps, message);
+            let (after, answered) = match asking.afforded(happened) {
                 Happened::Told(event) => (after(&event), asking.ask(apps, &[event]).await),
                 Happened::Signed(told) => (after(told.event()), asking.tell(apps, *told).await),
                 Happened::Nothing => continue,

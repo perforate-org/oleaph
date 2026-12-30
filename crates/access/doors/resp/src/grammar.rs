@@ -385,12 +385,17 @@ const COMMANDS: &[(&str, Reader)] = &[
 ///
 /// When no command has its name, or its arguments do not fit it.
 pub fn read(request: Request) -> Result<Command, Refusal> {
+    named(request).1
+}
+
+/// The same, with the name of the command, if there is one of that name.
+pub(crate) fn named(request: Request) -> (Option<&'static str>, Result<Command, Refusal>) {
     let mut words = request.into_args().into_iter();
     let name = words.next().unwrap_or_default();
-    let Some((known, reader)) = COMMANDS.iter().find(|(known, _)| is(&name, known)) else {
-        return Err(Refusal::unknown(&name, words.as_slice()));
-    };
-    reader(Words { name: known, words })
+    match COMMANDS.iter().find(|(known, _)| is(&name, known)) {
+        Some((known, reader)) => (Some(known), reader(Words { name: known, words })),
+        None => (None, Err(Refusal::unknown(&name, words.as_slice()))),
+    }
 }
 
 fn hello(mut words: Words) -> Result<Command, Refusal> {

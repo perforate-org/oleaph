@@ -37,11 +37,13 @@ fn settled(ledger: &mut Ledger, nonce: u8, commands: Vec<Command>) -> Vec<Settle
     ledger.apply(&tick(nonce, commands), &vouchers())
 }
 
-/// What a call that `who` made, applied at `at`, came to.
-fn told(who: &Caller, at: u64) -> Settled {
+/// What a call that `who` made, applied at `at`, came to, once it burned
+/// `burned`.
+fn told(who: &Caller, at: u64, burned: u64) -> Settled {
     Settled::Applied(Applied::Data(Outcome::Called {
         at: Stamp::new(Version::new(at), Deadline::ZERO),
         reply: Interpreted::Replied(format!("{who:?}").into_bytes()),
+        burned,
     }))
 }
 
@@ -55,7 +57,13 @@ fn a_call_is_its_sender_s_or_no_one_s_and_writes_as_the_app() {
     ];
     let mut another = ledger.clone();
     let ended = settled(&mut ledger, 1, calls.clone());
-    assert_eq!(ended, [told(&own, 2), told(&Caller::Anonymous, 3)]);
+    assert_eq!(
+        ended,
+        [
+            told(&own, 2, 1 + TOLD),
+            told(&Caller::Anonymous, 3, 1 + TOLD)
+        ]
+    );
     let _ended = settled(&mut another, 1, calls);
     assert_eq!(another, ledger, "every member's");
     let written = ledger.kv().get(b"app/shop/n").unwrap();
@@ -106,11 +114,17 @@ fn a_height_runs_calls_until_they_burned_its_fuel() {
     let crowded = Settled::Applied(Applied::Data(Outcome::Aborted(Abort::Crowded)));
     let ticked = Settled::Applied(Applied::Data(Outcome::Committed(Version::new(4))));
     let anyone = Caller::Anonymous;
-    assert_eq!(ended, [told(&anyone, 2), told(&anyone, 3), crowded, ticked]);
+    let first = told(&anyone, 2, HEIGHT_FUEL - 1 - TOLD);
+    let second = told(&anyone, 3, 1 + TOLD);
+    assert_eq!(ended, [first, second, crowded, ticked]);
     assert_eq!(ledger.burned(), HEIGHT_FUEL);
     let next = settled(&mut ledger, 9, vec![Command::Call(burning(0))]);
     assert_eq!(ledger.burned(), TOLD);
-    assert_eq!(next, [told(&anyone, 5)], "the next height has its own");
+    assert_eq!(
+        next,
+        [told(&anyone, 5, TOLD)],
+        "the next height has its own"
+    );
 }
 
 /// The first phase of `call` on the ledger, its only shard, which it runs on
@@ -355,10 +369,11 @@ fn a_call_is_whose_signed_request_it_carries_whoever_hands_it_over() {
     let theirs = Caller::Principal(Principal::of(&client(5).verifying_key()));
     let call = Command::Call(requested(5, "POST", 1));
     let ended = settled(&mut ledger, 1, vec![call.clone()]);
-    assert_eq!(ended, [told(&theirs, 2)]);
+    assert_eq!(ended, [told(&theirs, 2, 1 + TOLD)]);
     // Handed over again, by whoever saw it, it runs no more.
     let version = ledger.kv().version();
-    assert_eq!(settled(&mut ledger, 2, vec![call]), [told(&theirs, 2)]);
+    let again = settled(&mut ledger, 2, vec![call]);
+    assert_eq!(again, [told(&theirs, 2, 0)]);
     assert_eq!(ledger.kv().version(), version, "nothing ran");
 
     let read = requested(5, "GET", 1);
@@ -429,12 +444,13 @@ fn a_daemon_calls_once_where_its_principal_is_let_in() {
     let mut ledger = letting_in(MINE);
     let bot = Caller::Daemon("bot".parse().unwrap());
     let call = Command::Call(from_daemon("bot", "bot", 1));
-    let first = told(&bot, 3);
+    let first = told(&bot, 3, 1 + TOLD);
     assert_eq!(
         settled(&mut ledger, 2, vec![call.clone()]).first(),
         Some(&first)
     );
-    assert_eq!(settled(&mut ledger, 3, vec![call]), [first], "again");
+    let again = settled(&mut ledger, 3, vec![call]);
+    assert_eq!(again, [told(&bot, 3, 0)], "again");
     let across = settled(&mut ledger, 4, vec![ahead(from_daemon("bot", "bot", 2))]).remove(0);
     assert!(
         matches!(

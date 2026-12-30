@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The checks of publish.qnt, the versions of an app that a CI service's jobs
-# put, and of stand_ins.qnt, what the apps for pull requests leave behind. Run through specs/check.sh, which runs every spec's checks.
+# put, and of stand_ins.qnt and ledgers.qnt, what the apps for pull requests
+# leave behind. Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -9,6 +10,9 @@ spec=publish.qnt
 stand_ins=stand_ins.qnt
 # To a stand-in's end, past it, and to a node that believes in it still.
 stand_ins_depth=9
+ledgers=ledgers.qnt
+# To a stand-in's end on one of two shards, and past their coming together.
+ledgers_depth=7
 # The scenarios name each step and leave nothing to chance: each run of one
 # is the same.
 scenario_samples="${QUINT_SCENARIO_SAMPLES:-1}"
@@ -67,14 +71,36 @@ if runs mutants; then
     "none that lasts longer for another version|s/until: now \\+ Lasts/until: if (record.until == -1) now + Lasts else record.until/"
   )
   check_mutants "$stand_ins" behind
+
+  step "typecheck of $ledgers"
+  quint typecheck "$ledgers"
+
+  step "scenarios of $ledgers"
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main two "$ledgers"
+
+  mutants=(
+    "a stand-in that has another app's name|s/if \(holder == Own\) -1 else //"
+    "the earlier end of two|s/a.until < b.until/a.until > b.until/"
+    "a name free while some is left|s/s.until == -1,\n      becomes/becomes/"
+    "a stand-in over an app in its own right|s/s.holder != Own,\n      not/not/"
+    "a version while it is being removed|s/not\(leaves\(s, now\)\),\n//"
+    "a job that closes any app|s/s.until != -1,\n      becomes/becomes/"
+    "erased while it lasts|s/ and \(s.until <= at or s.holder == Nothing\)//"
+    "one that is uninstalled stays|s/\(s.until <= at or s.holder == Nothing\)/s.until <= at/"
+    "forgotten with some left|s/else \{ \.\.\.s, holder: Nothing \}\),/else { ...s, holder: Nothing, until: -1 }),/"
+    "none that lasts longer for another version|s/until: now \+ Lasts/until: if (s.until == -1) now + Lasts else s.until/"
+  )
+  check_mutants "$ledgers" two
 fi
 
 if runs simulate; then
   simulate "$spec" n4live n4candidate
   simulate "$stand_ins" behind
+  simulate "$ledgers" two
   # The runs above say little unless they reach these.
   for reached in "$spec":n4live:nonePushed "$spec":n4live:noneFirst \
-    "$spec":n4candidate:noneApproved "$spec":n4live:noneForged "$stand_ins":behind:noneFollowed; do
+    "$spec":n4candidate:noneApproved "$spec":n4live:noneForged "$stand_ins":behind:noneFollowed \
+    "$ledgers":two:noneMixed; do
     IFS=: read -r in main witness <<< "$reached"
     step "simulation of $main reaches: not $witness"
     if quint run "${backend[@]}" --main "$main" --invariant "$witness" \
@@ -94,4 +120,6 @@ if runs verify; then
   step "model checking of behind: safety in every run of $stand_ins_depth steps"
   quint verify --main behind --invariant safety --max-steps "$stand_ins_depth" --verbosity 1 \
     "$stand_ins"
+  step "model checking of two: safety in every run of $ledgers_depth steps"
+  quint verify --main two --invariant safety --max-steps "$ledgers_depth" --verbosity 1 "$ledgers"
 fi

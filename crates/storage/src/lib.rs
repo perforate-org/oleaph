@@ -120,7 +120,7 @@ pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_tree::{Tree, TreeError};
 pub use oleaph_wal::{Lsn, RecoveryReport};
-pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Outcome, Stale, Unhanded};
+pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
 pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};

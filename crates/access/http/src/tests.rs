@@ -20,7 +20,7 @@ use oleaph_rates::Rules;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{
     Access, AppName, Bodies, Call, Candidate, Delivery, Edition, Face, Incoming, Interpreted,
-    Method, Person, Response, Shown,
+    Metered, Method, Person, Response, Shown,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -54,6 +54,55 @@ impl Echo {
     /// The number of the request of each call.
     fn numbers(&self) -> Vec<Option<RequestId>> {
         self.numbers.lock().unwrap().clone()
+    }
+
+    /// What `call` replies.
+    fn reply(&self, space: SpaceId, call: &Call) -> Result<Interpreted, Error> {
+        self.calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((space, unnumbered(call.clone())));
+        self.numbers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(call.request());
+        let args: Vec<u8> = call.args().concat();
+        if call.home() == b"app/chat/" {
+            return Ok(socket::chatted(&args));
+        }
+        if call.home() == b"app/site/" {
+            if args.ends_with(b"down") {
+                return Err(Error::Unanswered);
+            }
+            if let Some(response) = domains::listing(&args)
+                .or_else(|| objects::left(call.edition(), &args))
+                .or_else(|| objects::pointing(&args))
+                .or_else(|| hosted::keepable(&args))
+            {
+                return Ok(replied(&response));
+            }
+            let headers = vec![
+                ("x-handled".into(), b"yes".to_vec()),
+                ("set-cookie".into(), b"a=1".to_vec()),
+                ("set-cookie".into(), b"b=2".to_vec()),
+                ("connection".into(), b"upgrade".to_vec()),
+                ("bad name".into(), b"x".to_vec()),
+                ("CDN-Cache-Control".into(), b"max-age=1".to_vec()),
+                ("oleaph-kept-while".into(), b"a".to_vec()),
+                ("oleaph-drawn-by".into(), b"me".to_vec()),
+                ("Oleaph-Request".into(), b"mine".to_vec()),
+            ];
+            let status = if args.ends_with(b"teapot") { 42 } else { 201 };
+            let response = Response::new(status, headers, args);
+            return Ok(replied(&response));
+        }
+        if args == b"fail" {
+            Ok(Interpreted::Failed(args))
+        } else if args == b"down" {
+            Err(Error::Unanswered)
+        } else {
+            Ok(Interpreted::Replied(args))
+        }
     }
 }
 
@@ -144,6 +193,14 @@ const GAMES: SpaceId = SpaceId::new(7);
 
 /// The space of `open`, the one that anyone may query.
 const OPEN: SpaceId = SpaceId::new(8);
+
+/// The fuel that each call burns.
+const BURNS: u64 = 10;
+
+/// The reply of a handler that answers `response`.
+fn replied(response: &Response) -> Interpreted {
+    Interpreted::Replied(Vec::try_from(response).unwrap())
+}
 
 impl Apps for Echo {
     type Objects<'apps> = Kept;
@@ -240,49 +297,9 @@ impl Apps for Echo {
         Err(Error::Unanswered)
     }
 
-    async fn call(&self, space: SpaceId, call: Call) -> Result<Interpreted, Error> {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((space, unnumbered(call.clone())));
-        self.numbers.lock().unwrap().push(call.request());
-        let args: Vec<u8> = call.args().concat();
-        if call.home() == b"app/chat/" {
-            return Ok(socket::chatted(&args));
-        }
-        if call.home() == b"app/site/" {
-            if args.ends_with(b"down") {
-                return Err(Error::Unanswered);
-            }
-            if let Some(response) = domains::listing(&args)
-                .or_else(|| objects::left(call.edition(), &args))
-                .or_else(|| objects::pointing(&args))
-                .or_else(|| hosted::keepable(&args))
-            {
-                return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
-            }
-            let headers = vec![
-                ("x-handled".into(), b"yes".to_vec()),
-                ("set-cookie".into(), b"a=1".to_vec()),
-                ("set-cookie".into(), b"b=2".to_vec()),
-                ("connection".into(), b"upgrade".to_vec()),
-                ("bad name".into(), b"x".to_vec()),
-                ("CDN-Cache-Control".into(), b"max-age=1".to_vec()),
-                ("oleaph-kept-while".into(), b"a".to_vec()),
-                ("oleaph-drawn-by".into(), b"me".to_vec()),
-                ("Oleaph-Request".into(), b"mine".to_vec()),
-            ];
-            let status = if args.ends_with(b"teapot") { 42 } else { 201 };
-            let response = Response::new(status, headers, args);
-            return Ok(Interpreted::Replied(Vec::try_from(&response).unwrap()));
-        }
-        if args == b"fail" {
-            Ok(Interpreted::Failed(args))
-        } else if args == b"down" {
-            Err(Error::Unanswered)
-        } else {
-            Ok(Interpreted::Replied(args))
-        }
+    async fn call(&self, space: SpaceId, call: Call) -> Result<Metered, Error> {
+        let reply = self.reply(space, &call)?;
+        Ok(Metered::new(reply, BURNS))
     }
 
     async fn search(

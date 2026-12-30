@@ -168,6 +168,10 @@ pub(super) enum Unheard {
     /// It does not speak for the caller.
     #[error("{0}")]
     Forged(#[from] Forged),
+    /// What it asks for would burn more than whoever opened the connection
+    /// may.
+    #[error("no fuel is left for more messages: try again later")]
+    Spent,
 }
 
 impl From<DecodeError> for Unheard {

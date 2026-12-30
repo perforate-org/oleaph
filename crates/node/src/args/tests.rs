@@ -1609,8 +1609,15 @@ fn a_repository_is_linked_as_the_line_says() {
     assert_eq!(least.authority(), None);
     let origin: Repository = "https://github.com/octocat/shop".parse().unwrap();
     let its = Wish::new("site".parse().unwrap(), origin.clone());
-    assert_eq!(least.wish(|| Ok::<_, ()>(origin)), Ok(its));
-    assert_eq!(least.wish(|| Err("no remote")), Err("no remote"));
+    let mut usual = its.clone();
+    usual.publishing = Publishing::Candidate;
+    let here = || Ok::<_, &str>(origin.clone());
+    assert_eq!(least.wish(here, Publishing::Live), Ok(its.clone()));
+    assert_eq!(least.wish(here, Publishing::Candidate), Ok(usual));
+    let (_, live) = link("--to https://db.example --live");
+    assert_eq!(live.wish(here, Publishing::Candidate), Ok(its));
+    let unknown = least.wish(|| Err("no remote"), Publishing::Live);
+    assert_eq!(unknown, Err("no remote"));
 
     let (there, all) = link(
         "--space games --to http://[::1]:8080 --repository git@github.com:octocat/site.git \
@@ -1630,7 +1637,7 @@ fn a_repository_is_linked_as_the_line_says() {
     wish.publishing = Publishing::Candidate;
     wish.bucket = Some("pages".parse().unwrap());
     "make".clone_into(&mut wish.build);
-    assert_eq!(all.wish(|| Err("not asked")), Ok(wish));
+    assert_eq!(all.wish(|| Err("not asked"), Publishing::Live), Ok(wish));
     assert_eq!(all.authority(), Some(Path::new("own.pem")));
 
     let to = "--to https://db.example";

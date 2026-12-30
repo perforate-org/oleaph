@@ -2,7 +2,8 @@
 //! them.
 //!
 //! ```text
-//! sent   = errand asker part count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! sent   = errand asker part counted u8 count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! counted = 0 where they run | 1 where they were asked
 //! asker  = 0 trusted | 1 nobody who signed | 2 bytes(principal)
 //!        | 3 bytes(principal) delivery [28]
 //!        | 4 trusted, and others hear what they are told
@@ -28,6 +29,16 @@ pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
 /// A query as it is written and its parameters.
 type Written = (Text, BTreeMap<String, Value>);
 
+/// Where queries that are sent are counted: once, whoever they come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Counting {
+    /// Where they run: whoever sends them, as a program that asks through a
+    /// driver, counts nothing.
+    Run,
+    /// Where they were asked, which is a node too.
+    Asked,
+}
+
 const TRUSTED: u8 = 0;
 const NOBODY: u8 = 1;
 const SOMEBODY: u8 = 2;
@@ -40,9 +51,13 @@ const DECLINED: u8 = 3;
 const UNKNOWN: u8 = 4;
 const ALIKE: u8 = 5;
 
-/// `errand` and the queries that it runs, one after another, for whoever is
-/// `asking`.
-pub(crate) fn encode(errand: &Errand, asking: &Asking, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
+/// `errand` and the queries `asked` that it runs, one after another, for
+/// whoever is `asking`, and that are counted at `counting`.
+pub(crate) fn encode(
+    errand: &Errand,
+    (asking, counting): (&Asking, Counting),
+    asked: &[Asked<'_>],
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     errand.encode(&mut out);
     match asking.asker() {
@@ -64,6 +79,10 @@ pub(crate) fn encode(errand: &Errand, asking: &Asking, asked: &[Asked<'_>]) -> i
         .part()
         .into_iter()
         .try_for_each(|part| part.encode(&mut out))?;
+    out.push(match counting {
+        Counting::Run => 0,
+        Counting::Asked => 1,
+    });
     put_count(&mut out, asked.len())?;
     for (parsed, parameters) in asked {
         parsed.text().encode(&mut out)?;
@@ -77,8 +96,11 @@ pub(crate) fn encode(errand: &Errand, asking: &Asking, asked: &[Asked<'_>]) -> i
     Ok(out)
 }
 
+/// Queries that were sent: what for, for whom, and whether to count them.
+type Sent = (Errand, (Asking, Counting), Vec<Written>);
+
 /// Reads what [`encode`] wrote, all of `bytes`.
-pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asking, Vec<Written>), DecodeError> {
+pub(crate) fn decode(bytes: &[u8]) -> Result<Sent, DecodeError> {
     let mut reader = Reader::new(bytes);
     let errand = Errand::decode(&mut reader)?;
     let who = match reader.read::<u8>()? {
@@ -97,6 +119,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asking, Vec<Written>), Dec
         1 => Some(SubGraph::decode(&mut reader)?),
         tag => return Err(DecodeError::Tag(tag)),
     };
+    let counting = match reader.read::<u8>()? {
+        0 => Counting::Run,
+        1 => Counting::Asked,
+        tag => return Err(DecodeError::Tag(tag)),
+    };
     let texts = (0..reader.read::<u32>()?).map(|_| {
         let text = Text::decode(&mut reader)?;
         let parameters = (0..reader.read::<u32>()?).map(|_| {
@@ -109,7 +136,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<(Errand, Asking, Vec<Written>), Dec
     let texts = texts.collect::<Result<_, _>>()?;
     reader.finish()?;
     let asking = Asking::new(who).within(within.as_ref());
-    Ok((errand, asking, texts))
+    Ok((errand, (asking, counting), texts))
 }
 
 /// What a node says of the queries it was sent.
