@@ -46,7 +46,7 @@ pub async fn attend(
         let Keeps::Shared(rules) = keeps else {
             continue;
         };
-        let Some(replica) = committees.get(shard).filter(|_| left > 0) else {
+        let Some((replica, after)) = committees.get(shard).zip(left.checked_sub(1)) else {
             continue;
         };
         let wanted = wanted(net, committees, (replica, rules.directory())).await;
@@ -55,7 +55,7 @@ pub async fn attend(
         let Some(wanted) = wanted.filter(|wanted| !is_gone(wanted.shard())) else {
             continue;
         };
-        left = left.saturating_sub(1);
+        left = after;
         if wanted.stage() == Stage::Wanted {
             // What does not come about is tried again on the next round.
             drop(consent(replica, wanted).await);
