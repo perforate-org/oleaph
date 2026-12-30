@@ -372,6 +372,16 @@ mod tests {
     }
 
     #[test]
+    fn one_with_more_pages_does_not_share_those() {
+        let mut one = SharedMemory::default();
+        one.resize(1);
+        let mut more = one.clone();
+        more.resize(2);
+        assert_eq!(one.unshared(&one.clone()).count(), 0);
+        assert_eq!(more.unshared(&one).collect::<Vec<_>>(), [1]);
+    }
+
+    #[test]
     fn pages_let_go_of_come_back_with_zeros() {
         let mut memory = SharedMemory::default();
         memory.resize(3);

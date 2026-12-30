@@ -215,10 +215,12 @@ impl<M: Memory> Afresh<M> {
         direction: Direction,
         other: NodeId,
     ) -> bool {
-        if other == node {
-            old.holds(node) && direction == Direction::Outgoing
-        } else {
-            self.reached.has(other) && (old.holds(node) || old.holds(other))
+        if other != node {
+            return self.reached.has(other) && (old.holds(node) || old.holds(other));
+        }
+        match direction {
+            Direction::Outgoing | Direction::Undirected => old.holds(node),
+            Direction::Incoming => false,
         }
     }
 }

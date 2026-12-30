@@ -272,10 +272,10 @@ impl Piece {
 mod tests {
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{Passage, Piece};
+    use super::{Hand, Passage, Piece};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::lifetime::{Lifetime, Parcel, Stored};
-    use crate::span::{End, SpaceId, Span};
+    use crate::span::{End, SpaceId, Span, Spans};
 
     fn span(start: &[u8], end: &[u8]) -> Span {
         Span::new(start.to_vec(), End::Before(end.to_vec())).unwrap()
@@ -302,6 +302,25 @@ mod tests {
             (passage(1, b"a", 5, b"e"), false),
         ] {
             assert_eq!(held.is_renewed_by(&other), renews, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn who_gives_a_span_holds_it_and_who_takes_it_does_not() {
+        let passage = Passage::new(
+            TxnId::new(1),
+            Primary::new(SpaceId::new(1), b"a".to_vec()),
+            Deadline::from_millis(5),
+            span(b"b", b"d"),
+        );
+        let [holds, not] = [span(b"a", b"e"), span(b"d", b"e")].map(Spans::from);
+        for (step, fits) in [
+            (Hand::Open(passage.clone()), [false, true]),
+            (Hand::Apart(passage.clone()), [true, false]),
+            (Hand::Still(passage), [true, false]),
+            (Hand::Sweep, [true, true]),
+        ] {
+            assert_eq!([&holds, &not].map(|held| step.fits(held)), fits, "{step:?}");
         }
     }
 

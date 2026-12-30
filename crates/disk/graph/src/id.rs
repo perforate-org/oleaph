@@ -189,13 +189,19 @@ impl Tract {
 
     /// Whether it has a partition that `other` has too.
     pub(crate) fn meets(self, other: Self) -> bool {
-        self.first <= other.last && other.first <= self.last
+        self.overlaps(&other.vgps())
     }
 
     /// Those of its partitions that are among `vgps`: a range that ends
     /// before it starts, if none is.
     pub(crate) fn among(self, vgps: &RangeInclusive<Vgp>) -> RangeInclusive<Vgp> {
         self.first.max(*vgps.start())..=self.last.min(*vgps.end())
+    }
+
+    /// Whether any of its partitions is among `vgps`.
+    #[must_use]
+    pub fn overlaps(self, vgps: &RangeInclusive<Vgp>) -> bool {
+        !self.among(vgps).is_empty()
     }
 
     /// Its partitions before `at`, and those from there on; `None` when there
@@ -506,5 +512,20 @@ mod tests {
         let b = GlobalVertexId::new(Vgp::new(2), NodeId::new(0));
         assert!(a < b, "partition first");
         assert!(a.to_bits() < b.to_bits(), "the bits order as the ids do");
+    }
+
+    #[test]
+    fn a_tract_overlaps_partitions_that_it_has_one_of() {
+        let tract = Tract::new(Vgp::new(3), Vgp::new(5)).unwrap();
+        for (first, last, overlaps) in [
+            (0, 2, false),
+            (0, 3, true),
+            (4, 4, true),
+            (5, 9, true),
+            (6, 9, false),
+        ] {
+            let vgps = Vgp::new(first)..=Vgp::new(last);
+            assert_eq!(tract.overlaps(&vgps), overlaps, "{first} to {last}");
+        }
     }
 }
