@@ -37,6 +37,7 @@ fn setting_out() -> Cluster {
             steer: Steer::Begin {
                 turn: 1,
                 digest: Digest::component(b"next"),
+                base: Digest::component(b"live"),
                 plan: "5% 10s, 50% 20s".parse().unwrap(),
             },
         },

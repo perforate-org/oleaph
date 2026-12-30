@@ -617,7 +617,9 @@ there. Bring the version with `--preview`, and start it with `begin`.
 - Before a member speaks for the next step, it asks the committees of the space's other shards, and
   believes what `f + 1` of their members say alike. No shard is more than one step ahead of another.
 - When one shard goes back, the others follow within seconds, also those that gave the version to
-  everybody already.
+  everybody already. The same goes for a shard also when `begin` puts another version on its way
+  before this one is over, and that did not reach it. All go back to the same version, however far
+  each was.
 - When the new version has a [migration](#change-the-data-an-app-keeps), a shard writes the new
   format only once every shard gave the version to everybody. Until then the version before can read
   all that is written.
