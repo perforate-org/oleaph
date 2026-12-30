@@ -5,14 +5,13 @@ use std::io::{self, ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 
 use oleaph_fetch::Authorities;
-use oleaph_link::{NoRepository, Page, Repository};
+use oleaph_link::{NoRepository, Page, Publishing, Repository};
 use oleaph_storage::AppName;
 
 use crate::NodeError;
 use crate::args::Joining;
 use crate::args::project::linking::Linking;
 use crate::args::project::settings::Settings;
-use crate::chores::install::Unrecorded;
 
 use super::{Joined, SETTINGS, checkout};
 
@@ -50,7 +49,8 @@ pub enum Unlinked {
 /// client, and when a file is not written.
 pub async fn link(joining: &Joining, linking: &Linking) -> Result<String, NodeError> {
     let folder = Path::new("");
-    let wish = linking.wish(origin)?;
+    let joined = Joined::to(joining).await?;
+    let wish = linking.wish(origin, joined.usual())?;
     let app = &wish.app;
     if Settings::tell_of(&folder.join(SETTINGS), app)? {
         return Err(Unlinked::Settled(app.clone()).into());
@@ -64,17 +64,18 @@ pub async fn link(joining: &Joining, linking: &Linking) -> Result<String, NodeEr
         let error = ErrorKind::AlreadyExists.into();
         return Err(Unlinked::File { file: kept, error }.into());
     }
-    let joined = Joined::to(joining).await?;
-    if !joined.shows_pulls() {
-        return Err(Unrecorded::Pullless(joined.name.clone()).into());
-    }
     let [branch, pulls] = wish.enrol(&pipeline, &joined).await?;
     let section = linking.section([branch, pulls]);
     let mut said = vec![format!("publishers of {app}: {branch} and {pulls}")];
     said.extend(written(folder, &section, (&jobs, pipeline.include()))?);
-    said.push(format!(
-        "ok: commit these files, and {app} is deployed from then on"
-    ));
+    let comes = match wish.publishing {
+        Publishing::Candidate => format!(
+            "the versions of {app} are kept to try from then on, for a controller to switch to. \
+             The first is a controller's to install"
+        ),
+        Publishing::Live | _ => format!("{app} is deployed from then on"),
+    };
+    said.push(format!("ok: commit these files, and {comes}"));
     Ok(said.join("\n"))
 }
 

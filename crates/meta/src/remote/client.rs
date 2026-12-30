@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::time::SystemTime;
 
+use oleaph_changes::History;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{NodeId, Replicated, Transaction};
 use oleaph_jobs::PublisherId;
@@ -19,7 +20,7 @@ use crate::apps::data::looked::Looked;
 use crate::apps::data::stand_ins::{self, Tenure};
 use crate::apps::data::starting::{self, Progress, Started, settle};
 use crate::apps::data::{self, Migration};
-use crate::apps::history::{Act, Author, History};
+use crate::apps::history::{Act, author};
 use crate::apps::publications::{self, Due, Publication, Published, Standing, seconds};
 use crate::apps::publishers::{self, Enrolled, Enrolling, Entry};
 use crate::apps::rollouts::seen::Sighting;
@@ -460,7 +461,7 @@ async fn try_install(
         Leave::Reserved => return Ok(Installing::Reserved(space)),
     }
     if let Install::Switch { app, digest } = install {
-        let act = Act::new(Author::of(installer), seconds(SystemTime::now()));
+        let act = Act::new(author(installer), seconds(SystemTime::now()));
         let turned = apps::switch_version(&mut txn, (space.id(), app), *digest, &act)?;
         let came = turned.of(space);
         if came.is_recorded() {
@@ -511,7 +512,7 @@ async fn try_deliver(
     for (digest, part) in &fresh {
         retried(|| keep_part(meta, *digest, part)).await?;
     }
-    let act = Act::new(Author::of(installer), now);
+    let act = Act::new(author(installer), now);
     let came = consignment.record(&mut txn, space, (Tenure::Own, &formats), &act)?;
     if came.is_recorded() {
         let _version = txn.commit().await?;
@@ -871,7 +872,7 @@ async fn try_steer(
     if !installer.controls(&mut txn, space.id())? {
         return Ok(Rolling::Uncontrolled(space));
     }
-    let act = Act::new(Author::of(installer), now);
+    let act = Act::new(author(installer), now);
     let rolling = rollouts::steer(&mut txn, (space, app), steering, &act)?;
     if *steering != Steering::Tell {
         let _version = txn.commit().await?;
