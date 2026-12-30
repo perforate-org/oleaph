@@ -7,6 +7,10 @@ exclude_re = [
     # A slot of a sharing map is never packed, so none is unpacked, and an
     # empty one is the default.
     "replace <impl Pack for Slot<V>>::unpack -> Self with Default::default\\(\\)",
+    # Nor is the tally of a stretch of keys.
+    "replace <impl Pack for Tally>::unpack -> Self with Default::default\\(\\)",
+    # Nor is a packed one ever weighed; no weight is what the default is too.
+    "replace <impl Pack for Tally>::weight_of -> Weight with Default::default\\(\\)",
     # A client that does not say how a space is searchable is asked
     # only whether it is declared judged: not knowing and knowing it is
     # not searchable both mean a search not judged.
@@ -47,6 +51,11 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # Built where there is no Linux alone: how much memory such a machine has.
+    "node/src/charter/memory/elsewhere.rs",
+    # Where a simulated member keeps its keys, by the number of its node, is
+    # nothing a run may tell: that none does is what the runs are for.
+    "checks/sim/src/committee.rs.*(replace % with . |delete match arm . )in start$",
     # A bucket's operations on objects are the host's imports as well.
     "procedures/guest/src/kept/objects.rs.*Bucket::",
     # So too for the search of a map: the web guest's `/find` runs it.

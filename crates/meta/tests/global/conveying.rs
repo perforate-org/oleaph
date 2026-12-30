@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use oleaph_bft::dag::Applied as Said;
 use oleaph_bft::{
-    Addressee, Certified, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce, Order,
-    Rejection, Setting, Settled, SignedIngress, Terms, Time,
+    Addressee, Certified, Claim, Committee, Conveyance, Domain, Grounds, Ingress, Ledger, Nonce,
+    Order, Rejection, Setting, Settled, SignedIngress, Terms, Time,
 };
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Principal;
@@ -189,7 +189,7 @@ impl Party {
         let vouchers = self.vouchers();
         let signers = voting(vouchers.committee(), signers);
         Certified::new(
-            self.ledger.prove_txn(conveyance.id()).unwrap(),
+            self.ledger.prove(&Claim::Txn(conveyance.id())).unwrap(),
             attested(applied, signers, vouchers.domain()),
         )
     }

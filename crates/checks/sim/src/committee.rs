@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use oleaph_bft::dag::{Applying, Config, Host, Keyring, Member, Message, Parting, Round, Voter};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
-    Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
+    Allowance, Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn,
+    LIFETIME, Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
     Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
@@ -578,13 +578,16 @@ fn start(
     wire: Wire,
 ) -> Result<Arc<SimReplica>, SimError> {
     let state = ShardState::new(shard.clone(), KvState::default());
-    // Where a member keeps its keys is its own choice, so they differ.
-    let keeping_in = if node.get().is_multiple_of(2) {
-        KeysIn::Files(Slack::at_least(0))
-    } else {
-        KeysIn::Memory
+    // Where a member keeps its keys is its own choice, so they differ: in
+    // files, in memory, and in either as its node has room.
+    let (keeping_in, allowance) = match node.get() % 3 {
+        0 => (KeysIn::Memory, Allowance::new(4096)),
+        1 => (KeysIn::Memory, Allowance::default()),
+        _ => (KeysIn::Files(Slack::at_least(0)), Allowance::default()),
     };
-    let ledger = Ledger::new(state).keeping_in(keeping_in);
+    let ledger = Ledger::new(state)
+        .keeping_in(keeping_in)
+        .within(allowance.share());
     let options = oleaph_wal::Options::default();
     let member =
         Member::open(home.join("bft"), options, voter, ledger, BEAT).map_err(io::Error::other)?;
