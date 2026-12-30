@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use proptest::prelude::*;
 
-use super::{Each, Rule, Rules, Unread};
+use super::{Each, Most, Rule, Rules, Unread};
 
 /// Whether a rule about `asked` counts a request of `method` for `target`.
 fn counts(asked: &str, method: &str, target: &str) -> bool {
@@ -14,12 +14,16 @@ fn counts(asked: &str, method: &str, target: &str) -> bool {
 #[test]
 fn a_rule_says_how_often_each_may_ask_for_what() {
     let rule: Rule = "10 60000 caller POST /login".parse().unwrap();
-    assert_eq!(rule.times().get(), 10);
+    assert_eq!(rule.most(), Most::Times(10.try_into().unwrap()));
     assert_eq!(rule.per(), Duration::from_secs(60));
     assert_eq!(rule.each(), Each::Caller);
     assert_eq!(rule.to_string(), "10 60000 caller POST /login");
     let most: Rule = "4294967295 86400000 address /".parse().unwrap();
     assert_eq!((most.each(), most.per()), (Each::Address, super::DAY));
+    let text = "18446744073709551615fuel 5 address /*";
+    let of_fuel: Rule = text.parse().unwrap();
+    assert_eq!(of_fuel.most(), Most::Fuel(u64::MAX.try_into().unwrap()));
+    assert_eq!(of_fuel.to_string(), text);
 }
 
 #[test]
@@ -35,6 +39,10 @@ fn what_says_no_rule_is_refused() {
         "1 1 address ",
         "0 1 address /",
         "-1 1 address /",
+        "0fuel 1 address /",
+        "fuel 1 address /",
+        "1 fuel 1 address /",
+        "18446744073709551616fuel 1 address /",
         "4294967296 1 address /",
         "1 0 address /",
         "1 86400001 address /",
@@ -145,12 +153,12 @@ proptest! {
     /// A rule reads as it is written, and any target can be asked about.
     #[test]
     fn a_rule_reads_as_it_is_written(
-        times in 1_u32.., per in 1_u64..=86_400_000, target in "\\PC*",
+        times in 1_u32.., unit in prop_oneof![Just(""), Just("fuel")], per in 1_u64..=86_400_000, target in "\\PC*",
         path in "(/(:[a-z]{0,3}|[ -)+-.0-9;->@-Z^-~]{0,5})){1,4}(/\\*)?",
         named in prop_oneof![Just(""), Just("POST "), Just("GET ")],
         each in prop_oneof![Just("address"), Just("caller")],
     ) {
-        let text = format!("{times} {per} {each} {named}{}", path.replace([' ', '#'], "%20"));
+        let text = format!("{times}{unit} {per} {each} {named}{}", path.replace([' ', '#'], "%20"));
         let rule: Rule = text.parse().map_err(|_| TestCaseError::fail(text))?;
         prop_assert_eq!(rule.to_string().parse(), Ok(rule.clone()));
         let _counted = Rules::read(&rule.to_string()).of("GET", &target).count();

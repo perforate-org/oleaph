@@ -357,13 +357,13 @@ use oleaph_query::json::Request as Query;
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{
-    AppName, Bodies, Call, Candidate, Deadline, Delivery, Digest, Edition, Face, Interpreted,
-    Person, Shown,
+    AppName, Bodies, Call, Candidate, Deadline, Delivery, Digest, Edition, Face, Metered, Person,
+    Shown,
 };
 pub use oleaph_web::MOUNTED;
 
 use crate::answer::Answer;
-use crate::asked::rates::Rates;
+use crate::asked::rates::{Rates, Tab};
 use crate::asked::{Asked, Domains, Visit, earlier};
 use crate::fetched::Fetch;
 pub use crate::pages::Keeping;
@@ -546,13 +546,13 @@ pub trait Apps: Send + Sync + 'static {
         std::future::ready(Ok(Vec::new()))
     }
 
-    /// Runs `call` on `space`: whether it ended well, and what it
-    /// replied.
+    /// Runs `call` on `space`: whether it ended well, what it replied, and the
+    /// fuel it burned.
     fn call(
         &self,
         space: SpaceId,
         call: Call,
-    ) -> impl Future<Output = Result<Interpreted, Error>> + Send;
+    ) -> impl Future<Output = Result<Metered, Error>> + Send;
 
     /// The passages of `space` that best match `search`, best first,
     /// ranked as `quality` says.
@@ -719,19 +719,20 @@ async fn answered<A: Apps>(
         return Ok(answer.into_response());
     }
     let signer = signing.as_ref().map(Signing::sender);
-    let (visit, met, greeting) = match (visit, met) {
+    let (visit, met, greeting, tab) = match (visit, met) {
         (Some(visit), Some((space, faced))) => {
             let by = (&parts.headers, signer);
             let before = faced.limits().clone();
             let (visit, faced, greeting) = visit.come(apps, (space, faced), by).await;
             let known = visit.wish(space, &parts.method, from);
             let limits = (&before, faced.limits());
-            if let Err(refusal) = kept.rates.known(known, limits, signer) {
-                return Ok(refusal.into_response());
-            }
-            (Some(visit), Some((space, faced)), greeting)
+            let tab = match kept.rates.known(known, limits, signer) {
+                Ok(tab) => tab,
+                Err(refusal) => return Ok(refusal.into_response()),
+            };
+            (Some(visit), Some((space, faced)), greeting, tab)
         }
-        (visit, met) => (visit, met, None),
+        (visit, met) => (visit, met, None, Tab::default()),
     };
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)
@@ -740,7 +741,7 @@ async fn answered<A: Apps>(
         return Ok(Answer::untried().into_response());
     }
     if let (Some(visit), Some(space)) = (visit, handled) {
-        let on = (&shared, &kept);
+        let on = (&shared, &kept, tab);
         let mut response = visited(on, (space, visit), (parts, body), signing).await;
         if let Some(greeting) = greeting {
             greeting.give(response.headers_mut());
@@ -748,7 +749,7 @@ async fn answered<A: Apps>(
         return Ok(response);
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
-        Ok(asked) => called(apps, (asked, &parts.headers), signing).await,
+        Ok(asked) => called((apps, &tab), (asked, &parts.headers), signing).await,
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
@@ -756,8 +757,9 @@ async fn answered<A: Apps>(
 
 /// The response of the app's handler that `visit`, on `space`, is to, to the
 /// request of `parts` with `body`, which `signing` says who signed, if anyone.
+/// What it burns is put on `tab`.
 async fn visited<A: Apps>(
-    (shared, kept): (&Arc<A>, &Kept),
+    (shared, kept, tab): (&Arc<A>, &Kept, Tab),
     (space, visit): (SpaceId, Visit),
     (mut parts, body): (Parts, Vec<u8>),
     signing: Option<Signing>,
@@ -774,7 +776,7 @@ async fn visited<A: Apps>(
         Opening::of(
             (&parts.method, &parts.uri, &parts.headers),
             (space, &visit),
-            (upgrade, whom),
+            (upgrade, whom, tab.clone()),
         )
     });
     if let Some(opening) = opening {
@@ -794,19 +796,19 @@ async fn visited<A: Apps>(
     let told = (signing, apps.witness(space));
     let own = async {
         match visit.clone().signed(head, body, told) {
-            Ok(call) => Answer::visited(asked::numbered::called(apps, space, call).await),
+            Ok(call) => Answer::visited(asked::numbered::called(apps, (space, call), &tab).await),
             Err(unasked) => Answer::unasked(unasked),
         }
     };
     let answer = match address {
         Some(address) => {
             kept.pages
-                .answer(shared, (address, &parts.headers), own)
+                .answer(shared, (address, &parts.headers, &tab), own)
                 .await
         }
         None => own.await,
     };
-    let answer = earlier::sent(&visit, (apps, space), head, answer).await;
+    let answer = earlier::sent(&visit, (apps, space, &tab), head, answer).await;
     answer.into_response()
 }
 
@@ -849,9 +851,10 @@ fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<Str
 }
 
 /// The answer to `asked` that `apps` gives, by a request with `headers`: a
-/// call is made by whoever `signing` says signed the request, if anyone.
+/// call is made by whoever `signing` says signed the request, if anyone, and
+/// what it burns is put on `tab`.
 async fn called(
-    apps: &impl Apps,
+    (apps, tab): (&impl Apps, &Tab),
     (asked, headers): (Asked, &HeaderMap),
     signing: Option<Signing>,
 ) -> Answer {
@@ -865,7 +868,7 @@ async fn called(
                     None => Ok(call),
                 };
                 match call {
-                    Ok(call) => Answer::of(asked::numbered::called(apps, id, call).await),
+                    Ok(call) => Answer::of(asked::numbered::called(apps, (id, call), tab).await),
                     Err(unasked) => Answer::unasked(unasked),
                 }
             }

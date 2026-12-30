@@ -758,8 +758,8 @@ impl oleaph_http::Apps for Apps {
         &self,
         space: SpaceId,
         call: oleaph_storage::Call,
-    ) -> Result<oleaph_storage::Interpreted, oleaph_client::Error> {
-        Direct::new(&self.client).run_call(space, &call).await
+    ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
+        Direct::new(&self.client).run_metered(space, &call).await
     }
 
     async fn search(
