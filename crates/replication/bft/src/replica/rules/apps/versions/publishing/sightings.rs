@@ -17,7 +17,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
 use oleaph_jobs::{Issuer, Service, ServiceKey};
 
-use super::super::super::Disallowed;
+use super::super::super::super::Disallowed;
 use crate::committee::{Committee, Domain};
 use crate::replica::DRIFT;
 use crate::view::Time;

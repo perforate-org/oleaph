@@ -7,15 +7,16 @@
 //! copies: a request that the first run of it left unanswerable, or that
 //! fails now and then, is no evidence.
 //!
-//! The leader of each shard tries what it answered itself, one request at a
-//! time, and rests three times as long as each took: at most a quarter of a
-//! core goes to it, which the app is not charged for.
+//! The leader of each shard, or each member of its committee, tries what it
+//! answered itself, one request at a time, and rests three times as long as each
+//! took: at most a quarter of a core goes to it, which the app is not charged
+//! for.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_net::{Inbox, Searching as _};
+use oleaph_consensus::{Duty, Replicated};
+use oleaph_net::{Inbox, Replicas, Searching as _};
 use oleaph_shard::{Reading, Source};
 use oleaph_storage::{Medium, Searched, Shadowing, Trying};
 use tokio::task::JoinHandle;
@@ -35,14 +36,15 @@ pub struct Shadows {
 }
 
 impl Shadows {
-    /// Starts trying versions on what the shards led in `inbox`'s store
-    /// answer, where those that only read search `indexes`.
+    /// Starts trying versions on what the shards led in `inbox`'s store and the
+    /// BFT shards of `replicas` answer, where those that only read search
+    /// `indexes`.
     #[must_use]
-    pub fn start(inbox: Inbox, indexes: Indexes) -> Self {
+    pub fn start(inbox: Inbox, replicas: Replicas, indexes: Indexes) -> Self {
         let task = tokio::spawn(async move {
             loop {
                 let began = Instant::now();
-                round(&inbox, &indexes).await;
+                look_at_all(&inbox, &replicas, &indexes).await;
                 let rest = began.elapsed().saturating_mul(REST);
                 tokio::time::sleep(rest.max(EVERY)).await;
             }
@@ -57,25 +59,35 @@ impl Drop for Shadows {
     }
 }
 
-/// Tries a version on one request of each shard, if one waits there.
-async fn round(inbox: &Inbox, indexes: &Indexes) {
+/// Tries a version on one request on each shard led in `inbox`'s store and each
+/// of `replicas`, where one waits.
+async fn look_at_all(inbox: &Inbox, replicas: &Replicas, indexes: &Indexes) {
     for replica in inbox.replicas() {
-        let next = replica.read_local(|state| (state.shard().id(), state.kv().shadowing()));
-        let (shard, Some(shadowing)) = next else {
-            continue;
-        };
-        // Another leads by now, which has requests of its own to try.
-        if replica.duty() != Duty::Mine {
-            continue;
+        // What another that leads answered, it has to try itself.
+        if replica.duty() == Duty::Mine {
+            look(&*replica, &indexes.index(replica.shard_id())).await;
         }
-        let shadowing = Arc::new(shadowing);
-        for last in [Trying::After, Trying::AfterForGood] {
-            let (index, shadowing) = (indexes.index(shard), Arc::clone(&shadowing));
-            let tried = replica.read_apart(move |state| compare(state, &index, &shadowing, last));
-            // One that could not be tried tells nothing.
-            if !matches!(tried.await, Ok(Compared::Worse)) {
-                break;
-            }
+    }
+    for (shard, replica) in replicas.all() {
+        look(&*replica, &indexes.index(shard)).await;
+    }
+}
+
+/// Tries a version on one request that `replica` answered, if one waits there,
+/// where it searches `index`.
+async fn look(replica: &impl Replicated, index: &Searched) {
+    let next = replica.read(|state| state.kv().shadowing()).await;
+    // One that cannot be read tells nothing.
+    let Ok(Some(shadowing)) = next else {
+        return;
+    };
+    let shadowing = Arc::new(shadowing);
+    for last in [Trying::After, Trying::AfterForGood] {
+        let (index, shadowing) = (index.clone(), Arc::clone(&shadowing));
+        let tried = replica.read_apart(move |state| compare(state, &index, &shadowing, last));
+        // Nor does one that could not be tried.
+        if !matches!(tried.await, Ok(Compared::Worse)) {
+            break;
         }
     }
 }
