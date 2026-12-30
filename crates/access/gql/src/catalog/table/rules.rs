@@ -774,12 +774,14 @@ mod tests {
     use leaph_gql_eval::store::NotStored;
     use oleaph_data::{PropertyId, Record};
 
-    use super::{Breach, Why, check, holds, typed};
+    use super::{About, Breach, Why, check, holds, typed};
+    use crate::catalog::Catalog;
     use crate::catalog::index::entry::Seen;
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::source::Spoken as _;
     use crate::catalog::table::kind::Kind;
+    use crate::catalog::table::tests::done;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);
@@ -924,5 +926,17 @@ mod tests {
         assert_eq!(holds(&tables(), rows, both), Ok(()));
         // A column that was dropped leaves some.
         assert_eq!(holds(&settled()[0], rows, coloured), Ok(()));
+    }
+
+    #[test]
+    fn what_is_about_a_table_says_its_schema() {
+        let housed = Catalog::default().house(&Name::new("shop").unwrap());
+        let (catalog, plain) = done(&housed.unwrap(), "CREATE TABLE t (id INT)");
+        let (catalog, within) = done(&catalog, "CREATE TABLE shop.t (id INT)");
+        for (rows, schema) in [(plain, "public"), (within, "shop")] {
+            let about = About::new(rows, None, &catalog);
+            assert_eq!(about.schema(), schema);
+            assert_eq!(about.table().map(Name::as_str), Some("t"));
+        }
     }
 }
