@@ -216,6 +216,7 @@ impl Town {
             | Call::Submit(_)
             | Call::Txn(..)
             | Call::Deliver(..)
+            | Call::Mails(..)
             | Call::Grounded(..)
             | Call::Successions(_)
             | Call::Reshaped

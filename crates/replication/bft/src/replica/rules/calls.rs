@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Ahead, Allowance, Call, Caller, Command, Install, Installed, Pauses, Pausing, Prefix,
+    Ahead, Allowance, Call, Caller, Command, FieldedState, Install, Installed, Mailed, Pauses,
+    Pausing, Prefix,
 };
 
 use super::Disallowed;
@@ -132,12 +133,12 @@ impl Burned {
         self.all >= HEIGHT_FUEL >> 1
     }
 
-    /// Whether `command` has to wait for another height: it is a call, or
-    /// installs an app, whose setup is one, and those before it burned all this
+    /// Whether `command` has to wait for another height: it runs an app, as
+    /// one that installs an app with a setup does, and those before it burned all this
     /// one may, or those of the apps of its space did as much as one call.
     pub(super) fn holds_back(&self, command: &Command) -> bool {
         let calls = match command {
-            Command::Call(_) | Command::Ahead(_) => true,
+            Command::Call(_) | Command::Ahead(_) | Command::Mailed(_) => true,
             Command::Install(Install::Within { install, .. }) => is_app(install),
             Command::Install(install) => is_app(install),
             Command::Kv(_) | _ => false,
@@ -238,6 +239,27 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
     };
     Err(Disallowed::new(refused))
 }
+
+/// What came of a mail, if the shard that holds `kv` awaits it and `sender`
+/// is the daemon it was for: no one else knows what its program answered.
+pub(super) fn mailed(
+    mailed: Mailed,
+    kv: &FieldedState,
+    sender: Principal,
+) -> Result<Command, Disallowed> {
+    let (_, mail) = kv
+        .posted(mailed.id())
+        .ok_or_else(|| Disallowed::unawaited("no app awaits what came of the mail"))?;
+    if kv.addressee(mail) == Some(sender) {
+        Ok(Command::Mailed(mailed))
+    } else {
+        Err(Disallowed::new(NOT_LET_IN))
+    }
+}
+
+/// Why what one says as a daemon is refused.
+pub(super) const NOT_LET_IN: &str =
+    "the space lets no daemon of that name in that signs as this one";
 
 /// `call`, if `sender` may ask it of the shard.
 ///

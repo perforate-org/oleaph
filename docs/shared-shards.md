@@ -92,7 +92,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   - The app is told `TimedOut` after a minute.
   - Each answer that a member gets costs 5 units, and 1 more for each KiB of it.
   - A request carries the same `Idempotency-Key` wherever its space moves.
-- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
+- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet. An app cannot
+  [ask one](apps.md#ask-a-daemon) either: the call that does fails, and writes nothing.
 - [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
   spaces, and nobody else does but the operator of a node, at its console. A node keeps up to 64 MiB

@@ -34,6 +34,7 @@ use self::parted::issued;
 use self::rehearsal::Upkeep;
 pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
+use self::runs::Received;
 pub use self::settled::Settled;
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
@@ -457,6 +458,7 @@ impl Ledger {
         dockets: impl IntoIterator<Item = &'a Docket>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
+        let began = self.state.kv().version();
         self.height = self.height.next().unwrap_or(self.height);
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
@@ -480,7 +482,7 @@ impl Ledger {
         self.roll(vouchers.committee())?;
         // Before the commands, so that they leave it fuel; and after, for
         // what they asked for or answered.
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         if self.commands.quota().is_some() {
             timetable::fire(self, moment(self.receipts.now()))?;
         }
@@ -497,7 +499,7 @@ impl Ledger {
         }
         self.record_used()?;
         let settled = self.group.settle(becoming);
-        self.run_errands(vouchers.committee())?;
+        self.run_errands(vouchers.committee(), began)?;
         self.taken = None;
         self.tries = Tries::default();
         self.forget_owed()?;
@@ -576,14 +578,14 @@ impl Ledger {
     }
 
     /// Does what the shard's apps asked for, as far as `committee` can
-    /// now.
-    fn run_errands(&mut self, committee: &Committee) -> Result<(), Fault> {
+    /// now, in a height that `began` at this version.
+    fn run_errands(&mut self, committee: &Committee, began: Version) -> Result<(), Fault> {
         let now = moment(self.receipts.now());
         for settled in self.apps.settle(self.state.kv(), now) {
             self.touched.taken(settled, self.apps.came_to(settled));
         }
         let state = (self.state.shard(), &self.terms, self.state.kv());
-        let errands = self.apps.errands(state, committee, now);
+        let errands = self.apps.errands(state, committee, (began, now));
         errands.run(self)
     }
 
@@ -637,6 +639,21 @@ impl Ledger {
         }
     }
 
+    /// What a daemon is told that brought `outcalled`, what came of a mail:
+    /// its app has it now, or it is to try again. `None` when the shard used
+    /// every version there is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Ledger::advance`].
+    fn tell_mailed(&mut self, outcalled: Outcalled) -> Result<Option<Outcome>, Fault> {
+        let id = outcalled.id();
+        if self.tell(outcalled)?.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.apps.mailed(self.state.kv(), id)))
+    }
+
     /// Whether its members run calls of its apps across shards, which take
     /// each other's word for nothing.
     fn proves(&self) -> bool {
@@ -652,25 +669,19 @@ impl Ledger {
     ///
     /// As [`Ledger::advance`].
     fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
-        let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
         if !call.fits(self.state.shard().keys()) {
             let kv = self.state.kv();
             let unmade = kv.resolve(call, kv.now())?.err();
             let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
-            return Ok(unmade.map_or(Some(Received::Apart), refused));
+            return Ok(Some(unmade.map_or(Received::Apart, Received::refused)));
         }
-        let applied = self.write(Command::Call(call.clone()))?;
-        let is_apart = |came: &Applied| {
-            let beyond = Applied::Data(Outcome::Aborted(Abort::Ungraphed));
-            *came == beyond && self.proves()
-        };
-        Ok(applied.map(|applied| {
-            if is_apart(&applied) {
-                Received::Apart
-            } else {
-                Received::Ran(applied)
-            }
-        }))
+        let received = self.write(Command::Call(call.clone()))?.map(Received::Ran);
+        let beyond = received.as_ref().is_some_and(Received::is_beyond);
+        Ok(if beyond && self.proves() {
+            Some(Received::Apart)
+        } else {
+            received
+        })
     }
 
     /// What the shard's apps published at the height it applied last, in
@@ -1522,6 +1533,7 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        let mailed = Apps::of_mail(self.state.kv(), &whole);
         let held_back = self
             .unheard(&whole)
             .or_else(|| self.apps.holds_back(&whole));
@@ -1537,6 +1549,11 @@ impl Ledger {
         }
         let applied = if let Some(abort) = held_back {
             Applied::Data(Outcome::Aborted(abort))
+        } else if let Some(mailed) = mailed {
+            let Some(outcome) = self.tell_mailed(mailed)? else {
+                return Ok(Settled::Exhausted);
+            };
+            Applied::Data(outcome)
         } else if let Some(applied) = self.write_tried(whole, tried)? {
             applied
         } else {
@@ -1593,19 +1610,7 @@ impl Ledger {
             Ok(shown) => shown,
             Err(disallowed) => return Ok(Settled::Disallowed(disallowed)),
         };
-        let mut first = None;
-        let mut took = None;
-        for each in shown {
-            let settled = self.bring(each)?;
-            let kept = if settled == Settled::Carried {
-                &mut took
-            } else {
-                &mut first
-            };
-            let _first = kept.get_or_insert(settled);
-        }
-        let nothing = || Settled::Disallowed(Disallowed::new("it shows nothing"));
-        Ok(took.or(first).unwrap_or_else(nothing))
+        Settled::of_shown(shown.into_iter().map(|each| self.bring(each)))
     }
 
     /// What becomes of what a proof from another shard has `shown`.
@@ -1961,14 +1966,6 @@ impl Ledger {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
     }
-}
-
-/// What came of a message an app here is sent.
-enum Received {
-    /// The call that delivers it ran, or cannot.
-    Ran(Applied),
-    /// It reaches other shards too: members are to run it across them.
-    Apart,
 }
 
 /// About how many bytes `waiting` keys that are in memory, `changed`, take

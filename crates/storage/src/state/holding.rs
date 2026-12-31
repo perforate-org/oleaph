@@ -14,6 +14,7 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::Order;
+use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 use oleaph_logs::Entry as LogEntry;
@@ -48,6 +49,7 @@ use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::kept::usage::Spent;
 use crate::command::outcall::cause::Cause;
 use crate::command::outcall::journal::Told;
+use crate::command::outcall::mail::{Mail, MailId, Mailed};
 use crate::command::outcall::message::Delivery;
 use crate::command::outcall::{OutcallId, Outcalled, Sent};
 use crate::command::script::asked::Published;
@@ -270,6 +272,7 @@ impl<M> KvStateOn<M> {
             | Command::Call(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick => return false,
@@ -1133,6 +1136,37 @@ impl<M: Medium> KvStateOn<M> {
     /// asked, or what came of it.
     pub fn asked_daemons(&self) -> impl Iterator<Item = &DaemonName> {
         self.procedures.daemons()
+    }
+
+    /// The outcall that is the mail `id`, if the shard awaits an answer to
+    /// it, and the mail.
+    #[must_use]
+    pub fn posted(&self, id: MailId) -> Option<(OutcallId, &Mail)> {
+        self.procedures.posted(id)
+    }
+
+    /// Whom a daemon signs as that `mail` is for, if the space lets it in.
+    #[must_use]
+    pub fn addressee(&self, mail: &Mail) -> Option<Principal> {
+        mail.addressee(self.outsiders())
+    }
+
+    /// The outcall `id`, if it is a mail, as it is shown to its daemon: a
+    /// [`Dispatch`](crate::Dispatch) as it encodes.
+    #[must_use]
+    pub fn dispatched(&self, id: OutcallId) -> Option<Vec<u8>> {
+        let sent = self.awaited(id)?;
+        sent.outcall().mail()?.shown(Call::handling(sent).home())
+    }
+
+    /// `mailed`, for the outcall that awaits it.
+    ///
+    /// # Errors
+    ///
+    /// [`Abort::Unawaited`] when none does.
+    pub fn mailed(&self, mailed: Mailed) -> Result<Outcalled, Abort> {
+        let (id, mail) = self.posted(mailed.id()).ok_or(Abort::Unawaited)?;
+        Ok(mailed.outcalled(id, mail))
     }
 
     /// The outcall `id`, if the shard awaits an answer to it.

@@ -184,12 +184,23 @@ impl Interpret for Lines {
                 reply.extend(format!("{} {:?}", body.fuel(), body.awaited()).into_bytes());
                 continue;
             }
-            if line == b"later" && call.args().len() > 1 {
+            // What it is to be told of, and does the rest once it is.
+            let awaited = match line {
+                b"later" => Some(Recipient::Later(Deadline::ZERO)),
+                b"mail" => {
+                    let request = Request::new(Method::Get, "/", 4);
+                    Some(Recipient::Daemon(Mail::new(
+                        "bot".parse().unwrap(),
+                        request,
+                    )))
+                }
+                _ => None,
+            };
+            if awaited.is_some() && call.args().len() > 1 {
                 continue;
             }
-            if line == b"later" {
-                let timer = Recipient::Later(Deadline::ZERO);
-                session.call_out(Outcall::to(timer, b"rang"));
+            if let Some(to) = awaited {
+                session.call_out(Outcall::to(to, b"rang"));
                 break;
             }
             // Every key of the app's area.

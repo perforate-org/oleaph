@@ -12,6 +12,7 @@ use oleaph_logs::{Entry, Lines, Outcome, RequestId};
 use oleaph_rates::Rules;
 use oleaph_turns::Whose;
 
+use self::keeping::given_by;
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
 use crate::command::call::{Call, Duty, Language};
@@ -19,7 +20,6 @@ use crate::command::install::{Allowance, Bodies, Exceeds, Fuel, Heap, Measure, S
 use crate::command::outcall::Response;
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::journal::{self, Noting};
-use crate::command::outcall::keeping::given_by;
 use crate::command::script::asked::Asked;
 use crate::command::script::graphing::{Graphing, Graphless};
 use crate::command::script::library::Library;
@@ -31,6 +31,7 @@ use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{Spans, Window};
 
+pub(crate) mod keeping;
 pub(crate) mod leaving;
 pub(crate) mod log;
 

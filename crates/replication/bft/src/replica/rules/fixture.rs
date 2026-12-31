@@ -3,13 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, Duty, End, Install, Interpret,
-    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Message, Outcall, Place,
+    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message, Outcall, Place,
     Published, Readiness, Recipient, Request, Said, Scribe, SpaceId, Span, WriteBatch,
 };
 
@@ -151,6 +152,22 @@ impl Interpret for Shop {
             Some(b"fetch") => {
                 let method = oleaph_storage::Method::Get;
                 Recipient::Web(Request::new(method, "https://example.com/", 100))
+            }
+            // To a daemon, for as many milliseconds as it is told, with as
+            // many bytes, and handled among the keys that start with the rest.
+            Some(b"mail") => {
+                let mut words = text.split(' ');
+                let daemon = words.next().unwrap();
+                let millis = words.next().map_or(0, |millis| millis.parse().unwrap());
+                let body = words.next().map_or(0, |bytes| bytes.parse().unwrap());
+                let given: Vec<Vec<u8>> = words.map(|prefix| prefix.as_bytes().to_vec()).collect();
+                if !given.is_empty() {
+                    prefixes = given;
+                }
+                let request = Request::new(oleaph_storage::Method::Get, "/", 100);
+                let request = request.with_body(vec![b'.'; body]);
+                let life = Duration::from_millis(millis);
+                Recipient::Daemon(Mail::new(daemon.parse().unwrap(), request).within(life))
             }
             Some(b"tells") => {
                 session.ran(text.parse().unwrap_or(0), Lines::NONE);

@@ -11,12 +11,12 @@ use crate::across::{Deadline, Primary, TxnId};
 use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
+use crate::command::call::Caller;
 use crate::command::install::{Debut, Fuel, Install};
 use crate::command::kept::area::Installed;
 use crate::command::kept::area::requests::Inquiry;
 use crate::command::kept::area::timers::Timer;
 use crate::command::kept::rewriting::Snag;
-use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{
     Outcall, OutcallId, Outcalled, Recipient, Response, Sent, Unanswered,

@@ -19,14 +19,11 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_cow::Id;
 
-pub(crate) mod caller;
 pub(crate) mod cause;
-pub(crate) mod connection;
 pub(crate) mod daemon;
 pub(crate) mod heard;
 pub(crate) mod inbound;
 pub(crate) mod journal;
-pub(crate) mod keeping;
 pub(crate) mod mail;
 pub(crate) mod message;
 pub(crate) mod signed;
@@ -346,21 +343,6 @@ impl Outcall {
         }
     }
 
-    /// It numbered as [`Mail::numbered`] does, if it is a mail.
-    fn numbered<'l>(
-        self,
-        asked: (&[u8], (Version, u32), Deadline),
-        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
-    ) -> Self {
-        match self.to {
-            Recipient::Daemon(mail) => Self {
-                to: Recipient::Daemon(mail.numbered(asked, last)),
-                ..self
-            },
-            Recipient::Web(_) | Recipient::App(_) | Recipient::Later(_) => self,
-        }
-    }
-
     /// Whether a procedure is to be told what came of it: none is when the
     /// handler has no name.
     #[must_use]
@@ -375,17 +357,24 @@ impl Outcall {
         (app, self.handler.into_vec(), self.prefixes, args)
     }
 
-    /// It stamped, if it is a message, as the call whose first key is
-    /// `home` applies at `at` on the shard's clock `now`, as its `index`th
-    /// outcall: see [`Message`].
-    fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
-        match self.to {
-            Recipient::App(message) => Self {
-                to: Recipient::App(message.stamped(home, at, now)),
-                ..self
-            },
-            Recipient::Web(_) | Recipient::Daemon(_) | Recipient::Later(_) => self,
-        }
+    /// It as a shard keeps it once a call `asked` for it, whose first key it
+    /// says, at a place and on a clock: a message [stamped](Message), a mail
+    /// numbered after the `last` one to its daemon, which it is from then
+    /// on.
+    fn stamped<'l>(
+        self,
+        asked: (&[u8], (Version, u32), Deadline),
+        last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
+    ) -> Self {
+        let to = match self.to {
+            Recipient::App(message) => {
+                let (home, at, now) = asked;
+                Recipient::App(message.stamped(home, at, now))
+            }
+            Recipient::Daemon(mail) => Recipient::Daemon(mail.numbered(asked, last)),
+            to @ (Recipient::Web(_) | Recipient::Later(_)) => to,
+        };
+        Self { to, ..self }
     }
 
     /// Appends `0 | request`, `1 | message`, `2 | due u64` or `3 | mail`, then
@@ -464,21 +453,43 @@ pub struct OutcallId {
 
 impl Id for OutcallId {
     fn key(&self) -> impl AsRef<[u8]> {
-        let mut key = [0; 12];
-        let (at, index) = key.split_at_mut(8);
-        at.copy_from_slice(&self.at.get().to_be_bytes());
-        index.copy_from_slice(&self.index.to_be_bytes());
-        key
+        <[u8; Self::LEN]>::from(*self)
     }
 
     fn of(key: &[u8]) -> Option<Self> {
-        let (at, index) = key.split_first_chunk()?;
-        let at = Version::new(u64::from_be_bytes(*at));
-        Some(Self::new(at, u32::from_be_bytes(index.try_into().ok()?)))
+        <[u8; Self::LEN]>::try_from(key).ok().map(Self::from)
+    }
+}
+
+/// Its bytes, in whose order outcalls were asked for: `at u64 | index u32`,
+/// big endian.
+impl From<OutcallId> for [u8; OutcallId::LEN] {
+    fn from(id: OutcallId) -> Self {
+        let mut bytes = [0; OutcallId::LEN];
+        let (at, index) = bytes.split_at_mut(8);
+        at.copy_from_slice(&id.at.get().to_be_bytes());
+        index.copy_from_slice(&id.index.to_be_bytes());
+        bytes
+    }
+}
+
+impl From<[u8; Self::LEN]> for OutcallId {
+    fn from(bytes: [u8; Self::LEN]) -> Self {
+        let (mut at, mut index) = ([0; 8], [0; 4]);
+        let (front, back) = bytes.split_at(8);
+        at.copy_from_slice(front);
+        index.copy_from_slice(back);
+        Self::new(
+            Version::new(u64::from_be_bytes(at)),
+            u32::from_be_bytes(index),
+        )
     }
 }
 
 impl OutcallId {
+    /// How many bytes it takes.
+    pub(crate) const LEN: usize = 12;
+
     /// The `index`th request of the call applied at `at`.
     #[must_use]
     pub const fn new(at: Version, index: u32) -> Self {
@@ -490,17 +501,6 @@ impl OutcallId {
     #[must_use]
     pub const fn parts(self) -> (Version, u32) {
         (self.at, self.index)
-    }
-
-    /// Appends `at u64 | index u32`.
-    pub(crate) fn encode(self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.at.get().to_le_bytes());
-        out.extend_from_slice(&self.index.to_le_bytes());
-    }
-
-    /// Reads what [`OutcallId::encode`] wrote off the front of `reader`.
-    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self::new(Version::new(reader.read()?), reader.read()?))
     }
 }
 
@@ -751,6 +751,29 @@ const FAILED: u8 = 8;
 /// The tag of a timer that came due.
 const FIRED: u8 = 9;
 
+/// Appends the tag of an answer and the answer, or the tag of why there was
+/// none.
+fn put_fetched(out: &mut Vec<u8>, came: std::result::Result<&Response, Unanswered>) -> Result<()> {
+    match came {
+        Ok(response) => {
+            out.push(ANSWERED);
+            response.encode(out)
+        }
+        Err(unanswered) => {
+            out.push(unanswered.tag());
+            Ok(())
+        }
+    }
+}
+
+/// Reads the rest of what [`put_fetched`] wrote, once its `tag` was read.
+fn read_fetched(tag: u8, reader: &mut Reader<'_>) -> std::result::Result<Fetched, DecodeError> {
+    Ok(match tag {
+        ANSWERED => Ok(Response::decode(reader)?),
+        tag => Err(Unanswered::of(tag)?),
+    })
+}
+
 /// The answer to an outcall, as its shard's leader brings it back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcalled {
@@ -809,7 +832,7 @@ impl Outcalled {
     ///
     /// When a part is longer than its prefix counts.
     pub fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
-        self.id.encode(out);
+        out.extend_from_slice(self.id.key().as_ref());
         match &self.answer {
             Ok(Returned::Reply(Interpreted::Replied(reply))) => {
                 out.push(REPLIED);
@@ -823,14 +846,8 @@ impl Outcalled {
                 out.push(FIRED);
                 Ok(())
             }
-            Ok(Returned::Response(response)) => {
-                out.push(ANSWERED);
-                response.encode(out)
-            }
-            Err(unanswered) => {
-                out.push(unanswered.tag());
-                Ok(())
-            }
+            Ok(Returned::Response(response)) => put_fetched(out, Ok(response)),
+            Err(unanswered) => put_fetched(out, Err(*unanswered)),
         }
     }
 
@@ -840,9 +857,8 @@ impl Outcalled {
     ///
     /// When the bytes are no answer.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let id = OutcallId::decode(reader)?;
+        let id = OutcallId::from(reader.read::<[u8; OutcallId::LEN]>()?);
         let answer = match reader.read::<u8>()? {
-            ANSWERED => Ok(Returned::Response(Response::decode(reader)?)),
             REPLIED => Ok(Returned::Reply(Interpreted::Replied(
                 reader.bytes()?.to_vec(),
             ))),
@@ -850,7 +866,7 @@ impl Outcalled {
                 reader.bytes()?.to_vec(),
             ))),
             FIRED => Ok(Returned::Fired),
-            tag => Err(Unanswered::of(tag)?),
+            tag => read_fetched(tag, reader)?.map(Returned::Response),
         };
         Ok(Self { id, answer })
     }
@@ -891,23 +907,13 @@ impl Sent {
     }
 
     /// It stamped as [`Outcall::stamped`] does.
-    pub(crate) fn stamped(self, home: &[u8], at: (Version, u32), now: Deadline) -> Self {
-        Self {
-            outcall: self.outcall.stamped(home, at, now),
-            ..self
-        }
-    }
-
-    /// It numbered after the `last` mail to its daemon, if it is a mail, as
-    /// a call `asked` for it whose first key it says, applied at a place and
-    /// on a clock: `last` is that mail from then on.
-    pub(crate) fn numbered<'l>(
+    pub(crate) fn stamped<'l>(
         self,
         asked: (&[u8], (Version, u32), Deadline),
         last: impl FnOnce(&DaemonName) -> &'l mut Option<MailId>,
     ) -> Self {
         Self {
-            outcall: self.outcall.numbered(asked, last),
+            outcall: self.outcall.stamped(asked, last),
             ..self
         }
     }

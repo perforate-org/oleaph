@@ -20,20 +20,19 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
+use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
 use oleaph_turns::{Sender, Whose};
 
 use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
-use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
-use super::outcall::connection::tells;
 use super::outcall::daemon::{DaemonCall, Served};
 use super::outcall::inbound::Incoming;
 use super::outcall::message::{Delivery, Took};
 use super::outcall::signed::SignedRequest;
-use super::outcall::{Method, Outcalled, Response, Sent};
+use super::outcall::{Header, Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
 use crate::across::Deadline;
 use crate::command::app::AppName;
@@ -1262,5 +1261,189 @@ impl Callee {
             Self::Script | Self::Function(_) => Language::Lua,
             Self::Wasm(_) | Self::Web | Self::Own(_) => Language::Wasm,
         }
+    }
+}
+
+/// Who made a call of an app, as the shard was told: the procedure asks
+/// it to decide what the caller may do.
+///
+/// The node that takes a request in names the caller: a principal whose
+/// key, or chain of delegations, signed the request; no one, when nothing
+/// was signed; the shard itself, for the calls it makes on its own; or the
+/// daemon whose program makes it, which the runner of the program names.
+/// A replica of a crash fault tolerant shard believes the node that
+/// proposed the call, as it believes the rest of the call; a Byzantine
+/// fault tolerant shard names the sender of the signed ingress instead, or
+/// the signer of the request the call carries, which its members check.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Caller {
+    /// No one proved who they are.
+    #[default]
+    Anonymous,
+    /// The principal whose key, or chain of delegations, signed the
+    /// request.
+    Principal(Principal),
+    /// The shard itself: the call that takes an outcall's answer, a
+    /// message's reply, a timer, or delivers a message.
+    Shard,
+    /// The program of the daemon of the app's space that goes by this name.
+    Daemon(DaemonName),
+}
+
+/// The tag of [`Caller::Anonymous`].
+const ANONYMOUS: u8 = 0;
+/// The tag of [`Caller::Principal`].
+const PRINCIPAL: u8 = 1;
+/// The tag of [`Caller::Shard`].
+const SHARD: u8 = 2;
+/// The tag of [`Caller::Daemon`].
+const DAEMON: u8 = 3;
+
+impl Caller {
+    /// Appends `0` for no one, `1 | principal` for a principal, length
+    /// prefixed, `2` for the shard, or `3 | name` for a daemon.
+    fn put(&self, out: &mut Vec<u8>) -> Result<()> {
+        match self {
+            Self::Anonymous => out.push(ANONYMOUS),
+            Self::Principal(principal) => {
+                out.push(PRINCIPAL);
+                put_bytes(out, principal.as_bytes()).map_err(Error::too_large)?;
+            }
+            Self::Shard => out.push(SHARD),
+            Self::Daemon(daemon) => {
+                out.push(DAEMON);
+                daemon.encode(out)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Caller::put`] wrote off the front of `reader`.
+    fn read(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            ANONYMOUS => Ok(Self::Anonymous),
+            PRINCIPAL => Principal::from_bytes(reader.bytes()?)
+                .map(Self::Principal)
+                .ok_or(DecodeError::Invalid),
+            SHARD => Ok(Self::Shard),
+            DAEMON => DaemonName::decode(reader).map(Self::Daemon),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// The header that names a `WebSocket` to the handler, the same in each
+/// request about it.
+///
+/// A node names the connections it keeps, and a handler learns of what
+/// happens on one by a request with that name. When the client signs what it
+/// says ([`SignedRequest`]), the name begins with the principal that does,
+/// so no one else, not even a node, tells the handler of anything it said.
+pub const CONNECTION_ID: &str = "connection-id";
+
+/// The header that counts what a caller who signs says on a connection, from
+/// `0` for its opening: the same words said twice are two messages.
+pub const CONNECTION_MESSAGE: &str = "connection-message";
+
+/// The body of the event that a connection ended without a close, which no
+/// client is there to sign.
+const DISCONNECTED: &[u8] = b"DISCONNECT\r\n";
+
+/// What parts the owner of a connection from the rest of its name: no
+/// principal's text holds one.
+const OWNED: char = '.';
+
+/// The name of the connection of `owner` that it tells from its others by
+/// `nonce`: `<principal>.<nonce in hex>`.
+#[must_use]
+pub fn connection_of(owner: Principal, nonce: u128) -> String {
+    format!("{owner}{OWNED}{nonce:032x}")
+}
+
+/// Whose the connection called `name` is, if the name says.
+fn owner(name: &[u8]) -> Option<Principal> {
+    let (owner, _) = std::str::from_utf8(name).ok()?.split_once(OWNED)?;
+    owner.parse().ok()
+}
+
+/// Whether `caller` may tell an app's handler of the connection that
+/// `headers` name, if they name one, that `body` happened on it.
+fn tells(caller: &Caller, headers: &[Header], body: &[u8]) -> bool {
+    body == DISCONNECTED
+        || headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case(CONNECTION_ID))
+            .filter_map(|(_, name)| owner(name))
+            .all(|owner| *caller == Caller::Principal(owner))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CONNECTION_ID, CONNECTION_MESSAGE, connection_of};
+    use crate::{Call, Caller, Incoming, Method};
+    use oleaph_crypto::Principal;
+
+    fn principal(name: &[u8]) -> Principal {
+        Principal::from_bytes(name).unwrap()
+    }
+
+    /// Whether `caller` may tell a handler of `body` with `headers`.
+    fn told(caller: Caller, headers: &[(&str, &str)], body: &[u8]) -> bool {
+        let headers = headers
+            .iter()
+            .map(|(name, value)| ((*name).into(), value.as_bytes().to_vec()))
+            .collect();
+        let incoming = Incoming::new(Method::Post, "/room", headers, body.to_vec());
+        Call::web("chat".parse::<crate::AppName>().unwrap(), &incoming)
+            .unwrap()
+            .by(caller)
+            .is_its_to_tell()
+    }
+
+    #[test]
+    fn a_connection_is_named_for_its_owner() {
+        let ann = principal(b"ann");
+        let name = connection_of(ann, 7);
+        assert_eq!(name, format!("{ann}.{:032x}", 7));
+        assert_ne!(name, connection_of(ann, 8));
+    }
+
+    #[test]
+    fn only_its_owner_speaks_on_a_connection_and_anyone_says_it_ended() {
+        let (ann, bob) = (principal(b"ann"), principal(b"bob"));
+        let name = connection_of(ann, 7);
+        let others = connection_of(bob, 7);
+        let said = b"TEXT 2\r\nhi\r\n";
+        for header in [CONNECTION_ID, "Connection-Id"] {
+            let named: &[(&str, &str)] = &[(header, &name)];
+            assert!(told(Caller::Principal(ann), named, said));
+            assert!(!told(Caller::Principal(bob), named, said));
+            assert!(!told(Caller::Anonymous, named, said));
+            assert!(told(Caller::Anonymous, named, b"DISCONNECT\r\n"));
+            assert!(!told(
+                Caller::Anonymous,
+                named,
+                b"DISCONNECT\r\nTEXT 2\r\nhi\r\n"
+            ));
+        }
+        let twice = [(CONNECTION_ID, &*name), (CONNECTION_ID, &*others)];
+        assert!(!told(Caller::Principal(ann), &twice, said), "bob's too");
+    }
+
+    #[test]
+    fn a_connection_no_one_owns_is_anyone_s_to_tell_of() {
+        for name in ["5d41402abc4b2a76b9719d911017c592", "a.b", ".", "\u{e9}"] {
+            assert!(told(
+                Caller::Anonymous,
+                &[(CONNECTION_ID, name)],
+                b"OPEN\r\n"
+            ));
+        }
+        let ann = connection_of(principal(b"ann"), 7);
+        let other: &[(&str, &str)] = &[(CONNECTION_MESSAGE, &ann)];
+        assert!(told(Caller::Anonymous, other, b""), "another header");
+        let call = Call::app("shop".parse().unwrap(), b"buy".to_vec(), vec![], vec![]);
+        assert!(call.is_its_to_tell(), "no handler's");
     }
 }
