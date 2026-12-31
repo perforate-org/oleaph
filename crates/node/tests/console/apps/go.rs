@@ -1,5 +1,7 @@
 //! An app in Go on a Byzantine fault tolerant space.
 
+use std::time::{Duration, Instant};
+
 use super::super::archive::{past, rewound};
 use super::{Four, http, key_of, on_ledger, principal_of};
 
@@ -45,6 +47,13 @@ fn an_app_in_go_comes_to_the_same_on_every_member_of_a_committee() {
     for ((target, body, reply), addr) in calls.iter().zip(&addrs) {
         let written = http(addr, "POST", &format!("/ledger/go{target}"), body);
         assert!(written.ends_with(&format!("\r\n\r\n{reply}")), "{written}");
+    }
+    let set = http(&addrs[0], "POST", "/ledger/go/later?in=1s&words=milk", "");
+    assert!(set.starts_with("HTTP/1.1 200 "), "{set}");
+    let begun = Instant::now();
+    while !http(&addrs[1], "GET", "/ledger/go/log", "").ends_with("[milk]\n") {
+        assert!(begun.elapsed() < Duration::from_secs(60), "no task ran");
+        std::thread::sleep(Duration::from_millis(100));
     }
     let failed = http(&addrs[0], "POST", "/ledger/go/panic", "");
     assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");

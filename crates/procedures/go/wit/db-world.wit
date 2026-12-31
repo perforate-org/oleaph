@@ -1,0 +1,13 @@
+package local:app;
+
+/// What the package `oleaph` has of the database, and what the database calls of it. `bind.sh` writes
+/// the bindings.
+world app {
+  import oleaph:db/keys@0.1.0;
+  import oleaph:db/caller@0.1.0;
+  import oleaph:db/outcalls@0.1.0;
+  import oleaph:db/channels@0.1.0;
+  use oleaph:db/cards@0.1.0.{card};
+  export call: func(name: string, prefixes: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
+  export catalog: func() -> list<card>;
+}

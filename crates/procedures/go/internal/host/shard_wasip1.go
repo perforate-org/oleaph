@@ -2,10 +2,14 @@ package host
 
 import (
 	"time"
+	_ "unsafe" // for go:linkname
 
 	wit "go.bytecodealliance.org/pkg/wit/types"
 
+	callers "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_caller"
+	channels "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_channels"
 	keys "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_keys"
+	outcalls "github.com/perforate-org/oleaph-go/internal/db/imports/oleaph_db_outcalls"
 )
 
 // imports is every function of the database. Each app imports them all, used or not: a function that is
@@ -15,6 +19,8 @@ var (
 	imports = [...]any{
 		keys.Get, keys.Put, keys.PutExpiring, keys.Take, keys.Add, keys.Entries, keys.EntriesBack,
 		keys.RemoveEntries, keys.EntriesPacked, keys.GetPacked, keys.PutPacked,
+		callers.Get, callers.Daemon, channels.Publish,
+		outcalls.Send, outcalls.SendMessage, outcalls.CallDaemon, outcalls.Schedule,
 	}
 	imported *[len(imports)]any
 )
@@ -32,7 +38,15 @@ type shard struct{}
 var began uint64
 
 // Begin begins the call.
-func Begin() { began = uint64(time.Now().UnixMilli()) }
+func Begin() {
+	reseed()
+	began = uint64(time.Now().UnixMilli())
+}
+
+// reseed has math/rand and the order of maps follow the call.
+//
+//go:linkname reseed runtime.oleaphReseed
+func reseed()
 
 func allowed[T any](result wit.Result[T, keys.Refusal]) T {
 	if result.IsErr() {
@@ -95,4 +109,72 @@ func (shard) Entries(start, end []byte, limit uint32, order Order) []Entry {
 
 func (shard) Remove(start, end []byte, limit uint32) uint32 {
 	return allowed(keys.RemoveEntries(start, upTo(end), limit))
+}
+
+func (shard) Send(errand Errand) {
+	switch e := errand.(type) {
+	case Request:
+		sent(outcalls.Send(e.asked()))
+	case DaemonRequest:
+		within := wit.None[uint64]()
+		if e.Within != Lasts {
+			within = wit.Some(e.Within)
+		}
+		result := outcalls.CallDaemon(e.Daemon, e.asked(), within)
+		if result.IsErr() {
+			switch result.Err() {
+			case outcalls.Unasked_Misnamed:
+				Refuse(misnamed("daemon", e.Daemon))
+			case outcalls.Unasked_TooLarge:
+				Refuse(TooLarge)
+			}
+		}
+		sent(result)
+	case Message:
+		result := outcalls.SendMessage(outcalls.Message{
+			App: e.App, Procedure: e.Procedure, Args: e.Args, Handler: e.Handler, Context: e.Context,
+		})
+		if result.IsErr() && result.Err() == outcalls.Unsent_Misnamed {
+			Refuse(misnamed("app", e.App))
+		}
+		sent(result)
+	case Timer:
+		sent(outcalls.Schedule(outcalls.Timer{At: e.At, Handler: e.Handler, Context: e.Context}))
+	case Published:
+		message := channels.MakeMessageBinary(e.Content)
+		if e.Kind == Text {
+			message = channels.MakeMessageText(string(e.Content))
+		}
+		sent(channels.Publish(e.Channel, message))
+	}
+}
+
+// sent panics if the host has not taken the errand, as it does of a call that only reads.
+func sent(result wit.Result[wit.Unit, uint8]) {
+	if result.IsErr() {
+		Refuse(ReadOnly)
+	}
+}
+
+func (r Request) asked() outcalls.Request {
+	asked := outcalls.Request{
+		Method: methods[r.Method], Url: r.URL, Body: r.Body, Limit: r.Limit, Handler: r.Handler, Context: r.Context,
+	}
+	for _, field := range r.Header {
+		asked.Headers = append(asked.Headers, wit.Tuple2[string, []byte]{F0: field.Name, F1: field.Value})
+	}
+	return asked
+}
+
+func (shard) Caller() Caller {
+	switch who := callers.Get(); who.Tag() {
+	case callers.Caller_Principal:
+		return Caller{Kind: Person, Principal: PrincipalOf(who.Principal())}
+	case callers.Caller_Shard:
+		return Caller{Kind: Shard}
+	}
+	if daemon := callers.Daemon(); daemon.IsSome() {
+		return Caller{Kind: Program, Daemon: daemon.Some()}
+	}
+	return Caller{}
 }

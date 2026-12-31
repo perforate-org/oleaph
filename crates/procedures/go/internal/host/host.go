@@ -31,4 +31,8 @@ type Database interface {
 	Entries(start, end []byte, limit uint32, order Order) []Entry
 	// Remove removes the first limit entries of a range: how many there were.
 	Remove(start, end []byte, limit uint32) uint32
+	// Send has the errand done once the call applies.
+	Send(errand Errand)
+	// Caller is who the call is from.
+	Caller() Caller
 }

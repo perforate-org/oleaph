@@ -39,4 +39,13 @@
 // Every replica runs a call and must come to the same result, so [time.Now] is the moment of the call,
 // and [math/rand/v2] and [crypto/rand] draw from a seed that is the call's. A sleep ends at once, with
 // the clock moved on by as much.
+//
+// No call waits for anything. What takes time is sent as the call ends, and heard of in another call:
+//
+//   - [Task] does something later, and [Every] every so often.
+//   - [Reply] takes the answers of servers and of daemons, and [Message] what a procedure of another
+//     app returns.
+//   - [Sockets] is told what happens on WebSockets, and [Publish] sends to those that listen.
+//
+// [Query] and [Update] declare what others call by name.
 package oleaph

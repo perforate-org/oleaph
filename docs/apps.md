@@ -6,8 +6,9 @@ An app is a Wasm component, written in [JavaScript](../crates/procedures/js/READ
 database, next to the data. A call that writes runs on every replica alike, as part of applying the
 write. [What an app keeps](app-data.md) shows the types it keeps its data in.
 
-In Go, an app answers HTTP requests and keeps maps so far. What this page says of code is for
-JavaScript and Rust, and what it says of the console and `oleaph` for all three.
+In Go, an app has no [setup](#set-an-app-up-once), [data formats](#change-the-data-an-app-keeps),
+[queries in GQL and SQL](queries.md), [limits on requests](#limit-how-often-each-may-ask) or access
+to [Oleaph Storage](storage.md) from its code yet. All else on this page is for all three languages.
 
 ## Install an app
 
@@ -830,9 +831,10 @@ A page can [follow an answer](live.md) of an app, and is sent it again whenever 
 ### Kept pages
 
 A node keeps the pages whose app says how long they last or what data they were drawn from, as
-incremental static regeneration (ISR) does. The
-[JavaScript package](../crates/procedures/js/README.md) shows how to say so. Before every answer the
-node checks that the data and the app are still the same, so a change shows on the next view.
+incremental static regeneration (ISR) does. The packages for
+[JavaScript](../crates/procedures/js/README.md#pages-kept-until-they-change) and
+[Go](../crates/procedures/go/README.md#pages-that-nodes-keep) show how to say so. Before every answer
+the node checks that the data and the app are still the same, so a change shows on the next view.
 
 Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
 gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
@@ -1034,7 +1036,16 @@ about half the CPU time.
 
 A procedure that writes can ask for an HTTP request to be sent. The request is stored together with
 what the call writes, sent afterwards, and its response is handed to a procedure that the request
-names. All replicas see the same response.
+names. All replicas see the same response. In Go:
+
+```go
+var paid = oleaph.NewReply("paid", func(id string, res *http.Response, err error) {
+    orders.Put(id, state(res, err))
+})
+
+req, _ := http.NewRequest("POST", "https://pay.example/charges", body)
+paid.Send(req, id)
+```
 
 - Requests go only to the places that `outcalls` lists. A name that resolves to a private address
   is refused; to call one, list the address itself.
@@ -1057,7 +1068,7 @@ db.callDaemon("mailer", { method: "post", path: "/welcome", body, handler: "sent
 
 The request is stored together with what the call writes, so it is lost only if the call is. The
 program gets it as an HTTP request, and its response is handed to the procedure `sent`. In Rust it is
-`Update::call_daemon`.
+`Update::call_daemon`, and in Go `AskDaemon`.
 
 - The program handles each request once, and the handler runs once, whatever machine dies meanwhile.
 - Leave `handler` out when the app does not need the response.
