@@ -456,9 +456,6 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        if portal.has_run() {
-            return Ok(());
-        }
         let run = async |asked: Asked<'_>| match asked {
             Asked::Session(session) => Box::pin(self.session(session, company, replies)).await,
             Asked::Execute(kept, values) => {
@@ -488,8 +485,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 Ok(Outcome::new(data.verb(), answer))
             }
         };
-        portal.run(run).await?;
-        let counted = portal.count();
+        let counted = portal.run(run).await?;
         if portal.is_change() && self.block.is_settled() {
             // It is done, and to say otherwise would have it done again.
             return Ok(());

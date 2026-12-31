@@ -531,8 +531,8 @@ fn a_set_that_answers_ok_is_a_write_not_a_script() {
         ("GET a", "$1\r\n4\r\n"),
         ("MGET b x", "*2\r\n$1\r\n2\r\n$-1\r\n"),
     ];
-    for gets in [&gets[..], &gets[..1]] {
-        let _rounds = check_row(&memory, gets);
+    for some in [&gets[..], &gets[..1]] {
+        let _rounds = check_row(&memory, some);
         assert_eq!(memory.scripts(), 1, "a read is no script");
     }
     assert_eq!(memory.keys().len(), 4, "a to d: {:?}", memory.keys());

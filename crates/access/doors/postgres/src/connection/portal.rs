@@ -276,11 +276,6 @@ impl Portal {
         keep(&mut self.load, bytes, "the rows")
     }
 
-    /// Whether it ran.
-    pub(super) const fn has_run(&self) -> bool {
-        self.outcome.is_some()
-    }
-
     /// Whether it ran and is to have changed data.
     pub(super) fn is_change(&self) -> bool {
         let done = self.outcome.as_ref().map(|outcome| &outcome.done);
@@ -326,7 +321,8 @@ impl Portal {
         self.prepared.is_vague()
     }
 
-    /// Runs it by `run`, unless it ran or there is nothing to run.
+    /// Runs it by `run`, unless it ran or there is nothing to run: whether
+    /// there is room for what it came to, as [`Portal::count`] says.
     ///
     /// # Errors
     ///
@@ -334,13 +330,14 @@ impl Portal {
     pub(super) async fn run(
         &mut self,
         run: impl AsyncFnOnce(Asked<'_>) -> Result<Outcome, Refusal>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<Result<(), Refusal>, Refusal> {
         if self.outcome.is_none()
             && let Some(asked) = self.prepared.asked(&self.parameters)
         {
             self.outcome = Some(run(asked).await?);
+            return Ok(self.count());
         }
-        Ok(())
+        Ok(Ok(()))
     }
 
     /// Tells `replies` what its rows are, or that there are none.

@@ -304,21 +304,22 @@ mod tests {
 
     use super::{Broken, FREE, Line, READ_SIZE};
 
-    /// A line whose client has room for `most` bytes, what tells where the
+    /// A line whose client may take half of `room`, what tells where the
     /// client is, and the client.
-    fn line(most: usize) -> (Line, Amid, DuplexStream) {
+    fn line(room: usize) -> (Line, Amid, DuplexStream) {
         let (near, far) = tokio::io::duplex(1 << 20);
-        let (load, amid) = (Load::within(&Store::of(2 * most), None), Amid::default());
+        let (load, amid) = (Load::within(&Store::of(room), None), Amid::default());
         (Line::new(near, (load, amid.clone())), amid, far)
     }
 
     /// A message of `length` bytes.
     fn message(length: usize) -> Vec<u8> {
-        let body = u32::try_from(length - 1).unwrap().to_be_bytes();
-        let mut message = vec![b' '; length];
+        let body = u32::try_from(length.saturating_sub(1)).unwrap();
+        let mut message = vec![0; length];
         message[0] = b'Q';
-        message[1..5].copy_from_slice(&body);
-        message[length - 1] = 0;
+        message[1..5].copy_from_slice(&body.to_be_bytes());
+        message[5..].fill(b' ');
+        *message.last_mut().unwrap() = 0;
         message
     }
 
@@ -340,7 +341,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_message_too_long_is_refused_before_all_of_it_came() {
-        let (mut line, _amid, mut far) = line(FREE);
+        let (mut line, _amid, mut far) = line(2 * FREE);
         let whole = message(10 * FREE);
         far.write_all(&whole[..whole.len() - 1]).await.unwrap();
         let came = line.messages().await.unwrap();
@@ -349,13 +350,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_client_that_sends_nothing_more_takes_no_more_room() {
+        let (mut line, _amid, mut far) = line(1 << 20);
+        far.write_all(&message(9 * READ_SIZE)[..READ_SIZE])
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            let waited = timeout(Duration::from_millis(20), line.messages()).await;
+            assert!(waited.is_err());
+        }
+        assert_eq!(line.arrived.capacity(), 2 * READ_SIZE);
+    }
+
+    #[tokio::test]
     async fn room_for_a_long_message_is_let_go_after_it() {
         for (length, left) in [(3 * READ_SIZE, 4 * READ_SIZE), (5 * READ_SIZE, READ_SIZE)] {
             let (mut line, _amid, mut far) = line(1 << 20);
-            for length in [length, 10] {
-                far.write_all(&message(length)).await.unwrap();
-                assert_eq!(line.messages().await.unwrap().messages.len(), 1);
-            }
+            far.write_all(&message(length)).await.unwrap();
+            assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+            far.write_all(&message(10)).await.unwrap();
+            assert_eq!(line.messages().await.unwrap().messages.len(), 1);
             assert_eq!(line.arrived.capacity(), left, "after {length}");
         }
     }
