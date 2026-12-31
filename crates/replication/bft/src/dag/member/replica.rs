@@ -9,6 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::io;
+use std::ops::Bound;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -16,7 +17,7 @@ use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Recorded, Replicated, Result, Route,
-    Watched,
+    Transaction, Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -25,14 +26,16 @@ use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Destinations, Digest, Fetched, Fielded, Lacked, MessageId,
-    OutcallId, Outcome, Packed, Prefix, Request, Span, Window,
+    AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fetched, Fielded, Finished,
+    KeyValue, Lacked, MessageId, OutcallId, Outcome, Packed, Prefix, Request, Span, Version,
+    Window,
 };
 use oleaph_turns::Whose;
 use oleaph_watches::Watches;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
+use self::failures::{failed, misrouted, refused, unread, untaken, unwritten};
 pub use self::foreseen::Foreseen;
 use self::foreseen::Sighted;
 use self::foresight::Foresight;
@@ -41,7 +44,6 @@ use self::listeners::Listeners;
 pub use self::listeners::Parting;
 use self::moves::Moves;
 use self::room::Room;
-pub use self::txn::Txn;
 use self::usher::Usher;
 use super::super::sync::Arrivals;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
@@ -154,37 +156,6 @@ pub trait Host: Send + Sync {
     fn now(&self) -> Time {
         Time::of(SystemTime::now())
     }
-}
-
-/// The failure a rejection is.
-fn refused(rejection: Rejection) -> Error {
-    Error::Failed(rejection.to_string().into())
-}
-
-/// The failure an order that does not encode is.
-fn unwritten(error: io::Error) -> Error {
-    Error::Failed(error.into())
-}
-
-/// The failure an order of what a registry says is that the ledger did not
-/// take, as it `settled`.
-fn untaken(settled: &Settled) -> Error {
-    let why = if let Settled::Unlisted(unlisted) = settled {
-        unlisted.to_string()
-    } else {
-        format!("the order settled as {settled:?}")
-    };
-    Error::Failed(why.into())
-}
-
-/// The failure of an order that `settled` as nothing it asked for.
-fn failed(settled: &Settled) -> Error {
-    let why = if let Settled::Disallowed(why) = settled {
-        why.to_string()
-    } else {
-        format!("the order settled as {settled:?}")
-    };
-    Error::Failed(why.into())
 }
 
 /// Whether a replica still runs.
@@ -1853,9 +1824,13 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn begin(&self) -> Result<Txn<'_, H>> {
         let ledger = self.holding.ledger();
-        let on = (ledger.shard().clone(), ledger.kv().version());
+        let (shard, read_at) = (ledger.shard().clone(), ledger.kv().version());
         drop(ledger);
-        Ok(Txn::new(self, on))
+        Ok(Txn {
+            replica: self,
+            shard,
+            draft: Draft::new(read_at),
+        })
     }
 
     async fn read<R: Send>(
@@ -1917,14 +1892,67 @@ impl<H: Host> Replicated for Replica<H> {
     }
 }
 
-/// The failure of a command given for keys of `shard`, another's.
-fn misrouted(shard: Shard) -> Error {
-    Error::Misrouted {
-        shard: Box::new(shard),
+/// A transaction on the state a replica's heights made.
+#[derive(Debug)]
+pub struct Txn<'replica, H> {
+    replica: &'replica Replica<H>,
+    shard: Shard,
+    draft: Draft,
+}
+
+impl<H: Host> Transaction for Txn<'_, H> {
+    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+        if !self.shard.keys().contains(key) {
+            return Err(misrouted(self.shard.clone()));
+        }
+        let holding = &self.replica.holding;
+        let value = holding
+            .read(|state| self.draft.get(state.kv(), key))
+            .map_err(unread)?;
+        Ok(value.map_err(oleaph_storage::Error::from)?)
+    }
+
+    fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
+        let held = self.shard.keys();
+        let holding = &self.replica.holding;
+        let read = holding.read(|state| self.draft.range_in(held, state.kv(), start, end));
+        Ok(read.map_err(unread)?.map_err(oleaph_storage::Error::from)?)
+    }
+
+    fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
+        self.draft.put(key, value);
+    }
+
+    fn delete(&mut self, key: impl Into<Vec<u8>>) {
+        self.draft.delete(key);
+    }
+
+    async fn commit(self) -> Result<Version> {
+        let transaction = match self.draft.finish() {
+            Finished::Writes(transaction) => transaction,
+            Finished::Reads(read) => {
+                let holding = &self.replica.holding;
+                let confirmed = holding.read(|state| state.kv().confirm(&read));
+                return Ok(confirmed
+                    .map_err(unread)?
+                    .map_err(oleaph_storage::Error::from)?);
+            }
+        };
+        let outcome = self.replica.propose(Command::Txn(transaction)).await?;
+        if let Outcome::Committed(version) = outcome {
+            return Ok(version);
+        }
+        if let Outcome::Aborted(abort) = outcome {
+            return Err(oleaph_storage::Error::from(abort).into());
+        }
+        Err(Error::Failed(
+            format!("a transaction settled as {outcome:?}").into(),
+        ))
     }
 }
 
 mod desk;
+mod failures;
 mod foreseen;
 mod foresight;
 mod intake;
@@ -1933,5 +1961,4 @@ mod moves;
 mod room;
 #[cfg(test)]
 mod tests;
-mod txn;
 mod usher;
