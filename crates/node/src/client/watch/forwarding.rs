@@ -259,7 +259,7 @@ impl Forwarder {
     /// Asks the nodes for what is new.
     async fn read(&mut self, from: &Cluster) -> Result<Read, NodeError> {
         let known = self.whereabouts.take();
-        let known = known.filter(|known| !known.is_old(Instant::now()));
+        let known = known.and_then(|known| known.lasting(Instant::now()));
         let mut whereabouts = match known {
             Some(known) => known,
             None => from.whereabouts().await,

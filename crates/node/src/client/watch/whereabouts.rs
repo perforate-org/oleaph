@@ -73,10 +73,10 @@ impl Whereabouts {
         }
     }
 
-    /// Whether it is time to look again: the space may have moved, and nodes
-    /// come and go.
-    pub(super) fn is_old(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.since) >= LASTS
+    /// Itself, unless it is time to look again by `now`: the space may have
+    /// moved, and nodes come and go.
+    pub(super) fn lasting(self, now: Instant) -> Option<Self> {
+        (now.saturating_duration_since(self.since) < LASTS).then_some(self)
     }
 
     /// Why there may be nodes that are not known of, if there may.
@@ -105,10 +105,17 @@ impl Whereabouts {
                 .collect::<Vec<_>>()
         });
         let mut heard: Vec<_> = join_all(asked).await.into_iter().flatten().collect();
-        heard.retain(|((_, place), told)| {
-            *place == self.here.0 || !matches!(told, Err(Untold::Barred))
-        });
+        heard.retain(|heard| self.counts(heard));
         heard
+    }
+
+    /// Whether what a node told is told on: not that it bars this client from
+    /// a place where the space is no more.
+    fn counts<P>(&self, ((_, place), told): &Heard<P>) -> bool {
+        match told {
+            Err(Untold::Barred) => *place == self.here.0,
+            Ok(_) | Err(_) => true,
+        }
     }
 }
 
@@ -151,22 +158,22 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_crypto::NodeSecret;
-    use oleaph_logs::Place;
+    use oleaph_logs::{Found, Place};
     use oleaph_net::Endpoint;
     use oleaph_shard::SpaceId;
 
-    use super::{Asking, Whereabouts};
+    use oleaph_consensus::NodeId;
+
+    use super::{Asking, Heard, Untold, Whereabouts};
+    use crate::args::looking::Source;
 
     #[tokio::test]
-    async fn it_is_looked_for_again_after_a_while() {
+    async fn where_a_space_was_is_asked_for_a_while() {
         let loopback = "127.0.0.1:0".parse().unwrap();
         let secret = NodeSecret::from_seed([1; 32]);
         let endpoint = Endpoint::bind(loopback, &secret, BTreeMap::new()).unwrap();
         let quic = endpoint.transport();
         let mut found = Whereabouts::whole(quic.clone(), BTreeMap::new(), SpaceId::new(7));
-        let later = |seconds| found.since + Duration::from_secs(seconds);
-        assert!(!found.is_old(later(14)));
-        assert!(found.is_old(later(15)));
         assert_eq!(found.unknown(), None);
 
         let before = [1, 2].map(|space| {
@@ -177,5 +184,18 @@ mod tests {
         found.only(&[&Place::Space(2)].into());
         let left: Vec<_> = found.before.iter().map(|(place, _)| place).collect();
         assert_eq!(left, [&Place::Space(2)]);
+
+        let tells = |space, told| ((NodeId::new(1), Place::Space(space)), told);
+        let heard: [Heard<(Source, Found)>; 3] = [
+            tells(7, Err(Untold::Barred)),
+            tells(2, Err(Untold::Barred)),
+            tells(2, Err(Untold::Silent("timed out".to_owned()))),
+        ];
+        let counted = heard.map(|heard| found.counts(&heard));
+        assert_eq!(counted, [true, false, true], "it left the second");
+
+        let since = found.since;
+        let found = found.lasting(since + Duration::from_secs(14)).unwrap();
+        assert!(found.lasting(since + Duration::from_secs(15)).is_none());
     }
 }

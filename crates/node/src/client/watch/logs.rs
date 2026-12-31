@@ -66,7 +66,7 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
     let mut seen = Seen::from(gathered.new_from(most, began), gathered);
     loop {
         tokio::time::sleep(EVERY).await;
-        lookout.keep_up(&quic, &client, (space, name)).await;
+        lookout = lookout.kept_up(&quic, &client, (space, name)).await;
         let since = now().before(BACK);
         let query = looking.wanted().query(began).up_to(MOST_NEW);
         let query = query.between(since, Moment::from_millis(u64::MAX));
@@ -165,18 +165,21 @@ impl Lookout {
         Self { whereabouts, of }
     }
 
-    /// Looks again for `space`, which `client` knows by this id and `name`, if
-    /// that was a while ago.
-    async fn keep_up(
-        &mut self,
+    /// Itself, or once a while passed one that looked again for `space`,
+    /// which `client` knows by this id and `name`.
+    async fn kept_up(
+        self,
         quic: &Quic,
         client: &Client<Quic, Wall>,
         named: (SpaceId, &SpaceName),
-    ) {
-        if self.whereabouts.is_old(Instant::now()) {
+    ) -> Self {
+        let whereabouts = if let Some(lasting) = self.whereabouts.lasting(Instant::now()) {
+            lasting
+        } else {
             let _learned = client.learn().await;
-            self.whereabouts = Whereabouts::find(quic, client, named, now()).await;
-        }
+            Whereabouts::find(quic, client, named, now()).await
+        };
+        Self::new(whereabouts, self.of)
     }
 
     /// What all of the nodes tell of what `query` asks for.
