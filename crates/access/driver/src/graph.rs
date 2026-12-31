@@ -64,7 +64,7 @@ impl Graph {
         let (by, asked) = (self.asker, Statement::decode(asked));
         self.space.answer(move |here, joined| async move {
             let asked = asked?;
-            let queries = by.queries(joined.client(), &joined.known());
+            let queries = by.queries(joined.client(), joined.names());
             let answer = Box::pin(stop.or(queries.answer(here, &asked), || asked.only_reads()));
             Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
@@ -96,10 +96,16 @@ impl Graph {
     pub fn snapshot(&self) -> Result<Snapshot, Failure> {
         let joined = self.space.joined()?;
         let now = oleaph_client::Snapshot::now(joined.client(), self.space.id());
-        Ok(Snapshot {
+        Ok(self.at(now.moment()))
+    }
+
+    /// The graph as of `moment`, which an earlier snapshot was of.
+    #[must_use]
+    pub fn at(&self, moment: Deadline) -> Snapshot {
+        Snapshot {
             graph: self.clone(),
-            moment: now.moment(),
-        })
+            moment,
+        }
     }
 }
 
@@ -111,13 +117,19 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// The moment it is of.
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
+        self.moment
+    }
+
     /// What the statement of the frame `asked` finds, as a frame, unless `stop`
     /// comes first. One that changes the graph fails.
     pub fn query(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
         let (moment, by, asked) = (self.moment, self.graph.asker, Statement::decode(asked));
         self.graph.space.answer(move |here, joined| async move {
             let asked = asked?;
-            let queries = by.queries(joined.client(), &joined.known());
+            let queries = by.queries(joined.client(), joined.names());
             let answer = asked.answered(async |within, text, parameters| {
                 let queries = queries.within(within);
                 Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)

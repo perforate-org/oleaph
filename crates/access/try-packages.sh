@@ -17,12 +17,15 @@ trap 'rm -rf -- "${room:?}"' EXIT
 echo "== @oleaph/client"
 mkdir "$room/node"
 cd "$room/node"
-mkdir ts
+mkdir -p ts/http
 # The tests import the client by its source: here that is what was installed.
 echo 'export * from "@oleaph/client";' > ts/index.ts
+echo 'export * from "@oleaph/client/http";' > ts/http/index.ts
 cp -R "$access/napi/test" test
 # These look inside the client, at what a package does not show.
 rm test/frame.test.ts test/query.test.ts
+# It needs a runtime that is not on every platform.
+rm -r test/edge test/edge.test.ts
 echo '{ "private": true, "type": "module" }' > package.json
 # Where a virtual environment keeps its programs.
 programs=bin
@@ -40,6 +43,7 @@ esac
 # goes without the others, which are optional.
 npm install --no-audit --no-fund \
   "$packages"/oleaph-data-*.tgz \
+  "$packages"/oleaph-signer-*.tgz \
   "$packages"/oleaph-client-[0-9]*.tgz \
   "$packages"/oleaph-client-"$here"-*.tgz
 npm install --no-audit --no-fund --save-dev typescript@7 @types/node@22 \

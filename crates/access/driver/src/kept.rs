@@ -3,20 +3,17 @@
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use oleaph_client::{Client, Shards, Snapshot};
+use oleaph_client::{Shards, Snapshot};
 use oleaph_live::{Found, Keeper, Listening, Source, Unfound};
-use oleaph_net::{Quic, Wall};
-use oleaph_query::{Known, Statement};
+use oleaph_query::Statement;
 use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
 use tokio::task::AbortHandle;
 
 use crate::asker::Asker;
+use crate::asker::{Names, Reached};
 use crate::failure::{Code, Failure};
 use crate::frame;
-
-/// What a cluster is asked through.
-type Reached = Arc<Client<Quic, Wall>>;
 
 /// The questions that one loop of a program follows, by their places.
 pub(crate) type Session = oleaph_live::Session<Reached, Reader, usize>;
@@ -81,7 +78,7 @@ impl Ask {
     }
 
     /// What it comes to by what `shards` hold as of their moment, as a frame.
-    async fn answer<S: Shards>(&self, shards: &S, known: &Arc<Known>) -> Result<Vec<u8>, Failure> {
+    async fn answer<S: Shards>(&self, shards: &S, names: &Names) -> Result<Vec<u8>, Failure> {
         let snapshot = Snapshot::now(shards, self.space);
         Ok(match self.of {
             Of::Values => {
@@ -97,7 +94,7 @@ impl Ask {
             }
             Of::Graph(asker) => {
                 let statement = Statement::decode(&self.frame)?;
-                let queries = asker.queries(shards, known);
+                let queries = asker.queries(shards, names);
                 let answer = statement.answered(async |within, text, parameters| {
                     let queries = queries.within(within);
                     // As a type of its own it is deeper than the compiler looks.
@@ -114,7 +111,7 @@ impl Ask {
 #[derive(Debug)]
 pub(crate) struct Reader {
     client: Reached,
-    known: Arc<Known>,
+    names: Names,
 }
 
 impl Source<Reached> for Reader {
@@ -126,7 +123,7 @@ impl Source<Reached> for Reader {
         ask: &Ask,
         shards: &Listening<'_, Reached>,
     ) -> Result<Found<Self::Answer>, Unfound> {
-        let answer = match ask.answer(shards, &self.known).await {
+        let answer = match ask.answer(shards, &self.names).await {
             Ok(answer) => Ok(answer),
             Err(failure) => Err(failure.explained(&self.client).await),
         };
@@ -146,16 +143,16 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
-    /// What is read through `client`, by the names that are `known`: none yet.
+    /// What is read through `client`, by `names`: none yet.
     /// It is to be called on Tokio's threads.
     ///
     /// # Errors
     ///
     /// When the system has no randomness.
-    pub(crate) fn new(client: &Reached, known: Arc<Known>) -> Result<Self, Failure> {
+    pub(crate) fn new(client: &Reached, names: Names) -> Result<Self, Failure> {
         let reader = Reader {
             client: Arc::clone(client),
-            known,
+            names,
         };
         let keeper = Keeper::new(Arc::clone(client), reader);
         let keeper = Arc::new(keeper.map_err(|error| Failure::new(Code::Io, &error))?);

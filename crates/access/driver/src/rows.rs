@@ -108,7 +108,7 @@ impl Rows {
         pages: &mpsc::Sender<Result<Vec<u8>, Failure>>,
     ) -> Result<(), Failure> {
         let asked = Statement::decode(asked)?;
-        let queries = self.asker.queries(joined.client(), &joined.known());
+        let queries = self.asker.queries(joined.client(), joined.names());
         let paging = asked.answered(async |within, text, parameters| {
             let queries = queries.within(within);
             let paging = queries.paged(self.space.id(), text, parameters).await?;

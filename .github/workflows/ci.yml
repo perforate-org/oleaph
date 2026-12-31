@@ -334,6 +334,7 @@ jobs:
       - name: Build the node, and the client's native half
         run: |
           npm ci --no-audit --no-fund --prefix ../data/js
+          npm ci --no-audit --no-fund --prefix ../http/js
           npm ci --no-audit --no-fund
           cargo build -p oleaph-node --locked
           npm run build:debug

@@ -475,6 +475,8 @@ pub struct Serving {
     views: Arc<Views>,
     /// Where it counts what statements it is asked.
     statements: Arc<Statements>,
+    /// What answers the programs that ask the database over HTTP, if any may.
+    remote: Option<Arc<oleaph_remote::Remote>>,
 }
 
 impl Serving {
@@ -503,7 +505,25 @@ impl Serving {
             intake: Intake::new(records, services),
             views,
             statements,
+            remote: None,
         })
+    }
+
+    /// The same, which answers the programs that hold any of the keys
+    /// `clients` too, through `client`.
+    #[must_use]
+    pub fn programs(
+        mut self,
+        client: Client<oleaph_net::Way, Wall>,
+        clients: &[oleaph_crypto::VerifyingKey],
+    ) -> Self {
+        if !clients.is_empty() {
+            let known = Known::counting(Arc::clone(&self.statements));
+            let cluster = oleaph_driver::Cluster::beside(client, known);
+            let remote = oleaph_remote::Remote::new(cluster, clients.iter().cloned());
+            self.remote = Some(Arc::new(remote));
+        }
+        self
     }
 }
 
@@ -819,6 +839,16 @@ impl oleaph_http::Apps for Apps {
         Direct::new(&self.client)
             .ask(space, &question, quality)
             .await
+    }
+
+    async fn program(
+        &self,
+        request: Request<oleaph_edge::Arriving>,
+    ) -> Handed<oleaph_http::Flowing> {
+        match &self.serving.remote {
+            Some(remote) => remote.answer(request).await,
+            None => Handed::Continue(request),
+        }
     }
 
     async fn publish(&self, request: Request<oleaph_edge::Arriving>) -> Handed {

@@ -283,4 +283,5 @@ console's `collect` does so at once.
 
 To write programs, use the clients for [TypeScript](../crates/access/napi/README.md) and
 [Python](../crates/access/python/README.md), with [examples](../examples/README.md) for both, or
-[Redis](redis.md) and [PostgreSQL](postgresql.md) clients.
+[Redis](redis.md) and [PostgreSQL](postgresql.md) clients. Programs that can use HTTP alone, as on
+Cloudflare Workers, [ask over HTTPS](https.md#programs).

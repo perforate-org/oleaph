@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 
-import { publicKey } from "../ts/index.ts";
+import { connect } from "../ts/http/index.ts";
+import { type Cluster, publicKey } from "../ts/index.ts";
 
 const target = new URL("../../../../target/debug/oleaph", import.meta.url).pathname;
 
@@ -50,6 +51,8 @@ export class Node implements AsyncDisposable {
   readonly url: string;
   /** The charter of `ledger`. */
   readonly charter: string;
+  /** Where it answers HTTP. */
+  origin = "";
   /** Where the client the node lets in keeps its secret. */
   readonly client: string;
 
@@ -66,6 +69,7 @@ export class Node implements AsyncDisposable {
     );
     const args = ["run", "--id", "1", "--dir", home, "--listen", listen];
     args.push("--client", publicKey({ keyDir: this.client }), "--bft", this.charter, "--found");
+    args.push("--http", "127.0.0.1:0");
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();
@@ -74,7 +78,15 @@ export class Node implements AsyncDisposable {
   static async start(): Promise<Node> {
     const dir = mkdtempSync(join(tmpdir(), "oleaph-client-"));
     const node = new Node(dir, `127.0.0.1:${await port()}`);
-    await node.#hear(`ready at ${node.url} `);
+    // One line says where it answers HTTP, and another that it is ready.
+    for (const _ of [1, 2]) {
+      const { value } = await node.#lines.next();
+      const [, origin] = /^calling apps over HTTP at (\S+)/.exec(value) ?? [];
+      node.origin ||= origin ?? "";
+      if (origin === undefined && !value.startsWith(`ready at ${node.url} `)) {
+        throw new Error(`the node said ${value}`);
+      }
+    }
     // Written once its shard elected a leader.
     await node.ask("put started yes", "ok at");
     return node;
@@ -91,6 +103,12 @@ export class Node implements AsyncDisposable {
   async ask(line: string, expected: string): Promise<void> {
     this.#process.stdin.write(`${line}\n`);
     await this.#hear(expected);
+  }
+
+  /** The cluster over HTTP, whose URL names the space `web`, made for it. */
+  async web(): Promise<Cluster> {
+    await this.ask("space web cft", "ok");
+    return connect(`${this.origin}/web`, { key: secretOf(this.client) });
   }
 
   /** Asks every 20 ms whether `holds`, for ten seconds at most. */

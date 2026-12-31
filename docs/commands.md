@@ -64,7 +64,7 @@ An option marked “repeat” may be given several times.
 
 | Option | What it does |
 | --- | --- |
-| `--client <key>` | a client that may read everything the node holds (repeat) |
+| `--client <key>` | a client that may read everything the node holds, also [over HTTPS](https.md#programs) (repeat) |
 | `--guests <n>` | how many connections it takes from clients it does not know ([Sharing a shard](shared-shards.md)) |
 | `--connections-each <n>` | how many connections over TCP it takes from one address ([Protection](protection.md#connections)) |
 | `--unanswered <MiB>` | how much memory it uses for what clients sent over TCP and it has not answered (512; [Protection](protection.md#memory-for-requests)) |

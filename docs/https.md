@@ -73,6 +73,20 @@ Then start every node with these options beside the others:
 - The space has to be crash fault tolerant (`cft`), of nodes that one operator runs. Operators who
   do not trust each other each have certificates of their own.
 
+## Programs
+
+A node that serves HTTP also answers the programs that hold a key which it was given by `--client`,
+as [other clients](cluster.md#clients) do. They ask at `https://<node>/<space>`, by
+[`@oleaph/client/http`](../crates/access/napi/README.md#where-only-http-goes). That is for programs
+which cannot open a connection of Oleaph's own, such as those on Cloudflare Workers.
+
+- Such a program may read and write everything in the `cft` spaces of the cluster. `bft` spaces are
+  refused.
+- Its key is not sent. What it signs is good for the host in its URL alone, so a proxy in front has
+  to pass on the `host` that it is asked for.
+- Give no `--client`, and the node answers none.
+- The origins of apps, `--http-apps`, do not answer programs.
+
 ## Compression
 
 A node sends text, JSON, scripts and the like of 1 KiB or more compressed, in Zstandard or Brotli,

@@ -3427,6 +3427,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-crypto",
  "oleaph-data",
+ "oleaph-doors",
  "oleaph-graph",
  "oleaph-join",
  "oleaph-live",
@@ -3448,6 +3449,7 @@ dependencies = [
 name = "oleaph-edge"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "futures-util",
  "http-body-util",
  "hyper",
@@ -3455,8 +3457,10 @@ dependencies = [
  "oleaph-doors",
  "oleaph-tls",
  "rcgen",
+ "sha1_smol",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
 ]
 
 [[package]]
@@ -4013,6 +4017,7 @@ dependencies = [
  "oleaph-data",
  "oleaph-deploy",
  "oleaph-doors",
+ "oleaph-driver",
  "oleaph-edge",
  "oleaph-fetch",
  "oleaph-filecoin",
@@ -4043,6 +4048,7 @@ dependencies = [
  "oleaph-query",
  "oleaph-raft",
  "oleaph-release",
+ "oleaph-remote",
  "oleaph-resp",
  "oleaph-rollout",
  "oleaph-route",
@@ -4338,6 +4344,26 @@ dependencies = [
  "oleaph-vault",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "oleaph-remote"
+version = "0.0.1"
+dependencies = [
+ "base64 0.22.1",
+ "futures-util",
+ "http-body-util",
+ "hyper",
+ "oleaph-codec",
+ "oleaph-crypto",
+ "oleaph-driver",
+ "oleaph-edge",
+ "oleaph-storage",
+ "parking_lot",
+ "sha2 0.11.2",
+ "thiserror",
+ "tokio",
+ "tokio-tungstenite",
 ]
 
 [[package]]
