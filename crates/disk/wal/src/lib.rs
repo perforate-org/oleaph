@@ -71,10 +71,10 @@ mod segment;
 mod view;
 
 pub use at::At;
-pub use disk::{Flusher, sync_dir};
+pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::{MAX_PAYLOAD_LEN, Payload};
-pub use log::{Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
+pub use log::{Flusher, Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{
     BadProtection, Digest, Integrity, Keyring, Protection, SealDamage, Sealing, Signer,

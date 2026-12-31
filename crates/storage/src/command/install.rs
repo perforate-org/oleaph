@@ -23,6 +23,7 @@ use crate::span::Prefix;
 mod bucket;
 mod config;
 mod daemons;
+mod destinations;
 mod editions;
 mod grants;
 mod limits;
@@ -34,6 +35,7 @@ mod steer;
 pub use bucket::{BadBucketName, BucketName};
 pub use config::{BadConfig, Config};
 pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
+pub use destinations::{BadDestination, Destination, Destinations};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
 pub(crate) use limits::Readings;
@@ -46,8 +48,7 @@ pub use parts::{
 };
 pub(crate) use settings::Settings;
 pub use settings::{
-    Allowance, BadBodies, BadDestination, BadHeap, BadRecording, BadSearchable, Bodies,
-    Destination, Destinations, Heap, Recording, Searchable,
+    Allowance, BadBodies, BadHeap, BadRecording, BadSearchable, Bodies, Heap, Recording, Searchable,
 };
 pub use steer::Steer;
 

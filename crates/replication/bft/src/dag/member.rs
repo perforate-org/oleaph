@@ -468,9 +468,8 @@ impl Member {
         let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
         let archive = Archive::new(depot, shown);
         let lending = Lending::new(archive.offered().cloned());
-        let keeps = (archive, Recorder::at(dir.join(CHANGES)));
-        let runner = Runner::new(ledger, keeps, consents, config.clone());
-        let holding = Holding::new(runner);
+        let runner = Runner::new(ledger, archive, consents, config.clone());
+        let holding = Holding::new(runner, Recorder::at(dir.join(CHANGES)));
         let at_once = (Applying::AtOnce, config.node());
         let applier = Applier::new(at_once, holding.clone(), Arc::new(Nobody));
         let mut member = Self {

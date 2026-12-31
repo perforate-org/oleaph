@@ -7,10 +7,7 @@
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
-use crate::Partitions;
-use crate::found::Found;
 use crate::id::GlobalVertexId;
-use crate::read::GraphRead;
 use crate::value::{AnyProperty, PropertyValue};
 
 /// All that the graph has at a vertex but its edges.
@@ -38,18 +35,6 @@ impl Row {
             labels,
             values,
         }
-    }
-
-    /// What `graph` has at `vertex`: `None` when there is no such vertex there.
-    #[must_use]
-    pub fn at(vertex: GlobalVertexId, graph: &Partitions) -> Option<Self> {
-        let Found::Labels(labels) = graph.read(&GraphRead::Labels(vertex)).ok()? else {
-            return None;
-        };
-        let Found::Properties(values) = graph.read(&GraphRead::Properties(vertex)).ok()? else {
-            return None;
-        };
-        Some(Self::new(vertex, labels, values))
     }
 
     /// Appends it as the module docs write it: no vertex has more labels or

@@ -3,8 +3,7 @@
 use std::num::NonZeroUsize;
 use std::path::Path;
 
-use oleaph_consensus::History;
-use oleaph_feed::{Act, Recorder};
+use oleaph_feed::{Act, History, Recorder};
 use oleaph_storage::{Command, Deadline, Install, Recording, WriteBatch};
 use tempfile::TempDir;
 
@@ -21,15 +20,11 @@ fn member(dir: &Path, hands: usize) -> Holding {
     let states = TempDir::new_in(dir).unwrap().keep();
     let ledger = controlled(Ledger::new(ShardState::default()));
     let ledger = ledger.in_threads(NonZeroUsize::new(hands).unwrap());
-    let kept = Archive::new(Depot::open(states).unwrap(), None);
     let recorder = Recorder::at(dir.join("changes"));
+    let archive = Archive::new(Depot::open(states).unwrap(), None);
     let config = Config::new(NodeId::new(1), key(1), vouchers());
-    Holding::new(Runner::new(
-        ledger,
-        (kept, recorder),
-        Consents::default(),
-        config,
-    ))
+    let runner = Runner::new(ledger, archive, Consents::default(), config);
+    Holding::new(runner, recorder)
 }
 
 /// The height `number`, which does `commands`.

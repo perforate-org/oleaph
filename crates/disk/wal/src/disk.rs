@@ -306,22 +306,6 @@ pub(crate) struct Appender {
     stale: u64,
 }
 
-/// Syncs what was written to a file by the time it does, while more is.
-#[derive(Debug)]
-pub struct Flusher(File);
-
-impl Flusher {
-    /// Has the disk take it, so that syncing the file after takes less. It
-    /// promises nothing itself: whoever has to know syncs the file.
-    ///
-    /// # Errors
-    ///
-    /// When the disk fails.
-    pub fn flush(self) -> io::Result<()> {
-        self.0.sync_data()
-    }
-}
-
 impl Appender {
     /// Creates the file at `path`, which must not exist. It is durable in
     /// its directory once that is synced.
@@ -362,11 +346,6 @@ impl Appender {
             at: 0,
             stale,
         })
-    }
-
-    /// What syncs the file as [`Appender::sync_data`] does, apart from it.
-    pub(crate) fn flusher(&self) -> io::Result<Flusher> {
-        Ok(Flusher(self.file.try_clone()?))
     }
 
     /// How long the file is.

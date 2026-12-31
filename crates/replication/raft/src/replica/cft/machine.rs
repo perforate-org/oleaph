@@ -21,8 +21,7 @@ use oleaph_cft::{
     Term,
 };
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::History;
-use oleaph_feed::{Acts, Age, Done, Recorder};
+use oleaph_feed::{Acts, Age, Done, History, Recorder};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
@@ -484,7 +483,7 @@ impl ShardMachine {
         &self,
         (after, until): (Deadline, Deadline),
         pledged: Deadline,
-    ) -> Result<History> {
+    ) -> Result<History, oleaph_feed::Error> {
         History::read(|| {
             let inner = self.0.read();
             let closed = inner.state.kv().closed_by(pledged);

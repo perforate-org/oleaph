@@ -5,8 +5,8 @@ use std::mem::take;
 
 use futures_util::future::join_all;
 use oleaph_client::{Call, Error as Unread, Reply, Request, Shards, Since, Snapshot};
-use oleaph_consensus::{History, NodeId};
-use oleaph_feed::{Act, Changes, Entry};
+use oleaph_consensus::NodeId;
+use oleaph_feed::{Act, Changes, Entry, History};
 use oleaph_gql::Catalog;
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};

@@ -6,7 +6,7 @@ use oleaph_data::PropertyId;
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use super::by::By;
+use super::index::by::By;
 use super::index::{Finds, Phase, Sharing, Unindexed};
 use super::permit::{Allowed, Extent, Permit, Right, Selected};
 use super::table::Rows;

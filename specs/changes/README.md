@@ -22,6 +22,6 @@ A shard's part is the crate [`feed`](../../crates/shard/feed/src/lib.rs), and th
 
 - The order of changes that share a moment, which no reader can see.
 - What a replica that lies may say. The members of a `bft` shard agree on what it changed before the
-  follower sees that: `Traced` in `crates/consensus` says how, and its tests try what a liar can
+  follower sees that: `Traced` in `crates/access/client` says how, and its tests try what a liar can
   say.
 - A shard that dropped old changes. The follower is then told so and starts again.

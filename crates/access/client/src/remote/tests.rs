@@ -6,9 +6,10 @@ use std::ops::Bound;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, History, Members, NodeId, Reads, Replicated, Route,
+    Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Recorded, Replicated, Route,
     Transaction, Wait, Watched, Witnessed,
 };
+use oleaph_feed::History;
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
@@ -228,24 +229,6 @@ impl Replicated for Fake {
         Ok(moment.min(self.clock.lock().unwrap().before()))
     }
 
-    fn changed(
-        &self,
-        (after, until): (Deadline, Deadline),
-        pledged: Deadline,
-    ) -> oleaph_consensus::Result<History> {
-        let Some(past) = &self.past else {
-            return Ok(History::Unkept);
-        };
-        let until = until.min(past.until.max(pledged));
-        let entries = past.entries.iter();
-        let due = entries.filter(|entry| entry.moment > after && entry.moment <= until);
-        let changes = oleaph_feed::Changes::new(due.cloned().collect(), until);
-        Ok(History::Changed {
-            shard: self.shard(),
-            changes,
-        })
-    }
-
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {
         self.leads()?;
         match self.applied(command) {
@@ -257,6 +240,26 @@ impl Replicated for Fake {
                 panic!("not applied: {applied:?}")
             }
         }
+    }
+}
+
+impl Recorded for Fake {
+    fn changed(
+        &self,
+        (after, until): (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<History, oleaph_feed::Error> {
+        let Some(past) = &self.past else {
+            return Ok(History::Unkept);
+        };
+        let until = until.min(past.until.max(pledged));
+        let entries = past.entries.iter();
+        let due = entries.filter(|entry| entry.moment > after && entry.moment <= until);
+        let changes = oleaph_feed::Changes::new(due.cloned().collect(), until);
+        Ok(History::Changed {
+            shard: self.shard(),
+            changes,
+        })
     }
 }
 

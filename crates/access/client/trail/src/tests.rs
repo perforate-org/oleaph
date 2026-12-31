@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use oleaph_client::{Call, Reply, Request, Shards};
-use oleaph_consensus::{History, NodeId};
-use oleaph_feed::{Act, Changes, Entry};
+use oleaph_consensus::NodeId;
+use oleaph_feed::{Act, Changes, Entry, History};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, End, Span, TxnId, Version};

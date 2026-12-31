@@ -11,6 +11,7 @@ use std::sync::Arc;
 use oleaph_changes::History;
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_feed::{Age, Recorder};
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
@@ -20,7 +21,7 @@ use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, Packed, Prefix, Request, Span,
 };
 use oleaph_watches::Watches;
-use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
+use parking_lot::{MappedRwLockReadGuard, Mutex, RwLock, RwLockReadGuard};
 
 use super::Config;
 use super::archive::Offered;
@@ -47,12 +48,17 @@ pub struct Holding {
     patience: Patience,
     /// What it watches for the nodes that keep answers up to date.
     watches: Arc<Watches>,
+    /// What it keeps of what each version changed, for whoever follows that.
+    /// They ask while others read the ledger.
+    recorder: Arc<Mutex<Recorder>>,
 }
 
 impl Holding {
-    /// What `runner` applied, and will.
-    pub(super) fn new(runner: Runner) -> Self {
+    /// What `runner` applied, and will, which keeps what that changes with
+    /// `recorder`.
+    pub(super) fn new(runner: Runner, recorder: Recorder) -> Self {
         Self {
+            recorder: Arc::new(Mutex::new(recorder)),
             runner: Arc::new(RwLock::new(runner)),
             patience: Patience::default(),
             watches: Arc::default(),
@@ -80,7 +86,8 @@ impl Holding {
     ///
     /// # Errors
     ///
-    /// As [`Runner::pass`] and [`Runner::finish`].
+    /// As [`Runner::pass`] and [`Runner::finish`], or when what it changes
+    /// cannot be kept.
     pub(super) fn run(
         &self,
         due: Due,
@@ -89,7 +96,9 @@ impl Holding {
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
-        runner.ready()?;
+        let ledger = runner.ledger();
+        let readied = self.recorder.lock().ready(ledger.state(), age(ledger));
+        readied.map_err(io::Error::other)?;
         let stood = Stood::of(runner.ledger());
         let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
             Some(settled) => (By::Copy, settled),
@@ -97,11 +106,25 @@ impl Holding {
         };
         ran(came.0, &runner);
         stood.announce(runner.ledger(), &self.watches);
+        self.record(&mut runner, &due)?;
         let executed = runner.finish(due, came)?;
         let each = executed.settling().ran().iter();
         each.flat_map(|one| one.settled().parted()).for_each(part);
         drop(runner);
         Ok(executed)
+    }
+
+    /// Keeps what the commands of `due`, which `runner` just ran, changed.
+    fn record(&self, runner: &mut Runner, due: &Due) -> io::Result<()> {
+        let mut recorder = self.recorder.lock();
+        let (done, state) = runner.did();
+        recorder.note(state, done).map_err(io::Error::other)?;
+        if due.keeps_state() {
+            // It is on the disk before the state is that is past it.
+            recorder.store(state).map_err(io::Error::other)?;
+        }
+        drop(recorder);
+        Ok(())
     }
 
     /// A copy of the ledger to run its next height on, as
@@ -121,6 +144,7 @@ impl Holding {
         let leap = runner.leap(taken)?;
         if leap == Leap::Moved {
             self.watches.lose();
+            self.recorder.lock().lose();
         }
         let reached = Reached::by(runner.ledger());
         drop(runner);
@@ -188,10 +212,17 @@ impl Holding {
     /// When what is kept of it cannot be read.
     pub(super) fn changed(
         &self,
-        time: (Deadline, Deadline),
+        (after, until): (Deadline, Deadline),
         pledged: Deadline,
-    ) -> Result<oleaph_consensus::History, oleaph_feed::Error> {
-        oleaph_consensus::History::read(|| self.applied().changed(time, pledged))
+    ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
+        oleaph_feed::History::read(|| {
+            let ledger = self.ledger();
+            let closed = ledger.kv().closed_by(pledged);
+            let time = (after, closed.min(until).max(after));
+            let state = (ledger.state(), age(&ledger));
+            let found = self.recorder.lock().look(state, time)?;
+            Ok((ledger.shard().clone(), found))
+        })
     }
 
     /// The ledger, once nothing applies to it any more: a copy, if someone
@@ -464,5 +495,14 @@ impl Holding {
         spans: &[Span],
     ) -> Result<(), Undone<Disallowed>> {
         self.ledger().shows(chain, now, spans)
+    }
+}
+
+/// Whether anything was done to `ledger` yet.
+fn age(ledger: &Ledger) -> Age {
+    if ledger.height() == Height::ZERO {
+        Age::First
+    } else {
+        Age::Later
     }
 }

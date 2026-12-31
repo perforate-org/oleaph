@@ -1,8 +1,11 @@
 //! What a replica keeps of what its shard changed.
 
-use oleaph_feed::{Changes, Error, Forgotten, Look};
+use std::sync::Arc;
+
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
+
+use crate::{Changes, Error, Forgotten, Look};
 
 /// About how many bytes of changes are read at once.
 const MOST: usize = 1 << 20;
@@ -54,5 +57,26 @@ impl History {
                 Err(error) => return Err(error.into()),
             }
         }
+    }
+}
+
+/// What keeps what a shard changed, to be asked for it.
+pub trait Recorded {
+    /// Some of what the shard changed after the first of these moments, up to
+    /// the second, as this replica applied it: it ends early where more could
+    /// still commit, unless by `pledged`, up to which this replica pledged that
+    /// nothing does. One that keeps none of it says that it is not kept.
+    ///
+    /// # Errors
+    ///
+    /// When what it kept cannot be read.
+    fn changed(&self, _time: (Deadline, Deadline), _pledged: Deadline) -> Result<History, Error> {
+        Ok(History::Unkept)
+    }
+}
+
+impl<T: Recorded + ?Sized> Recorded for Arc<T> {
+    fn changed(&self, time: (Deadline, Deadline), pledged: Deadline) -> Result<History, Error> {
+        T::changed(self, time, pledged)
     }
 }

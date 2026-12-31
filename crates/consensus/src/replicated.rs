@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use std::ops::Bound;
 
+use oleaph_feed::Recorded;
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
 use oleaph_turns::Whose;
@@ -13,7 +14,6 @@ use oleaph_watches::Watched;
 
 use crate::error::Result;
 use crate::fast::FastPath;
-use crate::history::History;
 use crate::node::{NodeId, Peer};
 
 /// What a Raft replica is doing in its shard's consensus.
@@ -138,7 +138,7 @@ impl Members {
 /// A replica of one shard, as the layers above consensus see it.
 ///
 /// Its writes in one round trip are its [`FastPath`].
-pub trait Replicated: FastPath + Watched + Send + Sync {
+pub trait Replicated: FastPath + Recorded + Watched + Send + Sync {
     /// Where the replica keeps the shard's keys: what
     /// [`Replicated::read`] reads from.
     type Medium: Medium;
@@ -222,18 +222,6 @@ pub trait Replicated: FastPath + Watched + Send + Sync {
     /// [`Error::NotLeader`](crate::Error::NotLeader) when this replica
     /// does not lead.
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
-
-    /// Some of what the shard changed after the first of these moments, up to
-    /// the second, as this replica applied it: it ends early where more could
-    /// still commit, unless by `pledged`, up to which this replica pledged that
-    /// nothing does. One that keeps none of it says that it is not kept.
-    ///
-    /// # Errors
-    ///
-    /// When what it kept cannot be read.
-    fn changed(&self, _time: (Deadline, Deadline), _pledged: Deadline) -> Result<History> {
-        Ok(History::Unkept)
-    }
 
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
@@ -343,10 +331,6 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         T::pledge(self, moment)
     }
 
-    fn changed(&self, time: (Deadline, Deadline), pledged: Deadline) -> Result<History> {
-        T::changed(self, time, pledged)
-    }
-
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {
         T::propose(self, command)
     }
@@ -354,6 +338,7 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_feed::Recorded;
     use oleaph_watches::Watched;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::{Ipv4Addr, SocketAddr};
@@ -407,6 +392,8 @@ mod tests {
     }
 
     impl FastPath for Fixed {}
+
+    impl Recorded for Fixed {}
 
     impl Watched for Fixed {}
 

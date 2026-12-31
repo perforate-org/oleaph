@@ -16,8 +16,8 @@ use std::time::{Duration, SystemTime};
 use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
-    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
-    Watched,
+    Duty, Error, FastPath, Members, NodeId, Peer, Reads, Recorded, Replicated, Result, Route,
+    Transaction, Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -1753,6 +1753,16 @@ impl<H: Host> FastPath for Replica<H> {}
 
 /// The word of one member is not to be believed: whoever asks it asks as many
 /// more as one honest one takes.
+impl<H: Host> Recorded for Replica<H> {
+    fn changed(
+        &self,
+        time: (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
+        self.holding.changed(time, pledged)
+    }
+}
+
 impl<H: Host> Watched for Replica<H> {
     fn watches(&self) -> Option<Arc<Watches>> {
         Some(self.holding.watches())
@@ -1846,15 +1856,6 @@ impl<H: Host> Replicated for Replica<H> {
             }
             moved.await?;
         }
-    }
-
-    fn changed(
-        &self,
-        time: (Deadline, Deadline),
-        pledged: Deadline,
-    ) -> Result<oleaph_consensus::History> {
-        let found = self.holding.changed(time, pledged);
-        found.map_err(|error| Error::Failed(error.into()))
     }
 
     async fn propose(&self, command: Command) -> Result<Outcome> {

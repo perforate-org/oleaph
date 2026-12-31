@@ -9,8 +9,8 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_consensus::{Error, History, Replicated};
-use oleaph_feed::{Changes, Entry};
+use oleaph_consensus::{Error, Replicated};
+use oleaph_feed::{Changes, Entry, History};
 use oleaph_shard::Shard;
 use oleaph_storage::Deadline;
 
@@ -75,7 +75,8 @@ impl Since {
     }
 
     fn find(self, replica: &impl Replicated, pledged: Deadline) -> Result<History, Error> {
-        replica.changed(self.time(), pledged)
+        let found = replica.changed(self.time(), pledged);
+        found.map_err(|error| Error::Failed(error.into()))
     }
 }
 

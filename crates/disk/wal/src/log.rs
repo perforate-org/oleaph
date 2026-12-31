@@ -1,7 +1,7 @@
 //! The log: opening with replay and tail repair, appending, purging.
 
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,13 +13,29 @@ use crate::lsn::{Lsn, LsnRange};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
-use crate::disk::{self, Appender, Flusher, sync_dir};
+use crate::disk::{self, Appender, sync_dir};
 use crate::marks::Marks;
 use crate::seal::{
     Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
 };
 use crate::segment::{self, Format, Header, Purged, Segment, Shrunk, Spare};
 use crate::view::View;
+
+/// Syncs what was written to a log by the time it does, while more is.
+#[derive(Debug)]
+pub struct Flusher(File);
+
+impl Flusher {
+    /// Has the disk take it, so that syncing the log after takes less. It
+    /// promises nothing itself: whoever has to know syncs the log.
+    ///
+    /// # Errors
+    ///
+    /// When the disk fails.
+    pub fn flush(self) -> std::io::Result<()> {
+        self.0.sync_data()
+    }
+}
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -901,7 +917,8 @@ impl Wal {
     ///
     /// When the system has no more files to give.
     pub fn flusher(&self) -> std::io::Result<Flusher> {
-        self.active.flusher()
+        let active = self.segments.last().map_or(&*self.dir, Segment::path);
+        Ok(Flusher(OpenOptions::new().write(true).open(active)?))
     }
 
     /// Makes every record written so far durable with one `fdatasync`.

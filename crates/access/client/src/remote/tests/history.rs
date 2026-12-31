@@ -1,7 +1,7 @@
 //! What a shard changed, as it is asked for and told.
 
-use oleaph_consensus::{Error, History, NodeId, Route};
-use oleaph_feed::{Act, Changes, Entry};
+use oleaph_consensus::{Error, NodeId, Route};
+use oleaph_feed::{Act, Changes, Entry, History};
 use oleaph_graph::Deed;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{Deadline, End, Lifetime, Span, Version};

@@ -26,7 +26,6 @@ use self::kept::Kept;
 use crate::ask::Ask as _;
 use crate::change::Change;
 use crate::change::deed::Deed;
-use crate::change::row::Row;
 use crate::change::spot::{Spot, Spots};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -168,7 +167,7 @@ impl Past {
         // A number whose vertex is gone may be another's since.
         let (mut changed, mut gone) = (Vec::new(), Vec::new());
         for vertex in touched {
-            match Row::at(vertex, graph) {
+            match graph.row(vertex) {
                 Some(row) => changed.push(Deed::Changed(Box::new(row))),
                 None => gone.push(Deed::Gone(vertex)),
             }

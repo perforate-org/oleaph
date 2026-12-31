@@ -26,17 +26,14 @@
 
 mod error;
 mod fast;
-mod history;
 mod node;
 mod replicated;
 mod tolerance;
-mod traced;
 
 pub use error::{BoxedError, Error, Result};
 pub use fast::{Accepted, FastId, FastPath, GivenUp, Wait, Witnessed};
-pub use history::{Found, History};
 pub use node::{NodeId, Peer};
+pub use oleaph_feed::Recorded;
 pub use oleaph_watches::Watched;
 pub use replicated::{Duty, Members, Reads, Replicated, Role, Route, Transaction};
 pub use tolerance::Tolerance;
-pub use traced::Traced;

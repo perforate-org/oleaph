@@ -1,7 +1,6 @@
 //! What a member keeps of what changed when it takes the others' state.
 
-use oleaph_consensus::History;
-use oleaph_feed::Act;
+use oleaph_feed::{Act, History};
 use oleaph_storage::{Deadline, Install, Recording};
 
 use super::*;

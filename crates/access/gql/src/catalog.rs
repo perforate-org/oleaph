@@ -1,6 +1,5 @@
 //! The names of a graph's labels and properties.
 
-pub(crate) mod by;
 pub(crate) mod columns;
 pub(crate) mod index;
 pub(crate) mod layout;
@@ -21,8 +20,8 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
 
-use self::by::By;
 use self::columns::Cell;
+use self::index::by::By;
 use self::index::entry::{Place, Seen, Stretch};
 use self::index::fence::Fences;
 use self::index::part::{Extent, Reckons};

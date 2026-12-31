@@ -20,8 +20,8 @@ use leaph_sql::{Lowered, Shape, Source, SqlError};
 
 use super::Unfit;
 use crate::catalog::Catalog;
-use crate::catalog::by::By;
 use crate::catalog::index::Index;
+use crate::catalog::index::by::By;
 use crate::catalog::index::part::Part;
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger, Tenant};
 use oleaph_consensus::{
-    Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction, Watched,
+    Duty, FastPath, Members, NodeId, Reads, Recorded, Replicated, Route, Transaction, Watched,
 };
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
@@ -58,6 +58,8 @@ impl Transaction for Nothing {
 }
 
 impl FastPath for Member {}
+
+impl Recorded for Member {}
 
 impl Watched for Member {
     fn watches(&self) -> Option<Arc<Watches>> {

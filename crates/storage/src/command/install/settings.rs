@@ -2,24 +2,23 @@
 
 use oleaph_codec::{DecodeError, Reader};
 
-use super::{Daemons, Install, Writers};
+use super::{Daemons, Destinations, Install, Writers};
 use crate::error::Result;
 
 mod allowance;
 mod bodies;
-mod destinations;
 mod recording;
 mod searchable;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
-pub use destinations::{BadDestination, Destination, Destinations};
 pub use recording::{BadRecording, Recording};
 pub use searchable::{BadSearchable, Searchable};
 
 /// Who may write a shard's keys, what a call may use, where its apps
 /// may call out to, which daemons may call them, whether its replicas index
-/// its values and whether they keep what changed: each the last [`Install`] that set it says, or its default.
+/// its values and whether they keep what changed: each the last [`Install`] that
+/// set it says, or its default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     writers: Writers,

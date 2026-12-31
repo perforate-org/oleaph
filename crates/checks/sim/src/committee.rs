@@ -26,9 +26,9 @@ use oleaph_client::{
     Call, Changes, Client, Findings, Kept, Reach, Reply, Request, Shards as _, Sight, Signer,
     Status, Told, What, answer_bft,
 };
-use oleaph_consensus::{History, NodeId, Peer, Replicated as _};
+use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
-use oleaph_feed::{Act, Changes as Recorded, Entry};
+use oleaph_feed::{Act, Changes as Recorded, Entry, History};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Created, Registry, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;

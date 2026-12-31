@@ -7,11 +7,9 @@
 use std::io;
 use std::sync::Arc;
 
-use oleaph_consensus::Found;
-use oleaph_feed::{Age, Recorder};
+use oleaph_feed::Done;
 use oleaph_shard::{FieldedShard, Shard};
-use oleaph_storage::{Deadline, Version};
-use parking_lot::Mutex;
+use oleaph_storage::Version;
 
 use super::archive::{Archive, Offered, Word};
 use super::consents::Consents;
@@ -170,6 +168,11 @@ impl Due {
     /// before, if it did.
     pub(super) fn with(self, word: Option<Word>) -> Self {
         Self { word, ..self }
+    }
+
+    /// Whether a state is to be kept there.
+    pub(super) const fn keeps_state(&self) -> bool {
+        self.base.is_some()
     }
 
     /// What it runs.
@@ -340,9 +343,6 @@ pub(super) struct Runner {
     consents: Consents,
     /// Who the member is, in the committee of the epoch it sits in.
     config: Config,
-    /// What it keeps of what each version changed. Who asks for that asks
-    /// while others read the ledger.
-    recorder: Mutex<Recorder>,
 }
 
 /// The state of its ledger, to let pages of its graph go.
@@ -354,11 +354,10 @@ impl AsMut<FieldedShard> for Runner {
 
 impl Runner {
     /// Applies heights to `ledger` for the member of `config`, which keeps
-    /// states of it in `archive`, and what they change with `recorder`, and
-    /// whose epoch's heights hold `consents`.
-    pub(super) fn new(
+    /// states of it in `archive`, and whose epoch's heights hold `consents`.
+    pub(super) const fn new(
         ledger: Ledger,
-        (archive, recorder): (Archive, Recorder),
+        archive: Archive,
         consents: Consents,
         config: Config,
     ) -> Self {
@@ -367,41 +366,14 @@ impl Runner {
             archive,
             consents,
             config,
-            recorder: Mutex::new(recorder),
         }
     }
 
-    /// Gets ready to keep what the next height changes, if the space has that
-    /// kept.
-    ///
-    /// # Errors
-    ///
-    /// When what is kept cannot be read or written.
-    pub(super) fn ready(&mut self) -> io::Result<()> {
-        let recorder = self.recorder.get_mut();
-        let readied = recorder.ready(self.ledger.state(), age(&self.ledger));
-        readied.map_err(io::Error::other)
-    }
-
-    /// The shard, and what it changed after the first of these moments, up to
-    /// the second or where its ledger is closed.
-    ///
-    /// # Errors
-    ///
-    /// When what is kept cannot be read.
-    pub(super) fn changed(
-        &self,
-        (after, until): (Deadline, Deadline),
-        pledged: Deadline,
-    ) -> Result<Found, oleaph_feed::Error> {
-        let state = self.ledger.state();
-        let closed = state.kv().closed_by(pledged);
-        let time = (after, closed.min(until).max(after));
-        let found = self
-            .recorder
-            .lock()
-            .look((state, age(&self.ledger)), time)?;
-        Ok((state.shard().clone(), found))
+    /// Takes what the heights since the last time did, for whoever keeps that,
+    /// and the state they came to.
+    pub(super) fn did(&mut self) -> (Vec<Done>, &FieldedShard) {
+        let done = replica::take_done(&mut self.ledger);
+        (done, self.ledger.state())
     }
 
     /// The ledger, as far as it applied it.
@@ -484,10 +456,6 @@ impl Runner {
         (by, mut settled): (By, Vec<Settled>),
     ) -> io::Result<Executed> {
         let burned = self.ledger.burned();
-        let done = self.ledger.take_done();
-        let recorder = self.recorder.get_mut();
-        let noted = recorder.note(self.ledger.state(), done);
-        noted.map_err(io::Error::other)?;
         // Only now, as what ran ahead holds for the ledger as it was then.
         let mut saved = self.archive.learn(due.word.take(), &mut self.ledger)?;
         let ended = self.end(&due, &mut settled);
@@ -585,9 +553,6 @@ impl Runner {
     /// written behind, or waits for the epoch that it `ended` to be closed.
     fn keep(&mut self, base: Option<&Base>, ended: Option<&Change>) -> io::Result<Option<Height>> {
         let base = base.ok_or_else(|| io::Error::other("no base at the height just committed"))?;
-        // It is on the disk before the state is that is past it.
-        let stored = self.recorder.get_mut().store(self.ledger.state());
-        stored.map_err(io::Error::other)?;
         let mut start = Vec::new();
         base.encode(&mut start)?;
         // The ledger is kept by the files of the state before.
@@ -636,19 +601,9 @@ impl Runner {
         let Ok(snapshot) = self.ledger.leap(taken.state(), taken.haul()) else {
             return Ok(Leap::Stayed(before));
         };
-        self.recorder.get_mut().lose();
         let shown = Some(taken.shown());
         self.archive.take(snapshot, shown, &mut self.ledger)?;
         Ok(Leap::Moved)
-    }
-}
-
-/// Whether anything was done to `ledger` yet.
-fn age(ledger: &Ledger) -> Age {
-    if ledger.height() == Height::ZERO {
-        Age::First
-    } else {
-        Age::Later
     }
 }
 

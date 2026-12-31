@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use oleaph_graph::{Deed, GlobalVertexId, Row};
+use oleaph_graph::{Deed, GlobalVertexId};
 use oleaph_shard::ShardStateOn;
 use oleaph_storage::{Deadline, Keys, Noted, Notes, Recording, Version, group};
 
@@ -127,7 +127,7 @@ fn with<M: Keys>(
     }
     // One that is gone has no row.
     let unchanged = recorded.difference(&changed);
-    let rows = unchanged.filter_map(|vertex| Row::at(*vertex, state.graph()));
+    let rows = unchanged.filter_map(|vertex| state.graph().row(*vertex));
     let rows = rows.map(|row| Deed::Changed(Box::new(row)));
     acts.extend(rows.chain(deeds).map(Act::Graph));
     Ok(acts)

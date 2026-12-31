@@ -2,8 +2,7 @@
 
 use lara_graph::NodeLabel;
 use oleaph_cft::{Index, Machine as _};
-use oleaph_consensus::History;
-use oleaph_feed::Act;
+use oleaph_feed::{Act, History};
 use oleaph_graph::{Change, Deed, GlobalVertexId};
 use oleaph_shard::{Epoch, ShardId, Split};
 use oleaph_storage::{Command, Deadline, Install, Lifetime, Recording, WriteBatch, group};

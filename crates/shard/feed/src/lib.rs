@@ -19,6 +19,7 @@
 
 mod done;
 mod entry;
+mod history;
 mod recorder;
 
 use std::io;
@@ -30,6 +31,7 @@ use oleaph_wal::{Flusher, Lsn, Options, Start, Tidy, View, Wal};
 
 pub use done::{Acts, Done};
 pub use entry::{Act, Entry};
+pub use history::{Found, History, Recorded};
 pub use recorder::{Age, Recorder};
 
 /// How large a file grows before the next begins: what is forgotten goes file

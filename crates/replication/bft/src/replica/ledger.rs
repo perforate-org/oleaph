@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
-use oleaph_feed::{Acts, Done};
+use oleaph_feed::Done;
 use oleaph_jobs::Issuer;
 
 use oleaph_graph::Roots;
@@ -77,7 +77,7 @@ mod reunion;
 mod runs;
 mod settled;
 mod telling;
-pub(crate) use self::telling::Stood;
+pub(crate) use self::telling::{Stood, take_done};
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -703,12 +703,6 @@ impl Ledger {
     /// unless it was taken: the member's node keeps it.
     pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.apps.take_logged()
-    }
-
-    /// Takes what the commands since the last time did, while the shard's space
-    /// has that kept.
-    pub(crate) fn take_done(&mut self) -> Vec<Done> {
-        mem::take(&mut self.done)
     }
 
     /// The fuel the calls of the height it applied last burned.
@@ -1796,22 +1790,12 @@ impl Ledger {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
         let mut notes = (mem::take(&mut self.touched), Grown::default());
-        let (before, hands) = (self.state.kv().version(), self.hands);
-        let state = &mut self.state;
-        let (applied, acts) = match Acts::of(state) {
-            None => (state.apply_apart(now, commands, hands, &mut notes), None),
-            Some(acts) => {
-                let mut both = (notes, acts);
-                let applied = state.apply_apart(now, commands, hands, &mut both);
-                notes = both.0;
-                (applied, Some(both.1))
-            }
-        };
+        let on = (&mut self.state, self.hands, &mut self.done);
+        let applied = telling::apply_apart(on, (now, commands), &mut notes);
         let grown;
         (self.touched, grown) = notes;
         self.spaces.grew(grown);
         let applied = applied?;
-        self.done.extend(Done::of(acts, &self.state, before)?);
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
         }
@@ -1895,32 +1879,26 @@ impl Ledger {
             spaces,
             apps,
             height,
+            done,
+            state,
             ..
         } = self;
         let mut burned = 0_u64;
-        let (before, mut acts) = (self.state.kv().version(), Acts::of(&self.state));
-        let applied = self
-            .state
-            .apply_tried((next, now), (command, tried), |change| {
-                if let Some(acts) = &mut acts {
-                    acts.note(change);
-                }
-                match change {
-                    Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                    Noted::Published(app, published) => {
-                        apps.publish(*height, (area.as_ref(), app), published);
-                    }
-                    Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
-                    Noted::Took(..) => spaces.note(change),
-                    Noted::Key(..)
-                    | Noted::Txn(_)
-                    | Noted::Moment(_)
-                    | Noted::Partition(_)
-                    | Noted::Handed(_)
-                    | _ => touched.note(change),
-                }
-            })?;
-        self.done.extend(Done::of(acts, &self.state, before)?);
+        let (stamp, command) = ((next, now), (command, tried));
+        let applied = telling::apply_tried((state, done), stamp, command, |change| match change {
+            Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
+            Noted::Published(app, published) => {
+                apps.publish(*height, (area.as_ref(), app), published);
+            }
+            Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
+            Noted::Took(..) => spaces.note(change),
+            Noted::Key(..)
+            | Noted::Txn(_)
+            | Noted::Moment(_)
+            | Noted::Partition(_)
+            | Noted::Handed(_)
+            | _ => touched.note(change),
+        })?;
         self.apps.burn(area.as_ref(), burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
             self.apps.reply(area.as_ref(), reply.bytes().len());

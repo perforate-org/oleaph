@@ -4,6 +4,7 @@ d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fence
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
 872f831e13ec9f81 crates/access/client/src/across/tests.rs spaces_alike_mix_freely
+8a2e419da76b69c5 crates/access/client/src/client/agree.rs one_that_lies_neither_adds_nor_hides_a_change
 6f303bfca5de9529 crates/access/client/src/client/anchor.rs a_client_given_a_charter_follows_the_committee_on_when_it_no_longer_answers
 a617012a2d7a5a8d crates/access/client/src/client/tenant/tests.rs a_client_goes_on_where_its_shard_is_gone
 cf893ebd5c81aedc crates/access/client/src/client/tenant/tests.rs a_directory_that_tags_names_has_one_for_each_who_asks
@@ -22,6 +23,10 @@ cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_a
 7201c3d6c674555c crates/access/client/src/direct/tests/queries.rs an_app_s_call_that_only_reads_is_answered_at_an_agreed_version
 8c24037290aa0683 crates/access/client/src/direct/tests/queries.rs an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone
 3354b65353874827 crates/access/client/src/signed.rs a_signed_write_speaks_for_its_key_in_its_shard_alone
+145ec0c8248003b6 crates/access/client/trail/src/tests.rs all_is_told_once_and_in_order
+9d5acd2d11264516 crates/access/client/trail/src/tests.rs what_the_leader_forgot_another_replica_tells
+7f46472f936c1cf5 crates/access/client/trail/src/trail/tests.rs a_copy_made_while_others_change_the_space_comes_to_what_it_holds
+32c029fe7192d6c7 crates/access/client/trail/src/trail/tests.rs a_member_that_lies_changes_nothing_of_what_a_committee_tells
 b2ab155e6951b2f8 crates/access/doors/postgres/src/connection/locks/tests.rs one_who_falls_silent_loses_its_locks_for_good
 a00d057ad19f2ff8 crates/access/doors/postgres/src/pass/tests.rs a_key_that_a_quantum_computer_breaks_lets_nobody_in
 a27de84ebbadf766 crates/access/doors/postgres/src/pass/tests.rs a_pass_is_changed_by_nobody_on_the_way
@@ -344,7 +349,7 @@ bf07cbb92ac2065e crates/meta/src/apps/publishers.rs an_app_that_is_uninstalled_l
 5c040b8b9a318b46 crates/meta/src/apps/tests.rs an_app_over_its_limits_is_curbed_until_its_day_is_over
 f4a2c3f4651715f2 crates/meta/src/nodes/keepers/tests.rs a_region_holds_no_more_than_may_be_lost
 24e98963cc545252 crates/meta/src/nodes/keepers/tests.rs the_code_goes_by_how_many_keepers_there_are
-d2562e5e5ffc7896 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
+f408b8e593e9db09 crates/meta/src/registry.rs pairs_given_leave_mix_and_name_spaces_there_are
 3d572f65d0d3209f crates/meta/src/space.rs names_follow_the_rule
 0ad994a43512897c crates/meta/src/space/tenants.rs a_directory_that_tags_names_gives_each_owner_their_own
 e5d622a46cd22cfc crates/meta/src/space/tenants.rs a_space_opened_for_another_is_theirs
@@ -493,6 +498,7 @@ ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_s
 0bbbe8bd789aed8b crates/node/tests/console/browser.rs an_operator_s_browser_reads_what_apps_logged
 60b2562ba5276cb8 crates/node/tests/console/browser.rs an_operator_steers_a_version_on_its_way
 7c1cb170a867fe55 crates/node/tests/console/daemon.rs a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard
+591eac93700f4262 crates/node/tests/console/doors/changes.rs whoever_follows_a_space_has_all_it_holds_and_then_what_changes
 c749f29e49ce6fc9 crates/node/tests/console/doors/edge.rs a_node_has_certificates_made_for_the_names_it_serves
 470f52a8ce2cc84c crates/node/tests/console/doors/edge.rs nodes_that_a_name_leads_to_share_its_certificate
 be65104ff643ad7c crates/node/tests/console/doors/edge.rs what_nodes_share_is_sealed_by_a_new_key_as_a_node_starts
@@ -746,6 +752,8 @@ b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
 d940ce094ed9c3c4 specs/ahead/ahead.qnt genuine
 d6c53fa7aeb334ba specs/attest/attest.qnt clientsBelieveOnlyTheTruth
 688927ec57e06c69 specs/audit/audit.qnt honestPass
+ff564c8087a08190 specs/changes/changes.qnt copyIsTrue
+ccb9821f234a7dc3 specs/changes/changes.qnt noneMissed
 20858955994162c1 specs/curp/curp.qnt doneStays
 e0897f7fc76d29be specs/early/early.qnt earlyApplies
 1f5ba126bcd36287 specs/early/early.qnt readsSeeEarly
