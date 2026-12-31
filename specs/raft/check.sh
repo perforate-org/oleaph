@@ -206,7 +206,7 @@ if runs simulate; then
   done
   simulations+=(
     "witness installedSnapshot n3long 0x97e9d81d31b9f"
-    "witness refilledADisk n3long 0x1e54538927c4e2"
+    "witness refilledADisk n3long 0x1c53e0ec95f4ba"
     "witness committedInALaterTerm m4long 0xece402ba7fa67"
     "witness heldLease n3long 0xe08cebcaecf30"
     "witness committedSomething n3 0x987"
