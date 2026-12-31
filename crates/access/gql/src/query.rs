@@ -29,17 +29,20 @@ use crate::plan::column::ResultColumn;
 use crate::plan::given::Given;
 use crate::plan::lower::Ending;
 use crate::row::Row;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
 use crate::spread::asked::Asked;
 use crate::spread::list::Place;
 use crate::spread::{Parted, Spread};
+use oleaph_shares::{Lease, Room};
 
 /// A query that can run.
 #[derive(Debug)]
 pub struct Query {
     asked: Asked,
     prepared: Arc<Prepared>,
+    room: Room,
 }
 
 impl Query {
@@ -57,7 +60,17 @@ impl Query {
         let prepared = parsed.prepared(catalog, parameters)?;
         let given = Given::new(parameters.clone());
         let asked = Asked::new(parsed.text().clone(), given, Arc::clone(&prepared.names));
-        Ok(Self { asked, prepared })
+        Ok(Self {
+            asked,
+            prepared,
+            room: Room::default(),
+        })
+    }
+
+    /// The same, which takes its memory of `room`.
+    #[must_use]
+    pub fn in_room(self, room: Room) -> Self {
+        Self { room, ..self }
     }
 
     /// The names in it that the catalog has no number for. Nothing goes by
@@ -120,11 +133,13 @@ impl Query {
             let steps = spread.steps(&mut run, Place::default(), &plan.steps, began);
             steps.await?
         };
+        let lease = run.take(Weigh::weigh_all(&rows))?;
         Ok(Found {
             run,
             columns: &self.prepared.columns,
             plan,
             rows,
+            _lease: lease,
         })
     }
 
@@ -144,7 +159,8 @@ impl Query {
     /// It in `graph`, of which it has read nothing yet.
     fn begun<'g, G: Graph>(&self, graph: &'g G) -> Run<'g, G> {
         let layouts = self.prepared.lowered.layouts.clone();
-        Run::new(graph, layouts).given(self.asked.given().clone())
+        let run = Run::new(graph, layouts).given(self.asked.given().clone());
+        run.in_room(&self.room)
     }
 }
 
@@ -155,6 +171,8 @@ pub struct Found<'q, 'run, G> {
     columns: &'q [ResultColumn],
     plan: &'q Plan,
     rows: Vec<Row>,
+    /// What they take.
+    _lease: Lease,
 }
 
 impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
@@ -166,11 +184,13 @@ impl<'q, 'run, G: Graph> Found<'q, 'run, G> {
         mut run: Run<'run, G>,
     ) -> Result<Self, Broken<G::Error>> {
         let rows = run.steps(&plan.steps, vec![Row::default()]).await?;
+        let lease = run.take(Weigh::weigh_all(&rows))?;
         Ok(Self {
             run,
             columns,
             plan,
             rows,
+            _lease: lease,
         })
     }
 

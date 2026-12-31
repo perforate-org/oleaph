@@ -140,7 +140,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         counted: &Counted,
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
-        let parsed = match Parsed::of(&text) {
+        let parsed = match self.access.parsed(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.is_trusted() => {
@@ -199,7 +199,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 return Err(anew());
             }
             SoFar::Asked(before) => Draft::resumed(&graph, before.written),
-            SoFar::Begun(timed) => begun(hand.draft(&graph), timed).await?,
+            SoFar::Begun(timed) => {
+                begun(hand.draft(&graph).in_room(&self.access.room()), timed).await?
+            }
         };
         let mut answer = None;
         for edit in &edits {
@@ -237,7 +239,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             SoFar::Asked(before) => before.written,
             SoFar::Begun(timed) => {
                 let graph = self.access.numbering(&self.basis);
-                let draft = begun(Draft::of(&graph, own.latest()), timed).await?;
+                let draft = begun(
+                    Draft::of(&graph, own.latest()).in_room(&self.access.room()),
+                    timed,
+                )
+                .await?;
                 draft.into_written()
             }
         };
@@ -253,7 +259,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let (written, own, counts) = self.owned(so_far).await?;
-        let shape = Parsed::of(&derived.query())?.shape(own.latest())?;
+        let shape = self.access.parsed(&derived.query())?.shape(own.latest())?;
         let steps = derived.steps(&shape, own.latest());
         let steps = steps.map_err(Unfit::from)?;
         let is_made = !steps.is_empty();
@@ -463,7 +469,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 let _latest = self.access.catalog(space).await?;
                 let hand = self.access.hand(space, &grants);
                 let graph = self.access.numbering(&self.basis);
-                let written = begun(hand.draft(&graph), timed).await?.into_written();
+                let written = begun(hand.draft(&graph).in_room(&self.access.room()), timed)
+                    .await?
+                    .into_written();
                 let edits = Edits {
                     written,
                     names: Names::Shared(hand),
@@ -555,7 +563,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Explained, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = self.access.parsed(text)?;
         if let Some(own) = self.own() {
             let parameters = &*parsed.timed(parameters, || self.now);
             // How it is answered is the same whatever is granted.
@@ -659,7 +667,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let space = self.basis.space();
         match names {
             Names::Shared(hand) => {
-                let draft = Draft::resumed(&graph, written);
+                let mut draft = Draft::resumed(&graph, written);
+                let _staying = draft.staying();
                 let editor = Editor::new(&self.access);
                 let concluded = editor.conclude(space, draft, &hand);
                 let changes = Box::pin(concluded).await??;

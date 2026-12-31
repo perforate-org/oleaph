@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 pub use oleaph_shares::Full;
-use oleaph_shares::Portion;
+use oleaph_shares::{Hold, Portion};
 
 use crate::network::Network;
 
@@ -73,6 +73,16 @@ impl Load {
     /// When the store has no room for that: it holds what it held.
     pub fn hold(&mut self, bytes: usize) -> Result<(), Full> {
         self.0.hold(bytes)
+    }
+}
+
+impl Hold for Load {
+    fn reserve(&mut self, many: usize) -> Result<(), Full> {
+        self.hold(many)
+    }
+
+    fn beside(&self) -> Box<dyn Hold> {
+        Box::new(self.another())
     }
 }
 

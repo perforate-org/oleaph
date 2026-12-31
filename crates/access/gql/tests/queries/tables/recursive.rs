@@ -99,9 +99,10 @@ fn rows_are_made_of_the_rows_before_them_until_none_come() {
 }
 
 #[test]
-fn what_never_ends_is_refused_once_there_are_too_many_rows() {
+fn what_never_ends_is_refused_once_it_is_too_much() {
     let text = "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT m FROM t, \
                 generate_series(1, 64) AS s(m)) SELECT count(*) FROM t";
     let told = found(&towns(), text);
-    assert!(told.contains("rows"), "{told}");
+    let is_too_much = ["rows", "memory"].iter().any(|what| told.contains(what));
+    assert!(is_too_much, "{told}");
 }

@@ -22,6 +22,10 @@ use crate::run::Broken;
 use crate::run::fault::Fault;
 use crate::run::graph::{Distance, Graph, Page, Paged, RecordOf};
 
+/// About how many bytes it takes to know of a vertex or an edge, but for what
+/// it keeps: its place in a few trees.
+pub(super) const EACH: usize = 256;
+
 /// Something to know of a vertex or an edge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Want {
@@ -161,6 +165,11 @@ impl Properties {
     /// `owner` has `record` now.
     pub(super) fn write(&mut self, owner: Owner, record: Record) {
         let _before = self.records.insert(owner, record);
+    }
+
+    /// Forgets what `owner` has, which is gone.
+    pub(super) fn forget(&mut self, owner: Owner) -> Option<Record> {
+        self.records.remove(&owner)
     }
 
     /// `record` as an edge of `label` carries it.
@@ -537,6 +546,19 @@ impl Read {
         };
         self.cells.entry(vertex).or_default().extend(cells);
         Ok(())
+    }
+
+    /// About how many bytes it takes.
+    pub(super) fn weight(&self) -> usize {
+        let whole = |bytes: &Option<Vec<u8>>| bytes.as_ref().map_or(0, Vec::len);
+        let wholes = self.wholes.iter().map(|(_, bytes)| whole(bytes));
+        let rests = self.rests.values().map(|record| record.as_bytes().len());
+        let cells = self.cells.values().flatten().map(size_of_val);
+        let held = wholes.chain(rests).chain(cells);
+        let each = [self.labels.len(), self.wholes.len(), self.apart.len()];
+        let each = each.into_iter().chain([self.rests.len(), self.cells.len()]);
+        let each = each.map(|many| many.saturating_mul(EACH));
+        held.chain(each).fold(0, usize::saturating_add)
     }
 
     /// Has `known` know the properties that were read: what is left are the

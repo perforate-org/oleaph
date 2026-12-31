@@ -20,8 +20,8 @@ use crate::catalog::mark;
 use crate::plan::Step;
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
+use crate::run::facts::gathered::is_within_bounds;
 use crate::run::group::wanted::Wanted;
-use crate::run::is_within_bounds;
 use crate::spread::details::Details;
 
 const DONE: u8 = 1;

@@ -22,6 +22,8 @@ use crate::plan::Slot;
 use crate::plan::expr::{Expr, Function, Labels, Property};
 use crate::row::element::{Edge, Element, Owner};
 use crate::row::{Held, Row};
+use crate::run::facts::gathered::weight::Weigh;
+use oleaph_shares::{Full, Lease};
 
 /// `AND` or `OR`, of three truth values.
 type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
@@ -30,6 +32,8 @@ type Join = fn(Value, Value) -> Result<Value, ExprEvaluationError>;
 pub(crate) struct Sight<'f> {
     facts: &'f Facts,
     missing: RefCell<BTreeSet<Want>>,
+    /// What is made with it and stays.
+    made: RefCell<Lease>,
 }
 
 /// What `expr`, which says nothing of any row or graph, comes to.
@@ -39,10 +43,11 @@ pub(crate) fn constant(expr: &Expr) -> Result<Value, Fault> {
 
 impl<'f> Sight<'f> {
     /// The sight of `facts`.
-    pub(crate) const fn new(facts: &'f Facts) -> Self {
+    pub(crate) fn new(facts: &'f Facts) -> Self {
         Self {
             facts,
             missing: RefCell::new(BTreeSet::new()),
+            made: RefCell::new(facts.lease()),
         }
     }
 
@@ -50,6 +55,17 @@ impl<'f> Sight<'f> {
     /// was made with this sight is to be thrown away.
     pub(crate) fn into_missing(self) -> BTreeSet<Want> {
         self.missing.into_inner()
+    }
+
+    /// `made`, which stays at least as long as this does, if there is room for it.
+    pub(super) fn keeping<T: Weigh>(&self, made: T) -> Result<T, Full> {
+        self.making(made.weight())?;
+        Ok(made)
+    }
+
+    /// Nothing, if there is room for so many `bytes` that stay as long.
+    pub(crate) fn making(&self, bytes: usize) -> Result<(), Full> {
+        self.made.borrow_mut().add(bytes)
     }
 
     /// `known`, and a note of `want`, when it is not.
