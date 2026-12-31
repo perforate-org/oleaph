@@ -106,12 +106,12 @@ fn a_table_goes_with_its_rows() {
     for table in ["team", "knows"] {
         let drops = format!("DROP TABLE {table}");
         // Whether they were there before makes no difference.
-        let mut asked = there();
-        asked.together(&[&drops]);
+        let mut old = there();
+        old.together(&[&drops]);
         let mut new = Asked::default();
         let made = [TEAM, PERSON, KNOWS, TEAMS, PEOPLE, SINCE];
         new.together(&[&made[..], &[&drops]].concat());
-        for mut asked in [asked, new] {
+        for mut asked in [old, new] {
             asked.sql_fails(&drops, "no table called");
             let left = asked.gql(&format!("MATCH (n:{table}) RETURN n._id"));
             assert_eq!(left.len(), 0);
