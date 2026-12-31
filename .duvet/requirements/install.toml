@@ -8,3 +8,7 @@ quote = "Nodes talk to each other, and clients to nodes, only if the first two n
 [[spec]]
 target = "docs/install.md#which-versions-go-together"
 quote = "Otherwise a client fails with `incompatible-release`."
+
+[[spec]]
+target = "docs/install.md#which-versions-go-together"
+quote = "A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way."

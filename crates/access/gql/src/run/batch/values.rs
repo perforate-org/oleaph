@@ -9,7 +9,7 @@ use oleaph_data::PropertyId;
 use super::Once;
 use super::column::{Batch, Column};
 use crate::plan::Slot;
-use crate::plan::early::reads;
+use crate::plan::expr::reads;
 use crate::plan::expr::{Expr, Labels};
 use crate::row::{Held, Row};
 use crate::run::Broken;

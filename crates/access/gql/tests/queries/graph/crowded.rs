@@ -135,6 +135,10 @@ const TAKEN: &[(&str, usize)] = &[
         1,
     ),
     (
+        "MATCH p = ANY SHORTEST (a:Page)-[:NEXT]->{1,12}(b) RETURN path_length(p) AS n",
+        3,
+    ),
+    (
         "MATCH (a:Page) RETURN a.text UNION ALL MATCH (a:Page) RETURN a.text",
         5,
     ),

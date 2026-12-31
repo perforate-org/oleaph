@@ -5,10 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join3;
 use lara_graph::{EdgeLabel, NodeLabel};
+use leaph_gql::Value;
+use leaph_gql::ast::CmpOp;
 use oleaph_data::{Malformed, PropertyId, Record, Value as _};
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask as _, EdgeValue, Finding, Found, GlobalVertexId, GraphRead, Refusal,
-    Vgp, is_named,
+    AnyProperty, AnyRead, Ask as _, Bounds, EdgeValue, Finding, Found, GlobalVertexId, GraphRead,
+    Refusal, Vgp, is_named,
 };
 
 use crate::catalog::columns::{Cell, Laying};
@@ -205,6 +207,15 @@ impl Properties {
     /// The columns that a value of `property` may be in.
     pub(super) fn columns_of(&self, property: PropertyId) -> impl Iterator<Item = AnyProperty> {
         self.layouts.columns_of(property)
+    }
+
+    /// Where the columns for `property` have what compares as `compared` says.
+    pub(super) fn bounds(
+        &self,
+        property: PropertyId,
+        compared: &[(CmpOp, Value)],
+    ) -> impl Iterator<Item = Bounds> {
+        self.layouts.bounds(property, compared)
     }
 
     /// The property that `cell` is of, and its value, if there is such a

@@ -151,12 +151,10 @@ async fn run<K: Keyspace>(
             let (reply, goes_on, load) = one.into_parts();
             after = goes_on;
             let mut writing = Writing::new(reply, connection.protocol());
-            writing.write(PIECE, &mut out);
-            while out.len() >= PIECE {
+            while writing.write(PIECE, &mut out).is_continue() {
                 stream.write_all(&out).await?;
                 out.clear();
                 held.clear();
-                writing.write(PIECE, &mut out);
             }
             held.push(load);
         }

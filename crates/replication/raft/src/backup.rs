@@ -6,6 +6,8 @@
 //!                  applied u64: the index of the last entry the replica
 //!                  applied, then the state in its chunks, as in
 //!                  crate::snapshot::codec
+//! <backup>/release/<release>    the release that wrote it, see
+//!                               oleaph_release
 //! ```
 //!
 //! A backup is written to a temporary directory beside its target and
@@ -36,8 +38,10 @@ use std::path::{Path, PathBuf};
 
 use oleaph_cft::{Index, Members};
 use oleaph_codec::{DecodeError, Format};
+use oleaph_release as release;
 use oleaph_shard::{Applied, Shard, ShardId, ShardState, settle};
 use oleaph_storage::{Command, Outcome, Sure as _, Version, WriteBatch};
+use oleaph_vault::Directory;
 use oleaph_wal::sync_dir;
 use tempfile::TempDir;
 
@@ -273,6 +277,7 @@ impl Backup {
         let temp = tempfile::Builder::new()
             .prefix(TEMP_PREFIX)
             .tempdir_in(parent)?;
+        release::claim(&files(temp.path()), || Ok(false))?;
         for (id, held) in &self.shards {
             let mut file = fs::File::create(temp.path().join(id.get().to_string()))?;
             file.write_all(&held.framed()?)?;
@@ -287,8 +292,10 @@ impl Backup {
     /// # Errors
     ///
     /// [`Error::Io`] when `from` cannot be read, and [`Error::Snapshot`]
-    /// when a shard's file is damaged or holds another shard.
+    /// when a shard's file is damaged or holds another shard, and
+    /// [`Error::Release`] when another release wrote it.
     pub fn read(from: &Path) -> Result<Self> {
+        release::check(&files(from))?;
         let mut shards = BTreeMap::new();
         for entry in fs::read_dir(from)? {
             let path = entry?.path();
@@ -347,6 +354,11 @@ impl Backup {
         let states = self.shards.values_mut().map(|held| &mut held.state);
         settle(&mut states.collect::<Vec<_>>()).sure();
     }
+}
+
+/// The files in the directory of a backup.
+fn files(dir: &Path) -> Directory {
+    Directory::new(dir.to_owned())
 }
 
 /// The version after the last `state` holds.
@@ -442,6 +454,21 @@ mod tests {
         assert_eq!(shards, [&left, &right], "by id");
         let leftover = fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(leftover, 1, "no temporary directory is left");
+    }
+
+    //= docs/install.md#which-versions-go-together
+    //# A node refuses a directory, a backup or an archive that another version
+    //# wrote, unless the two go together in this way.
+    #[test]
+    fn a_backup_of_another_release_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let to = dir.path().join("backup");
+        Backup::new([(halves().0, 1)]).write(&to).unwrap();
+        let release = to.join("release");
+        let own = release.join(oleaph_release::RELEASE);
+        fs::rename(&own, release.join("7.7.0")).unwrap();
+        let read = Backup::read(&to);
+        assert!(matches!(read, Err(Error::Release(_))), "{read:?}");
     }
 
     #[test]

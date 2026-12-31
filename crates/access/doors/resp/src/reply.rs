@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
 use crate::refusal::Refusal;
 
@@ -248,12 +249,12 @@ impl Writing {
         }
     }
 
-    /// Appends more of it to `out`, until that holds `enough` or all of the
-    /// reply is written.
-    pub(crate) fn write(&mut self, enough: usize, out: &mut Vec<u8>) {
-        while out.len() < enough {
+    /// Appends more of it to `out`, until that holds `enough`, or all of the
+    /// reply is written and it breaks off.
+    pub(crate) fn write(&mut self, enough: usize, out: &mut Vec<u8>) -> ControlFlow<()> {
+        loop {
             let Some(innermost) = self.left.last_mut() else {
-                return;
+                return ControlFlow::Break(());
             };
             let Some(next) = innermost.next() else {
                 let _written = self.left.pop();
@@ -261,6 +262,9 @@ impl Writing {
             };
             next.open(self.protocol, out);
             self.left.extend(next.into_held());
+            if out.len() >= enough {
+                return ControlFlow::Continue(());
+            }
         }
     }
 }
@@ -315,10 +319,11 @@ mod tests {
             let (mut told, mut piece) = (Vec::new(), Vec::new());
             // Each piece but the last holds enough.
             for _ in 0..=whole.len() {
-                writing.write(enough, &mut piece);
-                let is_last = piece.len() < enough;
+                let written = writing.write(enough, &mut piece);
+                let is_enough = piece.len() >= enough;
+                proptest::prop_assert_eq!(is_enough, written.is_continue());
                 told.append(&mut piece);
-                if is_last {
+                if written.is_break() {
                     break;
                 }
             }
@@ -341,9 +346,10 @@ mod tests {
         let mut writing = Writing::new(reply, Protocol::Resp2);
         let mut out = Vec::new();
         for told in ["*2\r\n", "*2\r\n:1\r\n", "*2\r\n:1\r\n:2\r\n"] {
-            writing.write(told.len(), &mut out);
+            assert!(writing.write(told.len(), &mut out).is_continue());
             assert_eq!(out, told.as_bytes());
         }
+        assert!(writing.write(1, &mut out).is_break());
     }
 
     #[test]

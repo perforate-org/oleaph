@@ -1,6 +1,7 @@
 //! What a query computes of one row, and of a group of them.
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -291,6 +292,16 @@ pub(crate) struct Fold {
     pub filter: Option<Expr>,
     /// The keys that they go in the order of, where that matters.
     pub order: Vec<(Expr, Order)>,
+}
+
+/// Adds each place that `expr` reads or fills to `places`.
+pub(crate) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
+    if let Expr::Bound(slot) | Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
+        let _is_new = places.insert(*slot);
+    }
+    for child in expr.children() {
+        reads(child, places);
+    }
 }
 
 #[cfg(test)]
