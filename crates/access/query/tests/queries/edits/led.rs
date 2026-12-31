@@ -548,3 +548,67 @@ fn notices_are_only_of_a_space_that_one_operator_keeps() {
         assert!(unheard, "{refused:?}");
     });
 }
+
+#[test]
+fn whoever_sets_a_sequence_gets_no_number_that_a_node_took_before() {
+    SimRuntime::with_seed(790).block_on(async {
+        let cluster = cluster(790).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let ask = async |text: &str| {
+            let answer = queries.sql(HERE, text, &[]).await;
+            answer.unwrap_or_else(|why| panic!("{text}: {why}"))
+        };
+        let next = "INSERT INTO t (a) VALUES (1) RETURNING id";
+        let _made = ask("CREATE TABLE t (id SERIAL, a INT)").await;
+        for (change, wanted) in [
+            ("ALTER SEQUENCE t_id_seq RESTART WITH 40", 40),
+            (
+                "ALTER SEQUENCE t_id_seq INCREMENT BY 10 RESTART WITH 50",
+                50,
+            ),
+            ("SELECT setval('t_id_seq', 60, false)", 60),
+            ("SELECT setval('t_id_seq', 60)", 70),
+            ("TRUNCATE t RESTART IDENTITY", 1),
+        ] {
+            // The nodes take some ahead of who asks, which are there to be used then.
+            led.cluster.pause(Duration::from_millis(1100)).await;
+            for _ in 0..5 {
+                let _some = ask(next).await;
+            }
+            let _changed = ask(change).await;
+            let answer = ask(next).await;
+            assert_eq!(answer.rows(), [[Value::Int32(wanted)]], "{change}");
+        }
+    });
+}
+
+#[test]
+fn whoever_sets_a_sequence_gets_no_number_that_it_took_itself() {
+    SimRuntime::with_seed(794).block_on(async {
+        let cluster = cluster(794).await;
+        let led = Led::new(&cluster, Way::Clear);
+        let queries = Queries::new(&led);
+        let next = "INSERT INTO t (a) VALUES (1) RETURNING id";
+        for text in ["CREATE TABLE t (id SERIAL, a INT)", next] {
+            let _made = queries.sql(HERE, text, &[]).await.unwrap();
+        }
+        led.cluster.pause(Duration::from_millis(1100)).await;
+        // In a transaction it is not a node that takes them, but whoever asks.
+        let numbered = async || {
+            let mut within = queries.begin(HERE);
+            let mut rows = Vec::new();
+            for _ in 0..5 {
+                let answer = within.ask(Text::sql(next), &BTreeMap::new()).await;
+                rows.extend_from_slice(answer.unwrap().rows());
+            }
+            within.commit().await.unwrap();
+            rows
+        };
+        let _some = numbered().await;
+        let set = "SELECT setval('t_id_seq', 900, false)";
+        let _set = queries.sql(HERE, set, &[]).await.unwrap();
+        let wanted: Vec<_> = (900..905).map(|id| [Value::Int32(id)]).collect();
+        assert_eq!(numbered().await, wanted);
+    });
+}

@@ -107,7 +107,7 @@ fn a_graph_finds_its_pages_in_its_checkpoint() {
     let checkpoints = keys.checkpoints().unwrap();
 
     let mut graph = kept.clone();
-    checkpoints.rest(&mut graph).unwrap();
+    checkpoints.resting().rest(&mut graph).unwrap();
     assert_eq!(graph.resident(), kept.resident(), "they are in memory too");
     let swap = Arc::new(Swap::new(dir.path()).unwrap());
     // Those looked at of late stay the first time.
@@ -119,7 +119,7 @@ fn a_graph_finds_its_pages_in_its_checkpoint() {
     assert_eq!(graph, kept, "as they were");
 
     let mut graph = kept.clone();
-    checkpoints.rest_alone(&mut graph).unwrap();
+    checkpoints.resting().rest_alone(&mut graph).unwrap();
     assert!(graph.resident() < kept.resident(), "they left at once");
     assert_eq!(graph, kept, "as they were");
 }
@@ -174,6 +174,70 @@ fn keys_whose_checkpoint_names_no_graph_do_not_open() {
         ),
         "a graph checkpoint the space never held"
     );
+}
+
+/// A checkpoint of which a list was written, but the store never told: a crash
+/// finds it, or, once the next one is on its way, the one before; the keys
+/// and the graph of one checkpoint either way.
+#[test]
+fn keys_open_with_their_graph_when_a_checkpoint_was_given_up() {
+    let store = tempfile::tempdir().unwrap();
+    let dir = store.path();
+    let mut keys = Paged::open(dir).unwrap();
+    let graphs = [&[1][..], &[1, 2], &[1, 2, 3]].map(partitions);
+    checkpoint(&mut keys, b"first", &graphs[0], Crash::Never);
+    let reads = |meta: &[u8], graph: &Partitions| {
+        let after = tempfile::tempdir().unwrap();
+        copy(dir, after.path());
+        let mut keys = Paged::open(after.path()).unwrap();
+        assert_eq!(keys.checkpointed(), Some(meta));
+        assert_eq!(&keys.read_graph().unwrap().unwrap(), graph, "{meta:?}");
+    };
+    let mut checkpoints = keys.checkpoints().unwrap();
+    let mut written = |meta: &[u8], graph| {
+        let freezing = checkpoints.freeze(meta.to_vec(), graph).unwrap();
+        let written = freezing.unwrap().write().unwrap();
+        (checkpoints.naming(written).unwrap(), checkpoints.thaw())
+    };
+    let (naming, ()) = written(b"second", &graphs[1]);
+    reads(b"first", &graphs[0]);
+    let _named = naming.write().unwrap();
+    reads(b"second", &graphs[1]);
+    let (_naming, ()) = written(b"third", &graphs[2]);
+    reads(b"first", &graphs[0]);
+    checkpoint(&mut keys, b"third", &graphs[2], Crash::Never);
+    reads(b"third", &graphs[2]);
+}
+
+#[test]
+fn keys_and_their_graph_go_on_where_their_directory_was_moved() {
+    let root = tempfile::tempdir().unwrap();
+    let (from, to) = (root.path().join("from"), root.path().join("to"));
+    let mut keys = Paged::open(&from).unwrap();
+    checkpoint(&mut keys, b"there", &partitions(&[1]), Crash::Never);
+    std::fs::rename(&from, &to).unwrap();
+    keys.checkpoints().unwrap().moved(&from, &to);
+    let graph = partitions(&[1, 2]);
+    checkpoint(&mut keys, b"here", &graph, Crash::Never);
+    assert!(!from.exists(), "nothing is written where it was");
+    drop(keys);
+    let mut keys = Paged::open(&to).unwrap();
+    assert_eq!(keys.checkpointed(), Some(&b"here"[..]));
+    assert_eq!(keys.read_graph().unwrap().unwrap(), graph);
+}
+
+/// Copies the files of `dir`, and those of its directories, into `into`.
+fn copy(dir: &std::path::Path, into: &std::path::Path) {
+    std::fs::create_dir_all(into).unwrap();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let to = into.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            let _bytes = std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
 }
 
 /// How many files `dir` holds, its directories not counted.

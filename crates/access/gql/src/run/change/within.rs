@@ -6,13 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_graph::GlobalVertexId;
 
-use super::adapt::adapt_all;
+use super::adapt::{adapt_all, work_all};
 use super::refer::follow;
 use super::{Doomed, know};
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::table::Rows;
-use crate::catalog::table::alteration::Moving;
+use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::sequence::Sequence;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
@@ -39,6 +39,17 @@ pub(crate) async fn adapted<G: Graph>(
 ) -> Result<BTreeMap<Sequence, i64>, Broken<G::Error>> {
     let owners = owners(known, rows.carriers(), extent).await?;
     adapt_all(known, (catalog, rows), &owners).await
+}
+
+/// Has each row of the table of `rows` have in a column what `altered` says of what it has
+/// now, where it says anything. The table is still as it was.
+pub(crate) async fn worked<G: Graph>(
+    known: &mut Known<'_, G>,
+    (rows, altered): (Rows, &Alteration),
+    extent: Whereabouts,
+) -> Result<(), Broken<G::Error>> {
+    let owners = owners(known, rows.carriers(), extent).await?;
+    work_all(known, (rows, altered), &owners).await
 }
 
 /// Has index `id` of `carriers`, which the graph has not heard of, have its

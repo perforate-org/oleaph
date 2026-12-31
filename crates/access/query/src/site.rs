@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use oleaph_gql::{Carriers, Catalog, IndexId, Renaming, Rows, Sequence};
+use oleaph_gql::{Alteration, Carriers, Catalog, IndexId, Recounting, Renaming, Rows, Sequence};
 
 pub(crate) use self::live::Live;
 pub(crate) use self::within::{Own, Within};
@@ -40,6 +40,10 @@ pub(crate) enum Whole {
     Emptied(BTreeSet<Rows>),
     /// Has something be called otherwise, and what rows have lie where that says.
     Renamed(Renaming),
+    /// Has a sequence count otherwise, from where it came to on.
+    Recounted(Recounting),
+    /// Has rows have in a column what is said of what they have before it is altered.
+    Worked(Rows, Box<Alteration>),
 }
 
 /// A space, as its tables and indexes are changed.
