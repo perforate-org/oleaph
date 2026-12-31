@@ -6,9 +6,11 @@ them.
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from operator import index
-from typing import Any, override
+from typing import Any, Protocol, Self, override
 
+from ._shape import reader, said_fields
 from .errors import DecodeError
 
 
@@ -84,13 +86,21 @@ class Integer(Value[int]):
         return value
 
 
+def _to_json(value: Any, default: Callable[[Any], Any] | None = None) -> bytes:
+    said = json.dumps(
+        value,
+        ensure_ascii=False,
+        allow_nan=False,
+        separators=(",", ":"),
+        default=default,
+    )
+    return said.encode()
+
+
 class _Json(Value[Any]):
     @override
     def encode(self, value: Any) -> bytes:
-        said = json.dumps(
-            value, ensure_ascii=False, allow_nan=False, separators=(",", ":")
-        )
-        return said.encode()
+        return _to_json(value)
 
     @override
     def decode(self, data: bytes) -> Any:
@@ -98,6 +108,73 @@ class _Json(Value[Any]):
             return json.loads(data.decode(), parse_constant=_no_number)
         except ValueError as error:
             raise DecodeError("not JSON") from error
+
+
+class _Checked[T](Value[T]):
+    """JSON that is checked to be of a type."""
+
+    @abstractmethod
+    def say(self, value: T) -> bytes:
+        """``value`` as JSON, whether it is of the type or not."""
+
+    @override
+    def encode(self, value: T) -> bytes:
+        said = self.say(value)
+        try:
+            self.decode(said)
+        except DecodeError as error:
+            raise ValueError(f"it would not read back: {error}") from error
+        return said
+
+
+class _Shaped[T](_Checked[T]):
+    """A dataclass, or what is made of dataclasses, as JSON."""
+
+    def __init__(self, kind: type[T]) -> None:
+        self._read = reader(kind)
+
+    @override
+    def say(self, value: T) -> bytes:
+        return _to_json(value, said_fields)
+
+    @override
+    def decode(self, data: bytes) -> T:
+        return self._read(json_.decode(data))
+
+
+class Model(Protocol):
+    """What Pydantic's models are, which this package does not need for them."""
+
+    @classmethod
+    def model_validate_json(cls, json_data: bytes) -> Self: ...
+
+    def model_dump_json(self, *, by_alias: bool) -> str: ...
+
+
+class _Modelled[M: Model](_Checked[M]):
+    """One of Pydantic's models as JSON."""
+
+    def __init__(self, model: type[M]) -> None:
+        self._model = model
+
+    @override
+    def say(self, value: M) -> bytes:
+        return value.model_dump_json(by_alias=True).encode()
+
+    @override
+    def decode(self, data: bytes) -> M:
+        try:
+            return self._model.model_validate_json(data)
+        except ValueError as error:
+            # What it says holds the value, which may be secret.
+            raise DecodeError(f"not a {self._model.__name__}") from error
+
+
+def json_of(kind: Any) -> Value[Any]:
+    """JSON that is checked to be a ``kind``."""
+    if hasattr(kind, "model_validate_json"):
+        return _Modelled(kind)
+    return _Shaped(kind)
 
 
 def _no_number(said: str) -> None:

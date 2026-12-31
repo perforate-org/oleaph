@@ -75,7 +75,8 @@ Not guaranteed:
 - **Real-time order.** A transaction that starts after another one committed may read a version
   from before it (that would be strict serializability).
 - **What an aborted transaction read.** Across shards, reads come from different versions and may
-  not fit together. The transaction then aborts when it tries to commit.
+  not fit together. The transaction then aborts when it tries to commit. `transact` of the
+  TypeScript and Python clients runs its function again, also when it failed over such values.
 - **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` space is only
   safe if the `cft` operator is honest.
 

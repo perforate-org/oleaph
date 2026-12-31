@@ -73,7 +73,7 @@ ael.Component("allowance") {
 
 ael.Component("idle") {
     title = "What a thread does before it waits"
-    statement = "Has a thread let go of memory that others freed in the pages the allocator gave it, before it waits for more to do."
+    statement = "Has a thread let go of memory that others freed in the pages the allocator gave it, before it waits for more to do, once the program says how."
 }
 
 ael.Component("cow") {

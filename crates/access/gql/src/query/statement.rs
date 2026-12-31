@@ -17,6 +17,7 @@ use oleaph_graph::GlobalVertexId;
 pub use self::frame::Misread;
 use crate::catalog::name::Name;
 use crate::catalog::permit::sub_graph::SubGraph;
+use crate::parsed::Parsed;
 use crate::parsed::text::Text;
 use crate::query::answer::Answer;
 
@@ -250,6 +251,12 @@ impl Statement {
     /// [`Misread`] when it asks for none.
     pub fn decode(frame: &[u8]) -> Result<Self, Misread> {
         frame::decode(frame)
+    }
+
+    /// Whether it changes nothing: no node, no edge and no name.
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
+        Parsed::of(&self.text).is_ok_and(|parsed| !parsed.is_edit())
     }
 
     /// Its text and its parameters, as one query of a transaction of several,
@@ -533,6 +540,13 @@ mod tests {
     use crate::catalog::name::Name;
     use crate::plan::column::ResultColumn;
     use crate::query::answer::Answer;
+
+    #[test]
+    fn a_statement_says_whether_it_only_reads() {
+        let node = GlobalVertexId::from_bits(1).unwrap();
+        assert!(Statement::nodes(&[node]).only_reads(), "a read");
+        assert!(!Statement::remove_node(node).only_reads(), "a change");
+    }
 
     #[test]
     fn a_statement_says_whether_it_missed_a_node() {
