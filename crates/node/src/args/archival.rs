@@ -172,7 +172,11 @@ impl Site {
 
 /// The files of the place called `name`, which `text` says where it is, not
 /// sealed, reached with what is in the file `keys` unless it is a directory.
-pub(super) fn files(name: PlaceName, text: &str, keys: Option<&Path>) -> io::Result<Files> {
+pub(in crate::args) fn files(
+    name: PlaceName,
+    text: &str,
+    keys: Option<&Path>,
+) -> io::Result<Files> {
     match (Site::of(text), keys) {
         (Some(Site::Directory(dir)), None) => Ok(Files::new(
             name,
@@ -203,7 +207,7 @@ pub(super) fn files(name: PlaceName, text: &str, keys: Option<&Path>) -> io::Res
 }
 
 /// What the file `path` says that opens a place.
-fn access<T: FromStr<Err: fmt::Display>>(path: &Path) -> io::Result<T> {
+pub(in crate::args) fn access<T: FromStr<Err: fmt::Display>>(path: &Path) -> io::Result<T> {
     let unread =
         |error: String| io::Error::other(format!("access key {}: {error}", path.display()));
     let text = fs::read_to_string(path).map_err(|error| unread(error.to_string()))?;

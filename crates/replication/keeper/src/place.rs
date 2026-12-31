@@ -91,6 +91,21 @@ impl Files {
         aside(move || vault.paid()).await?
     }
 
+    /// Puts `bytes` as `name` in `folder`, as they are, once everyone finds
+    /// them there: a file that is of no copy.
+    ///
+    /// # Errors
+    ///
+    /// When the place does not take it, or it is not there as it was put.
+    pub async fn leave(&self, folder: String, name: String, bytes: Vec<u8>) -> io::Result<()> {
+        let files = self.clone();
+        aside(move || {
+            files.put(&folder, &name, &bytes)?;
+            files.settle()
+        })
+        .await?
+    }
+
     /// The file `sheet` in `folder`, that of a copy, as it lies there: `None`
     /// unless it is there and whole.
     pub(crate) fn whole(&self, folder: &str, sheet: &Sheet) -> io::Result<Option<Vec<u8>>> {
