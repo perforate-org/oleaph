@@ -338,7 +338,6 @@ impl From<io::Error> for Failure {
 mod tests {
     use oleaph_client::{Error as ClientError, Mismatch, Unheard};
     use oleaph_codec::DecodeError;
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_data::{Key as _, PropertyId};
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
@@ -548,12 +547,8 @@ mod tests {
     }
 
     fn mismatched(why: Mismatch) -> JoinError {
-        let (node, peer) = oleaph_join::peer(&format!(
-            "3=127.0.0.1:7001,{}",
-            NodeSecret::from_seed([1; 32]).public_key(KeyPurpose::Transport)
-        ))
-        .unwrap();
-        Unheard::Mismatched { node, peer, why }.into()
+        let addr = "127.0.0.1:7001".parse().unwrap();
+        Unheard::Mismatched { addr, why }.into()
     }
 
     //= docs/install.md#which-versions-go-together
@@ -561,7 +556,7 @@ mod tests {
     #[test]
     fn a_node_that_a_client_cannot_talk_to_is_named() {
         let said = Failure::from(mismatched(Mismatch::Stranger)).message;
-        let expected = "node 3 at 127.0.0.1:7001 does not let this client's key in";
+        let expected = "the node at 127.0.0.1:7001 does not let this client's key in";
         assert_eq!(said, expected);
     }
 

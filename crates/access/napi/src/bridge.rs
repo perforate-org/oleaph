@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use napi::bindgen_prelude::{Buffer, BufferSlice, Function, PromiseRaw, ToNapiValue};
 use napi::{Env, JsError};
 use napi_derive::napi;
-use oleaph_driver::Failure;
+use oleaph_driver::{Failure, GivenKey};
 
 use crate::answers::Answers;
 
@@ -45,29 +45,49 @@ fn promise<T: Send + 'static, V: ToNapiValue>(
     )
 }
 
-/// Joins a cluster, whose calls hand their answers to `take`.
+/// Joins the cluster at `url`, whose calls hand their answers to `take`.
 ///
-/// It is joined as the client whose secret is in `key_dir`, asking `peers`,
-/// each `<id>=<addr>,<key>`, first, and believing the charters in the files
-/// `charters`.
+/// It is joined as the client that holds `key`, or the secret in `key_dir`,
+/// believing the charters in the files `charters`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
-    key_dir: String,
-    peers: Vec<String>,
+    url: Option<String>,
+    key: Option<String>,
+    key_dir: Option<String>,
     charters: Vec<String>,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
+    let key = GivenKey::new(key, key_dir.map(PathBuf::from));
     let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(key_dir.into(), peers, charters);
+    let work = oleaph_driver::Cluster::join(url, key, charters);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
-/// The public key a node lets the client whose secret is in `key_dir` in by.
+/// The public key a node lets the client that holds `key`, or the secret in
+/// `key_dir`, in by.
 #[napi]
-pub fn client_key(env: Env, key_dir: String) -> napi::Result<String> {
-    oleaph_driver::client_key(key_dir.as_ref()).map_err(|failure| thrown(&failure, env))
+pub fn public_key(env: Env, key: Option<String>, key_dir: Option<String>) -> napi::Result<String> {
+    let key = GivenKey::new(key, key_dir.map(PathBuf::from));
+    key.public().map_err(|failure| thrown(&failure, env))
+}
+
+/// A key of a client, and its public half.
+#[napi(object, object_from_js = false)]
+#[derive(Debug)]
+pub struct NewKey {
+    /// What the client goes by: a secret.
+    pub key: String,
+    /// What a node lets it in by.
+    pub public_key: String,
+}
+
+/// A new key of a client.
+#[napi]
+pub fn new_key(env: Env) -> napi::Result<NewKey> {
+    let (key, public_key) = oleaph_driver::new_key().map_err(|failure| thrown(&failure, env))?;
+    Ok(NewKey { key, public_key })
 }
 
 /// A cluster joined.
@@ -80,12 +100,12 @@ pub struct Cluster {
 
 #[napi]
 impl Cluster {
-    /// The space named `name`.
+    /// The space named `name`, or else the one the URL names.
     #[napi]
     pub fn space<'env>(
         &self,
         env: &'env Env,
-        name: String,
+        name: Option<String>,
     ) -> napi::Result<PromiseRaw<'env, Space>> {
         let answers = self.answers.clone();
         promise(env, self.joined.space(name), |here| Space { here, answers })

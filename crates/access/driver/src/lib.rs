@@ -24,7 +24,7 @@ mod frame;
 mod link;
 mod space;
 
-pub use cluster::{Cluster, client_key};
+pub use cluster::{Cluster, GivenKey, new_key};
 pub use failure::Failure;
 pub use frame::{Answer, put_answer};
 pub use space::{Look, Snapshot, Space};

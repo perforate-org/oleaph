@@ -14,28 +14,31 @@ lose.
 
 You need Node 22.18 or later, and a node of Oleaph DB of the same version as
 this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
-says where from. With `oleaph` on your `PATH`, give the node a key, and your program another:
+says where from. With `oleaph` on your `PATH`, make your program a key, and start a node that lets it in:
 
 ```sh
 npm install @oleaph/client
-NODE=$(oleaph key data/node)
 CLIENT=$(oleaph key data/client)
-echo "1=127.0.0.1:7001,$NODE" > data/peer  # what to connect to
 oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
 ```
 
-Once it says `ready`, run this in the same directory, as `hello.mjs`:
+Once it says `ready at oleaph://…`, open another terminal in the same directory. That URL is what a
+program connects to, and `--secret` prints the key it goes by:
+
+```sh
+export OLEAPH_URL=$(oleaph key data/node --url 127.0.0.1:7001)  # the same URL
+export OLEAPH_KEY=$(oleaph key data/client --secret)
+```
+
+Then run this, as `hello.mjs`:
 
 ```js
-import { readFileSync } from "node:fs";
-
 import { connect, defineMap, t } from "@oleaph/client";
 
 const greetings = defineMap("greetings", t.text, t.text);
 
-const peer = readFileSync("data/peer", "utf8").trim();
-const cluster = await connect({ keyDir: "data/client", peers: [peer] });
-const db = await cluster.space("default");
+const cluster = await connect();
+const db = await cluster.space();
 await db.put(greetings, "en", "Hello");
 console.log(await db.get(greetings, "en")); // Hello
 cluster.close();
@@ -53,8 +56,8 @@ type User = { name: string; visits: number };
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 
-const cluster = await connect({ keyDir: "client", peers: ["1=10.0.0.1:7000,<key>"] });
-const db = await cluster.space("default");
+const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
+const db = await cluster.space();
 
 await db.put(users, "alice", { name: "Alice", visits: 0 });
 await db.get(users, "alice"); // { name: "Alice", visits: 0 }, or undefined
@@ -188,15 +191,25 @@ const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
 
 ## Good to know
 
-- `keyDir` keeps the client's secret key, made when there is none.
-  `clientKey(keyDir)` is the public key a node lets it in by
-  (`oleaph run --client <key>`).
+- Without a URL, `connect` takes the one in the environment variable
+  `OLEAPH_URL`, and without a key the one in `OLEAPH_KEY`. The URL holds nothing
+  secret; the key is one.
+- The URL is `oleaph://<id>@<host>:<port>`, where `<id>` is of the node's own
+  key, so that no other machine can answer in its place. More nodes may follow,
+  each after a comma, and are asked too: any one that is up is enough. A space
+  may end it, as in `…:7000/games`, which `cluster.space()` is then.
+- `generateKey()` makes a client's `key`, and the `publicKey` that a node lets it
+  in by (`oleaph run --client <key>`). With `keyDir` in place of `key`, the
+  client keeps its key in that directory, made when there is none;
+  `publicKey({ keyDir })` is its public half.
   A node that was not given it turns the client away, and `connect` fails with
   `"unauthenticated"`.
 - A client talks to nodes of the same release: the first two numbers of the
   version are the same, and so is all of a trial version such as
   `0.1.0-alpha.1`. With others, `connect` fails with `"incompatible-release"`.
-- `charters` names the charter files of Byzantine fault tolerant spaces.
+- `charters` names the charter files of Byzantine fault tolerant spaces. The
+  client follows their committees as they change. Only one with a `keyDir`
+  remembers that between runs; others start from the charter each time.
 - A call that fails rejects with an `OleaphError`, whose `code` says what kind
   of failure it was.
 - `range` reads a whole range at once; `scan` reads it a page at a time.

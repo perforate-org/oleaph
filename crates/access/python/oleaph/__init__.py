@@ -7,7 +7,15 @@ It reads and writes in as few round trips as each operation allows. See
 from . import errors, nodes, t, temporal
 from ._json import Json
 from .batch import Batch
-from .client import DELETE, Cluster, Space, client_key, connect
+from .client import (
+    DELETE,
+    Cluster,
+    GeneratedKey,
+    Space,
+    connect,
+    generate_key,
+    public_key,
+)
 from .errors import DecodeError, OleaphError
 from .graph import Direction, Graph, Snapshot, Step, SubGraph
 from .maps import Bounds, Map, RangeOptions
@@ -22,6 +30,7 @@ __all__ = [
     "DecodeError",
     "Direction",
     "Edge",
+    "GeneratedKey",
     "Graph",
     "Json",
     "Map",
@@ -35,10 +44,11 @@ __all__ = [
     "Space",
     "Step",
     "SubGraph",
-    "client_key",
     "connect",
     "errors",
+    "generate_key",
     "nodes",
+    "public_key",
     "t",
     "temporal",
 ]

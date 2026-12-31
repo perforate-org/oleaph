@@ -14,41 +14,51 @@ use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::{IntoPyObjectExt as _, intern};
 
+use oleaph_driver::GivenKey;
+
 use crate::answers::{Answers, raised};
 
 /// A future of the event loop.
 type Future<'py> = PyResult<Bound<'py, PyAny>>;
 
-/// Joins a cluster, whose calls are awaited on the event loop that runs now.
+/// Joins the cluster at `url`.
 ///
-/// It is joined as the client whose secret is in `key_dir`, asking `peers`, each
-/// `<id>=<addr>,<key>`, first, and believing the charters in the files
-/// `charters`.
+/// It is joined as the client that holds `key`, or the secret in `key_dir`,
+/// believing the charters in the files `charters`.
 #[pyfunction]
 pub fn connect(
     py: Python<'_>,
-    key_dir: PathBuf,
-    peers: Vec<String>,
+    url: Option<String>,
+    key: Option<String>,
+    key_dir: Option<PathBuf>,
     charters: Vec<PathBuf>,
 ) -> Future<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let work = oleaph_driver::Cluster::join(key_dir, peers, charters);
+    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
         Cluster { joined, answers }.into_py_any(py)
     })
 }
 
-/// The public key a node lets the client whose secret is in `key_dir` in by.
+/// The public key a node lets the client that holds `key`, or the secret in
+/// `key_dir`, in by.
 #[pyfunction]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "PyO3 hands a path over by value"
-)]
-pub fn client_key(py: Python<'_>, key_dir: PathBuf) -> PyResult<String> {
-    oleaph_driver::client_key(&key_dir).map_err(|failure| raised(py, &failure))
+pub fn public_key(
+    py: Python<'_>,
+    key: Option<String>,
+    key_dir: Option<PathBuf>,
+) -> PyResult<String> {
+    let key = GivenKey::new(key, key_dir);
+    key.public().map_err(|failure| raised(py, &failure))
+}
+
+/// A new key of a client, and its public half.
+#[pyfunction]
+pub fn new_key(py: Python<'_>) -> PyResult<(String, String)> {
+    oleaph_driver::new_key().map_err(|failure| raised(py, &failure))
 }
 
 /// A cluster joined.
@@ -61,8 +71,9 @@ pub struct Cluster {
 
 #[pymethods]
 impl Cluster {
-    /// The space named `name`.
-    pub fn space<'py>(&self, py: Python<'py>, name: String) -> Future<'py> {
+    /// The space named `name`, or else the one the URL names.
+    #[pyo3(signature = (name))]
+    pub fn space<'py>(&self, py: Python<'py>, name: Option<String>) -> Future<'py> {
         let answers = self.answers.clone();
         let work = self.joined.space(name);
         self.answers

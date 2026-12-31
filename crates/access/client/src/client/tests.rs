@@ -755,13 +755,36 @@ fn a_client_tells_why_no_node_answered() {
         (3, Node::Turns(Mismatch::Release)),
     ];
     let mismatched = Unheard::Mismatched {
-        node: NodeId::new(2),
-        peer: peers(&[2])[&NodeId::new(2)].clone(),
+        addr: peers(&[2])[&NodeId::new(2)].addr(),
         why: Mismatch::Stranger,
     };
     assert_eq!(learned(&turned, &[1, 2, 3]), Err(mismatched), "the first");
     let another = [(1, Node::Turns(Mismatch::Release)), (2, Node::Leads)];
     assert_eq!(learned(&another, &[1, 2]), Ok(()), "another answers");
+}
+
+#[test]
+fn a_client_tells_what_bars_it() {
+    let barred = |behaviour: &[(u8, Node)], entry: &[u8]| {
+        let client = client(Nodes::new(behaviour, registry(&halves())), entry);
+        client.barred().now_or_never().unwrap()
+    };
+    let turns = || (1, Node::Turns(Mismatch::Stranger));
+    let mismatched = Unheard::Mismatched {
+        addr: peers(&[1])[&NodeId::new(1)].addr(),
+        why: Mismatch::Stranger,
+    };
+    assert_eq!(
+        barred(&[turns()], &[1]),
+        Some(mismatched),
+        "it is a stranger"
+    );
+    assert_eq!(barred(&[(1, Node::Down)], &[1]), None, "nobody is there");
+    assert_eq!(
+        barred(&[turns(), (2, Node::Leads)], &[1, 2]),
+        None,
+        "one talks"
+    );
 }
 
 #[test]

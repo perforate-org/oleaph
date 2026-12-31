@@ -53,13 +53,16 @@ export type {
 } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";
 export {
-  clientKey,
   Cluster,
   connect,
   type ConnectOptions,
   DELETE,
   type Deletion,
+  type GeneratedKey,
+  generateKey,
+  type KeyOptions,
   type Kept,
+  publicKey,
   Space,
 } from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";

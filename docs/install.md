@@ -55,19 +55,25 @@ before.
 
 A program that uses the [TypeScript](../crates/access/napi/README.md) or the
 [Python](../crates/access/python/README.md) client proves who it is with a key. The node has to be
-told that key, and the program that of the node:
+told that key, and the program the node's URL:
 
 ```sh
-NODE=$(oleaph key data/node)      # makes the node's key, and prints the public half
-CLIENT=$(oleaph key data/client)  # the program's
-echo "1=127.0.0.1:7001,$NODE" > data/peer
+CLIENT=$(oleaph key data/client)  # makes the program's key, and prints the public half
 oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
 ```
 
-The node is up once it says `ready`, and stops when you type `quit`. To start it again, leave out
-`--found`, which makes a new cluster. Give the program `data/client` as its key directory, and the
-line in `data/peer`, whose keys are long, as its peer. The clients' pages start with such a
-program.
+The node is up once it says `ready at oleaph://…`, and stops when you type `quit`. To start it
+again, leave out `--found`, which makes a new cluster. Give the program that URL and its key in the
+environment, from another terminal:
+
+```sh
+export OLEAPH_URL=$(oleaph key data/node --url 127.0.0.1:7001)  # the URL that the node said
+export OLEAPH_KEY=$(oleaph key data/client --secret)            # a secret: keep it as one
+```
+
+The clients' pages start with such a program. For a node on another machine, name the host in
+`--url` as the program finds it, as in `db.example:7001`. The id in the URL is of the node's key,
+so no other machine can answer in its place.
 
 Then [run three nodes](cluster.md), which go on when one stops.
 

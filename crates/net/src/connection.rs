@@ -19,11 +19,13 @@ pub(crate) mod losses;
 
 use std::collections::BTreeMap;
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::{Mismatch, Reach, Reply, Request};
 use oleaph_codec::put_bytes;
+use oleaph_crypto::Principal;
 use oleaph_meta::{Answer, Ask, Call};
 use oleaph_raft::{Connection, Failure, Message, NodeId, Peer, Response, Said, Transport};
 use oleaph_shard::ShardId;
@@ -35,7 +37,7 @@ use tokio::time::{Instant, timeout};
 
 use crate::frame::{self, MAX_MESSAGE};
 use crate::steer::{Steer, Steered};
-use crate::tls::Identity;
+use crate::tls::{Identity, peer_key};
 
 /// What a stream carries, as its first byte says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,8 +431,32 @@ impl Quic {
         }
     }
 
+    /// The node at `addr` whose key `principal` is the hash of, with that
+    /// key, which the node shows as it shakes hands.
+    ///
+    /// # Errors
+    ///
+    /// When none answers there in time, or a [`Mismatch`] when one does that
+    /// holds another key or does not talk to this client.
+    pub async fn seek(&self, addr: SocketAddr, principal: Principal) -> io::Result<Peer> {
+        let config = self.configured(self.identity.seeking(principal))?;
+        let connecting = self.endpoint.connect_with(config, addr, SERVER_NAME);
+        let connecting = connecting.map_err(io::Error::other)?;
+        let connection = timeout(DIAL_TIMEOUT, connecting).await?.map_err(lost)?;
+        peer_key(&connection)
+            .map(|key| Peer::new(addr, key))
+            .ok_or_else(|| io::Error::other("the node showed no key"))
+    }
+
     fn client_config(&self, peer: &Peer) -> io::Result<quinn::ClientConfig> {
-        let tls = self.identity.client(peer.key()).map_err(io::Error::other)?;
+        self.configured(self.identity.client(peer.key()))
+    }
+
+    fn configured(
+        &self,
+        tls: Result<rustls::ClientConfig, rustls::Error>,
+    ) -> io::Result<quinn::ClientConfig> {
+        let tls = tls.map_err(io::Error::other)?;
         let quic = QuicClientConfig::try_from(tls).map_err(io::Error::other)?;
         let mut config = quinn::ClientConfig::new(Arc::new(quic));
         let _configured = config.transport_config(Arc::clone(&self.transport));

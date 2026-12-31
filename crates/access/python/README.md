@@ -14,21 +14,26 @@ lose.
 
 You need Python 3.12 or later, and a node of Oleaph DB of the same version as
 this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
-says where from. With `oleaph` on your `PATH`, give the node a key, and your program another:
+says where from. With `oleaph` on your `PATH`, make your program a key, and start a node that lets it in:
 
 ```sh
 pip install oleaph
-NODE=$(oleaph key data/node)
 CLIENT=$(oleaph key data/client)
-echo "1=127.0.0.1:7001,$NODE" > data/peer  # what to connect to
 oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
 ```
 
-Once it says `ready`, run this in the same directory:
+Once it says `ready at oleaph://…`, open another terminal in the same directory. That URL is what a
+program connects to, and `--secret` prints the key it goes by:
+
+```sh
+export OLEAPH_URL=$(oleaph key data/node --url 127.0.0.1:7001)  # the same URL
+export OLEAPH_KEY=$(oleaph key data/client --secret)
+```
+
+Then run this:
 
 ```python
 import asyncio
-from pathlib import Path
 
 import oleaph
 from oleaph import Map, t
@@ -37,9 +42,8 @@ greetings = Map("greetings", t.text, t.text)
 
 
 async def main() -> None:
-    peer = Path("data/peer").read_text().strip()
-    async with oleaph.connect(key_dir="data/client", peers=[peer]) as cluster:
-        db = await cluster.space("default")
+    async with oleaph.connect() as cluster:
+        db = await cluster.space()
         await db.put(greetings, "en", "Hello")
         print(await db.get(greetings, "en"))  # Hello
 
@@ -62,9 +66,8 @@ scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 
 
 async def main() -> None:
-    peers = ["1=10.0.0.1:7000,<key>"]
-    async with oleaph.connect(key_dir="client", peers=peers) as cluster:
-        db = await cluster.space("default")
+    async with oleaph.connect("oleaph://<id>@db.example:7000", key=key) as cluster:
+        db = await cluster.space()
 
         await db.put(users, "alice", {"name": "Alice", "visits": 0})
         await db.get(users, "alice")  # {"name": "Alice", "visits": 0}, or None
@@ -186,15 +189,25 @@ older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
   `u8` to `u128` and `i8` to `i128`, `json` for values, and `tuple`, `node_id`
   and `raw` for keys.
-- `key_dir` keeps the client's secret key, made when there is none.
-  `oleaph.client_key(key_dir)` is the public key a node lets it in by
-  (`oleaph run --client <key>`).
+- Without a URL, `connect` takes the one in the environment variable
+  `OLEAPH_URL`, and without a key the one in `OLEAPH_KEY`. The URL holds nothing
+  secret; the key is one.
+- The URL is `oleaph://<id>@<host>:<port>`, where `<id>` is of the node's own
+  key, so that no other machine can answer in its place. More nodes may follow,
+  each after a comma, and are asked too: any one that is up is enough. A space
+  may end it, as in `…:7000/games`, which `cluster.space()` is then.
+- `oleaph.generate_key()` makes a client's `key`, and the `public_key` that a node
+  lets it in by (`oleaph run --client <key>`). With `key_dir` in place of `key`,
+  the client keeps its key in that directory, made when there is none;
+  `oleaph.public_key(key_dir=...)` is its public half.
   A node that was not given it turns the client away, which raises an
   `errors.UnauthenticatedError`.
 - A client talks to nodes of the same release: the first two numbers of the
   version are the same, and so is all of a trial version such as
   `0.1.0-alpha.1`. Others raise an `errors.IncompatibleReleaseError`.
-- `charters` names the charter files of Byzantine fault tolerant spaces.
+- `charters` names the charter files of Byzantine fault tolerant spaces. The
+  client follows their committees as they change. Only one with a `key_dir`
+  remembers that between runs; others start from the charter each time.
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
   that says what kind of failure it was: `except
   errors.AlreadyExistsError`.

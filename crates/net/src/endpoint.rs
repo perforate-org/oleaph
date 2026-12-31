@@ -36,7 +36,7 @@ use crate::given::{
 use crate::publish::{self, Hearing, Plane};
 use crate::roster::{Caller, Members, Roster, Strangers};
 use crate::steer::{Founding, Steer, Steered, leading};
-use crate::tls::{Identity, presented_key};
+use crate::tls::{Identity, peer_key};
 use knocks::{Knock, Knocks};
 use socket::Cramped;
 
@@ -648,15 +648,6 @@ async fn heard(mut posting: Posting, mut recv: quinn::RecvStream, serving: Servi
             hearing.hear(from, plane, channel, message);
         }
     }
-}
-
-/// The transport key the peer of `connection` authenticated with.
-fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
-    let identity = connection.peer_identity()?;
-    let certificates = identity
-        .downcast::<Vec<rustls::pki_types::CertificateDer<'static>>>()
-        .ok()?;
-    presented_key(certificates.first()?)
 }
 
 /// Reads one request, handles it and writes the answer. A client may use

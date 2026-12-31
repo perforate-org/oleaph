@@ -593,6 +593,17 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.learn_from(self.peers()).await
     }
 
+    /// What keeps a node that this client knows of from talking to it, a
+    /// member of a committee it believes too: [`Unheard::Mismatched`], if one
+    /// is there and says so before any answers.
+    pub async fn barred(&self) -> Option<Unheard> {
+        let everyone = self.known.lock().everyone();
+        let asked = mapped((&self.reach, &self.time), everyone, CALL_TIMEOUT).await;
+        asked
+            .err()
+            .filter(|why| matches!(why, Unheard::Mismatched { .. }))
+    }
+
     /// As [`Client::try_learn`], asking the nodes again for some seconds
     /// while none answers, as those of a cluster that just started do not at
     /// once.

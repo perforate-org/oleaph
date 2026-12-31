@@ -21,7 +21,7 @@
 use std::fmt;
 use std::sync::Arc;
 
-use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, SigningKey, VerifyingKey};
+use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, Principal, SigningKey, VerifyingKey};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, ResolvesClientCert};
 use rustls::crypto::{CryptoProvider, verify_tls13_signature_with_raw_key};
@@ -128,8 +128,18 @@ impl Identity {
 
     /// The configuration for connecting to the replica that holds `expected`.
     pub(crate) fn client(&self, expected: &VerifyingKey) -> Result<rustls::ClientConfig, Error> {
+        self.reaching(Holder::Key(expected.to_spki()))
+    }
+
+    /// The configuration for connecting to the replica whose key
+    /// `principal` is the hash of.
+    pub(crate) fn seeking(&self, principal: Principal) -> Result<rustls::ClientConfig, Error> {
+        self.reaching(Holder::Principal(principal))
+    }
+
+    fn reaching(&self, holder: Holder) -> Result<rustls::ClientConfig, Error> {
         let verifier = Arc::new(Expected {
-            spki: expected.to_spki(),
+            holder,
             provider: Arc::clone(&self.provider),
         });
         let resolver: Arc<dyn ResolvesClientCert> = Arc::new(
@@ -148,6 +158,13 @@ impl Identity {
 /// The public key a peer presented in the handshake.
 pub(crate) fn presented_key(spki: &[u8]) -> Option<VerifyingKey> {
     VerifyingKey::from_spki(spki)
+}
+
+/// The transport key the peer of `connection` authenticated with.
+pub(crate) fn peer_key(connection: &quinn::Connection) -> Option<VerifyingKey> {
+    let identity = connection.peer_identity()?;
+    let certificates = identity.downcast::<Vec<CertificateDer<'static>>>().ok()?;
+    presented_key(certificates.first()?)
 }
 
 /// Checks the handshake signature of `spki` over `message`, which must be
@@ -170,16 +187,42 @@ fn verify_signature(
     )
 }
 
+/// What a client knows of the key that its server holds.
+enum Holder {
+    /// The key, as a DER `SubjectPublicKeyInfo`.
+    Key(Vec<u8>),
+    /// The hash of that, as a principal is.
+    Principal(Principal),
+}
+
+impl Holder {
+    fn holds(&self, spki: &[u8]) -> bool {
+        match self {
+            Self::Key(key) => key == spki,
+            Self::Principal(principal) => *principal == Principal::self_authenticating(spki),
+        }
+    }
+}
+
+impl fmt::Debug for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Key(spki) => f.debug_tuple("Key").field(&presented_key(spki)).finish(),
+            Self::Principal(principal) => principal.fmt(f),
+        }
+    }
+}
+
 /// Accepts the server that holds one expected key.
 struct Expected {
-    spki: Vec<u8>,
+    holder: Holder,
     provider: Arc<CryptoProvider>,
 }
 
 impl fmt::Debug for Expected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Expected")
-            .field("key", &presented_key(&self.spki))
+            .field("holder", &self.holder)
             .finish_non_exhaustive()
     }
 }
@@ -193,7 +236,7 @@ impl ServerCertVerifier for Expected {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        if end_entity.as_ref() == self.spki.as_slice() {
+        if self.holder.holds(end_entity) {
             Ok(ServerCertVerified::assertion())
         } else {
             Err(CertificateError::ApplicationVerificationFailure.into())
@@ -282,13 +325,13 @@ impl ClientCertVerifier for Trusted {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, SigningKey, VerifyingKey};
+    use oleaph_crypto::{Algorithm, KeyPurpose, NodeSecret, Principal, SigningKey, VerifyingKey};
     use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::ServerName;
     use rustls::server::AlwaysResolvesServerRawPublicKeys;
     use rustls::{ClientConnection, IoState, NamedGroup, ServerConnection, SignatureScheme};
 
-    use super::{ALPN, Expected, Identity, scheme, schemes};
+    use super::{ALPN, Expected, Holder, Identity, scheme, schemes};
 
     /// A server that holds `identity`'s key and asks clients for none.
     fn server(identity: &Identity) -> rustls::ServerConfig {
@@ -342,14 +385,15 @@ mod tests {
     /// A client with `provider` that expects `secret`'s server and
     /// presents no key of its own.
     fn client(provider: Arc<CryptoProvider>, secret: &NodeSecret) -> rustls::ClientConfig {
-        expecting(provider, &secret.public_key(KeyPurpose::Transport))
+        let key = secret.public_key(KeyPurpose::Transport);
+        expecting(provider, Holder::Key(key.to_spki()))
     }
 
-    /// A client with `provider` that expects the server holding `key` and
+    /// A client with `provider` that expects the server `holder` names and
     /// presents no key of its own.
-    fn expecting(provider: Arc<CryptoProvider>, key: &VerifyingKey) -> rustls::ClientConfig {
+    fn expecting(provider: Arc<CryptoProvider>, holder: Holder) -> rustls::ClientConfig {
         let verifier = Arc::new(Expected {
-            spki: key.to_spki(),
+            holder,
             provider: Arc::clone(&provider),
         });
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
@@ -382,7 +426,8 @@ mod tests {
     fn a_replica_with_an_ml_dsa_key_signs_its_handshakes_with_it() {
         let key = SigningKey::from_seed(Algorithm::MlDsa65, [5; 32]);
         let identity = Identity::holding(&key).unwrap();
-        let replica = expecting(Arc::clone(&identity.provider), &key.verifying_key());
+        let of = |key: &VerifyingKey| Holder::Key(key.to_spki());
+        let replica = expecting(Arc::clone(&identity.provider), of(&key.verifying_key()));
         let done = handshake(replica, server(&identity)).unwrap();
         assert_eq!(
             done.peer_certificates()
@@ -392,11 +437,24 @@ mod tests {
             "the server presented its ML-DSA key"
         );
         let other = SigningKey::from_seed(Algorithm::MlDsa65, [6; 32]).verifying_key();
-        let wrong = expecting(Arc::clone(&identity.provider), &other);
+        let wrong = expecting(Arc::clone(&identity.provider), of(&other));
         assert!(
             handshake(wrong, server(&identity)).is_err(),
             "another key is refused"
         );
+    }
+
+    #[test]
+    fn a_server_is_known_by_the_hash_of_its_key() {
+        let [own, other] = [5, 6].map(|seed| NodeSecret::from_seed([seed; 32]));
+        let identity = Identity::new(&own).unwrap();
+        let shaken = |secret: &NodeSecret| {
+            let principal = Principal::of(&secret.public_key(KeyPurpose::Transport));
+            let client = expecting(Arc::clone(&identity.provider), Holder::Principal(principal));
+            handshake(client, server(&identity))
+        };
+        assert!(shaken(&own).is_ok(), "its own");
+        assert!(shaken(&other).is_err(), "another's");
     }
 
     //= docs/architecture.md#consensus
@@ -419,12 +477,12 @@ mod tests {
     fn an_expectation_shows_the_key_it_expects() {
         let key = NodeSecret::from_seed([5; 32]).public_key(KeyPurpose::Transport);
         let expected = Expected {
-            spki: key.to_spki(),
+            holder: Holder::Key(key.to_spki()),
             provider: Arc::new(super::provider()),
         };
         assert_eq!(
             format!("{expected:?}"),
-            format!("Expected {{ key: Some(VerifyingKey({key})), .. }}"),
+            format!("Expected {{ holder: Key(Some(VerifyingKey({key}))), .. }}"),
             "debug"
         );
     }

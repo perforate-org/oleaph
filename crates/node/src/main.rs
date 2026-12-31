@@ -48,6 +48,8 @@ async fn asked() -> Result<Option<String>, String> {
 async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
     let shown = match invocation {
         Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
+        Invocation::Secret(dir) => oleaph_node::secret(&dir)?,
+        Invocation::Url(dir, at) => oleaph_node::url(&dir, at)?.to_string(),
         Invocation::Version => format!("oleaph {}", env!("CARGO_PKG_VERSION")),
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
         Invocation::Principal(dir, purpose) => oleaph_node::principal(&dir, purpose)?.to_string(),

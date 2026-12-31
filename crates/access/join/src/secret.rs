@@ -2,12 +2,15 @@
 //! the node's, `<dir>/node.secret`, and an operator's, in a file of its
 //! own that stays off the operator's nodes.
 
+use std::fmt;
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-use oleaph_crypto::{DualSecret, NodeSecret};
+use oleaph_crypto::{DualSecret, NodeSecret, from_hex, to_hex};
 use oleaph_wal::disk::create_dir_all;
+use zeroize::Zeroizing;
 
 const FILE: &str = "node.secret";
 
@@ -19,6 +22,70 @@ pub enum Origin {
     Loaded,
     /// Generated and written to the directory.
     Created,
+}
+
+/// What the text of a client's secret starts with, so that people, and the
+/// tools that look for secrets in what is about to be published, know it.
+const MARK: &str = "oleaph_sk_";
+
+/// A client's secret as text, for where a file is not at hand: `oleaph_sk_`,
+/// and 64 hex digits. `Debug` shows nothing of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SecretText(Zeroizing<[u8; 32]>);
+
+impl SecretText {
+    /// A new one.
+    ///
+    /// # Errors
+    ///
+    /// When the system has no randomness.
+    pub fn draw() -> io::Result<Self> {
+        drawn().map(Self)
+    }
+
+    /// The text to keep it as.
+    #[must_use]
+    pub fn reveal(&self) -> String {
+        format!("{MARK}{}", to_hex(self.0.as_slice()))
+    }
+
+    /// The secret.
+    #[must_use]
+    pub fn secret(&self) -> NodeSecret {
+        NodeSecret::from_seed(*self.0)
+    }
+}
+
+impl fmt::Debug for SecretText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretText").finish_non_exhaustive()
+    }
+}
+
+/// A text is no secret of a client's. It does not say which text: that may be
+/// most of a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the key of a client is `{MARK}` and 64 hex digits, as `oleaph key <dir> --secret` prints it"
+)]
+pub struct NoSecret;
+
+impl FromStr for SecretText {
+    type Err = NoSecret;
+
+    fn from_str(text: &str) -> Result<Self, NoSecret> {
+        let hex = text.trim().strip_prefix(MARK).ok_or(NoSecret)?;
+        let seed = from_hex(hex).map(Zeroizing::new).ok_or(NoSecret)?;
+        let seed = seed.as_slice().try_into().map_err(|_| NoSecret)?;
+        Ok(Self(Zeroizing::new(seed)))
+    }
+}
+
+/// 32 bytes at random.
+fn drawn() -> io::Result<Zeroizing<[u8; 32]>> {
+    let mut seed = Zeroizing::new([0_u8; 32]);
+    getrandom::fill(seed.as_mut_slice()).map_err(io::Error::other)?;
+    Ok(seed)
 }
 
 /// The file of a secret `S`.
@@ -47,6 +114,17 @@ impl SecretFile<NodeSecret> {
     pub fn load_or_create(&self) -> io::Result<(NodeSecret, Origin)> {
         self.path.parent().map_or(Ok(()), create_dir_all)?;
         self.load_or_draw()
+    }
+
+    /// The secret as text, created when there is none, as is the directory.
+    ///
+    /// # Errors
+    ///
+    /// As [`load_or_create`](Self::load_or_create).
+    pub fn text(&self) -> io::Result<SecretText> {
+        let (_, _origin) = self.load_or_create()?;
+        let seed = seed(&self.path, fs::read(&self.path)?)?;
+        Ok(SecretText(Zeroizing::new(seed)))
     }
 }
 
@@ -111,15 +189,14 @@ fn seed_at(dir: &Path, path: &Path) -> io::Result<([u8; 32], Origin)> {
     match fs::read(path) {
         Ok(bytes) => Ok((seed(path, bytes)?, Origin::Loaded)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let mut seed = [0_u8; 32];
-            getrandom::fill(&mut seed).map_err(io::Error::other)?;
+            let seed = drawn()?;
             let mut file = owner_only().open(path)?;
-            file.write_all(&seed)?;
+            file.write_all(seed.as_slice())?;
             file.sync_all()?;
             // The file's entry too: an owner that came back without it
             // would make itself a new identity.
             oleaph_wal::sync_dir(dir)?;
-            Ok((seed, Origin::Created))
+            Ok((*seed, Origin::Created))
         }
         Err(error) => Err(error),
     }
@@ -139,7 +216,33 @@ fn owner_only() -> fs::OpenOptions {
 
 #[cfg(test)]
 mod tests {
-    use super::{FILE, Origin, SecretFile};
+    use super::{FILE, NoSecret, Origin, SecretFile, SecretText};
+
+    #[test]
+    fn a_secret_as_text_is_the_one_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SecretFile::of_node(&dir.path().join("client"));
+        let text = file.text().unwrap();
+        assert_eq!(text.secret(), file.load().unwrap());
+        assert_eq!(text.reveal().parse(), Ok(text.clone()));
+        assert_eq!(format!(" {}\n", text.reveal()).parse(), Ok(text.clone()));
+        assert_eq!(format!("{text:?}"), "SecretText { .. }");
+        assert_ne!(SecretText::draw().unwrap(), SecretText::draw().unwrap());
+    }
+
+    #[test]
+    fn what_is_no_secret_is_not_repeated() {
+        let whole = SecretText::draw().unwrap().reveal();
+        let cut = whole.get(..whole.len() - 2).unwrap();
+        for wrong in ["", "oleaph_sk_", "oleaph_sk_xy", cut] {
+            assert_eq!(wrong.parse::<SecretText>(), Err(NoSecret), "{wrong}");
+        }
+        assert!(
+            NoSecret
+                .to_string()
+                .contains("`oleaph_sk_` and 64 hex digits")
+        );
+    }
 
     #[test]
     fn a_secret_is_created_once_and_then_loaded() {

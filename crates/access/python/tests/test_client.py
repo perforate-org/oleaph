@@ -1,5 +1,4 @@
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -9,13 +8,14 @@ from oleaph import (
     Cluster,
     Map,
     Space,
-    client_key,
     connect,
     errors,
+    generate_key,
+    public_key,
     t,
 )
 
-from .node import Node, opened, until
+from .node import Node, opened, secret_of, until
 
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 notes = Map("notes", t.text, t.text)
@@ -197,7 +197,6 @@ async def test_a_call_given_up_leaves_the_others_be(node: Node) -> None:
 
 
 async def test_what_cannot_be_reached_says_why(node: Node) -> None:
-    peers = [node.peer]
     async with node.connect() as cluster:
         with pytest.raises(errors.SpaceNotFoundError) as failure:
             await cluster.space("nowhere")
@@ -205,14 +204,24 @@ async def test_what_cannot_be_reached_says_why(node: Node) -> None:
         assert "nowhere" in str(failure.value)
         with pytest.raises(errors.InvalidArgumentError):
             await cluster.space("no name")
-    form = "`nobody` is not a peer: a peer is `<id>=<addr>,<key>`"
-    with pytest.raises(errors.InvalidArgumentError, match=form):
-        await connect(key_dir=node.client, peers=["nobody"])
-    with pytest.raises(errors.InvalidArgumentError, match="no peer was given"):
-        await connect(key_dir=node.client)
-    with pytest.raises(errors.InvalidArgumentError):
-        await connect(key_dir=node.client, peers=peers, charters=["/none"])
-    async with connect(key_dir=node.client, peers=peers) as cluster:
+    url, kept = node.url, node.client
+
+    def refused(why: str) -> pytest.RaisesExc[errors.InvalidArgumentError]:
+        return pytest.raises(errors.InvalidArgumentError, match=why)
+
+    with refused("^the URL of a cluster starts with `oleaph:"):
+        await connect("nobody", key_dir=kept)
+    with refused("^no URL was given: .* or set OLEAPH_URL$"):
+        await connect(key_dir=kept)
+    with refused("^the client has no key: .* or set OLEAPH_KEY$"):
+        await connect(url)
+    with refused("`oleaph_sk_`"):
+        await connect(url, key="mine")
+    with refused("/none"):
+        await connect(url, key_dir=kept, charters=["/none"])
+    # The charter names a node to start from.
+    (await connect(key_dir=kept, charters=[node.charter])).close()
+    async with connect(url, key_dir=kept) as cluster:
         # The node records the spaces of its charters soon after it starts.
         async def recorded() -> bool:
             try:
@@ -226,25 +235,45 @@ async def test_what_cannot_be_reached_says_why(node: Node) -> None:
         await until(recorded)
 
 
-async def test_a_node_that_does_not_go_by_the_keys_given_says_so(
-    node: Node, tmp_path: Path
-) -> None:
+async def test_a_node_that_does_not_go_by_the_keys_given_says_so(node: Node) -> None:
     turned = pytest.raises(
         errors.UnauthenticatedError,
-        match=r"^node 1 at .* does not let this client's key in$",
+        match=r"^the node at .* does not let this client's key in$",
     )
+    key = generate_key().key
     with turned:
-        await connect(key_dir=tmp_path, peers=[node.peer])
+        await connect(node.url, key=key)
     # A client that starts from a charter hears of it once it reads.
-    chartered = connect(key_dir=tmp_path, peers=[node.peer], charters=[node.charter])
-    async with chartered as cluster:
+    async with connect(key=key, charters=[node.charter]) as cluster:
         space = await cluster.space("ledger")
         with turned:
             await space.get(notes, "one")
-    address = node.peer.split(",")[0]
-    other = f"{address},{client_key(node.client)}"
+    address = node.url.split("@")[1]
     with pytest.raises(errors.UnauthenticatedError, match="another key"):
-        await connect(key_dir=node.client, peers=[other])
+        await connect(f"oleaph://2vxsx-fae@{address}", key_dir=node.client)
+
+
+async def test_a_program_goes_by_its_environment(
+    node: Node, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = secret_of(node.client)
+    assert public_key(key=key) == public_key(key_dir=node.client)
+    monkeypatch.setenv("OLEAPH_URL", f"{node.url}/ledger")
+    monkeypatch.setenv("OLEAPH_KEY", key)
+    assert public_key() == public_key(key=key)
+    async with connect(charters=[node.charter]) as cluster:
+        usual, other = await cluster.space(), await cluster.space("default")
+        await usual.put(notes, "environment", "the URL's space")
+        assert await other.get(notes, "environment") is None
+    async with opened(node, "ledger") as ledger:
+        assert await ledger.get(notes, "environment") == "the URL's space"
+
+
+def test_a_key_made_is_known_by_its_public_half() -> None:
+    made = generate_key()
+    assert made.key.startswith("oleaph_sk_")
+    assert public_key(key=made.key) == made.public_key
+    assert generate_key() != made
 
 
 async def test_a_cluster_left_ends_what_is_under_way_and_takes_no_more(

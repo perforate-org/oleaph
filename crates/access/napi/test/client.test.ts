@@ -1,23 +1,21 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { after, before, test } from "node:test";
 
 import {
   Batch,
-  clientKey,
   type Cluster,
   connect,
   defineMap,
   DELETE,
   type ErrorCode,
+  generateKey,
+  publicKey,
   type Space,
   OleaphError,
   t,
   wholeMap,
 } from "../ts/index.ts";
-import { Node } from "./node.ts";
+import { Node, secretOf } from "./node.ts";
 
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 const notes = defineMap("notes", t.text, t.text);
@@ -33,7 +31,7 @@ let ledger: Space;
 before(async () => {
   node = await Node.start();
   await node.ask("split m", "ok: s1");
-  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [plain, ledger] = await Promise.all([cluster.space(), cluster.space("ledger")]);
 });
 
@@ -208,17 +206,16 @@ test("a key may be written over as soon as the call is made", async () => {
 test("what cannot be reached says why", async () => {
   await assert.rejects(cluster.space("nowhere"), failing("space-not-found"));
   await assert.rejects(cluster.space("no name"), failing("invalid-argument"));
-  const { client: keyDir, peer } = node;
-  await assert.rejects(connect({ keyDir, peers: ["nobody"] }), {
-    code: "invalid-argument",
-    message: /^`nobody` is not a peer: a peer is `<id>=<addr>,<key>`/,
-  });
-  await assert.rejects(connect({ keyDir }), {
-    code: "invalid-argument",
-    message: /^no peer was given/,
-  });
-  await assert.rejects(connect({ keyDir, peers: [peer], charters: ["/none"] }), failing("invalid-argument"));
-  const brief = await connect({ keyDir, peers: [peer] });
+  const { client: keyDir, url, charter } = node;
+  const refused = (message: RegExp) => ({ code: "invalid-argument", message });
+  await assert.rejects(connect("nobody", { keyDir }), refused(/^the URL of a cluster starts with `oleaph:/));
+  await assert.rejects(connect(undefined, { keyDir }), refused(/^no URL was given: .* or set OLEAPH_URL$/));
+  await assert.rejects(connect(url), refused(/^the client has no key: .* or set OLEAPH_KEY$/));
+  await assert.rejects(connect(url, { key: "mine" }), refused(/`oleaph_sk_`/));
+  await assert.rejects(connect(url, { keyDir, charters: ["/none"] }), failing("invalid-argument"));
+  // The charter names a node to start from.
+  (await connect(undefined, { keyDir, charters: [charter] })).close();
+  const brief = await connect(url, { keyDir });
   // The node records the spaces of its charters soon after it starts.
   await node.until(async () => {
     const code = await brief.space("ledger").catch((error: OleaphError) => error.code);
@@ -234,24 +231,45 @@ test("what cannot be reached says why", async () => {
 });
 
 test("a node that does not go by the keys given is told from one that is not there", async () => {
-  const { client: keyDir, peer, charter } = node;
-  const stranger = mkdtempSync(join(tmpdir(), "oleaph-stranger-"));
+  const { client: keyDir, url, charter } = node;
+  const { key } = generateKey();
+  const turned = { code: "unauthenticated", message: /^the node at .* does not let this client's key in$/ };
+  await assert.rejects(connect(url, { key }), turned);
+  // A client that starts from a charter hears of it once it reads.
+  const chartered = await connect(undefined, { key, charters: [charter] });
+  const space = await chartered.space("ledger");
+  await assert.rejects(space.get(notes, "one"), turned);
+  chartered.close();
+  const [, address] = url.split("@");
+  await assert.rejects(connect(`oleaph://2vxsx-fae@${address}`, { keyDir }), failing("unauthenticated"));
+  await assert.rejects(connect(url.replace(/:\d+$/, ":1"), { keyDir }), failing("unavailable"));
+  // One node that is there is enough.
+  const [, id] = /^oleaph:\/\/(.*)@/.exec(url) ?? [];
+  const either = await connect(`${url.replace(/:\d+$/, ":1")},${id}@${address}`, { keyDir });
+  either.close();
+});
+
+test("a program goes by its environment", async () => {
+  const key = secretOf(node.client);
+  assert.equal(publicKey({ key }), publicKey({ keyDir: node.client }));
+  process.env["OLEAPH_URL"] = `${node.url}/ledger`;
+  process.env["OLEAPH_KEY"] = key;
   try {
-    const turned = { code: "unauthenticated", message: /^node 1 at .* does not let this client's key in$/ };
-    await assert.rejects(connect({ keyDir: stranger, peers: [peer] }), turned);
-    // A client that starts from a charter hears of it once it reads.
-    const chartered = await connect({ keyDir: stranger, peers: [peer], charters: [charter] });
-    const space = await chartered.space("ledger");
-    await assert.rejects(space.get(notes, "one"), turned);
-    chartered.close();
+    assert.equal(publicKey(), publicKey({ key }));
+    using joined = await connect(undefined, { charters: [node.charter] });
+    const [usual, other] = await Promise.all([joined.space(), joined.space("default")]);
+    await usual.put(notes, "environment", "the URL's space");
+    assert.equal(await ledger.get(notes, "environment"), "the URL's space");
+    assert.equal(await other.get(notes, "environment"), undefined);
   } finally {
-    rmSync(stranger, { recursive: true });
+    delete process.env["OLEAPH_URL"];
+    delete process.env["OLEAPH_KEY"];
   }
-  const [address] = peer.split(",");
-  const other = `${address},${clientKey(keyDir)}`;
-  await assert.rejects(connect({ keyDir, peers: [other] }), failing("unauthenticated"));
-  await assert.rejects(
-    connect({ keyDir, peers: [peer.replace(/:\d+,/, ":1,")] }),
-    failing("unavailable"),
-  );
+});
+
+test("a key made is known by its public half", () => {
+  const { key, publicKey: shown } = generateKey();
+  assert.match(key, /^oleaph_sk_[0-9a-f]{64}$/);
+  assert.equal(publicKey({ key }), shown);
+  assert.notEqual(generateKey().key, key);
 });

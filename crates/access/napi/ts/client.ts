@@ -25,38 +25,62 @@ const FORGOTTEN =
   "the function given to update returned nothing for a key that holds a value: " +
   "return the value to keep, or DELETE to delete the key";
 
+/** The key a client goes by. */
+export type KeyOptions = {
+  /** The client's secret key, as {@link generateKey} makes one. */
+  key?: string;
+  /** A directory to keep the secret key in instead, made when there is none. */
+  keyDir?: string;
+};
+
 /** How to join a cluster. */
-export type ConnectOptions = {
-  /**
-   * The directory the client keeps its secret key in, made when there is
-   * none: the nodes let it in by the public key {@link clientKey} gives.
-   */
-  keyDir: string;
-  /**
-   * The nodes it asks first where the shards are, each `<id>=<addr>,<key>`:
-   * one at least, unless it has a charter to start from.
-   */
-  peers?: readonly string[];
+export type ConnectOptions = KeyOptions & {
   /**
    * Files of the charters it believes, of Byzantine fault tolerant
-   * spaces or of the global registry that names them.
+   * spaces or of the global registry that names them. With one, the URL may
+   * be left out, for those spaces.
    */
   charters?: readonly string[];
 };
 
-/**
- * The public key of the client whose secret key is in `keyDir`, made when
- * there is none, for a node's `--client`.
- */
-export function clientKey(keyDir: string): string {
-  return returned(() => native.clientKey(keyDir));
+/** What {@link generateKey} returns. */
+export type GeneratedKey = {
+  /** What the client goes by: a secret, for `connect(url, { key })`. */
+  key: string;
+  /** What a node lets it in by, as `--client`. */
+  publicKey: string;
+};
+
+/** A new key for a client. */
+export function generateKey(): GeneratedKey {
+  const { key, publicKey } = returned(() => native.newKey());
+  return { key, publicKey };
 }
 
-/** Joins a cluster. */
-export async function connect(options: ConnectOptions): Promise<Cluster> {
-  const { keyDir, peers = [], charters = [] } = options;
+/**
+ * The public key that a node lets a client in by, as `--client`. The client is
+ * the one that {@link connect} joins as, given the same options.
+ */
+export function publicKey(options: KeyOptions = {}): string {
+  return returned(() => native.publicKey(options.key, options.keyDir));
+}
+
+/**
+ * Joins the cluster at `url`, which is what a node prints as it starts:
+ *
+ * ```ts
+ * using cluster = await connect("oleaph://…@127.0.0.1:7000", { key });
+ * ```
+ *
+ * More nodes may follow the first, each after a comma, and the space to use
+ * may follow them: `oleaph://<id>@<host>:<port>,<id>@<host>:<port>/<space>`.
+ * Without `url` it is the environment variable `OLEAPH_URL`, and without a key
+ * in `options` that is `OLEAPH_KEY`.
+ */
+export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
+  const { key, keyDir, charters = [] } = options;
   const calls = new Calls();
-  const joined = native.connect(keyDir, [...peers], [...charters], calls.take);
+  const joined = native.connect(url, key, keyDir, [...charters], calls.take);
   return new Cluster(await answered(joined), calls);
 }
 
@@ -74,8 +98,8 @@ export class Cluster implements Disposable {
     this.#calls = calls;
   }
 
-  /** The space named `name`. */
-  async space(name = "default"): Promise<Space> {
+  /** The space named `name`, or else the one that the URL names, or `default`. */
+  async space(name?: string): Promise<Space> {
     return new Space(await answered(this.#native.space(name)), this.#calls);
   }
 

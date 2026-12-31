@@ -13,7 +13,7 @@ from collections.abc import (
 from enum import Enum
 from inspect import isawaitable
 from os import PathLike, fspath
-from typing import Any, Final, Literal, Unpack, cast
+from typing import Any, Final, Literal, NamedTuple, Unpack, cast
 
 from . import _ask, _native
 from ._frame import LONG, Reader, sized
@@ -52,52 +52,78 @@ type _Changed[V] = V | Literal[Delete.DELETE] | None
 type _Path = str | PathLike[str]
 
 
-def client_key(key_dir: _Path) -> str:
-    """The public key of the client whose secret key is in ``key_dir``.
+class GeneratedKey(NamedTuple):
+    """What :func:`generate_key` returns."""
 
-    It is made when there is none. A node takes it as ``--client``.
+    key: str
+    """What the client goes by: a secret, for ``connect(url, key=...)``."""
+    public_key: str
+    """What a node lets it in by, as ``--client``."""
+
+
+def generate_key() -> GeneratedKey:
+    """A new key for a client."""
+    return GeneratedKey(*_native.new_key())
+
+
+def public_key(*, key: str | None = None, key_dir: _Path | None = None) -> str:
+    """The public key that a node lets a client in by, as ``--client``.
+
+    The client is the one that :func:`connect` joins as, given the same.
     """
-    return _native.client_key(fspath(key_dir))
+    return _native.public_key(key, _path(key_dir))
 
 
 def connect(
-    *, key_dir: _Path, peers: Iterable[str] = (), charters: Iterable[_Path] = ()
+    url: str | None = None,
+    *,
+    key: str | None = None,
+    key_dir: _Path | None = None,
+    charters: Iterable[_Path] = (),
 ) -> "Connecting":
     """Joins a cluster, and leaves it at the end of an ``async with``.
 
     ::
 
-        async with oleaph.connect(key_dir="client", peers=[...]) as cluster:
+        async with oleaph.connect("oleaph://...@127.0.0.1:7000", key=key) as cluster:
             db = await cluster.space()
 
     ``cluster = await oleaph.connect(...)`` joins one until its ``close``.
 
-    ``key_dir`` is where the client keeps its secret key, made when there is
-    none: the nodes let it in by the public key :func:`client_key` gives.
-    ``peers`` are the nodes it asks first where the shards are, each
-    ``<id>=<addr>,<key>``: one at least, unless there is a charter to start
-    from. ``charters`` are the files of the charters it
-    believes, of Byzantine fault tolerant spaces or of the global registry
-    that names them.
+    ``url`` is what a node prints as it starts,
+    ``oleaph://<id>@<host>:<port>/<space>``: more nodes may follow the first,
+    each after a comma, and the space may be left out. Without ``url`` it is
+    the environment variable ``OLEAPH_URL``.
+
+    ``key`` is the client's secret key, as :func:`generate_key` makes one.
+    ``key_dir`` is a directory to keep one in instead, made when there is none.
+    Without either it is the environment variable ``OLEAPH_KEY``.
+
+    ``charters`` are the files of the charters it believes, of Byzantine fault
+    tolerant spaces or of the global registry that names them. With one,
+    ``url`` may be left out, for those spaces.
     """
     files = [fspath(charter) for charter in charters]
-    return Connecting(fspath(key_dir), [*peers], files)
+    return Connecting(url, key, _path(key_dir), files)
+
+
+def _path(path: _Path | None) -> str | None:
+    return None if path is None else fspath(path)
 
 
 class Connecting:
     """What :func:`connect` returns: to await, or to enter."""
 
-    __slots__ = ("_charters", "_cluster", "_key_dir", "_peers")
+    __slots__ = ("_asked", "_cluster")
 
-    def __init__(self, key_dir: str, peers: list[str], charters: list[str]) -> None:
-        self._key_dir = key_dir
-        self._peers = peers
-        self._charters = charters
+    def __init__(
+        self, url: str | None, key: str | None, key_dir: str | None, charters: list[str]
+    ) -> None:
+        self._asked = (url, key, key_dir, charters)
         self._cluster: Cluster | None = None
 
     async def _join(self) -> "Cluster":
-        asked = _native.connect(self._key_dir, self._peers, self._charters)
-        return Cluster(await asked)
+        return Cluster(await _native.connect(*self._asked))
 
     def __await__(self) -> Generator[Any, Any, "Cluster"]:
         return self._join().__await__()
@@ -123,8 +149,11 @@ class Cluster:
     def __init__(self, native: _native.Cluster) -> None:
         self._inner = native
 
-    async def space(self, name: str = "default") -> "Space":
-        """The space named ``name``."""
+    async def space(self, name: str | None = None) -> "Space":
+        """The space named ``name``.
+
+        Without ``name`` it is the one that the URL names, or else ``default``.
+        """
         return Space(await self._inner.space(name))
 
     def close(self) -> None:
