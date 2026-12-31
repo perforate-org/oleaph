@@ -598,6 +598,22 @@ jobs:
           path: ${{ runner.temp }}/seen
           retention-days: 7
 
+  # A commit under a made-up address can show a stranger as a contributor.
+  authors:
+    name: authors of the commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Checked out is the merge of the pull request into its base.
+      - run: .github/authors.sh HEAD^1 HEAD^2 "$FROM"
+        env:
+          FROM: ${{ github.event.pull_request.head.repo.full_name == github.repository && 'own' || 'fork' }}
+
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
   # takes no pull request before they pass.
@@ -766,6 +782,7 @@ jobs:
     if: always()
     needs:
       - lint
+      - authors
       - test-build
       - test
       - js

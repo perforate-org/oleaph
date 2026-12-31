@@ -91,6 +91,12 @@ impl Dense {
         u32::try_from(leaves).unwrap_or(u32::MAX)
     }
 
+    /// The hash of each leaf, in order.
+    #[must_use]
+    pub fn leaves(&self) -> &[Digest] {
+        self.levels.first().map_or(&[], Vec::as_slice)
+    }
+
     /// The root: the count of leaves and the hash at the top.
     #[must_use]
     pub fn root(&self) -> Digest {

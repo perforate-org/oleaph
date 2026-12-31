@@ -12,6 +12,7 @@ use std::sync::Arc;
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
+use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
@@ -27,7 +28,7 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
-pub(crate) use self::haul::{Haul, Load, Owns, Placed, Spool, Spooled};
+pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
@@ -52,9 +53,9 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
+use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
@@ -220,7 +221,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::planted(&state, nothing, apps.all_came_to())?;
+        let tree = StateTree::planted((&state, Roots::default()), nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -376,10 +377,10 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
-        let ((state, receipts, imports, apps, terms, _annals, callers), kept, held) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
+            tree: StateTree::planted((&state, graph), (&receipts, &imports), apps.all_came_to())
                 .map_err(Fault::from)?,
             state,
             receipts,
@@ -769,13 +770,18 @@ impl Ledger {
             &self.callers,
         );
         let mut pieces = leading(own, start, self.kept)?;
-        for chunk in checkpoint::cut(&self.state) {
-            pieces.push(Piece::fresh(chunk?));
-        }
+        pieces.push(Piece::fresh(self.state.head()?));
         self.grow()?;
-        let snapshot = Snapshot::of(self.height, pieces, self.keeps()?)?;
+        let drawn = self.draw();
+        let snapshot = Snapshot::of(self.height, pieces, drawn, self.keeps()?)?;
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
+    }
+
+    /// Its graph as it is now, to be kept: its tree is up to date.
+    fn draw(&mut self) -> Drawn {
+        let graph = self.state.graph();
+        Drawn::of(graph, self.tree.printed(graph))
     }
 
     /// Its keys as they are now, to be kept.
@@ -889,8 +895,10 @@ impl Ledger {
             self.keeping_in != KeysIn::Memory || self.owes(mending.changed(), mending.waiting())
         };
         let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
+        let own = self.state.graph();
+        let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
-            decode(haul.framed(), keys).map_err(undecodable)?;
+            decode(haul.framed(), keys, graph).map_err(undecodable)?;
         let held = (&receipts, &imports);
         // The tree has the keys by now.
         let mut touched = Touched::default();
@@ -902,7 +910,8 @@ impl Ledger {
         for (id, content) in apps.all_came_to() {
             touched.taken(id, Some(content));
         }
-        tree.leap(touched, &shard, held).map_err(Fault::from)?;
+        tree.leap(touched, (&shard, roots), held)
+            .map_err(Fault::from)?;
         self.tree = tree;
         self.kept = kept;
         self.keeping = Some(state);
@@ -916,7 +925,8 @@ impl Ledger {
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        Snapshot::of(height, pieces, self.keeps()?)
+        let drawn = self.draw();
+        Snapshot::of(height, pieces, drawn, self.keeps()?)
     }
 
     /// The state it kept at its height, if a checkpoint fell there.
@@ -1042,12 +1052,19 @@ impl Ledger {
             &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
+        let graph = self.state.graph();
+        let list = Roots::of(graph).chunks(graph).into_iter();
+        let pages = list.map(|listed| {
+            let chunk = graph.chunk_from(listed.from()).unwrap();
+            (listed, Spooled::Here(chunk))
+        });
+        let pages = pages.collect();
         let leaves = super::states::leaves(&self.state);
         let keys =
             oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
         let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
         let all = Load::taken(leaves, &mut Spool::default());
-        Haul::new(framed, keys, all.into_iter().collect())
+        Haul::new((framed, pages), keys, all.into_iter().collect())
     }
 
     /// What the attested root says of the shard besides its keys and
