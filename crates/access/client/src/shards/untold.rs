@@ -103,7 +103,7 @@ impl Changed {
             | Call::Deliver(..)
             | Call::Grounded(..)
             | Call::Listed(..)
-            | Call::Mails(..)
+            | Call::Mails(_)
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Parcel { .. }

@@ -333,7 +333,7 @@ async fn hand(
     at: Option<Deadline>,
 ) -> Told {
     if sent.outcall().is_followed() {
-        let handler = Call::answering(&outcalled, sent);
+        let handler = Call::answering(&outcalled, &sent);
         if let Some(told) = handle(client, of, &handler, at).await.told() {
             return told;
         }

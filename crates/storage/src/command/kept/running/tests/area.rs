@@ -12,11 +12,13 @@ use crate::command::Command;
 use crate::command::body::{Access, Digest};
 use crate::command::call::Call;
 use crate::command::call::Caller;
-use crate::command::install::{Debut, Fuel, Install};
+use crate::command::install::{DaemonName, Debut, Fuel, Install};
 use crate::command::kept::area::Installed;
 use crate::command::kept::area::requests::Inquiry;
 use crate::command::kept::area::timers::Timer;
+use crate::command::kept::modules;
 use crate::command::kept::rewriting::Snag;
+use crate::command::outcall::daemon::{DaemonCall, DaemonTurn};
 use crate::command::outcall::message::{Delivery, MessageId};
 use crate::command::outcall::{
     Outcall, OutcallId, Outcalled, Recipient, Response, Sent, Unanswered,
@@ -28,7 +30,7 @@ use crate::command::txn::WriteBatch;
 use crate::group;
 use crate::outcome::{Abort, Interpreted, Outcome};
 use crate::span::{Prefix, SpaceId};
-use crate::state::{KvState, Noted};
+use crate::state::{KvState, Noted, fits_in_area};
 use crate::version::Version;
 
 /// Two areas side by side.
@@ -172,14 +174,6 @@ fn an_app_of_an_area_reaches_no_key_outside_its_own() {
     );
 }
 
-#[test]
-fn an_app_of_an_area_asks_for_nothing_the_shard_would_keep() {
-    let [area, _] = areas();
-    let mut state = having("mail b");
-    let asked = ask(&mut state, 2, of(&area));
-    assert_eq!(asked, Outcome::Aborted(Abort::Unanswerable));
-}
-
 /// The procedure of `command`, a call of the shard's of the app of the first
 /// area, and its arguments.
 fn handing(command: &Command) -> (Vec<u8>, Vec<Vec<u8>>) {
@@ -231,7 +225,7 @@ fn a_request_of_an_area_is_a_key_of_it_until_it_is_answered() {
     let none = Outcalled::new(request.id(), Err(Unanswered::TimedOut));
     let handler = |outcalled: &Outcalled| {
         let sent = Outcall::to(Recipient::Later(now), b"rang");
-        let handed = Call::handed(outcalled, Sent::new(shop(), sent));
+        let handed = Call::handed(outcalled, &Sent::new(shop(), sent));
         (b"rang".to_vec(), handed.args().to_vec())
     };
     assert_eq!(handing(&told), handler(&none));
@@ -327,6 +321,47 @@ fn an_app_of_an_area_takes_a_message_once_wherever_the_area_goes() {
     assert_eq!(ask(&mut moved, 2, message(&area)), called(1, "one"));
     let another = of(&area).delivering(delivery(2));
     assert_eq!(ask(&mut moved, 3, another), called(3, "two"));
+}
+
+#[test]
+fn a_call_of_a_daemon_runs_once_wherever_the_area_is() {
+    let mut state = having("set n one\nall");
+    let [area, other] = areas();
+    let made = |to: &Prefix, position, place| {
+        let turn = DaemonTurn::new(1, position, 1);
+        let bot: DaemonName = "bot".parse().unwrap();
+        let number = DaemonCall::new(bot.clone(), turn, [place; 32]);
+        of(to).from_daemon(bot, Some(number))
+    };
+    let heard = |shard: &KvState| {
+        let keys = shard.keys().map(Result::unwrap);
+        let start = area.key(b"app.heard/");
+        // One that is deleted is still there at the versions before.
+        let is_there = |key: &std::borrow::Cow<'_, [u8]>| shard.get(key).unwrap().is_some();
+        let ours = keys.filter(|key| key.starts_with(&start));
+        ours.filter(is_there).count()
+    };
+    assert_eq!(ask(&mut state, 2, made(&area, 1, 1)), called(2, "one"));
+    let two = || version("set n two\nall");
+    let _installed = install(&mut state, 3, within(&area, two()));
+    assert_eq!(ask(&mut state, 4, made(&area, 1, 1)), called(3, "one"));
+    assert_eq!(ask(&mut state, 5, made(&area, 1, 2)), called(5, "two"));
+    assert_eq!(heard(&state), 3, "the turn and its two calls");
+    let _there = install(&mut state, 6, within(&other, two()));
+    assert_eq!(ask(&mut state, 7, made(&other, 1, 1)), called(7, "two"));
+
+    let keys: Vec<_> = state.keys().map(Result::unwrap).collect();
+    let batch = keys.iter().fold(WriteBatch::new(), |batch, key| {
+        batch.put(key.clone(), state.get(key).unwrap().unwrap())
+    });
+    let mut moved = KvState::default();
+    let _put = command(&mut moved, 1, Command::Kv(batch));
+    assert_eq!(ask(&mut moved, 2, made(&area, 1, 2)), called(1, "two"));
+    let later = ask(&mut moved, 3, made(&area, 2, 1));
+    assert_eq!(later, called(3, "two"));
+    assert_eq!(heard(&moved), 2, "the turn before is over");
+    let before = ask(&mut moved, 4, made(&area, 1, 2));
+    assert_eq!(before, Outcome::Aborted(Abort::Unrecalled));
 }
 
 #[test]
@@ -614,6 +649,20 @@ fn an_app_of_an_area_leaves_a_format_if_that_is_meant() {
     assert_eq!(moments(&state).len(), 1);
     let _step = fire(&mut state, 7);
     assert_eq!(value(&state, "a/app/shop/n1"), (2, "v+".to_owned()));
+}
+
+#[test]
+fn a_version_of_an_app_of_an_area_has_to_go_with_the_other() {
+    let state = changing(&[("n1", "v")], "echo");
+    let apps = state.installed(&areas()[0]).unwrap();
+    let fits = |body: &str| {
+        let digest = Digest::component(body.as_bytes());
+        modules::keep(digest, body.as_bytes().into());
+        fits_in_area(&apps, &shop(), digest)
+    };
+    assert_eq!(fits("set n x"), Ok(()));
+    let refused = fits("formats map 6e 1 2!\nset n x");
+    assert_eq!(refused, Err(Abort::Parting(Format::FIRST)));
 }
 
 #[test]

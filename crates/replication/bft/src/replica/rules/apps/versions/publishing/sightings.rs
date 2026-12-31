@@ -247,9 +247,9 @@ impl Sightings {
 
     /// Reads what [`Sightings::encode`] wrote off the front of `reader`.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        super::in_order(reader, |reader| {
+        super::read_ordered(reader, |reader| {
             let member = read_node(reader)?;
-            let seen = super::in_order(reader, |reader| {
+            let seen = super::read_ordered(reader, |reader| {
                 let name = Name::decode(reader)?;
                 let modulus = reader.bytes()?.to_vec();
                 let at = Time::new(reader.read()?);

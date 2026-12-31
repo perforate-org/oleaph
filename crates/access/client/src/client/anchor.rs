@@ -481,7 +481,7 @@ mod tests {
                 | Call::Deliver(..)
                 | Call::Grounded(..)
                 | Call::Listed(..)
-                | Call::Mails(..)
+                | Call::Mails(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
                 | Call::Accept { .. }

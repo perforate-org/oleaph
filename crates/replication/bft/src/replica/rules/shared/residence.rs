@@ -28,6 +28,7 @@ use super::super::makeup::Makeup;
 use super::trail::Change;
 use super::{
     Account, Disallowed, Leaving, Move, Proofs, Roll, Standing, Stored, Tenancy, Tenant, Usage,
+    second_of,
 };
 use crate::rejection::{Faulty as _, Undone};
 
@@ -624,7 +625,7 @@ fn land(
     };
     let here = Residence::Here {
         since: number,
-        tenancy,
+        tenancy: tenancy.moved((other, proofs.here()), second_of(proofs.now())),
     };
     here.put(tenant, batch)
 }

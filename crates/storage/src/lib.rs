@@ -69,6 +69,7 @@ pub use command::install::{
     Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
+pub use command::kept::area::mails::Posting;
 pub use command::kept::area::requests::Inquiry;
 pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
@@ -139,6 +140,6 @@ pub use state::{
     Mending, Merged, Merging, Moving, Noted, Notes, Older, Paged, PagedCheckpoint, PagedError,
     PagedRange, PagedState, Past, Record, Refresh, Refreshed, Restrata, Room, Shelf, Shelved,
     Shelving, Sought, Stage, Standing, StateLeaves, Stock, Strata, StrataRange, Stratified, Sure,
-    Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View, Written,
+    Swept, Tile, Trials, Tried, Uncut, Unshown, Versions, View, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

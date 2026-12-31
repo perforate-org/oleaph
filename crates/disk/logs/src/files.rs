@@ -84,6 +84,27 @@ pub(crate) fn owners(dir: &Path) -> io::Result<Vec<Owner>> {
     Ok(owners)
 }
 
+/// What a file is named, in the folder of a place, that says whose the place is:
+/// no app is named so.
+const WHOSE: &str = "@whose";
+
+/// What the logs in `dir` say of whose `place` is, if they do.
+pub(crate) fn whose(dir: &Path, place: &Place) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(dir.join(place.to_string()).join(WHOSE)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        whose => whose.map(Some),
+    }
+}
+
+/// Has the logs in `dir` say `whose` place `place` is, for as long as any of it
+/// are there.
+pub(crate) fn own(dir: &Path, place: &Place, whose: &[u8]) -> io::Result<()> {
+    let folder = dir.join(place.to_string());
+    let new = folder.join("@new");
+    fs::write(&new, whose)?;
+    fs::rename(new, folder.join(WHOSE))
+}
+
 /// The files of an app.
 #[derive(Debug, Default)]
 struct Shelf {
@@ -263,7 +284,7 @@ impl Shelves {
     }
 
     /// Removes the files `removed`, which were taken out already.
-    fn remove(&self, removed: Vec<(Owner, Name)>) -> io::Result<()> {
+    fn remove(&mut self, removed: Vec<(Owner, Name)>) -> io::Result<()> {
         let mut done = Ok(());
         for (owner, name) in removed {
             let path = owner.folder(&self.dir).join(name.to_string());
@@ -271,13 +292,33 @@ impl Shelves {
             let this = gone(fs::remove_file(path));
             done = done.and(this);
         }
+        let before = self.areas();
+        let left = self.leave(&before);
+        done.and(left)
+    }
+
+    /// Removes the folders of the areas, of those `before`, that have no files
+    /// any more: spaces come and go there.
+    fn leave(&mut self, before: &BTreeSet<Place>) -> io::Result<()> {
+        let gone = |owner: &Owner, shelf: &Shelf| {
+            matches!(owner.place(), Some(Place::Area { .. })) && shelf.sizes.is_empty()
+        };
+        self.of.retain(|owner, shelf| !gone(owner, shelf));
+        let mut done = Ok(());
+        for place in before.difference(&self.areas()) {
+            let folder = self.dir.join(place.to_string());
+            let this = self::gone(fs::remove_dir_all(folder));
+            done = done.and(this);
+        }
         done
     }
 
     /// Removes all the files of `owner`.
     pub(crate) fn forget(&mut self, owner: &Owner) -> io::Result<()> {
+        let before = self.areas();
         let _shelf = self.of.remove(owner);
-        gone(fs::remove_dir_all(owner.folder(&self.dir)))
+        gone(fs::remove_dir_all(owner.folder(&self.dir)))?;
+        self.leave(&before)
     }
 }
 
@@ -286,7 +327,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{ErrorKind, Name, Shelves, files, gone};
+    use super::{ErrorKind, Name, Shelves, files, gone, own, owners, whose};
     use crate::limits::tests::SMALL;
     use crate::{Moment, Owner, Place};
 
@@ -435,6 +476,39 @@ mod tests {
         assert_eq!(names(dir.path(), &two), ["12-0"]);
         assert_eq!(names(dir.path(), &other), ["11-0"]);
         assert_eq!(names(dir.path(), &third), ["14-0"]);
+    }
+
+    #[test]
+    fn whose_an_area_is_goes_with_the_last_of_its_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let prefix = [7].into();
+        let place = Place::Area { shard: 1, prefix };
+        let (one, two) = ["one", "two"]
+            .map(|app| Owner::new(place.clone(), app).unwrap())
+            .into();
+        let space = owner("shop");
+        let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
+        assert!(own(dir.path(), &place, b"ann").is_err(), "nothing is there");
+        shelves.append(&one, at(1), &[1; 3]).unwrap();
+        shelves.append(&two, at(5), &[1; 3]).unwrap();
+        shelves.append(&space, at(1), &[1; 3]).unwrap();
+        assert_eq!(whose(dir.path(), &place).unwrap(), None);
+        own(dir.path(), &place, b"ann").unwrap();
+        let told = || whose(dir.path(), &place).unwrap();
+        assert_eq!(told().as_deref(), Some(&b"ann"[..]));
+        assert_eq!(owners(dir.path()).unwrap().len(), 3, "no app is named so");
+        shelves.prune(at(12)).unwrap();
+        assert_eq!(told().as_deref(), Some(&b"ann"[..]), "one app is left");
+        shelves.prune(at(100)).unwrap();
+        assert_eq!(told(), None);
+        assert_eq!(owners(dir.path()).unwrap(), [space], "it may log again");
+        shelves.append(&one, at(100), &[1; 3]).unwrap();
+        assert_eq!(names(dir.path(), &one), ["100-0"]);
+        own(dir.path(), &place, b"ann").unwrap();
+        shelves.forget(&one).unwrap();
+        assert_eq!(told(), None, "its last app is gone");
+        fs::create_dir_all(dir.path().join(place.to_string()).join(super::WHOSE)).unwrap();
+        assert!(whose(dir.path(), &place).is_err(), "it cannot be read");
     }
 
     #[test]

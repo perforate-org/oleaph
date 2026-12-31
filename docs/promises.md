@@ -393,7 +393,7 @@ below are covered so far.
 | the app is told that the daemon gave up | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Any response of the program, also a `500`, is an answer. | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 | the same promises hold | Test: [`a_runner_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/fetcher.rs) |
-| No single node of the `bft` space is believed: a request counts only with its committee's proof. | Test: [`mails_are_shown_by_one_member_whatever_another_says`](../crates/access/client/src/client/tests/mails.rs) |
+| No single node of the `bft` space is believed: a request counts only with its committee's proof. | Test: [`a_daemon_is_shown_what_the_apps_of_a_space_ask_of_it_and_answers`](../crates/access/client/src/client/tenant/tests/mails.rs); Test: [`mails_are_shown_by_one_member_whatever_another_says`](../crates/access/client/src/client/tests/mails.rs) |
 
 ## [HTTPS](https.md)
 
@@ -636,11 +636,24 @@ below are covered so far.
 | The app is told `TimedOut` after a minute. | Test: [`an_app_of_a_space_waits_a_minute_for_the_web`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
 | Each answer that a member gets costs 5 units, and 1 more for each KiB of it. | Test: [`each_answer_of_a_member_costs_the_space`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
 | A request carries the same `Idempotency-Key` wherever its space moves. | Test: [`a_space_takes_what_it_asked_the_web_along`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| [Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them in. | Test: [`a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard`](../crates/node/tests/console/daemon.rs) |
+| The replies to the message that a daemon works on count as stored, and may take 1 MiB, not the 16 MiB of elsewhere. | Test: [`a_turn_that_keeps_as_much_as_it_may_makes_no_more_calls`](../crates/storage/src/command/kept/area/turns.rs) |
+| An app may [ask something of a daemon](daemons.md#requests-from-a-bft-space) of another space, once the owner lets that in, and is told its response as elsewhere. | Test: [`a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard`](../crates/node/tests/console/daemon.rs) |
+| A request counts as stored until it is answered, and waits for that like a timer. | Test: [`an_app_of_a_space_is_told_what_its_daemon_answered`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A request that waits goes along when the space moves, and is answered once all the same. | Test: [`a_mail_goes_where_its_space_goes_and_the_next_is_numbered_after_it`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A daemon that the owner lets in no more gets none of them. The app is told `unknown` at once. | Test: [`only_a_daemon_that_the_space_lets_in_is_asked`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A publisher puts versions of one app of the space in place without the owner's key. | Test: [`a_machine_puts_an_app_in_a_space_that_shares_a_shard_wherever_that_is`](../crates/node/tests/console/apps/deploying.rs); Test: [`a_machine_puts_versions_of_an_app_of_a_space_in_place`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
+| jobs of GitHub Actions on github.com or GitLab CI on gitlab.com | Test: [`a_ci_job_publishes_once_the_members_saw_its_service_s_key`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
+| A step that a CI job takes costs the space what the owner's own would. | Test: [`a_step_that_the_shard_took_counts_once`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
 | The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
 | A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
+| When the space moves, what its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows that too. | Test: [`the_owner_reads_what_an_app_logged_before_its_space_moved`](../crates/node/tests/console/tenants.rs) |
 | [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
 | The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
+| its shard has it go on or back by itself, as in a shard of its own. | Test: [`a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard`](../crates/node/tests/console/apps/rollout.rs); Test: [`a_version_goes_on_by_itself_in_its_space_alone`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs) |
+| How far it is moves with the space, and counts as stored. | Test: [`a_version_goes_on_where_its_space_moves`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs); Test: [`what_is_kept_of_a_version_counts_for_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs) |
+| of its apps itself, the last 32 changes of each. | Test: [`a_space_tells_who_gave_its_apps_which_versions`](../crates/replication/bft/src/replica/rules/shared/housed/history.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |

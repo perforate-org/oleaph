@@ -8,17 +8,18 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_bft::{Residence, Tenant};
+use oleaph_bft::Tenancy;
+use oleaph_codec::Reader;
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, Trust, VerifyingKey};
 use oleaph_logs::{Found, Logs, Place, Query};
 use oleaph_meta::{Controlling, Outside, SpaceName};
 use oleaph_net::{Asker, Inbox, Logging, Quic, Replicas};
-use oleaph_shard::{ShardId, SpaceId};
+use oleaph_shard::SpaceId;
 use oleaph_statements::{Statement, Statements, Summary};
 use oleaph_storage::Deadline;
 
-use super::tenant_in;
+use super::whose;
 use crate::args::looking::Source;
 use crate::client::watch::question::{Counting, Inquiry, Of, Question, Revealing, Told};
 
@@ -160,10 +161,7 @@ impl Answering {
     ) -> Result<Standing, String> {
         let space = match place {
             Place::Space(id) => u32::try_from(*id).map(SpaceId::new),
-            Place::Area { shard, .. } => {
-                let housed = (ShardId::new(*shard), tenant_in(place));
-                return Ok(self.housed(housed, chain).await);
-            }
+            Place::Area { .. } => return Ok(self.housed(place, chain).await),
             _ => return Ok(Standing::Stranger),
         };
         let Ok(space) = space else {
@@ -191,25 +189,19 @@ impl Answering {
         Some(Standing::of(controls))
     }
 
-    /// What whoever `chain` speaks for is to the space `tenant` of `shard`, as
-    /// the node's replica of the shard keeps it: one that gave the space away
-    /// knows whose it was until it erases it.
-    async fn housed(
-        &self,
-        (shard, tenant): (ShardId, Option<Tenant>),
-        chain: Option<&Chain>,
-    ) -> Standing {
-        let sender = chain.and_then(speaking);
-        let held = self.committees.all().remove(&shard);
-        let (Some(tenant), Some(sender), Some(replica)) = (tenant, sender, held) else {
+    /// What whoever `chain` speaks for is to the space whose area `place` is, as
+    /// the node's replica of the shard keeps it, or, once the space is gone from
+    /// there, as is noted beside its logs.
+    async fn housed(&self, place: &Place, chain: Option<&Chain>) -> Standing {
+        let Some(sender) = chain.and_then(speaking) else {
             return Standing::Stranger;
         };
-        let read = replica.read(move |state| {
-            let residence = Residence::of(state.kv(), tenant).ok()??;
-            residence.whose()?.admits(sender).then_some(())
+        let known = whose(&self.committees, place).await;
+        let tenancy = known.or_else(|| {
+            let noted = self.logs.upgrade()?.whose(place).ok()??;
+            Tenancy::decode(&mut Reader::new(&noted)).ok()
         });
-        // A replica that stopped lets no one see.
-        Standing::of(read.await.ok().flatten())
+        Standing::of(tenancy.filter(|tenancy| tenancy.admits(sender)))
     }
 
     /// What the holder of `key` is to the CFT space with this id and name, as
