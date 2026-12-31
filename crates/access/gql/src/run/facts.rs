@@ -256,7 +256,7 @@ impl Facts {
         let now = |(rows, place): Through| {
             let was = before.get(rows)?.references().get(place)?;
             let mut all = self.tables.get(rows)?.references().iter();
-            Some((rows, all.position(|reference| reference == was)?))
+            Some((rows, all.position(|reference| reference.is_as(was))?))
         };
         self.waiting = mem::take(&mut self.waiting).moved(now);
         self.heed(catalog);

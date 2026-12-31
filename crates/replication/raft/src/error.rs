@@ -32,7 +32,7 @@ pub enum Error {
     Storage(#[from] oleaph_storage::Error),
     /// The medium the shard's keys are kept in failed: the disk did.
     #[error("the shard's keys could not be read or kept: {0}")]
-    Medium(#[source] PagedError),
+    Medium(#[from] PagedError),
     /// A Raft log record does not decode.
     #[error("Raft log record {lsn} does not decode: {source}")]
     Record {

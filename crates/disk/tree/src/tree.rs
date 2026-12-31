@@ -1,5 +1,6 @@
 //! The tree: finding, adding and removing keys.
 
+use std::mem;
 use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Order};
@@ -159,17 +160,19 @@ impl Tree {
 
     /// Holds what `copy` does, a [copy](Self::share) of it taken since it
     /// last changed: what the copy went on to in memory is then the
-    /// tree's own, to be checkpointed; see [`Pages::take_over`].
+    /// tree's own, to be checkpointed. A copy as the tree was comes back;
+    /// see [`Pages::take_over`].
     ///
     /// # Errors
     ///
     /// [`PagesError::Stale`](oleaph_pages::PagesError::Stale) when a
     /// checkpoint was frozen, installed or merged since: it then stays as it
     /// is.
-    pub fn take_over(&mut self, copy: Self) -> Result<(), TreeError> {
-        self.space.take_over(copy.space)?;
-        *self.nodes = Nodes::default();
-        Ok(())
+    pub fn take_over(&mut self, copy: Self) -> Result<Self, TreeError> {
+        Ok(Self {
+            space: self.space.take_over(copy.space)?,
+            nodes: mem::take(&mut self.nodes),
+        })
     }
 
     /// How many bytes of pages read from the store's files it keeps in

@@ -3,6 +3,7 @@
 use leaph_gql::Value;
 use leaph_gql::ast::{Expr, ValueType};
 use leaph_gql_eval::store::NotStored;
+use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::PropertyId;
 
@@ -390,6 +391,12 @@ impl Column {
             ..self.clone()
         };
         moved.begun(mark)
+    }
+
+    /// It, where the sequence of its own counts by `steps` from the catalog of `mark` on.
+    pub(super) fn stepping(self, steps: Steps, mark: Mark) -> Self {
+        let preset = self.preset.map(|preset| preset.stepping(steps, mark));
+        Self { preset, ..self }
     }
 
     /// It, as it comes with the catalog of `mark`.
