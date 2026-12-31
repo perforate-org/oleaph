@@ -20,6 +20,7 @@ use super::fault::Fault;
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Repeats, Sets, Slot};
 use crate::row::{Held, Row};
+use crate::run::facts::gathered::weight::Weigh;
 
 /// The very values that a row holds, of which one row can stand for all with
 /// the same: 5 and 5.0 are two, though they are in one group.
@@ -167,6 +168,13 @@ impl Groups<Row> {
     fn take(&mut self, slots: &[Slot], row: &Row) -> Option<Row> {
         let place = self.places.get(&group_of(slots, row))?;
         self.groups.get_mut(*place)?.pop()
+    }
+}
+
+impl Weigh for Alike {
+    fn weight(&self) -> usize {
+        let keys = self.places.keys().map(|key| Weigh::weigh_all(&key.0));
+        keys.fold(size_of_val(self.held.as_slice()), usize::saturating_add)
     }
 }
 
@@ -349,7 +357,10 @@ pub(super) fn fold(
     }
     let mut groups = Groups::default();
     for row in rows {
-        let key = by.iter().map(|key| sight.eval(key, row).map(GroupKey::new));
+        let key = by.iter().map(|key| {
+            let key = sight.keeping(sight.eval(key, row)?)?;
+            Ok::<_, Fault>(GroupKey::new(key))
+        });
         groups.add(key.collect::<Result<_, _>>()?, row);
     }
     let mut groups = groups.groups;
@@ -365,7 +376,7 @@ pub(super) fn fold(
             out.put(*place, fold_group(sight, fold, slot, &group)?);
         }
         out.put(slot, Value::Null);
-        Ok(out)
+        Ok(sight.keeping(out)?)
     });
     folded.collect()
 }
@@ -389,7 +400,14 @@ pub(super) fn add(
     folded: &mut Accumulator,
 ) -> Result<(), Fault> {
     if sight.all(fold.filter.as_slice(), row)? {
-        folded.update_times(&Operand { sight, fold, row }, times)?;
+        let stays = folded.holds_every_row().then_some(times);
+        let operand = Operand {
+            sight,
+            fold,
+            row,
+            stays,
+        };
+        folded.update_times(&operand, times)?;
     }
     Ok(())
 }
@@ -399,9 +417,20 @@ struct Operand<'a> {
     sight: &'a Sight<'a>,
     fold: &'a Fold,
     row: &'a Row,
+    /// How many times what it gives stays with the fold, if it does.
+    stays: Option<NonZeroU64>,
 }
 
 impl Operand<'_> {
+    /// `value`, if there is room for it as often as it stays.
+    fn staying(&self, value: Value) -> Result<Value, Fault> {
+        if let Some(times) = self.stays {
+            let times = usize::try_from(times.get()).unwrap_or(usize::MAX);
+            self.sight.making(value.weight().saturating_mul(times))?;
+        }
+        Ok(value)
+    }
+
     /// What `expr` is, NULL when it is not there.
     fn eval(&self, expr: Option<&Expr>) -> Result<Value, Fault> {
         expr.map_or(Ok(Value::Null), |expr| self.sight.eval(expr, self.row))
@@ -416,7 +445,7 @@ impl Operands for Operand<'_> {
         if matches!(self.fold.function, AggregateFunc::Min | AggregateFunc::Max) {
             known(slice::from_ref(&value))?;
         }
-        Ok(value)
+        self.staying(value)
     }
 
     fn second(&self) -> Result<Value, Fault> {
@@ -425,8 +454,12 @@ impl Operands for Operand<'_> {
 
     fn sort_keys(&self) -> Result<Vec<Value>, Fault> {
         let keys = self.fold.order.iter();
-        keys.map(|(key, _)| Ok(comparable(self.sight.eval(key, self.row)?)))
+        keys.map(|(key, _)| self.staying(comparable(self.sight.eval(key, self.row)?)))
             .collect()
+    }
+
+    fn remember(&self, value: &Value) -> Result<(), Fault> {
+        Ok(self.sight.making(value.weight())?)
     }
 }
 
@@ -441,6 +474,7 @@ mod tests {
     use crate::plan::Slot;
     use crate::row::element::Element;
     use crate::row::{Held, Row};
+    use crate::run::facts::gathered::weight::Weigh as _;
 
     #[test]
     fn keys_that_differ_are_told_apart_by_their_hash() {
@@ -473,5 +507,10 @@ mod tests {
             alike.len()
         });
         assert_eq!(held, [1, 2, 2, 3]);
+        assert!(
+            alike.weight() >= 3 * size_of::<Held>(),
+            "{}",
+            alike.weight()
+        );
     }
 }

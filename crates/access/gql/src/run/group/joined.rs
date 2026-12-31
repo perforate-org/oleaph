@@ -9,10 +9,11 @@ use leaph_gql_eval::scalar::eval_compare_expr;
 
 use crate::plan::Beside;
 use crate::row::Row;
+use crate::run::Broken;
 use crate::run::branch::beside as each;
 use crate::run::eval::function::comparable;
+use crate::run::facts::gathered::{Excess, Gathered, is_within_bounds};
 use crate::run::fault::Fault;
-use crate::run::{Broken, is_within_bounds, within_bounds};
 
 /// What values of a kind have in common, for `=` to tell them apart as a hash
 /// table does; `None` for numbers, all of which are of one kind.
@@ -216,14 +217,16 @@ impl<'r> Joined<'r> {
     }
 
     /// A row of each and all that it is joined to, as `beside` says.
-    pub(in crate::run) fn all<E>(self, beside: &Beside) -> Result<Vec<Row>, Broken<E>> {
-        let mut out = Vec::new();
+    pub(in crate::run) fn all(
+        self,
+        mut out: Gathered<Row>,
+        beside: &Beside,
+    ) -> Result<Vec<Row>, Excess> {
         for (row, place) in self.rows {
             let others = self.alike.get(&place).map_or(&[][..], Vec::as_slice);
-            out.extend(each(row, others, &beside.fills, beside.unmatched));
-            out = within_bounds(out)?;
+            out.add(each(row, others, &beside.fills, beside.unmatched))?;
         }
-        Ok(out)
+        Ok(out.done())
     }
 }
 
@@ -236,6 +239,8 @@ mod tests {
     use super::Joined;
     use crate::plan::{Around, Beside, Slot, Unmatched};
     use crate::row::Row;
+    use crate::run::facts::gathered::Gathered;
+    use oleaph_shares::Room;
 
     /// How many of rows that hold `found` a row with each of `values` is joined to;
     /// `None` where they cannot be compared.
@@ -256,7 +261,12 @@ mod tests {
         let found = rows(found);
         let each = rows(values).into_iter().map(|row| {
             let joined = Joined::of::<Infallible>(&beside, vec![row], &found).ok()?;
-            Some(joined.all::<Infallible>(&beside).unwrap().len())
+            Some(
+                joined
+                    .all(Gathered::of(Room::default().keep()), &beside)
+                    .unwrap()
+                    .len(),
+            )
         });
         each.collect()
     }

@@ -284,6 +284,7 @@ impl Apps for Shop {
         _space: SpaceId,
         _signed: Option<(Principal, Delivery)>,
         _query: (Query, Option<RequestId>),
+        _room: oleaph_query::Room,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
         Err(oleaph_query::Error::Client(Error::Unanswered).into())
     }

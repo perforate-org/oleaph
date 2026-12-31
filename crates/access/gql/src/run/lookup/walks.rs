@@ -14,8 +14,10 @@ use crate::plan::{Asked, Hop, Landing, Once, Told, Walks};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::weight::Weigh;
+use crate::run::facts::gathered::{Excess, Gathered};
 use crate::run::graph::Graph;
-use crate::run::{Broken, are_apart, is_met, is_within_bounds, within_bounds};
+use crate::run::{Broken, are_apart, is_met};
 
 /// Rows that take the same walks.
 struct Origin<'r> {
@@ -31,6 +33,12 @@ struct Going {
     walk: Walk,
 }
 
+impl Weigh for Going {
+    fn weight(&self) -> usize {
+        size_of::<usize>().saturating_add(self.walk.weight())
+    }
+}
+
 /// An edge that a walk may take next, from the vertex it is at, and the origin of
 /// the walk where not all ask the same of it.
 type Onward = (Option<usize>, Edge, GlobalVertexId);
@@ -43,18 +51,19 @@ pub(super) async fn walks<G: Graph>(
     starts: Vec<(&Row, GlobalVertexId)>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let origins = origins(hop, many, starts);
-    let mut search = Search::new(hop, many);
-    let mut ahead = Vec::new();
+    let mut search = Search::new(hop, many, known.facts().gather());
+    let mut ahead = known.facts().gather();
     for (of, origin) in origins.iter().enumerate() {
         let walk = Walk::at(origin.start);
-        ahead.push(search.met(origin, Going { of, walk }));
+        ahead.add([search.met(origin, Going { of, walk })?])?;
     }
+    let mut ahead = ahead.done();
     let mut length = 0;
     while !ahead.is_empty() && many.most.is_none_or(|most| length < most) {
         ahead = search.longer(known, &origins, ahead).await?;
         length = length.saturating_add(1);
     }
-    within_bounds(search.found)
+    Ok(search.found.done())
 }
 
 /// Those of `starts` that take the same walks together.
@@ -122,28 +131,28 @@ struct Search<'h> {
     many: &'h Walks,
     /// Whether each edge met so far is one that a walk may take.
     open: BTreeMap<Onward, bool>,
-    found: Vec<Row>,
+    found: Gathered<Row>,
 }
 
 impl<'h> Search<'h> {
-    const fn new(hop: &'h Hop, many: &'h Walks) -> Self {
+    const fn new(hop: &'h Hop, many: &'h Walks, found: Gathered<Row>) -> Self {
         Self {
             hop,
             many,
             open: BTreeMap::new(),
-            found: Vec::new(),
+            found,
         }
     }
 
     /// `going`, once a row of `origin` for each that takes its walk is found, if that
     /// is long enough.
-    fn met(&mut self, origin: &Origin<'_>, going: Going) -> Going {
+    fn met(&mut self, origin: &Origin<'_>, going: Going) -> Result<Going, Excess> {
         if going.walk.len() >= self.many.least {
             let rows = origin.rows.iter();
             let rows = rows.filter_map(|row| walked(self.hop, self.many, row, &going.walk));
-            self.found.extend(rows);
+            self.found.add(rows)?;
         }
-        going
+        Ok(going)
     }
 
     /// `walks` of rows of `origins`, each longer by every edge from its end that it
@@ -161,7 +170,7 @@ impl<'h> Search<'h> {
             facts.edges(graph, &ends, along, taken).await?
         };
         self.learn(known, origins, (&walks, &edges)).await?;
-        let mut longer = Vec::new();
+        let mut longer = known.facts().gather();
         for Going { of, walk } in walks {
             let Some(origin) = origins.get(of) else {
                 continue;
@@ -171,14 +180,11 @@ impl<'h> Search<'h> {
                 let is_open = self.open.get(&onward).copied().unwrap_or(true);
                 let next = is_open.then(|| further(self.many.once, &walk, *edge));
                 let next = next.flatten().map(|taken| Going { of, walk: taken });
-                longer.extend(next.map(|going| self.met(origin, going)));
-            }
-            longer = within_bounds(longer)?;
-            if !is_within_bounds(self.found.len()) {
-                return Err(Broken::TooMany);
+                let met = next.map(|going| self.met(origin, going)).transpose()?;
+                longer.add(met)?;
             }
         }
-        Ok(longer)
+        Ok(longer.done())
     }
 
     /// Learns which of `edges`, by the vertices that they are at, any of `walks` of

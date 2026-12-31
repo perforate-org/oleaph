@@ -17,7 +17,7 @@ use crate::plan::ranked::{first_of, sliced};
 use crate::plan::{Repeats, Slot, Step};
 use crate::row::Row;
 use crate::run::eval::function::comparable;
-use crate::run::{Broken, is_within_bounds, within_bounds};
+use crate::run::facts::gathered::{Excess, Gathered, is_within_bounds};
 
 /// So many rows are no more work than one.
 const FEW: usize = 1 << 10;
@@ -90,18 +90,18 @@ impl<'s> Wanted<'s> {
 #[derive(Debug)]
 pub(crate) struct Kept<'s> {
     wanted: Wanted<'s>,
-    rows: Vec<Row>,
+    rows: Gathered<Row>,
     /// How many there may be before the others are left out again: twice as
     /// many as stayed, so that each row is looked at a few times at most.
     most: usize,
 }
 
 impl<'s> Kept<'s> {
-    /// None yet of those that are `wanted`.
-    pub(crate) const fn new(wanted: Wanted<'s>) -> Self {
+    /// None yet of those that are `wanted`, to be put to `rows`.
+    pub(crate) const fn new(wanted: Wanted<'s>, rows: Gathered<Row>) -> Self {
         Self {
             wanted,
-            rows: Vec::new(),
+            rows,
             most: FEW,
         }
     }
@@ -112,20 +112,21 @@ impl<'s> Kept<'s> {
     }
 
     /// Adds `rows`, unless those that are wanted come to too many.
-    pub(crate) fn add<E>(&mut self, rows: Vec<Row>) -> Result<(), Broken<E>> {
-        self.rows.extend(rows);
-        let held = self.rows.len();
-        if held > self.most || !is_within_bounds(held) {
-            let kept = self.wanted.of(std::mem::take(&mut self.rows));
-            self.rows = within_bounds(kept)?;
-            self.most = self.rows.len().saturating_mul(2).max(FEW);
+    pub(crate) fn add(&mut self, rows: Vec<Row>) -> Result<(), Excess> {
+        let held = self.rows.len().saturating_add(rows.len());
+        if held <= self.most && is_within_bounds(held) {
+            return self.rows.add(rows);
         }
+        let mut all = self.rows.take();
+        all.extend(rows);
+        self.rows.add(self.wanted.of(all))?;
+        self.most = self.rows.len().saturating_mul(2).max(FEW);
         Ok(())
     }
 
     /// The rows.
     pub(crate) fn finish(self) -> Vec<Row> {
-        self.wanted.of(self.rows)
+        self.wanted.of(self.rows.done())
     }
 }
 
@@ -199,7 +200,6 @@ pub(crate) fn last(most: usize, keys: &[(Expr, Order)], rows: &[Row]) -> Option<
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
 
     use leaph_gql::Value;
 
@@ -209,7 +209,8 @@ mod tests {
     use crate::plan::expr::{Expr, Order};
     use crate::plan::{Repeats, Slot, Step};
     use crate::row::Row;
-    use crate::run::Broken;
+    use crate::run::facts::gathered::{Excess, Gathered};
+    use oleaph_shares::Room;
 
     /// The most rows that a query may have at once.
     const MOST: usize = 1 << 20;
@@ -289,24 +290,24 @@ mod tests {
     fn rows_left_out_make_room_for_others() {
         let row = |value| Row::of([(Slot::FIRST, Value::Int64(value))]);
         let distinct = [Step::Project(vec![(Slot::FIRST, HELD)], Repeats::Dropped)];
-        let mut kept = Kept::new(Wanted::by(&distinct));
+        let mut kept = Kept::new(Wanted::by(&distinct), Gathered::of(Room::default().keep()));
         for value in [1, 2, 1] {
-            kept.add::<Infallible>(vec![row(value); MOST]).unwrap();
+            kept.add(vec![row(value); MOST]).unwrap();
         }
         assert_eq!(kept.finish(), [row(1), row(2)]);
-        let mut all = Kept::new(Wanted::All);
-        all.add::<Infallible>(vec![row(1); MOST]).unwrap();
-        let more = all.add::<Infallible>(vec![row(1)]);
-        assert!(matches!(more, Err(Broken::TooMany)));
+        let mut all = Kept::new(Wanted::All, Gathered::of(Room::default().keep()));
+        all.add(vec![row(1); MOST]).unwrap();
+        let more = all.add(vec![row(1)]);
+        assert!(matches!(more, Err(Excess::TooMany)));
     }
 
     #[test]
     fn a_row_is_looked_at_again_only_past_many_new_ones() {
         let row = |value| Row::of([(Slot::FIRST, Value::Int64(value))]);
         let distinct = [Step::Project(vec![(Slot::FIRST, HELD)], Repeats::Dropped)];
-        let mut kept = Kept::new(Wanted::by(&distinct));
+        let mut kept = Kept::new(Wanted::by(&distinct), Gathered::of(Room::default().keep()));
         let mut add = |rows: Vec<Row>| {
-            kept.add::<Infallible>(rows).unwrap();
+            kept.add(rows).unwrap();
             kept.rows.len()
         };
         assert_eq!(add((0..1000).map(row).collect()), 1000);

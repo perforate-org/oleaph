@@ -36,7 +36,7 @@ use super::facts::Facts;
 use super::facts::deeds::{Asked, Deed};
 use super::fault::Fault;
 use super::graph::Graph;
-use super::{Broken, group, is_within_bounds};
+use super::{Broken, group};
 use crate::catalog::index::entry::Seen;
 use crate::catalog::numbers::Form;
 use crate::catalog::table::Orphan;
@@ -46,6 +46,7 @@ use crate::plan::expr::{Expr, Labels};
 use crate::plan::{Along, Slot, Taken};
 use crate::row::Row;
 use crate::row::element::{Edge, Element, Owner};
+use crate::run::facts::gathered::is_within_bounds;
 
 /// What properties are to be: the bytes of a value, or nothing.
 type Assigned = BTreeMap<PropertyId, Option<Vec<u8>>>;
@@ -219,7 +220,8 @@ async fn upsert<G: Graph>(
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     let held = known
         .settle(|sight| {
-            let one = |key: &Vec<Expr>, row| key.iter().map(|part| sight.eval(part, row)).collect();
+            let part = |part: &Expr, row: &Row| Ok(sight.keeping(sight.eval(part, row)?)?);
+            let one = |key: &Vec<Expr>, row| key.iter().map(|one| part(one, row)).collect();
             let held = |row| keys.iter().map(|key| one(key, row)).collect();
             unmatched.iter().map(held).collect::<Result<Vec<_>, _>>()
         })
@@ -269,7 +271,7 @@ fn key(
         if value == Value::Null {
             Err(Fault::NoMatch)
         } else {
-            Ok(value)
+            Ok(sight.keeping(value)?)
         }
     });
     ends.chain(with).collect()
@@ -615,7 +617,7 @@ impl Rewriting {
     fn add(&mut self, sight: &Sight<'_>, rewrite: &Rewrite, row: &Row) -> Result<(), Fault> {
         match rewrite {
             Rewrite::Property(property, value) | Rewrite::Preset(property, value) => {
-                let value = kept(&sight.eval(value, row)?)?;
+                let value = wanted(sight, value, row)?;
                 assign(&mut self.properties, *property, value)?;
                 if matches!(rewrite, Rewrite::Preset(..)) {
                     let _new = self.presets.insert(*property);
@@ -781,7 +783,7 @@ fn assigned(
 ) -> Result<Assigned, Fault> {
     let mut all = Assigned::new();
     for (property, value) in properties {
-        assign(&mut all, *property, kept(&sight.eval(value, row)?)?)?;
+        assign(&mut all, *property, wanted(sight, value, row)?)?;
     }
     Ok(all)
 }
@@ -796,6 +798,15 @@ fn assign(all: &mut Assigned, property: PropertyId, value: Option<Vec<u8>>) -> R
         }
     }
     Ok(())
+}
+
+/// The bytes that keep what `value` comes to for `row`, as [`kept`] says, if there
+/// is room for them.
+fn wanted(sight: &Sight<'_>, value: &Expr, row: &Row) -> Result<Option<Vec<u8>>, Fault> {
+    let bytes = kept(&sight.eval(value, row)?)?;
+    // They lie here, and in the record that is made of them.
+    sight.making(bytes.as_ref().map_or(0, Vec::len).saturating_mul(2))?;
+    Ok(bytes)
 }
 
 /// The bytes that keep `value`; none for NULL, which is kept nowhere.
