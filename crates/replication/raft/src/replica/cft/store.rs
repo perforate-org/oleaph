@@ -261,15 +261,7 @@ impl<C: Config, T: Transport> Store<C, T> {
     /// The replica of `shard`, once the store opens one: at once if it
     /// holds one now, else once a split here or a seed planted opens it.
     pub async fn opened(&self, shard: ShardId) -> Arc<Replica<C>> {
-        let mut opened = self.shared.opened.lock().subscribe();
-        loop {
-            let held = self.shared.replicas.lock().get(&shard).cloned();
-            if let Some(replica) = held {
-                return replica;
-            }
-            // The store holds the sender, so it never goes before `self`.
-            let _changed = opened.changed().await;
-        }
+        self.shared.opened(shard, |_| true).await
     }
 
     /// Splits `shard` at `at` through this node's replica, which must
@@ -468,6 +460,19 @@ impl<C: Config, T: Transport> Shared<C, T> {
         }
         self.plant()?;
         self.stands(id)
+    }
+
+    /// The replica of `shard`, once the store holds one that is `ready`.
+    async fn opened(&self, shard: ShardId, ready: impl Fn(&Replica<C>) -> bool) -> Arc<Replica<C>> {
+        let mut opened = self.opened.lock().subscribe();
+        loop {
+            let held = self.replicas.lock().get(&shard).cloned();
+            if let Some(replica) = held.filter(|replica| ready(replica)) {
+                return replica;
+            }
+            // The store holds the sender, so it never goes before `self`.
+            let _changed = opened.changed().await;
+        }
     }
 
     /// Whether the replica of `shard`, just planted, runs.
@@ -832,6 +837,10 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         let replica = held.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
         self.shared.plant()?;
+        // It opens once the disk here holds the split, which the disks of the
+        // others may do before. The shard is split either way.
+        let opens = self.shared.opened(right, Replica::is_initialized);
+        let _opened = C::Runtime::timeout(self.shared.settings.election().end, opens).await;
         self.shared.stands(right)?;
         Ok(halves)
     }
