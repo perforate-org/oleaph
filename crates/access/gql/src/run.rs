@@ -61,9 +61,9 @@ use crate::run::group::{Alike, Groups, Seen};
 const MOST_AROUND: usize = 4096;
 
 /// What `make` makes, in a place of its own: what it took to make it is off the
-/// stack before it runs. Steps lie within one another, and without optimisation
-/// each would keep there what it takes to make any of them.
-fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+/// stack before it runs. Futures lie within one another, and without
+/// optimisation each would keep there what it takes to make any of those within.
+pub fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
