@@ -76,6 +76,7 @@ async def main() -> None:
 
         # A bonus once a day: the claim is gone after a day, and there is room
         # for the next.
+        await db.delete(claims, "alice")  # as if a day had passed since the last run
         await claim_bonus(db)
         await claim_bonus(db)
 

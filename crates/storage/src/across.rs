@@ -470,3 +470,25 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::Primary;
+    use oleaph_codec::Reader;
+
+    /// Decoding a primary never panics, and a decoded primary encodes back to
+    /// exactly the bytes it was read from.
+    #[kani::proof]
+    #[kani::unwind(14)]
+    fn primaries_decode_totally_and_roundtrip() {
+        let buf: [u8; 12] = kani::any();
+        let len: usize = kani::any_where(|len| *len <= buf.len());
+        let mut reader = Reader::new(&buf[..len]);
+        if let Ok(decoded) = Primary::decode(&mut reader) {
+            let read = len - reader.rest().len();
+            let mut out = Vec::new();
+            assert!(decoded.encode(&mut out).is_ok(), "small key");
+            assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
+        }
+    }
+}

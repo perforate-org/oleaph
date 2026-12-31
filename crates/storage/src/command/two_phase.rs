@@ -1810,21 +1810,26 @@ mod tests {
 
 #[cfg(kani)]
 mod proofs {
-    use super::{Collect, Decide, MAX_PARTS, PART_LEN, parts_in};
+    use super::{Collect, Decision, MAX_PARTS, PART_LEN, parts_in};
     use oleaph_codec::Reader;
 
     /// Decoding a decision never panics, and a decoded decision encodes
-    /// back to exactly the bytes it was read from.
+    /// back to exactly the bytes it was read from. What a [`Decide`] has
+    /// before its decision is proven of [`Primary`] and of numbers: all of it
+    /// at once runs the solver out of memory.
+    ///
+    /// [`Decide`]: super::Decide
+    /// [`Primary`]: crate::across::Primary
     #[kani::proof]
-    #[kani::unwind(34)]
+    #[kani::unwind(20)]
     fn decisions_decode_totally_and_roundtrip() {
-        let buf: [u8; 32] = kani::any();
+        let buf: [u8; 18] = kani::any();
         let len: usize = kani::any_where(|len| *len <= buf.len());
         let mut reader = Reader::new(&buf[..len]);
-        if let Ok(decoded) = Decide::decode(&mut reader) {
+        if let Ok(decoded) = Decision::decode(&mut reader) {
             let read = len - reader.rest().len();
             let mut out = Vec::new();
-            assert!(decoded.encode(&mut out).is_ok(), "small key");
+            decoded.encode(&mut out);
             assert_eq!(out.as_slice(), &buf[..read], "roundtrip");
         }
     }

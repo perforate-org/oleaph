@@ -44,6 +44,7 @@ const claimBonus = async () => {
     console.log(`no more bonus today: ${error.code}`);
   }
 };
+await db.delete(claims, "alice"); // as if a day had passed since the last run
 await claimBonus();
 await claimBonus();
 
