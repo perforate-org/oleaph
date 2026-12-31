@@ -14,7 +14,7 @@ use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
-    Pauses, ReadFuel, Span, TxnId, Version, WriteBatch,
+    Pauses, Quota, ReadFuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -1270,7 +1270,7 @@ fn a_client_reads_nothing_older_than_it_saw() {
     assert_eq!(agreed(&client, Call::Begin), Some(begun(5)));
     client.provers.lock().saw(ledger().id(), &begun(6));
     assert_eq!(agreed(&client, Call::Begin), Some(begun(6)), "what it saw");
-    let newest = Call::Latest(vec![b"k".to_vec()]);
+    let newest = Call::Latest(vec![b"k".to_vec()], Quota::MOST);
     assert_eq!(agreed(&client, newest), Some(begun(6)), "and reads at that");
 }
 
@@ -1791,7 +1791,8 @@ fn a_call_waits_until_its_shard_is_told_of_what_it_reads() {
     let client = client(Nodes::new(&[], registry(&halves())), &[1]);
     let changed = std::sync::Arc::new(Changed::from_iter([b"a".to_vec()]));
     let owed = client.untold().unwrap().owe(left, &changed).unwrap();
-    let read = |shard, key: &[u8]| Box::pin(client.call(shard, Call::Latest(vec![key.to_vec()])));
+    let latest = |key: &[u8]| Call::Latest(vec![key.to_vec()], Quota::MOST);
+    let read = |shard, key: &[u8]| Box::pin(client.call(shard, latest(key)));
     let mut waiting = read(left, b"a");
     assert!(waiting.as_mut().now_or_never().is_none(), "it waits");
     assert!(read(left, b"b").now_or_never().is_some(), "another key");

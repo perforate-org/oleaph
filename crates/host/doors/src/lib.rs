@@ -18,6 +18,7 @@
 //! fail to prove who they are, is on record: see [`senders`]. Where
 //! [`Proxies`] are in front, they say who those are.
 
+mod amid;
 mod budgets;
 mod files;
 pub mod listening;
@@ -41,6 +42,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, Sleep, sleep};
 
+pub use amid::Amid;
+use amid::Hearing;
 pub use budgets::{Allowance, Budgets, Moment, Pace, Spent};
 pub use files::widen;
 pub use load::{Full, Load, Patience, Store, allow_unanswered};
@@ -118,6 +121,7 @@ impl Door {
                 return Guest {
                     stream,
                     origin,
+                    hearing: Hearing::default(),
                     stall: Stall::default(),
                     parting: None,
                     place,
@@ -200,6 +204,7 @@ pub struct Guest {
     // Dropped first: a place is free once its file is closed.
     stream: TcpStream,
     origin: IpAddr,
+    hearing: Hearing,
     stall: Stall,
     parting: Option<Parting>,
     place: Place,
@@ -237,6 +242,13 @@ impl Guest {
         self.origin
     }
 
+    /// What says when it is in the middle of something, and is to go on with
+    /// it.
+    #[must_use]
+    pub fn amid(&self) -> Amid {
+        self.hearing.amid()
+    }
+
     /// The addresses that it came from and to: `None` once it is gone.
     #[must_use]
     pub fn ends(&self) -> Option<Ends> {
@@ -254,7 +266,10 @@ impl AsyncRead for Guest {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let came = Pin::new(&mut self.stream).poll_read(cx, buf);
+        let bytes = buf.filled().len().saturating_sub(before);
+        self.hearing.over(cx, came, bytes)
     }
 }
 

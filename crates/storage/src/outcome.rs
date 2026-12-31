@@ -22,6 +22,7 @@
 //!         | 43 paused deadline
 //! stale   = 1 written bytes(key) version | 2 unreadable unreadable
 //! failure = 1 not-integer bytes(key) | 2 overflow bytes(key)
+//!         | 6 too-much u64
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
 //! version = u64, txn = u128, deadline = u64, stamp = version deadline,
@@ -131,6 +132,7 @@ const OVERFLOW: u8 = 2;
 const OUT_OF_BOUNDS: u8 = 3;
 const TAKEN: u8 = 4;
 const NOT_A_NUMBER: u8 = 5;
+const TOO_MUCH: u8 = 6;
 
 const FORGOTTEN: u8 = 1;
 const AHEAD: u8 = 2;
@@ -361,6 +363,10 @@ pub enum Failure {
     /// opposite signs added.
     #[error("`{}` holds no score, or would hold one that is not a number", .0.escape_ascii())]
     NotANumber(Vec<u8>),
+    /// The answers of a script, or what a read found, come to so many bytes,
+    /// more than its [`Quota`](crate::Quota).
+    #[error("it answers with {0} bytes, more than there is room for")]
+    TooMuch(u64),
 }
 
 /// Why a transaction aborted.
@@ -658,6 +664,11 @@ impl Failure {
             Self::OutOfBounds(key) => (OUT_OF_BOUNDS, key),
             Self::Taken(key) => (TAKEN, key),
             Self::NotANumber(key) => (NOT_A_NUMBER, key),
+            Self::TooMuch(bytes) => {
+                out.push(TOO_MUCH);
+                out.extend_from_slice(&bytes.to_le_bytes());
+                return Ok(());
+            }
         };
         out.push(tag);
         put_bytes(out, key)
@@ -681,7 +692,8 @@ impl Abort {
                 | Failure::Taken(key)
                 | Failure::NotANumber(key),
             ) => key,
-            Self::RolledBack(_)
+            Self::Failed(Failure::TooMuch(_))
+            | Self::RolledBack(_)
             | Self::Fenced(_)
             | Self::Held { .. }
             | Self::Unreadable(_)
@@ -905,6 +917,7 @@ impl Abort {
                 OUT_OF_BOUNDS => Failure::OutOfBounds(reader.bytes()?.to_vec()),
                 TAKEN => Failure::Taken(reader.bytes()?.to_vec()),
                 NOT_A_NUMBER => Failure::NotANumber(reader.bytes()?.to_vec()),
+                TOO_MUCH => Failure::TooMuch(reader.read()?),
                 other => return Err(DecodeError::Tag(other)),
             }),
             other => return Err(DecodeError::Tag(other)),
@@ -1305,6 +1318,7 @@ mod tests {
                 .prop_map(|key| Abort::Failed(Failure::Taken(key))),
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::NotANumber(key))),
+            any::<u64>().prop_map(|bytes| Abort::Failed(Failure::TooMuch(bytes))),
             key.clone().prop_map(Abort::Expiring),
             key.prop_map(Abort::Undeclared),
             Just(Abort::Withheld),

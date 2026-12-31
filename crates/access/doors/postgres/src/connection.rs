@@ -10,6 +10,7 @@ mod portal;
 mod prepared;
 mod settings;
 mod temporary;
+mod weight;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
@@ -20,12 +21,13 @@ use std::time::Duration;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
+use oleaph_doors::Load;
 use oleaph_gql::{Answer, Asks, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
-use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
+use self::copying::{Arriving, Batch, Copying, Stage, Then, Way};
 use self::doing::Doing;
 use self::explain::{Came, Explaining};
 pub use self::listen::Channels;
@@ -34,6 +36,7 @@ use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Prepared};
 use self::settings::{Heard, Presence, Settings};
+use self::weight::{keep, of_answer};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
 use crate::guests::Rights;
@@ -52,6 +55,8 @@ pub(crate) struct Connection<'a, S> {
     /// The rows that the client is sending, if it was told to.
     arriving: Option<Box<Arriving>>,
     entry: Entry,
+    /// Counts for its client, by others like it, what it keeps.
+    load: Load,
 }
 
 /// What a connection does with the next message.
@@ -96,7 +101,16 @@ impl<'a, S: Shards> Connection<'a, S> {
             heeds: Heeds::All,
             arriving: None,
             entry,
+            load: Load::from(None),
         }
+    }
+
+    /// Counts what it keeps for the client that `load` counts for, which is
+    /// this machine otherwise.
+    #[must_use]
+    pub(crate) fn counted_by(mut self, load: &Load) -> Self {
+        self.load = load.another();
+        self
     }
 
     /// Takes what the client asked to be `set` as it connected, and tells
@@ -149,6 +163,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             if self.one(message, company, replies).await == After::Close {
                 return After::Close;
             }
+            replies.flow().await;
         }
         After::Open
     }
@@ -268,10 +283,11 @@ impl<'a, S: Shards> Connection<'a, S> {
                 }
                 continue;
             }
-            let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
+            let with = (Formats::TEXT, self.load.another());
+            let mut portal = Portal::new(Arc::new(prepared), values, with)?;
             self.run(&mut portal, company, replies).await?;
             let _rows = portal.announce(replies);
-            portal.send(0, self.settings.zone(), replies)?;
+            portal.send(0, self.settings.zone(), replies).await?;
         }
         Ok(())
     }
@@ -305,7 +321,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                     .fetching(prepared)
                     .map_or_else(|| Arc::clone(prepared), Arc::new);
                 let values = prepared.read(&values, &formats, self.settings.zone())?;
-                let bound = Portal::new(prepared, values, results);
+                let bound = Portal::new(prepared, values, (results, self.load.another()))?;
                 let _was = self.portals.insert(portal, bound);
                 replies.bound();
             }
@@ -333,7 +349,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 }
                 self.run(&mut portal, company, replies).await?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-                portal.send(limit, self.settings.zone(), replies)?;
+                portal.send(limit, self.settings.zone(), replies).await?;
                 let _none = self.portals.insert(name, portal);
             }
             Message::Close(kept) => {
@@ -395,10 +411,11 @@ impl<'a, S: Shards> Connection<'a, S> {
             .block
             .prepare((text, self.settings.path()), told)
             .await?;
-        if let Some(fetching) = self.fetching(&prepared) {
-            return Ok(fetching);
-        }
-        prepared.among(|name| self.statement(name))
+        let prepared = match self.fetching(&prepared) {
+            Some(fetching) => fetching,
+            None => prepared.among(|name| self.statement(name))?,
+        };
+        prepared.counted(text.len(), self.load.another())
     }
 
     /// `prepared` with the columns of the cursor that it sends rows of, if it
@@ -468,7 +485,12 @@ impl<'a, S: Shards> Connection<'a, S> {
                 Ok(Outcome::new(data.verb(), answer))
             }
         };
-        portal.run(run).await
+        let counted = portal.run(run).await?;
+        if portal.is_change() && self.block.is_settled() {
+            // It is done, and to say otherwise would have it done again.
+            return Ok(());
+        }
+        counted
     }
 
     /// Keeps the rows that `query` comes to with `parameters` as `name`.
@@ -490,7 +512,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         let data = query.about().ok_or_else(unkept)?;
         let answer = self.ask((data, parameters), company, replies).await?;
         let of = (*held, self.block.saves());
-        let cursor = Portal::declared(Arc::clone(query), answer, of);
+        let cursor = Portal::declared(Arc::clone(query), (answer, self.load.another()), of)?;
         let _none = self.portals.insert(name.clone(), cursor);
         Ok(())
     }
@@ -628,13 +650,19 @@ impl<'a, S: Shards> Connection<'a, S> {
             Way::Out(data) => {
                 let none = BTreeMap::new();
                 let answer = self.ask((data, &none), company, replies).await?;
-                copying.send(&answer, self.settings.zone(), replies)?;
+                let mut load = self.load.another();
+                let counted = keep(&mut load, of_answer(&answer), "the rows");
+                if data.verb() == Verb::Select || !self.block.is_settled() {
+                    counted?;
+                }
+                copying.send(&answer, self.settings.zone(), replies).await?;
                 replies.done(&format!("COPY {}", answer.rows().len()));
                 Ok(Some(then))
             }
             Way::In(insert) => {
                 self.block.may(Verb::Insert, Some(insert)).await?;
-                let arriving = Arriving::new((copying, insert), (company, then))?;
+                let arriving =
+                    Arriving::new((copying, insert), (company, then), self.load.another())?;
                 arriving.begin(replies);
                 self.arriving = Some(Box::new(arriving));
                 Ok(None)
@@ -661,14 +689,17 @@ impl<'a, S: Shards> Connection<'a, S> {
                 return After::Open;
             }
             Message::CopyData(bytes) => {
-                arriving.push(&bytes);
-                match self.add(&mut arriving, Stage::More).await {
-                    Ok(()) => {
-                        self.arriving = Some(arriving);
-                        return After::Open;
-                    }
-                    Err(refusal) => Err(refusal),
+                let pushed = arriving.push(&bytes);
+                drop(bytes);
+                let added = match pushed {
+                    Ok(()) => self.add(&mut arriving, Stage::More).await,
+                    crowded @ Err(_) => crowded,
+                };
+                if added.is_ok() {
+                    self.arriving = Some(arriving);
+                    return After::Open;
                 }
+                added
             }
             Message::CopyDone => self.arrived(arriving, replies).await,
             Message::CopyFail(why) => {
@@ -693,17 +724,17 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// them once they are over.
     async fn add(&mut self, arriving: &mut Arriving, stage: Stage) -> Result<(), Refusal> {
         loop {
-            let load = arriving.load(stage, self.settings.zone())?;
-            if (load, stage) == (Load::Part, Stage::More) {
+            let batch = arriving.read(stage, self.settings.zone())?;
+            if (batch, stage) == (Batch::Part, Stage::More) {
                 return Ok(());
             }
-            if let Some((insert, parameters, company)) = arriving.add(load) {
+            if let Some((insert, parameters, company)) = arriving.add(batch) {
                 let with = (company, &self.entry);
                 let statement = (Verb::Insert, &insert, Asks::of(&insert));
                 let asked = self.block.ask(statement, &parameters, with, &self.settings);
                 arriving.count(asked.await?.count());
             }
-            let Load::Full = load else {
+            let Batch::Full = batch else {
                 return Ok(());
             };
         }

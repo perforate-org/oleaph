@@ -11,7 +11,7 @@ use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Decide, Decision, Draft, End, Fate, Lock, Members, Outcome, Outline,
-    Part, Prepare, Primary, Scores, Span, TxnId, Version, WriteBatch,
+    Part, Prepare, Primary, Quota, Scores, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -95,7 +95,7 @@ impl Pair {
     fn asked(&self, shard: ShardId) -> Vec<Call> {
         let calls = self.calls.lock().clone();
         let of = calls.into_iter().filter(|(asked, call)| {
-            *asked == shard && !matches!(call, Call::Latest(_) | Call::Begin)
+            *asked == shard && !matches!(call, Call::Latest(..) | Call::Begin)
         });
         of.map(|(_, call)| call).collect()
     }
@@ -293,7 +293,10 @@ fn a_leader_names_the_locks_beside_each_read_of_its_newest_values() {
     let ranking = || Ranking::new(scores.clone(), Ask::Rank(b"x".to_vec()));
     let indexing = || Indexing::new(list.clone(), Place::Ahead(0), Place::Behind(0));
     for (key, call) in [
-        (b"k".to_vec(), Call::Latest(vec![b"k".to_vec()])),
+        (
+            b"k".to_vec(),
+            Call::Latest(vec![b"k".to_vec()], Quota::MOST),
+        ),
         (b"k".to_vec(), Call::LatestRange(range.into())),
         (score, Call::LatestRanking(ranking())),
         (item, Call::LatestIndexing(indexing())),

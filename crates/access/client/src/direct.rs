@@ -26,14 +26,15 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Finished, Hit,
-    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Reads, Script, Shown, Span,
-    Version, Window, WriteBatch,
+    Abort, Access, Answer, AppName, Command, Deadline, Digest, Draft, End, Failure, Finished, Hit,
+    Interpreted, KeyValue, KvOp, Metered, Order, Outcome, Parcel, Quota, Reads, Script, Shown,
+    Span, Version, Window, WriteBatch,
 };
 
 pub use self::basis::{Basis, Errand, Fate, Returned, Tries, Unmade};
 use self::fast::{Finishing, Sent};
 pub use self::held::{Audited, Seats, Stake};
+use self::newest::{Newest, fitting, unfit, whole};
 use self::outcome::{called, committed, graphed, ran};
 use self::removing::{Heard, Removing};
 pub use self::snapshot::{Moment, Snapshot};
@@ -43,8 +44,8 @@ use crate::across::resolve::clear;
 use crate::across::telling::caught_up_on;
 use crate::across::{Across, Coordinator, Ending, Transacted, ahead, partition_start};
 use crate::remote::{
-    ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, MOST_LATEST,
-    Procedure, Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
+    ASKED_PASSAGES, Answered, Call, Faced, Indexed, Indexing, Judging, MOST_JUDGED, Procedure,
+    Quality, Query, Ranked, Ranking, Reply, Routed, Search, Slice, Slicing, is_told,
 };
 use crate::shards::pauses::pauses;
 use crate::shards::untold::Changed;
@@ -108,6 +109,7 @@ impl Page {
 #[derive(Debug)]
 pub struct Direct<'shards, S> {
     shards: &'shards S,
+    quota: Quota,
 }
 
 impl<S> Clone for Direct<'_, S> {
@@ -122,7 +124,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// Commands on `shards`.
     #[must_use]
     pub const fn new(shards: &'shards S) -> Self {
-        Self { shards }
+        Self {
+            shards,
+            quota: Quota::MOST,
+        }
+    }
+
+    /// The same, where a read of keys, sets or lists, or the answers of a
+    /// script, may carry no more than `quota` of values: one that comes to
+    /// more is refused with its size ([`Failure::TooMuch`]).
+    #[must_use]
+    pub const fn within(self, quota: Quota) -> Self {
+        Self { quota, ..self }
     }
 
     /// The value of `key` of `space`, as of the newest version its
@@ -139,14 +152,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Some(Assurance::Cft) => {}
             Some(Assurance::Bft | _) => {
                 let shard = self.locate(space, key)?;
-                if let Some([value]) = self.newest(shard, key).await {
+                if let Some([value]) = self.newest().proven(shard, key).await {
                     return Ok(value);
                 }
                 return Ok(self.read(space, key).await?.1);
             }
             None => return Err(Error::Unmapped(space)),
         }
-        let mut values = self.latest(space, &[key.to_vec()]).await?;
+        let mut values = self.newest().latest(space, &[key.to_vec()]).await?;
         Ok(values.pop().flatten())
     }
 
@@ -157,95 +170,18 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ///
     /// # Errors
     ///
-    /// As [`Direct::get`].
+    /// [`Failure::TooMuch`] when they come to more than its quota
+    /// ([`Direct::within`]), and as [`Direct::get`].
     pub async fn get_all(
         self,
         space: SpaceId,
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
         match self.shards.assurance(space) {
-            Some(Assurance::Cft) => self.latest(space, keys).await,
+            Some(Assurance::Cft) => self.newest().latest(space, keys).await,
             Some(Assurance::Bft | _) => self.versioned(space, keys).await,
             None => Err(Error::Unmapped(space)),
         }
-    }
-
-    /// [`Direct::get_all`] on a crash fault tolerant space: a
-    /// [`Call::Latest`] to each shard the keys lie on, again for the keys
-    /// of a shard that split meanwhile.
-    async fn latest(self, space: SpaceId, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        let mut read = vec![Slot::Unread; keys.len()];
-        let mut pauses = pauses();
-        loop {
-            let mut error = None;
-            for (shard, places) in self.unread(space, keys, &read)? {
-                error = self
-                    .latest_on(shard, keys, &places, &mut read)
-                    .await?
-                    .or(error);
-            }
-            let Some(error) = error else {
-                return Ok(read.into_iter().map(Slot::value).collect());
-            };
-            let Some(pause) = pauses.next() else {
-                return Err(error);
-            };
-            self.shards.pause(pause).await;
-        }
-    }
-
-    /// The places of the `keys` of `space` not `read` yet, by the
-    /// shard that holds them, at most [`MOST_LATEST`] to a call.
-    fn unread(
-        self,
-        space: SpaceId,
-        keys: &[Vec<u8>],
-        read: &[Slot],
-    ) -> Result<Vec<(ShardId, Vec<usize>)>, Error> {
-        let mut shards: BTreeMap<ShardId, Vec<usize>> = BTreeMap::new();
-        let unread = keys
-            .iter()
-            .zip(read)
-            .enumerate()
-            .filter(|(_, (_, slot))| **slot == Slot::Unread);
-        for (at, (key, _)) in unread {
-            shards.entry(self.locate(space, key)?).or_default().push(at);
-        }
-        let mut calls = Vec::new();
-        for (shard, places) in shards {
-            calls.extend(
-                places
-                    .chunks(MOST_LATEST)
-                    .map(|call| (shard, call.to_vec())),
-            );
-        }
-        Ok(calls)
-    }
-
-    /// Reads the `keys` at `places` on `shard` into `read`: `Some` error
-    /// when the shard no longer holds them all, and they are to be read
-    /// again.
-    async fn latest_on(
-        self,
-        shard: ShardId,
-        keys: &[Vec<u8>],
-        places: &[usize],
-        read: &mut [Slot],
-    ) -> Result<Option<Error>, Error> {
-        let asked = places.iter().filter_map(|at| keys.get(*at).cloned());
-        let reply = self.call(shard, Call::Latest(asked.collect())).await?;
-        let Reply::Values(_, values) = reply else {
-            return misrouted(Error::of(reply)).map(Some);
-        };
-        if values.len() != places.len() {
-            return Err(Error::Failed("a value for each key".to_owned()));
-        }
-        for (at, value) in places.iter().zip(values) {
-            if let Some(slot) = read.get_mut(*at) {
-                *slot = Slot::Read(value);
-            }
-        }
-        Ok(None)
     }
 
     /// [`Direct::get_all`] on a Byzantine fault tolerant space: again once
@@ -276,7 +212,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
-        let mut values = Vec::with_capacity(keys.len());
+        let mut values = self.quota.gather();
         let shards = keys
             .iter()
             .map(|key| self.locate(space, key))
@@ -284,8 +220,8 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         for (key, shard) in keys.iter().zip(&shards) {
             let shard = *shard;
             let alone = shards.iter().filter(|other| **other == shard).count() == 1;
-            if alone && let Some([value]) = self.newest(shard, key).await {
-                values.push(value);
+            if alone && let Some([value]) = self.newest().proven(shard, key).await {
+                values.add(value.as_ref().map_or(0, Vec::len), || value);
                 continue;
             }
             let value = if let Some((held, at)) = versions.get(&shard) {
@@ -298,9 +234,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
                 let _earlier = versions.insert(held.id(), (held, at));
                 value
             };
-            values.push(value);
+            values.add(value.as_ref().map_or(0, Vec::len), || value);
         }
-        Ok(values)
+        values.all().map_err(unfit)
+    }
+
+    /// The newest values, within its quota.
+    const fn newest(self) -> Newest<'shards, S> {
+        Newest::new(self.shards, self.quota)
     }
 
     /// The entries of `space` from `start` on: about a megabyte of
@@ -546,8 +487,11 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         let mut pauses = pauses();
         loop {
             let shard = self.locate(space, span.start())?;
-            let error = match self.window_on(space, shard, span.clone().into()).await {
-                Ok(entries) => return Ok(entries),
+            let error = match self
+                .window_on(space, shard, whole(self.quota, span.clone()))
+                .await
+            {
+                Ok(entries) => return fitting(self.quota, entries),
                 Err(error) => misrouted(error)?,
             };
             if let Error::Misrouted(held) = &error
@@ -681,14 +625,23 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let shard = self.locate(space, ranking.key())?;
             let reply = match self.shards.assurance(space) {
                 Some(Assurance::Cft) => {
-                    self.call(shard, Call::LatestRanking(ranking.clone()))
-                        .await?
+                    self.call(
+                        shard,
+                        Call::LatestRanking(ranking.clone().within(self.quota)),
+                    )
+                    .await?
                 }
                 Some(Assurance::Bft | _) => self.rank_agreed(shard, ranking).await?,
                 None => return Err(Error::Unmapped(space)),
             };
             let error = if let Reply::Ranked(ranked) = reply {
-                return Ok(ranked);
+                return match ranked {
+                    Ranked::TooMuch(bytes) => Err(unfit(Failure::TooMuch(bytes))),
+                    found @ (Ranked::Refused(_)
+                    | Ranked::Window(_)
+                    | Ranked::Count(_)
+                    | Ranked::Rank(_)) => Ok(found),
+                };
             } else {
                 misrouted(Error::of(reply))?
             };
@@ -721,12 +674,12 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     ) -> Result<Result<BTreeMap<Vec<u8>, Vec<u8>>, Reply>, Error> {
         let span = Span::new(start, End::Before(end)).ok_or(Error::Scattered)?;
         let (held, at) = self.begin(shard, |changed| changed.meets(&span)).await?;
-        let window = span.into();
+        let window = whole(self.quota, span);
         let reply = self.call(held.id(), Call::Scan { at, window }).await?;
         let Reply::Entries(entries) = reply else {
             return Ok(Err(reply));
         };
-        Ok(Ok(entries.into_iter().collect()))
+        Ok(Ok(fitting(self.quota, entries)?.into_iter().collect()))
     }
 
     /// What `indexing` finds in its list of `space`, as of one
@@ -742,14 +695,20 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             let shard = self.locate(space, indexing.key())?;
             let reply = match self.shards.assurance(space) {
                 Some(Assurance::Cft) => {
-                    self.call(shard, Call::LatestIndexing(indexing.clone()))
-                        .await?
+                    self.call(
+                        shard,
+                        Call::LatestIndexing(indexing.clone().within(self.quota)),
+                    )
+                    .await?
                 }
                 Some(Assurance::Bft | _) => self.index_agreed(shard, indexing).await?,
                 None => return Err(Error::Unmapped(space)),
             };
             let error = if let Reply::Indexed(indexed) = reply {
-                return Ok(indexed);
+                return match indexed {
+                    Indexed::TooMuch(bytes) => Err(unfit(Failure::TooMuch(bytes))),
+                    found @ (Indexed::Refused(_) | Indexed::Window { .. }) => Ok(found),
+                };
             } else {
                 misrouted(Error::of(reply))?
             };
@@ -952,7 +911,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         if assurance == Assurance::Cft {
             // The leader reads the keys, so it says whether it holds them,
             // as a version alone would not.
-            let reply = self.call(shard, Call::Latest(keys.to_vec())).await?;
+            let reply = self
+                .call(shard, Call::Latest(keys.to_vec(), self.quota))
+                .await?;
             let Reply::Values(at, _) = reply else {
                 return misrouted(Error::of(reply)).map(Err);
             };
@@ -1048,6 +1009,7 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         script: Script,
         watched: Option<Watched>,
     ) -> Result<Vec<Answer>, Error> {
+        let script = script.within(self.quota);
         let mut pauses = pauses();
         loop {
             let keys = watched.iter().flat_map(Watched::keys).chain(script.keys());
@@ -1604,18 +1566,6 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         }
     }
 
-    /// The newest value of `key` on the Byzantine fault tolerant shard
-    /// `shard`, in one round: one member proves it, as its committee
-    /// certified it lately, or enough members agree on it. `None` when
-    /// neither came, and the key is to be read at a version begun first.
-    async fn newest(self, shard: ShardId, key: &[u8]) -> Option<[Option<Vec<u8>>; 1]> {
-        let reply = self.call(shard, Call::Latest(vec![key.to_vec()])).await;
-        let Ok(Reply::Values(_, read)) = reply else {
-            return None;
-        };
-        <[Option<Vec<u8>>; 1]>::try_from(read).ok()
-    }
-
     /// The shard `key` of `space` is on, the newest version it applied,
     /// and the key's value there.
     async fn read(self, space: SpaceId, key: &[u8]) -> Result<Read, Error> {
@@ -1646,7 +1596,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         assurance: Assurance,
     ) -> Result<Read, Error> {
         if assurance == Assurance::Cft {
-            let reply = self.call(shard, Call::Latest(vec![key.to_vec()])).await?;
+            let reply = self
+                .call(shard, Call::Latest(vec![key.to_vec()], Quota::MOST))
+                .await?;
             let Reply::Values(at, values) = reply else {
                 return Err(Error::of(reply));
             };
@@ -1898,24 +1850,6 @@ enum Pause {
     First,
 }
 
-/// Where a key of [`Direct::get_all`] stands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Slot {
-    /// It is to be read.
-    Unread,
-    /// It read this value.
-    Read(Option<Vec<u8>>),
-}
-
-impl Slot {
-    fn value(self) -> Option<Vec<u8>> {
-        match self {
-            Self::Unread => None,
-            Self::Read(value) => value,
-        }
-    }
-}
-
 /// Whether `error`, a misroute, says the keys `call` may touch lie on
 /// more than one shard: the shard it names holds `home`, but not every
 /// key the call may touch.
@@ -1981,6 +1915,7 @@ mod basis;
 mod fast;
 mod held;
 pub(crate) mod installs;
+mod newest;
 mod outcome;
 mod removing;
 mod snapshot;

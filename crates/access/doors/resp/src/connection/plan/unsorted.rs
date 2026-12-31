@@ -194,10 +194,13 @@ pub(in crate::connection) fn combined(
 ) -> BTreeSet<Vec<u8>> {
     let mut sets = sets.into_iter();
     let first = sets.next().unwrap_or_default();
-    sets.fold(first, |kept, set| match combine {
-        Combine::Inter => kept.intersection(&set).cloned().collect(),
-        Combine::Union => kept.union(&set).cloned().collect(),
-        Combine::Diff => kept.difference(&set).cloned().collect(),
+    sets.fold(first, |mut kept, set| {
+        match combine {
+            Combine::Inter => kept.retain(|member| set.contains(member)),
+            Combine::Union => kept.extend(set),
+            Combine::Diff => kept.retain(|member| !set.contains(member)),
+        }
+        kept
     })
 }
 

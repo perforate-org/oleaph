@@ -207,7 +207,7 @@ impl Town {
                 let held = view.get(key).unwrap();
                 Reply::Value(held.as_deref().map(<[u8]>::to_vec))
             }
-            other @ (Call::Latest(_)
+            other @ (Call::Latest(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

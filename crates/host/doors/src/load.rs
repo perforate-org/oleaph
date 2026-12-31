@@ -54,6 +54,18 @@ impl Load {
         Self(store.0.load(network, portion))
     }
 
+    /// How many bytes it holds.
+    #[must_use]
+    pub const fn held(&self) -> usize {
+        self.0.held()
+    }
+
+    /// Nothing yet, from the same network, in the same store.
+    #[must_use]
+    pub fn another(&self) -> Self {
+        Self(self.0.another())
+    }
+
     /// Holds `bytes` from now on, instead of what it held.
     ///
     /// # Errors
@@ -126,7 +138,11 @@ mod tests {
         drop(load);
         let mut local = Load::within(&store, None);
         assert!(local.hold(451).is_err());
-        local.hold(450).unwrap();
+        local.hold(400).unwrap();
+        let mut another = local.another();
+        assert!(another.hold(51).is_err(), "it is of the same");
+        another.hold(50).unwrap();
+        assert_eq!((local.held(), another.held()), (400, 50));
     }
 
     #[test]

@@ -182,6 +182,8 @@ for (const kind of ["default", "ledger"]) {
 
 test("a query that cannot be answered says why", async () => {
   await assert.rejects(db.gql("MATCH"), failing("invalid-argument"));
+  const place = { code: "invalid-argument", message: /'RETRUN' at line 2, column 1$/ };
+  await assert.rejects(db.gql("MATCH (p:Person)\nRETRUN p.name"), place);
   await assert.rejects(db.gql("RETURN $missing"), failing("invalid-argument"));
   await assert.rejects(db.gql("RETURN 1 AS a, 2 AS a"), failing("invalid-argument"));
   await assert.rejects(db.gql("FOR x IN 1 RETURN x"), failing("query-failed"));

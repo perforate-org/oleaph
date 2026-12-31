@@ -423,7 +423,8 @@ async fn agree(
 /// Members apply each version at a moment of their own, so while the shard is
 /// written to no two of them read the newest values at the same one: they first
 /// agree on a version that is as new as any this client saw, and then on what
-/// the keys held at that.
+/// the keys held at that. Values that come to more than the read may carry are
+/// refused with their size, as a member refuses them.
 pub(super) async fn read(
     through: &(impl Asks + Sync),
     time: &impl Time,
@@ -431,7 +432,7 @@ pub(super) async fn read(
     (call, (shard, floor)): (Call, (ShardId, Version)),
 ) -> Option<Reply> {
     let asked = |one| agree(through, time, committee, one, (shard, floor));
-    let Call::Latest(keys) = call else {
+    let Call::Latest(keys, quota) = call else {
         return asked(call).await;
     };
     let begun = asked(Call::Begin).await?;
@@ -440,15 +441,18 @@ pub(super) async fn read(
     };
     let reads = keys.into_iter().map(|key| asked(Call::Get { at, key }));
     let mut reads = stream::iter(reads).buffered(KEYS_AT_ONCE);
-    let mut values = Vec::new();
+    let mut values = quota.gather();
     while let Some(read) = reads.next().await {
         let reply = read?;
         let Reply::Value(value) = reply else {
             return Some(reply);
         };
-        values.push(value);
+        values.add(value.as_ref().map_or(0, Vec::len), || value);
     }
-    Some(Reply::Values(at, values))
+    Some(match values.all() {
+        Ok(values) => Reply::Values(at, values),
+        Err(much) => Reply::Refused(Abort::Failed(much)),
+    })
 }
 
 /// How many keys a client asks a committee for at once.
@@ -509,7 +513,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Access, Deadline, Unreadable, Version};
+    use oleaph_storage::{Abort, Access, Deadline, Failure, Quota, Unreadable, Version};
     use parking_lot::Mutex;
 
     use super::super::tests::{Stopped, node, peer};
@@ -673,15 +677,17 @@ mod tests {
 
     #[test]
     fn members_that_apply_versions_at_moments_of_their_own_agree_on_the_newest_values() {
-        let newest = |keys: &[&str], floor| {
+        let within = |keys: &[&str], floor, quota| {
             let committee = (1..=4).map(node).collect();
             let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
             let shard = (ShardId::FIRST, Version::new(floor));
             let time = Stopped::default();
-            read(&Apart, &time, &committee, (Call::Latest(keys), shard))
+            let latest = Call::Latest(keys, quota);
+            read(&Apart, &time, &committee, (latest, shard))
                 .now_or_never()
                 .unwrap()
         };
+        let newest = |keys: &[&str], floor| within(keys, floor, Quota::MOST);
         let held = |keys: &[&str], at: u64| {
             let held = |key: &&str| Some([key.as_bytes(), &at.to_le_bytes()].concat());
             let values = keys.iter().map(held).collect();
@@ -694,6 +700,13 @@ mod tests {
         assert_eq!(
             newest(&["a", "moved"], 0),
             Some(Reply::Misrouted(Shard::first()))
+        );
+        let size = 3 * Quota::weigh(9);
+        assert_eq!(within(&keys, 0, Quota::of(size)), held(&keys, 7), "fits");
+        assert_eq!(
+            within(&keys, 0, Quota::of(size - 1)),
+            Some(Reply::Refused(Abort::Failed(Failure::TooMuch(size)))),
+            "its size and none of it"
         );
     }
 

@@ -27,7 +27,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
         Call::Mails(daemon, after) => Claim::Mails(daemon.clone(), *after),
         Call::LatestGraph(read) => Claim::Graph(*read),
-        Call::Latest(keys) => Claim::Newest(keys.iter().cloned().collect()),
+        Call::Latest(keys, _) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -138,8 +138,8 @@ mod tests {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{
-        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version,
-        Window, WriteBatch,
+        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Quota, Span, TxnId,
+        Version, Window, WriteBatch,
     };
 
     use super::{claim, is_waited_for, one, status, told};
@@ -206,7 +206,7 @@ mod tests {
         for call in [txn, Call::Deliver(BTreeSet::new(), Vec::new())] {
             assert!(is_waited_for(&call), "{call:?}");
         }
-        for call in [Call::Begin, Call::Latest(Vec::new())] {
+        for call in [Call::Begin, Call::Latest(Vec::new(), Quota::MOST)] {
             assert!(!is_waited_for(&call), "{call:?}");
         }
     }
