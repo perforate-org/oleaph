@@ -22,7 +22,7 @@ use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
-use oleaph_gql::{Answer, Asks, numbered};
+use oleaph_gql::{Answer, Asks, apart, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
@@ -457,30 +457,28 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         let run = async |asked: Asked<'_>| match asked {
-            Asked::Session(session) => Box::pin(self.session(session, company, replies)).await,
+            Asked::Session(session) => apart(|| self.session(session, company, replies)).await,
             Asked::Execute(kept, values) => {
                 let given = match values {
-                    Some(values) => self.row(values, company, replies).await?,
+                    Some(values) => apart(|| self.row(values, company, replies)).await?,
                     None => Vec::new(),
                 };
                 let parameters = numbered(kept.take(&given, self.settings.zone())?);
                 let data = kept.about().ok_or_else(unkept)?;
-                let answer = Box::pin(self.ask((data, &parameters), company, replies));
+                let answer = apart(|| self.ask((data, &parameters), company, replies));
                 let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
             Asked::Declare(cursor, of) => {
-                let kept = self.declare(cursor, of, company, replies);
-                Box::pin(kept).await?;
+                apart(|| self.declare(cursor, of, company, replies)).await?;
                 Ok(Outcome::said("DECLARE CURSOR"))
             }
             Asked::Explain(explaining, of) => {
-                let told = self.explain(explaining, of, company, replies);
-                let told = Box::pin(told).await?;
+                let told = apart(|| self.explain(explaining, of, company, replies)).await?;
                 Ok(Outcome::told("EXPLAIN", told))
             }
             Asked::Data(data, parameters) => {
-                let answer = Box::pin(self.ask((data, parameters), company, replies));
+                let answer = apart(|| self.ask((data, parameters), company, replies));
                 let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }

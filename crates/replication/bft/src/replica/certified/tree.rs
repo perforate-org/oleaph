@@ -5,17 +5,20 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::mem;
 use std::ops::Bound;
 
-use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
-use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, tend};
+use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness};
+use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant};
 use oleaph_graph::{
     GraphRead, Listed, Partitions, Prints, Renewal, Roots as GraphRoots, Unrenewed, Vgp,
 };
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
-    DaemonName, Earlier, Fielded, FieldedState, Forgotten, Gathered, History, Medium, MessageId,
-    Noted, Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
+    DaemonName, Earlier, Fielded, FieldedState, Forgotten, Gathered, Medium, MessageId, Noted,
+    Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
+use super::cuts::Cuts;
+use super::known::{Known, write_in};
+use super::offshoot::{Offshoot, Sapling};
 use super::olders::{Lost, Olders};
 use super::outgoing::{Outgoing, mail_in};
 use super::{
@@ -30,35 +33,6 @@ use crate::view::{Height, Time};
 
 /// The content of a key's leaf, with what a read shows beside it, if anything.
 type ShownKey = (Vec<u8>, Option<Past>);
-
-/// What is known of a key's leaf when a change reaches it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Known {
-    /// It is of this digest.
-    Digest(Digest),
-    /// The key went.
-    Gone,
-    /// Nothing: it is to be read.
-    Unread,
-}
-
-impl Known {
-    /// The most versions of a key hashed at each change to it. A key
-    /// written often keeps thousands: those are read once, however often
-    /// it changed.
-    const FEW: usize = 4;
-
-    /// The leaf of a key that holds `versions` now.
-    pub(super) fn of(versions: Option<&Versions>) -> Self {
-        match versions {
-            None => Self::Gone,
-            Some(versions) if versions.count() <= Self::FEW => {
-                Self::Digest(History::from(versions).digest())
-            }
-            Some(_) => Self::Unread,
-        }
-    }
-}
 
 /// The leaves a block's changes reach, as it applies: brought up to date
 /// together once it applied, each once however often it changed.
@@ -236,6 +210,11 @@ pub(crate) struct StateTree {
     olders: Olders,
     /// The trees of the last heights, oldest first.
     recent: VecDeque<Kept>,
+    /// The tree of what went as the shard split last, until the shards that
+    /// made [take](StateTree::hand_on) it.
+    offshoot: Option<Box<Offshoot>>,
+    /// Where the last checkpoint cut the tree over the keys.
+    cuts: Cuts,
 }
 
 /// The tree of a height before, with all it takes to show what it held.
@@ -301,24 +280,61 @@ impl StateTree {
 
     /// The same tree, of a state whose keys may be in files: it reads the
     /// index of each, and of the keys only what changed since. `graph` are
-    /// the trees over its graph, as far as they are known.
+    /// the trees over its graph, as far as they are known, and `cuts` where
+    /// the last checkpoint cut it.
     ///
     /// # Errors
     ///
     /// When a file cannot be read.
     pub(crate) fn planted(
-        (state, graph): (&FieldedShard, GraphRoots),
+        (state, graph, cuts): (&FieldedShard, GraphRoots, Cuts),
         held: (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, PagedError> {
         let kv = state.kv();
         let Some(fields) = kv.fields() else {
-            return Self::of(state, held, taken);
+            return Ok(Self {
+                cuts,
+                ..Self::of(state, held, taken)?
+            });
         };
         let mut tree = Tree::new();
         let since = kv.ungathered(None);
         plant(&mut tree, (fields, &since), oleaph_hands::most())?;
-        Ok(Self::over(tree, (state, graph), held, taken))
+        Ok(Self {
+            cuts,
+            ..Self::over(tree, (state, graph), held, taken)
+        })
+    }
+
+    /// The same tree, of a state that `sapling`, if there is one, is the tree
+    /// of the keys and the graph of: it reads neither then.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub(crate) fn grown(
+        state: &FieldedShard,
+        sapling: Sapling,
+        held: (&Receipts, &Imports),
+        taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
+    ) -> Result<Self, PagedError> {
+        match sapling.into_trees() {
+            Some((tree, graph, cuts)) => Ok(Self {
+                cuts,
+                ..Self::over(tree, (state, graph), held, taken)
+            }),
+            None => Self::planted((state, GraphRoots::default(), Cuts::default()), held, taken),
+        }
+    }
+
+    /// Has `take` give the tree of what went as the shard split to the shards
+    /// that made, if it did since this was last asked for.
+    pub(crate) fn hand_on<E>(
+        &mut self,
+        take: impl FnOnce(&mut Offshoot) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.offshoot.take().as_deref_mut().map_or(Ok(()), take)
     }
 
     /// `tree`, that of the keys of `state`, with everything else that
@@ -356,6 +372,8 @@ impl StateTree {
             outgoing,
             olders: Olders::default(),
             recent: VecDeque::new(),
+            offshoot: None,
+            cuts: Cuts::default(),
         }
     }
 
@@ -379,9 +397,18 @@ impl StateTree {
     }
 
     /// The subtrees of the tree over the keys alone, side by side, all of
-    /// it together, each cut as long as `cut` says so of its smallest and
-    /// its largest label.
-    pub(crate) fn keys(&self, cut: impl FnMut(&[u8], &[u8]) -> bool) -> Vec<Twig> {
+    /// it together, cut where the checkpoint before was, and further where
+    /// `is_over` says of the smallest and the largest label of one that it
+    /// came to too much: asked of those alone that [`Cuts`] says to.
+    /// They are to learn what these came to.
+    pub(crate) fn keys(&self, is_over: impl Fn(&[u8], &[u8]) -> bool) -> (Vec<Twig>, Cuts) {
+        let cut = |first: &[u8], last: &[u8]| self.cuts.cut((first, last), || is_over(first, last));
+        (self.twigs(cut), self.cuts.clone())
+    }
+
+    /// The subtrees of the tree over the keys alone, each cut as long as
+    /// `cut` says so.
+    fn twigs(&self, cut: impl FnMut(&[u8], &[u8]) -> bool) -> Vec<Twig> {
         let ends = self.tree.ends(&key_label(&[]));
         ends.and_then(|ends| self.tree.twigs(ends, cut))
             .unwrap_or_default()
@@ -389,7 +416,7 @@ impl StateTree {
 
     /// The root of the tree over the keys alone.
     pub(crate) fn whole(&self) -> Option<Digest> {
-        Twig::root(&self.keys(|_, _| false))
+        Twig::root(&self.twigs(|_, _| false))
     }
 
     /// The subtree of all its labels from `first` to `last`, if they make
@@ -809,21 +836,26 @@ impl StateTree {
             parted,
         } = touched;
         let kv = state.kv();
-        self.graph.update(state.graph(), partitions);
+        let whole = parted.as_ref().map(|_| self.graph.clone());
+        self.graph.update(state.graph(), partitions.iter().copied());
         if let Some(last) = self.recent.back_mut() {
             last.lost.extend(forgot);
         }
-        if let Some(at) = &parted {
-            self.part(at, kv)?;
+        let mut keys = latest(before, keys);
+        if let Some((at, graph)) = parted.zip(whole) {
+            // What went as the shard split is no longer there to change.
+            let went = keys.split_off(keys.partition_point(|(key, _)| *key < at));
+            let tree = self.part(&at, kv)?;
+            self.offshoot = Some(Box::new(Offshoot::new(
+                ((tree, graph), self.cuts.apart()),
+                went,
+                partitions,
+            )));
         }
-        // What went as the shard split is no longer there to change.
-        let stays = |key: &[u8]| parted.as_deref().is_none_or(|at| key < at);
         let mut written = Vec::new();
-        for (key, known) in latest(before, keys) {
-            if stays(&key) {
-                let digest = self.digest(kv, &key, known)?;
-                written.push((key_label(&key), digest));
-            }
+        for (key, known) in keys {
+            let digest = self.digest(kv, &key, known)?;
+            written.push((key_label(&key), digest));
         }
         let mut set = |label: Vec<u8>, content: Option<Vec<u8>>| {
             written.push((label, content.map(|content| Digest::of(&content))));
@@ -860,27 +892,23 @@ impl StateTree {
         written: &[Written],
         fields: Option<&Fields>,
     ) -> Result<(), PagedError> {
-        match fields {
-            Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
-            None => write(&mut self.tree, written, oleaph_hands::most()),
-        }
-        Ok(())
+        write_in(&mut self.tree, written, fields)
     }
 
     /// Takes the leaves of the keys from `at` on out, which went as the shard
-    /// split: `kv` is what is left. It reads a page at most.
+    /// split, and gives the tree of them: `kv` is what is left. It reads a page
+    /// at most.
     ///
     /// # Errors
     ///
     /// When that cannot be read.
-    fn part(&mut self, at: &[u8], kv: &FieldedState) -> Result<(), PagedError> {
+    fn part(&mut self, at: &[u8], kv: &FieldedState) -> Result<Tree, PagedError> {
         self.olders.part(at);
         let (first, all) = (key_label(at), Fielded::labels());
-        match kv.fields() {
+        Ok(match kv.fields() {
             Some(fields) => cut_tree(&mut self.tree, &first, fields)?,
-            None => self.tree.batch().clear(&first, all.end()),
-        }
-        Ok(())
+            None => self.tree.split_off(&first, all.end()),
+        })
     }
 
     /// The digest of the leaf of `key`, which holds what `kv` says and

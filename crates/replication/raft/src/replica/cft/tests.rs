@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
 use super::opening::{Planted, founded};
-use super::{Directory, Reach, Replica};
+use super::{Directory, Loaded, Reach, Replica};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
 use crate::keys::empty;
@@ -162,19 +162,11 @@ impl Cluster {
         let home = self.layout(node).home(shard);
         std::fs::create_dir_all(home.log()).unwrap();
         let reach = Reach::new(self.wires.clone(), Directory::default(), peer(node));
-        let replica = Arc::new(
-            Replica::open(
-                &member(node),
-                shard,
-                (
-                    &Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default()),
-                    |_, _| true,
-                ),
-                &self.settings,
-                reach,
-            )
-            .unwrap(),
-        );
+        let ground = Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default());
+        let loaded = Loaded::read::<Test>(&member(node), shard, ground).unwrap();
+        let first = |_, _| true;
+        let replica = Replica::start(&member(node), (loaded, first), &self.settings, reach);
+        let replica = Arc::new(replica.unwrap());
         let _former = self
             .wires
             .0

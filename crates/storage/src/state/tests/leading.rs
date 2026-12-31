@@ -1,23 +1,18 @@
 //! The first keys of a range, past those that hold nothing.
 
-use std::borrow::Cow;
 use std::collections::BTreeSet;
-use std::convert::Infallible;
-use std::ops::Bound::{self, Excluded, Included, Unbounded};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::ops::Bound::{Excluded, Included, Unbounded};
 
 use oleaph_codec::Order;
 
 use super::retention;
+use super::walked::Walked;
 use crate::KeyRow;
 use crate::command::Command;
 use crate::command::script::Holding as _;
 use crate::command::txn::{KeyRange, WriteBatch};
 use crate::state::medium::leading;
-use crate::state::{
-    AnyMedium, Depth, Fielded, Footprint, History, Keys, KvStateOn, Medium, Memory, Paged, Record,
-    Sure as _, Versions,
-};
+use crate::state::{AnyMedium, Fielded, KvStateOn, Medium, Memory, Paged, Sure as _, Versions};
 use crate::version::Version;
 
 /// The first keys of a state are the same on each medium, whatever was
@@ -81,50 +76,6 @@ fn the_first_keys_are_found_past_those_removed() {
     }
 }
 
-/// Keys in memory that count the records walked.
-struct Walked(Memory, AtomicU64);
-
-impl Keys for Walked {
-    type Error = Infallible;
-    type Range<'a> = Box<dyn Iterator<Item = Result<Record<'a>, Infallible>> + 'a>;
-
-    fn versions(&self, key: &[u8], depth: Depth) -> Result<Option<History<'_>>, Infallible> {
-        self.0.versions(key, depth)
-    }
-
-    fn walk<'a>(
-        &'a self,
-        order: Order,
-        bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        depth: Depth,
-    ) -> Self::Range<'a> {
-        Box::new(self.0.walk(order, bounds, depth).inspect(|_| {
-            let _before = self.1.fetch_add(1, Ordering::Relaxed);
-        }))
-    }
-
-    fn count(&self) -> u64 {
-        self.0.count()
-    }
-
-    fn first_holding(
-        &self,
-        order: Order,
-        bounds: (Bound<&[u8]>, Bound<&[u8]>),
-        newest: Version,
-    ) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
-        self.0.first_holding(order, bounds, newest)
-    }
-
-    fn footprint(&self, newest: Version) -> Result<Footprint, Infallible> {
-        self.0.footprint(newest)
-    }
-
-    fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Infallible> {
-        self.0.reaching(bytes, newest)
-    }
-}
-
 /// Many removed keys in a row are not all walked, and a few are: finding what
 /// follows them costs more than a step.
 #[test]
@@ -137,11 +88,11 @@ fn removed_keys_are_passed_at_once() {
         };
         keys.write(&[key], Version::new(1), put).sure();
     }
-    let walked = Walked(keys, AtomicU64::new(0));
+    let walked = Walked::from(keys);
     let first = |order, take| {
         let all = KeyRange::new(Unbounded, Unbounded);
         let found = leading(&walked, (order, all, take), Version::new(1)).sure();
-        (found, walked.1.swap(0, Ordering::Relaxed))
+        (found, walked.steps())
     };
     let (found, steps) = first(Order::Ascending, 4);
     assert_eq!(found, [[0], [1], [12], [190]]);

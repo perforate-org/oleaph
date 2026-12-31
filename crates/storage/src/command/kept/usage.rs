@@ -57,6 +57,20 @@ impl Spent {
     }
 }
 
+/// What a key counts against an app, if it does, before a write and after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Recount {
+    before: Option<(AppName, u64)>,
+    after: Option<(AppName, u64)>,
+}
+
+impl Recount {
+    /// Before the write, and after.
+    pub(crate) fn into_parts(self) -> [Option<(AppName, u64)>; 2] {
+        [self.before, self.after]
+    }
+}
+
 /// What each app spent on a shard, for the apps that spent anything.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Usage(BTreeMap<AppName, Spent>);
@@ -83,23 +97,29 @@ impl Usage {
     /// Counts a write of `key`, whose newest value was `before`, or none,
     /// and now is `after`: a change to the bytes of the app whose area
     /// holds it, if one does, or of the app a value charges.
-    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>) {
-        let (before, after) = (
-            before.and_then(|value| weight(key, value)),
-            after.and_then(|value| weight(key, value)),
-        );
+    ///
+    /// What the key counted, and counts now, if that changed.
+    pub(crate) fn wrote(
+        &mut self,
+        key: &[u8],
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Option<Recount> {
+        let before = before.and_then(|value| charged(key, value));
+        let after = after.and_then(|value| charged(key, value));
         if before == after {
-            return;
+            return None;
         }
-        if let Some((app, bytes)) = before {
-            let spent = self.0.entry(app).or_default();
-            spent.stored = spent.stored.saturating_sub(bytes);
+        if let Some((app, bytes)) = &before {
+            let spent = self.0.entry(app.clone()).or_default();
+            spent.stored = spent.stored.saturating_sub(*bytes);
         }
-        if let Some((app, bytes)) = after {
-            let spent = self.0.entry(app).or_default();
-            spent.stored = spent.stored.saturating_add(bytes);
+        if let Some((app, bytes)) = &after {
+            let spent = self.0.entry(app.clone()).or_default();
+            spent.stored = spent.stored.saturating_add(*bytes);
         }
         self.prune();
+        Some(Recount { before, after })
     }
 
     /// What the half of a split that holds the keys `moved` counts keeps:
@@ -173,14 +193,15 @@ impl Usage {
 /// The app `key` and `value`, as the state stores it ([`Stored`]), count
 /// against, and how many bytes: those of the key and the stored value in
 /// an app's area, or those an entry of the catalog of objects charges
-/// ([`Charge`]).
-fn weight(key: &[u8], value: &[u8]) -> Option<(AppName, u64)> {
+/// ([`Charge`]). `None` when that is none.
+pub(crate) fn charged(key: &[u8], value: &[u8]) -> Option<(AppName, u64)> {
     if let Some(app) = AppName::owning(key).and_then(|name| name.parse().ok()) {
         let bytes = u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX);
         return Some((app, bytes));
     }
     let value = Stored::read(value)?.value();
-    Charge::of(key, value).map(|charge| (charge.app().clone(), charge.bytes()))
+    let charge = Charge::of(key, value).filter(|charge| charge.bytes() > 0)?;
+    Some((charge.app().clone(), charge.bytes()))
 }
 
 #[cfg(test)]
@@ -207,7 +228,7 @@ mod tests {
     fn usage_decodes_once_each_in_order_and_never_empty() {
         let mut usage = Usage::default();
         usage.burned(&"cart".parse().unwrap(), 7);
-        usage.wrote(b"app/shop/k", None, Some(b"v"));
+        let _shop = usage.wrote(b"app/shop/k", None, Some(b"v"));
         usage.burned(&"idle".parse().unwrap(), 0);
         let mut out = Vec::new();
         usage.encode(&mut out).unwrap();

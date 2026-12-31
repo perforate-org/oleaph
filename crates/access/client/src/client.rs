@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 #[cfg(feature = "bft")]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 #[cfg(feature = "bft")]
@@ -19,44 +19,45 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::keepers::Layouts;
 use oleaph_meta::{Assurance, Durability, Gateway, JudgeNode, Mix, Registry, Space, SpaceName};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
+use oleaph_storage::{Allowance, AppName, Editions, Pauses, Searchable};
 #[cfg(feature = "bft")]
-use oleaph_storage::Version;
-use oleaph_storage::{
-    Abort, Allowance, AppName, Deadline, Editions, Outcome, Pauses, Searchable, Settling, TxnId,
-};
+use oleaph_storage::{Deadline, Outcome, TxnId, Version};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
 use self::agree::{Chance, Tally};
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
-#[cfg(feature = "bft")]
-use self::batch::{Batching, Joined, Turn, yielded};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
-#[cfg(feature = "bft")]
-use self::signs::{Signs, proposed};
+use self::hand::{
+    Absent, Batching, Budget, Hearing, Joined, Keepers, Signs, Turn, Usual, Write, hand_on,
+    proposed, settle, yielded,
+};
+use self::leaders::Leaders;
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::remote::{Call, Reply, Request};
 #[cfg(feature = "bft")]
 use crate::remote::{MailPlace, Progress, Sought};
-use crate::shards::limits::{CALL_TIMEOUT, once, whole};
+#[cfg(feature = "bft")]
+use crate::shards::Shards as _;
+use crate::shards::limits::{CALL_TIMEOUT, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, answered, mapped, mapped_patiently};
 use crate::shards::silent::Silent;
 use crate::shards::time::Time;
-use crate::shards::turns::{Leaders, Passed, Turns};
+use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
-use crate::shards::{Ended, Shards, Witnesses};
+#[cfg(feature = "bft")]
+use crate::signed::easing::{Easing, SHORT};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
-use crate::terms::claim;
+use crate::terms::{claim, is_waited_for};
 #[cfg(feature = "bft")]
 use oleaph_bft::{
     Addressee, Certified, Listed, Onward, Succession, Tenant, Vouched, Vouchers, dag::Weight,
@@ -73,18 +74,16 @@ mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
-mod batch;
-#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
+mod leaders;
 #[cfg(feature = "bft")]
 mod serving;
-#[cfg(feature = "bft")]
-mod signs;
+mod shards;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
@@ -97,9 +96,10 @@ const ROUTE_TRIES: usize = 30;
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 
 /// How many times a client asks a committee whether it sits still before
-/// it gives up on a call, [`STATUS_PAUSE`] apart.
+/// it gives up on a call, after the pauses of an [`Easing`]: for some two
+/// and a half seconds.
 #[cfg(feature = "bft")]
-const CHECK_TRIES: usize = 10;
+const CHECK_TRIES: u8 = SHORT.saturating_add(9);
 
 /// A client of a cluster, reached through `R` on the runtime `T`.
 #[derive(Debug)]
@@ -616,7 +616,11 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// [`Unheard::Mismatched`] when a node is there and cannot talk to this
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
-        self.learn_from(self.peers()).await
+        let peers = {
+            let known = self.known.lock();
+            known.leaders.first(&known.peers)
+        };
+        self.learn_from(peers).await
     }
 
     /// What keeps a node that this client knows of from talking to it, a
@@ -646,7 +650,7 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// Asks one of `peers` after another where the shards are and which
     /// spaces there are, until one answers, or why none did.
-    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
+    async fn learn_from(&self, peers: Vec<(NodeId, Peer)>) -> Result<(), Unheard> {
         let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
         let (registry, all) = asked.await?;
         self.adopt(registry, all);
@@ -882,7 +886,8 @@ impl<R: Reach, T: Time> Client<R, T> {
                 region: Some(region),
                 ..
             } => {
-                if self.learn_from(region.entries().clone()).await.is_err() {
+                let peers = region.entries().clone().into_iter().collect();
+                if self.learn_from(peers).await.is_err() {
                     return None;
                 }
                 (self.space(name)? == space).then_some(space)
@@ -949,11 +954,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(anchor) = self.anchor(shard)?.checked(moment(self.time.now())) {
             return Some(anchor);
         }
+        let mut easing = Easing::default();
         for _ in 0..CHECK_TRIES {
             if let Some(anchor) = self.follow(shard).await {
                 return Some(anchor);
             }
-            self.time.pause(STATUS_PAUSE).await;
+            self.time.pause(easing.next()).await;
         }
         None
     }
@@ -1320,11 +1326,47 @@ impl<R: Reach, T: Time> Client<R, T> {
         if matches!(call, Call::Locked(_)) {
             return self.hint(committee, call, shard).await;
         }
-        if let Some(proved) = self.prove(committee, &call, shard).await {
-            return Some(proved);
+        let present = self.absent.present(committee, self.time.now());
+        let first = claim(&call).and_then(|_provable| {
+            let id = self.provers.lock().member(shard, &present, self.beside)?;
+            self.keeper(shard, id)
+        });
+        // Boxed, as is the proof: whatever reads would be larger for them.
+        let agreed = || {
+            let floor = self.provers.lock().floor(shard);
+            let asked = (call.clone(), (shard, floor));
+            Box::pin(agree::read(self, &self.time, committee, asked))
+        };
+        let Some((id, peer)) = first else {
+            return agreed().await;
+        };
+        let mut proving = Box::pin(self.prove((id, peer), &call, shard, &present));
+        let proved = if is_waited_for(&call) {
+            Some(proving.as_mut().await)
+        } else {
+            self.time.within(STATUS_PAUSE, proving.as_mut()).await
+        };
+        if proved.is_none() {
+            // The others need not wait for it as well, nor this call alone.
+            self.absent.missed(id, self.time.now());
+            self.pass(shard, &present, id);
+            return agree::either(proving, agreed()).await;
         }
-        let floor = self.provers.lock().floor(shard);
-        agree::agree(self, &self.time, committee, call, (shard, floor)).await
+        match proved.flatten() {
+            Some(reply) => Some(reply),
+            None => agreed().await,
+        }
+    }
+
+    /// Has another member of `committee` than `id` asked for proofs next.
+    ///
+    /// What the node beside this client does not prove yet cost nothing to ask
+    /// for: it is asked first again.
+    #[cfg(feature = "bft")]
+    fn pass(&self, shard: ShardId, committee: &BTreeSet<NodeId>, id: NodeId) {
+        if self.beside != Some(id) {
+            self.provers.lock().pass(shard, committee, id);
+        }
     }
 
     /// What the member of `committee` this client asks for proofs answers to
@@ -1349,30 +1391,25 @@ impl<R: Reach, T: Time> Client<R, T> {
         reply.ok()
     }
 
-    /// The answer to `call` that one member of `committee` proves, if
-    /// the proof checks. The member asked next is another when it does
-    /// not.
+    /// The answer to `call` that the member `id`, reached at `peer`, proves,
+    /// if the proof checks. The member of `committee` asked next is another
+    /// when it does not.
     #[cfg(feature = "bft")]
     async fn prove(
         &self,
-        committee: &BTreeSet<NodeId>,
+        (id, peer): (NodeId, Peer),
         call: &Call,
         shard: ShardId,
+        committee: &BTreeSet<NodeId>,
     ) -> Option<Reply> {
-        let _provable = claim(call)?;
-        let present = self.absent.present(committee, self.time.now());
-        let id = self.provers.lock().member(shard, &present, self.beside)?;
-        let (id, peer) = self.keeper(shard, id)?;
         let request = Request::Shard(shard, Call::Certified(Box::new(call.clone())));
         let reply = self.ask_noting(id, peer, &request).await.ok();
         let answer = match reply.and_then(proved::shown) {
             Some(certified) => self.check(shard, call, &certified).await,
             None => None,
         };
-        // What the node beside this client does not prove yet cost nothing
-        // to ask for: it is asked first again.
-        if answer.is_none() && self.beside != Some(id) {
-            self.provers.lock().pass(shard, &present, id);
+        if answer.is_none() {
+            self.pass(shard, committee, id);
         }
         answer
     }
@@ -1715,15 +1752,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or why there is none.
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
-        match self
-            .time
-            .within(once(request), self.reach.reach(id, &peer, request))
-            .await
-        {
-            Some(Ok(reply)) => Ok(reply),
-            Some(Err(_)) => Err(Missed::Unanswered),
-            None => Err(Missed::Late),
-        }
+        answered((&self.reach, &self.time), (id, &peer), request).await
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
@@ -1741,6 +1770,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {
+                // The next call on the shard would wait for it first.
                 self.known.lock().leaders.forget(shard, id);
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
@@ -1756,242 +1786,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         }
         self.known.lock().leaders.answered(shard, id);
         Ok(reply)
-    }
-}
-
-impl<R: Reach, T: Time> Shards for Client<R, T> {
-    #[cfg(feature = "bft")]
-    fn known_as(&self, shard: ShardId) -> ShardId {
-        self.housed(shard).map_or(shard, |(home, _)| home.shard())
-    }
-
-    fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
-        let known = self.known.lock();
-        Some(known.maps.get(&space)?.locate(key).id())
-    }
-
-    fn located(&self, space: SpaceId, key: &[u8]) -> Option<Shard> {
-        let known = self.known.lock();
-        Some(known.maps.get(&space)?.locate(key).clone())
-    }
-
-    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
-        let known = self.known.lock();
-        known
-            .spaces
-            .values()
-            .find(|named| named.id() == space)
-            .map(Space::assurance)
-    }
-
-    async fn refresh(&self) -> Vec<Shard> {
-        let _learned: bool = self.learn().await;
-        self.shards()
-    }
-
-    async fn refresh_of(&self, space: SpaceId) -> Option<Vec<Shard>> {
-        #[cfg(feature = "bft")]
-        let found = self.found_again(space).await;
-        #[cfg(not(feature = "bft"))]
-        let found = false;
-        // The nodes tell nothing of a Byzantine fault tolerant space, whose
-        // shards the global meta shard maps, if this client finds in one.
-        #[cfg(feature = "bft")]
-        if !found && self.global.is_some() && self.name_of(space).is_some() {
-            return None;
-        }
-        if !found {
-            let _learned: bool = self.learn().await;
-        }
-        let map = self.known.lock().maps.get(&space).cloned();
-        map.map(|map| map.iter().cloned().collect())
-    }
-
-    /// A reply that the shard does not hold the key makes the client
-    /// learn the shards afresh. A read of a Byzantine fault tolerant shard
-    /// is the reply its committee agrees on, and a write to one is told
-    /// once it settled or expired. One whose committee nothing but a region
-    /// meta tells of is not asked.
-    ///
-    /// One that reads or writes what a transaction of this client changed
-    /// waits until the shard is told that it committed.
-    async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
-        self.untold
-            .told(|on, changed| on == shard && changed.meets_any(&call))
-            .await;
-        #[cfg(feature = "bft")]
-        if let Some((home, sight)) = self.housed(shard) {
-            // Its state would weigh on every call, of any shard.
-            let ask = |asked| self.call_held(home.shard(), asked);
-            let own = self.mapped(shard)?;
-            return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
-        }
-        self.call_held(shard, call).await
-    }
-
-    fn now(&self) -> Deadline {
-        self.time.now()
-    }
-
-    async fn pause(&self, length: Duration) {
-        self.time.pause(length).await;
-    }
-
-    fn untold(&self) -> Option<&Untold> {
-        Some(&self.untold)
-    }
-
-    fn settling(&self, refused: Option<(Settling, &Abort)>) -> Settling {
-        self.meets.settling(self.now(), refused)
-    }
-
-    fn next_txn(&self) -> TxnId {
-        let low = self.txns.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        let high = u128::from(self.origin).checked_shl(u64::BITS).unwrap_or(0);
-        // The low half of `high` is zero, so the sum is exact.
-        TxnId::new(high.saturating_add(u128::from(low)))
-    }
-
-    /// The shard's replicas, as the registry the client learned last
-    /// places them, when its space takes writes on the fast path.
-    fn fast(&self, shard: ShardId) -> Option<Witnesses> {
-        // A committee's shard takes no write on the fast path, whatever a
-        // region meta says of it.
-        #[cfg(feature = "bft")]
-        if self.committee(shard).is_some() {
-            return None;
-        }
-        let replicas = self.known.lock().fast.get(&shard)?.clone();
-        Some(self.fasts.next(replicas))
-    }
-
-    /// Nothing, unless the replica shows that its committee attested its
-    /// state lately: one cut off from the others would tell of an old state
-    /// as the newest. Nor when this client saw a later version since.
-    #[cfg(feature = "bft")]
-    async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
-        let (own, home) = (shard, self.known.lock().homes.of(shard));
-        let shard = home.map_or(shard, Home::shard);
-        let (id, peer) = self.keeper(shard, self.beside?)?;
-        // What it showed for one read stands for those that follow, for as
-        // long as it would do for them.
-        if !self.keeps_up(shard) {
-            let attested = Request::Shard(shard, Call::Certified(Box::new(Call::Begin)));
-            let reply = self.ask_member(id, peer.clone(), &attested).await?;
-            let certified = proved::shown(reply)?;
-            let vouched = self.vouched(shard, &certified, Weight::OneHonest).await?;
-            if !proved::is_fresh(&vouched, moment(self.time.now())) {
-                return None;
-            }
-            if let Some(anchor) = self.known.lock().anchors.get_mut(&shard) {
-                anchor.showed(vouched.time());
-            }
-        }
-        let begin = Request::Shard(shard, Call::Begin);
-        let newest = self.ask_member(id, peer, &begin).await?;
-        let Reply::Begun { shard: held, at } = newest else {
-            return None;
-        };
-        if at < self.provers.lock().floor(shard) {
-            return None;
-        }
-        let held = match home {
-            Some(_) => self.mapped(own)?,
-            None => held,
-        };
-        Some((held, at))
-    }
-
-    fn finished(&self, write: &Witnesses, end: Ended) {
-        self.fasts.finished(write, end);
-    }
-
-    fn holders(&self, shard: ShardId) -> Option<BTreeSet<NodeId>> {
-        #[cfg(feature = "bft")]
-        {
-            let home = self.known.lock().homes.of(shard);
-            if let Some(committee) = self.committee(home.map_or(shard, Home::shard)) {
-                return Some(committee);
-            }
-        }
-        self.known.lock().placed.get(&shard).cloned()
-    }
-
-    async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
-        #[cfg(feature = "bft")]
-        if let Request::Shard(shard, call) = &request
-            && let Some((home, _)) = self.housed(*shard)
-        {
-            let (id, peer) = self.keeper(home.shard(), node)?;
-            let asked = Request::Shard(home.shard(), home.ask(call.clone())?);
-            let reply = self.ask_member(id, peer, &asked).await?;
-            return Some(home.tell(reply));
-        }
-        let (id, peer) = match &request {
-            Request::Shard(shard, _) => self.keeper(*shard, node)?,
-            Request::Map | Request::Judge(_) | Request::Share(..) => self.reached(node)?,
-        };
-        self.ask_member(id, peer, &request).await
-    }
-
-    fn layouts(&self) -> Arc<Layouts> {
-        Arc::clone(&self.known.lock().layouts)
-    }
-
-    fn nodes(&self) -> BTreeSet<NodeId> {
-        self.known.lock().everyone().into_keys().collect()
-    }
-
-    async fn alone(&self, shard: ShardId, query: &Call) -> Option<Reply> {
-        let query = Request::Shard(shard, query.clone());
-        let reply = self.ask_one(self.beside?, query).await;
-        // Where the space moved away from, its new shard has to say.
-        let barred = |outcome: &_| matches!(outcome, Outcome::Aborted(Abort::Barred(_)));
-        reply.filter(|reply| matches!(reply, Reply::Applied(outcome) if !barred(outcome)))
-    }
-
-    fn installed(&self, space: SpaceId, app: &AppName) -> Option<(Editions, Allowance)> {
-        let known = self.known.lock();
-        let installed = known
-            .apps
-            .get(&space)
-            .and_then(|(apps, allowance)| Some((apps.get(app)?.clone(), *allowance)));
-        drop(known);
-        installed
-    }
-
-    fn paused(&self, space: SpaceId, app: &AppName) -> Pauses {
-        let pauses = self.known.lock().pauses.get(&(space, app.clone())).cloned();
-        pauses.unwrap_or_default()
-    }
-
-    fn searchable(&self, space: SpaceId) -> Option<Searchable> {
-        let known = self.known.lock();
-        // Every space this client knows is not searchable unless declared.
-        let unless = || known.maps.contains_key(&space).then_some(Searchable::Not);
-        known.searchable.get(&space).copied().or_else(unless)
-    }
-
-    /// Asks the judges in turn, from one after the last a search asked, so
-    /// that searches share them out.
-    async fn judge(&self, judging: &Judging) -> Option<Vec<Placed>> {
-        let judges = self.known.lock().judges.clone();
-        let turn = usize::try_from(self.judged.fetch_add(1, Ordering::Relaxed)).unwrap_or(0);
-        let start = turn.checked_rem(judges.len()).unwrap_or(0);
-        let request = Request::Judge(judging.clone());
-        for id in judges.iter().cycle().skip(start).take(judges.len()) {
-            let Some((id, peer)) = self.reached(*id) else {
-                continue;
-            };
-            let answer = self
-                .time
-                .within(JUDGE_PATIENCE, self.reach.reach(id, &peer, &request))
-                .await;
-            if let Some(Ok(Reply::Judged(placed))) = answer {
-                return Some(placed);
-            }
-        }
-        None
     }
 }
 

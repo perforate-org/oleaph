@@ -19,30 +19,32 @@ use crate::types::{NodeId, Peer};
 /// What is said of a replica that lost what nothing left tells of.
 const GONE: &str = "records it had written are gone";
 
-/// A replica's journal and state, as far as its disk still has them: what it
-/// lost, the others hold.
-pub(super) struct Restored {
+/// A replica read from its home, that nothing runs yet, as far as its disk
+/// still has it: what that lost, the others hold. Reading it takes as long as
+/// its state is large, and any thread may.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    ground: Ground,
+    shard: ShardId,
     journal: (Journal, Recovered),
     machine: ShardMachine,
-    planted: Planted,
+    /// Whether the members had left it out.
     left: Left,
-    lost: Option<String>,
+    /// Why its state was set aside, if it was.
+    unread: Option<String>,
 }
 
-impl Restored {
-    /// Those of `member`'s replica of `shard` on `ground`. If it starts a
-    /// shard that a split made, `first` tells whether this node applies that
-    /// split, of the shard and at the index named, for the first time.
+impl Loaded {
+    /// Reads `member`'s replica of `shard` on `ground`.
     ///
     /// # Errors
     ///
-    /// When they cannot be read now, or the state is lost and it is the
-    /// shard's only member.
-    pub(super) fn open<C: crate::Config>(
+    /// When it cannot be read now, or the state is lost and it is the shard's
+    /// only member.
+    pub(crate) fn read<C: crate::Config>(
         member: &Member,
         shard: ShardId,
-        ground: &Ground,
-        first: impl FnOnce(ShardId, Index) -> bool,
+        ground: Ground,
     ) -> Result<Self> {
         let home = ground.home();
         // The journal first: opening it makes the home.
@@ -62,8 +64,38 @@ impl Restored {
             _ => {}
         }
         home.enter()?;
-        let (machine, unread) = opened(member.id(), shard, ground, &mut journal)?;
-        let ((mut log, mut recovered), planted) = founded(journal, &machine, home, first)?;
+        let (machine, unread) = opened(member.id(), shard, &ground, &mut journal)?;
+        Ok(Self {
+            ground,
+            shard,
+            journal,
+            machine,
+            left,
+            unread,
+        })
+    }
+
+    /// Which shard it is of.
+    pub(crate) const fn shard(&self) -> ShardId {
+        self.shard
+    }
+
+    /// How it goes on if it never ran before.
+    pub(super) fn sprout(&self) -> Sprout {
+        self.ground.sprout(self.shard)
+    }
+
+    /// What it starts from. If it starts a shard that a split made, `first`
+    /// tells whether this node applies that split, of the shard and at the
+    /// index named, for the first time.
+    ///
+    /// # Errors
+    ///
+    /// When its journal cannot be written now.
+    pub(super) fn restored(self, first: impl FnOnce(ShardId, Index) -> bool) -> Result<Restored> {
+        let home = self.ground.home();
+        let ((mut log, mut recovered), planted) =
+            founded(self.journal, &self.machine, home, first)?;
         if home.is_forfeit() {
             recovered.hard = recovered.hard.forfeiting();
             log.rewrite(&recovered).map_err(failed)?;
@@ -71,17 +103,28 @@ impl Restored {
         }
         let lost = matches!(recovered.hard.recall(), Recall::Damaged | Recall::Lost).then(|| {
             let damage = recovered.damage.as_ref().map(ToString::to_string);
-            damage.or(unread).unwrap_or_else(|| GONE.to_owned())
+            damage.or(self.unread).unwrap_or_else(|| GONE.to_owned())
         });
-        Ok(Self {
+        Ok(Restored {
             journal: (log, recovered),
-            machine,
+            machine: self.machine,
             planted,
-            left,
+            left: self.left,
             lost,
         })
     }
+}
 
+/// A replica's journal and state, as it starts from them.
+pub(super) struct Restored {
+    journal: (Journal, Recovered),
+    machine: ShardMachine,
+    planted: Planted,
+    left: Left,
+    lost: Option<String>,
+}
+
+impl Restored {
     /// Its state.
     pub(super) const fn machine(&self) -> &ShardMachine {
         &self.machine

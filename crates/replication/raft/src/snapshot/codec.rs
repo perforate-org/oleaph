@@ -63,9 +63,9 @@ pub(crate) fn put_state<C: AsRef<[u8]>>(
     Ok(lens)
 }
 
-/// Decodes what [`put_state`] wrote.
+/// Decodes what [`put_state`] wrote, which a checksum covers.
 pub(crate) fn state(reader: &mut Reader<'_>) -> Result<ShardState, DecodeError> {
-    ShardState::assemble(state_chunks(reader)?)
+    ShardState::assemble_kept(state_chunks(reader)?)
 }
 
 /// The chunks [`put_state`] wrote, each as it was cut.

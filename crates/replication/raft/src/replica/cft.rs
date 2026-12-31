@@ -49,8 +49,8 @@ use crate::replica::txn::{Holder, Txn, misrouted, version};
 use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
-use self::machine::{Followed, Following, Footing, Ground, Looked, Picture, ShardMachine};
-use self::opening::Restored;
+use self::machine::{Followed, Following, Footing, Looked, Picture, ShardMachine};
+pub(crate) use self::opening::Loaded;
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
@@ -134,10 +134,10 @@ pub struct Replica<C: Config> {
 struct Committed;
 
 impl<C: Config> Replica<C> {
-    /// Opens `member`'s replica of `shard` on `ground`, as `settings` time
-    /// it, and starts it. It reaches the others as `reach` says.
+    /// Starts the replica of `member` that was `loaded`, as `settings` time
+    /// it. It reaches the others as `reach` says.
     ///
-    /// One whose disk lost a part of its journal or its state opens with what
+    /// One whose disk lost a part of its journal or its state goes on with what
     /// is left, and takes the rest from the others: it neither votes nor
     /// counts as a holder of what it may have lost until then. If it starts a
     /// shard that a split made, `first` tells whether this node applies that
@@ -145,12 +145,10 @@ impl<C: Config> Replica<C> {
     ///
     /// # Errors
     ///
-    /// When its journal or state cannot be read now, or its state is lost
-    /// and it is the shard's only member.
-    pub(crate) fn open<T: Transport>(
+    /// When its journal cannot be written now.
+    pub(crate) fn start<T: Transport>(
         member: &Member,
-        shard: ShardId,
-        (ground, first): (&Ground, impl FnOnce(ShardId, Index) -> bool),
+        (loaded, first): (Loaded, impl FnOnce(ShardId, Index) -> bool),
         settings: &Settings,
         reach: Reach<T>,
     ) -> Result<Self> {
@@ -160,7 +158,8 @@ impl<C: Config> Replica<C> {
             me,
         } = reach;
         let id = member.id();
-        let restored = Restored::open::<C>(member, shard, ground, first)?;
+        let (shard, sprout) = (loaded.shard(), loaded.sprout());
+        let restored = loaded.restored(first)?;
         for (peer_id, peer) in restored.peers() {
             directory.learn(peer_id, &peer);
         }
@@ -184,7 +183,7 @@ impl<C: Config> Replica<C> {
             deadline,
         );
         let start = restored
-            .start(config, post, ground.sprout(shard))
+            .start(config, post, sprout)
             .compaction(settings.compaction())
             .waiting(settings.waiting());
         let trail = settings.trail().map(|bytes| Trail::new(bytes.get()));
@@ -496,9 +495,15 @@ impl<C: Config> Replica<C> {
         // others, which vote at once: this one leads the split.
         let nursery = self.machine.nursery();
         nursery.stand(right);
-        let ordered = self
-            .order(&Order::Split(proposal, members), Effect::Reshapes)
-            .await;
+        let started = Instant::now();
+        let order = |moment| {
+            let order = Order::Split(moment, proposal, members).encode()?;
+            Ok(self.handle.fence(order))
+        };
+        let ordered = match self.at_a_stamp(None, order) {
+            Ok(ticket) => self.ordered(ticket, started).await,
+            Err(error) => Err(error),
+        };
         if !matches!(ordered, Ok((_, Applied::Split(_)))) {
             nursery.sit(right);
         }
@@ -512,15 +517,11 @@ impl<C: Config> Replica<C> {
         }
     }
 
-    /// Replicates `order`, which has `effect`, and waits until this
+    /// Replicates `order`, which reshapes nothing, and waits until this
     /// replica applied it, counting how long it took in its commits.
-    async fn order(&self, order: &Order, effect: Effect) -> Result<(Index, Applied)> {
+    async fn order(&self, order: &Order) -> Result<(Index, Applied)> {
         let started = Instant::now();
-        let encoded = order.encode()?;
-        let ticket = match effect {
-            Effect::Writes => self.handle.propose(encoded),
-            Effect::Reshapes => self.handle.fence(encoded),
-        };
+        let ticket = self.handle.propose(order.encode()?);
         self.synced();
         self.ordered(ticket, started).await
     }
@@ -804,7 +805,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let (met, _) = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let (met, _) = self.order(&Order::Meet(id, peer)).await?;
         let settled = self.settled_members();
         if settled.is_some_and(|all| all.peer(id).is_some() && !all.votes(id)) {
             return Ok(met.get());

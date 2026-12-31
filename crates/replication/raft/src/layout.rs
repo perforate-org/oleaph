@@ -54,7 +54,8 @@ use std::sync::Arc;
 use oleaph_cft::Index;
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::Medium;
-use oleaph_wal::{disk, loss, sync_dir};
+use oleaph_wal::sync_dir;
+use oleaph_wal::{disk, loss};
 use parking_lot::Mutex;
 
 use crate::error::Result;

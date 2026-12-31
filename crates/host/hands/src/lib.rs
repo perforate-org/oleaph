@@ -7,6 +7,10 @@
 //! hold a shard up. So would signatures, of which a message may bring many:
 //! those have threads of their own.
 //!
+//! So would work for later, such as the writing of a state to disk, which goes
+//! on for long: a thread that does such work says so with [`give_way`], and
+//! has other threads to split it among.
+//!
 //! [`Patience`] is for the other threads, which may have to wait for such work.
 
 use std::convert::Infallible;
@@ -14,12 +18,14 @@ use std::num::NonZeroUsize;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
-use rayon::{ThreadPool, ThreadPoolBuilder};
-
 pub use self::patience::Patience;
+pub use self::pools::give_way;
 pub use self::turns::Turns;
 
+use self::pools::{EYES, Pool, helpers};
+
 mod patience;
+mod pools;
 mod turns;
 
 /// How many threads one piece of work is split among at most, however many
@@ -30,29 +36,8 @@ const MOST: usize = 4;
 static CORES: LazyLock<NonZeroUsize> =
     LazyLock::new(|| thread::available_parallelism().unwrap_or(NonZeroUsize::MIN));
 
-/// Threads that wait for work: none where the system starts none.
-type Pool = LazyLock<Option<ThreadPool>>;
-
-/// The threads of [`split`], but the one that has the work.
-static HANDS: Pool = LazyLock::new(|| pool("hand"));
-
-/// The threads of [`check`], but the one that has the signatures.
-static EYES: Pool = LazyLock::new(|| pool("eye"));
-
-/// As many threads as there are cores beside that of whoever has the work,
-/// each named for the `part` it has.
-fn pool(part: &'static str) -> Option<ThreadPool> {
-    let others = CORES.get().saturating_sub(1).max(1);
-    let builder = ThreadPoolBuilder::new().num_threads(others);
-    builder
-        .thread_name(move |at| format!("oleaph-{part}-{at}"))
-        .build()
-        .ok()
-}
-
 /// How many threads run at once here.
-#[must_use]
-pub fn cores() -> NonZeroUsize {
+fn cores() -> NonZeroUsize {
     *CORES
 }
 
@@ -73,7 +58,7 @@ pub fn split<T: Send, R: Send, E: Send>(
     hands: NonZeroUsize,
     run: impl Fn(T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    share(&HANDS, (tasks, hands), run)
+    spread(helpers(), (tasks, hands), run)
 }
 
 /// Runs `one` and `other` at once, where there are threads for it, and gives
@@ -82,27 +67,36 @@ pub fn both<A: Send, B: Send>(
     one: impl FnOnce() -> A + Send,
     other: impl FnOnce() -> B + Send,
 ) -> (A, B) {
-    match HANDS.as_ref() {
+    match helpers().as_ref() {
         Some(pool) => pool.join(one, other),
         None => (one(), other()),
     }
 }
 
 /// Checks each of `signatures`, or whatever else a message brings that is to
-/// be checked before a shard has it, as [`split`] runs tasks, but in threads
-/// that no shard waits for as it applies a height.
+/// be checked before a shard has it.
+///
+/// It is as [`split`] runs tasks, but in threads that no shard waits for as it
+/// applies a height: one for every `share` of them, as far as there are cores.
 pub fn check<T: Send, R: Send>(
     signatures: Vec<T>,
-    hands: NonZeroUsize,
+    share: NonZeroUsize,
     good: impl Fn(T) -> R + Sync,
 ) -> Vec<R> {
     let good = |signature| Ok::<_, Infallible>(good(signature));
-    let Ok(checked) = share(&EYES, (signatures, hands), good);
+    let hands = shares(signatures.len(), share).min(cores());
+    let Ok(checked) = spread(&EYES, (signatures, hands), good);
     checked
 }
 
+/// How many times `share` goes into `many`, the last time in part: once at
+/// least.
+fn shares(many: usize, share: NonZeroUsize) -> NonZeroUsize {
+    NonZeroUsize::new(many.div_ceil(share.get())).unwrap_or(NonZeroUsize::MIN)
+}
+
 /// Runs each of `tasks` as [`split`] does, with the threads of `pool`.
-fn share<T: Send, R: Send, E: Send>(
+fn spread<T: Send, R: Send, E: Send>(
     pool: &Pool,
     (tasks, hands): (Vec<T>, NonZeroUsize),
     run: impl Fn(T) -> Result<R, E> + Sync,
@@ -142,7 +136,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, channel};
     use std::time::Duration;
 
-    use super::{both, check, cores, most, split};
+    use super::{both, check, cores, most, shares, split};
 
     fn hands(hands: usize) -> NonZeroUsize {
         NonZeroUsize::new(hands).unwrap()
@@ -217,7 +211,7 @@ mod tests {
         // Two that wait for each other take two threads.
         let ((to_one, by_one), (to_other, by_other)) = (channel(), channel());
         let ends = vec![(to_one, by_other), (to_other, by_one)];
-        let met = check(ends, hands(2), |(other, own)| {
+        let met = check(ends, NonZeroUsize::MIN, |(other, own)| {
             other.send(()).is_ok() && comes(&own)
         });
         assert_eq!(met, [true, true]);
@@ -225,6 +219,13 @@ mod tests {
             hand.send(()).unwrap();
         }
         assert_eq!(shard.join().unwrap(), Ok(vec![(); every.get()]));
+    }
+
+    #[test]
+    fn a_thread_is_woken_for_every_share() {
+        let threads = |many| shares(many, hands(4)).get();
+        assert_eq!([0, 1, 4].map(threads), [1; 3], "its own");
+        assert_eq!([5, 8, 9].map(threads), [2, 2, 3]);
     }
 
     #[test]

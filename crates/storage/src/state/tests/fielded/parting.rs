@@ -4,6 +4,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::command::kept::usage::charge::Charge;
+use crate::state::holding::charges::Charges;
 
 /// What a test does next.
 #[derive(Debug, Clone)]
@@ -85,8 +86,8 @@ pub(in crate::state::tests) fn assert_tallied(fielded: &KvStateOn<Fielded>, memo
     let newest = memory.version();
     let (keys, memory) = (&fielded.keys, &memory.keys);
     assert_eq!(
-        keys.areas(newest).unwrap(),
-        memory.areas(newest).sure(),
+        keys.areas(),
+        Charges::of(memory, newest).sure().areas(),
         "what each app holds"
     );
     let all = memory.footprint(newest).sure().bytes();
@@ -150,7 +151,7 @@ proptest! {
                     let fielded = pair.fielded.split_off(&at, into).unwrap();
                     let memory = pair.memory.split_off(&at, Memory::default()).sure();
                     if let Some(fields) = pair.fielded.keys.fields() {
-                        cut(&mut pair.tree, &Fielded::label(&at), fields).unwrap();
+                        let _right = cut(&mut pair.tree, &Fielded::label(&at), fields).unwrap();
                     }
                     let mut right = Pair { tree: tree_over(&memory), fielded, memory };
                     assert_same(&right.fielded, &right.memory);

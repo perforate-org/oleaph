@@ -580,6 +580,28 @@ async fn mapped(client: &Quic, (id, node): (NodeId, &Node)) -> (Registry, BTreeM
     panic!("no map from {id:?}");
 }
 
+/// A node that split a shard tells of its halves at once: nobody reports them
+/// to the meta shard here.
+async fn a_node_tells_of_the_halves_it_split(client: &Quic, nodes: &BTreeMap<u64, Node>) {
+    let right = ShardId::new(50);
+    for _ in 0..ATTEMPTS {
+        let leader = elected(nodes).await;
+        let change = leader.changes();
+        let node = &nodes[&leader.id().get()];
+        if node.store.split(ShardId::FIRST, b"m", right).await.is_err() {
+            // It no longer leads.
+            change.await.unwrap();
+            continue;
+        }
+        let (registry, _) = mapped(client, (leader.id(), node)).await;
+        let map = registry.map(SpaceId::DEFAULT).unwrap();
+        assert_eq!(map.locate(b"z").id(), right, "{registry:?}");
+        assert_eq!(map.locate(b"a").id(), ShardId::FIRST, "{registry:?}");
+        return;
+    }
+    panic!("no leader split the shard");
+}
+
 /// The connection kept for node 1 serves only node 1 as reached at that
 /// peer: one that names another key there is reached afresh, and fails
 /// the handshake.
@@ -1153,6 +1175,7 @@ async fn client_requests() {
     a_node_reaches_itself_without_the_network(&nodes).await;
 
     a_client_makes_no_call_of_a_node(&client, &nodes).await;
+    a_node_tells_of_the_halves_it_split(&client, &nodes).await;
 
     // A key no node serves gets no answer.
     let stranger = Endpoint::bind(LOOPBACK.parse().unwrap(), &secret(8), BTreeMap::new())

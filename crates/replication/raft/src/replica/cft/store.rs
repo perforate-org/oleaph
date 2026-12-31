@@ -1,12 +1,15 @@
 //! A node's replicas on `oleaph-cft`, one per shard, behind one transport.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use oleaph_cft::{Index, Left, Members};
 use oleaph_crypto::VerifyingKey;
+use oleaph_hands::{most, split};
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_wal::disk;
@@ -16,7 +19,7 @@ use parking_lot::Mutex;
 use self::ward::Ward;
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
-use super::{Reach, Replica};
+use super::{Loaded, Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::keys::{empty, founded};
@@ -131,15 +134,8 @@ impl<C: Config, T: Transport> Store<C, T> {
                 let home = store.shared.layout.home(*shard);
                 home.is_cleared() || home.lacks_state()
             };
-            let kept = shards.into_iter().filter(|shard| !closed(shard));
-            // Whether one a split just made is whole, the replica of the
-            // shard that split tells.
-            let (sown, grown): (Vec<_>, Vec<_>) =
-                kept.partition(|shard| store.shared.layout.home(*shard).is_sown());
-            let failure = grown.into_iter().chain(sown).fold(None, |first, shard| {
-                let failed = store.shared.open(shard).err();
-                first.or(failed)
-            });
+            let open = shards.into_iter().filter(|shard| !closed(shard));
+            let failure = store.shared.open_all(open.collect());
             if let Some(error) = failure.filter(|_| store.shared.replicas.lock().is_empty()) {
                 return Err(error);
             }
@@ -370,7 +366,44 @@ impl<C: Config, T: Transport> Shared<C, T> {
     /// and adds it to the store, or notes that it failed. The caller holds
     /// `opening`, or noted that it opens it.
     fn open(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
-        let started = self.start(shard);
+        self.start(shard, self.load(shard))
+    }
+
+    /// The replica of `shard` as its home has it, on any thread.
+    fn load(&self, shard: ShardId) -> Result<Loaded> {
+        let home = self.layout.home(shard);
+        let ground = Ground::new(home, self.nursery.clone(), self.heralds.clone());
+        Loaded::read::<C>(&self.member, shard, ground)
+    }
+
+    /// Opens the replicas of `shards`, some at once where there are cores: but
+    /// one after another where the runtime drives them. The caller holds
+    /// `opening`. Tells why the first that did not open failed.
+    fn open_all(&self, shards: Vec<ShardId>) -> Option<Error> {
+        let hands = match C::DRIVE {
+            Drive::Threads => most(),
+            Drive::Runtime => NonZeroUsize::MIN,
+        };
+        // Whether one a split just made is whole, the replica of the shard that
+        // split tells: that starts first.
+        let (sown, grown): (Vec<_>, Vec<_>) = shards
+            .into_iter()
+            .partition(|shard| self.layout.home(*shard).is_sown());
+        let order = grown.into_iter().chain(sown).collect();
+        let load = |shard| Ok::<_, Infallible>((shard, self.load(shard)));
+        let Ok(loaded) = split(order, hands, load);
+        // That starts tasks, which only a thread of the runtime can.
+        loaded.into_iter().fold(None, |first, (shard, loaded)| {
+            let failed = self.start(shard, loaded).err();
+            first.or(failed)
+        })
+    }
+
+    /// Starts the replica of `shard` that was `loaded` and adds it to the
+    /// store, or notes that it failed. The caller holds `opening`, or noted
+    /// that it opens it.
+    fn start(&self, shard: ShardId, loaded: Result<Loaded>) -> Result<Arc<Replica<C>>> {
+        let started = loaded.and_then(|loaded| self.run(loaded));
         let now = Moment::<C>::now();
         match started {
             Ok(replica) => {
@@ -384,21 +417,17 @@ impl<C: Config, T: Transport> Shared<C, T> {
         }
     }
 
-    fn start(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
-        let home = self.layout.home(shard);
-        let replica = Arc::new(Replica::open(
+    fn run(&self, loaded: Loaded) -> Result<Arc<Replica<C>>> {
+        let shard = loaded.shard();
+        let replica = Arc::new(Replica::start(
             &self.member,
-            shard,
-            (
-                &Ground::new(home, self.nursery.clone(), self.heralds.clone()),
-                |parent, index| {
-                    if self.layout.has_run(shard) {
-                        return false;
-                    }
-                    let parent = self.replicas.lock().get(&parent).cloned();
-                    parent.is_some_and(|parent| parent.first_applies(index))
-                },
-            ),
+            (loaded, |parent, index| {
+                if self.layout.has_run(shard) {
+                    return false;
+                }
+                let parent = self.replicas.lock().get(&parent).cloned();
+                parent.is_some_and(|parent| parent.first_applies(index))
+            }),
             &self.settings,
             self.reach.clone(),
         )?);
