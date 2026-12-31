@@ -17,18 +17,24 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::try_join;
 use lara_graph::NodeLabel;
-use oleaph_graph::GlobalVertexId;
+use leaph_gql::Value;
+use leaph_gql::ast::CmpOp;
+use oleaph_data::PropertyId;
+use oleaph_graph::{Bounds, GlobalVertexId};
 
 pub(super) use self::closing::{MOST_FOR_EACH, ends};
 use self::gathered::{Every, Gathered};
 use self::walk::by_edge;
 use self::wanted::Wanted;
 pub(super) use self::wanted::values;
+use super::eval::Sight;
 use super::eval::known::Known;
 use super::facts::Facts;
 use super::graph::Graph;
 use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Stretch};
+use crate::plan::access::compared_with_fixed;
+use crate::plan::expr::Expr;
 use crate::plan::looking::Lookup;
 use crate::plan::{Hop, Listed, Slot, Taken, Untold};
 use crate::row::Row;
@@ -271,12 +277,57 @@ pub(super) async fn vertices<G: Graph>(
     known: &mut Known<'_, G>,
     label: Option<NodeLabel>,
 ) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
+    let (graph, _) = known.parts();
+    told(known, label, graph.vertices(label)).await
+}
+
+/// Where the graph has what vertices have under properties that are to compare
+/// as `conditions` say of what is in `slot`, as far as that is told by `facts`
+/// and the same for every row.
+pub(super) fn bounds<'e>(
+    facts: &Facts,
+    conditions: impl Iterator<Item = &'e Expr>,
+    slot: Slot,
+) -> Vec<Bounds> {
+    let sight = Sight::new(facts);
+    let mut compared: BTreeMap<PropertyId, Vec<(CmpOp, Value)>> = BTreeMap::new();
+    for (property, op, with) in compared_with_fixed(conditions, slot) {
+        if let Ok(value) = sight.eval(with, &Row::default()) {
+            compared.entry(property).or_default().push((op, value));
+        }
+    }
+    if !sight.into_missing().is_empty() {
+        return Vec::new();
+    }
+    let bounds = compared.iter();
+    let bounds = bounds.flat_map(|(property, all)| facts.bounds(*property, all));
+    bounds.collect()
+}
+
+/// As [`vertices`] of `label`, but for some of those that have something that
+/// one of `bounds` rules out.
+pub(super) async fn sifted<G: Graph>(
+    known: &mut Known<'_, G>,
+    label: NodeLabel,
+    bounds: &[Bounds],
+) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
+    let (graph, _) = known.parts();
+    told(known, Some(label), graph.sifted(label, bounds)).await
+}
+
+/// The vertices with `label`, where the graph lists what `asked` comes to. It
+/// has the graph say what indexes there are, for a query that knows of none.
+async fn told<G: Graph>(
+    known: &mut Known<'_, G>,
+    label: Option<NodeLabel>,
+    asked: impl Future<Output = Result<Vec<GlobalVertexId>, G::Error>>,
+) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
     let (graph, facts) = known.parts();
     if facts.mark().is_none() {
-        let both = try_join(graph.vertices(label), graph.listing(&[])).await;
+        let both = try_join(asked, graph.listing(&[])).await;
         let (listed, listing) = both.map_err(Broken::Unread)?;
         return Ok(known.facts_mut().listed(label, listed, &listing));
     }
-    let listed = graph.vertices(label).await.map_err(Broken::Unread)?;
+    let listed = asked.await.map_err(Broken::Unread)?;
     Ok(known.facts().vertices(label, listed))
 }

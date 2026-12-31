@@ -17,7 +17,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_data::{PropertyId, Record, Value as _};
 use oleaph_graph::{
-    AnyProperty, AnyRead, Ask, EdgeValue, EdgesDirected, Ends, Failure, Finding, Found,
+    AnyProperty, AnyRead, Ask, Bounds, EdgeValue, EdgesDirected, Ends, Failure, Finding, Found,
     GlobalVertexId, GraphRead, Neighbors, NodeLabels, Refusal, Vgp, is_named,
 };
 
@@ -1153,6 +1153,18 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         let listed = labels.map(|seen| self.carrying(seen));
         let listed: BTreeSet<_> = try_join_all(listed).await?.into_iter().flatten().collect();
         Ok(listed.into_iter().collect())
+    }
+
+    async fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+    ) -> Result<Vec<GlobalVertexId>, G::Error> {
+        // What is hidden is of no use to anybody, whatever it is.
+        if self.visible.always_has_nodes(label) {
+            return self.graph.sifted(label, bounds).await;
+        }
+        self.carrying(label).await
     }
 
     async fn count(&self, label: Option<NodeLabel>) -> Result<u64, G::Error> {

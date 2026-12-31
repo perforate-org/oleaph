@@ -355,6 +355,21 @@ fn apart<'f>(facts: impl IntoIterator<Item = &'f Expr>) -> Vec<&'f Expr> {
     each
 }
 
+/// How the properties of what is in `slot` compare with what is the same for
+/// every row, where each of `met` is true.
+pub(crate) fn compared_with_fixed<'e>(
+    met: impl Iterator<Item = &'e Expr>,
+    slot: Slot,
+) -> impl Iterator<Item = (PropertyId, CmpOp, &'e Expr)> {
+    let compared = apart(met).into_iter().flat_map(told::sides);
+    compared.filter_map(move |(of, op, with)| {
+        let property = property_of(of, slot)?;
+        let mut read = BTreeSet::new();
+        reads(&mut with.clone(), &mut read);
+        read.is_empty().then_some((property, op, with))
+    })
+}
+
 /// Whether what compares so `with` something is more than zero.
 fn is_more(op: CmpOp, with: &Expr) -> bool {
     let Expr::Constant(value) = with else {

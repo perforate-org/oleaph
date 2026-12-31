@@ -368,6 +368,107 @@ impl EdgeValue {
     }
 }
 
+/// The values under a property that are of use: from one to another, both
+/// among them, as their bytes sort.
+///
+/// A vertex that has none under the property is not ruled out: what it has may
+/// be kept elsewhere. Neither is one that has a value that nothing [is said
+/// of](Self::among).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    property: AnyProperty,
+    low: PropertyValue,
+    high: PropertyValue,
+    /// The first and the last value that they say something of.
+    among: (PropertyValue, PropertyValue),
+}
+
+impl Bounds {
+    /// Those of `property` from `low` to `high`: none, if `low` comes after
+    /// `high`.
+    #[must_use]
+    pub fn new(property: AnyProperty, low: PropertyValue, high: PropertyValue) -> Self {
+        Self {
+            property,
+            low,
+            high,
+            among: (filled(low, u8::MIN), filled(low, u8::MAX)),
+        }
+    }
+
+    /// The same, but that they say nothing of what comes before `least` or
+    /// after `most`, as wide as they are: that is not ruled out.
+    #[must_use]
+    pub const fn among(self, least: PropertyValue, most: PropertyValue) -> Self {
+        Self {
+            among: (least, most),
+            ..self
+        }
+    }
+
+    /// The property they are of.
+    pub(crate) const fn property(&self) -> AnyProperty {
+        self.property
+    }
+
+    /// Whether `value` is of their type and none of them.
+    pub(crate) fn rule_out(&self, value: &PropertyValue) -> bool {
+        let is_told = is_within(value, (&self.among.0, &self.among.1));
+        value.bytes().len() == self.low.bytes().len()
+            && is_told
+            && !is_within(value, (&self.low, &self.high))
+    }
+
+    /// The first and the last of the values before them that they rule out, and
+    /// of those after them, where there are any.
+    pub(crate) fn others(&self) -> impl Iterator<Item = (PropertyValue, PropertyValue)> {
+        let (least, most) = self.among;
+        let before = beside(self.low, |byte| byte.checked_sub(1), u8::MAX);
+        let before = before.map(|last| (least, sorted(last, most).0));
+        let after = beside(self.high, |byte| byte.checked_add(1), u8::MIN);
+        let after = after.map(|first| (sorted(first, least).1, most));
+        let both = before.into_iter().chain(after);
+        both.filter(|(first, last)| first.bytes() <= last.bytes())
+    }
+}
+
+/// Whether `value` is one of those from one to another, as their bytes sort.
+fn is_within(value: &PropertyValue, (first, last): (&PropertyValue, &PropertyValue)) -> bool {
+    first.bytes() <= value.bytes() && value.bytes() <= last.bytes()
+}
+
+/// The two as their bytes sort.
+fn sorted(one: PropertyValue, other: PropertyValue) -> (PropertyValue, PropertyValue) {
+    if one.bytes() <= other.bytes() {
+        (one, other)
+    } else {
+        (other, one)
+    }
+}
+
+/// A value as wide as `like`, each of whose bytes is `byte`.
+fn filled(mut like: PropertyValue, byte: u8) -> PropertyValue {
+    like.bytes_mut().fill(byte);
+    like
+}
+
+/// The value beside `value`, on the side that `step` takes a byte to; those it
+/// takes no further begin anew at `anew`. `None` past the last one.
+fn beside(
+    mut value: PropertyValue,
+    step: impl Fn(u8) -> Option<u8>,
+    anew: u8,
+) -> Option<PropertyValue> {
+    for byte in value.bytes_mut().iter_mut().rev() {
+        if let Some(next) = step(*byte) {
+            *byte = next;
+            return Some(value);
+        }
+        *byte = anew;
+    }
+    None
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use proptest::prelude::*;
@@ -499,5 +600,43 @@ pub(crate) mod tests {
         let edge = |bytes: [u8; 2]| EdgeType::decode(&mut Reader::new(&bytes));
         assert_eq!(edge([RAW, 17]), Err(DecodeError::Invalid), "a property's");
         assert_eq!(decode([9, 1]), Err(DecodeError::Tag(9)));
+    }
+
+    fn value(bytes: &[u8]) -> PropertyValue {
+        PropertyValue::kept(ValueKind::RawBytes, bytes).unwrap()
+    }
+
+    /// Bytes at either end of what there are, and few enough of them for the
+    /// ends to meet.
+    fn ends() -> impl Strategy<Value = [u8; 2]> {
+        proptest::array::uniform2(prop_oneof![0_u8..3, 253_u8..])
+    }
+
+    proptest! {
+        #[test]
+        fn the_others_are_those_that_are_ruled_out(
+            low in ends(),
+            high in ends(),
+            among in proptest::option::of((ends(), ends())),
+            one in proptest::array::uniform2(prop_oneof![0_u8..4, 252_u8..]),
+        ) {
+            let bounds = Bounds::new(AnyProperty::new(3), value(&low), value(&high));
+            let bounds = among.map_or(bounds, |(least, most)| {
+                bounds.among(value(&least), value(&most))
+            });
+            let is_told = among.is_none_or(|(least, most)| (least..=most).contains(&one));
+            let is_other = bounds
+                .others()
+                .any(|(first, last)| first.bytes() <= &one[..] && &one[..] <= last.bytes());
+            prop_assert_eq!(is_other, is_told && !(low..=high).contains(&one));
+            prop_assert_eq!(bounds.rule_out(&value(&one)), is_other);
+        }
+    }
+
+    #[test]
+    fn a_value_of_another_width_is_not_ruled_out() {
+        let bounds = Bounds::new(AnyProperty::new(3), value(&[2, 0]), value(&[3, 0]));
+        assert!(bounds.rule_out(&value(&[1, 0])));
+        assert!(!bounds.rule_out(&value(&[1])) && !bounds.rule_out(&value(&[1, 0, 0])));
     }
 }

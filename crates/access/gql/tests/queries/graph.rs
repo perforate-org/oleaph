@@ -26,8 +26,9 @@ use oleaph_gql::{
     Unindexed, Unkept, Uuids, Value, View, Viewed, places,
 };
 use oleaph_graph::{
-    AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
-    Neighbors, NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
+    AnyProperty, Applied, Ask, Bounds, Change, EdgesDirected, Ends, Found, GlobalVertexId,
+    GraphRead, Neighbors, NodeLabels, Partitions, Past, PropertiesOf, PropertyValue, Refusal,
+    SharedMemory, Vgp,
 };
 
 pub(crate) use self::gathered::Gathered;
@@ -308,6 +309,11 @@ impl Held {
         let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
         listed.sort_unstable();
         listed
+    }
+
+    /// Those that carry `label`, but for those that `bounds` rule out.
+    fn left_by(&self, label: NodeLabel, bounds: &[Bounds]) -> Vec<GlobalVertexId> {
+        Past::since(0).sifted(&self.partitions, (label, bounds), (0, |_| true))
     }
 
     /// What there is of each of `asks`.
@@ -730,6 +736,25 @@ impl Held {
         let all = Gathered::new(self);
         let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
         named(answered.now_or_never().unwrap()?)
+    }
+
+    /// The rows that one shard which holds all answers `text` with, and how
+    /// often that took more than a little effort.
+    pub(crate) fn effort(&self, text: &str) -> (Vec<Vec<Value>>, usize) {
+        let (answer, strained) = self.at_one_shard(text);
+        (answer.unwrap().rows().to_vec(), strained)
+    }
+
+    /// What one shard which holds all answers `text` with, and how often that
+    /// took more than a little effort.
+    pub(crate) fn at_one_shard(&self, text: &str) -> (Result<Answer, Failed>, usize) {
+        let parsed = Parsed::gql(text).unwrap();
+        let query = Query::new(&parsed, &self.catalog, &BTreeMap::new()).unwrap();
+        let all = Gathered::new(self);
+        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
+        let answered = answered.now_or_never().unwrap();
+        let answer = answered.map(|answer| named(answer).unwrap());
+        (answer.map_err(Failed::Broken), all.strained())
     }
 
     /// What `work` comes to, which nothing here counts.

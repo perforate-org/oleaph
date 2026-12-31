@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
-use oleaph_graph::{Ask, Fans, GlobalVertexId, Refusal, Vgp};
+use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::table::preset::Uuids;
@@ -120,6 +120,16 @@ impl<G: Graph> Graph for Tallied<'_, G> {
         Ok(listed)
     }
 
+    async fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+    ) -> Result<Vec<GlobalVertexId>, G::Error> {
+        let listed = self.graph.sifted(label, bounds).await?;
+        self.found(std::iter::once(listed.len()));
+        Ok(listed)
+    }
+
     async fn count(&self, label: Option<NodeLabel>) -> Result<u64, G::Error> {
         self.graph.count(label).await
     }
@@ -196,7 +206,7 @@ mod tests {
     use lara_graph::NodeLabel;
     use leaph_gql::value::uuid::Uuid;
     use oleaph_codec::Order;
-    use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
+    use oleaph_graph::{Ask, Bounds, GlobalVertexId, Refusal, Vgp};
 
     use super::Tallied;
     use crate::IndexId;
@@ -232,6 +242,15 @@ mod tests {
 
         async fn vertices(&self, _: Option<NodeLabel>) -> Result<Vec<GlobalVertexId>, Infallible> {
             Ok(Vec::new())
+        }
+
+        async fn sifted(
+            &self,
+            _: NodeLabel,
+            bounds: &[Bounds],
+        ) -> Result<Vec<GlobalVertexId>, Infallible> {
+            let vertex = GlobalVertexId::from_bits(1).unwrap();
+            Ok(vec![vertex; bounds.len().saturating_add(3)])
         }
 
         fn sees_every_end(&self) -> bool {
@@ -335,6 +354,9 @@ mod tests {
         let scorings = [scoring];
         let scored = both!(graph => graph.scored(&scorings).now_or_never().unwrap());
         assert_eq!(scored, 7);
+        let label = NodeLabel::new(1);
+        let sifted = both!(graph => graph.sifted(label, &[]).now_or_never().unwrap());
+        assert_eq!(sifted, 3);
     }
 
     #[test]
