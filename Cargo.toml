@@ -25,6 +25,7 @@ members = [
     "crates/replication/*",
     "crates/search/*",
     "crates/shard",
+    "crates/shard/feed",
     "crates/shard/watches",
     "crates/storage",
     "specs/itf",
@@ -60,6 +61,7 @@ oleaph-release = { path = "crates/disk/release" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
+oleaph-feed = { path = "crates/shard/feed" }
 oleaph-watches = { path = "crates/shard/watches" }
 oleaph-consensus = { path = "crates/consensus" }
 oleaph-bft = { path = "crates/replication/bft" }

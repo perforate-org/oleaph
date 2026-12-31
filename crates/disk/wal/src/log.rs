@@ -837,6 +837,11 @@ impl Wal {
         Ok(rolled?)
     }
 
+    /// Where each of its segments starts, the oldest first.
+    pub fn starts(&self) -> impl Iterator<Item = Lsn> {
+        self.segments.iter().map(Segment::first)
+    }
+
     /// The directory of the log.
     #[must_use]
     pub fn dir(&self) -> &Path {

@@ -1,0 +1,198 @@
+use std::path::Path;
+
+use oleaph_graph::{Change, Vgp};
+use oleaph_storage::{Deadline, Lifetime, Version};
+use proptest::prelude::*;
+
+use super::{Act, Entry, FILES, Feed, Read};
+
+fn moment(nanos: u64) -> Deadline {
+    Deadline::from_nanos(nanos)
+}
+
+fn entry(version: u64, at: u64) -> Entry {
+    let act = Act::Removed(vec![0; 40]);
+    Entry::new(Version::new(version), moment(at), vec![act])
+}
+
+fn open(dir: &Path, version: u64, clock: u64) -> Feed {
+    let state = (Version::new(version), moment(clock));
+    Feed::open_in(dir.to_owned(), state, 200).unwrap()
+}
+
+/// The versions read after `after` up to `until`, and the moment to go on
+/// after; or since when it knows any.
+fn read(feed: &Feed, after: u64, until: u64, most: usize) -> Result<(Vec<u64>, u64), u64> {
+    match feed.read(moment(after), moment(until), most).unwrap() {
+        Read::Changes { entries, until } => {
+            let versions = entries.iter().map(|entry| entry.version.get());
+            Ok((versions.collect(), until.nanos()))
+        }
+        Read::Forgotten(since) => Err(since.nanos()),
+    }
+}
+
+#[test]
+fn a_change_is_read_as_it_was_noted() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = open(dir.path(), 0, 0);
+    let vgp = Vgp::new(3);
+    let put = |lifetime| Act::Put {
+        key: b"key".to_vec(),
+        value: b"value".to_vec(),
+        lifetime,
+    };
+    let node = Change::AddNode {
+        vgp,
+        labels: Vec::new(),
+    };
+    let acts = vec![
+        put(Lifetime::Lasting),
+        put(Lifetime::Until(moment(9))),
+        Act::Removed(b"other".to_vec()),
+        Act::Graph(node),
+    ];
+    let noted = Entry::new(Version::new(1), moment(5), acts);
+    feed.note(noted.clone(), moment(5)).unwrap();
+    let expected = Read::Changes {
+        entries: vec![noted],
+        until: moment(7),
+    };
+    assert_eq!(feed.read(moment(0), moment(7), 99).unwrap(), expected);
+}
+
+#[test]
+fn what_commits_at_one_moment_is_read_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = open(dir.path(), 0, 0);
+    for (version, at) in [(1, 5), (2, 5), (3, 6)] {
+        feed.note(entry(version, at), moment(at)).unwrap();
+    }
+    assert_eq!(read(&feed, 0, 9, 1), Ok((vec![1, 2], 5)));
+    assert_eq!(read(&feed, 5, 9, 1), Ok((vec![3], 6)));
+    assert_eq!(read(&feed, 6, 9, 1), Ok((vec![], 9)));
+}
+
+#[test]
+fn a_state_that_went_on_without_it_begins_it_anew() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = open(dir.path(), 0, 0);
+    feed.note(entry(1, 5), moment(5)).unwrap();
+    // Nothing was changed from there to the third.
+    feed.sync(Version::new(3), moment(6)).unwrap();
+    drop(feed);
+    let feed = open(dir.path(), 3, 6);
+    assert_eq!(read(&feed, 0, 9, 99), Ok((vec![1], 9)));
+    drop(feed);
+    let feed = open(dir.path(), 4, 8);
+    assert_eq!(read(&feed, 7, 9, 99), Err(8), "what the fourth did is lost");
+    assert_eq!(read(&feed, 8, 9, 99), Ok((vec![], 9)));
+}
+
+#[test]
+fn no_more_files_are_kept_than_there_is_room_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = open(dir.path(), 0, 0);
+    for version in 1..400 {
+        feed.note(entry(version, version), moment(version)).unwrap();
+    }
+    feed.forget(moment(0)).unwrap();
+    assert_eq!(feed.files.starts().count(), FILES);
+    let since = read(&feed, 0, 400, usize::MAX).unwrap_err();
+    let (versions, _) = read(&feed, since, 400, usize::MAX).unwrap();
+    assert_eq!(versions, (since + 1..400).collect::<Vec<_>>());
+}
+
+/// Something that happens to a replica and what it keeps.
+#[derive(Debug, Clone)]
+enum Step {
+    /// The clock goes on by so much, and a version commits so long before it.
+    Note(u64, u64),
+    /// The state is stored.
+    Store,
+    /// It starts again from the state it stored last.
+    Crash,
+    /// It forgets what is so much older than its clock.
+    Forget(u64),
+}
+
+fn step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        6 => (0_u64..4, prop_oneof![3 => Just(0_u64), 1 => 1_u64..6])
+            .prop_map(|(on, late)| Step::Note(on, late)),
+        1 => Just(Step::Store),
+        1 => Just(Step::Crash),
+        1 => (0_u64..30).prop_map(Step::Forget),
+    ]
+}
+
+proptest! {
+    /// Whatever it is asked for, it tells all that committed then, or that it
+    /// forgot some: page by page as well as at once.
+    #[test]
+    fn nothing_is_missed(
+        steps in proptest::collection::vec(step(), 1..60),
+        asks in proptest::collection::vec((0_u64..120, 0_u64..120, 1_usize..300), 1..8),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut feed = open(dir.path(), 0, 0);
+        // The clock at each version, and when it committed.
+        let mut all: Vec<(u64, u64)> = Vec::new();
+        let mut stored = (0_u64, 0_u64);
+        let mut forgot = 0;
+        for step in steps {
+            let clock = all.last().map_or(0, |(clock, _)| *clock);
+            let newest = u64::try_from(all.len()).unwrap();
+            match step {
+                Step::Note(on, late) => {
+                    let clock = clock + on + 1;
+                    let at = clock.saturating_sub(late).max(1);
+                    all.push((clock, at));
+                    feed.note(entry(newest + 1, at), moment(clock)).unwrap();
+                }
+                Step::Store => {
+                    feed.sync(Version::new(newest), moment(clock)).unwrap();
+                    stored = (newest, clock);
+                }
+                Step::Crash => {
+                    drop(feed);
+                    feed = open(dir.path(), stored.0, stored.1);
+                    for (version, (clock, at)) in (1..).zip(&all).skip(stored.0.try_into().unwrap()) {
+                        feed.note(entry(version, *at), moment(*clock)).unwrap();
+                    }
+                }
+                Step::Forget(age) => {
+                    let before = clock.saturating_sub(age);
+                    feed.forget(moment(before)).unwrap();
+                    forgot = forgot.max(before);
+                }
+            }
+        }
+        for (after, until, most) in asks {
+            let until = until.max(after);
+            let mut expected: Vec<_> = { (1_u64..).zip(&all) }
+                .filter(|(_, (_, at))| (after + 1..=until).contains(at))
+                .map(|(version, (_, at))| (*at, version))
+                .collect();
+            expected.sort_unstable();
+            let (mut found, mut from) = (Vec::new(), after);
+            loop {
+                match read(&feed, from, until, most) {
+                    Err(since) => {
+                        prop_assert!(after < since && since <= forgot, "{since} {forgot}");
+                        break;
+                    }
+                    Ok((versions, on)) => {
+                        found.extend(versions);
+                        from = on;
+                    }
+                }
+                if from == until {
+                    let expected: Vec<_> = expected.iter().map(|(_, version)| *version).collect();
+                    prop_assert_eq!(&found, &expected);
+                    break;
+                }
+            }
+        }
+    }
+}

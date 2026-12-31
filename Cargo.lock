@@ -3464,6 +3464,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-feed"
+version = "0.0.1"
+dependencies = [
+ "oleaph-codec",
+ "oleaph-graph",
+ "oleaph-storage",
+ "oleaph-wal",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "oleaph-fetch"
 version = "0.0.1"
 dependencies = [
