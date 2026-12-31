@@ -424,7 +424,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }
-        | Call::Latest(_)
+        | Call::Latest(..)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

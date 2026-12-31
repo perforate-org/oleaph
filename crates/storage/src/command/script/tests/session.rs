@@ -11,8 +11,9 @@ use crate::across::Deadline;
 use crate::command::body::Access;
 use crate::command::script::graphing::Bare;
 use crate::command::script::holding::{Held, Holding, Unread};
+use crate::command::script::quota::Quota;
 use crate::command::script::seek::Searched;
-use crate::command::script::{Bounds, Lives, Op, Session, When};
+use crate::command::script::{Bounds, Lives, Op, Script, Session, When};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Abort, Answer, Failure};
@@ -24,6 +25,12 @@ fn set(key: &str, value: &str) -> Op {
         value: value.as_bytes().to_vec(),
         when: When::Always,
         lives: Lives::AsBefore,
+    }
+}
+
+fn get(key: &str) -> Op {
+    Op::Get {
+        key: key.as_bytes().to_vec(),
     }
 }
 
@@ -323,4 +330,48 @@ fn windows_beside_the_graph_are_read_as_the_session_left_them() {
     assert_eq!(past, Err(Unread::Ungraphed), "it is not all here");
     let (_batch, _asked, _beside, stopped, _printed) = session.into_parts();
     assert_eq!(stopped, Some(Abort::Ungraphed));
+}
+
+#[test]
+fn a_session_tells_no_more_than_it_is_asked_to_carry() {
+    let mut held = Living::new();
+    let mut session = Session::new(Deadline::ZERO, &mut held);
+    let _set = [("a", "12"), ("b", "345")].map(|(key, value)| ran(&mut session, &set(key, value)));
+    let (enough, less) = (Quota::of(2 + 3 + 2 * 32), Quota::of(2 + 3 + 2 * 32 - 1));
+    let too_much = Failure::TooMuch(enough.bytes());
+
+    let keys = ["a", "b"].map(|key| key.as_bytes().to_vec());
+    let values = vec![Some(b"12".to_vec()), Some(b"345".to_vec())];
+    assert_eq!(session.values_within(&keys, enough), Ok(Ok(values)));
+    assert_eq!(session.values_within(&keys, less), Ok(Err(too_much)));
+
+    let all = (Bound::Unbounded, Bound::Unbounded);
+    let with_keys = Quota::of(enough.bytes() + 2);
+    let Ok(entries) = session.entries_within(all, with_keys);
+    assert_eq!(entries.unwrap().len(), 2);
+    let short = session.entries_within(all, Quota::of(enough.bytes() + 1));
+    assert_eq!(short, Ok(Err(Failure::TooMuch(with_keys.bytes()))));
+
+    // What one that told too much wrote is not there.
+    let ops = [set("c", "6"), get("a"), get("b")];
+    let answered = Quota::of(enough.bytes() + 32);
+    assert_eq!(
+        session.run_within(&ops, enough),
+        Ok(Err(Failure::TooMuch(answered.bytes())))
+    );
+    assert_eq!(ran(&mut session, &get("c")), Ok(Answer::Value(None)));
+    let Ok(answers) = session.run_within(&ops, answered);
+    assert_eq!(answers.unwrap().len(), 3);
+    assert_eq!(
+        ran(&mut session, &get("c")),
+        Ok(Answer::Value(Some(b"6".to_vec())))
+    );
+}
+
+#[test]
+fn a_script_weighs_what_it_takes_to_send() {
+    let script = Script::new().then(set("key", "value"));
+    let mut sent = Vec::new();
+    script.encode(&mut sent).unwrap();
+    assert_eq!(script.weight(), sent.len());
 }

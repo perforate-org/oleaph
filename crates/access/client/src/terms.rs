@@ -22,7 +22,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         Call::Mails(Sought::Shard(daemon, after)) => Claim::Mails(daemon.clone(), *after),
         Call::Mails(sought @ Sought::Area(..)) => Claim::Keys(sought.window()?),
         Call::LatestGraph(read) => Claim::Graph(*read),
-        Call::Latest(keys) => Claim::Newest(keys.iter().cloned().collect()),
+        Call::Latest(keys, _) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
