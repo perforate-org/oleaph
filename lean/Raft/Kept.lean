@@ -267,6 +267,30 @@ theorem one_history (some : initial ≠ []) (r : Reachable initial s) (l : Later
   · right; rw [h2]; exact List.nil_prefix
   exact h'.agree (((h.each u).commit h1).lasts some r l) ((h'.each v).commit h2)
 
+/-- An append that would cut what `v` knows is committed shows it: it ends within
+that, in an entry of a later term than the last of it. The code no longer has
+the entries that its snapshot covers, and has to tell by this. -/
+theorem Inv.shows (h : Inv initial s) {v : V} {m : Append V C} (sent : m ∈ s.apps)
+    (term : m.term = (s.rep v).term) (prev : m.prev ≤ (s.rep v).log.length)
+    (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
+    (within : m.prev + m.entries.length ≤ (s.rep v).commit)
+    (old : m.term ≤ lastTerm ((s.rep v).log.take (s.rep v).commit)) :
+    graft (s.rep v).log m.prev m.entries = (s.rep v).log := by
+  have l := h.each v
+  have M := h.sent m sent
+  have pos := M.own.pos
+  have hc := l.commitLe
+  rw [graft_sent h.toWorld l.toShape M term prev prevTerm]
+  refine ite_eq_left ?_
+  have hf := l.log.of_prefix (List.take_prefix (s.rep v).commit _)
+  have ne : (s.rep v).log.take (s.rep v).commit ≠ [] := by
+    intro h1; have := congrArg List.length h1; simp only [List.length_take, List.length_nil] at this; omega
+  have h1 := l.log.lastTerm_mono h.capped (List.take_prefix (s.rep v).commit _)
+  have h2 := l.logTerm
+  have h3 := hf.last ne
+  rw [show lastTerm ((s.rep v).log.take (s.rep v).commit) = (s.rep v).term by omega] at h3
+  exact (prefix_of_le (List.take_prefix _ _) h3 (by simp; omega)).trans (List.take_prefix _ _)
+
 /-- Two leaders of one term are one. -/
 theorem one_leader (some : initial ≠ []) (r : Reachable initial s) {u v : V}
     (hu : (s.rep u).role = .leader) (hv : (s.rep v).role = .leader)
