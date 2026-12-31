@@ -520,9 +520,9 @@ mod tests {
         let space = owner("shop");
         let mut shelves = Shelves::open(dir.path().to_owned(), SMALL).unwrap();
         assert!(own(dir.path(), &place, b"ann").is_err(), "nothing is there");
-        shelves.append(&one, at(1), &[1; 3]).unwrap();
-        shelves.append(&two, at(5), &[1; 3]).unwrap();
-        shelves.append(&space, at(1), &[1; 3]).unwrap();
+        shelves.append(&one, (at(1), at(1)), &[1; 3]).unwrap();
+        shelves.append(&two, (at(5), at(5)), &[1; 3]).unwrap();
+        shelves.append(&space, (at(1), at(1)), &[1; 3]).unwrap();
         assert_eq!(whose(dir.path(), &place).unwrap(), None);
         own(dir.path(), &place, b"ann").unwrap();
         let told = || whose(dir.path(), &place).unwrap();
@@ -533,8 +533,8 @@ mod tests {
         shelves.prune(at(100)).unwrap();
         assert_eq!(told(), None);
         assert_eq!(owners(dir.path()).unwrap(), [space], "it may log again");
-        shelves.append(&one, at(100), &[1; 3]).unwrap();
-        assert_eq!(names(dir.path(), &one), ["100-0"]);
+        shelves.append(&one, (at(100), at(100)), &[1; 3]).unwrap();
+        assert_eq!(names(dir.path(), &one), ["100"]);
         own(dir.path(), &place, b"ann").unwrap();
         shelves.forget(&one).unwrap();
         assert_eq!(told(), None, "its last app is gone");
