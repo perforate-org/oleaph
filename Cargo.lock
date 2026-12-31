@@ -3735,6 +3735,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "oleaph-client",
+ "oleaph-codec",
  "oleaph-crypto",
  "oleaph-http",
  "oleaph-lua",

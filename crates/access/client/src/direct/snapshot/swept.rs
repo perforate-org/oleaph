@@ -10,14 +10,14 @@ use crate::remote::{Look, MOST_SWEPT, Sight};
 use crate::shards::Error;
 
 /// All entries of a span that one shard held, in the order they were read.
-pub(super) type Piece = (Span, Vec<KeyValue>);
+pub(in crate::direct) type Piece = (Span, Vec<KeyValue>);
 
 /// What the keys of marks held.
-pub(super) type Marks = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
+pub(in crate::direct) type Marks = BTreeMap<Vec<u8>, Option<Vec<u8>>>;
 
 /// The entries in some stretches, by what the shards were asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Entries {
+pub(in crate::direct) struct Entries {
     marks: Marks,
     /// The pieces of each stretch, one after another.
     stretches: Vec<Vec<Piece>>,
@@ -25,22 +25,22 @@ pub(super) struct Entries {
 
 impl Entries {
     /// Those of `stretches`, beside `marks`.
-    pub(super) const fn new(marks: Marks, stretches: Vec<Vec<Piece>>) -> Self {
+    pub(in crate::direct) const fn new(marks: Marks, stretches: Vec<Vec<Piece>>) -> Self {
         Self { marks, stretches }
     }
 
     /// The keys of the marks that were read.
-    pub(super) fn marks(&self) -> impl Iterator<Item = &Vec<u8>> {
+    pub(in crate::direct) fn marks(&self) -> impl Iterator<Item = &Vec<u8>> {
         self.marks.keys()
     }
 
     /// The pieces of each stretch.
-    pub(super) fn into_stretches(self) -> Vec<Vec<Piece>> {
+    pub(in crate::direct) fn into_stretches(self) -> Vec<Vec<Piece>> {
         self.stretches
     }
 
     /// What was read: all pieces.
-    pub(super) fn pieces(&self) -> impl Iterator<Item = &Piece> {
+    pub(in crate::direct) fn pieces(&self) -> impl Iterator<Item = &Piece> {
         self.stretches.iter().flatten()
     }
 
@@ -57,7 +57,7 @@ impl Entries {
     }
 
     /// All of them, in the order they were read.
-    pub(super) fn into_entries(self) -> Vec<KeyValue> {
+    pub(in crate::direct) fn into_entries(self) -> Vec<KeyValue> {
         self.whole().flatten().collect()
     }
 
@@ -66,7 +66,7 @@ impl Entries {
     /// # Errors
     ///
     /// [`Error::Failed`] when the mark is none.
-    pub(super) fn listing(self) -> Result<Listing, Error> {
+    pub(in crate::direct) fn listing(self) -> Result<Listing, Error> {
         Ok(Listing {
             mark: self.mark(&Mark::read_key())?,
             entries: self.whole().collect(),
@@ -78,7 +78,7 @@ impl Entries {
     /// # Errors
     ///
     /// As [`Entries::listing`].
-    pub(super) fn paged(self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
+    pub(in crate::direct) fn paged(self, pages: &[Page]) -> Result<Vec<Paged>, Error> {
         let marks = pages
             .iter()
             .map(|page| self.mark(&Mark::key(page.partition)));
@@ -109,7 +109,7 @@ fn spanned(stretch: &Stretch) -> Option<Span> {
 /// Stretches on their way to being read, a part after another and all of
 /// them at once.
 #[derive(Debug)]
-pub(super) struct Sweeping {
+pub(in crate::direct) struct Sweeping {
     read: Vec<Vec<Piece>>,
     /// The rest of those that have one.
     unread: Vec<Unread>,
@@ -117,7 +117,7 @@ pub(super) struct Sweeping {
 
 impl Sweeping {
     /// The start of reading `stretches`, from the start of each on.
-    pub(super) fn of(stretches: &[Stretch]) -> Self {
+    pub(in crate::direct) fn of(stretches: &[Stretch]) -> Self {
         Self::begun(
             stretches
                 .iter()
@@ -126,7 +126,7 @@ impl Sweeping {
     }
 
     /// The start of reading the first `most` entries of `span`.
-    pub(super) fn first(span: Span, most: u32) -> Self {
+    pub(in crate::direct) fn first(span: Span, most: u32) -> Self {
         Self::begun([(Some(span), Order::Ascending, most)].into_iter())
     }
 
@@ -137,13 +137,13 @@ impl Sweeping {
     }
 
     /// The start of reading the first entry of each of `spans`.
-    pub(super) fn first_of_each(spans: &[Span]) -> Self {
+    pub(in crate::direct) fn first_of_each(spans: &[Span]) -> Self {
         let spans = spans.iter().cloned();
         Self::begun(spans.map(|span| (Some(span), Order::Ascending, 1)))
     }
 
     /// The start of reading `pages`.
-    pub(super) fn paged(pages: &[Page]) -> Self {
+    pub(in crate::direct) fn paged(pages: &[Page]) -> Self {
         Self::begun(
             pages
                 .iter()
@@ -175,7 +175,7 @@ impl Sweeping {
     /// What reads the next part of each that is not read, all of which one
     /// shard may be asked for: each reads its share of what one answers with.
     /// Nothing, once all is read.
-    pub(super) fn looks(&self) -> Vec<Look> {
+    pub(in crate::direct) fn looks(&self) -> Vec<Look> {
         let beside = u64::try_from(self.unread.len()).unwrap_or(u64::MAX);
         let bytes = MOST_SWEPT.checked_div(beside).unwrap_or(MOST_SWEPT).max(1);
         let looks = self.unread.iter().map(|unread| {
@@ -187,7 +187,10 @@ impl Sweeping {
 
     /// Notes what the [`Sweeping::looks`] found; `None` when it is no answer
     /// to them.
-    pub(super) fn note(&mut self, sights: impl ExactSizeIterator<Item = Sight>) -> Option<()> {
+    pub(in crate::direct) fn note(
+        &mut self,
+        sights: impl ExactSizeIterator<Item = Sight>,
+    ) -> Option<()> {
         let asked = std::mem::take(&mut self.unread);
         if asked.len() != sights.len() {
             return None;
@@ -211,7 +214,7 @@ impl Sweeping {
     }
 
     /// What was read, beside `marks`.
-    pub(super) fn finish(self, marks: Marks) -> Entries {
+    pub(in crate::direct) fn finish(self, marks: Marks) -> Entries {
         Entries::new(marks, self.read)
     }
 }

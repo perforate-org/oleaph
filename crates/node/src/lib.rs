@@ -158,10 +158,10 @@ pub enum NodeError {
     /// one another, while one of them alone runs it.
     #[error("{0} is a byzantine fault tolerant space: a daemon needs a CFT one")]
     Untrusting(oleaph_meta::SpaceName),
-    /// A daemon was to call an app of another space, whose nodes would not
-    /// check who it is.
+    /// A daemon was to call apps of another space or to serve them, though its
+    /// nodes would not check who it is.
     #[error(
-        "{0} is a crash fault tolerant space: a daemon calls the apps of its own one and of BFT ones"
+        "{0} is a crash fault tolerant space: a daemon calls and serves the apps of its own one and of BFT ones"
     )]
     Unguarded(oleaph_meta::SpaceName),
     /// The daemon cannot go on without its operator.
@@ -1693,7 +1693,7 @@ pub(crate) async fn listed(
     net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
-    takes: impl Fn(&Listed) -> bool,
+    takes: impl Fn(&Listed) -> bool + Send + Sync,
 ) -> Option<Listed> {
     let terms = committees.get(&shard)?.terms();
     let (registry, _version) = terms.following()?;

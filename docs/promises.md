@@ -179,6 +179,8 @@ below are covered so far.
 | A request may take 128 KiB with its headers, and a response 1 MiB. | **Nothing yet.** Only trials that are run by hand sent some of this size. |
 | A shard keeps 10,000 unanswered requests, or 64 MiB of them. | Test: [`there_is_room_for_so_many_mails_and_bytes`](../crates/storage/src/command/kept/outbox.rs) |
 | A call that would add more fails with `429` and writes nothing. | Test: [`a_call_that_asks_for_more_than_there_is_room_for_writes_nothing`](../crates/access/lenticel/tests/plot/courier.rs) |
+| For any other the handler gets `refused`. | Test: [`a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once`](../crates/replication/bft/src/replica/rules/apps/errands/tests.rs) |
+| It gets `unknown` when no machine that runs the daemon reported back, up to an hour after the time was over | Test: [`a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment`](../crates/replication/bft/src/replica/rules/apps/errands/tests.rs) |
 
 ## [Architecture](architecture.md)
 
@@ -388,6 +390,8 @@ below are covered so far.
 | those of one shard in the order the app sent them | Model: [`inOrder`](../specs/mailbox/mailbox.qnt) |
 | the app is told that the daemon gave up | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Any response of the program, also a `500`, is an answer. | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
+| the same promises hold | Test: [`a_runner_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/fetcher.rs) |
+| No single node of the `bft` space is believed: a request counts only with its committee's proof. | Test: [`mails_are_shown_by_one_member_whatever_another_says`](../crates/access/client/src/client/tests/mails.rs) |
 
 ## [HTTPS](https.md)
 
