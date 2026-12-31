@@ -75,5 +75,6 @@ then.
 
 ## What it costs
 
-Nodes write each change to disk once more. A space keeps nothing until you say `changes <name>
+Nodes write each change to disk once more. A node of four cores that was as busy as it could be
+took a tenth fewer small writes a second for it. A space keeps nothing until you say `changes <name>
 kept`, and drops what it kept after `changes <name> none`.
