@@ -13,6 +13,7 @@ from ._told import Told
 from ._value import QueryParameter
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult, decode_result
+from .stream import StreamView
 
 if TYPE_CHECKING:
     from . import _native
@@ -348,6 +349,14 @@ class SpaceView:
         answers, changes the graph and fails as :meth:`gql` does.
         """
         return await self._query(_ask.sql(query, parameters))
+
+    @property
+    def stream(self) -> StreamView:
+        """Queries whose answers come row by row, however long they are.
+
+        See :class:`RowStream`.
+        """
+        return StreamView(self._shown, self._told)
 
     async def _query(self, asked: bytes) -> QueryResult:
         return decode_result(Reader(await self._told.ask(self._shown.query, asked)))

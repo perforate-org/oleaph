@@ -31,6 +31,7 @@ from .graph import (
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
+from .stream import RowStream, StreamView
 from .transaction import Transaction
 
 __all__ = [
@@ -53,10 +54,12 @@ __all__ = [
     "Path",
     "QueryResult",
     "RangeOptions",
+    "RowStream",
     "Snapshot",
     "Space",
     "SpaceView",
     "Step",
+    "StreamView",
     "SubGraph",
     "Transaction",
     "connect",

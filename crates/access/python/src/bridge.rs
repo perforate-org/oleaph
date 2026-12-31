@@ -239,6 +239,15 @@ impl Graph {
         self.answers.long(py, |stop| self.graph.query(asked, stop))
     }
 
+    /// The rows of what the statement of the frame `asked` finds.
+    #[must_use]
+    pub fn stream(&self, asked: &[u8]) -> Rows {
+        Rows {
+            rows: self.graph.stream(asked),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// The graph as it is now, for reads that agree with each other.
     pub fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
         let then = self.graph.snapshot();
@@ -246,6 +255,22 @@ impl Graph {
             then: then.map_err(|failure| raised(py, &failure))?,
             answers: self.answers.clone(),
         })
+    }
+}
+
+/// The rows of an answer: each call is as `oleaph_driver::Rows` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Rows {
+    rows: oleaph_driver::Rows,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Rows {
+    /// The next page as a frame, or nothing after the last.
+    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.long(py, |stop| self.rows.next(stop))
     }
 }
 

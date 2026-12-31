@@ -3,10 +3,11 @@
 use std::fmt;
 use std::io;
 
-use oleaph_client::{Error as ClientError, Mismatch, Unheard};
+use oleaph_client::{Client, Error as ClientError, Mismatch, Unheard};
 use oleaph_codec::DecodeError;
 use oleaph_data::{KeyPart as _, KeyReader};
 use oleaph_join::Error as JoinError;
+use oleaph_net::{Quic, Wall};
 use oleaph_query::{
     Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Undeclared, Ungranted,
     Unindexed,
@@ -117,8 +118,20 @@ impl Failure {
     }
 
     /// Whether no node, or no leader of the shard, answered.
-    pub(crate) const fn is_unanswered(&self) -> bool {
+    const fn is_unanswered(&self) -> bool {
         matches!(self.code, Code::Unavailable)
+    }
+
+    /// The same, or what keeps the nodes from talking to `client` if that is
+    /// why nobody answered: a charter leads to a space without a word from
+    /// them, and a node may be of another release once it starts again.
+    pub(crate) async fn explained(self, client: &Client<Quic, Wall>) -> Self {
+        if self.is_unanswered()
+            && let Some(why) = client.barred().await
+        {
+            return JoinError::from(why).into();
+        }
+        self
     }
 
     /// Its kind, as every language spells it.

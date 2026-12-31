@@ -263,6 +263,31 @@ const { rows } = await db.forUser(owner).gql("MATCH (p:Post) RETURN p.title AS t
 [Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
 says what can be granted.
 
+## Answers of any length
+
+`gql` and `sql` answer with all rows at once, up to about a million of them.
+`db.stream` gives them to a loop as they come, however many there are:
+
+```ts
+for await (const row of db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item AS item")) {
+  file.write(`${row.id},${row.item}\n`);
+}
+```
+
+- It has `gql` and `sql`, for queries that change nothing, and
+  `db.forUser(...).stream` has them too.
+- `.as({ id: t.number, item: t.text })` checks and types the rows, as it does those
+  of a `QueryResult`.
+- All rows are of the moment at which the loop began, whatever others change
+  meanwhile.
+- `break` ends it, and so does a `signal`. The rest is not read then.
+- Rows are read ahead, about 16 MiB of them. Shards remember a moment for a while
+  only, so a loop that takes much longer than that fails with
+  `"snapshot-expired"` if the space changes a lot. Then write the rows down first,
+  and work on them after.
+- What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
+  a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
+
 ## What it tells OpenTelemetry
 
 Each call is a span, such as `get users`, and its duration goes to the metric

@@ -742,6 +742,14 @@ impl<'run, G: Graph> Run<'run, G> {
             .await
     }
 
+    /// The vertices `listed`.
+    pub(crate) async fn listed(
+        &mut self,
+        listed: Listed,
+    ) -> Result<Vec<GlobalVertexId>, Broken<G::Error>> {
+        lookup::listed(&mut self.known, listed).await
+    }
+
     /// A row for each vertex `listed`, for each of `rows`.
     async fn scan(
         &mut self,
@@ -869,7 +877,10 @@ impl<'run, G: Graph> Run<'run, G> {
     }
 
     /// The number of rows that `expr` is, if it is there.
-    async fn number(&mut self, expr: Option<&Expr>) -> Result<Option<usize>, Broken<G::Error>> {
+    pub(crate) async fn number(
+        &mut self,
+        expr: Option<&Expr>,
+    ) -> Result<Option<usize>, Broken<G::Error>> {
         let Some(expr) = expr else {
             return Ok(None);
         };

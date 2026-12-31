@@ -31,6 +31,10 @@ impl Space {
         Self { link, id, name }
     }
 
+    pub(crate) const fn link(&self) -> &Link {
+        &self.link
+    }
+
     /// What it is called.
     #[must_use]
     pub fn name(&self) -> &str {

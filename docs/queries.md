@@ -43,6 +43,10 @@ answers `403`.
 
 A page can [follow a query](live.md), and is sent its answer again whenever it changes.
 
+An answer has at most 1,048,576 rows. A program takes a longer one row by row with `db.stream` of
+the [TypeScript](../crates/access/napi/README.md#answers-of-any-length) or the
+[Python](../crates/access/python/README.md#answers-of-any-length) client.
+
 ## Shortest paths
 
 `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that

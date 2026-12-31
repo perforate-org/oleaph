@@ -280,6 +280,29 @@ result = await db.for_user(owner).gql("MATCH (p:Post) RETURN p.title AS title")
 [Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
 says what can be granted.
 
+## Answers of any length
+
+`gql` and `sql` answer with all rows at once, up to about a million of them.
+`db.stream` gives them to a loop as they come, however many there are:
+
+```python
+async for row in db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item AS item"):
+    writer.writerow([row["id"], row["item"]])
+```
+
+- It has `gql` and `sql`, for queries that change nothing, and
+  `db.for_user(...).stream` has them too.
+- `.into(Order)` gives them as a dataclass, as it does those of a `QueryResult`.
+- All rows are of the moment at which the loop began, whatever others change
+  meanwhile.
+- `break` ends it, and so does cancelling its task.
+- Rows are read ahead, about 16 MiB of them. Shards remember a moment for a while
+  only, so a loop that takes much longer than that raises an
+  `errors.SnapshotExpiredError` if the space changes a lot. Then write the rows
+  down first, and work on them after.
+- What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
+  a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
+
 ## What it tells OpenTelemetry
 
 With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later

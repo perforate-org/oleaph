@@ -6,7 +6,7 @@ use oleaph_client::Client;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_query::Known;
 use oleaph_sdk::Db;
-use parking_lot::Mutex;
+use tokio::sync::watch;
 
 use crate::failure::{Code, Failure};
 
@@ -29,18 +29,12 @@ impl Joined {
         Arc::clone(&self.known)
     }
 
-    /// What a call `came` to. One that none answered fails with what keeps
-    /// the nodes from talking to this client, if that is why: a charter
-    /// leads to a space without a word from them, and a node may be of
-    /// another release once it starts again.
+    /// What a call `came` to, as [`Failure::explained`] says why it failed.
     pub(crate) async fn explained<T>(&self, came: Result<T, Failure>) -> Result<T, Failure> {
-        let unanswered = |failure: &Failure| failure.is_unanswered();
-        if came.as_ref().is_err_and(unanswered)
-            && let Some(why) = self.client.barred().await
-        {
-            return Err(oleaph_join::Error::from(why).into());
+        match came {
+            Ok(came) => Ok(came),
+            Err(failure) => Err(failure.explained(&self.client).await),
         }
-        came
     }
 
     /// What reads and writes typed maps through it.
@@ -53,7 +47,7 @@ impl Joined {
 /// is cut for all of them.
 #[derive(Debug, Clone)]
 pub(crate) struct Link {
-    joined: Arc<Mutex<Option<Arc<Joined>>>>,
+    joined: watch::Sender<Option<Arc<Joined>>>,
 }
 
 impl Link {
@@ -64,19 +58,31 @@ impl Link {
             _endpoint: endpoint,
         };
         Self {
-            joined: Arc::new(Mutex::new(Some(Arc::new(joined)))),
+            joined: watch::Sender::new(Some(Arc::new(joined))),
         }
     }
 
     /// What a call goes through, which cutting the link later leaves it.
     pub(crate) fn joined(&self) -> Result<Arc<Joined>, Failure> {
-        let joined = self.joined.lock().clone();
-        joined.ok_or_else(|| Failure::new(Code::Closed, &"the client was closed"))
+        let joined = self.joined.borrow().clone();
+        joined.ok_or_else(Self::left)
+    }
+
+    /// Returns once it is cut: how what goes on until then fails.
+    pub(crate) async fn closed(&self) -> Failure {
+        let mut joined = self.joined.subscribe();
+        // It ends as well once all that can cut it is gone.
+        drop(joined.wait_for(Option::is_none).await);
+        Self::left()
+    }
+
+    fn left() -> Failure {
+        Failure::new(Code::Closed, &"the client was closed")
     }
 
     /// Fails later calls as `closed`. Whether it was whole until now.
     pub(crate) fn cut(&self) -> bool {
-        self.joined.lock().take().is_some()
+        self.joined.send_replace(None).is_some()
     }
 }
 

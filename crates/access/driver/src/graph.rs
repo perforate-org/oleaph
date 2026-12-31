@@ -1,17 +1,15 @@
 //! The graph of a space, asked in bytes, as whoever it is asked for sees it.
 
 use std::future::Future;
-use std::sync::Arc;
 
-use oleaph_client::Client;
 use oleaph_crypto::Principal;
-use oleaph_net::{Quic, Wall};
-use oleaph_query::{Queries, Statement};
+use oleaph_query::Statement;
 use oleaph_storage::Deadline;
 
+use crate::asker::Asker;
 use crate::failure::{Code, Failure};
 use crate::frame::Answer;
-use crate::link::Joined;
+use crate::rows::Rows;
 use crate::space::Space;
 use crate::stop::Stop;
 
@@ -20,27 +18,6 @@ use crate::stop::Stop;
 #[must_use]
 pub fn principal_of(id: &str) -> String {
     Principal::of_user(id).to_string()
-}
-
-/// For whom a graph is asked.
-#[derive(Debug, Clone, Copy)]
-enum Asker {
-    /// The program itself, which the space is open to.
-    Program,
-    /// A user of it, who sees and does what they were granted: who they are,
-    /// or `None` for one who did not sign in.
-    User(Option<Principal>),
-}
-
-impl Asker {
-    /// The queries of what is `joined`, asked for them.
-    fn queries(self, joined: &Joined) -> Queries<'_, Arc<Client<Quic, Wall>>> {
-        let queries = Queries::knowing(joined.client(), joined.known());
-        match self {
-            Self::Program => queries,
-            Self::User(user) => queries.by(user),
-        }
-    }
 }
 
 /// The graph of a space, as whoever it is asked for sees it.
@@ -87,10 +64,17 @@ impl Graph {
         let (by, asked) = (self.asker, Statement::decode(asked));
         self.space.answer(move |here, joined| async move {
             let asked = asked?;
-            let queries = by.queries(&joined);
+            let queries = by.queries(joined.client(), &joined.known());
             let answer = Box::pin(stop.or(queries.answer(here, &asked), || asked.only_reads()));
             Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
+    }
+
+    /// The rows of what the statement of the frame `asked` finds, however many
+    /// there are.
+    #[must_use]
+    pub fn stream(&self, asked: &[u8]) -> Rows {
+        Rows::new(self.space.clone(), self.asker, asked)
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -122,7 +106,7 @@ impl Snapshot {
         let (moment, by, asked) = (self.moment, self.graph.asker, Statement::decode(asked));
         self.graph.space.answer(move |here, joined| async move {
             let asked = asked?;
-            let queries = by.queries(&joined);
+            let queries = by.queries(joined.client(), &joined.known());
             let answer = asked.answered(async |within, text, parameters| {
                 let queries = queries.within(within);
                 Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
