@@ -680,6 +680,10 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         within(&settings, me.clone(), (&store, &server), starts)?,
         replicas.clone(),
     );
+    let _clearing = reap::Clearing::start(
+        within(&settings, me.clone(), (&store, &server), starts)?,
+        store.inbox(),
+    );
     let engine = engine
         .map(|(listener, serving)| {
             let client = within(&settings, me.clone(), (&store, &server), starts)?;

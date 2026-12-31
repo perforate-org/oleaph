@@ -42,8 +42,8 @@ if runs mutants; then
   quint test "${backend[@]}" --main mixed "$spec"
 
   # Values with deadlines: a read of one that expired since aborts, a
-  # part across shards does not hold one that may expire, and the leader
-  # reaps one only past its deadline and under no lock.
+  # transaction across shards commits before one it read expires or not at
+  # all, and the leader reaps one only past its deadline and under no lock.
   step "scenarios of expiry"
   quint test "${backend[@]}" --main expiry "$spec"
 
@@ -68,7 +68,8 @@ if runs mutants; then
     "asks a mixed primary for grounds|s/ or not\(Bft\.contains\(p\)\)//"
     "a late prepare locks after the decision|s/if \(held\.decided\.get\(t\) != Undecided\)/if (false)/"
     "a duplicate prepare is taken for a new one|s/else if \(held\.locks\.contains\(t\)\)/else if (false)/"
-    "a part holds a value that expires|s/ or conflict\(s, t\) or expiringOn\(s, t\)\)/ or conflict(s, t))/"
+    "commits once what it read expired|s/ and commitMoment\(t\) >= commitsBefore\(t\)/ and false/"
+    "a part does not say when what it read expires|s/until: held\.until\.set\(t, expiresOn\(s, t\)\)/until: held.until/"
     "a read sees a value past its deadline|s/if \(w\.until > m\) w\.by else Initial/w.by/"
     "a read that expired since commits|s/changed or expired or locked/changed or locked/"
     "the leader reaps under a lock|s/val free = not\(/val free = true or not(/"
@@ -98,16 +99,20 @@ if runs replay; then
     echo "no run splits T1 by its outline: the model no longer reaches it"
     exit 1
   fi
-  # Nor do they often have T1 read `x` while it lives and prepare before
-  # it expires, which a part must refuse.
-  quint run "${backend[@]}" --main expiry --mbt --max-samples 100000 --max-steps "$trace_steps" \
-    --invariant 'not(coords.get("T1").seen.get("x") == "V" and coords.get("T1").phase == Refusing and shards.get("A").moment < 2)' \
-    --out-itf "$replayed/expiry-refused.itf.json" "$spec" > /dev/null 2>&1 || true
-  if [ ! -f "$replayed/expiry-refused.itf.json" ]; then
-    echo "no run has a part refuse a value that expires: the model no longer reaches it"
-    exit 1
-  fi
-  step "trace validation: $traces runs of $trace_steps steps of two, of byzantine, of one and of expiry, one that splits a transaction by its outline and one whose part refuses a value that expires, replayed against crates/storage"
+  # Nor do they often have T1 read `x` while it lives, prepare, and then
+  # commit though A is past the deadline, or abort as the primary is.
+  t1_read_x='coords.get("T1").seen.get("x") == "V" and coords.get("T1").prepared == Set("A", "B")'
+  for end in 'Committed and shards.get("A").moment > 1' 'Aborted and shards.get("B").moment > 1'; do
+    trace="$replayed/expiry-${end%% *}.itf.json"
+    quint run "${backend[@]}" --main expiry --step stepOfT1 --mbt --max-samples 100000 --max-steps "$trace_steps" \
+      --invariant "not($t1_read_x and coords.get(\"T1\").phase == $end)" \
+      --out-itf "$trace" "$spec" > /dev/null 2>&1 || true
+    if [ ! -f "$trace" ]; then
+      echo "no run has T1 read a value that expires and be $end: the model no longer reaches it"
+      exit 1
+    fi
+  done
+  step "trace validation: $traces runs of $trace_steps steps of two, of byzantine, of one and of expiry, one that splits a transaction by its outline and two that read a value about to expire, replayed against crates/storage"
   OLEAPH_TXN_TRACES="$replayed" cargo test --locked -q -p oleaph-storage --test trace
 fi
 

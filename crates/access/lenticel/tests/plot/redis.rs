@@ -14,7 +14,7 @@ use lenticel_core::{
 use oleaph_lenticel::OleaphPlot;
 use oleaph_resp::frame::Request;
 use oleaph_resp::{Local, Protocol, Reply};
-use oleaph_storage::{KvOp, Language, Lifetime, Session, group, interpret_with};
+use oleaph_storage::{Deadline, KvOp, Language, Lifetime, Session, group, interpret_with};
 use proptest::prelude::*;
 
 use super::{Cluster, OneShard, event};
@@ -177,12 +177,11 @@ fn model(cluster: &Cluster, keys: &mut Keys, command: &[&str]) -> Vec<u8> {
     let batch = session.into_batch();
     for write in batch.ops() {
         match write {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => {
-                let _before = keys.insert(key.clone(), (value.clone(), *lifetime));
+            KvOp::Put { key, value, ends } => {
+                let _before = keys.insert(
+                    key.clone(),
+                    (value.clone(), ends.counted_from(Deadline::ZERO)),
+                );
             }
             other @ (KvOp::Delete { .. } | _) => {
                 let _before = keys.remove(other.key());

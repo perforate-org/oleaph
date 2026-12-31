@@ -661,7 +661,7 @@ impl<M: Keys> ShardStateOn<M> {
                 self.give_up_dropped(&adding, touched);
                 Outcome::Decided(at)
             }
-            (Work::Drafted(drafted), outcome @ Outcome::Prepared(_)) => {
+            (Work::Drafted(drafted), outcome @ Outcome::Prepared { .. }) => {
                 // The numbers kept for the vertices its part adds.
                 drafted.vgps().for_each(touched);
                 let _unchanged = drafted.adopt_into(&mut self.graph);

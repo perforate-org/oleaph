@@ -25,10 +25,11 @@ on reading and writing meanwhile.
   in. If one cannot be, the declaration is undone and no value changes.
 - `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value
   leaves it unknown passes. The condition may name the columns of its row and constants.
-- `DROP TABLE` removes the rows with the table, in one transaction. It is refused while an edge, a
-  foreign key or a view needs the table. With `CASCADE` the edges and their tables, the foreign keys
-  and the views go too. One transaction reads some ten thousand rows at most: a larger table is
-  refused with `54000`, until enough of its rows are deleted.
+- `DROP TABLE` takes a table away with all of its rows at one moment, however many there are. It is
+  refused while an edge, a foreign key or a view needs the table. With `CASCADE` the edges and their
+  tables, the foreign keys and the views go too.
+- The rows of a large table that was dropped give their room back little by little, while others read
+  and write. So do the entries of an index.
 - `DROP COLUMN` removes the declaration, and the values stay as properties.
 - `TRUNCATE task` empties a table, in one transaction, and `RESTART IDENTITY` has its numbers begin
   anew. `CASCADE` empties those that refer to it too.

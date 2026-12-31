@@ -1,7 +1,9 @@
 //! Writes to maps, gathered to apply as one.
 
+use std::time::Duration;
+
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Answer, Bounds, Op, Script, When, WriteBatch};
+use oleaph_storage::{Answer, Bounds, Ends, Lives, Op, Script, When, WriteBatch};
 
 use crate::error::Error;
 use crate::map::Map;
@@ -55,11 +57,28 @@ impl Batch {
         Self::default()
     }
 
-    /// Sets `key` of `map` to `value`.
+    /// Sets `key` of `map` to `value`, which lasts.
     pub fn put<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V) -> Self {
+        self.put_for(map, key, value, Ends::Never)
+    }
+
+    /// Sets `key` of `map` to `value` for as long as `expires_in` from the
+    /// moment it is written, by the clock of the database. Then `key` holds
+    /// nothing, and the database frees what it took.
+    pub fn put_expiring<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+        value: &V,
+        expires_in: Duration,
+    ) -> Self {
+        self.put_for(map, key, value, Ends::After(expires_in))
+    }
+
+    fn put_for<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V, ends: Ends) -> Self {
         Self {
             spaces: self.spaces.with(map.space()),
-            writes: self.writes.put(map.key(key), value.to_bytes()),
+            writes: self.writes.put_for(map.key(key), value.to_bytes(), ends),
         }
     }
 
@@ -116,31 +135,62 @@ impl Guarded {
         }
     }
 
-    /// Sets `key` of `map` to `value`, whatever it held.
+    /// Sets `key` of `map` to `value`, which lasts, whatever it held.
     pub fn put<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V) -> Self {
-        let script = self
-            .script
-            .put(map.key(key), value.to_bytes(), When::Always);
-        Self {
-            spaces: self.spaces.with(map.space()),
-            script,
-        }
+        self.put_for(map, key, value, Lives::Ending(Ends::Never))
+    }
+
+    /// [`Guarded::put`], of a value that lives for `expires_in`, as
+    /// [`Batch::put_expiring`] has it.
+    pub fn put_expiring<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+        value: &V,
+        expires_in: Duration,
+    ) -> Self {
+        self.put_for(map, key, value, Lives::Ending(Ends::After(expires_in)))
+    }
+
+    /// [`Guarded::put`], of a value that lives as long as the one it
+    /// replaces would have, or lasts if there is none.
+    pub fn replace<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V) -> Self {
+        self.put_for(map, key, value, Lives::AsBefore)
     }
 
     /// Sets `key` of `map` to `value` if it holds nothing; otherwise
     /// writes nothing at all, and the batch fails with
     /// [`Failure::Taken`](oleaph_storage::Failure::Taken).
     pub fn insert<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V) -> Self {
-        let key = map.key(key);
-        self.then(map.space(), Op::Refuse { key: key.clone() })
-            .put_bytes(key, value.to_bytes())
+        self.refuse(map, key).put(map, key, value)
     }
 
-    fn put_bytes(self, key: Vec<u8>, value: Vec<u8>) -> Self {
-        Self {
-            spaces: self.spaces,
-            script: self.script.put(key, value, When::Always),
-        }
+    /// [`Guarded::insert`], of a value that lives for `expires_in`, as
+    /// [`Batch::put_expiring`] has it: a lock that ends by itself.
+    pub fn insert_expiring<K: Key, V: Value>(
+        self,
+        map: &Map<K, V>,
+        key: &K,
+        value: &V,
+        expires_in: Duration,
+    ) -> Self {
+        self.refuse(map, key)
+            .put_expiring(map, key, value, expires_in)
+    }
+
+    /// Fails the batch if `key` of `map` holds a value.
+    fn refuse<K: Key, V: Value>(self, map: &Map<K, V>, key: &K) -> Self {
+        self.then(map.space(), Op::Refuse { key: map.key(key) })
+    }
+
+    fn put_for<K: Key, V: Value>(self, map: &Map<K, V>, key: &K, value: &V, lives: Lives) -> Self {
+        let put = Op::Put {
+            key: map.key(key),
+            value: value.to_bytes(),
+            when: When::Always,
+            lives,
+        };
+        self.then(map.space(), put)
     }
 
     /// Removes `key` of `map`.

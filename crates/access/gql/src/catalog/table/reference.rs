@@ -5,10 +5,13 @@ pub(crate) mod timing;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_data::PropertyId;
 
 use super::choice;
 use super::condition::Binds;
+use super::{Rows, Table, Tables};
 use crate::catalog::index::by::By;
+use crate::catalog::index::{Index, Indexes, Phase, Purpose};
 use crate::catalog::name::Name;
 
 /// What becomes of a row when the one that it names goes, or gets another key.
@@ -214,6 +217,50 @@ impl Action {
         ];
         choice(reader, all)
     }
+}
+
+/// `indexes`, once each is on its way out that was made for references of
+/// `tables` and serves none, or none that another would not.
+pub(in crate::catalog) fn serving(indexes: &Indexes, tables: &Tables) -> Indexes {
+    let is_better = |other: &Index, index: &Index| {
+        other.phase() == Phase::Ready
+            && (other.purpose() == Purpose::Asked
+                || other.by().sorted().len() > index.by().sorted().len())
+    };
+    let needs = |index: &Index, reference: &Reference| {
+        let mut others = indexes.serving(index.carriers(), reference.by());
+        index.leads(reference.by()) && !others.any(|(_, other)| is_better(other, index))
+    };
+    indexes.left(|index| {
+        let mut references = tables.references();
+        index.purpose() == Purpose::Referring
+            && !references.any(|(rows, reference)| {
+                rows.carriers() == index.carriers() && needs(index, reference)
+            })
+    })
+}
+
+/// `indexes`, once those of the table of `rows` by `property`, or all
+/// without one, are on their way out. Of what never came to hold, these
+/// are the ones that were made for it.
+pub(in crate::catalog) fn left_by(
+    (indexes, tables): (&Indexes, &Tables),
+    rows: Rows,
+    property: Option<PropertyId>,
+) -> Indexes {
+    let table = tables.get(rows);
+    let goes = |index: &Index| {
+        let is_for_it = || {
+            let key = table.and_then(|table| table.key(index.name()));
+            let since = table.map(Table::since);
+            key.is_some_and(|key| key.is_seen_to(index)) && Some(index.since()) >= since
+        };
+        let is_new = |by| table.is_some_and(|table| table.is_new(by));
+        rows.are(index.carriers())
+            && property.is_none_or(|property| index.tells_of(property))
+            && (!index.properties().into_iter().any(is_new) || is_for_it())
+    };
+    indexes.left(goes)
 }
 
 #[cfg(test)]

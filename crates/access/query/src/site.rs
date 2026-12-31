@@ -17,7 +17,7 @@ use oleaph_gql::{
     Alteration, Carriers, Catalog, Dependents, IndexId, Recounting, Renaming, Rows, Sequence,
 };
 
-pub(crate) use self::live::Live;
+pub(crate) use self::live::{Clearing, Live};
 pub(crate) use self::within::{Own, Within};
 use crate::catalogs::Error;
 use crate::numbers::Onward;
@@ -33,6 +33,16 @@ pub(crate) enum Pass {
     Look,
     /// It is made to keep to the table.
     Adapt,
+}
+
+/// What there may be of a table that goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Left {
+    /// Nothing.
+    Nothing,
+    /// Any of its rows, which nobody is to see from then on. They are
+    /// [cleared away](Live::clear_away) later.
+    Rows,
 }
 
 /// What a transaction does to all rows of tables at once.
@@ -87,15 +97,15 @@ pub(crate) trait Site: Send {
         pass: Pass,
     ) -> impl Future<Output = Result<Greatest, Unanswered>> + Send;
 
-    /// Has nothing be left that has the label of `rows`, which nothing gets any
-    /// more. It fails with [`Undeclared::Occupied`](oleaph_gql::Undeclared) where
-    /// something has it and others would see a part of that go.
-    /// `beside` says whether edges of no table go with what they are at.
+    /// Has all that has the label of `rows`, which nothing gets any more, be ready
+    /// to go with it, and says what is left of that.
+    /// `beside` says whether edges of no table go with what they are at: it fails
+    /// where they do not and there are some.
     fn vacate(
         &mut self,
         rows: Rows,
         beside: Dependents,
-    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
+    ) -> impl Future<Output = Result<Left, Unanswered>> + Send;
 
     /// Does `work`, of which nobody may see a part.
     fn whole(&mut self, work: Whole) -> impl Future<Output = Result<(), Unanswered>> + Send;

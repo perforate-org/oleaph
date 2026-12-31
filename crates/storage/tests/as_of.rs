@@ -11,8 +11,9 @@
 use criterion as _;
 use oleaph_itf as _;
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, KeyRow, KvState, Lifetime, Outcome, Outline,
-    Part, Prepare, Primary, Retention, SpaceId, Sure as _, TxnId, Unsettled, Version, WriteBatch,
+    Abort, Command, Deadline, Decide, Decision, Draft, KeyRow, KvState, Lifetime, Moments, Outcome,
+    Outline, Part, Prepare, Primary, Retention, SpaceId, Sure as _, TxnId, Unsettled, Version,
+    WriteBatch,
 };
 use proptest::prelude::*;
 use tempfile as _;
@@ -122,7 +123,8 @@ impl Across {
 
 fn stamped(outcome: &Outcome) -> u64 {
     match outcome {
-        Outcome::Prepared(at) | Outcome::Decided(at) => at.moment().nanos(),
+        Outcome::Prepared { moments, .. } => moments.first().before().nanos(),
+        Outcome::Decided(at) => at.moment().nanos(),
         other @ (Outcome::Committed(_) | Outcome::Aborted(_) | _) => {
             panic!("neither prepared nor committed: {other:?}")
         }
@@ -144,7 +146,7 @@ fn told_late() -> [Shard; 2] {
         [5, 7],
         "as each clock says"
     );
-    let decided = across.decide(&mut first, Decision::Commit(moment(8)));
+    let decided = across.decide(&mut first, Decision::Commit(Moments::since(moment(8))));
     assert_eq!(stamped(&decided), 8, "past the later part");
     assert_eq!(first.state.now(), moment(8), "the clock moved up to it");
     second.now = 20;
@@ -252,7 +254,8 @@ fn a_commit_far_past_the_clock_is_refused_and_stays_prepared() {
     let furthest = 10_000_000_001;
     let skewed = |id| Outcome::Aborted(Abort::Skewed(TxnId::new(id)));
     let across = Across::new(1, "a");
-    for far in [Decision::Commit, Decision::Committed] {
+    let past = |at| Decision::Commit(Moments::since(at));
+    for far in [past, Decision::Committed] {
         let mut shard = Shard::new();
         let _prepared = across.prepare(&mut shard, 0);
         assert_eq!(
@@ -354,7 +357,7 @@ proptest! {
                 }
                 (Step::Commit, Some((across, key, [Some(a), Some(b)], committed @ None))) => {
                     let past = moment((*a).max(*b)).next();
-                    let at = stamped(&across.decide(&mut shards[0], Decision::Commit(past)));
+                    let at = stamped(&across.decide(&mut shards[0], Decision::Commit(Moments::since(past))));
                     *committed = Some(at);
                     let value = format!("t{}", across.id);
                     commits.push((at, (0, *key), value.clone()));

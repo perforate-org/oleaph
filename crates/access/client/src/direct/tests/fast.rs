@@ -132,10 +132,10 @@ fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
 
 #[test]
 fn a_write_that_fails_otherwise_says_so() {
-    let ran = Reply::Applied(Outcome::Prepared(Stamp::new(
-        Version::new(5),
-        Deadline::ZERO,
-    )));
+    let ran = Reply::Applied(Outcome::Prepared {
+        version: Version::new(5),
+        moments: Moments::past(Deadline::ZERO),
+    });
     let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::of(ran)));

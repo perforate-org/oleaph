@@ -40,13 +40,15 @@ pub(in crate::run) async fn conform<G: Graph>(
     known.facts().keep().map_err(Fault::from)?;
     meet(&Reckoner::default(), known.facts().doubted())?;
     let added = known.facts_mut().added();
+    let some_go = known.facts().some_go();
     let keeps = |sight: &Sight<'_>| {
         // Every edge has its turn, also after one that seems not to join: all
         // that is not known yet is then read at once.
         let mut kept = Ok(());
         for edge in &added {
             let joined = joins(sight, *edge).and_then(|joined| Ok(joined?));
-            kept = kept.and(joined);
+            let stayed = if some_go { stays(sight, *edge) } else { Ok(()) };
+            kept = kept.and(joined).and(stayed);
         }
         kept
     };
@@ -66,6 +68,17 @@ fn orphans(sight: &Sight<'_>, edges: &BTreeSet<Edge>) -> Result<BTreeSet<Edge>, 
         }
     }
     Ok(orphans)
+}
+
+/// Nothing, unless an end of `edge` is there for nothing but tables that are on
+/// their way out: whoever drops one may have looked already whether something is in
+/// the way.
+fn stays(sight: &Sight<'_>, edge: Edge) -> Result<(), Fault> {
+    let ends = [sight.labels(edge.from())?, sight.labels(edge.to())?];
+    for labels in ends {
+        sight.facts().stays(labels)?;
+    }
+    Ok(())
 }
 
 /// Whether `edge` goes between vertices that it may go between.

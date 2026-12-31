@@ -50,14 +50,14 @@ impl Placed {
         [self.start.as_slice(), named].concat()
     }
 
-    /// The key `write` changes, where it lies, and what it leaves there.
-    pub(super) fn write(&self, write: &KvOp) -> Result<(Vec<u8>, Left), Error> {
+    /// The key that `write`, made `now`, changes, where it lies, and what it
+    /// leaves there.
+    pub(super) fn write(&self, write: &KvOp, now: Deadline) -> Result<(Vec<u8>, Left), Error> {
         match write {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => Ok((self.inside(key), Some((value.clone(), *lifetime)))),
+            KvOp::Put { key, value, ends } => Ok((
+                self.inside(key),
+                Some((value.clone(), ends.counted_from(now))),
+            )),
             KvOp::Delete { key } => Ok((self.inside(key), None)),
             other => Err(Error::Failed(format!("unexpected: {other:?}"))),
         }

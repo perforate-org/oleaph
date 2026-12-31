@@ -18,6 +18,33 @@ pub enum Rows {
     Edges(EdgeLabel),
 }
 
+/// A label that has no name any more, and whatever has it still.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Discarded {
+    rows: Rows,
+    /// The version of the catalog that it lost its name in: another may get its
+    /// number later, and lose it too.
+    at: u64,
+}
+
+impl Discarded {
+    /// That of `rows`, which lost its name `at` a version.
+    pub(in crate::catalog) const fn new(rows: Rows, at: u64) -> Self {
+        Self { rows, at }
+    }
+
+    /// What has the label.
+    #[must_use]
+    pub const fn rows(self) -> Rows {
+        self.rows
+    }
+
+    /// The version that it lost its name in.
+    pub(in crate::catalog) const fn at(self) -> u64 {
+        self.at
+    }
+}
+
 /// The column that a sequence belongs to: it goes with that.
 pub(crate) type Owner = (Rows, PropertyId);
 

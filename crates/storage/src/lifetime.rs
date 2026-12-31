@@ -18,6 +18,7 @@
 use std::borrow::Cow;
 use std::fmt;
 use std::io::{self, Write};
+use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -26,6 +27,11 @@ use crate::span::Prefix;
 
 const LASTING: u8 = 0;
 const UNTIL: u8 = 1;
+
+/// The tags of [`Ends`].
+const ENDS_NEVER: u8 = 0;
+const ENDS_AT: u8 = 1;
+const ENDS_AFTER: u8 = 2;
 
 /// How long a value lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -78,6 +84,64 @@ impl Lifetime {
             UNTIL => Ok(Self::Until(Deadline::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
+    }
+}
+
+/// When a value that a command writes ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Ends {
+    /// Never: it lasts.
+    Never,
+    /// At this moment.
+    At(Deadline),
+    /// So long after the moment it is written at, which the shard tells:
+    /// the clock of whoever asks for the write does not matter.
+    After(Duration),
+}
+
+impl Ends {
+    /// The lifetime it gives a value written at `now`.
+    #[must_use]
+    pub fn counted_from(self, now: Deadline) -> Lifetime {
+        match self {
+            Self::Never => Lifetime::Lasting,
+            Self::At(deadline) => Lifetime::Until(deadline),
+            Self::After(length) => Lifetime::Until(now.after(length)),
+        }
+    }
+
+    /// Appends `0` for never, `1 | deadline u64` for at, `2 | nanos u64`
+    /// for after.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        let (tag, nanos) = match self {
+            Self::Never => (ENDS_NEVER, None),
+            Self::At(deadline) => (ENDS_AT, Some(deadline.nanos())),
+            Self::After(length) => {
+                let nanos = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
+                (ENDS_AFTER, Some(nanos))
+            }
+        };
+        out.push(tag);
+        if let Some(nanos) = nanos {
+            out.extend_from_slice(&nanos.to_le_bytes());
+        }
+    }
+
+    /// Reads what [`Ends::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            ENDS_NEVER => Ok(Self::Never),
+            ENDS_AT => Ok(Self::At(Deadline::from_nanos(reader.read()?))),
+            ENDS_AFTER => Ok(Self::After(Duration::from_nanos(reader.read()?))),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+impl From<Lifetime> for Ends {
+    fn from(lifetime: Lifetime) -> Self {
+        lifetime.deadline().map_or(Self::Never, Self::At)
     }
 }
 

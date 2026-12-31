@@ -6,9 +6,22 @@ import { Writer } from "@oleaph/data/wire";
 /** The writes a frame can hold, by the tag `Act` in `driver/src/frame.rs` reads. */
 const Act = { put: 0, delete: 1, insert: 2, add: 3 } as const;
 
+/** What says how long a value put stays, by the tag `Stays` there reads. */
+const Stays = { lasting: 0, expiring: 1, asBefore: 2 } as const;
+
 /** The least and the most a sum may be: the least and the most a counter holds. */
 const MIN = -(1n << 63n);
 const MAX = (1n << 63n) - 1n;
+
+/** How a value is put. */
+export type PutOptions = {
+  /**
+   * How long the value lives, in milliseconds from the moment it is written, by
+   * the clock of the database. Then its key holds nothing, and the database frees
+   * the space. Without it, the value lasts.
+   */
+  readonly expiresIn?: number | undefined;
+};
 
 /** Where a sum may lie, both ends included. */
 export type SumLimits<N> = {
@@ -40,24 +53,51 @@ export class Batch {
     return this.#acts.byte(Act[kind]).bytes(key);
   }
 
-  /** Sets `key` of `map` to `value`, whatever it holds. */
-  put<K, V>(map: TypedMap<K, V>, key: K, value: V): this {
+  /** Lays out a write of `value` to `key` of `map`, to stay for `expiresIn`. */
+  #put<K, V>(
+    kind: "put" | "insert",
+    map: TypedMap<K, V>,
+    [key, value]: readonly [K, V],
+    { expiresIn }: PutOptions,
+  ): this {
     const bytes = map.value.toBytes(value);
-    this.#act("put", map.key(key)).bytes(bytes);
+    const lives = expiresIn === undefined ? undefined : milliseconds(expiresIn);
+    const acts = this.#act(kind, map.key(key)).bytes(bytes);
+    if (lives === undefined) {
+      acts.byte(Stays.lasting);
+    } else {
+      acts.byte(Stays.expiring).signed(lives);
+    }
     return this;
   }
 
+  /** Sets `key` of `map` to `value`, whatever it holds. */
+  put<K, V>(map: TypedMap<K, V>, key: K, value: V, options: PutOptions = {}): this {
+    return this.#put("put", map, [key, value], options);
+  }
+
   /** Sets `key` of `map` to `value`, or fails as `"already-exists"` if it holds one. */
-  insert<K, V>(map: TypedMap<K, V>, key: K, value: V): this {
+  insert<K, V>(map: TypedMap<K, V>, key: K, value: V, options: PutOptions = {}): this {
+    return this.#put("insert", map, [key, value], options);
+  }
+
+  /**
+   * Sets `key` of `map` to `value`, which lives as long as the value it replaces
+   * would have.
+   *
+   * @internal
+   */
+  replace<K, V>(map: TypedMap<K, V>, key: K, value: V): this {
     const bytes = map.value.toBytes(value);
-    this.#act("insert", map.key(key)).bytes(bytes);
+    this.#act("put", map.key(key)).bytes(bytes).byte(Stays.asBefore);
     return this;
   }
 
   /**
    * Adds `by` to the integer that `key` of `map` holds, or to zero if it holds
    * none. It fails as `"out-of-range"` when the sum would leave `limits`, or
-   * what the type of the map's values holds.
+   * what the type of the map's values holds. The sum lives as long as the integer
+   * would have.
    */
   add<K, N extends number | bigint>(
     map: TypedMap<K, N>,
@@ -101,6 +141,14 @@ export class Batch {
   get frame(): Uint8Array {
     return this.#acts.frame;
   }
+}
+
+/** `length` in whole milliseconds, no shorter than it is. */
+function milliseconds(length: number): bigint {
+  if (!(length >= 0 && length <= Number.MAX_SAFE_INTEGER)) {
+    throw new RangeError(`expiresIn is ${length}, not a number of milliseconds`);
+  }
+  return BigInt(Math.ceil(length));
 }
 
 /** The integer nearest to `value` that a sum may be. */

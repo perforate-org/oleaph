@@ -5,10 +5,11 @@
 //! names, each a value of the kind there, carries them all as one number and
 //! has no record. Any other has one, and goes by a number of its own.
 //!
-//! A label has one layout for good: whoever reads an edge by an older catalog
+//! A label has one layout for as long as anything has it: whoever reads an edge by an older catalog
 //! or as of an earlier moment is to take its number apart as whoever wrote it
 //! put it together, though a property may go by another name since. When a table goes, its name is given another number
-//! ([`Catalog::undeclare`](super::Catalog::undeclare)).
+//! ([`Catalog::undeclare`](super::Catalog::undeclare)), and its own to nobody
+//! before all edges of it are gone.
 //!
 //! What vertices have with them is in [`Columns`].
 
@@ -239,6 +240,12 @@ impl Layouts {
             let _held = layouts.edges.entry(label).or_insert(layout);
         }
         layouts
+    }
+
+    /// Has the edges of `label` have none: there are none, and what comes next by
+    /// that number may have another.
+    pub(super) fn forget(&mut self, label: EdgeLabel) {
+        let _layout = self.edges.remove(&label);
     }
 
     /// These, where the edges of `label` carry what they did under the first of two

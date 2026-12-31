@@ -14,7 +14,7 @@ use oleaph_cft::{Entry, Fast, FastId, GivenUp, Index, Machine as _, Payload, Ter
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
 use oleaph_storage::{
     AnyMedium, Command, Deadline, Decide, Decision, Digest, Draft, Editions, Install, Lineup,
-    Listed, Modules, Outcome, Outline, Part, Prepare, Primary, Revision, TxnId, Version,
+    Listed, Modules, Moments, Outcome, Outline, Part, Prepare, Primary, Revision, TxnId, Version,
     WriteBatch,
 };
 use proptest::prelude::*;
@@ -256,7 +256,8 @@ impl Across {
 /// The moment `outcome` prepared or committed at.
 fn stamped(outcome: Option<Outcome>) -> Option<Deadline> {
     match outcome? {
-        Outcome::Prepared(at) | Outcome::Decided(at) => Some(at.moment()),
+        Outcome::Prepared { moments, .. } => Some(moments.first().before()),
+        Outcome::Decided(at) => Some(at.moment()),
         _ => None,
     }
 }
@@ -315,7 +316,7 @@ fn a_transaction_a_shard_hears_of_late_is_there_on_every_shard_or_none() {
     let one = stamped(cluster.live(FIRST).order(across.prepare(0), 10));
     let two = stamped(cluster.live(SECOND).order(across.prepare(1), 14));
     let past = one.max(two).unwrap().next();
-    let commit = across.decide(Decision::Commit(past));
+    let commit = across.decide(Decision::Commit(Moments::since(past)));
     // Past the order's own moment, and the primary's clock.
     let at = stamped(cluster.live(FIRST).order(commit, 11)).unwrap();
     assert_eq!(at, moment(15));
@@ -558,7 +559,7 @@ fn ran(steps: &[Step]) -> Cluster {
                 }),
             ) => {
                 let past = (*one).max(*two).next();
-                let commit = across.decide(Decision::Commit(past));
+                let commit = across.decide(Decision::Commit(Moments::since(past)));
                 let at = stamped(cluster.live(FIRST).order(commit, clocks[&FIRST]));
                 *decided = Some(Decision::Committed(at.unwrap()));
             }

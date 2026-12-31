@@ -11,8 +11,8 @@ use oleaph_bft::{
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, Outcome, Outline, Parcel, ParcelDigest,
-    PartDigest, Prepare, Primary, Span, Stamp, TxnId, Version,
+    Abort, Command, Deadline, Decide, Decision, Draft, Moments, Outcome, Outline, Parcel,
+    ParcelDigest, PartDigest, Prepare, Primary, Span, Stamp, TxnId, Version,
 };
 
 use super::{Carriage, Leaving, Uncarried};
@@ -129,8 +129,10 @@ impl Finish {
 pub(super) enum Took {
     /// A write at this version.
     At(Version),
-    /// A part of a transaction prepared, or committed, then.
+    /// A transaction committed then.
     Did(Stamp),
+    /// A part of a transaction prepared, which may commit at these moments.
+    Readied(Moments),
     /// A draft of a part of this digest.
     Drafted(PartDigest),
 }
@@ -181,7 +183,9 @@ impl<'a, L: Lands> Importer<'a, L> {
     ) -> Result<Sealed, Uncarried> {
         match self.stage(landing, parcels, Finish::Seal).await? {
             (import, Took::At(at), staged) => Ok(Sealed { import, at, staged }),
-            (_, Took::Drafted(_) | Took::Did(_), _) => Err(Uncarried::Unanswered),
+            (_, Took::Drafted(_) | Took::Did(_) | Took::Readied(_), _) => {
+                Err(Uncarried::Unanswered)
+            }
         }
     }
 
@@ -198,7 +202,7 @@ impl<'a, L: Lands> Importer<'a, L> {
                 part,
                 staged,
             }),
-            (_, Took::At(_) | Took::Did(_), _) => Err(Uncarried::Unanswered),
+            (_, Took::At(_) | Took::Did(_) | Took::Readied(_), _) => Err(Uncarried::Unanswered),
         }
     }
 
@@ -261,16 +265,18 @@ impl<'a, L: Lands> Importer<'a, L> {
     }
 
     /// Readies `import`, drafted, as its part of the transaction
-    /// `joining` names: when it prepared.
+    /// `joining` names: when that may commit.
     pub(super) async fn ready(
         &self,
         import: ImportId,
         joining: &Joining,
-    ) -> Result<Stamp, Uncarried> {
+    ) -> Result<Moments, Uncarried> {
         let ready = ImportStep::Ready(import, joining.clone());
         match self.take([ready], &Grounds::default()).await? {
-            Some(Took::Did(at)) => Ok(at),
-            Some(Took::Drafted(_) | Took::At(_)) | None => Err(Uncarried::Unanswered),
+            Some(Took::Readied(moments)) => Ok(moments),
+            Some(Took::Drafted(_) | Took::At(_) | Took::Did(_)) | None => {
+                Err(Uncarried::Unanswered)
+            }
         }
     }
 
@@ -285,7 +291,7 @@ impl<'a, L: Lands> Importer<'a, L> {
         let settle = ImportStep::Settle(import, decision);
         Ok(match self.take([settle], &grounds).await? {
             Some(Took::Did(at)) => Some(at),
-            Some(Took::Drafted(_) | Took::At(_)) | None => None,
+            Some(Took::Drafted(_) | Took::At(_) | Took::Readied(_)) | None => None,
         })
     }
 
@@ -366,14 +372,14 @@ pub(super) struct Frozen {
     id: TxnId,
     primary: Primary,
     deadline: Deadline,
-    /// The moment the source prepared its part at.
-    at: Deadline,
+    /// The moments it may commit at, for the source's part.
+    moments: Moments,
 }
 
 impl Frozen {
-    /// The moment it was prepared at.
-    pub(super) const fn at(&self) -> Deadline {
-        self.at
+    /// The moments it may commit at, for its part on the source.
+    pub(super) const fn moments(&self) -> Moments {
+        self.moments
     }
 
     /// The transaction.
@@ -429,8 +435,8 @@ pub(super) async fn freeze<'p>(
         Prepare::alone(id, primary.clone(), deadline, part).map_err(|_| Uncarried::Full)?;
     let call = Call::Propose(Command::Prepare(prepare));
     match client.call(source.id(), call).await {
-        Some(Reply::Applied(Outcome::Prepared(at))) => Ok(Frozen {
-            at: at.moment(),
+        Some(Reply::Applied(Outcome::Prepared { moments, .. })) => Ok(Frozen {
+            moments,
             source: source.id(),
             id,
             primary,
@@ -451,9 +457,11 @@ pub(super) fn took(step: &ImportStep, reply: Option<Reply>) -> Result<Option<Too
         (ImportStep::Seal(_), Some(Reply::Applied(Outcome::Committed(at)))) => {
             Ok(Some(Took::At(at)))
         }
-        (ImportStep::Settle(..), Some(Reply::Applied(Outcome::Decided(at))))
-        | (ImportStep::Ready(..), Some(Reply::Applied(Outcome::Prepared(at)))) => {
+        (ImportStep::Settle(..), Some(Reply::Applied(Outcome::Decided(at)))) => {
             Ok(Some(Took::Did(at)))
+        }
+        (ImportStep::Ready(..), Some(Reply::Applied(Outcome::Prepared { moments, .. }))) => {
+            Ok(Some(Took::Readied(moments)))
         }
         (ImportStep::Draft(_), Some(Reply::Status(Status::Drafted(part)))) => {
             Ok(Some(Took::Drafted(part)))
@@ -480,7 +488,8 @@ mod tests {
     use oleaph_bft::{ImportId, ImportStep, Joining, Landing, Unimported};
     use oleaph_shard::SpaceId;
     use oleaph_storage::{
-        Abort, Deadline, Decision, Outcome, Outline, PartDigest, Primary, Stamp, TxnId, Version,
+        Abort, Deadline, Decision, Moments, Outcome, Outline, PartDigest, Primary, Stamp, TxnId,
+        Version,
     };
 
     use futures_util::FutureExt as _;
@@ -596,12 +605,11 @@ mod tests {
                 .unwrap()
         };
         let stamp = Stamp::new(Version::new(5), Deadline::from_millis(8));
-        let prepared = frozen(Some(Reply::Applied(Outcome::Prepared(stamp)))).unwrap();
-        assert_eq!(
-            prepared.at(),
-            Deadline::from_millis(8),
-            "when it was prepared"
-        );
+        let version = Version::new(5);
+        let moments = Moments::past(Deadline::from_millis(8));
+        let prepared =
+            frozen(Some(Reply::Applied(Outcome::Prepared { version, moments }))).unwrap();
+        assert_eq!(prepared.moments(), moments, "when it may commit");
         let abort = Abort::RolledBack(TxnId::new(2));
         for refused in [
             Reply::Applied(Outcome::Aborted(abort.clone())),
@@ -613,7 +621,7 @@ mod tests {
         assert_eq!(frozen(None).err(), Some(Uncarried::Unanswered), "no answer");
 
         let decided = |reply: Option<Reply>| {
-            let commit = Decision::Commit(Deadline::from_millis(8));
+            let commit = Decision::Commit(Moments::since(Deadline::from_millis(8)));
             let answered = Answering(reply);
             prepared.decide(&answered, commit).now_or_never().unwrap()
         };
@@ -672,16 +680,26 @@ mod tests {
             "aborted"
         );
         let ready = ImportStep::Ready(id, joining());
-        let prepared = Some(Reply::Applied(Outcome::Prepared(stamp)));
-        assert_eq!(took(&ready, prepared.clone()), did, "prepared");
+        let moments = Moments::past(Deadline::from_millis(8));
+        let readied = Outcome::Prepared {
+            version: at,
+            moments,
+        };
+        let prepared = Some(Reply::Applied(readied.clone()));
+        assert_eq!(
+            took(&ready, prepared.clone()),
+            Ok(Some(Took::Readied(moments))),
+            "prepared"
+        );
         assert_eq!(
             took(&seal, prepared),
-            Err(Uncarried::Answered(Box::new(Reply::Applied(
-                Outcome::Prepared(stamp)
-            )))),
+            Err(Uncarried::Answered(Box::new(Reply::Applied(readied)))),
             "a seal that only prepared"
         );
-        let settle = ImportStep::Settle(id, Decision::Commit(Deadline::from_millis(8)));
+        let settle = ImportStep::Settle(
+            id,
+            Decision::Commit(Moments::since(Deadline::from_millis(8))),
+        );
         let written = Some(Reply::Applied(Outcome::Decided(stamp)));
         assert_eq!(took(&settle, written.clone()), did, "settled");
         assert_eq!(

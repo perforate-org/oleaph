@@ -14,8 +14,9 @@ use criterion as _;
 use oleaph_codec::Reader;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Fate,
-    Finished, Handing, KvState, Lock, Noted, Outcome, Outline, Prepare, Primary, Sought, SpaceId,
-    Span, Spans, Stage, Stamp, Standing, Transaction, TxnId, Version, Versions, Way, WriteBatch,
+    Finished, Handing, KvState, Lock, Moments, Noted, Outcome, Outline, Prepare, Primary, Sought,
+    SpaceId, Span, Spans, Stage, Stamp, Standing, Transaction, TxnId, Version, Versions, Way,
+    WriteBatch,
 };
 
 /// `key` of the default space, as a primary.
@@ -89,7 +90,10 @@ fn a_prepared_transaction_locks_what_it_read_and_writes() {
     let prepare = Command::Prepare(part(&state, 7));
     assert_eq!(
         state.apply(Version::new(2), prepare).sure(),
-        Outcome::Prepared(Stamp::new(Version::new(1), START)),
+        Outcome::Prepared {
+            version: Version::new(1),
+            moments: Moments::past(START)
+        },
         "prepared"
     );
     assert!(state.is_locked(), "locked");
@@ -239,7 +243,10 @@ fn a_commit_applies_the_writes_held_back_once() {
         .sure();
     assert_eq!(
         state
-            .apply(Version::new(3), decide(7, Decision::Commit(START)))
+            .apply(
+                Version::new(3),
+                decide(7, Decision::Commit(Moments::since(START)))
+            )
             .sure(),
         Outcome::Decided(Stamp::new(Version::new(3), PAST)),
         "committed"
@@ -256,7 +263,7 @@ fn a_commit_applies_the_writes_held_back_once() {
         "recorded"
     );
     for (version, command) in [
-        (4, decide(7, Decision::Commit(START))),
+        (4, decide(7, Decision::Commit(Moments::since(START)))),
         (5, decide(7, Decision::Abort)),
         (6, Command::Prepare(part(&state, 7))),
     ] {
@@ -299,7 +306,10 @@ fn an_abort_drops_the_writes_and_outlasts_a_late_prepare() {
     assert!(!state.is_locked(), "still unlocked");
     assert_eq!(
         state
-            .apply(Version::new(5), decide(8, Decision::Commit(START)))
+            .apply(
+                Version::new(5),
+                decide(8, Decision::Commit(Moments::since(START)))
+            )
             .sure(),
         Outcome::Aborted(Abort::RolledBack(TxnId::new(8))),
         "a commit of a part never prepared"
@@ -337,7 +347,10 @@ fn a_prepare_checks_its_reads_and_the_locks() {
         state
             .apply(Version::new(5), Command::Prepare(part(&state, 7)))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(2), START)),
+        Outcome::Prepared {
+            version: Version::new(2),
+            moments: Moments::past(START)
+        },
         "the same part again"
     );
     assert_eq!(
@@ -362,7 +375,10 @@ fn locks_and_decisions_survive_encoding() {
         .apply(Version::new(4), Command::Prepare(part(&state, 9)))
         .sure();
     let _committed = state
-        .apply(Version::new(5), decide(9, Decision::Commit(START)))
+        .apply(
+            Version::new(5),
+            decide(9, Decision::Commit(Moments::since(START))),
+        )
         .sure();
     let mut out = Vec::new();
     state.encode(&mut out).unwrap();
@@ -390,7 +406,7 @@ fn commands_of_both_phases_roundtrip() {
             )
             .unwrap(),
         ),
-        decide(1, Decision::Commit(START)),
+        decide(1, Decision::Commit(Moments::since(START))),
         decide(2, Decision::Abort),
     ] {
         let encoded = command.clone().encode().unwrap();
@@ -452,7 +468,10 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         .apply(Version::new(3), Command::Prepare(part(&state, 8)))
         .sure();
     let _committed = state
-        .apply(Version::new(4), decide(8, Decision::Commit(START)))
+        .apply(
+            Version::new(4),
+            decide(8, Decision::Commit(Moments::since(START))),
+        )
         .sure();
     assert_eq!(
         state.apply(Version::new(5), forget(2_000)).sure(),
@@ -481,7 +500,10 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
     );
     assert_eq!(
         state
-            .apply(Version::new(10), decide(8, Decision::Commit(START)))
+            .apply(
+                Version::new(10),
+                decide(8, Decision::Commit(Moments::since(START)))
+            )
             .sure(),
         fenced(8),
         "a late decision"
@@ -503,7 +525,10 @@ fn behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten()
         state
             .apply(Version::new(11), Command::Prepare(later(9)))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(4), PAST)),
+        Outcome::Prepared {
+            version: Version::new(4),
+            moments: Moments::past(PAST)
+        },
         "a transaction at the fence"
     );
     let right = state
@@ -537,7 +562,10 @@ fn behind_the_fence_a_transaction_never_prepared_is_aborted_until_it_is_forgotte
     );
     assert_eq!(
         state
-            .apply(Version::new(4), decide(7, Decision::Commit(START)))
+            .apply(
+                Version::new(4),
+                decide(7, Decision::Commit(Moments::since(START)))
+            )
             .sure(),
         rolled_back,
         "for good"
@@ -645,7 +673,10 @@ fn a_shard_prepares_only_a_part_its_outline_names() {
         state
             .apply(Version::new(4), Command::Prepare(listed))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(3), START)),
+        Outcome::Prepared {
+            version: Version::new(3),
+            moments: Moments::past(START)
+        },
         "one part of several"
     );
 }
@@ -689,7 +720,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         Stage::Prepared {
             outline,
             part,
-            at: START,
+            moments: Moments::past(START),
         },
     );
     assert_eq!(state.standing(TxnId::new(7)), Some(prepared.clone()));
@@ -715,7 +746,7 @@ fn a_shard_shows_where_each_transaction_stands() {
         .apply_noting(
             Version::new(4),
             Deadline::ZERO,
-            decide(7, Decision::Commit(START)),
+            decide(7, Decision::Commit(Moments::since(START))),
             |change| {
                 noted.push(if let Noted::Key(key, holds) = change {
                     format!("Key({key:?}) of {:?}", holds.map(Versions::count))
@@ -816,7 +847,10 @@ fn a_primary_tells_what_became_of_a_transaction() {
     let _prepared = state.apply(Version::new(2), Command::Prepare(first)).sure();
     assert_eq!(state.fate(&lock(7)), Ok(Fate::Open), "prepared");
     let _committed = state
-        .apply(Version::new(3), decide(7, Decision::Commit(PAST)))
+        .apply(
+            Version::new(3),
+            decide(7, Decision::Commit(Moments::since(PAST))),
+        )
         .sure();
     let at = Stamp::new(Version::new(3), PAST);
     let committed = Fate::Decided(Decided::Committed(at));
@@ -843,7 +877,7 @@ fn a_shard_that_gives_the_primary_key_away_does_not_tell() {
     let prepared = state
         .apply(Version::new(2), Command::Prepare(giving))
         .sure();
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let held = Abort::Held {
         by: TxnId::new(3),
         primary: primary("z"),

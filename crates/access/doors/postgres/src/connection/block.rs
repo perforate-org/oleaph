@@ -322,8 +322,7 @@ impl<'a, S: Shards> Block<'a, S> {
             return apart(|| self.asked(statement, parameters, (company, entry), settings)).await;
         };
         let mut aside = Aside::new(self, (company, entry), settings);
-        let asked = aside.ask((verb, text, asks), &looked, parameters);
-        Box::pin(asked).await
+        apart(|| aside.ask((verb, text, asks), &looked, parameters)).await
     }
 
     /// The same, of a statement that has nothing to do with temporary tables.
@@ -436,8 +435,7 @@ impl<'a, S: Shards> Block<'a, S> {
             return self.explained((text, asks), parameters, settings).await;
         };
         let aside = Aside::new(self, (company, entry), settings);
-        let explained = aside.explain((text, asks), &looked, parameters);
-        Box::pin(explained).await
+        apart(|| aside.explain((text, asks), &looked, parameters)).await
     }
 
     /// The same, of a statement that has nothing to do with temporary tables.

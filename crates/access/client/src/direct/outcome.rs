@@ -8,7 +8,7 @@ use oleaph_storage::{Answer, Metered, Outcome, Stamp, Version};
 pub(super) fn committed(outcome: Outcome) -> Result<Version, Outcome> {
     match outcome {
         Outcome::Committed(version) => Ok(version),
-        other @ (Outcome::Prepared(_) | Outcome::Aborted(_) | Outcome::Ran { .. } | _) => {
+        other @ (Outcome::Prepared { .. } | Outcome::Aborted(_) | Outcome::Ran { .. } | _) => {
             Err(other)
         }
     }
@@ -34,7 +34,7 @@ pub(super) fn graphed(outcome: Outcome) -> Result<GraphAnswer, Outcome> {
 pub(super) fn ran(outcome: Outcome) -> Result<Vec<Answer>, Outcome> {
     match outcome {
         Outcome::Ran { answers, .. } => Ok(answers),
-        other @ (Outcome::Committed(_) | Outcome::Prepared(_) | Outcome::Aborted(_) | _) => {
+        other @ (Outcome::Committed(_) | Outcome::Prepared { .. } | Outcome::Aborted(_) | _) => {
             Err(other)
         }
     }
