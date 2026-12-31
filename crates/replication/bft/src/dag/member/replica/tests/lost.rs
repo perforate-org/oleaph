@@ -61,6 +61,9 @@ fn torn_state(dir: &Path) {
 //# lets go of the key it voted with, and takes the shard from the others again
 //= docs/bft.md#when-a-disk-fails
 //# It votes again once the committee knows it by a new key
+//= docs/bft.md#when-a-disk-fails
+//# With more members without a vote than the faults it survives, a shard
+//# decides nothing.
 #[test]
 fn a_member_whose_disk_lost_something_votes_again_only_with_another_key() {
     for spoil in [no_blocks, rotten_block, rotten_state, torn_state] {

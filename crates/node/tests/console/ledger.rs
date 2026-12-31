@@ -137,10 +137,10 @@ fn a_ledger_whose_files_are_damaged_keeps_no_other_from_anything() {
     });
     let args = ["--id", "1", "--listen", "127.0.0.1:0"];
     let args = [&args[..], &["--bft", &charters[0], "--bft", &charters[1]]].concat();
-    let mut console = Console::start(&args, dir.path());
+    let mut whole = Console::start(&args, dir.path());
     // Which has it write a block that holds its next key.
-    let _proposal = renewal(&mut console, 40);
-    assert!(console.quit().is_empty(), "nothing more");
+    let _proposal = renewal(&mut whole, 40);
+    assert!(whole.quit().is_empty(), "nothing more");
     let ledger = dir.path().join("bft/40");
     for file in std::fs::read_dir(ledger.join("blocks")).unwrap() {
         let file = file.unwrap().path();

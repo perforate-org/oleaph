@@ -1130,8 +1130,8 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let errors = dir.path().join("errors");
     let mute = ["--id", "1", "--listen", "127.0.0.1:0", "--bft"];
     let mute = [&mute[..], &[charter.to_str().unwrap()]].concat();
-    let told = Stdio::from(std::fs::File::create(&errors).unwrap());
-    let _said = Console::telling(&mute, dir.path(), told).quit();
+    let into = Stdio::from(std::fs::File::create(&errors).unwrap());
+    let _said = Console::telling(&mute, dir.path(), into).quit();
     let said = std::fs::read_to_string(&errors).unwrap();
     assert!(said.contains("--vote"), "explains: {said}");
     std::fs::remove_dir_all(dir.path().join("bft/40")).unwrap();

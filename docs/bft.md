@@ -117,6 +117,10 @@ committee knows it by a new key:
   `member` line of the one that lost its files, put the key that `oleaph key <dir> --vote standby`
   prints on its node.
 
+With more members without a vote than the faults it survives, a shard decides nothing. If a disk
+was only away, start the node with it again. Otherwise
+[restore the space](backup.md#restore-a-bft-space) from an archive.
+
 A member whose disk fails or is full stops, and starts again by itself once it can.
 
 ## Change the committee

@@ -1497,6 +1497,16 @@ async fn bound(settings: &Settings, member: &Member) -> Result<Endpoint, NodeErr
         .with_guests(settings.guests()))
 }
 
+/// How the node of `credentials` runs its replicas of BFT shards.
+fn hosting(
+    settings: &Settings,
+    credentials: Credentials,
+    (quic, tidings, allowance): (Quic, Tidings, Allowance),
+) -> Hosting {
+    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
+    Hosting::new(credentials, quic, tidings, allowance).trailing(trail)
+}
+
 async fn open(
     settings: &Settings,
     secret: NodeSecret,
@@ -1515,14 +1525,8 @@ async fn open(
     let broadcasting = Arc::new(broadcasting);
     let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let allowance = charter::allowance(settings.upkeep().memory());
-    let trail = settings.archive().and(NonZeroU64::new(archive::KEPT));
-    let hosting = Hosting::new(
-        credentials.clone(),
-        quic.clone(),
-        tidings,
-        allowance.clone(),
-    );
-    let hosting = hosting.trailing(trail);
+    let with = (quic.clone(), tidings, allowance.clone());
+    let hosting = hosting(settings, credentials.clone(), with);
     let mut seats = Vec::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
     for path in settings.charters() {
@@ -1672,9 +1676,10 @@ async fn seated(path: &Path, settings: &Settings, hosting: Hosting) -> Result<Se
     let dir = settings.dir().join(REPLICAS).join(shard.get().to_string());
     let chartered = parsed.chartered();
     // One that ran before holds what it started from, or let it go.
-    let founding = match dir.exists() {
-        false => founding::state_of(&parsed, path, settings.id())?,
-        true => None,
+    let founding = if dir.exists() {
+        None
+    } else {
+        founding::state_of(&parsed, path, settings.id())?
     };
     let said = match &founding {
         Some(founding) => {

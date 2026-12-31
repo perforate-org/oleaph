@@ -49,15 +49,19 @@ use crate::charter::votes::Votes;
 use crate::charter::{Committees, Kin, Seat};
 use crate::{Net, NodeError};
 
+use self::at_once::at_once;
 pub use self::removed::Removed;
 
+mod at_once;
 mod removed;
 
 /// A moment of the node's clock.
 type Moment = oleaph_raft::Moment<Tokio>;
 
-/// What starts the replicas of the shards that charters name, that splits make
-/// and that are founded: the place their journals and the keys they vote with
+/// What starts the node's BFT replicas.
+///
+/// They are of the shards that charters name, that splits make and that are
+/// founded. It has the place their journals and the keys they vote with
 /// are kept, and what each shard's replicas start like.
 #[derive(Debug)]
 pub struct Lineage {
@@ -260,11 +264,37 @@ impl Lineage {
     /// Starts the replica of `shard` among `replicas`, from `kept`, or as a
     /// charter says, and notes what became of it.
     fn launch(&mut self, shard: ShardId, kept: Option<Kept>, replicas: &Replicas) {
-        let started = self.start(shard, kept, replicas).and_then(|replica| {
-            let lost = replica.lost();
-            let _taken = replicas.insert(shard, replica)?;
-            Ok(lost)
+        let started = self.join(shard, kept, replicas);
+        self.launched(shard, started);
+    }
+
+    /// The same of each of `many`, all at once: none may have come of another
+    /// of them.
+    fn launch_all(&mut self, many: Vec<(ShardId, Option<Kept>)>, replicas: &Replicas) {
+        let all = at_once(many, |(shard, kept)| {
+            (shard, self.join(shard, kept, replicas))
         });
+        for (shard, started) in all {
+            self.launched(shard, started);
+        }
+    }
+
+    /// Starts the replica of `shard` among `replicas`, and returns what its
+    /// disk lost, if it did.
+    fn join(
+        &self,
+        shard: ShardId,
+        kept: Option<Kept>,
+        replicas: &Replicas,
+    ) -> Result<Option<String>, NodeError> {
+        let replica = self.start(shard, kept, replicas)?;
+        let lost = replica.lost();
+        let _taken = replicas.insert(shard, replica)?;
+        Ok(lost)
+    }
+
+    /// Notes what became of the replica of `shard`, which `started` or not.
+    fn launched(&mut self, shard: ShardId, started: Result<Option<String>, NodeError>) {
         let now = Moment::now();
         match started {
             Ok(lost) => {
@@ -318,7 +348,8 @@ impl Lineage {
     }
 
     /// Starts a replica of each shard that a charter names, or a birth or an
-    /// adoption kept in its place, each after the one it came of, once it
+    /// adoption kept in its place, each after the one it came of and
+    /// otherwise all at once, once it
     /// deleted what is left of those that are gone.
     ///
     /// What does not start, or does not read, keeps the others from nothing:
@@ -343,18 +374,22 @@ impl Lineage {
                 self.untold.push((Level::Error, what));
             }
         }
-        let seats: Vec<_> = self.seats.keys().copied().collect();
-        for shard in seats {
-            self.launch(shard, None, replicas);
-        }
+        let seats = self.seats.keys().map(|shard| (*shard, None));
+        self.launch_all(seats.collect(), replicas);
         let (mut left, unread) = kept(&self.dir)?;
         for error in unread {
             self.untold.push((Level::Error, error.to_string()));
         }
-        while let Some(next) = next(&left, |shard| self.kin.contains_key(&shard)) {
-            let kept = left.swap_remove(next);
-            self.descends(kept.shard(), kept.from())?;
-            self.launch(kept.shard(), Some(kept), replicas);
+        loop {
+            let next = ready(&mut left, |shard| self.kin.contains_key(&shard));
+            if next.is_empty() {
+                break;
+            }
+            for kept in &next {
+                self.descends(kept.shard(), kept.from())?;
+            }
+            let next = next.into_iter().map(|kept| (kept.shard(), Some(kept)));
+            self.launch_all(next.collect(), replicas);
         }
         for orphan in left {
             let error = NodeError::Orphan(orphan.shard(), orphan.from());
@@ -402,10 +437,8 @@ impl Lineage {
     /// What the operator is to be told since the last call.
     pub fn told(&mut self) -> Vec<Told> {
         let notices = std::iter::from_fn(|| self.ward.tell()).map(|notice| {
-            let level = match notice {
-                Notice::Lost { .. } => Level::Error,
-                _ => Level::Info,
-            };
+            let is_lost = matches!(notice, Notice::Lost { .. });
+            let level = if is_lost { Level::Error } else { Level::Info };
             (level, notice.to_string())
         });
         let mut told = std::mem::take(&mut self.untold);
@@ -414,10 +447,10 @@ impl Lineage {
     }
 }
 
-/// Which of `left` to start first: one that came of a shard that is `known`,
-/// if there is one.
-fn next(left: &[Kept], known: impl Fn(ShardId) -> bool) -> Option<usize> {
-    left.iter().position(|kept| known(kept.from()))
+/// Takes those of `left` out that start next: all that came of a shard that is
+/// `known`.
+fn ready(left: &mut Vec<Kept>, known: impl Fn(ShardId) -> bool) -> Vec<Kept> {
+    left.extract_if(.., |kept| known(kept.from())).collect()
 }
 
 /// The shards that splits of `shard` made, or that are founded beside it,
@@ -730,8 +763,8 @@ mod tests {
     use oleaph_raft::NodeId;
 
     use super::{
-        ADOPTED, Adoption, BORN, Kept, Level, Lineage, Removed, adoptions, keep, kept, next,
-        origin, path, place, placed, read,
+        ADOPTED, Adoption, BORN, Kept, Level, Lineage, Removed, adoptions, keep, kept, origin,
+        path, place, placed, read, ready,
     };
     use crate::NodeError;
     use crate::charter::votes::Votes;
@@ -756,8 +789,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bft = dir.path().join("bft");
         let none = (Vec::new(), 0);
-        let kept = |dir: &Path| {
-            let (all, unread) = kept(dir).unwrap();
+        let kept = |home: &Path| {
+            let (all, unread) = kept(home).unwrap();
             (all, unread.len())
         };
         assert_eq!(kept(&bft), none, "no place yet");
@@ -937,12 +970,12 @@ mod tests {
             let adoption = Adoption::new(ShardId::new(from), ShardId::new(shard), vouchers(1));
             Kept::Adopted(adoption)
         };
-        let left = [of(9, 8), of(7, 9), of(6, 10)];
+        let mut left = vec![of(9, 8), of(7, 9), of(6, 10), of(7, 11)];
         let runs = |running: &'static [u64]| move |shard: ShardId| running.contains(&shard.get());
-        assert_eq!(next(&left, runs(&[7])), Some(1));
-        assert_eq!(next(&left, runs(&[7, 9])), Some(0));
-        assert_eq!(next(&left, runs(&[6])), Some(2));
-        assert_eq!(next(&left, runs(&[])), None, "none that starts");
+        assert_eq!(ready(&mut left, runs(&[])), [], "none that starts");
+        assert_eq!(ready(&mut left, runs(&[7])), [of(7, 9), of(7, 11)]);
+        assert_eq!(ready(&mut left, runs(&[7, 9])), [of(9, 8)]);
+        assert_eq!(left, [of(6, 10)]);
     }
 
     #[test]
