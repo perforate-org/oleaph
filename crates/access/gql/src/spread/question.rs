@@ -31,6 +31,7 @@ use crate::spread::carried::Carried;
 use crate::spread::details::Details;
 use crate::spread::tallied::Tallied;
 use crate::spread::viewed::{Known, Viewed};
+use oleaph_shares::Room;
 
 /// A query, for whoever holds all of the graph.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +108,8 @@ pub struct Posed {
     prepared: Arc<Prepared>,
     given: Given,
     seen: Seen,
+    /// The memory that each answer takes as much of.
+    room: Room,
 }
 
 /// What became of a [`Posed`] question.
@@ -134,7 +137,15 @@ impl Posed {
             prepared,
             given: asked.given().clone(),
             seen,
+            room: Room::default(),
         })
+    }
+
+    /// The same, each answer to which takes its memory of what `room` does. Where
+    /// it finds none, whoever asked is to see to it.
+    #[must_use]
+    pub fn in_room(self, room: Room) -> Self {
+        Self { room, ..self }
     }
 
     /// Its plan, the values of its parameters, and what is seen of the graph.
@@ -191,7 +202,8 @@ impl Posed {
         G: Graph<Error = Apart<E>>,
     {
         let Lowered { plan, layouts, .. } = &self.prepared.lowered;
-        let mut run = Run::new(graph, layouts.clone()).given(self.given.clone());
+        let run = Run::new(graph, layouts.clone()).given(self.given.clone());
+        let mut run = run.in_room(&self.room.another());
         let began = vec![Row::default()];
         let rows = batched(&mut run, &plan.steps, began, &effort).await?;
         // Whoever goes by an old catalog is to learn of it.

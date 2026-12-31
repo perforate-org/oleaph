@@ -1,6 +1,7 @@
 //! When a replica takes images of its state, and puts them in place of its log.
 
 use super::*;
+use crate::node::Clock;
 
 #[test]
 fn a_replica_takes_a_snapshot_when_told_to() {
@@ -123,4 +124,56 @@ fn a_replica_takes_no_image_the_core_could_not_put_in_place() {
     driver.compact().unwrap();
     driver.renew().unwrap();
     assert_eq!(driver.machine.images.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn compaction_waits_no_longer_than_its_commands_may_take_to_apply() {
+    let (base, applied) = (Index::new(10), Index::new(11));
+    let at = Time::from_millis;
+    let slow = Compaction::never().applied_in(Duration::from_millis(30));
+    let mut backlog = Backlog::new(slow);
+    backlog.applied(&[0; 10]);
+    backlog.spent(at(100), at(129));
+    assert!(!backlog.due(base, applied, 80), "short of the longest");
+    backlog.spent(at(200), at(201));
+    assert!(backlog.due(base, applied, 80), "it took the longest");
+    assert!(
+        !backlog.due(base, applied, 81),
+        "less than an eighth of the image"
+    );
+    backlog.imaged();
+    assert!(!backlog.due(base, applied, 0), "the image holds all of it");
+    let mut unbounded = Backlog::new(Compaction::never());
+    unbounded.spent(at(0), at(u64::MAX));
+    assert!(!unbounded.due(base, applied, 0), "it may take however long");
+}
+
+/// A clock that is a millisecond later each time it is read.
+#[derive(Debug)]
+struct Ticking(AtomicU64);
+
+impl Clock for Ticking {
+    fn now(&self) -> Time {
+        Time::from_millis(self.0.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+#[test]
+fn a_replica_counts_how_long_it_applies() {
+    let images = |compaction| {
+        let mut driver = bare_driver();
+        driver.disk = instant_disk();
+        driver.clock = Box::new(Ticking(AtomicU64::new(10)));
+        driver.backlog = Backlog::new(compaction);
+        let elected = driver.core.handle(Event::Tick(Time::from_millis(10)));
+        driver.carry(elected).unwrap();
+        let committed = driver.core.handle(Event::Synced(WriteId::first()));
+        driver.carry(committed).unwrap();
+        assert!(driver.applied > Index::ZERO, "nothing applied");
+        driver.machine.images.load(Ordering::SeqCst)
+    };
+    let short = Duration::from_millis(1);
+    assert_eq!(images(Compaction::never()), 0);
+    assert_eq!(images(Compaction::never().applied_in(short)), 1);
+    assert_eq!(images(Compaction::never().applied_in(short * 1000)), 0);
 }

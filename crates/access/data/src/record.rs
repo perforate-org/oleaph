@@ -219,6 +219,12 @@ impl<B: AsRef<[u8]>> Record<B> {
         })
     }
 
+    /// The bytes that it is.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.bytes.as_ref()
+    }
+
     /// Whether it has no property.
     #[must_use]
     pub const fn is_empty(&self) -> bool {

@@ -18,24 +18,13 @@ use std::ops::{ControlFlow, RangeInclusive};
 use lara_graph::low_level::{LowLevel, NodeState};
 use lara_graph::memory::Memory;
 use lara_graph::{Graph, NodeId};
-use oleaph_cow::{Id, Sharing};
 
 use crate::id::{GlobalVertexId, Tract, Vgp, number};
 use crate::partitions::tract::dense::Dense;
+use crate::partitions::tract::ghosts::Ghosts;
 use crate::partitions::tract::own::Own;
 use crate::partitions::tract::table::Table;
 use crate::partitions::{Error, GHOST, STANDS_FOR};
-
-impl Id for GlobalVertexId {
-    fn key(&self) -> impl AsRef<[u8]> {
-        self.to_bits().to_be_bytes()
-    }
-
-    fn of(key: &[u8]) -> Option<Self> {
-        let bits = <[u8; 8]>::try_from(key).ok()?;
-        Self::from_bits(u64::from_be_bytes(bits))
-    }
-}
 
 /// The vertices and the ghosts of a graph, by the vertex and by the node.
 ///
@@ -48,7 +37,8 @@ pub(crate) struct Names {
     /// The vertices of each partition, and, of a graph that two tracts go on
     /// with, those of the other too.
     own: Table<Own>,
-    standing: Sharing<GlobalVertexId, NodeId>,
+    /// The nodes that stand for vertices elsewhere.
+    standing: Ghosts,
     /// The vertex each node is or stands for.
     vertices: Dense<GlobalVertexId>,
 }
@@ -59,7 +49,7 @@ impl Names {
         Self {
             tract,
             own: Table::default(),
-            standing: Sharing::default(),
+            standing: Ghosts::default(),
             vertices: Dense::default(),
         }
     }
@@ -174,7 +164,7 @@ impl Names {
             return None;
         }
         let away = || self.seek(vertex);
-        self.standing.get(&vertex).copied().or_else(away)
+        self.standing.get(vertex, &self.vertices).or_else(away)
     }
 
     /// The node that is or stands for `vertex`.
@@ -268,8 +258,8 @@ impl Names {
 
     /// Has `node` stand for `vertex`, which no node did.
     pub(super) fn insert(&mut self, vertex: GlobalVertexId, node: NodeId) {
-        let _: Option<NodeId> = self.standing.insert(&vertex, node);
         self.vertices.insert(number(node), vertex);
+        self.standing.insert(vertex, node, &self.vertices);
     }
 
     /// Has `node` be `vertex`, for which it may have been kept.
@@ -316,7 +306,7 @@ impl Names {
 
     /// Has no node stand for `vertex`, nor be it.
     pub(super) fn remove(&mut self, vertex: GlobalVertexId) {
-        if let Some(ghost) = self.standing.remove(&vertex) {
+        if let Some(ghost) = self.standing.remove(vertex, &self.vertices) {
             self.vertices.remove(number(ghost));
         }
         if let Some(node) = self.seek(vertex) {
@@ -604,13 +594,6 @@ mod tests {
             assert_eq!(names.name(NodeId::new(none)), None, "{none}");
         }
         assert_eq!(before.name(NodeId::new(255)), Some(far(3)), "its copy");
-    }
-
-    #[test]
-    fn a_vertex_is_read_back_from_its_key() {
-        let vertex = GlobalVertexId::new(Vgp::new(5), NodeId::new(9));
-        assert_eq!(GlobalVertexId::of(vertex.key().as_ref()), Some(vertex));
-        assert_eq!(GlobalVertexId::of(&[0; 7]), None, "too short");
     }
 
     #[test]

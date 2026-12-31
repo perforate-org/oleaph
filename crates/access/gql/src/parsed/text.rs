@@ -7,14 +7,24 @@ use std::collections::BTreeMap;
 use std::io;
 
 use super::kept::Key;
-use leaph_gql::Value;
 use leaph_gql::ast::{Enumeration, ValueType};
+use leaph_gql::{Value, lexer};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use self::beside::Beside;
 use self::typed::Types;
 use super::said;
 use crate::catalog::name::{Name, Path};
+
+/// About how many bytes a word or a sign of a query takes once it is read and has a plan:
+/// some 200 to 700.
+const EACH: usize = 1 << 9;
+
+/// How many more a query within another takes, at each of the words that begin one.
+const EACH_QUERY: usize = 12 << 10;
+
+/// The words that begin a query within another, or a part of one that has steps of its own.
+const QUERIES: [&str; 6] = ["select", "table", "values", "match", "return", "exists"];
 
 /// The text of a query, and the language it is in.
 ///
@@ -186,6 +196,21 @@ impl Text {
         self.path != Path::default() || said::asks_the_session(&self.words)
     }
 
+    /// About how many bytes it takes to read it and to plan it, which is some hundreds of
+    /// times its length. To tell takes no memory.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let count = match self.language {
+            Language::Gql => lexer::count(&self.words),
+            Language::Sql | Language::Counted => leaph_sql::count(&self.words),
+        };
+        let words = self.words.split(|sign: char| !sign.is_ascii_alphabetic());
+        let begins = |word: &&str| QUERIES.iter().any(|query| word.eq_ignore_ascii_case(query));
+        let queries = words.filter(begins).count();
+        let queries = queries.saturating_mul(EACH_QUERY);
+        count.saturating_mul(EACH).saturating_add(queries)
+    }
+
     /// It without its language.
     #[must_use]
     pub fn as_str(&self) -> &str {
@@ -282,7 +307,7 @@ mod tests {
 
     use leaph_gql::Value;
 
-    use super::{Text, numbered};
+    use super::{EACH, EACH_QUERY, Text, numbered};
     use crate::catalog::name::{Name, Path};
 
     #[test]
@@ -348,5 +373,15 @@ mod tests {
         assert!(!plain.may_ask_the_session());
         assert!(plain.within(Path::of("shop")).may_ask_the_session());
         assert!(Text::sql("SELECT version()").may_ask_the_session());
+    }
+
+    #[test]
+    fn a_text_weighs_more_the_more_it_says() {
+        assert_eq!(Text::sql("SELECT 1").weight(), 2 * EACH + EACH_QUERY);
+        let longer = Text::counted("select 1, 'many words are one' -- and none");
+        assert_eq!(longer.weight(), 4 * EACH + EACH_QUERY);
+        let within = Text::gql("MATCH (a) RETURN EXISTS { (a) }");
+        assert_eq!(within.weight(), 11 * EACH + 3 * EACH_QUERY);
+        assert_eq!(Text::sql("").weight(), 0);
     }
 }
