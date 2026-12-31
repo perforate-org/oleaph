@@ -1853,11 +1853,27 @@ mod tests {
     use oleaph_bft::Shared;
     use oleaph_charter::Keeps;
     use oleaph_meta::tenants::Tenants;
-    use oleaph_raft::Waiting;
+    use oleaph_raft::{Peer, Waiting};
     use oleaph_shard::ShardId;
 
-    use super::{archive, divisible, timing, told_of_room};
+    use super::{archive, divisible, timing, told_of_room, url_of};
     use crate::args::{Invocation, parse};
+
+    #[test]
+    fn clients_on_this_machine_connect_to_a_node_that_listens_everywhere() {
+        let key = oleaph_crypto::NodeSecret::from_seed([1; 32])
+            .public_key(oleaph_crypto::KeyPurpose::Transport);
+        for (listens, at) in [
+            ("0.0.0.0:7000", "127.0.0.1:7000"),
+            ("[::]:7000", "[::1]:7000"),
+            ("10.1.2.3:7000", "10.1.2.3:7000"),
+            ("[fd00::1]:7000", "[fd00::1]:7000"),
+        ] {
+            let me = Peer::new(listens.parse().unwrap(), key.clone());
+            let url = url_of(&me).to_string();
+            assert!(url.ends_with(&format!("@{at}")), "{url}");
+        }
+    }
 
     #[test]
     fn replicas_wait_as_told_and_keep_logs_for_an_archive_alone() {

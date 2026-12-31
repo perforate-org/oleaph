@@ -1,39 +1,64 @@
-//! What a node heard from the leader of one shard.
+//! What a node heard from one that watches what it read on a shard: its leader,
+//! or a member of its committee.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_client::Changes;
+use oleaph_client::{Applied, Changes, Heed, Voice};
 use oleaph_shard::ShardId;
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, Version};
 use oleaph_watches::{Heard, Number, Reign};
 use parking_lot::Mutex;
 use tokio::sync::Notify;
 
 /// How long a leader may be out of reach before what it watched is taken to
 /// have changed: what was read there may be on another shard by now.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+
+/// How many times it is asked whether what was read is still so, while a
+/// transaction may have changed it.
+const MOST_LOOKS: usize = 8;
 
 /// What was heard of a leader that never told anything.
 const NONE_HEARD: (Reign, Heard) = (Reign::new(0), Heard::new(0));
 
+/// Somebody who is told that something changed.
+pub trait Hears: fmt::Debug + Send + Sync {
+    /// What they mind may be another now. They are not to wait here.
+    fn changed(&self);
+}
+
+impl Hears for Notify {
+    fn changed(&self) {
+        self.notify_one();
+    }
+}
+
 /// Rings for whoever follows an answer.
 #[derive(Debug, Default)]
-pub(crate) struct Bell(Mutex<Vec<Weak<Notify>>>);
+pub(crate) struct Bell(Mutex<Vec<Weak<dyn Hears>>>);
 
 impl Bell {
+    /// One that rings for `hears`.
+    pub(crate) fn of(hears: Weak<dyn Hears>) -> Self {
+        Self(Mutex::new(vec![hears]))
+    }
+
     /// Rings `listener` too from now on, as long as there is one.
     pub(crate) fn add(&self, listener: &Arc<Notify>) {
         let mut listeners = self.0.lock();
         listeners.retain(|other| other.strong_count() > 0);
-        listeners.push(Arc::downgrade(listener));
+        let listener = Arc::downgrade(listener);
+        listeners.push(listener);
     }
 
     /// Wakes each listener, or has it not fall asleep.
     pub(crate) fn ring(&self) {
-        for listener in self.0.lock().iter().filter_map(Weak::upgrade) {
-            listener.notify_one();
+        let listeners: Vec<_> = self.0.lock().iter().filter_map(Weak::upgrade).collect();
+        for listener in listeners {
+            listener.changed();
         }
     }
 }
@@ -53,10 +78,13 @@ pub(crate) enum Standing {
 #[derive(Debug)]
 pub(crate) struct Ear {
     shard: ShardId,
+    voice: Voice,
     heard: Mutex<State>,
     /// Held by whoever asks the leader for a moment, so that the others ask
     /// for theirs only if that did not tell them as well.
     asking: tokio::sync::Mutex<()>,
+    /// The same, of those that ask whether something is still so.
+    looking: tokio::sync::Mutex<()>,
 }
 
 #[derive(Debug)]
@@ -69,6 +97,8 @@ struct State {
     /// reign first.
     asked: Turn,
     told: Turn,
+    /// The last question that was answered, and what had applied by then.
+    latest: (Turn, Applied),
     watches: BTreeMap<Number, Watch>,
     /// Those of `watches` that another reign than the last told has.
     elsewhere: BTreeSet<Number>,
@@ -106,30 +136,125 @@ impl Watch {
 
 /// What to ask the leader.
 #[derive(Debug)]
-pub(crate) struct Question {
+pub(crate) struct Question<'ear> {
+    ear: &'ear Ear,
     turn: Turn,
     heard: (Reign, Heard),
     left: Vec<Number>,
 }
 
-impl Question {
-    pub(crate) const fn turn(&self) -> Turn {
-        self.turn
+impl Question<'_> {
+    /// What `made` makes of the words that were heard, with the watches to
+    /// give up.
+    pub(crate) fn heed(&self, made: impl FnOnce((Reign, Heard)) -> Heed) -> Heed {
+        made(self.heard).leaving(self.left.clone())
     }
 
-    /// The words that were heard, and the watches to give up.
-    pub(crate) fn into_parts(self) -> ((Reign, Heard), Vec<Number>) {
-        (self.heard, self.left)
+    /// The leader answered with `changes`, of `reign`.
+    pub(crate) fn answered(mut self, reign: Reign, changes: &Changes) {
+        self.left.clear();
+        let rung = self.ear.heard.lock().hear((self.turn, reign), changes);
+        ring(&rung);
+    }
+}
+
+impl Drop for Question<'_> {
+    /// Without an answer, the leader may not know what to give up.
+    fn drop(&mut self) {
+        if !self.left.is_empty() {
+            self.ear.heard.lock().left.append(&mut self.left);
+        }
+    }
+}
+
+/// A watch that one was asked for, who is told to give it up once this is
+/// dropped.
+#[derive(Debug)]
+pub(crate) struct Post {
+    ear: Arc<Ear>,
+    number: Number,
+}
+
+impl Post {
+    /// What `ear` hears of `number`.
+    pub(crate) const fn new(ear: Arc<Ear>, number: Number) -> Self {
+        Self { ear, number }
+    }
+
+    /// Who watches.
+    pub(crate) fn voice(&self) -> Voice {
+        self.ear.voice
+    }
+
+    /// See [`Ear::settle`].
+    pub(crate) async fn settle<'post, F>(
+        &'post self,
+        moment: Deadline,
+        asks: impl Fn(&'post Ear) -> F + Send + Sync,
+    ) where
+        F: Future<Output = ()> + Send,
+    {
+        let ear = &*self.ear;
+        ear.settle(self.number, moment, || asks(ear)).await;
+    }
+
+    /// See [`Ear::remains`].
+    pub(crate) async fn remains<'post, F>(
+        &'post self,
+        asks: impl Fn(&'post Ear, Option<Deadline>) -> F + Send + Sync,
+    ) -> bool
+    where
+        F: Future<Output = bool> + Send,
+    {
+        let ear = &*self.ear;
+        ear.remains(self.number, |past| asks(ear, past)).await
+    }
+
+    /// See [`Ear::placed`].
+    pub(crate) fn placed(&self, reign: Reign) {
+        self.ear.placed(self.number, reign);
+    }
+
+    /// See [`Ear::changed`].
+    pub(crate) fn changed(&self) {
+        self.ear.changed(self.number);
+    }
+
+    /// See [`Ear::standing`].
+    pub(crate) fn standing(&self, moment: Deadline) -> Standing {
+        self.ear.standing(self.number, moment)
+    }
+
+    /// See [`Ear::end`].
+    pub(crate) fn end(&self) -> Option<Deadline> {
+        self.ear.end(self.number)
+    }
+
+    /// See [`Ear::through`].
+    pub(crate) fn through(&self) -> Deadline {
+        self.ear.through(self.number)
+    }
+
+    /// See [`Ear::quiet`].
+    pub(crate) fn quiet(&self) -> Deadline {
+        self.ear.quiet()
+    }
+}
+
+impl Drop for Post {
+    fn drop(&mut self) {
+        self.ear.leave(self.number);
     }
 }
 
 impl Ear {
-    pub(crate) fn new(shard: ShardId, now: Deadline) -> Self {
+    pub(crate) fn new((shard, voice): (ShardId, Voice), now: Deadline) -> Self {
         let state = State {
             reign: None,
             quiet: Deadline::ZERO,
             asked: Turn::default(),
             told: Turn::default(),
+            latest: (Turn::default(), Applied::Through(Version::ZERO)),
             watches: BTreeMap::new(),
             elsewhere: BTreeSet::new(),
             left: Vec::new(),
@@ -138,13 +263,20 @@ impl Ear {
         };
         Self {
             shard,
+            voice,
             heard: Mutex::new(state),
             asking: tokio::sync::Mutex::new(()),
+            looking: tokio::sync::Mutex::new(()),
         }
     }
 
     pub(crate) const fn shard(&self) -> ShardId {
         self.shard
+    }
+
+    /// Who is heard.
+    pub(crate) const fn voice(&self) -> Voice {
+        self.voice
     }
 
     /// Asks the leader, as `asks` does each time, until it told whether what
@@ -164,11 +296,42 @@ impl Ear {
         }
     }
 
+    /// Whether what `number` looks at is what it was, by whoever tells that
+    /// once this is called. It is asked as `asks` does, which says whether it
+    /// answered: once for all who come before that. It is given the moment by
+    /// which something may have applied that the last answer did not tell of,
+    /// if there is one.
+    pub(crate) async fn remains<F>(
+        &self,
+        number: Number,
+        asks: impl Fn(Option<Deadline>) -> F + Send,
+    ) -> bool
+    where
+        F: Future<Output = bool> + Send,
+    {
+        let came = self.heard.lock().asked;
+        let _turn = self.looking.lock().await;
+        for _ in 0..MOST_LOOKS {
+            let (latest, is_kept) = self.heard.lock().since(came, number);
+            if !is_kept {
+                return false;
+            }
+            let past = match latest {
+                Some(Applied::Through(_)) => return true,
+                Some(Applied::Open(past)) => Some(past),
+                Some(_) | None => None,
+            };
+            if !asks(past).await {
+                return false;
+            }
+        }
+        false
+    }
+
     /// Hears of `number` from now on, which is about to be read as of `made`;
     /// `bell` rings once it may read otherwise.
     pub(crate) fn expect(&self, number: Number, made: Deadline, bell: &Arc<Bell>) {
         let mut state = self.heard.lock();
-        state.used = state.used.max(made);
         let watch = Watch {
             made,
             placed: None,
@@ -241,21 +404,16 @@ impl Ear {
     }
 
     /// What to ask the leader next.
-    pub(crate) fn ask(&self, most_left: usize) -> Question {
+    pub(crate) fn ask(&self, most_left: usize) -> Question<'_> {
         let mut state = self.heard.lock();
         state.asked = Turn(state.asked.0.saturating_add(1));
         let kept = state.left.len().saturating_sub(most_left);
         Question {
+            ear: self,
             turn: state.asked,
             heard: state.reign.unwrap_or(NONE_HEARD),
             left: state.left.split_off(kept),
         }
-    }
-
-    /// The leader answered the question of `turn` with `changes`, of `reign`.
-    pub(crate) fn hear(&self, turn: Turn, reign: Reign, changes: &Changes) {
-        let rung = self.heard.lock().hear((turn, reign), changes);
-        ring(&rung);
     }
 
     /// The leader did not answer at `now`. What it watched is over once that
@@ -268,10 +426,11 @@ impl Ear {
     /// Whether it has been of no use for `long` at `now`.
     pub(crate) fn is_idle(&self, long: Duration, now: Deadline) -> bool {
         let mut state = self.heard.lock();
-        if !state.watches.is_empty() {
+        // One that is on its way may turn out to be watched by others.
+        if state.watches.values().any(|watch| watch.placed.is_some()) {
             state.used = state.used.max(now);
         }
-        now.since(state.used) >= long
+        state.watches.is_empty() && now.since(state.used) >= long
     }
 }
 
@@ -295,6 +454,9 @@ impl State {
                 self.told = turn;
             }
         }
+        if turn > self.latest.0 {
+            self.latest = (turn, changes.applied);
+        }
         rung.extend(self.settle((reign, turn)));
         for word in &changes.words {
             if let Some(watch) = self.watches.get_mut(&word.number) {
@@ -303,6 +465,19 @@ impl State {
             }
         }
         rung
+    }
+
+    /// What had applied by the last question that was asked after `came` and
+    /// answered, if there is one; and whether `number` is watched still, and
+    /// nothing was told of it.
+    fn since(&self, came: Turn, number: Number) -> (Option<Applied>, bool) {
+        let (turn, applied) = self.latest;
+        let last = self.reign.map(|(last, _)| last);
+        let is_kept = self.watches.get(&number).is_some_and(|watch| {
+            let placed = watch.placed.map(|(reign, _)| reign);
+            watch.end.is_none() && placed.is_some() && (last.is_none() || placed == last)
+        });
+        ((turn > came).then_some(applied), is_kept)
     }
 
     /// What to ring when the leader did not answer at `now`.

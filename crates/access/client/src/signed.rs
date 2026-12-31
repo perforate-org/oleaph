@@ -275,6 +275,9 @@ pub(crate) fn settled(status: Status) -> Option<Reply> {
 /// as one of [`Call::Watch`]: one that waits longer asks again.
 const MOST_WATCH: Duration = Duration::from_secs(1);
 
+/// The longest it keeps a node waiting for a change of what it watches.
+const MOST_STIRRED: Duration = Duration::from_secs(10);
+
 /// Runs `call` on `replica`, this node's member of a BFT committee: what
 /// a member answers a client.
 ///
@@ -286,6 +289,13 @@ pub async fn answer_bft<H: Host>(
     call: Call,
     time: &impl crate::shards::time::Time,
 ) -> Reply {
+    if let Call::Live(asked) = &call
+        && let Some(within) = asked.within()
+    {
+        let _stirred = time
+            .within(within.min(MOST_STIRRED), asked.stirred(replica))
+            .await;
+    }
     let mut bound = patience(&call).map(|(within, late)| (within.min(MOST_WATCH), late));
     if let Call::Query(query) = &call
         && let Some((within, late)) = bound.take()
@@ -419,6 +429,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             }
         },
         apps @ (Call::Query(_)
+        | Call::Live(_)
         | Call::Parting(_)
         | Call::Propose(Command::Call(_) | Command::Script(_))) => told_of(replica, apps).await,
         Call::Publish(asked) => publishing::answer(replica, asked).await,
@@ -443,7 +454,6 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::Readiness(_)
         | Call::Run(_)
         | Call::Rehearse(_)
-        | Call::Live(_)
         | Call::Share(_)
         | Call::Await { .. }
         | Call::Scan { .. }
@@ -680,7 +690,7 @@ fn patience(call: &Call) -> Option<(Duration, Reply)> {
         let pending = vec![Status::Pending; ingresses.len()];
         return Some((*within, Reply::Statuses(pending)));
     }
-    if matches!(call, Call::AsOf(_)) {
+    if matches!(call, Call::AsOf(_) | Call::Live(_)) {
         // Alike of every member, wherever its own clock is.
         let closed = Deadline::ZERO;
         return Some((WATCH, Reply::Unsettled(Unsettled::Open { closed })));

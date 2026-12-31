@@ -16,8 +16,8 @@ pub use self::imports::{
 };
 pub(crate) use self::ledger::Course;
 pub(crate) use self::ledger::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
-pub use self::ledger::{KeysIn, Ledger, Parted, Settled, Slack, Unwhole, reunite};
-pub(crate) use self::ledger::{Rehearsed, Rehearsing};
+pub use self::ledger::{Ledger, Parted, Settled, Unwhole, reunite};
+pub(crate) use self::ledger::{Rehearsed, Rehearsing, Stood};
 pub use self::listing::{Directory, Entries, Listed, Listing, Unlisted};
 pub(crate) use self::pieces::{Larder, Portion, read_leaves, write_leaves};
 pub(crate) use self::rules::apps::{Arrival, Owed};
@@ -41,6 +41,7 @@ pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
 pub use self::states::Fate;
 pub(crate) use self::states::{Birth, Birthmark, Births, Snapshot};
 pub(crate) use self::states::{Chunks, Depot, Whole, annals, is_loss, start};
+pub use self::states::{KeysIn, Slack};
 pub use self::terms::{
     Amendment, AmendmentCertificate, Feed, Feeds, Grant, Granted, Heir, Peers, Setting, Terms,
 };

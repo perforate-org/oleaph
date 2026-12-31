@@ -178,6 +178,12 @@ async fn page() -> impl axum::response::IntoResponse {
     (keeps, std::hint::black_box(FILE))
 }
 
+/// The count, on a page that a node may keep while nothing it read changes.
+async fn tally() -> impl axum::response::IntoResponse {
+    let keeps = [("oleaph-kept-while", "*")];
+    (keeps, count().map(|count| count.to_string()))
+}
+
 #[wstd_axum::http_server]
 fn main() -> Router {
     Router::new()
@@ -194,6 +200,7 @@ fn main() -> Router {
                 named.unwrap_or("none").to_owned()
             }),
         )
+        .route("/tally", get(tally))
         .route(
             "/count",
             get(|| async { count().map(|count| count.to_string()) }).post(|| async { counted() }),
@@ -208,9 +215,9 @@ fn main() -> Router {
         .route(
             "/find/{whose}/{query}",
             get(|Path((whose, query)): Path<(u64, String)>| async move { found(whose, &query) })
-                .post(|Path((whose, query)): Path<(u64, String)>| async move {
-                    found(whose, &query)
-                }),
+                .post(
+                    |Path((whose, query)): Path<(u64, String)>| async move { found(whose, &query) },
+                ),
         )
         .route(
             "/caller",

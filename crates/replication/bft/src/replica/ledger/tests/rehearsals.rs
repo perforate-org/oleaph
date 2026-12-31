@@ -22,7 +22,7 @@ fn rehearse(copy: Rehearsing, tick: &Tick) -> Rehearsed {
 
 /// What becomes of the commands of each of `ticks`, run on copies one after
 /// another from `ledger` on.
-fn rehearsed(ledger: &Ledger, ticks: &[Tick]) -> Vec<Rehearsed> {
+pub(super) fn rehearsed(ledger: &Ledger, ticks: &[Tick]) -> Vec<Rehearsed> {
     let mut copy = Rehearsing::of(ledger).unwrap();
     let mut all = Vec::new();
     for tick in ticks {

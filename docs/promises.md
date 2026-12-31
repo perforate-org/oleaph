@@ -142,7 +142,7 @@ below are covered so far.
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
-| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs) |
+| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/live/once.qnt); Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs); Test: [`a_page_is_served_until_anything_it_read_changes`](../crates/access/http/src/pages/tests/watched.rs); Test: [`a_page_is_kept_until_what_it_read_changes`](../crates/node/tests/console/apps/live.rs) |
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
@@ -451,6 +451,10 @@ below are covered so far.
 | so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
 | A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
 | A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| **a member that lies cannot keep a change from you**, nor show you a value that nobody wrote | Model: [`heldStands`](../specs/live/committee.qnt); Test: [`no_member_that_lies_shows_in_an_answer`](../crates/checks/sim/tests/sim/live/lied.rs) |
+| is asked last once it was alone with that three times in a minute | Test: [`who_alone_says_that_it_changed_three_times_is_asked_last`](../crates/access/client/live/src/ears/tests.rs) |
+| the node that you are connected to tells of the changes alone | Test: [`a_node_that_is_believed_alone_tells_of_changes_alone`](../crates/access/client/src/client/tests/attending.rs) |
+| A signed request goes to the members with its signature, so they do not take a node's word for who asks. | Test: [`a_space_that_believes_only_callers_is_given_what_they_signed`](../crates/access/http/src/socket/live/tests.rs) |
 | A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
 | A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
 | When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
@@ -618,6 +622,9 @@ below are covered so far.
 | `SCAN` and `KEYS` show only keys that were written through Redis. | Test: [`keys_written_other_ways_are_no_redis_keys`](../crates/access/doors/resp/src/connection/tests.rs) |
 | If the sum would leave the bounds, nothing is written and the answer is nil. | Test: [`an_add_within_bounds_spends_only_what_is_there`](../crates/access/doors/resp/src/connection/tests.rs) |
 | Inside `MULTI`, a sum out of bounds fails the whole `EXEC`. | Test: [`an_add_out_of_bounds_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| Whenever a key that it read may hold another value, it is sent `invalidate` with the name of the key. | Model: [`wrongIsTold`](../specs/live/mind.qnt); Test: [`a_redis_client_hears_once_that_what_it_read_changed`](../crates/node/tests/console/doors/redis.rs) |
+| It hears so once, until it reads the key again. | Test: [`whoever_read_a_key_hears_once_that_it_changed`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
+| the end of its lifetime | Test: [`a_key_that_runs_out_is_told_of`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
 | For a key that another node leads it answers `MOVED <slot> <addr>` | Test: [`a_key_of_another_gateway_s_slot_is_moved`](../crates/access/doors/resp/src/connection/tests/cluster.rs); Test: [`a_gateway_sends_a_client_to_the_slot_s_leader`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | If the leader serves no Redis, the node that was asked passes the command on. | Test: [`slots_without_a_leader_with_a_gateway_are_the_gateway_s_own`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 

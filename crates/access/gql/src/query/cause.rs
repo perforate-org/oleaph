@@ -131,7 +131,10 @@ impl<E> Broken<E> {
             Self::Graph(refusal) => refusal.into(),
             Self::Fault(Fault::Taken(_)) => Cause::Taken,
             Self::Fault(Fault::Breach(breach)) => Cause::from(&breach.why()),
-            Self::Fault(Fault::Cycle | Fault::Outside(_) | Fault::Domain(..)) => Cause::Undeclared,
+            Self::Fault(Fault::Forbidden(_) | Fault::Unwitting) => Cause::Refused,
+            Self::Fault(
+                Fault::Cycle | Fault::Outside(_) | Fault::Domain(..) | Fault::Unfitting,
+            ) => Cause::Undeclared,
             Self::Fault(_) | Self::TooMany | Self::Certain | Self::TooMuch | Self::Unheard => {
                 Cause::Failed
             }
@@ -148,6 +151,7 @@ mod tests {
     use oleaph_graph::{Failure, GlobalVertexId, Refusal, Vgp};
 
     use super::{Broken, Cause, Fault, Misread, Missing, Unfit, Unnamed, Why};
+    use crate::catalog::permit::writable::Act;
 
     #[test]
     fn what_the_graph_refuses_has_a_cause() {
@@ -179,6 +183,9 @@ mod tests {
             (Fault::Taken(None).into(), Cause::Taken),
             (Fault::NotAList.into(), Cause::Failed),
             (Fault::Domain("d".into(), None).into(), Cause::Undeclared),
+            (Fault::Forbidden(Act::Create).into(), Cause::Refused),
+            (Fault::Unwitting.into(), Cause::Refused),
+            (Fault::Unfitting.into(), Cause::Undeclared),
             (Broken::TooMany, Cause::Failed),
             (Broken::Certain, Cause::Failed),
             (Broken::Unheard, Cause::Failed),

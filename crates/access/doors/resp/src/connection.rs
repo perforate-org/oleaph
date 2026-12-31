@@ -13,6 +13,7 @@ mod listen;
 mod local;
 mod plan;
 mod run;
+mod tracking;
 
 pub use self::local::Local;
 use oleaph_client::{Error, Watched};
@@ -26,7 +27,10 @@ use self::listen::Listens;
 use self::plan::{Alone, Plan};
 pub(crate) use self::run::Answered;
 use self::run::{Fetch, Job, Row, Runner};
-use crate::command::{Catalog, Channel, Command, Control, Eval, List, Many, Multi, Taking, Told};
+use self::tracking::{Tracking, Tracks};
+use crate::command::{
+    Catalog, Channel, Command, Control, Eval, List, Many, Multi, Taking, Told, Tracked,
+};
 use crate::keyspace::Keyspace;
 use crate::part;
 use crate::refusal::Refusal;
@@ -56,6 +60,7 @@ const MOST_HEARD: usize = 64 << 10;
 pub struct Server {
     cursors: Cursors,
     hub: Hub,
+    tracking: Tracking,
     scripts: eval::Scripts,
     relay: Option<Arc<dyn Relay>>,
 }
@@ -99,8 +104,9 @@ impl Server {
     }
 
     /// Stops connection `id`, which listens on `listens`, listening on
-    /// anything.
+    /// anything, and being told of what it read.
     fn quiet(&self, listens: &mut Listens, id: u64) {
+        self.tracking.forget(id);
         listens.quiet(&self.hub, id);
     }
 
@@ -213,6 +219,8 @@ pub struct Connection<'server, K> {
     watched: Option<Watching>,
     /// The channels and patterns it listens on.
     listens: Listens,
+    /// Whether it is told of changes of what it reads.
+    tracks: Tracks,
     /// Counts what it keeps from one request to the next.
     kept: Load,
 }
@@ -231,6 +239,9 @@ pub(crate) struct Asked {
     commands: VecDeque<Result<Command, Refusal>>,
     /// The first of them that may run at once.
     row: Row,
+    /// The names of what the client keeps of what those read, until they
+    /// are minded.
+    copied: Vec<Vec<u8>>,
     /// The one after them, which does not run beside them.
     next: Option<Due>,
 }
@@ -242,18 +253,21 @@ impl Asked {
         Self {
             commands: commands.into(),
             row: Row::default(),
+            copied: Vec::new(),
             next: None,
         }
     }
 }
 
 /// How a command runs, as the connection stands when it comes.
+///
+/// Beside a command are the names of what the client keeps of what it reads.
 #[derive(Debug)]
 enum Due {
     /// Beside others.
-    Job(Job),
+    Job(Job, Vec<Vec<u8>>),
     /// On its own.
-    Alone(Alone),
+    Alone(Alone, Vec<Vec<u8>>),
     /// Not: this is the reply.
     Answered(Reply),
     /// As a part of the transaction under way.
@@ -511,6 +525,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             queued: None,
             watched: None,
             listens: Listens::default(),
+            tracks: Tracks::Off,
             kept: Load::from(None),
         }
     }
@@ -608,7 +623,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             };
             let more = match due {
                 Some(due) => vec![self.settle(due).await],
-                None => self.runner().advance(&mut asked.row).await,
+                None => self.advance(asked).await,
             };
             if more.is_empty() {
                 break;
@@ -627,20 +642,29 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         answered
     }
 
+    /// Runs some of the row of `asked`: what was answered to the first of it.
+    async fn advance(&mut self, asked: &mut Asked) -> Vec<Answered> {
+        self.mind(std::mem::take(&mut asked.copied)).await;
+        self.runner().advance(&mut asked.row).await
+    }
+
     /// The next of `asked`, whose row ran, unless it runs beside others:
     /// then they are the row.
-    fn next(&self, asked: &mut Asked) -> Option<Due> {
+    fn next(&mut self, asked: &mut Asked) -> Option<Due> {
         loop {
             let due = match asked.next.take() {
                 Some(due) => due,
                 None => self.due(asked.commands.pop_front()?),
             };
             let due = match due {
-                Due::Job(job) => match asked.row.push(job) {
-                    Ok(()) => continue,
-                    Err(job) => Due::Job(job),
+                Due::Job(job, copied) => match asked.row.push(job) {
+                    Ok(()) => {
+                        asked.copied.extend(copied);
+                        continue;
+                    }
+                    Err(job) => Due::Job(job, copied),
                 },
-                due @ (Due::Alone(_) | Due::Answered(_) | Due::Queued(_)) => due,
+                due @ (Due::Alone(..) | Due::Answered(_) | Due::Queued(_)) => due,
             };
             if asked.row.is_empty() {
                 return Some(due);
@@ -652,21 +676,64 @@ impl<'server, K: Keyspace> Connection<'server, K> {
 
     /// How `command` runs. Only one that runs on its own changes how those
     /// after it do.
-    fn due(&self, command: Result<Command, Refusal>) -> Due {
+    fn due(&mut self, command: Result<Command, Refusal>) -> Due {
         if self.queued.is_some() {
             return Due::Queued(command);
         }
         match self.heed(command) {
             Err(reply) => Due::Answered(reply),
             Ok(Err(refusal)) => Due::Answered(refusal.into()),
-            Ok(Ok(command)) => match Plan::of(command) {
-                Ok(plan) => match self.runner().routed(plan.keys()) {
-                    Ok(()) => Due::Job(Job::Plan(plan)),
-                    Err(refusal) => Due::Answered(refusal.into()),
-                },
-                Err(Alone::Read(read)) => Due::Job(Job::Read(read)),
-                Err(alone) => Due::Alone(alone),
+            Ok(Ok(command)) => {
+                let tracks = self.tracks;
+                // What `CLIENT CACHING` said holds for a whole transaction,
+                // and `CLIENT` asks about it.
+                if !command.leaves_caching() {
+                    self.tracks = tracks.after();
+                }
+                self.runs(command, tracks)
+            }
+        }
+    }
+
+    /// How `command`, which no transaction queues, runs, and what the client
+    /// keeps of what it reads as `tracks` says.
+    fn runs(&self, command: Command, tracks: Tracks) -> Due {
+        match Plan::of(command) {
+            Ok(plan) => match self.runner().routed(plan.keys()) {
+                Ok(()) => {
+                    let copied = tracks.copied(|| plan.read_names());
+                    Due::Job(Job::Plan(plan), copied)
+                }
+                Err(refusal) => Due::Answered(refusal.into()),
             },
+            Err(Alone::Read(read)) => {
+                let copied = tracks.copied(|| read.names().map(<[u8]>::to_vec));
+                Due::Job(Job::Read(read), copied)
+            }
+            Err(Alone::Eval(eval)) => {
+                let copied = tracks.copied(|| eval.keys().to_vec());
+                Due::Alone(Alone::Eval(eval), copied)
+            }
+            Err(alone) => Due::Alone(alone, Vec::new()),
+        }
+    }
+
+    /// Has the client told once any of `names`, which it is about to read
+    /// and keep, changes.
+    async fn mind(&mut self, names: Vec<Vec<u8>>) {
+        if names.is_empty() {
+            return;
+        }
+        let has_room = self.keep(weighed(&names)).is_ok();
+        let Some(inbox) = self.listens.inbox() else {
+            return;
+        };
+        if has_room {
+            let place = (self.database, self.keyspace);
+            let tracking = &self.server.tracking;
+            tracking.read((self.id, inbox), place, names).await;
+        } else {
+            tracking::untold(inbox, names);
         }
     }
 
@@ -675,9 +742,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         let answered = match due {
             Due::Answered(reply) => return Answered::plain(reply, After::Open),
             // A row that is empty takes any job.
-            Due::Job(_) => return Answered::plain(unexpected(None).into(), After::Open),
-            Due::Alone(alone) => self.alone(alone).await,
-            Due::Queued(command) => self.in_multi(command).await,
+            Due::Job(..) => return Answered::plain(unexpected(None).into(), After::Open),
+            Due::Alone(alone, copied) => {
+                self.mind(copied).await;
+                self.alone(alone).await
+            }
+            Due::Queued(command) => {
+                let answered = self.in_multi(command).await;
+                if self.queued.is_none() {
+                    self.tracks = self.tracks.after();
+                }
+                answered
+            }
         };
         // It may have let go of what the connection kept: less always fits.
         let keeps = self.keeps();
@@ -700,6 +776,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         queued
             .saturating_add(watched)
             .saturating_add(self.listens.weight())
+            .saturating_add(self.server.tracking.weight(self.id))
     }
 
     /// Makes room to keep `more`, or refuses it.
@@ -787,6 +864,8 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         if plans.is_empty() && watched.is_none() {
             return Answered::plain(Reply::Array(Vec::new()), After::Open);
         }
+        let names = || plans.iter().flat_map(Plan::read_names);
+        self.mind(self.tracks.copied(names)).await;
         let mut fetch = self.runner().fetch();
         let watched = watched.map(|watching| watching.watched);
         let reply = run::transaction(&mut fetch, &plans, watched).await;
@@ -954,7 +1033,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Ping(Some(message)) | Control::Echo(message) => Reply::Bulk(message),
             Control::Hello { protocol, name } => {
                 if let Some(protocol) = protocol {
-                    self.protocol = protocol;
+                    self.speak(protocol);
                 }
                 if name.is_some() {
                     self.name = name;
@@ -964,6 +1043,20 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Control::Auth => Refusal::Password.into(),
             Control::Select(number) => self.select(number).map_or_else(Reply::from, |()| Reply::OK),
             Control::SetInfo | Control::Quit | Control::Routing => Reply::OK,
+            Control::Tracking(None) => {
+                self.untrack();
+                Reply::OK
+            }
+            Control::Tracking(Some(tracked)) => self.track(tracked).unwrap_or_else(Reply::from),
+            Control::Caching(caching) => match self.tracks.caching(caching) {
+                Ok(tracks) => {
+                    self.tracks = tracks;
+                    Reply::OK
+                }
+                Err(refusal) => refusal.into(),
+            },
+            Control::TrackingInfo => self.tracks.info(),
+            Control::Redirected => self.tracks.redirected(),
             Control::Time => {
                 let now = self.keyspace.time();
                 Reply::Array(vec![
@@ -972,6 +1065,7 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 ])
             }
             Control::Reset => {
+                self.untrack();
                 self.server.quiet(&mut self.listens, self.id);
                 if let Some(first) = self.selectable.get(0) {
                     self.keyspace = first;
@@ -1003,6 +1097,32 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                 |cluster| cluster.answer(&asked),
             ),
         }
+    }
+
+    /// Tells the client from now on of changes of what it reads, as `tracked`
+    /// says.
+    fn track(&mut self, tracked: Tracked) -> Result<Reply, Refusal> {
+        if self.protocol == Protocol::Resp2 {
+            return Err(Refusal::TracksUntold);
+        }
+        self.tracks = self.tracks.on(tracked)?;
+        let _inbox = self.listens.open();
+        Ok(Reply::OK)
+    }
+
+    /// Speaks `protocol` from now on, which may have no way to tell the
+    /// client of changes.
+    fn speak(&mut self, protocol: Protocol) {
+        self.protocol = protocol;
+        if protocol == Protocol::Resp2 {
+            self.untrack();
+        }
+    }
+
+    /// Tells the client no more of changes of what it read.
+    fn untrack(&mut self) {
+        self.tracks = Tracks::Off;
+        self.server.tracking.forget(self.id);
     }
 
     /// Whether its gateway serves the keys as one Redis server or as a

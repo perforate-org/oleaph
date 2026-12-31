@@ -9,14 +9,15 @@ use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::Naming;
-use oleaph_shard::{ShardId, ShardMap, SpaceId};
+use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Deadline, Version, Window};
 
 use super::agree::Asks;
 use super::anchor::Anchor;
+use super::attending::Seats;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
-use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
+use super::tenant::{At, Home, Lodges, Sight, UNALLOWED, Unresolved};
 use super::{Client, Time};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::reach::{Missed, Reach};
@@ -188,6 +189,44 @@ impl<R: Reach, T: Time> Asks for Client<R, T> {
         for id in members {
             self.absent.missed(*id, now);
         }
+    }
+}
+
+impl<R: Reach, T: Time> Seats for Client<R, T> {
+    type Clock = T;
+
+    fn clock(&self) -> &T {
+        &self.time
+    }
+
+    fn neighbour(&self) -> Option<NodeId> {
+        self.beside
+    }
+
+    async fn stand(&self, shard: ShardId) -> Option<Anchor> {
+        self.sitting(shard).await
+    }
+
+    async fn next(&self, shard: ShardId, committee: &BTreeSet<NodeId>) -> Option<BTreeSet<NodeId>> {
+        self.succeeded(shard, committee).await
+    }
+
+    async fn learns(&self, shard: ShardId, reply: &Reply) {
+        self.provers.lock().saw(shard, reply);
+        self.heard(reply).await;
+    }
+
+    fn floor(&self, shard: ShardId) -> Version {
+        self.provers.lock().floor(shard)
+    }
+
+    fn raise(&self, shard: ShardId, at: Version) {
+        self.provers.lock().reach(shard, at);
+    }
+
+    fn lodged(&self, own: ShardId) -> Option<(Shard, Home, Sight)> {
+        let (home, sight) = self.housed(own)?;
+        Some((self.mapped(own)?, home, sight))
     }
 }
 

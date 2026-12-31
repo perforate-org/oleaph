@@ -62,6 +62,7 @@ pub(crate) use graph::{Chunks, Drawn, Grown};
 use graph::{Lasts, Patches};
 pub(crate) use lost::is_loss;
 use scribe::Scribe;
+pub use slack::{KeysIn, Slack};
 
 const SUFFIX: &str = ".state";
 const TEMP_PREFIX: &str = ".state-";
@@ -82,6 +83,7 @@ mod births;
 mod graph;
 mod lost;
 mod scribe;
+mod slack;
 
 /// What a replica keeps of its state at a checkpoint: the shard's state,
 /// the receipts of its recent ingress, its open imports, what it
