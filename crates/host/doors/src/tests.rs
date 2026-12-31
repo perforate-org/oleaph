@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::yield_now;
 use tokio::time::{Instant, timeout};
 
 use super::{Door, Guest, Network, PARTING, Room, SILENT, STALLED, files, widen};
@@ -205,6 +206,16 @@ async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
     // One that takes some has as long again.
     let mut some = vec![0; 1 << 20];
     hear(&mut visitor, &mut some).await;
+    // The system makes room in its own time, which is not that of the clock that stands still.
+    let mut sent_more = guest.write(&more).await;
+    for _ in 0..1 << 20 {
+        if sent_more.is_ok() {
+            break;
+        }
+        yield_now().await;
+        sent_more = guest.write(&more).await;
+    }
+    assert!(sent_more.unwrap() > 0);
     let again = Instant::now();
     let pieces = [io::IoSlice::new(&more)];
     let resending = async {

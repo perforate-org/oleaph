@@ -15,7 +15,7 @@ use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::function;
 use crate::run::eval::known::Known;
-use crate::run::facts::gathered::weight::Weigh;
+use crate::run::facts::gathered::weight::Weigh as _;
 use crate::run::facts::gathered::{Excess, Gathered, MOST_ROWS};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
@@ -47,6 +47,10 @@ impl Rows<Expr, Fold> for Seen<'_> {
     fn fold(&self, aggregate: &Fold, row: usize, folded: &mut Accumulator) -> Result<(), Fault> {
         let row = (self.row(row)?, NonZeroU64::MIN);
         add(self.sight, aggregate, row, folded)
+    }
+
+    fn keep(&self, value: &Value) -> Result<(), Fault> {
+        Ok(self.sight.making(value.weight())?)
     }
 }
 
@@ -92,9 +96,7 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
         let made = window.made.iter();
         let values = made.map(|(_, made)| {
             let function = (&made.function, &made.frame);
-            let values = part.values(&seen, function, &mut left)?;
-            sight.making(Weigh::weigh_all(&values))?;
-            Ok::<_, Fault>(values)
+            part.values(&seen, function, &mut left)
         });
         let values = values.collect::<Result<_, _>>()?;
         Ok((part, values))

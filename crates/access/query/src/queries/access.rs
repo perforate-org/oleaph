@@ -211,6 +211,12 @@ impl<'shards, S: Shards> Access<'shards, S> {
         self.known.numbering(self.shards, basis)
     }
 
+    /// Whether nodes that run queries for others may still give numbers of `space`
+    /// from before a sequence was set here.
+    pub(super) fn is_apart(&self, space: SpaceId) -> bool {
+        self.known.is_apart(space, self.shards.now())
+    }
+
     /// The names known of `space`.
     pub(super) fn latest(&self, space: SpaceId) -> Arc<Catalog> {
         self.known.get(space)

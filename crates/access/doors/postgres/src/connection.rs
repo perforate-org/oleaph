@@ -923,10 +923,10 @@ impl<'a, S: Shards> Connection<'a, S> {
         if let Some(tables) = tables {
             let _there = self.row(tables, company, replies).await?;
         }
-        Ok(if kind == Tending::Vacuum {
-            "VACUUM"
-        } else {
-            "ANALYZE"
+        Ok(match kind {
+            Tending::Vacuum => "VACUUM",
+            Tending::Reindex => "REINDEX",
+            Tending::Analyze | _ => "ANALYZE",
         })
     }
 

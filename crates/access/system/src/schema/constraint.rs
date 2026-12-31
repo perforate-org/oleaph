@@ -1,6 +1,6 @@
 //! What the rows of a table keep to.
 
-use oleaph_gql::{Action, Actions, Checked, Sharing, Value};
+use oleaph_gql::{Action, Actions, Binds, Checked, Sharing, Value};
 
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
@@ -20,6 +20,7 @@ pub(crate) struct Constraint {
     /// one does.
     index: Oid,
     rule: Rule,
+    binds: Binds,
 }
 
 /// What a constraint says.
@@ -102,7 +103,13 @@ impl Constraint {
             columns,
             index,
             rule,
+            binds: Binds::All,
         }
+    }
+
+    /// It, which `binds` those rows.
+    pub(crate) fn binding(self, binds: Binds) -> Self {
+        Self { binds, ..self }
     }
 
     /// What it is known by.
@@ -145,6 +152,16 @@ impl Constraint {
     /// needs where `naming` is short, and names are looked for where `searched`
     /// says.
     pub(crate) fn definition(&self, naming: Naming, searched: &Searched) -> String {
+        let mut said = self.declared(naming, searched);
+        said.push_str(match self.binds {
+            Binds::All => "",
+            Binds::Written => " NOT VALID",
+        });
+        said
+    }
+
+    /// As [`Self::definition`], whichever rows it binds.
+    fn declared(&self, naming: Naming, searched: &Searched) -> String {
         let columns = listed(&self.columns);
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
@@ -216,7 +233,7 @@ impl Constraint {
             ("contype", self.rule.called().0.cell()),
             ("condeferrable", deferrable.cell()),
             ("condeferred", deferred.cell()),
-            ("convalidated", true.cell()),
+            ("convalidated", (self.binds == Binds::All).cell()),
             ("conrelid", table.cell()),
             ("contypid", domain.cell()),
             ("conindid", self.index.cell()),

@@ -183,6 +183,11 @@ const TAKEN_IN_SQL: &[(&str, usize)] = &[
     ),
     ("SELECT repeat(text, 10) FROM page", 21),
     ("SELECT count(repeat(text, 10)) FROM page", 11),
+    ("SELECT count(DISTINCT repeat(text, 10)) FROM page", 21),
+    (
+        "SELECT first_value(repeat(text, 10)) OVER (ORDER BY no) FROM page",
+        31,
+    ),
     ("SELECT string_agg(text, ',') FROM page", 4),
     ("SELECT array_agg(text) FROM page", 4),
     ("SELECT text FROM page UNION SELECT text FROM page", 3),

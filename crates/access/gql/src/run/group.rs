@@ -457,6 +457,10 @@ impl Operands for Operand<'_> {
         keys.map(|(key, _)| self.staying(comparable(self.sight.eval(key, self.row)?)))
             .collect()
     }
+
+    fn remember(&self, value: &Value) -> Result<(), Fault> {
+        Ok(self.sight.making(value.weight())?)
+    }
 }
 
 #[cfg(test)]

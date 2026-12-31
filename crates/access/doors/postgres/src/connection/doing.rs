@@ -170,7 +170,7 @@ const fn is_within(session: &Session) -> bool {
             | Session::Own { .. }
             | Session::Constraints { .. }
             | Session::Tend {
-                kind: Tending::Analyze,
+                kind: Tending::Analyze | Tending::Reindex,
                 ..
             }
             | Session::Notify { .. }
