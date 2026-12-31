@@ -202,11 +202,10 @@ impl Asked<Host> {
         let host = store.data_mut().host().apart();
         let mut apart = Store::new(store.engine(), host);
         apart.limiter(Host::limits);
-        let spare = *store.data_mut().host().spare();
+        let spare = store.data_mut().host().spare();
         apart.set_fuel(spare)?;
         let answered = self.ask(apart.as_context_mut(), (asked, Eyes::App)).await;
         let left = apart.get_fuel()?;
-        *store.data_mut().host().spare() = left;
         let work = apart.data().did(spare.saturating_sub(left));
         Ok((answered?, work))
     }

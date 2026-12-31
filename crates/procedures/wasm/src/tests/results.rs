@@ -97,6 +97,15 @@ fn a_result_that_never_ends_ends_its_work_alone() {
 }
 
 #[test]
+fn what_a_result_within_another_burns_is_gone_too() {
+    let shelf = Arc::<Shelf>::default();
+    let said = "ERR the procedure ran out of fuel";
+    assert_eq!(read(&shelf, &["=n?l"]), "none");
+    assert_eq!(read(&shelf, &["=n?l", "=ka"]), said);
+    assert_eq!(read(&shelf, &["=ka"]), "1 ", "another call has its own");
+}
+
+#[test]
 fn an_app_in_rust_keeps_what_its_caches_come_to() {
     let shelf = Arc::<Shelf>::default();
     let state = ShardState::default();

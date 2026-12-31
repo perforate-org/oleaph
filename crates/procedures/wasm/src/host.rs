@@ -75,6 +75,8 @@ pub(crate) struct Host {
     printed: Printed,
     /// The fuel that is left for the work on results, all together.
     spare: u64,
+    /// The fuel that the work on results has burned for it, all together.
+    lent: u64,
     /// The call's app, which works out its results.
     app: Option<Arc<dyn App<Self>>>,
     /// How many results it works out, one within another.
@@ -124,6 +126,7 @@ impl Host {
             draws: 0,
             printed: Printed::default(),
             spare: body.fuel().get(),
+            lent: 0,
             app: None,
             within: 0,
             role: Role::Call,
@@ -151,6 +154,7 @@ impl Host {
             draws: 0,
             printed: self.printed.clone(),
             spare: self.spare,
+            lent: 0,
             app: self.app.clone(),
             within: self.within.saturating_add(1),
             role: Role::Result,
@@ -173,15 +177,18 @@ impl Host {
         &self.standing
     }
 
-    /// The work that was done in its store, which burned `burned`.
+    /// The work that was done in its store, which burned `burned`, and that on the
+    /// results that it asked for.
     pub(crate) fn did(&self, burned: u64) -> Work {
-        Work::new(self.standing.now(), burned)
+        Work::new(self.standing.now(), burned.saturating_add(self.lent))
     }
 
-    /// Goes on with what `work` in another store `answered`: what is worked out
-    /// here stands no longer than that, and a failure can be for what the call
-    /// had left.
-    pub(crate) fn uses<T, E>(&self, work: &Work, answered: &Result<T, E>) {
+    /// Goes on with what `work` in another store `answered`, on fuel that was to
+    /// spare: what is worked out here stands no longer than that, and a failure
+    /// can be for what the call had left.
+    pub(crate) fn uses<T, E>(&mut self, work: &Work, answered: &Result<T, E>) {
+        self.spare = self.spare.saturating_sub(work.burned());
+        self.lent = self.lent.saturating_add(work.burned());
         self.standing.holds(work.stands());
         if answered.is_err() {
             self.standing.is_fleeting();
@@ -199,8 +206,8 @@ impl Host {
     }
 
     /// The fuel that is left for the work on results.
-    pub(crate) const fn spare(&mut self) -> &mut u64 {
-        &mut self.spare
+    pub(crate) const fn spare(&self) -> u64 {
+        self.spare
     }
 
     /// Refuses a change where a result is worked out: whoever finds it would

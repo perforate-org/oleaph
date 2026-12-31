@@ -55,7 +55,7 @@ pub(crate) trait App<H>: Send + Sync {
 pub(crate) struct Work {
     /// For how long what it came to is right.
     stands: Stands,
-    /// The fuel that it burned.
+    /// The fuel that it burned, with that on the results it asked for.
     burned: u64,
 }
 
@@ -70,6 +70,11 @@ impl Work {
         self.stands
     }
 
+    /// The fuel that it burned, with that on the results it asked for.
+    pub(crate) const fn burned(&self) -> u64 {
+        self.burned
+    }
+
     /// What is to be kept of it, which `answered` this: the result, and the fuel
     /// it took. A failure can be for what the call had left.
     pub(crate) fn kept<E>(&self, answered: &Result<Vec<u8>, E>) -> Option<(Arc<[u8]>, u64)> {
@@ -79,6 +84,7 @@ impl Work {
         }
     }
 }
+
 /// Has the apps that `linker` links find their results.
 pub(crate) fn link<T: Hosting>(linker: &mut Linker<T>) -> wasmtime::Result<()> {
     linker.instance(INTERFACE)?.func_wrap_async(
@@ -111,11 +117,9 @@ async fn get<T: Hosting>(
     let answered = match recalled.await {
         Recalled::Kept(result) => Ok(result.to_vec()),
         Recalled::Begun => {
-            let spare = *store.data_mut().host().spare();
+            let spare = store.data_mut().host().spare();
             let (answered, work) = work(&mut store, asked, spare).await?;
-            let host = store.data_mut().host();
-            *host.spare() = spare.saturating_sub(work.burned);
-            host.uses(&work, &answered);
+            store.data_mut().host().uses(&work, &answered);
             let worked = work.kept(&answered);
             let ended = mailbox.ask(move |session, _| {
                 session.end_work(&question, worked);
