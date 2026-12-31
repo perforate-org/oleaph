@@ -14,28 +14,32 @@ lose.
 
 You need Node 22.18 or later, and a node of Oleaph DB of the same version as
 this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
-says where from. With `oleaph` on your `PATH`, give the node a key, and your program another:
+says where from. With `oleaph` on your `PATH`, make your program a key, and
+start a node that lets it in:
 
 ```sh
 npm install @oleaph/client
-NODE=$(oleaph key data/node)
 CLIENT=$(oleaph key data/client)
-echo "1=127.0.0.1:7001,$NODE" > data/peer  # what to connect to
 oleaph run --id 1 --dir data/node --listen 127.0.0.1:7001 --client "$CLIENT" --found
 ```
 
-Once it says `ready`, run this in the same directory, as `hello.mjs`:
+Once it says `ready at oleaph://…`, open another terminal in the same directory. That URL is what a
+program connects to, and `--secret` prints the key it goes by:
+
+```sh
+export OLEAPH_URL=$(oleaph key data/node --url 127.0.0.1:7001)  # the same URL
+export OLEAPH_KEY=$(oleaph key data/client --secret)
+```
+
+Then run this, as `hello.mjs`:
 
 ```js
-import { readFileSync } from "node:fs";
-
 import { connect, defineMap, t } from "@oleaph/client";
 
 const greetings = defineMap("greetings", t.text, t.text);
 
-const peer = readFileSync("data/peer", "utf8").trim();
-const cluster = await connect({ keyDir: "data/client", peers: [peer] });
-const db = await cluster.space("default");
+const cluster = await connect();
+const db = await cluster.space();
 await db.put(greetings, "en", "Hello");
 console.log(await db.get(greetings, "en")); // Hello
 cluster.close();
@@ -46,15 +50,15 @@ Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree
 ## Keys and values
 
 ```ts
-import { Batch, connect, defineMap, t } from "@oleaph/client";
+import { Batch, connect, defineMap, DELETE, t } from "@oleaph/client";
 
 type User = { name: string; visits: number };
 
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 
-const cluster = await connect({ keyDir: "client", peers: ["1=10.0.0.1:7000,<key>"] });
-const db = await cluster.space("default");
+const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
+const db = await cluster.space();
 
 await db.put(users, "alice", { name: "Alice", visits: 0 });
 await db.get(users, "alice"); // { name: "Alice", visits: 0 }, or undefined
@@ -73,11 +77,35 @@ await db.add(scores, ["alice", 1], -20n, { min: 0n }); // 100n
 // Read, decided here, and written unless another write came between: then again.
 await db.update(users, "alice", (user) => user && { ...user, visits: user.visits + 1 });
 
+await db.update(users, "alice", (user) => (user?.visits === 0 ? DELETE : user));
+
 // Several writes, all or none.
 await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 100n));
 
+// Reads and writes of any keys, as one: if another write comes between, it runs again.
+await db.transact(async (tx) => {
+  const [alice, bob] = await tx.getMany(scores, [["alice", 2], ["bob", 2]]);
+  if ((alice ?? 0n) < 30n) throw new Error("not enough"); // nothing is written
+  tx.put(scores, ["alice", 2], (alice ?? 0n) - 30n);
+  tx.put(scores, ["bob", 2], (bob ?? 0n) + 30n);
+});
+
 cluster.close();
 ```
+
+`t.json<User>()` takes what it reads to be a `User`. Given a schema, it checks:
+
+```ts
+import { z } from "zod";
+
+const users = defineMap("users", t.text, t.json(z.object({ name: z.string(), visits: z.int() })));
+```
+
+What the schema refuses is not written, and fails as a `DecodeError` when read.
+Any library of [Standard Schema](https://standardschema.dev) will do, such as
+Zod, Valibot and ArkType. Give a property that you add later a default, for the
+values from before to read. One that the schema leaves out goes when an `update`
+writes the value back.
 
 ## Graph
 
@@ -186,17 +214,31 @@ const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
 
 ## Good to know
 
-- `keyDir` keeps the client's secret key, made when there is none.
-  `clientKey(keyDir)` is the public key a node lets it in by
-  (`oleaph run --client <key>`).
+- Without a URL, `connect` takes the one in the environment variable
+  `OLEAPH_URL`, and without a key the one in `OLEAPH_KEY`. The URL holds nothing
+  secret; the key is one.
+- The URL is `oleaph://<id>@<host>:<port>`, where `<id>` is of the node's own
+  key, so that no other machine can answer in its place. More nodes may follow,
+  each after a comma, and are asked too: any one that is up is enough. A space
+  may end it, as in `…:7000/games`, which `cluster.space()` is then.
+- `generateKey()` makes a client's `key`, and the `publicKey` that a node lets it
+  in by (`oleaph run --client <key>`). With `keyDir` in place of `key`, the
+  client keeps its key in that directory, made when there is none;
+  `publicKey({ keyDir })` is its public half.
   A node that was not given it turns the client away, and `connect` fails with
   `"unauthenticated"`.
 - A client talks to nodes of the same release: the first two numbers of the
   version are the same, and so is all of a trial version such as
   `0.1.0-alpha.1`. With others, `connect` fails with `"incompatible-release"`.
-- `charters` names the charter files of Byzantine fault tolerant spaces.
+- `charters` names the charter files of Byzantine fault tolerant spaces. The
+  client follows their committees as they change. Only one with a `keyDir`
+  remembers that between runs; others start from the charter each time.
 - A call that fails rejects with an `OleaphError`, whose `code` says what kind
   of failure it was.
+- Every call takes a `signal` last, and rejects with its `reason` when it aborts:
+  `db.get(users, "alice", { signal: AbortSignal.timeout(500) })`. A long read is
+  stopped. A write given up may still apply, as one that fails with
+  `"unknown-result"`, so give up a write only if you can look what became of it.
 - `range` reads a whole range at once; `scan` reads it a page at a time.
 - A batch with an `insert` or an `add` must keep to one shard. Keys of a map
   `inPlot` always share one.

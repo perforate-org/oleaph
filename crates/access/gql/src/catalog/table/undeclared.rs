@@ -117,6 +117,9 @@ pub enum Undeclared {
     /// Values of a column are of the enumerated type.
     #[error("a column of the table {0} needs the type {2}")]
     Typed(Name, Owner, Name),
+    /// A domain goes by the type.
+    #[error("the domain {0} goes by it")]
+    Confined(Name),
     /// The type has that label.
     #[error("the type has the label \"{0}\"")]
     LabelExists(Box<str>),

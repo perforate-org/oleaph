@@ -134,7 +134,7 @@ fn indexes(schema: &Schema) -> impl Iterator<Item = (&Relation, &Index, &str)> {
     relations.filter_map(|relation| match relation.shape() {
         Shape::Index(index) => {
             let table = schema.relation(index.table())?;
-            Some((relation, index, table.name()))
+            Some((relation, index.as_ref(), table.name()))
         }
         Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Sequence(_) => None,
     })

@@ -252,7 +252,7 @@ mod tests {
     use crate::catalog::name::Name;
     use crate::catalog::permit::by_label::tests::by_label;
     use crate::catalog::permit::{Allowed, Extent, Permit, Right, Selected};
-    use crate::catalog::table::tests::{KNOWS, PERSON, done};
+    use crate::catalog::table::alteration::tests::{KNOWS, PERSON, done};
     use crate::catalog::table::{Column, Rows};
     use crate::catalog::{Catalog, Named};
     use crate::{Need, Subject};

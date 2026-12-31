@@ -94,6 +94,15 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
             return true;
         }
         [b"after", prefix] => (Recipient::Later(Deadline::ZERO), prefix),
+        [b"fetch", prefix] => {
+            let request = Request::new(Method::Get, "https://web.test/", 1);
+            (Recipient::Web(request), prefix)
+        }
+        [b"mail", prefix] => {
+            let request = Request::new(Method::Post, "", 1);
+            let mail = Mail::new("bot".parse().unwrap(), request);
+            (Recipient::Daemon(mail), prefix)
+        }
         [b"tell", prefix] => {
             let app = call.app_name().unwrap().clone();
             let message = Message::new(app, b"told", Vec::new(), Vec::new());

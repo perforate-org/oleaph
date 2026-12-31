@@ -9,6 +9,7 @@ use crate::object::Oid;
 use crate::schema::Schema;
 use crate::schema::comment::{Comment, Shelf};
 use crate::schema::constraint::Constraint;
+use crate::schema::domain::{Domain, Ruled};
 use crate::schema::enumerated::{Enumerated, Labels};
 use crate::schema::relation::{Company, Relation, Shape};
 use crate::schema::roles::{KEEPER, KEEPER_NAME, OWNER, Roles};
@@ -19,6 +20,9 @@ pub(super) const ARRAY_INPUT: (&str, Oid) = ("array_in", Oid::new(750));
 
 /// What reads a label.
 pub(super) const LABEL_INPUT: (&str, Oid) = ("enum_in", Oid::new(3504));
+
+/// What reads a value of a domain.
+pub(super) const DOMAIN_INPUT: (&str, Oid) = ("domain_in", Oid::new(2597));
 
 /// What reads a row of a table.
 pub(super) const ROW_INPUT: (&str, Oid) = ("record_in", Oid::new(2290));
@@ -144,6 +148,9 @@ pub(super) fn views<'s>(
 fn depend(schema: &Schema) -> Sheet {
     let classes = Shelf::Relations.oid();
     let relations = schema.declared().iter();
+    let types = Shelf::Types.oid();
+    let domains = schema.domains().iter();
+    let domains = domains.filter_map(|domain| domain.dependency(types));
     let rows = relations.flat_map(|relation| match relation.shape() {
         Shape::Sequence(sequence) => {
             let row = sequence.dependency(relation.id(), classes);
@@ -153,7 +160,7 @@ fn depend(schema: &Schema) -> Sheet {
         Shape::Table(..) => fillings(relation, schema),
         Shape::Index(_) => Vec::new(),
     });
-    rows.collect()
+    rows.chain(domains).collect()
 }
 
 /// Those of what the rows of `table` have where they say nothing: it goes with
@@ -208,7 +215,7 @@ struct Told {
     id: Oid,
     name: String,
     home: Home,
-    /// How it is made: `b` of itself, `c` of columns, `e` of labels.
+    /// How it is made: `b` of itself, `c` of columns, `d` of rules, `e` of labels.
     made: char,
     size: i16,
     letters: [char; 3],
@@ -219,6 +226,7 @@ struct Told {
     others: (Oid, Oid),
     input: Oid,
     collation: Oid,
+    ruled: Ruled,
 }
 
 impl Told {
@@ -245,6 +253,7 @@ impl Told {
             others: (of(kind.entry()), of(kind.array())),
             input,
             collation: scalar.collation(),
+            ruled: Ruled::NONE,
         }
     }
 
@@ -266,11 +275,13 @@ impl Told {
             others: (Oid::NONE, rows),
             input: ROW_INPUT.1,
             collation: Oid::NONE,
+            ruled: Ruled::NONE,
         };
         let many = Self {
             id: rows,
             name: format!("_{}", relation.name()),
             home: one.home.clone(),
+            ruled: Ruled::NONE,
             made: 'b',
             letters: ['d', 'x', 'A'],
             relation: Oid::NONE,
@@ -286,9 +297,9 @@ impl Told {
         let (id, arrays) = declared.ids();
         let [one, many] = declared.each();
         let told = |of: &Labels, made, others, input| Self {
-            id: of.oid(),
-            name: of.name().to_owned(),
-            home: of.home().clone(),
+            id: of.typed().oid(),
+            name: of.typed().name().to_owned(),
+            home: of.typed().home().clone(),
             made,
             size: of.size(),
             letters: of.letters(),
@@ -297,6 +308,7 @@ impl Told {
             others,
             input,
             collation: Oid::NONE,
+            ruled: Ruled::NONE,
         };
         [
             told(&one, 'e', (Oid::NONE, arrays), LABEL_INPUT.1),
@@ -304,10 +316,30 @@ impl Told {
         ]
     }
 
+    /// `declared`, of which there are no arrays.
+    fn of_domain(declared: &Domain) -> Self {
+        let (name, home) = declared.placed();
+        let (size, letters) = declared.lies();
+        Self {
+            id: declared.oid(),
+            name: name.to_owned(),
+            home: home.clone(),
+            made: 'd',
+            size,
+            letters,
+            rank: Rank::Other,
+            relation: Oid::NONE,
+            others: (Oid::NONE, Oid::NONE),
+            input: DOMAIN_INPUT.1,
+            collation: declared.compared(),
+            ruled: declared.ruled(),
+        }
+    }
+
     /// The row of `pg_type`.
-    fn row(self) -> [(&'static str, Value); 22] {
+    fn row(self) -> Vec<(&'static str, Value)> {
         let [align, storage, category] = self.letters;
-        [
+        let own = [
             ("oid", self.id.cell()),
             ("typname", self.name.cell()),
             ("typnamespace", self.home.oid().cell()),
@@ -325,12 +357,10 @@ impl Told {
             ("typinput", self.input.cell()),
             ("typalign", align.cell()),
             ("typstorage", storage.cell()),
-            ("typnotnull", false.cell()),
-            ("typbasetype", Oid::NONE.cell()),
-            ("typtypmod", (-1_i32).cell()),
             ("typndims", 0_i32.cell()),
             ("typcollation", self.collation.cell()),
-        ]
+        ];
+        own.into_iter().chain(self.ruled.row()).collect()
     }
 }
 
@@ -339,6 +369,7 @@ fn types(schema: &Schema) -> Sheet {
     let declared = schema.declared().iter();
     let declared = declared.filter_map(Told::of_rows).flatten();
     let labelled = schema.enumerated().iter().flat_map(Told::of_labels);
-    let own = Kind::all().map(Told::own);
-    own.chain(labelled).chain(declared).map(Told::row).collect()
+    let domains = schema.domains().iter().map(Told::of_domain);
+    let own = Kind::all().map(Told::own).chain(labelled).chain(domains);
+    own.chain(declared).map(Told::row).collect()
 }

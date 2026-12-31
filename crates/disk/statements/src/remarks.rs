@@ -8,7 +8,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use oleaph_logs::{
-    Effort, Entry, Level, Lines, Logs, Moment, Outcome, Owner, RequestId, Trigger, Work,
+    Effort, Entry, Level, Lines, Logs, Moment, Outcome, Owner, Place, RequestId, Trigger, Work,
 };
 use parking_lot::Mutex;
 
@@ -312,7 +312,7 @@ impl Remarks {
             lines.push(Level::Info, line);
         }
         let entry = Entry::new(began, subject.work(), told.outcome, lines);
-        let owner = Owner::database(subject.space());
+        let owner = Owner::database(Place::Space(subject.space()));
         let entry = entry.costing(cost.took, 0).times(cost.times);
         let entry = match cost.request.or_else(|| RequestId::drawn(began)) {
             Some(request) => entry.of(request),
@@ -332,7 +332,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use oleaph_logs::{Entry, Limits, Logs, Owner, Query, RequestId};
+    use oleaph_logs::{Entry, Limits, Logs, Owner, Place, Query, RequestId};
 
     use super::{Cost, MOST, Noted, Remarks};
     use crate::{Language, Statement};
@@ -340,7 +340,9 @@ mod tests {
     /// What is noted of the space 1: what it was, how long it took and how
     /// often it was.
     fn noted(logs: &Logs) -> Vec<(String, u128)> {
-        let found = logs.find(&Owner::database(1), &Query::last(9_999)).unwrap();
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(9_999))
+            .unwrap();
         let entries = found.entries().iter();
         let told = entries.map(|entry| {
             let said = entry.to_string();
@@ -486,7 +488,9 @@ mod tests {
             let cost = Cost::from((Duration::from_secs(1), 1)).of(asked);
             remarks.answered(&one, cost, (1, None));
         }
-        let found = logs.find(&Owner::database(1), &Query::last(9)).unwrap();
+        let found = logs
+            .find(&Owner::database(Place::Space(1)), &Query::last(9))
+            .unwrap();
         let numbers: BTreeSet<_> = found.entries().iter().map(Entry::request).collect();
         assert_eq!(numbers.len(), 3, "{numbers:?}");
         assert!(numbers.contains(&request));

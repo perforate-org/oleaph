@@ -32,6 +32,21 @@ const MOST_REQUEST: usize = 3 << 20;
 /// MiB of them.
 const REPLY_FUEL: u64 = 100_000;
 
+/// The fuel a message that an app of a space that shares the shard publishes
+/// counts for: every member tells it to every node. A height takes some three
+/// thousand of them, fewer than a node may have waiting for another, where one
+/// space's would push out those of others.
+const PUBLISHING_FUEL: u64 = 300_000;
+
+/// The fuel each whole KiB of one counts for besides: many times what a reply
+/// does, which every member tells only one.
+const PUBLISHED_FUEL: u64 = 1_000_000;
+
+/// The fuel an answer that a member got from the web for an app of a space that
+/// shares the shard counts for, besides what a reply as long does: the member
+/// asked a server, and every member checks its signature.
+const ANSWERING_FUEL: u64 = 500_000;
+
 /// The fuel that each KiB of a body put together for a space that shares the
 /// shard counts for: every member unpacks it, and compiles it beside the
 /// heights.
@@ -81,6 +96,19 @@ impl Burned {
     /// Counts a reply of `bytes` bytes.
     pub(super) fn reply(&mut self, area: Option<&Prefix>, bytes: usize) {
         self.burn(area, for_each_kib(bytes, REPLY_FUEL));
+    }
+
+    /// Counts a message of `bytes` bytes that an app of `area` published.
+    pub(super) fn publish(&mut self, area: &Prefix, bytes: usize) {
+        let fuel = for_each_kib(bytes, PUBLISHED_FUEL).saturating_add(PUBLISHING_FUEL);
+        self.burn(Some(area), fuel);
+    }
+
+    /// Counts an answer of `bytes` bytes that a member got from the web for an app
+    /// of `area`: it goes through the shard's blocks, as a reply does not.
+    pub(super) fn answer(&mut self, area: &Prefix, bytes: usize) {
+        let fuel = for_each_kib(bytes, REPLY_FUEL).saturating_add(ANSWERING_FUEL);
+        self.burn(Some(area), fuel);
     }
 
     /// Counts a body of `bytes` bytes put together: beside the heights, so
@@ -178,7 +206,8 @@ fn checked(install: Install) -> Result<Install, Disallowed> {
 ///
 /// Who writes to the space, its shard's record of it says, and what it may
 /// use, the shard's quota does. Its apps may reach nothing past their own keys
-/// yet, nor call out.
+/// yet; where they call out to is the space's to say, and only the places that
+/// all the world reaches.
 pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
     let install = checked(install)?;
     let most = Allowance::DEFAULT;
@@ -193,6 +222,7 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Config { .. }
         | Install::Pause { .. }
         | Install::Bodies(_)
+        | Install::Destinations(_)
         | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }

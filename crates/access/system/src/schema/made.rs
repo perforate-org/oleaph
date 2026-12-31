@@ -6,17 +6,20 @@ use std::collections::BTreeMap;
 
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
-    Filling as Given, Giving, Index as Indexed, IndexId, IndexPart, Key, Name, Need, Nulls, Orphan,
-    Phase, Rank, Reference, Rows, Separate, Sequence as Counter, Sorted, Table, Uuids,
+    Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction,
+    Domain as Confined, End, Filling as Given, Giving, Index as Indexed, IndexId, IndexPart, Key,
+    Name, Need, Nulls, Orphan, Phase, Rank, Reference, Rows, Separate, Sequence as Counter, Sorted,
+    Table, Uuids,
 };
 
 use super::column::{Column, Filling, Identity};
 use super::constraint::{Constraint, Named, Rule};
+use super::domain::Domain;
 use super::enumerated::{Enumerated, Labels};
 use super::index::{Along, Index, Role};
 use super::relation::{Relation, Shape};
 use super::sequence::{Sequence, Tie};
+use super::typed::{Domained, Typed};
 use crate::home::{Placed, Searched};
 use crate::kind::Kind;
 use crate::object::{Oid, Sort};
@@ -55,6 +58,74 @@ impl<'c> Ground<'c> {
     /// What the catalog calls `name`, but for its schema.
     fn own(&self, name: &Name) -> String {
         self.placed(name).name().to_owned()
+    }
+
+    /// The domain that the catalog calls `name`, and those that it is one of, each one of
+    /// the next.
+    fn chain(&self, name: Option<&'c Name>) -> Vec<Domained> {
+        let of = |called: &Name| {
+            let mut domains = self.catalog.confined();
+            domains.find(|(own, _)| *own == called)
+        };
+        let chain = std::iter::successors(name.and_then(of), |(_, domain)| of(domain.over()?));
+        let chain = chain.filter_map(|(called, domain)| {
+            let typed = self.typed(called, domain)?;
+            Some(Domained::new(typed, domain.need()))
+        });
+        chain.collect()
+    }
+
+    /// What `domain` is called, which the catalog calls `name`; `None` when there have been
+    /// too many changes to tell it from others.
+    fn typed(&self, name: &Name, domain: &Confined) -> Option<Typed> {
+        let placed = self.placed(name);
+        let spoken = self.searched.spoken(&placed);
+        Some(Typed::new(Oid::since(domain.since())?, placed, spoken))
+    }
+}
+
+/// The domains that the catalog of `ground` declares, and what their values keep to.
+pub(super) fn confined(ground: Ground<'_>) -> (Vec<Domain>, Vec<Constraint>) {
+    let domains = ground.catalog.confined().filter_map(|(name, declared)| {
+        let kind = Kind::of(declared.kind());
+        let value = Column::new(0, String::new(), kind)
+            .labelled(Labels::of(declared.kind(), ground.types))
+            .confined(ground.chain(declared.over()))
+            .needed(declared.need());
+        let says = declared.filling().and_then(|given| match given {
+            Given::Written(expression, written) => {
+                value.said(expression, &ground.searched.expressed(written))
+            }
+            Given::Uuid(uuids) => Some(drawn(uuids).to_owned()),
+            Given::Number(_) | Given::Next(_) | Given::Computed(_) => None,
+        });
+        let filling = says.map(|says| Filling::Default(Oid::NONE, says));
+        let typed = ground.typed(name, declared)?;
+        Some((Domain::new(name, typed, value.filled(filling)), declared))
+    });
+    let domains: Vec<_> = domains.collect();
+    let checks = domains.iter().flat_map(|(domain, declared)| {
+        let checks = declared.checks().iter();
+        checks.map(move |check| (domain.typed(), check))
+    });
+    let checks = checks.enumerate().filter_map(|(nth, (typed, check))| {
+        let known = (Oid::of_rule(nth)?, check.name().as_str().to_owned());
+        let of = (typed.oid(), typed.placed().clone());
+        let written = ground.searched.expressed(check.written());
+        Some(Constraint::confining(known, of, written))
+    });
+    let checks = checks.collect();
+    (
+        domains.into_iter().map(|(domain, _)| domain).collect(),
+        checks,
+    )
+}
+
+/// What a statement says that has each row draw one of `uuids`.
+const fn drawn(uuids: Uuids) -> &'static str {
+    match uuids {
+        Uuids::Random => "gen_random_uuid()",
+        Uuids::Timely => "uuidv7()",
     }
 }
 
@@ -204,7 +275,8 @@ impl<'c> Source<'c> {
             let column = Column::new(number, source.property(declared), kind);
             let labels = Labels::of(declared.kind(), source.ground.types);
             let column = column.labelled(labels).needed(declared.need());
-            let filling = declared.filling();
+            let column = column.confined(source.ground.chain(declared.domain()));
+            let filling = declared.own_filling();
             let filling = filling.and_then(|given| source.filling((nth, declared), given, &column));
             Some((column.filled(filling), declared))
         })
@@ -231,8 +303,7 @@ impl<'c> Source<'c> {
                 return Some(Filling::Identity(identity, sequence.steps()));
             }
             Given::Next(sequence) => return self.counted(nth, sequence),
-            Given::Uuid(Uuids::Random) => "gen_random_uuid()".to_owned(),
-            Given::Uuid(Uuids::Timely) => "uuidv7()".to_owned(),
+            Given::Uuid(uuids) => drawn(uuids).to_owned(),
             Given::Computed(clause) => {
                 let says = self.ground.searched.expressed(clause.written());
                 return Some(Filling::Computed(
@@ -323,7 +394,7 @@ impl<'c> Source<'c> {
         let known = (Oid::of_index(id)?, self.ground.placed(index.name()));
         let only = index.among(|only| self.ground.searched.expressed(only.written()));
         let index = Index::new(self.known()?, (columns, beside, only), role, index.clone());
-        Some(Relation::new(known, own, Shape::Index(index)))
+        Some(Relation::new(known, own, Shape::Index(Box::new(index))))
     }
 
     /// What an index goes by that goes by `sorted`.
@@ -359,7 +430,7 @@ impl<'c> Source<'c> {
     fn sequences(&self) -> impl Iterator<Item = Relation> {
         let columns = self.declared().enumerate();
         columns.filter_map(|(nth, (column, declared))| {
-            let tie = match declared.filling()? {
+            let tie = match declared.own_filling()? {
                 Given::Number(Giving::Free) => Tie::Loose,
                 Given::Number(Giving::Refused | Giving::Identity) => Tie::Fast,
                 Given::Written(..) | Given::Uuid(_) | Given::Next(_) | Given::Computed(_) => {

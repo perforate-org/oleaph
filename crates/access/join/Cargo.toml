@@ -22,11 +22,15 @@ oleaph-net = { workspace = true, features = ["bft"] }
 oleaph-shard.workspace = true
 oleaph-wal.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
+oleaph-raft.workspace = true
 oleaph-storage.workspace = true
+proptest.workspace = true
 tempfile.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

@@ -5,6 +5,7 @@
 //! the space, or by that transaction. What it reads of the other side is asked there first
 //! and given to it as parameters, which it reads as a view.
 
+mod domain;
 mod looked;
 mod nowhere;
 mod shown;
@@ -19,6 +20,7 @@ use oleaph_gql::{Answer, Explained, Parsed, Rows, Sequence, Shape};
 use oleaph_query::{Catalog, Name, Queries, Saved, TEMPORARY, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 
+pub(super) use self::domain::Domain;
 pub(super) use self::looked::{Looked, Named, Side};
 use self::nowhere::Nowhere;
 pub(super) use self::shown::Shown;
@@ -247,6 +249,41 @@ impl Temporary {
         for (before, label) in befores {
             let added = format!("ADD VALUE IF NOT EXISTS '{label}' AFTER '{before}'");
             let _added = held.say(format!("ALTER TYPE {name} {added}")).await?;
+        }
+        Ok(())
+    }
+
+    /// Has the domains be there that `told` tells of, as [`Domain::told`] has them where it
+    /// is asked with the parameters `plain`.
+    pub(super) async fn confine(
+        &mut self,
+        told: &Answer,
+        plain: &BTreeMap<String, Value>,
+    ) -> Result<(), Refusal> {
+        let Some(held) = &mut self.held else {
+            return Ok(());
+        };
+        let domains = told.rows().iter().filter_map(|row| match row.last() {
+            Some(Value::Text(says)) => Some((Domain::of(row)?, says)),
+            _ => None,
+        });
+        let domains: Vec<_> = domains.collect();
+        let mut gone = Vec::new();
+        let mut new = Vec::new();
+        for (domain, says) in domains {
+            let there = held.tables.ask(domain.told(), plain).await?;
+            let own = there.rows().last();
+            let is_same = own.is_some_and(|own| own.last() == Some(&Value::Text(says.clone())));
+            // One of another that is made anew is as well.
+            if is_same && gone.is_empty() {
+                continue;
+            }
+            gone.extend(own.map(|_| domain.dropped()));
+            new.extend([domain.housed(), domain.made(says)]);
+        }
+        // What is one of another comes after it, and goes before.
+        for words in gone.into_iter().rev().chain(new) {
+            let _done = held.say(words).await?;
         }
         Ok(())
     }

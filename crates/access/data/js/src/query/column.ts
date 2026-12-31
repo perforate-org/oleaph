@@ -6,6 +6,7 @@
 
 import { DecodeError } from "../decode-error.ts";
 import type { NodeId } from "../node.ts";
+import { checked, type StandardSchema } from "../schema.ts";
 import * as data from "../type.ts";
 import { Decimal } from "./decimal.ts";
 import { isNamed, isTemporal, nameOf, type Named } from "./named.ts";
@@ -132,12 +133,12 @@ export const cidr: ColumnType<Cidr> = type("a network", (value) =>
 );
 
 /**
- * What a program knows to be a `T`, as `JSON.parse` would give it: a part of a
- * JSON document, or the whole of one. It is not checked.
+ * A JSON document or a part of one, as `JSON.parse` would give it, which
+ * `schema` checks, as in {@link data.json}.
  */
-export const json = <T>(): data.ValueType<T> & ColumnType<T> => ({
-  ...data.json<T>(),
-  read: (value) => value as T,
+export const json = <T>(schema?: StandardSchema<T>): data.ValueType<T> & ColumnType<T> => ({
+  ...data.json(schema),
+  read: (value) => (schema ? checked(schema, value) : (value as T)),
 });
 
 /** `value` as the type that goes by `name`, if it is of that one. */

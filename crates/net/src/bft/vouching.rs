@@ -9,10 +9,13 @@
 //! later one was handed out is gone.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
 
+use oleaph_client::Occupants;
+use oleaph_codec::Reader;
 use oleaph_consensus::{NodeId, Tolerance};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::Digest;
+use oleaph_storage::{Digest, Prefix};
 use parking_lot::Mutex;
 
 /// Where a message comes among those the apps of one shard publish: the
@@ -22,9 +25,11 @@ type Order = (u64, u32);
 /// A message the apps of a BFT shard published, by the shard and by where
 /// it comes among them: every member of the shard's committee names it
 /// alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     shard: ShardId,
+    /// The part of the shard that is the app's space's, if many share it.
+    area: Option<Prefix>,
     order: Order,
 }
 
@@ -34,38 +39,49 @@ impl Notice {
     pub const fn new(shard: ShardId, (height, place): (u64, u32)) -> Self {
         Self {
             shard,
+            area: None,
             order: (height, place),
         }
     }
 
-    /// The notice before `channel`, as members name the channel to other
-    /// nodes: the shard and the height, eight bytes each, and the place,
-    /// four, little-endian.
+    /// The same, by an app of the space that has `area` of the shard, if it
+    /// is not all one space's.
     #[must_use]
-    pub fn on(self, channel: &[u8]) -> Vec<u8> {
+    pub fn within(self, area: Option<Prefix>) -> Self {
+        Self { area, ..self }
+    }
+
+    /// The notice before `channel`, as members name the channel to other
+    /// nodes: the shard and the height, eight bytes each, the place, four,
+    /// little-endian, and the part of the shard, as [`Prefix::put`].
+    ///
+    /// # Errors
+    ///
+    /// When the part's prefix is longer than a `u32` counts.
+    pub fn on(&self, channel: &[u8]) -> io::Result<Vec<u8>> {
         let (height, place) = self.order;
         let mut noticed = self.shard.get().to_le_bytes().to_vec();
         noticed.extend_from_slice(&height.to_le_bytes());
         noticed.extend_from_slice(&place.to_le_bytes());
+        Prefix::put(self.area.as_ref(), &mut noticed)?;
         noticed.extend_from_slice(channel);
-        noticed
+        Ok(noticed)
     }
 
     /// The notice and the channel that `noticed` holds, if it is whole.
     #[must_use]
     pub fn split(noticed: &[u8]) -> Option<(Self, &[u8])> {
-        let (shard, rest) = noticed.split_first_chunk::<8>()?;
-        let (height, rest) = rest.split_first_chunk::<8>()?;
-        let (place, channel) = rest.split_first_chunk::<4>()?;
-        let order = (u64::from_le_bytes(*height), u32::from_le_bytes(*place));
-        let shard = ShardId::new(u64::from_le_bytes(*shard));
-        Some((Self::new(shard, order), channel))
+        let mut reader = Reader::new(noticed);
+        let shard = ShardId::new(reader.read().ok()?);
+        let order = (reader.read().ok()?, reader.read().ok()?);
+        let area = Prefix::read(&mut reader).ok()?;
+        Some((Self::new(shard, order).within(area), reader.rest()))
     }
 }
 
 /// The committees a node believes keep the shards it serves apps of: each
-/// shard's space, and its members.
-pub type Believed = BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)>;
+/// shard's spaces, by the ids the node knows them by, and its members.
+pub type Believed = BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)>;
 
 /// What to do with a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +90,9 @@ pub type Believed = BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)>;
     reason = "a message is handed to those who listen, or it is not"
 )]
 pub enum Verdict {
-    /// Hand it to those who listen, now.
-    Hand,
+    /// Hand it to those who listen on the channel of the app of this space,
+    /// now.
+    Hand(SpaceId),
     /// Keep it from them: too few members told it yet, or it was handed
     /// out, or it came too late.
     Keep,
@@ -155,8 +172,9 @@ impl Told {
 
 impl Telling {
     /// Whether the message at `order` may still be handed out: which it
-    /// then is, and what comes no later is not any more.
-    fn hand(&mut self, order: Order) -> Verdict {
+    /// then is, to `space`'s if this node knows whose it is, and what comes
+    /// no later is not any more.
+    fn hand(&mut self, order: Order, space: Option<SpaceId>) -> Verdict {
         if self.handed.is_some_and(|handed| handed >= order) {
             return Verdict::Keep;
         }
@@ -164,7 +182,7 @@ impl Telling {
         for told in self.members.values_mut() {
             told.forget(order);
         }
-        Verdict::Hand
+        space.map_or(Verdict::Keep, Verdict::Hand)
     }
 }
 
@@ -200,30 +218,37 @@ impl Vouching {
     }
 
     /// What to do with the message `notice` names, which this node's own
-    /// replica of the shard tells.
+    /// replica of the shard tells: an app of `space` published it, whose
+    /// shard it is, or one of the space that has the notice's part of it.
     #[must_use]
-    pub fn own(&self, notice: Notice) -> Verdict {
+    pub fn own(&self, notice: &Notice, space: SpaceId) -> Verdict {
         let heard = &mut *self.0.lock();
+        let space = match notice.area {
+            None => Some(space),
+            Some(_) => heard.whose(notice, space),
+        };
         let telling = heard.shards.entry(notice.shard).or_default();
-        telling.hand(notice.order)
+        telling.hand(notice.order, space)
     }
 
     /// What to do with the message `notice` names, which `from` tells: an
-    /// app of `space` published `message` on `channel`.
+    /// app of `space`, whose shard it is, or of the space that has the
+    /// notice's part of it, published `message` on `channel`.
     #[must_use]
     pub fn heard(
         &self,
         from: NodeId,
-        notice: Notice,
+        notice: &Notice,
         (space, channel, message): (SpaceId, &[u8], &[u8]),
     ) -> Verdict {
         let heard = &mut *self.0.lock();
+        let Some(whose) = heard.whose(notice, space) else {
+            return Verdict::Keep;
+        };
         let members = match heard.believed.get(&notice.shard) {
-            Some((of, members)) if *of == space && members.contains(&from) => members,
+            Some((_, members)) if members.contains(&from) => members,
             Some(_) | None => {
-                if heard.knows(space) {
-                    heard.doubted = Doubted::Yes;
-                }
+                heard.doubted = Doubted::Yes;
                 return Verdict::Keep;
             }
         };
@@ -231,7 +256,7 @@ impl Vouching {
         if telling.handed.is_some_and(|handed| handed >= notice.order) {
             return Verdict::Keep;
         }
-        let said = said(channel, message);
+        let said = said(whose, channel, message);
         let told = telling.members.entry(from).or_default();
         if !told.take(notice.order, said) {
             return Verdict::Keep;
@@ -242,7 +267,7 @@ impl Vouching {
             .count();
         let faults = Tolerance::of(members.len()).map(Tolerance::faults);
         if faults.is_some_and(|faults| alike > faults) {
-            telling.hand(notice.order)
+            telling.hand(notice.order, Some(whose))
         } else {
             Verdict::Keep
         }
@@ -251,30 +276,54 @@ impl Vouching {
 
 impl Heard {
     fn knows(&self, space: SpaceId) -> bool {
-        self.believed.values().any(|(of, _)| *of == space)
+        self.occupants().any(|of| of.of(None) == Some(space))
+    }
+
+    /// The space, by the id this node knows it by, whose app published what
+    /// `notice` names: `space`, or the one that has the notice's part of the
+    /// shard. `None` when it is not known there. One that is known on another
+    /// shard may have moved since, or its shard split.
+    fn whose(&mut self, notice: &Notice, space: SpaceId) -> Option<SpaceId> {
+        let area = notice.area.as_ref();
+        let found = |of: &Occupants| of.of(area).filter(|of| area.is_some() || *of == space);
+        let there = self.believed.get(&notice.shard);
+        let there = there.and_then(|(occupants, _)| found(occupants));
+        if there.is_none() && self.occupants().any(|of| found(of).is_some()) {
+            self.doubted = Doubted::Yes;
+        }
+        there
+    }
+
+    fn occupants(&self) -> impl Iterator<Item = &Occupants> {
+        self.believed.values().map(|(occupants, _)| occupants)
     }
 }
 
-/// What names `message` on `channel`.
-fn said(channel: &[u8], message: &[u8]) -> Digest {
-    let parts = [Digest::component(channel), Digest::component(message)];
-    let bytes = parts.iter().flat_map(Digest::bytes).copied();
-    Digest::component(&bytes.collect::<Vec<u8>>())
+/// What names `message` on `channel` of an app of `space`.
+fn said(space: SpaceId, channel: &[u8], message: &[u8]) -> Digest {
+    let mut said = space.get().to_le_bytes().to_vec();
+    for part in [channel, message] {
+        said.extend_from_slice(Digest::component(part).bytes());
+    }
+    Digest::component(&said)
 }
 
 #[cfg(test)]
 mod tests {
+    use oleaph_client::Occupants;
     use oleaph_consensus::NodeId;
     use oleaph_shard::{ShardId, SpaceId};
+    use oleaph_storage::Prefix;
 
     use super::{Believed, Notice, Told, Verdict, Vouching};
 
     const OURS: SpaceId = SpaceId::new(7);
     const SHARD: ShardId = ShardId::new(40);
+    const HAND: Verdict = Verdict::Hand(OURS);
 
     fn committee(members: &[u64]) -> Believed {
         let members = members.iter().map(|id| NodeId::new(*id)).collect();
-        [(SHARD, (OURS, members))].into()
+        [(SHARD, (Occupants::whole(OURS), members))].into()
     }
 
     fn believing(members: &[u64]) -> Vouching {
@@ -287,16 +336,24 @@ mod tests {
     /// tells it.
     fn told(vouching: &Vouching, from: u64, height: u64, message: &[u8]) -> Verdict {
         let notice = Notice::new(SHARD, (height, 0));
-        vouching.heard(NodeId::new(from), notice, (OURS, b"room", message))
+        vouching.heard(NodeId::new(from), &notice, (OURS, b"room", message))
     }
 
     #[test]
     fn a_notice_reads_back_only_whole() {
-        let notice = Notice::new(SHARD, (3, 2));
-        let noticed = notice.on(b"room");
-        assert_eq!(Notice::split(&noticed), Some((notice, &b"room"[..])));
-        assert_eq!(Notice::split(&notice.on(b"")), Some((notice, &b""[..])));
-        assert_eq!(Notice::split(&noticed[..19]), None);
+        let whole = Notice::new(SHARD, (3, 2));
+        let part = whole.clone().within(Some(Prefix::new("a/")));
+        for (notice, size) in [(whole, 21), (part, 27)] {
+            let noticed = notice.on(b"room").unwrap();
+            assert_eq!(
+                Notice::split(&noticed),
+                Some((notice.clone(), &b"room"[..]))
+            );
+            let bare = notice.on(b"").unwrap();
+            assert_eq!(bare.len(), size);
+            assert_eq!(Notice::split(&bare), Some((notice, &b""[..])));
+            assert_eq!(Notice::split(&noticed[..size - 1]), None);
+        }
     }
 
     #[test]
@@ -305,16 +362,16 @@ mod tests {
         assert_eq!(told(&vouching, 1, 1, b"hi"), Verdict::Keep);
         assert_eq!(told(&vouching, 1, 1, b"hi"), Verdict::Keep, "again");
         assert_eq!(told(&vouching, 2, 1, b"ho"), Verdict::Keep, "another");
-        assert_eq!(told(&vouching, 3, 1, b"hi"), Verdict::Hand);
+        assert_eq!(told(&vouching, 3, 1, b"hi"), HAND);
         assert_eq!(told(&vouching, 4, 1, b"hi"), Verdict::Keep, "once");
         assert_eq!(told(&vouching, 4, 2, b"hi"), Verdict::Keep);
-        assert_eq!(told(&vouching, 1, 2, b"hi"), Verdict::Hand, "the next");
+        assert_eq!(told(&vouching, 1, 2, b"hi"), HAND, "the next");
     }
 
     #[test]
     fn a_member_s_messages_are_forgotten_up_to_the_one_handed_out() {
         let mut told = Told::default();
-        let digest = super::said(b"room", b"hi");
+        let digest = super::said(OURS, b"room", b"hi");
         for height in 1..=3 {
             assert!(told.take((height, 0), digest));
         }
@@ -328,11 +385,11 @@ mod tests {
         let vouching = believing(&[1, 2, 3, 4]);
         let notice = Notice::new(SHARD, (1, 0));
         let heard = |from: u64, channel: &[u8], message: &[u8]| {
-            vouching.heard(NodeId::new(from), notice, (OURS, channel, message))
+            vouching.heard(NodeId::new(from), &notice, (OURS, channel, message))
         };
         assert_eq!(heard(1, b"room", b"hi"), Verdict::Keep);
         assert_eq!(heard(2, b"roomh", b"i"), Verdict::Keep);
-        assert_eq!(heard(3, b"room", b"hi"), Verdict::Hand);
+        assert_eq!(heard(3, b"room", b"hi"), HAND);
     }
 
     #[test]
@@ -340,12 +397,12 @@ mod tests {
         let vouching = believing(&[1, 2, 3, 4]);
         assert_eq!(told(&vouching, 1, 1, b"first"), Verdict::Keep);
         assert_eq!(told(&vouching, 1, 2, b"second"), Verdict::Keep);
-        assert_eq!(told(&vouching, 2, 2, b"second"), Verdict::Hand);
+        assert_eq!(told(&vouching, 2, 2, b"second"), HAND);
         assert_eq!(told(&vouching, 3, 1, b"first"), Verdict::Keep);
         let notice = |place| Notice::new(SHARD, (2, place));
-        assert_eq!(vouching.own(notice(0)), Verdict::Keep, "handed out");
-        assert_eq!(vouching.own(notice(1)), Verdict::Hand);
-        assert_eq!(vouching.own(notice(1)), Verdict::Keep, "once");
+        assert_eq!(vouching.own(&notice(0), OURS), Verdict::Keep, "handed out");
+        assert_eq!(vouching.own(&notice(1), OURS), HAND);
+        assert_eq!(vouching.own(&notice(1), OURS), Verdict::Keep, "once");
         assert_eq!(told(&vouching, 4, 2, b"second"), Verdict::Keep);
     }
 
@@ -358,17 +415,17 @@ mod tests {
         assert!(!vouching.knows(theirs));
         let notice = Notice::new(SHARD, (1, 0));
         let one = NodeId::new(1);
-        let of_theirs = vouching.heard(one, notice, (theirs, b"room", b"hi"));
+        let of_theirs = vouching.heard(one, &notice, (theirs, b"room", b"hi"));
         assert_eq!(of_theirs, Verdict::Keep);
         assert!(!vouching.doubted(), "a space it does not know");
         assert_eq!(told(&vouching, 2, 1, b"hi"), Verdict::Keep);
         assert!(vouching.doubted(), "node 2 may be a member by now");
         assert!(!vouching.doubted(), "told");
         let split = Notice::new(ShardId::new(41), (1, 0));
-        let of_split = vouching.heard(one, split, (OURS, b"room", b"hi"));
+        let of_split = vouching.heard(one, &split, (OURS, b"room", b"hi"));
         assert_eq!(of_split, Verdict::Keep);
         assert!(vouching.doubted(), "the shard may have split");
-        assert_eq!(told(&vouching, 1, 1, b"hi"), Verdict::Hand);
+        assert_eq!(told(&vouching, 1, 1, b"hi"), HAND);
     }
 
     #[test]
@@ -378,12 +435,12 @@ mod tests {
         vouching.believe(committee(&[2, 3, 4, 5]));
         assert_eq!(told(&vouching, 2, 1, b"hi"), Verdict::Keep);
         vouching.believe(committee(&[2, 3, 4, 5]));
-        assert_eq!(told(&vouching, 5, 1, b"hi"), Verdict::Hand, "2 counts");
+        assert_eq!(told(&vouching, 5, 1, b"hi"), HAND, "2 counts");
         vouching.believe(Believed::new());
         assert_eq!(told(&vouching, 2, 2, b"hi"), Verdict::Keep);
         vouching.believe(committee(&[2]));
         assert_eq!(told(&vouching, 2, 1, b"hi"), Verdict::Keep, "handed out");
-        assert_eq!(told(&vouching, 2, 2, b"hi"), Verdict::Hand);
+        assert_eq!(told(&vouching, 2, 2, b"hi"), HAND);
     }
 
     #[test]
@@ -393,11 +450,85 @@ mod tests {
         for height in 1..=most {
             assert_eq!(told(&vouching, 1, height, b"hi"), Verdict::Keep);
         }
-        assert_eq!(told(&vouching, 2, 1, b"hi"), Verdict::Hand, "all kept");
+        assert_eq!(told(&vouching, 2, 1, b"hi"), HAND, "all kept");
         for height in most + 1..=most + 2 {
             assert_eq!(told(&vouching, 1, height, b"hi"), Verdict::Keep);
         }
         assert_eq!(told(&vouching, 2, 2, b"hi"), Verdict::Keep, "forgotten");
-        assert_eq!(told(&vouching, 2, 3, b"hi"), Verdict::Hand);
+        assert_eq!(told(&vouching, 2, 3, b"hi"), HAND);
+    }
+
+    /// What becomes of `message` of the `nth` height, by an app of the space
+    /// that has `area` of `shard`, once `from` tells it.
+    fn told_of(
+        vouching: &Vouching,
+        (from, height): (u64, u64),
+        (shard, area): (ShardId, &str),
+    ) -> Verdict {
+        let notice = Notice::new(shard, (height, 0)).within(Some(Prefix::new(area)));
+        vouching.heard(NodeId::new(from), &notice, (OURS, b"room", b"hi"))
+    }
+
+    /// A node that knows the space of `area` of `shard` as the first of its
+    /// own ids, and another space as the second.
+    fn sharing(vouching: &Vouching, (shard, area): (ShardId, &str)) {
+        let members: std::collections::BTreeSet<_> = (1..=4).map(NodeId::new).collect();
+        let [first, second] = [0, 1].map(|nth| SpaceId::private(nth).unwrap());
+        let here = Occupants::default().and(Some(Prefix::new(area)), first);
+        let there = Occupants::whole(SpaceId::new(3)).and(Some(Prefix::new("b/")), second);
+        let believed = [
+            (shard, (here, members.clone())),
+            (ShardId::new(50), (there, members)),
+        ];
+        vouching.believe(believed.into());
+    }
+
+    #[test]
+    fn a_space_that_shares_a_shard_is_told_by_its_part_of_it() {
+        let vouching = Vouching::default();
+        sharing(&vouching, (SHARD, "a/"));
+        let ours = Verdict::Hand(SpaceId::private(0).unwrap());
+        let theirs = Verdict::Hand(SpaceId::private(1).unwrap());
+        let other = ShardId::new(50);
+        assert_eq!(told_of(&vouching, (1, 1), (SHARD, "a/")), Verdict::Keep);
+        assert_eq!(told_of(&vouching, (2, 1), (SHARD, "c/")), Verdict::Keep);
+        assert!(!vouching.doubted(), "one that this node knows nowhere");
+        assert_eq!(told_of(&vouching, (2, 1), (SHARD, "a/")), ours);
+        assert_eq!(told_of(&vouching, (1, 1), (other, "b/")), Verdict::Keep);
+        assert_eq!(told_of(&vouching, (2, 1), (other, "b/")), theirs);
+        assert_eq!(told(&vouching, 1, 2, b"hi"), Verdict::Keep, "no space's");
+        assert!(vouching.knows(SpaceId::new(3)), "whose shard it is");
+        assert!(!vouching.knows(SpaceId::private(1).unwrap()));
+    }
+
+    #[test]
+    fn a_space_that_moved_is_believed_on_its_new_shard_once_found_there() {
+        let vouching = Vouching::default();
+        sharing(&vouching, (SHARD, "a/"));
+        let next = ShardId::new(41);
+        assert_eq!(told_of(&vouching, (1, 1), (next, "a/")), Verdict::Keep);
+        assert!(vouching.doubted(), "it may have moved there");
+        sharing(&vouching, (next, "a/"));
+        assert_eq!(told_of(&vouching, (1, 2), (next, "a/")), Verdict::Keep);
+        let ours = Verdict::Hand(SpaceId::private(0).unwrap());
+        assert_eq!(told_of(&vouching, (2, 2), (next, "a/")), ours);
+        assert_eq!(told_of(&vouching, (1, 3), (SHARD, "a/")), Verdict::Keep);
+        assert!(vouching.doubted());
+    }
+
+    #[test]
+    fn a_member_hands_out_itself_what_a_space_it_knows_published() {
+        let vouching = Vouching::default();
+        sharing(&vouching, (SHARD, "a/"));
+        let own = |height, area: &str| {
+            let notice = Notice::new(SHARD, (height, 0)).within(Some(Prefix::new(area)));
+            vouching.own(&notice, OURS)
+        };
+        let ours = Verdict::Hand(SpaceId::private(0).unwrap());
+        assert_eq!(own(1, "c/"), Verdict::Keep, "one it does not know");
+        assert_eq!(own(2, "a/"), ours);
+        assert_eq!(own(2, "a/"), Verdict::Keep, "once");
+        assert_eq!(told_of(&vouching, (1, 2), (SHARD, "a/")), Verdict::Keep);
+        assert_eq!(told_of(&vouching, (2, 2), (SHARD, "a/")), Verdict::Keep);
     }
 }

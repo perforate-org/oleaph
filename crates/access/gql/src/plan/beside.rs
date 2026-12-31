@@ -29,6 +29,7 @@ use leaph_gql::ast::CmpOp;
 use super::early::mentions;
 use super::expr::reads;
 use super::expr::{Expr, Function};
+use super::looking::Alike;
 use super::ranked::first_of;
 use super::{Around, Beside, Hop, Landing, Reach, Repeats, Slot, Step, Unmatched};
 
@@ -118,7 +119,10 @@ impl Pass {
             } else {
                 step.holds(&mut held);
             }
-            if !matches!(step, Step::Filter(_) | Step::Let(..) | Step::Seek(..)) {
+            if !matches!(
+                step,
+                Step::Filter(_) | Step::Let(..) | Step::Seek(_, Alike::This(_))
+            ) {
                 rows = Began::Many;
             }
             out.push(step);
