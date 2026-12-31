@@ -28,6 +28,7 @@ oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-crypto.workspace = true
 oleaph-data.workspace = true
 oleaph-pages.workspace = true
+oleaph-turns.workspace = true
 parking_lot.workspace = true
 sha1_smol.workspace = true
 sha2.workspace = true

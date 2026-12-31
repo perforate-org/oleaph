@@ -3086,6 +3086,7 @@ dependencies = [
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
+ "oleaph-turns",
  "thiserror",
  "tokio",
 ]
@@ -3120,6 +3121,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "parking_lot",
@@ -3195,6 +3197,7 @@ dependencies = [
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "proptest",
@@ -3246,6 +3249,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "proptest",
  "thiserror",
  "verus_builtin_macros",
@@ -3558,6 +3562,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "serde",
@@ -3839,6 +3844,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "openraft-rt-tokio",
@@ -3919,6 +3925,7 @@ dependencies = [
  "oleaph-statements",
  "oleaph-storage",
  "oleaph-tls",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
@@ -4156,6 +4163,7 @@ dependencies = [
  "oleaph-metrics",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "openraft-rt",
@@ -4360,6 +4368,7 @@ dependencies = [
  "oleaph-pages",
  "oleaph-rates",
  "oleaph-tree",
+ "oleaph-turns",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4411,6 +4420,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-turns"
+version = "0.0.1"
+dependencies = [
+ "oleaph-shares",
+ "parking_lot",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-vault"
 version = "0.0.1"
 dependencies = [
@@ -4454,6 +4472,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "rand 0.10.4",
  "rayon",
  "serde_json",

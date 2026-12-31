@@ -19,6 +19,7 @@ cd "$(dirname "$0")/.."
 
 base="$(git merge-base "${1:-origin/main}" HEAD)"
 head="$(git rev-parse HEAD)"
+.github/authors.sh "$base" "$head"
 clone="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")"
 own="${XDG_CACHE_HOME:-$HOME/.cache}/oleaph/before-push$clone"
 tree="$own/tree"

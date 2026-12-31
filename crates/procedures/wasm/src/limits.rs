@@ -4,6 +4,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use oleaph_storage::Heap;
+use oleaph_turns::{Gate, Room};
 use wasmtime::{Config, Enabled, InstanceAllocationStrategy, PoolingAllocationConfig};
 
 /// How many calls may run at once, and how much memory they may hold
@@ -68,7 +69,8 @@ impl Limits {
 
     /// What [`Limits::default`] gives a machine of `processors`.
     fn on(processors: usize) -> Self {
-        let calls = processors.max(LEAST_CALLS);
+        let calls = processors.saturating_mul(CALLS_FOR_TWO).div_ceil(2);
+        let calls = calls.max(LEAST_CALLS);
         let instances = u32::try_from(calls.max(LEAST_INSTANCES)).unwrap_or(u32::MAX);
         Self::new(
             calls.saturating_mul(Heap::DEFAULT.bytes()),
@@ -80,13 +82,11 @@ impl Limits {
     /// quarters, so that a shard, which applies nothing while it waits for a
     /// call, finds room at once, even for one of [`Heap::MOST`] in the memory
     /// of [`Limits::default`].
-    pub(crate) fn for_callers(self) -> Self {
-        let instances = self.instances.get();
-        let rest = instances.saturating_sub(instances.div_ceil(4));
-        Self {
-            memory: self.memory.saturating_sub(self.memory.div_ceil(4)),
-            instances: NonZeroU32::new(rest).unwrap_or(NonZeroU32::MIN),
-        }
+    pub(crate) fn for_callers(self) -> Gate {
+        let instances = usize::try_from(self.instances.get()).unwrap_or(usize::MAX);
+        let rest = instances.saturating_sub(instances.div_ceil(4)).max(1);
+        let memory = self.memory.saturating_sub(self.memory.div_ceil(4));
+        Gate::new(Room::new(rest, memory))
     }
 
     /// The bytes the calls that run at once may hold together.
@@ -132,6 +132,11 @@ impl Limits {
     }
 }
 
+/// The calls of [`Heap::DEFAULT`] that run at once for every two processors.
+/// Of those, three quarters are for calls that only their callers wait for, and
+/// whoever has the most of these leaves two fifths to others: what is left for
+/// one alone still keeps all processors at work.
+const CALLS_FOR_TWO: usize = 5;
 /// The calls of [`Heap::DEFAULT`] that run at once on any machine.
 const LEAST_CALLS: usize = 16;
 /// The calls that run at once on any machine, however little each may hold.
@@ -151,8 +156,7 @@ const TABLES_PER_COMPONENT: u32 = 4;
 impl Default for Limits {
     /// 64 calls at once, in 2 GiB of memory: sixteen that may each hold
     /// [`Heap::DEFAULT`]. A call holds a processor for as long as it runs,
-    /// so a machine of more processors than that gives each such a call's
-    /// memory.
+    /// so a machine of more than six processors runs more: five for every two.
     fn default() -> Self {
         let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         Self::on(processors)
@@ -210,8 +214,10 @@ mod tests {
             (limits.memory(), limits.instances().get())
         };
         assert_eq!(on(4), (2 << 30, 64), "2 GiB");
-        assert_eq!(on(16), (2 << 30, 64), "as many as fit it");
-        assert_eq!(on(96), (12 << 30, 96), "128 MiB each");
+        assert_eq!(on(6), (2 << 30, 64), "as many as fit it");
+        assert_eq!(on(7), (18 << 27, 64), "128 MiB each");
+        assert_eq!(on(16), (5 << 30, 64));
+        assert_eq!(on(96), (30 << 30, 240));
     }
 
     #[test]

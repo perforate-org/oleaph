@@ -10,6 +10,7 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Format, Formats};
 use oleaph_logs::{Entry, Lines, Outcome, RequestId};
 use oleaph_rates::Rules;
+use oleaph_turns::Whose;
 
 use self::keeping::given_by;
 use crate::across::Deadline;
@@ -54,8 +55,9 @@ pub enum Awaited {
     /// Its shard, which applies nothing meanwhile.
     ByShard,
     /// Its caller alone: it runs on a copy of the shard's state, or away from
-    /// its shards.
-    ByCaller,
+    /// its shards. Those who ask for more than runs at once take turns, by whose
+    /// it is.
+    ByCaller(Whose),
 }
 
 impl<'body> Body<'body> {
@@ -234,25 +236,25 @@ impl Kept {
         }
     }
 
-    /// The same, for a call that its caller alone waits for.
+    /// The same, for a call that is `whose`, and that its caller alone waits for.
     #[must_use]
-    pub fn aside(self) -> Self {
+    pub fn aside(self, whose: Whose) -> Self {
         Self {
-            awaited: Awaited::ByCaller,
+            awaited: Awaited::ByCaller(whose),
             ..self
         }
     }
 
-    /// The same, for a call of `access` that its caller alone waits for and
+    /// The same, for a call of `access` that is `whose`, that its caller alone waits for and
     /// that goes through no log when it only reads: it may then burn
     /// [`Allowance::read_fuel`].
     #[must_use]
-    pub fn answering(self, access: Access) -> Self {
+    pub fn answering(self, access: Access, whose: Whose) -> Self {
         let allowance = match access {
             Access::Read => self.allowance.of_read(),
             Access::Write => self.allowance,
         };
-        Self { allowance, ..self }.aside()
+        Self { allowance, ..self }.aside(whose)
     }
 
     /// The same, for a call that its caller alone waits for: one that only

@@ -16,6 +16,7 @@ use oleaph_doors::{Allowance, Budgets, Moment, Network, Pace, Spent};
 use oleaph_rates::{Each, Most, Rule, Rules};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{AppName, Deadline, Interpreted, Metered, Pauses};
+use oleaph_turns::Sender;
 use parking_lot::Mutex;
 
 use crate::answer::Answer;
@@ -160,13 +161,17 @@ impl Rates {
             .filter_map(|rule| Some((rule.clone(), whom(rule)?)))
             .collect();
         let (space, app) = wish.app;
-        Ok(Tab((!payers.is_empty()).then(|| {
+        let open = (!payers.is_empty()).then(|| {
             Arc::new(Open {
                 rates: Arc::clone(self),
                 app: (space, app.clone()),
                 payers,
             })
-        })))
+        });
+        Ok(Tab {
+            open,
+            ..Tab::of(wish.from)
+        })
     }
 
     /// Counts `wish` as each of the `limits` on it says, for `whom` it says.
@@ -192,10 +197,15 @@ impl Rates {
     }
 }
 
-/// Who pays for the fuel that answering a request burns, as limits of the app
-/// say: nobody, where it has none for fuel.
+/// Whom the calls that answer a request are put down to.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Tab(Option<Arc<Open>>);
+pub(crate) struct Tab {
+    /// Who pays for the fuel that they burn, as limits of the app say: nobody,
+    /// where it has none for fuel.
+    open: Option<Arc<Open>>,
+    /// Where it comes from, if that is known.
+    from: Option<Sender>,
+}
 
 #[derive(Debug)]
 struct Open {
@@ -205,10 +215,23 @@ struct Open {
 }
 
 impl Tab {
+    /// That of a request from `from`, for which nobody pays.
+    pub(crate) fn of(from: Option<Network>) -> Self {
+        Self {
+            open: None,
+            from: from.map(Sender::at),
+        }
+    }
+
+    /// Where the request comes from, if that is known.
+    pub(crate) const fn sender(&self) -> Option<Sender> {
+        self.from
+    }
+
     /// What `ran`, a call of the app, came to. What it burned is put on the
     /// tab.
     pub(crate) fn put(&self, ran: Metered) -> Interpreted {
-        if let Some(open) = &self.0 {
+        if let Some(open) = &self.open {
             let (now, burned) = (open.rates.began.elapsed(), ran.burned());
             open.rates.counted.lock().owe(open, burned, now);
         }
@@ -221,7 +244,7 @@ impl Tab {
     ///
     /// [`Refusal`], when they do not.
     pub(crate) fn left(&self) -> Result<(), Refusal> {
-        let Some(open) = &self.0 else {
+        let Some(open) = &self.open else {
             return Ok(());
         };
         let (space, app) = &open.app;
@@ -485,7 +508,8 @@ mod tests {
         let limits = Rules::read("5 60000 address /login\n1fuel 60000 address /a");
         let wish = wish(&app, Some(network(0)));
         let tab = rates.known(wish, (&limits, &limits), None).unwrap();
-        assert!(tab.0.is_none());
+        assert!(tab.open.is_none());
+        assert!(tab.sender().is_some(), "known all the same");
         burn(&tab, u64::MAX);
         assert!(tab.left().is_ok());
     }

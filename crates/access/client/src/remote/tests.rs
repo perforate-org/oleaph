@@ -1,4 +1,6 @@
 use oleaph_storage::Sure as _;
+use oleaph_turns::Sender;
+use oleaph_turns::Whose;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
@@ -184,6 +186,7 @@ impl Replicated for Fake {
 
     async fn read_apart<R: Send + 'static>(
         &self,
+        _whose: Whose,
         read: impl FnOnce(oleaph_shard::Reading<'_, oleaph_storage::Memory>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.leads()?;
@@ -1066,15 +1069,22 @@ fn replied(reply: Reply) -> String {
 
 #[test]
 fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
-    use oleaph_storage::Access;
+    use oleaph_storage::{Access, Awaited};
     let replica = Fake::whole(Route::Here);
     let runs = |access| script_call("runs", &[]).with_access(access);
     let kept = runs(Access::Read).with_body(b"runs".to_vec());
     let asked = |call| replied(ask(&replica, Call::Propose(Command::Call(call))));
     assert_eq!(asked(kept), "1000000000 ByShard", "through the log");
     let logged = applied(&replica);
-    assert_eq!(asked(runs(Access::Read)), "5000000000 ByCaller");
-    assert_eq!(asked(runs(Access::Write)), "1000000000 ByCaller", "a try");
+    let from = Some(Sender::new(7));
+    let sent = |access| asked(runs(access).sent_from(from));
+    let whose = Awaited::ByCaller(runs(Access::Read).sent_from(from).whose(0));
+    assert_eq!(sent(Access::Read), format!("5000000000 {whose:?}"));
+    assert_eq!(
+        sent(Access::Write),
+        format!("1000000000 {whose:?}"),
+        "a try"
+    );
     assert_eq!(applied(&replica), logged, "neither writes");
     let on_the_state = replica.read(|state| {
         let call = runs(Access::Read);
@@ -1151,7 +1161,8 @@ fn a_query_burns_what_a_call_that_only_reads_may() {
     let replica = with_app(Fake::whole(Route::Here), b"shop");
     let at = applied(&replica);
     let given = queried(&replica, at, NOW, ("given", &[]));
-    assert_eq!(replied(given), "5000000000 ByCaller");
+    let given = replied(given);
+    assert!(given.starts_with("5000000000 ByCaller"), "{given}");
 }
 
 /// `replica`, with the app installed, whose body is `body`.

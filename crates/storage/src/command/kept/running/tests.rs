@@ -5,6 +5,7 @@ use oleaph_codec::{Order, Reader};
 use oleaph_data::{Format, Formats, marked, unmarked};
 use oleaph_graph::{Change, Found, GraphRead, Vgp};
 use oleaph_logs::RequestId;
+use oleaph_turns::Whose;
 use proptest::prelude::*;
 
 use super::{
@@ -1151,9 +1152,20 @@ fn what_a_call_is_given_goes_by_its_access_and_by_who_waits_for_it() {
         String::from_utf8(reply).unwrap()
     };
     let by_shard = |kept, _| kept;
-    let by_caller = |kept: Kept, _| kept.aside();
+    let by_caller = |kept: Kept, _| kept.aside(Whose::of("shop"));
+    let answering = |kept: Kept, access| kept.answering(access, Whose::of("shop"));
     assert_eq!(given(Access::Read, by_shard), "1000000000 ByShard");
-    assert_eq!(given(Access::Read, by_caller), "1000000000 ByCaller");
-    assert_eq!(given(Access::Read, Kept::answering), "5000000000 ByCaller");
-    assert_eq!(given(Access::Write, Kept::answering), "1000000000 ByCaller");
+    let whose = format!("{:?}", super::Awaited::ByCaller(Whose::of("shop")));
+    assert_eq!(
+        given(Access::Read, by_caller),
+        format!("1000000000 {whose}")
+    );
+    assert_eq!(
+        given(Access::Read, answering),
+        format!("5000000000 {whose}")
+    );
+    assert_eq!(
+        given(Access::Write, answering),
+        format!("1000000000 {whose}")
+    );
 }
