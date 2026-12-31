@@ -675,6 +675,11 @@ A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the 
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
 stops, and none of its writes apply.
 
+The functions of an app call each other some 10,000 deep, or less far the more each of them holds.
+How deep they are is counted, not left to the stack of the machine, so a call goes as deep on every
+node, whatever its processor. One that goes too deep stops, as one out of fuel does. The counting
+burns about 11 of the fuel for each function that calls another.
+
 Reads that span shards have the fuel of writes. A `bft` shard burns at most 1 billion a height on
 calls that may write; the rest wait for the next height. There `fuel` goes up to 1 billion, and the
 body of a request up to 3 MiB.
