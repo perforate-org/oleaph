@@ -9,7 +9,7 @@ use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
-use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, labels};
+use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, apart, labels};
 use oleaph_query::{Path, Queries, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 use oleaph_system::Labelled;
@@ -475,7 +475,7 @@ impl Prepared {
             return Ok(silent);
         };
         // It takes what its query does, which may ask about the session by a view.
-        let query = Box::pin(Self::data(tables, derived.query(), told)).await?;
+        let query = apart(|| Self::data(tables, derived.query(), told)).await?;
         if let (Statement::Data(data), Some(of)) = (&mut silent.statement, query.about()) {
             data.asks = of.asks;
         }

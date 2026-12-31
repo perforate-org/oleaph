@@ -22,7 +22,7 @@ use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
 use oleaph_doors::Load;
-use oleaph_gql::{Answer, Asks, numbered};
+use oleaph_gql::{Answer, Asks, apart, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
@@ -141,7 +141,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         for group in groups(messages) {
             // What it waits for is of a type too deep for one of all groups.
             let done: Pin<Box<dyn Future<Output = After> + Send + '_>> =
-                Box::pin(self.group(group, replies));
+                apart(|| self.group(group, replies));
             if done.await == After::Close {
                 return After::Close;
             }
@@ -160,7 +160,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             _ => Company::Others,
         };
         for message in group {
-            if self.one(message, company, replies).await == After::Close {
+            if apart(|| self.one(message, company, replies)).await == After::Close {
                 return After::Close;
             }
             replies.flow().await;
@@ -177,23 +177,23 @@ impl<'a, S: Shards> Connection<'a, S> {
             return After::Close;
         }
         if let Some(arriving) = self.arriving.take() {
-            return Box::pin(self.arrive(arriving, message, replies)).await;
+            return apart(|| self.arrive(arriving, message, replies)).await;
         }
         match (self.heeds, message) {
             (_, Message::Sync) => {
                 self.heeds = Heeds::All;
-                Box::pin(self.settle(replies)).await;
+                apart(|| self.settle(replies)).await;
             }
             // Rows were on the way when it was told not to send them.
             (_, Message::CopyData(_) | Message::CopyDone | Message::CopyFail(_))
             | (Heeds::Sync, _)
             | (Heeds::All, Message::Flush) => {}
             (Heeds::All, Message::Query(text)) => {
-                let done = Box::pin(self.simple(&text, replies)).await;
+                let done = apart(|| self.simple(&text, replies)).await;
                 self.close(done, replies).await;
             }
             (Heeds::All, message) => {
-                let done = Box::pin(self.extended(message, company, replies)).await;
+                let done = apart(|| self.extended(message, company, replies)).await;
                 if let Err(refusal) = done {
                     self.refuse(&refusal, replies);
                     self.heeds = Heeds::Sync;
@@ -260,7 +260,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             Company::Alone
         };
         let statements = statements.into_iter().map(str::to_owned).collect();
-        self.each(statements, company, replies).await
+        apart(|| self.each(statements, company, replies)).await
     }
 
     /// Runs `statements`, which came in one text, up to one that has the
@@ -285,7 +285,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             }
             let with = (Formats::TEXT, self.load.another());
             let mut portal = Portal::new(Arc::new(prepared), values, with)?;
-            self.run(&mut portal, company, replies).await?;
+            apart(|| self.run(&mut portal, company, replies)).await?;
             let _rows = portal.announce(replies);
             portal.send(0, self.settings.zone(), replies).await?;
         }
@@ -332,7 +332,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let mut portal = self.take(&name)?;
                 if portal.is_vague() {
                     // What it finds says of which types its columns are.
-                    self.run(&mut portal, company, replies).await?;
+                    apart(|| self.run(&mut portal, company, replies)).await?;
                 }
                 portal.describe(replies);
                 let _none = self.portals.insert(name, portal);
@@ -347,7 +347,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                     let _then = self.copy(&copying, with, replies).await?;
                     return Ok(());
                 }
-                self.run(&mut portal, company, replies).await?;
+                apart(|| self.run(&mut portal, company, replies)).await?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
                 portal.send(limit, self.settings.zone(), replies).await?;
                 let _none = self.portals.insert(name, portal);
@@ -457,7 +457,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
         let run = async |asked: Asked<'_>| match asked {
-            Asked::Session(session) => Box::pin(self.session(session, company, replies)).await,
+            Asked::Session(session) => apart(|| self.session(session, company, replies)).await,
             Asked::Execute(kept, values) => {
                 let given = match values {
                     Some(values) => self.row(values, company, replies).await?,
@@ -465,22 +465,20 @@ impl<'a, S: Shards> Connection<'a, S> {
                 };
                 let parameters = numbered(kept.take(&given, self.settings.zone())?);
                 let data = kept.about().ok_or_else(unkept)?;
-                let answer = Box::pin(self.ask((data, &parameters), company, replies));
+                let answer = apart(|| self.ask((data, &parameters), company, replies));
                 let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
             Asked::Declare(cursor, of) => {
-                let kept = self.declare(cursor, of, company, replies);
-                Box::pin(kept).await?;
+                apart(|| self.declare(cursor, of, company, replies)).await?;
                 Ok(Outcome::said("DECLARE CURSOR"))
             }
             Asked::Explain(explaining, of) => {
-                let told = self.explain(explaining, of, company, replies);
-                let told = Box::pin(told).await?;
+                let told = apart(|| self.explain(explaining, of, company, replies)).await?;
                 Ok(Outcome::told("EXPLAIN", told))
             }
             Asked::Data(data, parameters) => {
-                let answer = Box::pin(self.ask((data, parameters), company, replies));
+                let answer = apart(|| self.ask((data, parameters), company, replies));
                 let answer = answer.await?;
                 Ok(Outcome::new(data.verb(), answer))
             }
@@ -551,7 +549,8 @@ impl<'a, S: Shards> Connection<'a, S> {
     ) -> Result<Vec<Value>, Refusal> {
         let prepared = self.block.prepare((query, Path::default()), &[]).await?;
         let data = prepared.about().ok_or_else(unkept)?;
-        let answer = Box::pin(self.ask((data, &BTreeMap::new()), company, replies)).await?;
+        let none = BTreeMap::new();
+        let answer = apart(|| self.ask((data, &none), company, replies)).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
     }
 
@@ -615,18 +614,12 @@ impl<'a, S: Shards> Connection<'a, S> {
         let parameters = locked.as_ref().unwrap_or(parameters);
         let recalled = match data.recalls() {
             [] => None,
-            recalls => {
-                let recalled = self.block.recall(recalls, parameters);
-                Some(Box::pin(recalled).await?)
-            }
+            recalls => Some(apart(|| self.block.recall(recalls, parameters)).await?),
         };
         let parameters = recalled.as_ref().unwrap_or(parameters);
         let with = (company, &self.entry);
         let statement = (data.verb(), data.text(), data.asks());
-        let asked = self
-            .block
-            .ask(statement, parameters, with, &self.settings)
-            .await;
+        let asked = apart(|| self.block.ask(statement, parameters, with, &self.settings)).await;
         let answer = asked?;
         let answer = shown(answer, self.settings.zone())?;
         for (name, value, of) in data.sets(parameters) {
@@ -768,7 +761,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<BTreeMap<String, Value>, Refusal> {
         let with = (&self.entry, &self.settings);
-        let (told, notes) = Box::pin(self.block.lock(data, parameters, with)).await?;
+        let (told, notes) = apart(|| self.block.lock(data, parameters, with)).await?;
         for note in &notes {
             replies.noted(note);
         }
@@ -898,8 +891,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        let timed = self.block.time(timing, company, &self.entry);
-        if let Some(note) = Box::pin(timed).await? {
+        if let Some(note) = apart(|| self.block.time(timing, company, &self.entry)).await? {
             replies.noted(&note);
         }
         Ok(())

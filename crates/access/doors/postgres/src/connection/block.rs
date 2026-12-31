@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose};
+use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose, apart};
 use oleaph_query::{Denial, Path, Queries, Saved, Text, Timing, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
@@ -298,13 +298,11 @@ impl<'a, S: Shards> Block<'a, S> {
         self.check()?;
         self.locks.check()?;
         let Some(looked) = self.temporary.look(text) else {
-            return self
-                .asked((verb, text, asks), parameters, (company, entry), settings)
-                .await;
+            let with = (company, entry);
+            return apart(|| self.asked((verb, text, asks), parameters, with, settings)).await;
         };
         let mut aside = Aside::new(self, (company, entry), settings);
-        let asked = aside.ask((verb, text, asks), &looked, parameters);
-        Box::pin(asked).await
+        apart(|| aside.ask((verb, text, asks), &looked, parameters)).await
     }
 
     /// The same, of a statement that has nothing to do with temporary tables.
@@ -417,8 +415,7 @@ impl<'a, S: Shards> Block<'a, S> {
             return self.explained((text, asks), parameters, settings).await;
         };
         let aside = Aside::new(self, (company, entry), settings);
-        let explained = aside.explain((text, asks), &looked, parameters);
-        Box::pin(explained).await
+        apart(|| aside.explain((text, asks), &looked, parameters)).await
     }
 
     /// The same, of a statement that has nothing to do with temporary tables.

@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use leaph_sql::{Block as Steps, Level, Session, Step, Tending};
 use oleaph_client::Shards;
+use oleaph_gql::apart;
 use oleaph_query::Value;
 
 use super::Connection;
@@ -136,8 +137,7 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
 
     /// The one value that `query` comes to.
     async fn value(&mut self, query: &str) -> Result<Value, Refusal> {
-        let row = self.connection.row(query, Company::Others, self.replies);
-        let row = Box::pin(row).await?;
+        let row = apart(|| self.connection.row(query, Company::Others, self.replies)).await?;
         Ok(row.into_iter().next().unwrap_or(Value::Null))
     }
 
@@ -152,10 +152,11 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
         let values = prepared.read(&[], &Formats::TEXT, None)?;
         let with = (Formats::TEXT, self.connection.load.another());
         let mut portal = Portal::new(Arc::new(prepared), values, with)?;
-        let run = self
-            .connection
-            .run(&mut portal, Company::Others, self.replies);
-        Box::pin(run).await
+        apart(|| {
+            self.connection
+                .run(&mut portal, Company::Others, self.replies)
+        })
+        .await
     }
 }
 

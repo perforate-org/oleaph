@@ -14,7 +14,7 @@ use std::sync::Arc;
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
     Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting,
-    Renaming, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
+    Renaming, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, apart, recalls,
 };
 use oleaph_storage::group;
 
@@ -218,19 +218,19 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
             own,
         } = self;
         let draft = Draft::resumed(&graph, written).by(own.latest());
-        let concluded = Box::pin(draft.conclude()).await;
+        let concluded = apart(|| draft.conclude()).await;
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
         let counts = graph.counts();
         own.beside(basis, &counts, &mut changes).await?;
         own.grants.beside(basis, &mut changes).await?;
         // Whoever changes tables seldom asks again, and others may write to the
         // same partitions all the time.
-        let made = Box::pin(basis.insist(&changes, tries)).await;
+        let made = apart(|| basis.insist(&changes, tries)).await;
         made.map_err(|unmade| Unanswered::from(unmade).told(&own.latest))?;
         graph.leave(&counts);
         // All of it came to pass. Indexes that are left half dropped are as
         // those of whoever stopped while dropping them.
-        let _finished = Box::pin(own.finish(live)).await;
+        let _finished = apart(|| own.finish(live)).await;
         Ok(())
     }
 
@@ -248,7 +248,7 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let next = renaming.done(&held)?;
         let extent = moving.map(|moving| (moving, self.own.extent(moving.rows())));
         let mut draft = self.draft(&self.graph);
-        let recalled = Box::pin(draft.recall(&next, extent)).await;
+        let recalled = apart(|| draft.recall(&next, extent)).await;
         recalled.map_err(|broken| self.own.told(broken))?;
         self.written = draft.into_written();
         let now = self.own.change(|_| Ok::<_, Undeclared>(next))?;
@@ -265,7 +265,7 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
     async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
         let extent = self.own.extent(rows);
         let mut draft = self.draft(&self.graph);
-        let is_any = Box::pin(draft.is_any(rows, extent)).await;
+        let is_any = apart(|| draft.is_any(rows, extent)).await;
         let is_any = is_any.map_err(|broken| self.own.told(broken))?;
         self.written = draft.into_written();
         Ok(is_any)
@@ -328,12 +328,12 @@ impl<S: Shards> Site for Within<'_, '_, S> {
             Pass::Look => {
                 let graph = Looked::new(&self.graph);
                 let mut draft = self.draft(&graph);
-                let greatest = Box::pin(draft.adapt(of, extent)).await;
+                let greatest = apart(|| draft.adapt(of, extent)).await;
                 greatest.map_err(|broken| self.own.told(broken))
             }
             Pass::Adapt => {
                 let mut draft = self.draft(&self.graph);
-                let greatest = Box::pin(draft.adapt(of, extent)).await;
+                let greatest = apart(|| draft.adapt(of, extent)).await;
                 let greatest = greatest.map_err(|broken| self.own.told(broken))?;
                 self.written = draft.into_written();
                 Ok(greatest)
@@ -365,14 +365,13 @@ impl<S: Shards> Site for Within<'_, '_, S> {
             Whole::Recounted(recounting) => return self.recount(&recounting).await,
             Whole::Worked(rows, altered) => {
                 let extent = self.own.extent(rows);
-                let worked = Box::pin(draft.work((rows, &altered), extent)).await;
+                let worked = apart(|| draft.work((rows, &altered), extent)).await;
                 worked.map_err(told)?;
             }
             Whole::Emptied(tables, beside) => {
                 let tables = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
-                Box::pin(draft.empty(&tables.collect(), beside))
-                    .await
-                    .map_err(told)?;
+                let tables = tables.collect();
+                apart(|| draft.empty(&tables, beside)).await.map_err(told)?;
             }
         }
         self.written = draft.into_written();
@@ -386,7 +385,7 @@ impl<S: Shards> Site for Within<'_, '_, S> {
     ) -> Result<(), Unanswered> {
         let extent = self.own.extent(Rows::under(carriers));
         let mut draft = self.draft(&self.graph);
-        let filled = Box::pin(draft.fill((id, carriers), extent)).await;
+        let filled = apart(|| draft.fill((id, carriers), extent)).await;
         filled.map_err(|broken| self.own.told(broken))?;
         let written = draft.into_written();
         if catalog

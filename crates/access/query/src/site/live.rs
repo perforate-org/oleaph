@@ -14,7 +14,7 @@ use oleaph_codec::Order;
 use oleaph_gql::{
     Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph as _, IndexId, Mark, Numbered,
     Page, Paged, Part, Phase, Refused, Rows, Sequence, Stretch, Undeclared, Unfit, Unindexed,
-    Written, adapt, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
+    Written, adapt, apart, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
@@ -362,7 +362,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
                     || Draft::of(&graph, of.0),
                     |written| Draft::resumed(&graph, written.clone()).by(of.0),
                 );
-                match Box::pin(draft.part_with(of, &vertices)).await {
+                match apart(|| draft.part_with(of, &vertices)).await {
                     Ok(()) => break,
                     Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
                     Err(other) => return Err(other.into()),
@@ -499,7 +499,9 @@ impl<'shards, S: Shards> Live<'shards, S> {
     /// Does each of `work`, by `catalog` or a newer one.
     async fn carry_out(&self, work: &[Work<'_>], catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         for some in work.chunks(AT_ONCE) {
-            let done = some.iter().map(|one| self.transact(*one, catalog));
+            let done = some
+                .iter()
+                .map(|one| apart(|| self.transact(*one, catalog)));
             let _done: Vec<()> = try_join_all(done).await?;
         }
         Ok(())
@@ -513,7 +515,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
             let basis = Basis::now(self.shards, self.space);
             let graph = Numbering::new(self.shards, &basis, &numbers);
             let unmade = match changes(work, &graph, &trial.catalog).await {
-                Ok(changes) => match basis.commit(&changes, &trial.tries).await {
+                Ok(changes) => match apart(|| basis.commit(&changes, &trial.tries)).await {
                     Ok(_numbers) => return Ok(()),
                     Err(unmade) => unmade,
                 },
