@@ -1,10 +1,11 @@
-//! What a node heard from the leader of one shard.
+//! What a node heard from one that watches what it read on a shard: its leader,
+//! or a member of its committee.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_client::Changes;
+use oleaph_client::{Changes, Voice};
 use oleaph_shard::ShardId;
 use oleaph_storage::Deadline;
 use oleaph_watches::{Heard, Number, Reign};
@@ -13,7 +14,7 @@ use tokio::sync::Notify;
 
 /// How long a leader may be out of reach before what it watched is taken to
 /// have changed: what was read there may be on another shard by now.
-const PATIENCE: Duration = Duration::from_secs(5);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
 
 /// What was heard of a leader that never told anything.
 const NONE_HEARD: (Reign, Heard) = (Reign::new(0), Heard::new(0));
@@ -53,6 +54,7 @@ pub(crate) enum Standing {
 #[derive(Debug)]
 pub(crate) struct Ear {
     shard: ShardId,
+    voice: Voice,
     heard: Mutex<State>,
     /// Held by whoever asks the leader for a moment, so that the others ask
     /// for theirs only if that did not tell them as well.
@@ -106,25 +108,43 @@ impl Watch {
 
 /// What to ask the leader.
 #[derive(Debug)]
-pub(crate) struct Question {
+pub(crate) struct Question<'ear> {
+    ear: &'ear Ear,
     turn: Turn,
     heard: (Reign, Heard),
     left: Vec<Number>,
 }
 
-impl Question {
-    pub(crate) const fn turn(&self) -> Turn {
-        self.turn
+impl Question<'_> {
+    /// The words that were heard.
+    pub(crate) const fn heard(&self) -> (Reign, Heard) {
+        self.heard
     }
 
-    /// The words that were heard, and the watches to give up.
-    pub(crate) fn into_parts(self) -> ((Reign, Heard), Vec<Number>) {
-        (self.heard, self.left)
+    /// The watches to give up.
+    pub(crate) fn left(&self) -> &[Number] {
+        &self.left
+    }
+
+    /// The leader answered with `changes`, of `reign`.
+    pub(crate) fn answered(mut self, reign: Reign, changes: &Changes) {
+        self.left.clear();
+        let rung = self.ear.heard.lock().hear((self.turn, reign), changes);
+        ring(&rung);
+    }
+}
+
+impl Drop for Question<'_> {
+    /// Without an answer, the leader may not know what to give up.
+    fn drop(&mut self) {
+        if !self.left.is_empty() {
+            self.ear.heard.lock().left.append(&mut self.left);
+        }
     }
 }
 
 impl Ear {
-    pub(crate) fn new(shard: ShardId, now: Deadline) -> Self {
+    pub(crate) fn new((shard, voice): (ShardId, Voice), now: Deadline) -> Self {
         let state = State {
             reign: None,
             quiet: Deadline::ZERO,
@@ -138,6 +158,7 @@ impl Ear {
         };
         Self {
             shard,
+            voice,
             heard: Mutex::new(state),
             asking: tokio::sync::Mutex::new(()),
         }
@@ -145,6 +166,11 @@ impl Ear {
 
     pub(crate) const fn shard(&self) -> ShardId {
         self.shard
+    }
+
+    /// Who is heard.
+    pub(crate) const fn voice(&self) -> Voice {
+        self.voice
     }
 
     /// Asks the leader, as `asks` does each time, until it told whether what
@@ -168,7 +194,6 @@ impl Ear {
     /// `bell` rings once it may read otherwise.
     pub(crate) fn expect(&self, number: Number, made: Deadline, bell: &Arc<Bell>) {
         let mut state = self.heard.lock();
-        state.used = state.used.max(made);
         let watch = Watch {
             made,
             placed: None,
@@ -241,21 +266,16 @@ impl Ear {
     }
 
     /// What to ask the leader next.
-    pub(crate) fn ask(&self, most_left: usize) -> Question {
+    pub(crate) fn ask(&self, most_left: usize) -> Question<'_> {
         let mut state = self.heard.lock();
         state.asked = Turn(state.asked.0.saturating_add(1));
         let kept = state.left.len().saturating_sub(most_left);
         Question {
+            ear: self,
             turn: state.asked,
             heard: state.reign.unwrap_or(NONE_HEARD),
             left: state.left.split_off(kept),
         }
-    }
-
-    /// The leader answered the question of `turn` with `changes`, of `reign`.
-    pub(crate) fn hear(&self, turn: Turn, reign: Reign, changes: &Changes) {
-        let rung = self.heard.lock().hear((turn, reign), changes);
-        ring(&rung);
     }
 
     /// The leader did not answer at `now`. What it watched is over once that
@@ -268,10 +288,11 @@ impl Ear {
     /// Whether it has been of no use for `long` at `now`.
     pub(crate) fn is_idle(&self, long: Duration, now: Deadline) -> bool {
         let mut state = self.heard.lock();
-        if !state.watches.is_empty() {
+        // One that is on its way may turn out to be watched by others.
+        if state.watches.values().any(|watch| watch.placed.is_some()) {
             state.used = state.used.max(now);
         }
-        now.since(state.used) >= long
+        state.watches.is_empty() && now.since(state.used) >= long
     }
 }
 

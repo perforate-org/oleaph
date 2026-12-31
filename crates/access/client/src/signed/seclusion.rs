@@ -38,7 +38,10 @@ impl Tells {
                 Self::Of(vec![Span::only(&Installed::key(area))])
             }
             Call::Query(query) if query.place().is_none() => Self::Any,
+            // A guest hears of its own watches alone, of what it was told.
+            Call::Live(live) if live.within().is_none() && live.place().is_none() => Self::Any,
             Call::Query(_)
+            | Call::Live(_)
             | Call::Within(..)
             | Call::Readiness(_)
             | Call::Parting(_)
@@ -74,7 +77,6 @@ impl Tells {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
-            | Call::Live(_)
             | Call::Publish(_)
             | Call::Run(_)
             | Call::Rehearse(_)

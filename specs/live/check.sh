@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# The checks of live.qnt, answers that follow the data. Run through
-# specs/check.sh, which runs every spec's checks.
+# The checks of live.qnt, answers that follow the data, and of committee.qnt,
+# the same where a member may lie. Run through specs/check.sh, which runs every
+# spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
@@ -30,6 +31,18 @@ if runs mutants; then
     "a change told as of the clock's moment before|s/turn: w.turn, at: at \}/turn: w.turn, at: at - 1 }/"
   )
   check_mutants "$spec" "$instance"
+
+  step "typecheck, scenarios: committee"
+  quint typecheck committee.qnt
+  quint test "${backend[@]}" --max-samples "$scenario_samples" --main committee committee.qnt
+
+  mutants=(
+    "one member's word that nothing changed|s/>= at\)\.size\(\) >= F \+ 1/>= at).size() >= 1/"
+    "a change that one member alone tells of passed over|s/(\.mapBy\(o => h\.watched\.get\(o\)\),\n\s*)stale: true/\$1stale: h.stale/"
+    "the word of one that started again|s/if \(q\.reign == h\.watched\.get\(m\)\)/if (true)/"
+    "a quiet of the last block's own moment|s/\.at - 1$/.at/m"
+  )
+  check_mutants committee.qnt committee
 fi
 
 if runs simulate; then
@@ -46,9 +59,23 @@ if runs simulate; then
       exit 1
     fi
   done
+
+  step "simulation: safety of committee"
+  quint run "${backend[@]}" --main committee --invariant safety \
+    --max-samples "$samples" --max-steps "$steps" committee.qnt
+  for witness in stoodOn stoodOnALie readAgain; do
+    step "simulation reaches: not $witness"
+    if quint run "${backend[@]}" --main committee --invariant "$witness" \
+      --max-samples "$samples" --max-steps "$steps" committee.qnt > /dev/null 2>&1; then
+      echo "no run reached it"
+      exit 1
+    fi
+  done
 fi
 
 if runs verify; then
   step "model checking: safety in every run of $depth steps"
   quint verify --main "$instance" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
+  step "model checking: safety of committee in every run of $depth steps"
+  quint verify --main committee --invariant safety --max-steps "$depth" --verbosity 1 committee.qnt
 fi

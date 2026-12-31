@@ -4,21 +4,20 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_client::{AsOf, Call, Findings, Look, Read, Reply, Request, Shards, Sight, What};
+use oleaph_client::{AsOf, Call, Findings, Look, Read, Reply, Request, Shards, Sight};
 use oleaph_consensus::NodeId;
 use oleaph_graph::GraphRead;
 use oleaph_meta::Assurance;
 use oleaph_meta::keepers::Layouts;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Command, Deadline, Editions, Pauses, Searchable, Settling, TxnId,
-    Version,
+    Abort, Allowance, AppName, Command, Deadline, Editions, Pauses, Reads, Searchable, Settling,
+    TxnId, Version,
 };
-use oleaph_watches::Placed;
 use parking_lot::Mutex;
 
 use crate::ear::Bell;
-use crate::ears::{Ears, Watch};
+use crate::ears::{Came, Ears, Watch};
 
 /// The shards that some ears hear from, all as of one moment: what is read is
 /// watched from then on.
@@ -87,43 +86,49 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         self.noted.lock().watched = Watched::Some;
     }
 
-    /// What `read` comes to on `shard`, which is watched from then on.
-    async fn read(&self, shard: ShardId, read: Read) -> Option<Reply> {
-        let (watch, reply) = self.ears.read(self.shards, (shard, read), &self.bell).await;
-        let reply = reply?;
-        // One that found nothing out says why.
-        let Reply::Told(told) = reply else {
-            return Some(reply);
+    /// What `read` comes to on `shard`, by the word of those that `reads` says,
+    /// who watch it from then on.
+    async fn read(&self, shard: ShardId, read: Read, reads: Reads) -> Option<Reply> {
+        let asked = (shard, read, reads);
+        let (findings, until, watch) = match self.ears.read(self.shards, asked, &self.bell).await? {
+            Came::Found {
+                findings,
+                until,
+                watch,
+            } => (findings, until, watch),
+            Came::Nothing(why) => return Some(why),
         };
-        let (reign, what) = told.into_parts();
-        let What::Kept(kept) = what else {
-            return Some(Reply::Failed(
-                "the leader told of something else".to_owned(),
-            ));
-        };
-        self.until(kept.until);
-        match kept.placed {
-            Placed::Watching => {
-                watch.placed(reign);
-                self.noted.lock().watches.push(watch);
-            }
-            Placed::Changed => {
-                watch.changed();
-                self.noted.lock().watches.push(watch);
-            }
-            Placed::Full | _ => self.unwatched(),
+        self.until(until);
+        match watch {
+            Some(watch) => self.noted.lock().watches.push(watch),
+            None => self.unwatched(),
         }
-        Some(match kept.findings {
+        Some(match findings {
             Findings::Sights(sights) => Reply::AsOf(sights),
             Findings::Outcome(outcome) => Reply::Applied(outcome),
-            _ => Reply::Failed("the leader found something else".to_owned()),
+            _ => Reply::Failed("the shard found something else".to_owned()),
         })
+    }
+
+    /// What `call` of an app, which only reads, comes to on `shard`, by the
+    /// word of those that `reads` says.
+    async fn called(
+        &self,
+        shard: ShardId,
+        call: oleaph_storage::Call,
+        reads: Reads,
+    ) -> Option<Reply> {
+        let Some(read) = Read::app(self.moment, call) else {
+            let why = "what is kept up to date only reads";
+            return Some(Reply::Failed(why.to_owned()));
+        };
+        self.read(shard, read, reads).await
     }
 
     /// What `looks` find on `shard`, or why they find nothing.
     async fn look(&self, shard: ShardId, looks: Vec<Look>) -> Option<Result<Vec<Sight>, Reply>> {
         let read = Read::Looks(AsOf::new(self.moment, looks));
-        let reply = self.read(shard, read).await?;
+        let reply = self.read(shard, read, Reads::Agreed).await?;
         Some(if let Reply::AsOf(sights) = reply {
             Ok(sights)
         } else {
@@ -172,7 +177,8 @@ impl<'ears, S: Shards> Listening<'ears, S> {
 
 /// Whether what `call` asks does not change unheard. What an app is changes
 /// only as the shard says that all did, and the locks in the way change
-/// nothing.
+/// nothing. Nor does the version that a shard is at: what is read is read as of
+/// the moment.
 const fn tells_beside(call: &Call) -> bool {
     matches!(
         call,
@@ -183,23 +189,24 @@ const fn tells_beside(call: &Call) -> bool {
             | Call::Editions(_)
             | Call::Rollout(_)
             | Call::Readiness(_)
+            | Call::Begin
     )
 }
 
 impl<S: Shards> Shards for Listening<'_, S> {
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         if let Call::AsOf(asked) = call {
-            self.read(shard, Read::Looks(asked)).await
+            self.read(shard, Read::Looks(asked), Reads::Agreed).await
         } else if let Call::Latest(keys) = call {
             self.latest(shard, keys).await
         } else if let Call::LatestGraph(read) = call {
             self.latest_graph(shard, read).await
         } else if let Call::Propose(Command::Call(call)) = call {
-            let Some(read) = Read::app(self.moment, call) else {
-                let why = "what is kept up to date only reads";
-                return Some(Reply::Failed(why.to_owned()));
-            };
-            self.read(shard, read).await
+            self.called(shard, call, Reads::Agreed).await
+        } else if let Call::Query(query) = call {
+            // It is read as of the moment, whatever version it names.
+            self.called(shard, query.asked().clone(), Reads::Agreed)
+                .await
         } else if tells_beside(&call) {
             self.shards.call(shard, call).await
         } else {
@@ -247,6 +254,18 @@ impl<S: Shards> Shards for Listening<'_, S> {
     async fn ask_one(&self, node: NodeId, request: Request) -> Option<Reply> {
         self.unwatched();
         self.shards.ask_one(node, request).await
+    }
+
+    async fn alone(&self, shard: ShardId, query: &Call) -> Option<Reply> {
+        let Call::Query(query) = query else {
+            return None;
+        };
+        self.called(shard, query.asked().clone(), Reads::OneNode)
+            .await
+    }
+
+    async fn applied(&self, shard: ShardId) -> Option<(Shard, Version)> {
+        self.shards.applied(shard).await
     }
 
     fn layouts(&self) -> Arc<Layouts> {

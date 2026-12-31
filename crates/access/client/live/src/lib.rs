@@ -4,7 +4,10 @@
 //! each by reading the shards as of a moment, through a [`Listening`], which
 //! asks their leaders to watch what it looks at
 //! ([`oleaph_watches`]). A [`Keeper`] hears from each leader what changed, once,
-//! and up to which moment nothing else did. What changed is asked again, and
+//! and up to which moment nothing else did. No member of a committee is
+//! believed alone: as many as one honest one takes read and watch the same, and
+//! it stands for as long as all of them say so
+//! (`specs/live/committee.qnt`). What changed is asked again, and
 //! the listener is told only of the answers that differ, all of them as of
 //! one moment at which every answer it has is known to stand.
 //! That is `specs/live/live.qnt`.
@@ -12,6 +15,8 @@
 //! Those who ask the same share the answer: the [`Keeper`] has it made once.
 
 mod answered;
+mod contests;
+mod doubts;
 mod ear;
 mod ears;
 mod listening;

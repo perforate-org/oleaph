@@ -47,7 +47,7 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
 
 use self::furnishing::furnish;
-use crate::remote::{Call, Parting, Reply};
+use crate::remote::{Call, Parting, Reply, Told as LiveTold};
 use crate::shards::Shards;
 use crate::shards::pauses::{Pauses, pauses};
 
@@ -201,6 +201,11 @@ impl Home {
         })
     }
 
+    /// What a member of that shard `told`, as one of the space's own would.
+    pub(super) fn retell(self, told: LiveTold) -> Option<LiveTold> {
+        told.known_in(&self.tenant.prefix())
+    }
+
     /// What `call` comes to on `own`, by which the client alone routes the
     /// space, when `ask` asks the shard that is said to hold it.
     ///
@@ -338,6 +343,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         ),
         Call::Propose(command) => Call::Propose(command.under(prefix)?),
         Call::Query(query) => Call::Query(Box::new(query.within(prefix)?)),
+        Call::Live(live) => Call::Live(Box::new(live.under(prefix)?)),
         Call::Face(_) | Call::Editions(_) | Call::Parting(Parting::Lacking { .. }) => {
             Call::Within(prefix.clone(), Box::new(call))
         }
@@ -374,7 +380,6 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Procedures
         | Call::Within(..)
         | Call::Rollout(_)
-        | Call::Live(_)
         | Call::Publish(_)
         | Call::Rehearse(_)
         | Call::Share(_)
@@ -400,6 +405,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(parcel.known_in(prefix)?)),
         Reply::Applied(outcome) => Reply::Applied(outcome.known_in(prefix)?),
         Reply::Refused(abort) => Reply::Refused(abort.known_in(prefix)?),
+        Reply::Told(told) => Reply::Told(Box::new(told.known_in(prefix)?)),
         same @ (Reply::Parcel(None)
         | Reply::Value(_)
         | Reply::NotLeader(_)
@@ -433,7 +439,6 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Rollout(_)
-        | Reply::Told(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)

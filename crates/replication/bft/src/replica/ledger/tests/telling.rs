@@ -4,7 +4,7 @@ use std::ops::Bound;
 
 use oleaph_graph::{Roster, Spot, Vgp};
 use oleaph_shard::{Epoch, ShardId, ShardState, Split};
-use oleaph_storage::{Deadline, Install, Packed, Witness as _};
+use oleaph_storage::{Deadline, Witness as _};
 use oleaph_watches::{Heard, Holder, Number, Placed, Recorder, Reign, Seen, Watches};
 use proptest::prelude::*;
 
@@ -14,7 +14,7 @@ use super::threads::{Ask, ask, block, ledger};
 use super::{
     Command, Ledger, Settled, Tick, WriteBatch, add_vertex, ingress, order, put, vouchers,
 };
-use crate::replica::rules::fixture::controlled;
+use crate::replica::rules::fixture::{controlled, install};
 
 /// A node that keeps answers up to date.
 const NODE: Holder = Holder::new(7);
@@ -104,8 +104,7 @@ fn a_ledger_watches_nothing_any_more_once_its_apps_or_its_keys_go() {
     let watches = Watches::default();
     let placed = |ledger: &Ledger| watch(ledger, &watches, 1, |looks| looks.key(b"a"));
     let reign = placed(&ledger);
-    let install = Command::Install(Install::Part(Packed::plain(b"body")));
-    let install = install.encode().unwrap().payload().to_vec();
+    let install = install().encode().unwrap().payload().to_vec();
     let install = order(&ingress(1, 9, install));
     run(&mut ledger, &watches, (0, vec![install]));
     assert_eq!(told(&watches, reign), None, "an app may be another");

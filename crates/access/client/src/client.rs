@@ -44,13 +44,14 @@ use crate::across::Mixed;
 use crate::proved::{self, Provers};
 #[cfg(feature = "bft")]
 use crate::remote::Progress;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Live, Placed, Reply, Request};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::meets::Meets;
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
+use crate::shards::voices::{Attended, Trusting, Voice};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::{STATUS_PAUSE, Signer, moment};
@@ -71,6 +72,8 @@ use oleaph_storage::{DaemonName, Dispatch, MessageId, OutcallId, Window};
 mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
+#[cfg(feature = "bft")]
+mod attending;
 #[cfg(feature = "bft")]
 mod batch;
 #[cfg(feature = "bft")]
@@ -1530,35 +1533,35 @@ impl<R: Reach, T: Time> Client<R, T> {
             }
             return reply;
         }
-        let mut members = committee;
-        let mut chance = Chance::First;
-        loop {
-            let read = self.read(&members, call.clone(), shard);
-            let reply = self.time.within(whole(&call), read).await.flatten();
-            if reply.is_some() || chance == Chance::Last {
-                return reply;
-            }
-            members = self.succeeded(shard, &members).await?;
-            chance = Chance::Last;
-        }
+        let asked = &call;
+        let read = |members: BTreeSet<NodeId>| async move {
+            self.read(&members, asked.clone(), shard).await
+        };
+        attending::each_chance(self, committee, (shard, asked), read).await
     }
 
     /// Makes `call` on `shard`, which others know too, and learns the shards
     /// afresh when it does not hold what the call touches.
     async fn call_held(&self, shard: ShardId, call: Call) -> Option<Reply> {
         let reply = self.call_keepers(shard, call).await?;
+        self.heard(shard, &reply).await;
+        Some(reply)
+    }
+
+    /// Goes by `reply` of `shard` from now on: it learns the shards afresh when
+    /// that does not hold what the call touches.
+    async fn heard(&self, shard: ShardId, reply: &Reply) {
         #[cfg(feature = "bft")]
-        self.provers.lock().saw(shard, &reply);
+        self.provers.lock().saw(shard, reply);
         #[cfg(feature = "bft")]
-        if let Reply::Misrouted(held) = &reply
+        if let Reply::Misrouted(held) = reply
             && self.found_again(held.space()).await
         {
-            return Some(reply);
+            return;
         }
         if matches!(reply, Reply::Misrouted(_)) {
             let _learned: bool = self.learn().await;
         }
-        Some(reply)
     }
 
     /// Makes `call` on those who keep `shard`: the committee a charter or
@@ -1570,8 +1573,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if self.committee(shard).is_some() {
             // Its state would weigh on every call, of any shard.
             return Box::pin(async move {
-                let sitting = self.time.within(CALL_TIMEOUT, self.sitting(shard)).await;
-                let committee = sitting.flatten()?.committee();
+                let committee = attending::seated(self, shard).await?;
                 self.call_committee(committee, shard, call).await
             })
             .await;
@@ -1701,15 +1703,6 @@ impl<R: Reach, T: Time> Client<R, T> {
     }
 }
 
-/// Which chance a read of a committee has: the first, or, once another
-/// committee took over, the last.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chance {
-    First,
-    Last,
-}
-
 impl<R: Reach, T: Time> Shards for Client<R, T> {
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
@@ -1773,6 +1766,20 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
         }
         self.call_held(shard, call).await
+    }
+
+    /// Of a Byzantine fault tolerant shard, as many members as must agree find
+    /// the same, and watch it.
+    async fn attend(&self, shard: ShardId, live: Live, trusting: Trusting<'_>) -> Option<Attended> {
+        #[cfg(feature = "bft")]
+        if self.committee(shard).is_some() || self.housed(shard).is_some() {
+            return Box::pin(attending::attend(self, (shard, live), trusting)).await;
+        }
+        if trusting == Trusting::Beside {
+            return None;
+        }
+        let reply = self.call(shard, Call::Live(Box::new(live))).await?;
+        Some(Attended::of(Voice::Leader, reply))
     }
 
     fn now(&self) -> Deadline {

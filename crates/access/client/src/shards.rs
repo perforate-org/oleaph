@@ -8,6 +8,7 @@ pub(crate) mod reach;
 pub(crate) mod time;
 pub(crate) mod turns;
 pub(crate) mod untold;
+pub(crate) mod voices;
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
@@ -28,7 +29,8 @@ use oleaph_storage::{
 };
 
 use self::untold::Untold;
-use crate::remote::{Call, Judging, Placed, Reply, Request};
+use self::voices::{Attended, Trusting, Voice};
+use crate::remote::{Call, Judging, Live, Placed, Reply, Request};
 
 /// The shards, as a client reaches them. [`Client`](crate::Client)
 /// reaches them over the network; a simulation reaches its replicas
@@ -97,6 +99,23 @@ pub trait Shards: Sync {
     /// replicas name: the leader's reply, or `None` when no leader
     /// answered in time.
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send;
+
+    /// Makes `live`, a read whose answer is to be kept up to date, on `shard`:
+    /// what it came to, by the word of those that `trusting` names, or `None`
+    /// when too few of them answered in time.
+    fn attend(
+        &self,
+        shard: ShardId,
+        live: Live,
+        trusting: Trusting<'_>,
+    ) -> impl Future<Output = Option<Attended>> + Send {
+        let led = matches!(trusting, Trusting::Shard(_));
+        let asked = led.then(|| self.call(shard, Call::Live(Box::new(live))));
+        async move {
+            let reply = asked?.await?;
+            Some(Attended::of(Voice::Leader, reply))
+        }
+    }
 
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
@@ -238,6 +257,15 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
         S::call(self, shard, call)
+    }
+
+    fn attend(
+        &self,
+        shard: ShardId,
+        live: Live,
+        trusting: Trusting<'_>,
+    ) -> impl Future<Output = Option<Attended>> + Send {
+        S::attend(self, shard, live, trusting)
     }
 
     fn now(&self) -> Deadline {

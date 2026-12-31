@@ -27,7 +27,8 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Digest, Unreadable, Version};
 
 use super::{Missed, Time};
-use crate::remote::{Call, Reply, Request, Takes};
+use crate::remote::{Call, Reply, Request, Takes, Told};
+use crate::shards::voices::{Attended, Voice};
 use crate::signed::STATUS_PAUSE;
 
 /// The replies of a committee's members to one call, until enough agree.
@@ -229,6 +230,8 @@ pub(super) struct Canvass {
     behind: VecDeque<(NodeId, Peer)>,
     /// How many times more one of them may be asked.
     catches_up: u8,
+    /// What each told that watches what it read from now on.
+    told: Vec<(NodeId, Told)>,
 }
 
 impl Canvass {
@@ -241,6 +244,7 @@ impl Canvass {
             lost: Lost::default(),
             behind: VecDeque::new(),
             catches_up: CATCHES_UP,
+            told: Vec::new(),
         })
     }
 
@@ -293,6 +297,13 @@ impl Canvass {
                 if self.tally.behind(&reply) {
                     self.behind.push_back((id, peer));
                 }
+                let reply = match reply {
+                    Reply::Told(told) => {
+                        self.told.push((id, (*told).clone()));
+                        Reply::Told(Box::new(told.plain()))
+                    }
+                    other => other,
+                };
                 self.tally.add(reply)
             }
             Err(Missed::Unanswered | Missed::Late) => {
@@ -300,6 +311,18 @@ impl Canvass {
                 None
             }
         }
+    }
+
+    /// Those who found what `reply`, on which enough agree, says, if they watch
+    /// it.
+    fn into_attended(self, reply: Reply) -> Attended {
+        let Reply::Told(agreed) = reply else {
+            return Attended::Unwatched(reply);
+        };
+        let told = self.told.into_iter();
+        let alike = told.filter(|(_, told)| told.clone().plain() == *agreed);
+        let voices = alike.map(|(id, told)| (Voice::Member(id), told));
+        Attended::By(voices.collect())
     }
 
     /// Those of `committee`, which has `shard`, that did not answer yet and
@@ -352,14 +375,41 @@ pub(super) async fn agree(
     time: &impl Time,
     committee: &BTreeSet<NodeId>,
     call: Call,
-    (shard, floor): (ShardId, Version),
+    seen: (ShardId, Version),
 ) -> Option<Reply> {
+    let nobody = BTreeSet::new();
+    let (_, agreed) = canvassed((through, time), (committee, &nobody), call, seen).await?;
+    Some(agreed)
+}
+
+/// What enough members of `committee` find alike as they make `call`, a
+/// [`Call::Live`], as [`agree`] has them: each of them watches that from then
+/// on. Those `doubted` are asked last.
+pub(super) async fn attend(
+    with: (&(impl Asks + Sync), &impl Time),
+    (committee, doubted): (&BTreeSet<NodeId>, &BTreeSet<NodeId>),
+    call: Call,
+    seen: (ShardId, Version),
+) -> Option<Attended> {
+    let (canvass, agreed) = canvassed(with, (committee, doubted), call, seen).await?;
+    Some(canvass.into_attended(agreed))
+}
+
+/// The reply that enough members give alike, as [`agree`] says, and what the
+/// members answered. Those `doubted` are asked last.
+async fn canvassed(
+    (through, time): (&(impl Asks + Sync), &impl Time),
+    (committee, doubted): (&BTreeSet<NodeId>, &BTreeSet<NodeId>),
+    call: Call,
+    (shard, floor): (ShardId, Version),
+) -> Option<(Canvass, Reply)> {
     let mut canvass = Canvass::new(committee.len(), floor)?;
     let wanted = canvass.wants(&call);
     let takes = call.takes();
     let mut lulls = 0..LULLS;
     let request = Request::Shard(shard, call);
     let mut members = through.in_turn(committee, shard);
+    members.sort_by_key(|(id, _)| doubted.contains(id));
     let rest = members.split_off(wanted.min(members.len()));
     let probed = through.probed(&rest);
     let (beside, rest): (Vec<_>, Vec<_>) =
@@ -395,8 +445,10 @@ pub(super) async fn agree(
             canvass.miss(through);
             None
         };
-        if agreed.is_some() {
-            return agreed;
+        if let Some(agreed) = agreed {
+            // What the others would answer is of no use any more.
+            drop(asked);
+            return Some((canvass, agreed));
         }
         let more = silent || canvass.waits_only_for(&probed);
         let next = || rest.next().or_else(|| canvass.again());

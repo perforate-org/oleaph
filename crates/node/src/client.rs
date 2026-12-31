@@ -345,12 +345,13 @@ impl Web {
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
+        let statements = Arc::clone(&serving.statements);
+        let apps = Arc::new(Apps::new(Arc::clone(&client), serving));
         let live = {
-            let statements = Arc::clone(&serving.statements);
             let known = move || Known::counting(Arc::clone(&statements));
-            Live::of(Arc::clone(&client), known)?
+            let apps = Arc::clone(&apps);
+            Live::of(client, known, move |space, call| apps.reads(space, call))?
         };
-        let apps = Arc::new(Apps::new(client, serving));
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
@@ -777,12 +778,9 @@ impl oleaph_http::Apps for Apps {
         space: SpaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
-        // Only the shards of a Byzantine fault tolerant space tell of this:
-        // others' leaders answer alone.
-        let told = |shown| self.told.get(&(space, shown), Wall::default().now());
-        let reads = call.shown().and_then(told).map(|faced| faced.reads());
+        let reads = self.reads(space, &call);
         Direct::new(&self.client)
-            .run_metered(space, &call, reads.unwrap_or_default())
+            .run_metered(space, &call, reads)
             .await
     }
 

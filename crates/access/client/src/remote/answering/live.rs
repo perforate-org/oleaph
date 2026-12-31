@@ -21,6 +21,8 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
+#[cfg(feature = "bft")]
+use oleaph_storage::Prefix;
 use oleaph_storage::{Access, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled};
 use oleaph_watches::{
     Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
@@ -55,6 +57,24 @@ pub struct Live {
 enum Asked {
     Read(Number, Read),
     Heed(Heed),
+}
+
+/// What the area of a shard rests on whose app is asked: `holds` says of what
+/// `key` holds whether the area is there, or why not.
+#[derive(Debug)]
+pub(crate) struct Ground {
+    key: Vec<u8>,
+    holds: fn(Option<&[u8]>) -> Result<(), Reply>,
+}
+
+impl Ground {
+    #[cfg(feature = "bft")]
+    pub(crate) const fn new(
+        key: Vec<u8>,
+        holds: fn(Option<&[u8]>) -> Result<(), Reply>,
+    ) -> Self {
+        Self { key, holds }
+    }
 }
 
 /// A read as of a moment, whose answer is to be kept.
@@ -235,6 +255,26 @@ impl Live {
         matches!(self.asked, Asked::Read(_, Read::App(..)))
     }
 
+    /// Checks with `vouch` that whoever the call of an app names as its caller
+    /// made it: whoever hands a member a read may name any.
+    ///
+    /// # Errors
+    ///
+    /// As `vouch` says, or `None` when nothing proves who made it.
+    #[cfg(feature = "bft")]
+    pub(crate) fn vouched<E>(
+        &self,
+        vouch: impl FnOnce(&oleaph_storage::Call) -> Result<(), E>,
+    ) -> Result<(), Option<E>> {
+        let Asked::Read(_, Read::App(_, call)) = &self.asked else {
+            return Ok(());
+        };
+        if !query::is_told(call) {
+            return Err(None);
+        }
+        call.proof().map_or(Ok(()), |_| vouch(call)).map_err(Some)
+    }
+
     /// Appends it, tagged.
     pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         out.push(LIVE);
@@ -265,16 +305,53 @@ impl Live {
         }
     }
 
+    /// The area of the shard whose app it asks, if it does not one of the
+    /// shard's own.
+    #[cfg(feature = "bft")]
+    pub(crate) fn place(&self) -> Option<&Prefix> {
+        match &self.asked {
+            Asked::Read(_, Read::App(_, call)) => call.place(),
+            Asked::Read(..) | Asked::Heed(_) => None,
+        }
+    }
+
+    /// The same, of the app of `area`; `None` when it reads something else, or
+    /// is of the app of another area already.
+    #[cfg(feature = "bft")]
+    pub(crate) fn under(self, area: &Prefix) -> Option<Self> {
+        let asked = match self.asked {
+            Asked::Read(number, Read::App(moment, call)) => {
+                let Command::Call(call) = Command::Call(*call).under(area)? else {
+                    return None;
+                };
+                Asked::Read(number, Read::App(moment, Box::new(call)))
+            }
+            Asked::Read(..) => return None,
+            heed @ Asked::Heed(_) => heed,
+        };
+        Some(Self { asked, ..self })
+    }
+
     /// The answer of `replica`, which leads its shard. An app may search
     /// `index`, which the node keeps of the shard.
     pub(super) async fn answer(self, replica: &impl Replicated, index: Searched) -> Reply {
+        self.answer_on(replica, index, None).await
+    }
+
+    /// The same, where whatever is read is only there while `ground` holds.
+    pub(crate) async fn answer_on(
+        self,
+        replica: &impl Replicated,
+        index: Searched,
+        ground: Option<Ground>,
+    ) -> Reply {
         let Some(watches) = replica.watches() else {
-            return Reply::Failed("a leader is asked to watch, not a committee".to_owned());
+            return Reply::Failed("what is read here is not watched".to_owned());
         };
         match self.asked {
             Asked::Read(number, read) => {
                 let watch = (self.holder, number);
-                kept(replica, (&watches, watch), (read, index)).await
+                kept(replica, (&watches, watch), (read, index), ground).await
             }
             Asked::Heed(heed) => heeded(replica, (&watches, self.holder), &heed).await,
         }
@@ -311,6 +388,19 @@ pub struct Kept {
     pub until: Option<Deadline>,
     /// What it found.
     pub findings: Findings,
+}
+
+impl Kept {
+    /// `findings`, which stand `until` then at most, and whose watch is as
+    /// `placed` says.
+    #[must_use]
+    pub const fn new(placed: Placed, until: Option<Deadline>, findings: Findings) -> Self {
+        Self {
+            placed,
+            until,
+            findings,
+        }
+    }
 }
 
 /// What a [`Read`] finds.
@@ -371,7 +461,9 @@ impl Changes {
 }
 
 impl Told {
-    pub(in crate::remote) const fn new(reign: Reign, what: What) -> Self {
+    /// `what`, by one that watches since `reign`.
+    #[must_use]
+    pub const fn new(reign: Reign, what: What) -> Self {
         Self { reign, what }
     }
 
@@ -393,10 +485,49 @@ impl Told {
         Self::new(reign, What::Changes(changes))
     }
 
+    /// What it tells.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn what(&self) -> &What {
+        &self.what
+    }
+
     /// Since when the leader watches, and what it tells.
     #[must_use]
     pub fn into_parts(self) -> (Reign, What) {
         (self.reign, self.what)
+    }
+
+    /// The same, of an app of `area`, as a shard of the area's own would tell
+    /// it; `None` when it tells of other keys.
+    #[cfg(feature = "bft")]
+    pub(crate) fn known_in(self, area: &Prefix) -> Option<Self> {
+        let what = match self.what {
+            What::Kept(Kept {
+                placed,
+                until,
+                findings: Findings::Outcome(outcome),
+            }) => {
+                let findings = Findings::Outcome(outcome.known_in(area)?);
+                What::Kept(Kept::new(placed, until, findings))
+            }
+            What::Kept(_) => return None,
+            changes @ What::Changes(_) => changes,
+        };
+        Some(Self::new(self.reign, what))
+    }
+
+    /// The same, but for what each who watches says of itself: two who found
+    /// the same tell alike.
+    #[cfg(feature = "bft")]
+    pub(crate) fn plain(self) -> Self {
+        let what = match self.what {
+            What::Kept(kept) => What::Kept(Kept {
+                placed: Placed::Watching,
+                ..kept
+            }),
+            changes @ What::Changes(_) => changes,
+        };
+        Self::new(Reign::new(0), what)
     }
 
     /// Appends it, tagged.
@@ -491,6 +622,7 @@ async fn kept(
     replica: &impl Replicated,
     (watches, (holder, number)): (&Watches, (Holder, Number)),
     (read, index): (Read, Searched),
+    ground: Option<Ground>,
 ) -> Reply {
     // What applies from now on is compared with what the read looks at.
     let reign = watches.hold(holder, replica.moment());
@@ -505,25 +637,28 @@ async fn kept(
         Ok(findings) => findings,
         Err(reply) => return reply,
     };
-    let Recorded { reads, until, .. } = recorder.recorded();
     let placed = replica.read(|state| {
         // It told what was as of the moment, so nothing commits by then.
         let Ok(view) = state.pledged(moment).as_of(moment) else {
-            return Placed::Changed;
+            return Ok((Placed::Changed, None));
         };
+        if let Some(ground) = ground {
+            let record = view.witnessed(Some(&*recorder)).get(&ground.key);
+            let record = record.map_err(failed)?;
+            (ground.holds)(record.as_deref())?;
+        }
+        let Recorded { reads, until, .. } = recorder.recorded();
         let newest = KvStateOn::version(state.kv());
         let seen = Seen::new(view.at(), newest, |version| view.sees(version));
-        watches.place((holder, reign), (number, reads), &seen)
+        let placed = watches.place((holder, reign), (number, reads), &seen);
+        Ok((placed, until))
     });
     match placed.await {
-        Ok(placed) => {
-            let kept = Kept {
-                placed,
-                until,
-                findings,
-            };
+        Ok(Ok((placed, until))) => {
+            let kept = Kept::new(placed, until, findings);
             Reply::Told(Box::new(Told::new(reign, What::Kept(kept))))
         }
+        Ok(Err(refused)) => refused,
         Err(error) => failed(error),
     }
 }

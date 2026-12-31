@@ -63,6 +63,7 @@ pub use remote::{
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
+pub use shards::voices::{Attended, Trusting, Voice};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Admitted, Introduction, Signer, admit_guest, answer_bft};

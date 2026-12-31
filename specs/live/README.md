@@ -10,6 +10,10 @@ shown the answers of all its queries together, as of a moment at which each is k
 The leader's part is the crate [`watches`](../../crates/shard/watches/src/lib.rs), and the node's is
 [`live`](../../crates/access/client/live/src/lib.rs). The model is [`live.qnt`](live.qnt).
 
+On a `bft` shard, any member may lie, so no leader is believed alone. The node then reads from
+`f + 1` members, and each of them watches. That is a model of its own,
+[`committee.qnt`](committee.qnt), with one shard and one answer.
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -18,6 +22,14 @@ The leader's part is the crate [`watches`](../../crates/shard/watches/src/lib.rs
 | `heldStands` | an answer is never taken to stand past a write that changes it |
 | `noneMissed` | where nothing is on its way to or from a node, what it holds is what the shards hold |
 | `noneForgotten` | a query that is not watched is read again, or asked for again |
+
+And of `committee.qnt`, of which one member lies:
+
+| Invariant | Meaning |
+| --- | --- |
+| `heldStands` | an answer is never taken to stand past a write that changes it, whatever the liar says |
+| `noneMissed` | once a node heard all that an honest watcher said, it holds what that one applied |
+| `noneForgotten` | an honest member watches, or the node is to read again |
 
 ## Rules behind this
 
@@ -30,6 +42,9 @@ The leader's part is the crate [`watches`](../../crates/shard/watches/src/lib.rs
   changed counts only for what it was asked to watch itself.
 - "Nothing changed" is said only up to the shard's closed time. A transaction that prepared before
   may still commit after it.
+- On a `bft` shard, one word that something changed is enough to read again, and nothing changed only
+  once every member that was read from says so. A liar can thus cost reads, but neither hide a
+  change nor hold an answer back.
 - The grants are read as the data are. To revoke one is a change like any other.
 
 - When the leader is another, the node of the model may ask it to watch what the former one did. The
@@ -38,7 +53,7 @@ The leader's part is the crate [`watches`](../../crates/shard/watches/src/lib.rs
 ## What it leaves out
 
 - How a shard reads as of a moment, which is in [`snapshot`](../snapshot/README.md).
-- `bft` shards, whose leaders are not to be believed alone.
+- How a node finds out who lies, to ask it last.
 - Whether a new answer always comes in the end, and how soon.
 
 There are two shards, three keys, four transactions and two queries. A query reads other keys

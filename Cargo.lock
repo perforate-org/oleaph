@@ -4403,6 +4403,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
+ "oleaph-watches",
  "openraft-rt-sim",
  "parking_lot",
  "tempfile",

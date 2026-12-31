@@ -30,6 +30,10 @@ target = "docs/live.md#what-can-be-followed"
 quote = "A statement that writes is refused."
 
 [[spec]]
+target = "docs/live.md#on-bft-spaces"
+quote = "**a member that lies cannot keep a change from you**, nor show you a value that nobody wrote"
+
+[[spec]]
 target = "docs/live.md#who-asks"
 quote = "A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees."
 

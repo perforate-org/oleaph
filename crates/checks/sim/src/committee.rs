@@ -23,7 +23,8 @@ use oleaph_bft::{
     Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
-    Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
+    Call, Changes, Client, Findings, Kept, Reach, Reply, Request, Shards as _, Sight, Signer,
+    Status, Told, What, answer_bft,
 };
 use oleaph_consensus::{NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
@@ -32,6 +33,7 @@ use oleaph_meta::{Created, Registry, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Ceiling, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{Command, KvState, Outcome, Span, Version, WriteBatch};
+use oleaph_watches::{Placed, Reign};
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
@@ -88,6 +90,12 @@ pub enum Lie {
     Impersonation,
     /// It answers no client, and sends the other members nothing.
     Silence,
+    /// It says of whatever it watches for a client that it changed, each time
+    /// that it is asked, and otherwise answers truly.
+    Alarm,
+    /// It says for good that nothing changed of what it watches for a client,
+    /// and otherwise answers truly.
+    Hush,
 }
 
 /// A committee of the simulator, and the client's view of it.
@@ -374,6 +382,8 @@ impl Committee {
         Ok(match lie {
             Some(Lie::Values) => self.misread(reply),
             Some(Lie::Results) => self.misreport(reply),
+            Some(Lie::Alarm) => self.alarm(reply),
+            Some(Lie::Hush) => hush(reply),
             Some(Lie::Impersonation | Lie::Silence) | None => reply,
         })
     }
@@ -417,6 +427,7 @@ impl Committee {
                     .collect(),
             ),
             Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
+            told @ Reply::Told(_) => retold(told, |reign, what| (reign, misfound(what))),
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -438,6 +449,15 @@ impl Committee {
             | Reply::NoReplica
             | _) => other,
         }
+    }
+
+    /// `reply`, after which whatever the member watched is over: it says that
+    /// it starts to watch anew.
+    fn alarm(&self, reply: Reply) -> Reply {
+        retold(reply, |reign, what| match what {
+            kept @ What::Kept(_) => (reign, kept),
+            what => (Reign::new(self.rng.lock().next_u64()), what),
+        })
     }
 
     /// `reply`, with what became of a write turned around.
@@ -503,6 +523,49 @@ fn misseen(sight: Sight) -> Sight {
     } else {
         sight
     }
+}
+
+/// `reply`, if it tells whoever keeps an answer up to date something, with what
+/// `tells` makes of that.
+fn retold(reply: Reply, tells: impl FnOnce(Reign, What) -> (Reign, What)) -> Reply {
+    let Reply::Told(told) = reply else {
+        return reply;
+    };
+    let (reign, what) = told.into_parts();
+    let (reign, what) = tells(reign, what);
+    Reply::Told(Box::new(Told::new(reign, what)))
+}
+
+/// `what`, with values no one wrote.
+fn misfound(what: What) -> What {
+    match what {
+        What::Kept(Kept {
+            placed,
+            until,
+            findings: Findings::Sights(sights),
+            ..
+        }) => {
+            let sights = sights.into_iter().map(misseen).collect();
+            What::Kept(Kept::new(placed, until, Findings::Sights(sights)))
+        }
+        other => other,
+    }
+}
+
+/// `reply`, in which nothing changed, and nothing will for a while.
+fn hush(reply: Reply) -> Reply {
+    retold(reply, |reign, what| {
+        let what = match what {
+            What::Changes(changes) => {
+                let quiet = changes.quiet.after(SILENCE);
+                What::Changes(Changes::new(Vec::new(), changes.heard, quiet))
+            }
+            // It watches it, it says.
+            What::Kept(kept) => What::Kept(Kept::new(Placed::Watching, kept.until, kept.findings)),
+            other => other,
+        };
+        (reign, what)
+    })
 }
 
 /// The client reaches each member across the network: a request or its

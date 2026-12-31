@@ -17,7 +17,8 @@ use oleaph_client::{Direct, Shards};
 use oleaph_doors::{Full, Load};
 use oleaph_live::{Found, Keeper, Listening, News, Session, Source, Unfound};
 use oleaph_query::{Known, Queries};
-use oleaph_storage::{Face, Reads};
+use oleaph_storage::{Call, Face, Reads};
+use oleaph_shard::SpaceId;
 use serde::Serialize;
 
 use super::asks::{Ask, What};
@@ -50,17 +51,23 @@ impl Live {
 
 impl Live {
     /// What `shards` hold. What is counted of the queries, each of those
-    /// that `known` makes counts.
+    /// that `known` makes counts, and as many nodes answer a call as `reads`
+    /// says.
     ///
     /// # Errors
     ///
     /// When the system has nothing random to tell who listens by.
-    pub fn of<S>(shards: S, known: impl Fn() -> Known + Send + Sync + 'static) -> io::Result<Self>
+    pub fn of<S>(
+        shards: S,
+        known: impl Fn() -> Known + Send + Sync + 'static,
+        reads: impl Fn(SpaceId, &Call) -> Reads + Send + Sync + 'static,
+    ) -> io::Result<Self>
     where
         S: Shards + Send + 'static,
     {
         let reader = Reader {
             known: Box::new(known),
+            reads: Box::new(reads),
         };
         let keeper = Keeper::new(shards, reader)?;
         Ok(Self(Arc::new(Keeping(Arc::new(keeper)))))
@@ -144,6 +151,8 @@ impl<S: Shards + Send + 'static> Follows for Session<S, Reader, Name> {
 /// Answers questions as a server does the requests that they are.
 struct Reader {
     known: Box<dyn Fn() -> Known + Send + Sync>,
+    /// How many nodes answer a call.
+    reads: Box<dyn Fn(SpaceId, &Call) -> Reads + Send + Sync>,
 }
 
 impl<S: Shards + Send> Source<S> for Reader {
@@ -159,7 +168,8 @@ impl<S: Shards + Send> Source<S> for Reader {
                 // Those who follow take turns with those who ask.
                 let call = call.sent_from(ask.tab().sender());
                 let direct = Direct::new(shards);
-                let ran = direct.run_metered(*space, &call, Reads::Agreed).await;
+                let reads = (self.reads)(*space, &call);
+                let ran = direct.run_metered(*space, &call, reads).await;
                 // Its number is another each time, which is no other answer.
                 let called = (None, ran.map(|ran| ask.tab().put(ran)));
                 let answer = match face {
