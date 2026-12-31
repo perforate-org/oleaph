@@ -1,5 +1,7 @@
 # Mutants that no in-process test can observe. Each needs a reason.
 exclude_re = [
+    # It gives memory back to the system sooner, which changes nothing else.
+    "node/src/main.rs.*replace collect with",
     # `()` is its own default, and no bytes are the same empty list however
     # they are written.
     "replace <impl KeyPart for \\(\\)>::read -> .* with Ok\\(Default::default\\(\\)\\)",
@@ -50,7 +52,8 @@ exclude_re = [
     # ask of a cluster: npm test in crates/access/napi, and pytest in
     # crates/access/python, run these against a node.
     "access/(napi|python)/src/",
-    "access/driver/src/(cluster|link|space).rs",
+    "access/driver/src/(cluster|graph|link|space).rs",
+    "access/driver/src/transaction.rs.*replace run with",
     # Only what turns the rows of a table into others looks at a graph so, and
     # no such change reads how far a sequence has counted.
     "replace <impl Graph for Looked<'_, G>>::reached",

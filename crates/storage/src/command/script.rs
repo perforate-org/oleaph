@@ -450,7 +450,8 @@ impl Op {
     }
 
     /// Whether it changes nothing.
-    pub(crate) fn only_reads(&self) -> bool {
+    #[must_use]
+    pub fn only_reads(&self) -> bool {
         matches!(
             self.plain(),
             Self::Get { .. } | Self::Lifetime { .. } | Self::Refuse { .. }

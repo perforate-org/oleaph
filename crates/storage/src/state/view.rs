@@ -13,7 +13,7 @@ use super::{Depth, History, Keys, Memory};
 use crate::across::Deadline;
 use crate::command::txn::{KeyRange, is_ordered};
 use crate::lifetime::{Lifetime, Stored, alive};
-use crate::span::Window;
+use crate::span::{Span, Window};
 use crate::version::Version;
 
 /// The state as it was at one version.
@@ -61,6 +61,13 @@ impl<'a, M: Keys> View<'a, M> {
     fn looked(self, key: &[u8]) {
         if let Some(witness) = self.witness {
             witness.key(key);
+        }
+    }
+
+    /// Tells the witness that whatever `span` holds is looked at, without a look.
+    pub fn mind(self, span: &Span) {
+        if let Some(witness) = self.witness {
+            witness.keys(Bound::Included(span.start()), span.end().bound());
         }
     }
 

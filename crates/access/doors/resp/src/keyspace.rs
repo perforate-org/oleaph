@@ -1,14 +1,22 @@
 //! The keys the commands act on: one space of a cluster, reached as a
 //! client reaches it.
 
-use std::future::Future;
-use std::sync::Arc;
+use std::any::Any;
+use std::future::{Future, ready};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
+use oleaph_client::{
+    Direct, Error, Indexed, Indexing, Mind, Page, Ranked, Ranking, Shards, Watched,
+};
+use oleaph_live::{Hears, Tidings};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_statements::{Language, Statements, Times};
-use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Quota, Script, Span, WriteBatch};
+use oleaph_storage::{
+    Answer, Call, End, Interpreted, KeyValue, Quota, Script, Span, WriteBatch, group,
+};
+
+use crate::part;
 
 mod cluster;
 #[cfg(test)]
@@ -25,6 +33,9 @@ pub enum Telling {
     /// With all that came with them, passwords apart.
     Values,
 }
+
+/// What minds a key for as long as this is kept.
+pub type Minding = Box<dyn Any + Send + Sync>;
 
 /// The keys of one space, as the commands need them. Each method
 /// touches one shard where it can.
@@ -130,6 +141,17 @@ pub trait Keyspace: Sync {
     /// [`Abort::Unscripted`]: oleaph_storage::Abort::Unscripted
     fn call(&self, call: Call) -> impl Future<Output = Result<Vec<u8>, Error>> + Send;
 
+    /// Has `hears` told once when what the Redis key `name` holds may be
+    /// another than it is to whoever reads it once this is done, for as long
+    /// as what this gives is kept. `None` when nobody would tell.
+    fn mind(
+        &self,
+        _name: &[u8],
+        _hears: Weak<dyn Hears>,
+    ) -> impl Future<Output = Option<Minding>> + Send {
+        ready(None)
+    }
+
     /// The shard that holds `key`, as far as the keyspace knows, or
     /// `None` when it cannot tell: commands of a pipeline that lie on
     /// different shards may go to them at once.
@@ -154,6 +176,8 @@ pub struct OneSpace<S> {
     topology: Option<Arc<Topology>>,
     /// Where the commands on it are counted, if anywhere.
     statements: Option<Arc<Statements>>,
+    /// What tells of changes of them, if anything does.
+    tidings: Option<Arc<Tidings<S>>>,
 }
 
 impl<S: Shards> OneSpace<S> {
@@ -165,6 +189,7 @@ impl<S: Shards> OneSpace<S> {
             space,
             topology: None,
             statements: None,
+            tidings: None,
         }
     }
 
@@ -187,6 +212,16 @@ impl<S: Shards> OneSpace<S> {
         }
     }
 
+    /// The keys, of whose changes clients that keep copies hear through
+    /// `tidings`, as `CLIENT TRACKING` asks for it.
+    #[must_use]
+    pub fn told_by(self, tidings: Arc<Tidings<S>>) -> Self {
+        Self {
+            tidings: Some(tidings),
+            ..self
+        }
+    }
+
     /// The shards.
     #[must_use]
     pub const fn shards(&self) -> &S {
@@ -204,7 +239,7 @@ impl<S: Shards> OneSpace<S> {
     }
 }
 
-impl<S: Shards> Keyspace for OneSpace<S> {
+impl<S: Shards + Send> Keyspace for OneSpace<S> {
     fn ran(&self, name: &'static str, times: &Times) {
         if let Some(statements) = &self.statements {
             statements.count(self.space.get().into(), (Language::Redis, name), times);
@@ -274,6 +309,16 @@ impl<S: Shards> Keyspace for OneSpace<S> {
             .run_call(self.space, &call)
             .await
             .map(Interpreted::into_bytes)
+    }
+
+    async fn mind(&self, name: &[u8], hears: Weak<dyn Hears>) -> Option<Minding> {
+        let tidings = self.tidings.as_ref()?;
+        let begins = group::prefix(name);
+        let span = Span::new(begins.clone(), End::Before(group::past(&begins)))?;
+        // Whatever else it holds lives as long as one of these.
+        let mind = Mind::new(span, part::kinds(name).to_vec());
+        let minded = tidings.mind(self.space, mind, hears).await?;
+        Some(Box::new(minded))
     }
 
     fn time(&self) -> Duration {

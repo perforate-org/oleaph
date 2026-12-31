@@ -8,7 +8,7 @@ use oleaph_client::{Call, Reply, Shards};
 use oleaph_meta::Assurance;
 use oleaph_query::Known;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Deadline, TxnId};
+use oleaph_storage::{Deadline, Reads, TxnId};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
@@ -53,7 +53,7 @@ impl Shards for Silent {
 }
 
 fn live() -> Live {
-    Live::of(Silent::default(), Known::nothing).unwrap()
+    Live::of(Silent::default(), Known::nothing, |_, _| Reads::Agreed).unwrap()
 }
 
 /// A message to follow a query that no database has an answer to.

@@ -5,11 +5,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Error::Contended;
-use oleaph_client::{Basis, Shards, Tries};
+use oleaph_client::{Across, Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Definition, Derived, Draft, Edit, Explained, Graph,
-    IndexChange, Likened, Mark, Name, Occasion, Parsed, Permission, Permitting, Refused, Sequence,
-    Shape, Text, Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
+    Answer, Answered, Catalog, Changes, Defining, Definition, Derived, Draft, Edit, Explained,
+    Graph, IndexChange, Likened, Mark, Name, Occasion, Parsed, Permission, Permitting, Refused,
+    Sequence, Shape, Text, Timed, Timing, USER, Unfit, Unplaced, Value, Verb, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
@@ -191,6 +191,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             fitted => fitted?,
         };
         self.access.allow(space, &edits)?;
+        hand.rely(&self.basis, &edits);
         let graph = self.access.numbering(&self.basis);
         let mut draft = match so_far {
             // The entries that it keeps and the tables it is held against are
@@ -649,6 +650,36 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         self.saves.truncate(saved.0.saturating_sub(1));
     }
 
+    /// Whether all that it and the transaction `beside` read stood at one
+    /// moment. It changes nothing, whatever they were asked.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], with
+    /// [`Error::Contended`](oleaph_client::Error::Contended) when it did not.
+    pub async fn verify_with(mut self, mut beside: Across<'shards, S>) -> Result<(), Unanswered> {
+        beside.forget_writes();
+        self.basis.join(beside);
+        self.change_nothing().await
+    }
+
+    /// Makes all of its changes, as [`Self::commit`] does, and those of the
+    /// transaction `beside`, or none, while all that both read stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::commit`].
+    pub async fn commit_with(mut self, beside: Across<'shards, S>) -> Result<(), Unanswered> {
+        self.basis.join(beside);
+        self.commit().await
+    }
+
+    /// Ends it without a change of its own.
+    async fn change_nothing(self) -> Result<(), Unanswered> {
+        let made = Box::pin(self.basis.commit(&Changes::default(), &self.tries)).await;
+        made.map(drop).map_err(Unanswered::from)
+    }
+
     /// Makes all of its changes.
     ///
     /// # Errors
@@ -658,9 +689,10 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// that it read is no longer so, and none of them is made. After
     /// [`Error::Uncertain`](oleaph_client::Error::Uncertain) they may have
     /// been.
-    pub async fn commit(self) -> Result<(), Unanswered> {
-        let SoFar::Asked(edits) = self.so_far.ok_or(Unanswered::Undone)? else {
-            return Ok(());
+    pub async fn commit(mut self) -> Result<(), Unanswered> {
+        let edits = match self.so_far.take().ok_or(Unanswered::Undone)? {
+            SoFar::Asked(edits) => edits,
+            SoFar::Begun(_) => return self.change_nothing().await,
         };
         let Edits { written, names } = *edits;
         let graph = self.access.numbering(&self.basis);

@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::ops::Bound;
+use std::ops::{Bound, RangeInclusive};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -224,9 +224,20 @@ fn a_replica_is_not_asked_unless_it_says_so() {
 
 /// Has `watches` note that `version` changes what `changes` says.
 fn note(watches: &Watches, version: u64, changes: impl FnOnce(&mut Noting<'_>)) {
-    let mut noting = watches.noting(Version::new(version)).unwrap();
+    let version = Version::new(version);
+    note_all(watches, version..=version, changes);
+}
+
+/// The same of `versions` together.
+fn note_all(
+    watches: &Watches,
+    versions: RangeInclusive<Version>,
+    changes: impl FnOnce(&mut Noting<'_>),
+) {
+    let moment = at(versions.end().get());
+    let mut noting = watches.noting_all(versions).unwrap();
     changes(&mut noting);
-    noting.done(at(version));
+    noting.done(moment);
 }
 
 #[test]
@@ -348,4 +359,30 @@ proptest! {
         told.sort_by_key(|word| word.number);
         prop_assert_eq!(told, words);
     }
+}
+
+#[test]
+fn whoever_saw_only_some_of_versions_noted_together_did_not_see_what_they_changed() {
+    let watches = Watches::default();
+    let reign = watches.hold(NODE, at(0));
+    let versions = Version::new(3)..=Version::new(5);
+    note_all(&watches, versions, |noting| noting.key(b"a"));
+    let place = |number, of: Reads, seen: Seen<fn(Version) -> bool>| {
+        watches.place((NODE, reign), (Number::new(number), of), &seen)
+    };
+    let [none, all]: [fn(Version) -> bool; 2] = [|_| false, |_| true];
+    let some: fn(Version) -> bool = |version| version == Version::new(5);
+    let newest = Version::new(5);
+    let read = |version, sees| Seen::new(Version::new(version), newest, sees);
+    assert_eq!(place(1, of(&["a"]), read(5, none)), Placed::Watching);
+    assert_eq!(place(2, of(&["a"]), read(2, none)), Placed::Changed);
+    assert_eq!(place(3, of(&["a"]), read(4, none)), Placed::Changed, "some");
+    assert_eq!(place(4, of(&["a"]), read(4, some)), Placed::Watching);
+    assert_eq!(
+        place(5, of(&["a"]), read(3, some)),
+        Placed::Changed,
+        "but 4"
+    );
+    assert_eq!(place(6, of(&["a"]), read(2, all)), Placed::Watching);
+    assert_eq!(place(7, of(&["b"]), read(2, none)), Placed::Watching);
 }

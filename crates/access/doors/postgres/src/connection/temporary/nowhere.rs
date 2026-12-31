@@ -32,6 +32,7 @@ impl Nowhere {
                 shard: Shard::whole(SpaceId::DEFAULT, ShardId::FIRST),
                 at: Version::ZERO,
             },
+            Look::Mind(_) => Sight::Minded(Version::ZERO),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | _ => return None,
         })
     }

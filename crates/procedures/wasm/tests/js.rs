@@ -22,9 +22,10 @@ use oleaph_objects::{Secret, VoucherId};
 use oleaph_shard::{Applied, ShardState};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Body, CDN_CACHE_CONTROL, Call, Caller, Command, Config,
-    Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE, Kept, KvState,
-    Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled, Outcome, Place, Response, Said,
-    Scribe, Searched, Seek, Seeking, Sure as _, Version, WriteBatch, group,
+    Deadline, Digest, Face, Header, Hit, Incoming, Install, Interpreted, KEPT_WHILE,
+    KEPT_WHILE_READ, Kept, KvState, Language, Level, LogEntry, Method, Noted, OutcallId, Outcalled,
+    Outcome, Place, Response, Said, Scribe, Searched, Seek, Seeking, Sure as _, Version,
+    WriteBatch, group,
 };
 use oleaph_wasm::{Limits, Wasm};
 
@@ -322,6 +323,12 @@ fn a_page_says_which_tags_it_is_kept_by_and_what_they_hold() {
         ]
     );
     assert_eq!(says(&mut state, 7, "?swr=30"), [None, None]);
+    let while_read = || Some(KEPT_WHILE_READ.to_owned());
+    assert_eq!(says(&mut state, 8, ""), [while_read(), None]);
+    assert_eq!(
+        says(&mut state, 9, "?until=changed&tag=item:1&maxAge=60"),
+        [while_read(), Some("max-age=60".to_owned())]
+    );
 }
 
 //= docs/daemons.md#calling-an-app

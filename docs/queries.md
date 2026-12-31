@@ -426,9 +426,13 @@ REVOKE READ ON GRAPH CURRENT_GRAPH NODES Person {name} FROM PUBLIC
 - An app chooses whose permissions a query has. `query.for_caller().gql(…)` in Rust and
   `db.forCaller.gql(…)` in JavaScript do what the caller may. Plain `gql` reads and writes all that
   the space granted the app.
+- A program with the TypeScript or Python client chooses too: `db.forUser(principal).gql(…)` and
+  `db.for_user(principal).gql(…)` do what that user may. A program that signs its users in itself
+  makes a principal of its own id of each, with `principalOf(id)` or `principal_of(id)`: it is what
+  `MSG_CALLER()` then is, and no key signs as it. The program is believed about who asks.
 
-Permissions do not limit the TypeScript and Python clients and `--postgres-writer`, which own the
-space: they alone declare tables and indexes and grant. How long an answer takes may still hint
+Otherwise permissions do not limit those clients nor `--postgres-writer`, which own the space: they
+alone declare tables and indexes and grant. How long an answer takes may still hint
 that something is hidden, as where a key that must be unique is looked for.
 
 ### Changing the graph
@@ -452,7 +456,7 @@ that something is hidden, as where a key that must be unique is looked for.
   read that column of every row: the error would tell which values exist. `GRANT READ … NODES
   Person {name}` without a condition is enough, and does not show the nodes themselves.
 - In a `bft` space callers change the graph through an app only, so that no member has to
-  believe the node that took the request.
+  believe the node that took the request. So do the users of a client's program.
 
 ### Granting in SQL
 

@@ -46,6 +46,18 @@ target = "docs/redis.md#counters-with-bounds"
 quote = "Inside `MULTI`, a sum out of bounds fails the whole `EXEC`."
 
 [[spec]]
+target = "docs/redis.md#copies-that-a-client-keeps"
+quote = "Whenever a key that it read may hold another value, it is sent `invalidate` with the name of the key."
+
+[[spec]]
+target = "docs/redis.md#copies-that-a-client-keeps"
+quote = "It hears so once, until it reads the key again."
+
+[[spec]]
+target = "docs/redis.md#copies-that-a-client-keeps"
+quote = "the end of its lifetime"
+
+[[spec]]
 target = "docs/redis.md#redis-cluster"
 quote = "For a key that another node leads it answers `MOVED <slot> <addr>`"
 

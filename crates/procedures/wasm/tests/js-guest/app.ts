@@ -219,8 +219,10 @@ app.get("/users/:id", (c) => c.json({ id: c.req.param("id"), q: c.req.query("q")
 app.post("/echo", async (c) => c.text(await c.req.text()));
 /** A page that says while what it may be kept. */
 app.get("/kept", (c) => {
+  if (Object.keys(c.req.query()).length === 0) return c.text("page", 200, cached());
+  const until = c.req.query("until") === "changed" ? { until: "changed" as const } : {};
   const seconds = (name: string) => c.req.query(name) === undefined ? {} : { [name]: Number(c.req.query(name)) };
-  const caching = { tags: c.req.queries("tag") ?? [], ...seconds("maxAge"), ...seconds("swr") };
+  const caching = { ...until, tags: c.req.queries("tag") ?? [], ...seconds("maxAge"), ...seconds("swr") };
   return c.text("page", 200, cached(caching));
 });
 app.post("/kept", (c) => {

@@ -4,7 +4,19 @@
 
 use std::path::PathBuf;
 
-use super::{Console, LONG, ask_for, key_of, own_addr};
+use super::{Console, LONG, ask_for, key_of, own_addr, printed_key};
+
+#[test]
+fn a_client_goes_by_what_the_key_command_prints() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = printed_key(dir.path(), &["--url", "db.example:7000"]);
+    let id = url.strip_prefix("oleaph://").unwrap();
+    let id = id.strip_suffix("@db.example:7000").unwrap();
+    assert!(id.parse::<oleaph_crypto::Principal>().is_ok(), "{url}");
+    let secret = printed_key(dir.path(), &["--secret"]);
+    assert!(secret.parse::<oleaph_join::secret::SecretText>().is_ok());
+    assert_eq!(printed_key(dir.path(), &["--secret"]), secret, "stable");
+}
 
 /// The nodes of a cluster, whose directories lie under a root of their own.
 struct Nodes {

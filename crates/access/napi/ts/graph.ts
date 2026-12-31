@@ -15,9 +15,9 @@ import type {
 import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
-import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
 import type { CallOptions } from "./options.ts";
+import type { Traced } from "./trace.ts";
 
 /** Values by the names of properties. */
 type Properties = Readonly<Record<string, QueryParameter>>;
@@ -99,36 +99,8 @@ export abstract class GraphReads {
   }
 }
 
-/**
- * The graph of a space: nodes with labels and properties, and directed
- * edges between them, each with a label and properties, on however many
- * shards.
- *
- * It is the graph that {@link Space.gql} queries, by the same names, and
- * each method is one small query: it sees the graph as of one moment, and
- * makes all of its change or none. Reads find nothing at a node that is not
- * there, and changes to it fail as `"node-not-found"`.
- */
-export class Graph extends GraphReads {
-  readonly #native: native.Space;
-  readonly #calls: Calls;
-
-  readonly #within: Within;
-
-  /** @internal */
-  constructor(space: native.Space, calls: Calls, within: Within = asks.all) {
-    super();
-    this.#native = space;
-    this.#calls = calls;
-    this.#within = within;
-  }
-
-  /** @internal */
-  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
-    const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
-  }
-
+/** What can be read of a graph and changed in it. */
+export abstract class GraphChanges extends GraphReads {
   /**
    * Adds a node:
    *
@@ -213,6 +185,37 @@ export class Graph extends GraphReads {
   removeEdges(from: NodeId, to: NodeId, label: string, options: CallOptions = {}): Promise<number> {
     return this.ask(asks.removeEdges(from, to, label), options);
   }
+}
+
+/**
+ * The graph of a space: nodes with labels and properties, and directed
+ * edges between them, each with a label and properties, on however many
+ * shards.
+ *
+ * It is the graph that {@link Space.gql} queries, by the same names, and
+ * each method is one small query: it sees the graph as of one moment, and
+ * makes all of its change or none. Reads find nothing at a node that is not
+ * there, and changes to it fail as `"node-not-found"`.
+ */
+export class Graph extends GraphChanges {
+  readonly #native: native.Graph;
+  readonly #calls: Traced;
+
+  readonly #within: Within;
+
+  /** @internal */
+  constructor(graph: native.Graph, calls: Traced, within: Within = asks.all) {
+    super();
+    this.#native = graph;
+    this.#calls = calls;
+    this.#within = within;
+  }
+
+  /** @internal */
+  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
+    const { frame, read } = this.#within(ask);
+    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
+  }
 
   /**
    * A part of the graph: the nodes and edges that `options` choose, by label
@@ -271,6 +274,74 @@ export class SubGraph extends Graph {
 }
 
 /**
+ * What a space shows of its graph: all of it to the program, and to a user of
+ * the program what they were granted ({@link Space.forUser}).
+ */
+export class SpaceView {
+  readonly #native: native.Graph;
+  readonly #calls: Traced;
+
+  /** @internal */
+  constructor(graph: native.Graph, calls: Traced) {
+    this.#native = graph;
+    this.#calls = calls;
+  }
+
+  /** The space's graph. */
+  get graph(): Graph {
+    return new Graph(this.#native, this.#calls);
+  }
+
+  /**
+   * What the space's graph answers `query`, in GQL (ISO/IEC 39075),
+   * whose parameters `$name` are the values of `parameters`:
+   *
+   * ```ts
+   * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
+   * const { rows } = await db.gql(query, { age: 30 });
+   * rows; // [{ name: "Alice" }, ...]
+   * ```
+   *
+   * It sees the graph as of one moment, whichever shards hold it. One that
+   * changes the graph (`INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`) makes all
+   * its changes at one moment, or none. Give what comes from outside as a
+   * parameter, never as a part of `query`. A query that is not valid or not
+   * supported fails as `"invalid-argument"`, and one that fails over the
+   * values it finds as `"query-failed"`.
+   */
+  async gql(
+    query: string,
+    parameters: Readonly<Record<string, QueryParameter>> = {},
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.gql(query, parameters), options);
+  }
+
+  /**
+   * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+   *
+   * ```ts
+   * const result = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+   * ```
+   *
+   * Each label is a table: one of nodes has their properties as its columns,
+   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
+   * graph and fails as {@link Space.gql} does.
+   */
+  async sql(
+    query: string,
+    parameters: readonly QueryParameter[] = [],
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.sql(query, parameters), options);
+  }
+
+  async #ask<T>({ frame, read }: Ask<T>, options: CallOptions): Promise<T> {
+    return read(await this.#calls.ask(frame, (id) => this.#native.query(id, frame), options));
+  }
+}
+
+/**
  * A space's graph as of one moment, whichever shards hold it.
  *
  * Its reads agree with each other: a change made meanwhile is seen by all of
@@ -280,12 +351,12 @@ export class SubGraph extends Graph {
  */
 export class Snapshot extends GraphReads {
   readonly #native: native.Snapshot;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(snapshot: native.Snapshot, calls: Calls, within: Within) {
+  constructor(snapshot: native.Snapshot, calls: Traced, within: Within) {
     super();
     this.#native = snapshot;
     this.#calls = calls;
@@ -295,7 +366,7 @@ export class Snapshot extends GraphReads {
   /** @internal */
   protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
     const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
+    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
   }
 
   /**

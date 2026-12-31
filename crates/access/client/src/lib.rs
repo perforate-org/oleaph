@@ -51,18 +51,19 @@ pub use oleaph_storage::{Hit, MOST_HITS};
 #[cfg(feature = "json")]
 pub use remote::json;
 pub use remote::{
-    ASKED_PASSAGES, Answered, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName, Depth,
-    Faced, Findings, Fit, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept, Known, Leaf,
-    Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES, MOST_RANKED,
-    MailPlace, Moved, Moving, NotAChunkName, NotAPart, Noted, Part, Parted, Parting, Piece, Place,
-    Placed, Procedure, Progress, Proof, Publishing, Quality, Query, Ranked, Ranking, Read,
-    Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing, Sight, Slice,
-    Sliced, Slicing, Sorted, Sought, Standing, Status, Swept, Told, UnknownQuality, Walk, Walked,
-    What, Wording, answer, answer_indexed,
+    ASKED_PASSAGES, Answered, Applied, AsOf, Ask, Asking, Call, Changes, Chosen, Chunk, ChunkName,
+    Depth, Faced, Findings, Fit, Heed, Indexed, Indexing, JUDGE_PATIENCE, Judging, Kept, Known,
+    Leaf, Live, Look, MOST_CHUNK, MOST_JUDGED, MOST_LATEST, MOST_LEFT, MOST_PROCEDURES,
+    MOST_RANKED, MailPlace, Mind, Moved, Moving, NotAChunkName, NotAPart, Noted, Part, Parted,
+    Parting, Piece, Place, Placed, Procedure, Progress, Proof, Publishing, Quality, Query, Ranked,
+    Ranking, Read, Rehearsal, Rehearse, Rehearsed, Reply, Request, Routed, Search, Share, Sharing,
+    Sight, Slice, Sliced, Slicing, Sorted, Sought, Standing, Status, Swept, Told, UnknownQuality,
+    Until, Walk, Walked, What, Wording, answer, answer_indexed,
 };
 pub use shards::reach::{Mismatch, Reach, Unheard};
 pub use shards::time::Time;
 pub use shards::untold::{Task, Untold};
+pub use shards::voices::{Attended, Trusting, Voice};
 pub use shards::{Ended, Error, Shards, Witnesses};
 #[cfg(feature = "bft")]
 pub use signed::{Admitted, Introduction, Signer, admit_guest, answer_bft};
@@ -234,10 +235,12 @@ mod fixture {
     /// The body of an app whose data changed its format, with no way back.
     pub(crate) const ANEW: &[u8] = b"procedures anew";
 
-    /// Replies the value of the key its argument names, as a result to keep,
+    /// Replies the value of the key its argument names, or of what its area
+    /// counts, as a result to keep,
     /// after whether that was kept, was made now or can be kept nowhere.
     fn kept(call: &Call, session: &mut Calling<'_, '_>) -> Interpreted {
-        let key = call.args().first().cloned().unwrap_or_default();
+        let key = call.args().first().cloned();
+        let key = key.unwrap_or_else(|| counted(call));
         let recalled = session.recall(&key);
         if let Recalled::Kept(result) = recalled {
             return Interpreted::Replied([b"kept ", &*result].concat());
