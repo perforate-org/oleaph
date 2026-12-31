@@ -323,6 +323,18 @@ pub struct Changes {
     pub quiet: Deadline,
 }
 
+impl Changes {
+    /// `words`, after which `heard` are heard, and which are all up to `quiet`.
+    #[must_use]
+    pub const fn new(words: Vec<Word>, heard: Heard, quiet: Deadline) -> Self {
+        Self {
+            words,
+            heard,
+            quiet,
+        }
+    }
+}
+
 impl Told {
     pub(in crate::remote) const fn new(reign: Reign, what: What) -> Self {
         Self { reign, what }

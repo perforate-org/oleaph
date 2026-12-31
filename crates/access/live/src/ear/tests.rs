@@ -1,0 +1,158 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::FutureExt as _;
+use oleaph_client::Changes;
+use oleaph_shard::ShardId;
+use oleaph_storage::Deadline;
+use oleaph_watches::{Heard, Number, Reign, Word};
+use tokio::sync::Notify;
+
+use super::{Bell, Ear, PATIENCE, Standing, Turn};
+
+const ONE: Reign = Reign::new(1);
+const TWO: Reign = Reign::new(2);
+const FIRST: Number = Number::new(1);
+
+fn at(millis: u64) -> Deadline {
+    Deadline::from_millis(millis)
+}
+
+fn changes(words: &[(Number, u64)], heard: u64, quiet: u64) -> Changes {
+    let words = words.iter();
+    let words = words.map(|(number, moment)| Word::new(*number, at(*moment)));
+    Changes::new(words.collect(), Heard::new(heard), at(quiet))
+}
+
+/// An ear that expects `FIRST`, read as of 10, and who is woken by it.
+fn ear() -> (Ear, Arc<Notify>) {
+    let ear = Ear::new(ShardId::FIRST, at(0));
+    let (bell, listener) = (Arc::new(Bell::default()), Arc::default());
+    bell.add(&listener);
+    ear.expect(FIRST, at(10), &bell);
+    (ear, listener)
+}
+
+fn ask(ear: &Ear) -> Turn {
+    ear.ask(9).turn()
+}
+
+fn is_woken(listener: &Notify) -> bool {
+    listener.notified().now_or_never().is_some()
+}
+
+#[test]
+fn what_is_watched_stands_until_a_word_of_it() {
+    let (ear, listener) = ear();
+    assert_eq!(ear.standing(FIRST, at(10)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(11)), Standing::Unheard);
+    ear.placed(FIRST, ONE);
+    let turn = ask(&ear);
+    ear.hear(turn, ONE, &changes(&[], 0, 20));
+    assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(21)), Standing::Unheard);
+    assert_eq!((ear.end(FIRST), ear.through(FIRST)), (None, at(20)));
+    assert!(!is_woken(&listener));
+    let turn = ask(&ear);
+    ear.hear(turn, ONE, &changes(&[(FIRST, 25)], 1, 40));
+    assert_eq!(ear.standing(FIRST, at(25).before()), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(25)), Standing::Over);
+    assert_eq!(ear.end(FIRST), Some(at(25)));
+    assert_eq!(ear.through(FIRST), at(25).before());
+    assert!(is_woken(&listener));
+    let (heard, left) = ear.ask(9).into_parts();
+    assert_eq!((heard, left), ((ONE, Heard::new(1)), vec![]));
+    ear.leave(FIRST);
+    assert_eq!(ear.ask(9).into_parts().1, [FIRST]);
+    assert_eq!(ear.ask(9).into_parts().1, [], "told once");
+}
+
+#[test]
+fn a_word_may_come_before_the_answer_it_is_of() {
+    let (ear, _listener) = ear();
+    let turn = ask(&ear);
+    ear.hear(turn, ONE, &changes(&[(FIRST, 15)], 1, 20));
+    ear.placed(FIRST, ONE);
+    assert_eq!(ear.standing(FIRST, at(14)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(15)), Standing::Over);
+}
+
+#[test]
+fn what_another_leader_watched_is_over() {
+    let (ear, listener) = ear();
+    ear.placed(FIRST, ONE);
+    let turn = ask(&ear);
+    ear.hear(turn, ONE, &changes(&[], 0, 20));
+    let turn = ask(&ear);
+    ear.hear(turn, TWO, &changes(&[], 0, 30));
+    assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(30)), Standing::Over);
+    assert!(is_woken(&listener));
+}
+
+#[test]
+fn what_a_newer_leader_watches_waits_for_its_word() {
+    let (ear, _listener) = ear();
+    let old = ask(&ear);
+    ear.hear(old, ONE, &changes(&[], 0, 20));
+    // Asked before the second leader said that it watches.
+    let late = ask(&ear);
+    ear.placed(FIRST, TWO);
+    ear.hear(late, ONE, &changes(&[], 0, 30));
+    assert_eq!(ear.standing(FIRST, at(30)), Standing::Unheard);
+    let next = ask(&ear);
+    ear.hear(next, TWO, &changes(&[], 0, 40));
+    assert_eq!(ear.standing(FIRST, at(40)), Standing::Stands);
+}
+
+#[test]
+fn what_a_leader_watched_that_is_gone_since_is_over() {
+    let (ear, listener) = ear();
+    let turn = ask(&ear);
+    ear.hear(turn, TWO, &changes(&[], 0, 20));
+    ear.placed(FIRST, ONE);
+    let turn = ask(&ear);
+    ear.hear(turn, TWO, &changes(&[], 0, 30));
+    assert_eq!(ear.standing(FIRST, at(10)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(11)), Standing::Over);
+    assert!(is_woken(&listener));
+}
+
+#[test]
+fn a_late_answer_of_a_former_leader_is_nothing() {
+    let (ear, _listener) = ear();
+    let first = ask(&ear);
+    let second = ask(&ear);
+    ear.placed(FIRST, TWO);
+    ear.hear(second, TWO, &changes(&[], 0, 20));
+    ear.hear(first, ONE, &changes(&[(FIRST, 12)], 1, 90));
+    assert_eq!(ear.quiet(), at(20));
+    assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
+}
+
+#[test]
+fn what_a_silent_leader_watched_is_over_in_the_end() {
+    let (ear, listener) = ear();
+    ear.placed(FIRST, ONE);
+    let turn = ask(&ear);
+    ear.hear(turn, ONE, &changes(&[], 0, 20));
+    ear.missed(at(100));
+    let end = at(100).after(PATIENCE);
+    ear.missed(end.before());
+    assert_eq!(ear.standing(FIRST, at(100)), Standing::Unheard);
+    assert!(!is_woken(&listener));
+    ear.missed(end);
+    assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
+    assert_eq!(ear.standing(FIRST, at(100)), Standing::Over);
+    assert!(is_woken(&listener));
+}
+
+#[test]
+fn an_ear_is_idle_once_nothing_is_watched_for_long() {
+    let (ear, _listener) = ear();
+    let long = Duration::from_millis(50);
+    assert!(!ear.is_idle(long, at(1000)));
+    ear.leave(FIRST);
+    assert!(!ear.is_idle(long, at(1049)));
+    assert!(ear.is_idle(long, at(1050)));
+}

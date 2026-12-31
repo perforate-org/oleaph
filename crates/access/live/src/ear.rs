@@ -366,3 +366,6 @@ fn ring(bells: &[Arc<Bell>]) {
         bell.ring();
     }
 }
+
+#[cfg(test)]
+mod tests;
