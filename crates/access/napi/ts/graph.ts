@@ -17,6 +17,7 @@ import { type Ask, asks, type Within } from "@oleaph/data/wire";
 import type * as native from "../native/binding.cjs";
 import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
+import type { CallOptions } from "./options.ts";
 
 /** Values by the names of properties. */
 type Properties = Readonly<Record<string, QueryParameter>>;
@@ -24,22 +25,22 @@ type Properties = Readonly<Record<string, QueryParameter>>;
 /** What can be read of a graph, as it is now and as it was alike. */
 export abstract class GraphReads {
   /** @internal */
-  protected abstract ask<T>(ask: Ask<T>): Promise<T>;
+  protected abstract ask<T>(ask: Ask<T>, options: CallOptions): Promise<T>;
 
   /** The node `id`, or `undefined` if there is none. */
-  async getNode(id: NodeId): Promise<Node | undefined> {
-    const [node] = await this.getNodes([id]);
+  async getNode(id: NodeId, options: CallOptions = {}): Promise<Node | undefined> {
+    const [node] = await this.getNodes([id], options);
     return node;
   }
 
   /** The nodes `ids`, in their order: `undefined` for each that is not there. */
-  getNodes(ids: readonly NodeId[]): Promise<Array<Node | undefined>> {
-    return this.ask(asks.getNodes(ids));
+  getNodes(ids: readonly NodeId[], options: CallOptions = {}): Promise<Array<Node | undefined>> {
+    return this.ask(asks.getNodes(ids), options);
   }
 
   /** Whether there is an edge of `label` from `from` to `to`. */
-  hasEdge(from: NodeId, to: NodeId, label: string): Promise<boolean> {
-    return this.ask(asks.hasEdge(from, to, label));
+  hasEdge(from: NodeId, to: NodeId, label: string, options: CallOptions = {}): Promise<boolean> {
+    return this.ask(asks.hasEdge(from, to, label), options);
   }
 
   /**
@@ -51,18 +52,18 @@ export abstract class GraphReads {
    * await graph.neighbors(alice, { label: "FOLLOWS", direction: "in" }); // who follow her
    * ```
    */
-  neighbors(id: NodeId, options: EdgeOptions = {}): Promise<NodeId[]> {
-    return this.ask(asks.neighbors(id, options));
+  neighbors(id: NodeId, options: EdgeOptions & CallOptions = {}): Promise<NodeId[]> {
+    return this.ask(asks.neighbors(id, options), options);
   }
 
   /** The edges {@link GraphReads.neighbors} takes, with their properties. */
-  edges(id: NodeId, options: EdgeOptions = {}): Promise<Edge[]> {
-    return this.ask(asks.edges(id, options));
+  edges(id: NodeId, options: EdgeOptions & CallOptions = {}): Promise<Edge[]> {
+    return this.ask(asks.edges(id, options), options);
   }
 
   /** How many edges {@link GraphReads.neighbors} takes. */
-  degree(id: NodeId, options: EdgeOptions = {}): Promise<number> {
-    return this.ask(asks.degree(id, options));
+  degree(id: NodeId, options: EdgeOptions & CallOptions = {}): Promise<number> {
+    return this.ask(asks.degree(id, options), options);
   }
 
   /**
@@ -70,8 +71,12 @@ export abstract class GraphReads {
    * once, in no set order. The shards pass the walk on among themselves, and
    * only where it ends crosses to JavaScript.
    */
-  traverse(starts: readonly NodeId[], steps: readonly EdgeOptions[]): Promise<NodeId[]> {
-    return this.ask(asks.traverse(starts, steps));
+  traverse(
+    starts: readonly NodeId[],
+    steps: readonly EdgeOptions[],
+    options: CallOptions = {},
+  ): Promise<NodeId[]> {
+    return this.ask(asks.traverse(starts, steps), options);
   }
 
   /**
@@ -85,8 +90,12 @@ export abstract class GraphReads {
    * path?.nodes.map((node) => node.properties.name); // ["Alice", "Carol", "Bob"]
    * ```
    */
-  shortestPath(from: NodeId, to: NodeId, options: EdgeOptions = {}): Promise<Path | undefined> {
-    return this.ask(asks.shortestPath(from, to, options));
+  shortestPath(
+    from: NodeId,
+    to: NodeId,
+    options: EdgeOptions & CallOptions = {},
+  ): Promise<Path | undefined> {
+    return this.ask(asks.shortestPath(from, to, options), options);
   }
 }
 
@@ -115,9 +124,9 @@ export class Graph extends GraphReads {
   }
 
   /** @internal */
-  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
     const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame)));
+    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
   }
 
   /**
@@ -127,8 +136,8 @@ export class Graph extends GraphReads {
    * const alice = await graph.addNode({ labels: ["Person"], properties: { name: "Alice" } });
    * ```
    */
-  addNode(node: NewNode = {}): Promise<NodeId> {
-    return this.ask(asks.addNode(node));
+  addNode(node: NewNode = {}, options: CallOptions = {}): Promise<NodeId> {
+    return this.ask(asks.addNode(node), options);
   }
 
   /**
@@ -140,8 +149,8 @@ export class Graph extends GraphReads {
    * loses some first: others may find it with the rest, and if the call fails
    * part way the rest stays, for another call to remove.
    */
-  removeNode(id: NodeId): Promise<boolean> {
-    return this.ask(asks.removeNode(id));
+  removeNode(id: NodeId, options: CallOptions = {}): Promise<boolean> {
+    return this.ask(asks.removeNode(id), options);
   }
 
   /**
@@ -158,26 +167,26 @@ export class Graph extends GraphReads {
    * of which are moved first: others may find it with the rest, and if the call
    * fails part way another one goes on from there.
    */
-  mergeNodes(keep: NodeId, other: NodeId): Promise<boolean> {
-    return this.ask(asks.mergeNodes(keep, other));
+  mergeNodes(keep: NodeId, other: NodeId, options: CallOptions = {}): Promise<boolean> {
+    return this.ask(asks.mergeNodes(keep, other), options);
   }
 
   /**
    * Gives the node `id` each of `properties`, in place of any value it had:
    * `null` takes the property away. Its other properties stay.
    */
-  setProperties(id: NodeId, properties: Properties): Promise<void> {
-    return this.ask(asks.setProperties(id, properties));
+  setProperties(id: NodeId, properties: Properties, options: CallOptions = {}): Promise<void> {
+    return this.ask(asks.setProperties(id, properties), options);
   }
 
   /** Gives the node `id` those of `labels` that it does not have. */
-  addLabels(id: NodeId, labels: readonly string[]): Promise<void> {
-    return this.ask(asks.addLabels(id, labels));
+  addLabels(id: NodeId, labels: readonly string[], options: CallOptions = {}): Promise<void> {
+    return this.ask(asks.addLabels(id, labels), options);
   }
 
   /** Takes those of `labels` that the node `id` has away from it. */
-  removeLabels(id: NodeId, labels: readonly string[]): Promise<void> {
-    return this.ask(asks.removeLabels(id, labels));
+  removeLabels(id: NodeId, labels: readonly string[], options: CallOptions = {}): Promise<void> {
+    return this.ask(asks.removeLabels(id, labels), options);
   }
 
   /**
@@ -195,14 +204,14 @@ export class Graph extends GraphReads {
     to: NodeId,
     label: string,
     properties: Properties = {},
-    options: NewEdgeOptions = {},
+    options: NewEdgeOptions & CallOptions = {},
   ): Promise<void> {
-    return this.ask(asks.addEdge(from, to, label, properties, options));
+    return this.ask(asks.addEdge(from, to, label, properties, options), options);
   }
 
   /** Removes every edge of `label` from `from` to `to`, returning how many there were. */
-  removeEdges(from: NodeId, to: NodeId, label: string): Promise<number> {
-    return this.ask(asks.removeEdges(from, to, label));
+  removeEdges(from: NodeId, to: NodeId, label: string, options: CallOptions = {}): Promise<number> {
+    return this.ask(asks.removeEdges(from, to, label), options);
   }
 
   /**
@@ -247,13 +256,17 @@ export class Graph extends GraphReads {
 /** A part of a space's graph, as {@link Graph.subGraph} chose it. */
 export class SubGraph extends Graph {
   /** What it answers `query`, as {@link Space.gql} does: nothing else is found or changed. */
-  gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
-    return this.ask(asks.gql(query, parameters));
+  gql(query: string, parameters: Properties = {}, options: CallOptions = {}): Promise<QueryResult> {
+    return this.ask(asks.gql(query, parameters), options);
   }
 
   /** The same in SQL, as {@link Space.sql} has it. */
-  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
-    return this.ask(asks.sql(query, parameters));
+  sql(
+    query: string,
+    parameters: readonly QueryParameter[] = [],
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters), options);
   }
 }
 
@@ -280,21 +293,25 @@ export class Snapshot extends GraphReads {
   }
 
   /** @internal */
-  protected override async ask<T>(ask: Ask<T>): Promise<T> {
+  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
     const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame)));
+    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
   }
 
   /**
    * What the graph as it was answers `query`, as {@link Space.gql} does. One
    * that changes the graph fails as `"invalid-argument"`.
    */
-  gql(query: string, parameters: Properties = {}): Promise<QueryResult> {
-    return this.ask(asks.gql(query, parameters));
+  gql(query: string, parameters: Properties = {}, options: CallOptions = {}): Promise<QueryResult> {
+    return this.ask(asks.gql(query, parameters), options);
   }
 
   /** The same in SQL, as {@link Space.sql} has it. */
-  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
-    return this.ask(asks.sql(query, parameters));
+  sql(
+    query: string,
+    parameters: readonly QueryParameter[] = [],
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.ask(asks.sql(query, parameters), options);
   }
 }

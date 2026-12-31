@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::{Future, pending};
 use std::io;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -80,21 +81,20 @@ pub enum Unheard {
     #[error("no node answered")]
     Silent,
     /// This one is there, and cannot talk to the client.
-    #[error("node {} at {} {why}", .node.get(), .peer.addr())]
+    #[error("the node at {addr} {why}")]
     Mismatched {
-        /// The node.
-        node: NodeId,
         /// Where it is.
-        peer: Peer,
+        addr: SocketAddr,
         /// What keeps them from talking.
         why: Mismatch,
     },
 }
 
 impl Unheard {
-    /// What asking `node`, reached as `peer`, tells by failing with `error`.
-    fn telling(node: NodeId, peer: Peer, error: &io::Error) -> Self {
-        Mismatch::of(error).map_or(Self::Silent, |why| Self::Mismatched { node, peer, why })
+    /// What asking the node at `addr` tells by failing with `error`.
+    #[must_use]
+    pub fn telling(addr: SocketAddr, error: &io::Error) -> Self {
+        Mismatch::of(error).map_or(Self::Silent, |why| Self::Mismatched { addr, why })
     }
 }
 
@@ -119,7 +119,7 @@ pub(crate) async fn mapped(
             asked.push(async move {
                 let answer = reach.reach(id, &peer, &Request::Map);
                 let answer = time.within(patience, answer).await;
-                (id, peer, answer)
+                (peer.addr(), answer)
             });
         } else if asked.is_empty() {
             return Err(unheard);
@@ -131,7 +131,7 @@ pub(crate) async fn mapped(
             }
             time.pause(SOON).await;
         });
-        let Either::Left((Some((id, peer, answer)), _paused)) = select(asked.next(), paused).await
+        let Either::Left((Some((addr, answer)), _paused)) = select(asked.next(), paused).await
         else {
             continue;
         };
@@ -141,7 +141,7 @@ pub(crate) async fn mapped(
                 peers: all,
             })) => return Ok((*registry, all)),
             Some(Err(error)) if unheard == Unheard::Silent => {
-                unheard = Unheard::telling(id, peer, &error);
+                unheard = Unheard::telling(addr, &error);
             }
             Some(Ok(_) | Err(_)) | None => {}
         }

@@ -6,6 +6,7 @@
 //! so what rows have in it goes where the other name says ([`Moving`]).
 
 use leaph_sql::schema::recalled as recalled_in;
+use oleaph_data::PropertyId;
 
 use super::Moving;
 use crate::catalog::Catalog;
@@ -18,14 +19,22 @@ use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
+use crate::catalog::table::{column::Under, domain::Domain};
 
 /// Whoever says a clause of some rows again, by what a catalog knows.
 pub(crate) trait Restate: Fn(&Catalog, Rows, &Clause) -> Option<Clause> {}
 
 impl<F: Fn(&Catalog, Rows, &Clause) -> Option<Clause>> Restate for F {}
 
+/// Whoever says by what a catalog has how a column, of its name there, goes by the
+/// domain of a name.
+pub(crate) trait Confine: Fn(&Catalog, &Name, PropertyId) -> Option<Under> {}
+
+impl<F: Fn(&Catalog, &Name, PropertyId) -> Option<Under>> Confine for F {}
+
 /// The next catalog after `held`, in which `subject` is called `now`, where
-/// `restate` says a clause of some rows again.
+/// `restate` says a clause of some rows again, and `confine` how a column goes by its
+/// domain.
 ///
 /// # Errors
 ///
@@ -36,6 +45,7 @@ pub(crate) fn renamed(
     held: &Catalog,
     (subject, now): (&Subject, &Name),
     restate: impl Restate,
+    confine: impl Confine,
 ) -> Result<Catalog, Undeclared> {
     match subject {
         Subject::Table(rows) => {
@@ -59,7 +69,7 @@ pub(crate) fn renamed(
             held.is_unread(name, None)?;
             Ok(held.reshown([name, now]))
         }
-        Subject::Type(name) => retitled(held, name, now),
+        Subject::Type(name) => retitled(held, name, now, confine),
         Subject::Schema(name) => held.rehoused(name, now),
     }
 }
@@ -294,7 +304,50 @@ fn told(held: &Catalog, teller: Teller) -> Name {
     }
 }
 
-/// Nothing, unless a clause of `held` names the enumerated type called `name`.
+/// `next`, in which each column of a domain that goes by the second of two types goes by
+/// its own as `confine` says: a type that was called by the first is called by the second.
+///
+/// # Errors
+///
+/// [`Undeclared::Confined`] when a domain comes to nothing.
+pub(crate) fn reconfined(
+    next: &Catalog,
+    [name, now]: [&Name; 2],
+    confine: impl Confine,
+) -> Result<Catalog, Undeclared> {
+    next.reconfined(|column| {
+        let Some(domain) = column.domain() else {
+            return Ok(column.clone());
+        };
+        let domain = if domain == name { now } else { domain };
+        if !next.domains().goes_by(domain, now) {
+            return Ok(column.clone());
+        }
+        let under = confine(next, domain, column.property());
+        let lost = || Undeclared::Confined(domain.clone());
+        Ok(column.clone().confined(Some(under.ok_or_else(lost)?)))
+    })
+}
+
+/// The next catalog after `held`, in which the domain called `name` is `domain`, and what
+/// `restate` makes in it of each clause that goes by that. Its columns go by what it was
+/// until they are [`reconfined`].
+///
+/// # Errors
+///
+/// [`Undeclared::NoType`], and [`Undeclared::Referred`] when a clause comes to nothing.
+pub(crate) fn turned(
+    held: &Catalog,
+    (name, domain): (&Name, &Domain),
+    restate: impl Restate,
+) -> Result<Catalog, Undeclared> {
+    let version = held.version().saturating_add(1);
+    let next = held.retyped(|tables| tables.turned(name, domain, version))?;
+    let is_it = |_, clause: &_| is_typed_by(&next, clause, name);
+    restated(&next, is_it, restate)
+}
+
+/// Nothing, unless a clause of `held` names the type called `name`.
 ///
 /// # Errors
 ///
@@ -306,6 +359,12 @@ fn is_untold(held: &Catalog, name: &Name) -> Result<(), Undeclared> {
     })
 }
 
+/// Whether `clause` names in `held` the type called `name`, or a domain that goes by it.
+fn is_typed_by(held: &Catalog, clause: &Clause, name: &Name) -> bool {
+    let mut types = clause.types().iter();
+    types.any(|of| held.domains().goes_by(of, name))
+}
+
 /// Whether `clause`, of `rows` in `held`, says something by the enumerated type
 /// called `name`, or of a column that has values of it.
 fn is_told_by(held: &Catalog, (rows, clause): (Rows, &Clause), name: &Name) -> bool {
@@ -314,7 +373,7 @@ fn is_told_by(held: &Catalog, (rows, clause): (Rows, &Clause), name: &Name) -> b
         let of = column.and_then(Column::enumerated);
         of.is_some_and(|of| of.is_same(name))
     };
-    clause.is_typed_by(name) || clause.properties().any(is_of)
+    is_typed_by(held, clause, name) || clause.properties().any(is_of)
 }
 
 /// The clauses of `held` that go by the enumerated type called `name`, with the
@@ -338,40 +397,56 @@ pub(crate) fn relabelled(
     held: &Catalog,
     (name, labels): (&Name, Vec<String>),
     restate: impl Restate,
+    confine: impl Confine,
 ) -> Result<Catalog, Undeclared> {
     let next = held.retyped(|tables| tables.labelled(name, labels))?;
     let is_it = |rows, clause: &_| is_told_by(&next, (rows, clause), name);
-    restated(&next, is_it, restate)
+    reconfined(&restated(&next, is_it, restate)?, [name, name], confine)
 }
 
-/// The next catalog after `held`, in which the enumerated type called `name` is
-/// called `now`.
+/// The next catalog after `held`, in which the enumerated type or the domain called
+/// `name` is called `now`, by which `confine` says how a column goes by its domain.
 ///
 /// # Errors
 ///
 /// [`Undeclared::NoType`] and [`Undeclared::TypeExists`], and
 /// [`Undeclared::Referred`] and [`Undeclared::Viewed`] when a clause or a view
-/// names it.
-pub(crate) fn retitled(held: &Catalog, name: &Name, now: &Name) -> Result<Catalog, Undeclared> {
-    let there = held.enumerated(name);
-    let (name, _) = there.ok_or_else(|| Undeclared::NoType(name.clone()))?;
+/// names it, and [`Undeclared::Confined`] when a rule of a domain does.
+pub(crate) fn retitled(
+    held: &Catalog,
+    name: &Name,
+    now: &Name,
+    confine: impl Confine,
+) -> Result<Catalog, Undeclared> {
+    let name = titled(held, name)?;
     is_untold(held, name)?;
     held.is_untyped(name)?;
+    if let Some(domain) = held.domains().told_by(name) {
+        return Err(Undeclared::Confined(domain.clone()));
+    }
     let subjects = [name, now].map(|name| Subject::Type(name.clone()));
     let next = held.retold(subjects.each_ref());
-    next.retyped(|tables| tables.retitled(name, now))
+    let next = next.retyped(|tables| tables.retitled(name, now))?;
+    reconfined(&next, [name, now], confine)
 }
 
-/// The next catalog after `held`, without the enumerated type called `name`.
+/// What the enumerated type or the domain of `held` is called that is called `name`,
+/// whatever the case of its ASCII letters.
+fn titled<'c>(held: &'c Catalog, name: &Name) -> Result<&'c Name, Undeclared> {
+    let called = held.enumerated(name).map(|(called, _)| called);
+    let called = called.or_else(|| Some(held.domains().get(name)?.0));
+    called.ok_or_else(|| Undeclared::NoType(name.clone()))
+}
+
+/// The next catalog after `held`, without the enumerated type or the domain called `name`.
 ///
 /// # Errors
 ///
 /// [`Undeclared::NoType`], and when something needs it [`Undeclared::Typed`]
-/// for a column, and [`Undeclared::Referred`] and [`Undeclared::Viewed`] as for
+/// for a column, [`Undeclared::Confined`] for a domain, and [`Undeclared::Referred`] and [`Undeclared::Viewed`] as for
 /// another name.
 pub fn unenumerated(held: &Catalog, name: &Name) -> Result<Catalog, Undeclared> {
-    let there = held.enumerated(name);
-    let (name, _) = there.ok_or_else(|| Undeclared::NoType(name.clone()))?;
+    let name = titled(held, name)?;
     is_untold(held, name)?;
     held.unenumerating(name)
 }
@@ -492,8 +567,8 @@ mod tests {
     use crate::catalog::index::Sharing;
     use crate::catalog::numbers::Named;
     use crate::catalog::permit::{Extent, Permit, Right};
+    use crate::catalog::table::alteration::tests::{KNOWS, PERSON, begun, counting, done};
     use crate::catalog::table::preset::Filling;
-    use crate::catalog::table::tests::{KNOWS, PERSON, begun, counting, done};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()
@@ -505,6 +580,7 @@ mod tests {
             held,
             (subject, &name(now)),
             |_: &Catalog, _, clause: &Clause| Some(clause.clone()),
+            |_: &Catalog, _: &Name, _| None,
         )
     }
 
@@ -574,7 +650,7 @@ mod tests {
             Some(clause.clone())
         };
         let by = (&Subject::Column(pet, age), &name("years"));
-        assert!(renamed(&held, by, again).is_ok());
+        assert!(renamed(&held, by, again, |_: &Catalog, _: &Name, _| None).is_ok());
         let told = told.into_inner();
         let [(rows, written)] = told.as_slice() else {
             panic!("told again: {told:?}");

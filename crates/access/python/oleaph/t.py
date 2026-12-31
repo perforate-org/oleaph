@@ -58,8 +58,23 @@ i128 = _integer(Width.signed(16))
 text: DataType[str] = DataType(key=_keys.text, value=_values.text)
 """A ``str``."""
 
-json: ValueType[Any] = ValueType(value=_values.json_)
-"""What JSON can say, as a value: a ``dict``, a ``list`` and so on."""
+
+class _Json(ValueType[Any]):
+    def __call__[T](self, kind: type[T]) -> ValueType[T]:
+        """JSON as a ``kind``, which is checked as it is read and written.
+
+        A dataclass, whose fields are what JSON can say, a ``list`` or a ``dict``
+        of them, other dataclasses, or unions; or one of Pydantic's models. A
+        field with a default may be missing in what is read.
+        """
+        return ValueType(value=_values.json_of(kind))
+
+
+json = _Json(value=_values.json_)
+"""What JSON can say, as a value: a ``dict``, a ``list`` and so on.
+
+``json(User)`` is that as a ``User``, and nothing else.
+"""
 
 node_id: KeyPartType[NodeId] = KeyPartType(key=_keys.node_id)
 """A node of the space's graph, as a key: what a program keeps about it."""

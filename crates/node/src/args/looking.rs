@@ -5,8 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::Duration;
 
-use oleaph_logs::{Condition, Level, Moment, Owner, Query, RequestId};
-use oleaph_shard::SpaceId;
+use oleaph_logs::{Condition, Level, Moment, Owner, Place, Query, RequestId};
 use oleaph_statements::Statements;
 use oleaph_storage::AppName;
 
@@ -38,12 +37,11 @@ impl Source {
         owner.name().parse().ok()
     }
 
-    /// Whose logs it has, in `space`.
-    pub(crate) fn owner(&self, space: SpaceId) -> Option<Owner> {
-        let space = space.get().into();
+    /// Whose logs it has, in `place`.
+    pub(crate) fn owner(&self, place: Place) -> Option<Owner> {
         match self {
-            Self::App(app) => Owner::new(space, app.as_str()),
-            Self::Database => Some(Owner::database(space)),
+            Self::App(app) => Owner::new(place, app.as_str()),
+            Self::Database => Some(Owner::database(place)),
             Self::Node => Some(Owner::node()),
         }
     }
@@ -458,8 +456,7 @@ impl Counting {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_logs::{Level, Moment, Query};
-    use oleaph_shard::SpaceId;
+    use oleaph_logs::{Level, Moment, Place, Query};
 
     use super::{
         Asks, Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted,
@@ -553,12 +550,17 @@ mod tests {
 
     #[test]
     fn a_source_has_logs_in_each_space() {
-        let space = SpaceId::new(7);
-        for (name, of) in [("shop", Some(7)), ("@database", Some(7)), ("@node", None)] {
+        let place = Place::Space(7);
+        let sources = [
+            ("shop", Some(&place)),
+            ("@database", Some(&place)),
+            ("@node", None),
+        ];
+        for (name, of) in sources {
             let source: Source = name.parse().unwrap();
             assert_eq!(source.to_string(), name);
-            let owner = source.owner(space).unwrap();
-            assert_eq!(owner.space(), of);
+            let owner = source.owner(place.clone()).unwrap();
+            assert_eq!(owner.place(), of);
             assert_eq!(Source::of(&owner), Some(source));
         }
         assert!("@else".parse::<Source>().is_err());

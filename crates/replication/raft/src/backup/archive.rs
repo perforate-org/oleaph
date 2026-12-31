@@ -192,14 +192,16 @@ impl Archive {
         })
     }
 
-    /// Has it be this release's, before anything is sent to it. To be asked
-    /// before each round: someone may have cleared it since the last.
+    /// Has it be this release's. To be asked by whatever writes to it or
+    /// removes from it, before it does, each time: someone may have cleared it
+    /// since the last.
     ///
     /// # Errors
     ///
     /// [`Broken::Release`] when it is another's, or cannot be reached.
     pub fn claim(&self) -> Result<()> {
-        Ok(release::claim(self.vault(), || self.is_used())?)
+        let files = self.vault();
+        Ok(release::claim(files, || release::is_used(files))?)
     }
 
     /// Checks that this release reads it, or that it holds nothing.
@@ -209,14 +211,9 @@ impl Archive {
     /// As [`Archive::claim`].
     pub fn check(&self) -> Result<()> {
         match release::check(self.vault()) {
-            Err(Foreign::Unnamed(_)) if !self.is_used()? => Ok(()),
+            Err(Foreign::Unnamed(_)) if !release::is_used(self.vault())? => Ok(()),
             checked => Ok(checked?),
         }
-    }
-
-    /// Whether anything is there, whoever put it.
-    fn is_used(&self) -> io::Result<bool> {
-        Ok(!self.vault.names("")?.is_empty())
     }
 
     /// Whether nothing was ever sent to it.

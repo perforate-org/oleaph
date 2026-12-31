@@ -6,6 +6,7 @@
 import * as keys from "./key.ts";
 import type { KeyLayout, PartLayout } from "./key.ts";
 import type { NodeId } from "./node.ts";
+import type { StandardSchema } from "./schema.ts";
 import * as values from "./value.ts";
 import type { ValueLayout } from "./value.ts";
 
@@ -70,11 +71,13 @@ export function tuple<T extends unknown[]>(
 }
 
 /**
- * What JSON can say, as a value: `t.json<User>()`. What is read is taken to
- * be a `T` as it is, so check what others may have written.
+ * What JSON can say, as a value. `t.json(schema)` takes a schema of Zod,
+ * Valibot, ArkType or the like: what it refuses is neither read nor written.
+ * What it makes of the JSON is what is read, as a `Date` of a text. Without
+ * one, as in `t.json<User>()`, what is read is taken to be a `T` as it is.
  */
-export function json<T>(): ValueType<T> {
-  return { value: values.json as ValueLayout<T> };
+export function json<T>(schema?: StandardSchema<T>): ValueType<T> {
+  return { value: schema ? values.checkedJson(schema) : (values.json as ValueLayout<T>) };
 }
 
 /** Bytes as they lie, as a whole key and never part of a tuple. */

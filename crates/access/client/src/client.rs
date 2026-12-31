@@ -59,7 +59,7 @@ use crate::signed::{STATUS_PAUSE, Signer, moment};
 use crate::terms::claim;
 #[cfg(feature = "bft")]
 use oleaph_bft::{
-    Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
+    Addressee, Certified, Listed, Onward, Succession, Tenant, Vouched, Vouchers, dag::Weight,
 };
 #[cfg(feature = "bft")]
 use oleaph_meta::global::{Finding, Found, Standing, Step};
@@ -88,7 +88,7 @@ mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
-pub use self::tenant::{Lodging, Unopened, Unresolved};
+pub use self::tenant::{Lodging, Occupants, Unopened, Unresolved};
 
 /// How many nodes a client tries before it gives up on a call.
 const ROUTE_TRIES: usize = 30;
@@ -229,8 +229,12 @@ impl Known {
     /// The [keepers](Known::keepers) of every shard of `space`.
     fn keepers_of(&self, space: SpaceId) -> BTreeMap<NodeId, Peer> {
         let shards = self.maps.get(&space).into_iter().flat_map(ShardMap::iter);
+        #[cfg(feature = "bft")]
+        let on = |shard| self.homes.of(shard).map_or(shard, Home::shard);
+        #[cfg(not(feature = "bft"))]
+        let on = |shard| shard;
         shards
-            .filter_map(|shard| self.keepers(shard.id()))
+            .filter_map(|shard| self.keepers(on(shard.id())))
             .flat_map(BTreeMap::clone)
             .collect()
     }
@@ -341,17 +345,23 @@ impl Known {
         Some(id)
     }
 
-    /// The Byzantine fault tolerant shards mapped: the space of each,
-    /// and its committee.
+    /// The Byzantine fault tolerant shards mapped, those that many spaces
+    /// share too: the spaces of each, and its committee.
     #[cfg(feature = "bft")]
-    fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
-        let shards = self.maps.values().flat_map(ShardMap::iter);
-        shards
-            .filter_map(|shard| {
-                let committee = self.anchors.get(&shard.id())?.committee();
-                Some((shard.id(), (shard.space(), committee)))
-            })
-            .collect()
+    fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
+        let mut committees = BTreeMap::new();
+        for shard in self.maps.values().flat_map(ShardMap::iter) {
+            let home = self.homes.of(shard.id());
+            let id = home.map_or_else(|| shard.id(), Home::shard);
+            let Some(anchor) = self.anchors.get(&id) else {
+                continue;
+            };
+            let (occupants, _) = committees
+                .entry(id)
+                .or_insert_with(|| (Occupants::default(), anchor.committee()));
+            *occupants = std::mem::take(occupants).and(home.map(Home::area), shard.space());
+        }
+        committees
     }
 
     /// The names of the spaces a charter or the global meta shard
@@ -601,6 +611,16 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().keepers_of(space)
     }
 
+    /// The shard that holds `space` with others, and its number there;
+    /// `None` when it has shards of its own.
+    #[cfg(feature = "bft")]
+    #[must_use]
+    pub fn home(&self, space: SpaceId) -> Option<(ShardId, Tenant)> {
+        let known = self.known.lock();
+        let own = known.maps.get(&space)?.iter().next()?.id();
+        known.homes.of(own).map(Home::place)
+    }
+
     /// Asks one node after another where the shards are and which
     /// spaces there are, until one answers; whether one did.
     pub async fn learn(&self) -> bool {
@@ -615,6 +635,17 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
         self.learn_from(self.peers()).await
+    }
+
+    /// What keeps a node that this client knows of from talking to it, a
+    /// member of a committee it believes too: [`Unheard::Mismatched`], if one
+    /// is there and says so before any answers.
+    pub async fn barred(&self) -> Option<Unheard> {
+        let everyone = self.known.lock().everyone();
+        let asked = mapped((&self.reach, &self.time), everyone, CALL_TIMEOUT).await;
+        asked
+            .err()
+            .filter(|why| matches!(why, Unheard::Mismatched { .. }))
     }
 
     /// As [`Client::try_learn`], asking the nodes again for some seconds
@@ -945,11 +976,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         None
     }
 
-    /// The Byzantine fault tolerant shards this client routes to: the
-    /// space of each, and the committee it believes keeps it.
+    /// The Byzantine fault tolerant shards this client routes to, those
+    /// that many spaces share too: the spaces of each that it routes to, and
+    /// the committee it believes keeps it.
     #[cfg(feature = "bft")]
     #[must_use]
-    pub fn committees(&self) -> BTreeMap<ShardId, (SpaceId, BTreeSet<NodeId>)> {
+    pub fn committees(&self) -> BTreeMap<ShardId, (Occupants, BTreeSet<NodeId>)> {
         self.known.lock().committees()
     }
 
@@ -1743,6 +1775,11 @@ enum Chance {
 }
 
 impl<R: Reach, T: Time> Shards for Client<R, T> {
+    #[cfg(feature = "bft")]
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        self.housed(shard).map_or(shard, |(home, _)| home.shard())
+    }
+
     fn locate(&self, space: SpaceId, key: &[u8]) -> Option<ShardId> {
         let known = self.known.lock();
         Some(known.maps.get(&space)?.locate(key).id())

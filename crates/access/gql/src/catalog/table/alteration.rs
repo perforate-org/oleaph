@@ -2,7 +2,8 @@
 
 pub(crate) mod renaming;
 pub(crate) mod step;
-pub(crate) mod undeclared;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use oleaph_data::{PropertyId, Record};
 

@@ -77,11 +77,32 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
 - An app may set timers. A timer counts as stored until it fires, and firing it costs what a call
   does. One that comes due while the space has no units left, holds as much as it may, or has not been
   paid for waits until it may run.
-- Messages to other apps, calling out over HTTP and publishing do not work yet. What an app prints is
-  kept in no log yet.
-- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet.
-- [Migrations](apps.md#change-the-data-an-app-keeps) do not run yet. An app goes on writing the format
-  that its data has, and a version that cannot write it is refused.
+- An app may send messages to the other apps of its space, and is told what they replied. A message
+  waits like a timer, for an hour at most, and costs what the two calls do that it makes.
+- What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
+  on to after the space moved. What is published within seconds of the move may be missed. A message
+  costs 3 units, and 10 more for each KiB of it.
+- An app may call out over HTTP, and gets the response that `f + 1` members agree on. The rest is as
+  in [other `bft` spaces](apps.md#call-out-over-http), and the owner lists the places with `oleaph apps
+  --space shop outcalls api.example.com`. Besides:
+  - An address inside a private network is refused even if you list it, and so is a port below 1024
+    other than 80 and 443.
+  - A request counts as stored until it is answered. A space may wait for 64 at a time: a call that
+    asks for more fails with `429` and writes nothing.
+  - The app is told `TimedOut` after a minute.
+  - Each answer that a member gets costs 5 units, and 1 more for each KiB of it.
+  - A request carries the same `Idempotency-Key` wherever its space moves.
+- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet. An app cannot
+  [ask one](apps.md#ask-a-daemon) either: the call that does fails, and writes nothing.
+- [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
+- The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
+  spaces, and nobody else does but the operator of a node, at its console. A node keeps up to 64 MiB
+  for all the apps of such a space together, and at most 64 KiB a second. After the space moved, the
+  logs from before are left on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows
+  those from after alone.
+- [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
+  members rewrite the data of an app that changed its format bit by bit, and each step costs what a
+  call does. A step waits like a timer. A space that moves meanwhile goes on where it was.
 - `fuel`, `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names

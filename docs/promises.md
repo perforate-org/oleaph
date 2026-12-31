@@ -426,7 +426,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
-| Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
+| Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
@@ -633,6 +633,22 @@ below are covered so far.
 | When a space moves to another shard, its apps move with it, and so do their timers. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs); Test: [`a_space_takes_its_timers_along`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | A timer counts as stored until it fires, and firing it costs what a call does. | Test: [`a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run. | Test: [`a_timer_waits_for_the_share_of_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| An app may send messages to the other apps of its space, and is told what they replied. | Test: [`an_app_hears_what_another_of_its_space_replied`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| A message waits like a timer, for an hour at most, and costs what the two calls do that it makes. | Test: [`a_message_costs_what_the_two_calls_it_makes_do`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes on to after the space moved. | Test: [`what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone`](../crates/node/tests/console/tenants.rs) |
+| A message costs 3 units, and 10 more for each KiB of it. | Test: [`what_an_app_of_a_space_publishes_is_told_as_the_space_s_and_costs_it`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| An app may call out over HTTP, and gets the response that `f + 1` members agree on. | Test: [`an_app_of_a_space_is_told_what_enough_members_were_answered_alike`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| An address inside a private network is refused even if you list it | Test: [`a_guest_s_places_are_those_of_the_web_alone`](../crates/access/http/src/calls/outcall/tests.rs); Test: [`an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network`](../crates/node/tests/console/tenants.rs) |
+| so is a port below 1024 other than 80 and 443 | Test: [`a_guest_s_places_are_those_of_the_web_alone`](../crates/access/http/src/calls/outcall/tests.rs) |
+| A space may wait for 64 at a time | Test: [`an_area_awaits_so_many_answers_at_once`](../crates/storage/src/command/kept/running/tests/area.rs) |
+| The app is told `TimedOut` after a minute. | Test: [`an_app_of_a_space_waits_a_minute_for_the_web`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| Each answer that a member gets costs 5 units, and 1 more for each KiB of it. | Test: [`each_answer_of_a_member_costs_the_space`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| A request carries the same `Idempotency-Key` wherever its space moves. | Test: [`a_space_takes_what_it_asked_the_web_along`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
+| A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
+| [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
+| The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
+| A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
@@ -717,6 +733,8 @@ below are covered so far.
 | A row with a label that the other lacks has it refused. | Test: [`a_type_is_made_anew_with_fewer_labels`](../crates/access/gql/tests/queries/declared/enums.rs) |
 | A type with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the columns. | Test: [`a_type_stays_as_long_as_what_is_of_it`](../crates/access/gql/tests/queries/declared/enums.rs) |
 | PostgreSQL's clients are told that the values are texts. | Test: [`labels_go_as_texts`](../crates/access/doors/postgres/src/serve/tests/tables/enums.rs) |
+| Every value of a column of one keeps to its rules, and so does what is `CAST` to it. | Test: [`a_column_has_only_what_its_domain_allows`](../crates/access/gql/tests/queries/declared/columns/domains.rs) |
+| What is there already is held against it: a new rule that some row does not meet is refused. | Test: [`a_domain_comes_to_hold_back_only_what_no_row_has`](../crates/access/gql/tests/queries/declared/columns/domains.rs) |
 | SQL reads its query in its place, together with what the statement asks | Test: [`a_view_that_looks_for_one_value_goes_by_the_index`](../crates/access/gql/tests/queries/declared/views.rs) |
 | Rows cannot be changed through a view. | Test: [`a_change_reads_views_but_changes_none`](../crates/access/gql/tests/queries/declared/views.rs) |
 | Columns that its tables get later are not in it, not even where it says `SELECT *`. | Test: [`a_view_means_what_it_did_after_its_tables_have_more_columns`](../crates/access/gql/tests/queries/declared/views.rs) |
@@ -724,7 +742,7 @@ below are covered so far.
 | To whoever may not see one of the tables or columns that it reads, the view itself is not there. | Test: [`views_and_types_are_told_to_whoever_sees_what_they_are_of`](../crates/access/gql/tests/queries/declared/comments.rs); Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
 | `CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. | Test: [`a_view_may_take_the_place_of_another`](../crates/access/gql/tests/queries/declared/views.rs) |
 | show it to those who may see what it is on | Test: [`the_system_tells_of_the_tables_that_one_may_see`](../crates/access/query/tests/queries/granted.rs) |
-| Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/inline.rs) |
+| Values outside are kept apart, as are those of a second edge that has the same ends and the same value. | Test: [`what_does_not_fit_is_kept_apart`](../crates/access/gql/tests/queries/declared/columns/inline.rs) |
 | Rows written at the same time neither repeat nor fail. | Test: [`what_queries_at_once_insert_conflicts_with_what_the_others_did`](../crates/access/query/tests/queries/edits.rs) |
 | Each reads the data as it was before the whole statement, and learns of the others' changes only from the rows they return. | Test: [`changes_beside_a_statement_do_what_postgresql_has_them_do`](../crates/access/gql/tests/queries/tables/changing/asides.rs) |
 | It cannot be changed, and no column can be named `_id`. | Test: [`a_table_has_a_column_called_id_beside_what_the_database_calls_a_row`](../crates/access/gql/tests/queries/declared.rs) |

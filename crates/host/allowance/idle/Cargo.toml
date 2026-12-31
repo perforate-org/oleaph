@@ -10,11 +10,9 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 
-[dependencies]
-libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
-
 [lints]
 workspace = true
 
 [dev-dependencies]
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
 mimalloc = { version = "0.1", default-features = false, features = ["extended"] }

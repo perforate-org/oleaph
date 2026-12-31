@@ -1,0 +1,166 @@
+//! What a look into an index is for.
+
+use leaph_gql::ast::CmpOp;
+
+use super::expr::Expr;
+use crate::catalog::index::contents::Test;
+use crate::catalog::index::readable::Readable;
+
+/// A look into an index, for what has such values there in one of some ways. It
+/// may find a few others.
+#[derive(Debug, Clone)]
+pub(crate) struct Lookup {
+    /// The index.
+    pub index: Readable,
+    /// The ways, one at least.
+    pub ways: Vec<Way>,
+}
+
+/// A way in which the values of an index may be wanted.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Way {
+    /// What the values are under the first properties of the index, one of each.
+    pub alike: Vec<Alike>,
+    /// What the value under the next one stands so to: `value op expr`.
+    pub by: Vec<(CmpOp, Expr)>,
+    /// What is in the values of an index of contents, which has nothing else to go by.
+    pub holding: Vec<Holding>,
+}
+
+/// What is asked of a value of which an index has the contents.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Holding {
+    /// Which of those that the index goes by the value is under.
+    pub part: u8,
+    /// What it is asked for.
+    pub test: Test,
+    /// And with what.
+    pub with: Expr,
+}
+
+/// What a value is to be equal to.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Alike {
+    /// This.
+    This(Expr),
+    /// One of these.
+    Any(Vec<Expr>),
+    /// An entry of this list.
+    In(Expr),
+}
+
+/// The entries of an index that lie together, for what has such values under the
+/// first properties.
+#[derive(Debug, Clone)]
+pub(crate) struct Reading {
+    /// The index.
+    pub index: Readable,
+    /// What the values are under the first properties of the index, one of each.
+    pub alike: Vec<Expr>,
+    /// What the value under the next one stands so to: `value op expr`.
+    pub by: Vec<(CmpOp, Expr)>,
+}
+
+impl Lookup {
+    /// The expressions it is made of.
+    pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
+        self.ways.iter_mut().flat_map(Way::exprs).collect()
+    }
+
+    /// What it reads, if that lies together.
+    pub(super) fn reading(&self) -> Option<Reading> {
+        let [way] = self.ways.as_slice() else {
+            return None;
+        };
+        if !way.holding.is_empty() {
+            return None;
+        }
+        let alike = way.alike.iter().map(Alike::this);
+        Some(Reading {
+            index: self.index.clone(),
+            alike: alike.map(Option::<&Expr>::cloned).collect::<Option<_>>()?,
+            by: way.by.clone(),
+        })
+    }
+}
+
+impl Way {
+    fn exprs(&mut self) -> Vec<&mut Expr> {
+        let by = self.by.iter_mut().map(|(_, value)| value);
+        let alike = self.alike.iter_mut().flat_map(Alike::exprs);
+        let holding = self.holding.iter_mut().map(|holding| &mut holding.with);
+        alike.chain(by).chain(holding).collect()
+    }
+}
+
+impl Alike {
+    /// One of `all`.
+    pub(super) fn of(mut all: Vec<Expr>) -> Self {
+        match (all.pop(), all.is_empty()) {
+            (Some(one), true) => Self::This(one),
+            (last, _) => Self::Any(all.into_iter().chain(last).collect()),
+        }
+    }
+
+    /// The one that it is, if there is no other.
+    pub(crate) const fn this(&self) -> Option<&Expr> {
+        match self {
+            Self::This(one) => Some(one),
+            Self::Any(_) | Self::In(_) => None,
+        }
+    }
+
+    /// The expressions it is made of.
+    pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
+        match self {
+            Self::This(one) | Self::In(one) => vec![one],
+            Self::Any(all) => all.iter_mut().collect(),
+        }
+    }
+}
+
+impl Reading {
+    /// The expressions it is made of.
+    pub(super) fn exprs(&mut self) -> Vec<&mut Expr> {
+        let by = self.by.iter_mut().map(|(_, value)| value);
+        self.alike.iter_mut().chain(by).collect()
+    }
+}
+
+impl From<&Reading> for Lookup {
+    fn from(reading: &Reading) -> Self {
+        let way = Way {
+            alike: reading.alike.iter().cloned().map(Alike::This).collect(),
+            by: reading.by.clone(),
+            holding: Vec::new(),
+        };
+        Self {
+            index: reading.index.clone(),
+            ways: vec![way],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use leaph_gql::Value;
+    use leaph_gql::ast::CmpOp;
+
+    use super::Reading;
+    use crate::Catalog;
+    use crate::catalog::table::alteration::tests::{PERSON, done, indexed};
+    use crate::plan::Expr;
+
+    #[test]
+    fn all_that_an_index_is_looked_into_for_is_of_it() {
+        let (people, rows) = done(&Catalog::default(), PERSON);
+        let (people, _) = indexed(&people, "ages", rows, "age");
+        let one = |number| Expr::Constant(Value::Int64(number));
+        let mut reading = Reading {
+            index: people.readable(rows.carriers()).next().unwrap(),
+            alike: vec![one(1), one(2)],
+            by: vec![(CmpOp::Gt, one(3))],
+        };
+        assert_eq!(reading.exprs(), [&one(1), &one(2), &one(3)]);
+    }
+}

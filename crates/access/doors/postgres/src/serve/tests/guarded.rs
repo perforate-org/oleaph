@@ -6,7 +6,7 @@ use std::time::Duration;
 use oleaph_client::Shards as _;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_doors::senders::{Act, Senders};
-use oleaph_logs::{Limits, Logs, Owner, Query};
+use oleaph_logs::{Limits, Logs, Owner, Place, Query};
 use oleaph_shard::SpaceId;
 use oleaph_statements::Statements;
 use oleaph_tls::{Spoken, Tls};
@@ -158,7 +158,7 @@ fn who_looks_after_a_database_learns_of_those_who_were_not_let_in() {
         let (_, told) = shown(server, guard(&[]), &first, &good).await;
         assert!(told.starts_with("welcome, "), "{told}");
     });
-    let here = Owner::database(SpaceId::DEFAULT.get().into());
+    let here = Owner::database(Place::Space(SpaceId::DEFAULT.get().into()));
     let found = logs.find(&here, &Query::last(99)).unwrap();
     let mut told: Vec<_> = found.entries().iter().map(ToString::to_string).collect();
     told.sort_by_key(|said| said.lines().last().map(str::to_owned));

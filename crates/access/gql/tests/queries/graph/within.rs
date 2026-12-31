@@ -142,6 +142,10 @@ impl Within<'_> {
                 self.catalog = self.catalog.enumerate(&name, &labels)?;
                 Ok(())
             }
+            TableChange::Confine(name, domain) => {
+                self.catalog = self.catalog.confine(&name, &domain)?;
+                Ok(())
+            }
             TableChange::Relabel(_)
             | TableChange::Rename(_)
             | TableChange::House(..)

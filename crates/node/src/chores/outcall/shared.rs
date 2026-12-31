@@ -24,15 +24,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_bft::{Due, Letter, Turn};
+use oleaph_bft::{Letter, Question, Turn};
 use oleaph_client::{Client, Direct, Error, Shards};
 use oleaph_consensus::Replicated as _;
-use oleaph_http::Sender;
+use oleaph_http::{Allowed, Sender};
 use oleaph_net::{BftReplica, Near, Wall};
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{Call, Deadline, Interpreted, OutcallId, Outcalled, Request, Response};
+use oleaph_storage::{Call, Deadline, Interpreted, Request, Response};
 
-use super::Flight;
+use super::{Flight, Work};
 
 /// How long a member that is not among the first to send a request waits
 /// for those that are.
@@ -52,11 +52,11 @@ const RARELY: Duration = Duration::from_secs(15);
 /// Since when this node holds back each request it is not the first to
 /// send.
 #[derive(Debug, Default)]
-pub(super) struct Late(BTreeMap<(ShardId, Due), Deadline>);
+pub(super) struct Late(BTreeMap<(ShardId, Work), Deadline>);
 
 impl Late {
     /// Whether to send the request `asked` at `now`, on this `turn`.
-    pub(super) fn sends(&mut self, asked: (ShardId, Due), turn: Turn, now: Deadline) -> bool {
+    pub(super) fn sends(&mut self, asked: (ShardId, Work), turn: Turn, now: Deadline) -> bool {
         let Some(holds) = holds(turn) else {
             return true;
         };
@@ -68,7 +68,7 @@ impl Late {
     /// `awaited`.
     pub(super) fn clear_but(
         &mut self,
-        awaited: &BTreeSet<(ShardId, Due)>,
+        awaited: &BTreeSet<(ShardId, Work)>,
         looked: impl Fn(ShardId) -> bool,
     ) {
         self.0
@@ -88,20 +88,24 @@ fn holds(turn: Turn) -> Option<Duration> {
     }
 }
 
-/// Sends the request `id` with `sender`, and gives `replica`'s shard what
-/// came back.
+/// Sends the `request` of `question` with `sender`, and gives `replica`'s shard
+/// what came back.
 pub(super) async fn fetch(
     sender: Sender,
     replica: Arc<BftReplica>,
-    id: OutcallId,
+    question: Question,
     request: Request,
 ) {
-    let allowed = replica.destinations();
-    let fetched = sender.send(id, &request, &allowed).await;
-    let outcalled = Outcalled::new(id, fetched.map(plain));
+    let places = replica.destinations(&question);
+    let allowed = match question.tenant() {
+        Some(_) => Allowed::by_guest(places),
+        None => Allowed::by_host(places),
+    };
+    let name = question.name(replica.shard().id());
+    let fetched = sender.send(&name, &request, &allowed).await;
     // An answer the shard did not take is fetched again on a later look, if
     // the app awaits it still.
-    drop(replica.answer(&outcalled).await);
+    drop(replica.answer(&question, fetched.map(plain)).await);
 }
 
 /// The messages of the BFT shards here that are to go now, by the shard they
@@ -252,7 +256,7 @@ mod tests {
     use oleaph_client::Error;
     use oleaph_storage::{Abort, Interpreted};
 
-    use super::{AGAIN, HOLDS, Late, RARELY, STEP, Trip, empty, holds, pause, plain};
+    use super::{AGAIN, HOLDS, Late, RARELY, STEP, Trip, Work, empty, holds, pause, plain};
 
     #[tokio::test]
     async fn a_bag_goes_again_with_what_did_not_get_there() {
@@ -300,7 +304,7 @@ mod tests {
         let asked = |shard| {
             (
                 ShardId::new(shard),
-                Due::Answer(OutcallId::new(Version::new(2), 0)),
+                Work::Due(Due::Answer(OutcallId::new(Version::new(2), 0))),
             )
         };
         assert!(late.sends(asked(1), Turn::Now, start), "among the first");

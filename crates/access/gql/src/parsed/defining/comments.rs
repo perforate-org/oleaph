@@ -60,6 +60,11 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.enumerated(&of).map(|(called, _)| called.clone());
             Subject::Type(called.ok_or(Undeclared::NoType(of))?)
         }
+        Commented::Domain(of) => {
+            let of = name(of)?;
+            let called = catalog.domains().get(&of).map(|(called, _)| called.clone());
+            Subject::Type(called.ok_or(Undeclared::NoType(of))?)
+        }
         Commented::Schema(schema) => {
             let schema = name(schema)?;
             if schema.as_str() == PUBLIC {
@@ -68,7 +73,7 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.schema(&schema).cloned();
             Subject::Schema(called.ok_or(Undeclared::NoSchema(schema))?)
         }
-        Commented::Domain(_) | _ => return Err(refused("something of this kind").into()),
+        _ => return Err(refused("something of this kind").into()),
     })
 }
 

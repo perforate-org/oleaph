@@ -83,7 +83,7 @@ impl Announcing {
             }
         }
         for (app, entry) in self.logged.drain(..) {
-            log(space, shard.get(), &app, entry);
+            log((space, shard.get()), (None, &app), entry);
         }
     }
 }
@@ -96,7 +96,7 @@ pub(crate) mod testing {
     use oleaph_shard::SpaceId;
     use oleaph_storage::{
         AppName, Body, Call, Calling, Command, Install, Interpret, Interpreted, Language, Level,
-        Library, Lines, LogEntry, Published, Said, Scribe, interpret_with, log_with,
+        Library, Lines, LogEntry, Place, Published, Said, Scribe, interpret_with, log_with,
     };
     use parking_lot::Mutex;
 
@@ -139,8 +139,9 @@ pub(crate) mod testing {
     static LOGGED: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
 
     impl Scribe for Notebook {
-        fn log(&self, space: SpaceId, app: &AppName, entry: LogEntry) {
-            assert_eq!((space, app), (SpaceId::DEFAULT, &chat()));
+        fn log(&self, place: Place, app: &AppName, entry: LogEntry) {
+            let space = Place::Space(SpaceId::DEFAULT.get().into());
+            assert_eq!((place, app), (space, &chat()));
             let said = entry.lines().iter().map(|line| line.text().to_owned());
             LOGGED.lock().push((entry.shard(), said.collect()));
         }

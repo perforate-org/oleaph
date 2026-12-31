@@ -11,6 +11,10 @@
 //! as it applies the heights, so that all hand on the same at the same
 //! height.
 //!
+//! The apps of a space that shares the shard ask as those of the shard do, but
+//! keep what they asked for among the space's keys ([`Inquiry`]), so an answer
+//! says to which [`Question`] it is.
+//!
 //! When no answer can reach that many any more, or none did for
 //! [`WAITS`], the app is told that the members were not answered alike.
 
@@ -19,13 +23,17 @@ use std::io;
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::NodeId;
+use oleaph_crypto::to_hex;
+use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Deadline, Digest, FieldedState, OutcallId, Outcalled, Recipient, Request, Unanswered,
+    Deadline, Destinations, Digest, Fetched, FieldedState, Inquiry, OutcallId, Outcalled,
+    Recipient, Request, Unanswered, WriteBatch,
 };
 
 use super::super::Disallowed;
+use super::super::shared::Tenant;
 use super::Sitting;
 use crate::committee::{Committee, Domain};
 use crate::replica::pieces::{Handed, Piece};
@@ -41,24 +49,105 @@ const MOST: usize = 1_048_576;
 /// How long after the first answer to a request the others may come.
 const WAITS: Duration = Duration::from_secs(30);
 
-/// What a member of a committee signs in `domain` to say that `answer`, an
-/// [`Outcalled`] as it encodes, is what came back.
+/// Which request to the web of an app of a shard an answer is to.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Question {
+    /// The key that says it, if the app is of a space that shares the shard;
+    /// else empty.
+    key: Vec<u8>,
+    id: OutcallId,
+}
+
+impl Question {
+    /// The outcall `id` of an app of the shard's own.
+    #[must_use]
+    pub const fn of_shard(id: OutcallId) -> Self {
+        Self {
+            key: Vec::new(),
+            id,
+        }
+    }
+
+    /// `inquiry`, of an app of a space.
+    pub(super) fn of_space(inquiry: &Inquiry) -> Self {
+        Self {
+            key: inquiry.key().to_vec(),
+            id: inquiry.id(),
+        }
+    }
+
+    /// The space of the app, if it shares the shard.
+    #[must_use]
+    pub fn tenant(&self) -> Option<Tenant> {
+        Tenant::split(&self.key).map(|(tenant, _own)| tenant)
+    }
+
+    /// The places that whoever asked may call, as `kv` has it: none if they
+    /// cannot be read.
+    pub(crate) fn destinations(&self, kv: &FieldedState) -> Destinations {
+        let Some(tenant) = self.tenant() else {
+            return kv.destinations().clone();
+        };
+        let installed = kv.installed(&tenant.prefix());
+        let of = installed.map(|installed| installed.destinations().clone());
+        of.unwrap_or_default()
+    }
+
+    /// What a server is told that an app of `shard` asks, whichever member
+    /// sends it, and however often: no other request has it. One of a space
+    /// has it on every shard that the space goes to.
+    #[must_use]
+    pub fn name(&self, shard: ShardId) -> String {
+        if self.key.is_empty() {
+            format!("{}-{}", shard.get(), self.id)
+        } else {
+            to_hex(Digest::component(&self.key).bytes())
+        }
+    }
+
+    /// The request in `kv` that a space's app awaits the answer to, if it is
+    /// this one.
+    fn inquiry(&self, kv: &FieldedState) -> Option<Inquiry> {
+        let area = self.tenant()?.prefix();
+        // A member that cannot read its keys stops at what it applies next.
+        let inquiry = kv.request(&area, &self.key).ok()??;
+        (inquiry.id() == self.id).then_some(inquiry)
+    }
+
+    /// Whether an app of `kv` awaits the answer.
+    fn is_open(&self, kv: &FieldedState) -> bool {
+        if self.key.is_empty() {
+            requests(kv).any(|(awaited, _)| awaited == self.id)
+        } else {
+            self.inquiry(kv).is_some()
+        }
+    }
+}
+
+/// What a member of a committee signs in `domain` to say that `answer`, as
+/// [`given`] makes it, is what came back.
 pub(crate) fn statement(answer: &[u8], domain: Domain) -> Vec<u8> {
     [domain.as_bytes().as_slice(), ANSWER, answer].concat()
 }
 
-/// `outcalled` as a member gives it: [`Unanswered::TooLarge`] in its place
-/// when it holds more than [`MOST`] bytes.
-pub(crate) fn given(outcalled: &Outcalled) -> Vec<u8> {
-    let encoded = |answer: &Outcalled| {
-        let mut bytes = Vec::new();
-        let written = answer.encode(&mut bytes);
-        written.ok().map(|()| bytes)
-    };
-    encoded(outcalled)
+/// What a member gives that was answered so much of `question`:
+/// `key | outcalled`, the key length prefixed and empty for one of the shard's
+/// own apps, and [`Unanswered::TooLarge`] in its place when that is more than
+/// [`MOST`] bytes.
+pub(crate) fn given(question: &Question, fetched: Fetched) -> Vec<u8> {
+    let encoded = |answer| encoded(question, &Outcalled::new(question.id, answer));
+    encoded(fetched)
         .filter(|bytes| bytes.len() <= MOST)
-        .or_else(|| encoded(&Outcalled::new(outcalled.id(), Err(Unanswered::TooLarge))))
+        .or_else(|| encoded(Err(Unanswered::TooLarge)))
         .unwrap_or_default()
+}
+
+/// `outcalled`, the answer to `question`, as [`given`] says; `None` when it is
+/// too long to write.
+fn encoded(question: &Question, outcalled: &Outcalled) -> Option<Vec<u8>> {
+    let mut bytes = Vec::new();
+    put_bytes(&mut bytes, &question.key).ok()?;
+    outcalled.encode(&mut bytes).ok().map(|()| bytes)
 }
 
 /// `outcalled` as it encodes, for a chunk of its own.
@@ -69,7 +158,7 @@ pub(super) fn whole(outcalled: &Outcalled) -> Vec<u8> {
     bytes
 }
 
-/// The requests to the web the apps of `kv` await answers to.
+/// The requests to the web the shard's own apps of `kv` await answers to.
 pub(super) fn requests(kv: &FieldedState) -> impl Iterator<Item = (OutcallId, Request)> + '_ {
     kv.outbox()
         .filter_map(|(id, sent)| match sent.outcall().sending(Deadline::MAX)? {
@@ -104,6 +193,7 @@ impl Turn {
 /// One of the answers to a request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
+    question: Question,
     outcalled: Outcalled,
     handed: Handed,
 }
@@ -112,19 +202,24 @@ impl Held {
     /// The answer `bytes` hold, and its digest.
     fn read(bytes: &[u8]) -> Result<(Digest, Self), DecodeError> {
         let mut reader = Reader::new(bytes);
+        let key = reader.bytes()?.to_vec();
         let outcalled = Outcalled::decode(&mut reader)?;
         reader.finish()?;
-        let handed = Handed::default();
-        Ok((Digest::component(bytes), Self { outcalled, handed }))
-    }
-
-    const fn id(&self) -> OutcallId {
-        self.outcalled.id()
+        let held = Self {
+            question: Question {
+                key,
+                id: outcalled.id(),
+            },
+            outcalled,
+            handed: Handed::default(),
+        };
+        Ok((Digest::component(bytes), held))
     }
 
     /// Its chunk, for a checkpoint.
     fn cut(&mut self) -> Piece {
-        self.handed.cut(|| given(&self.outcalled))
+        self.handed
+            .cut(|| encoded(&self.question, &self.outcalled).unwrap_or_default())
     }
 }
 
@@ -166,7 +261,7 @@ impl Tally {
     fn decode<'c>(
         reader: &mut Reader<'_>,
         chunks: &mut impl Iterator<Item = &'c [u8]>,
-    ) -> Result<(OutcallId, Self), DecodeError> {
+    ) -> Result<(Question, Self), DecodeError> {
         let until = Deadline::from_nanos(reader.read()?);
         let count = read_count(reader)?;
         // Which of the answers each member gave, by its place.
@@ -184,8 +279,8 @@ impl Tally {
             let in_order = held.last_key_value().is_none_or(|(last, _)| *last < digest);
             if !in_order
                 || about
-                    .replace(answer.id())
-                    .is_some_and(|other| other != answer.id())
+                    .replace(answer.question.clone())
+                    .is_some_and(|other| other != answer.question)
             {
                 return Err(DecodeError::Invalid);
             }
@@ -196,14 +291,14 @@ impl Tally {
             .map(|(member, at)| Some((member, *held.keys().nth(at)?)))
             .collect::<Option<BTreeMap<_, _>>>()
             .ok_or(DecodeError::Invalid)?;
-        let id = about.ok_or(DecodeError::Invalid)?;
-        Ok((id, Self { until, given, held }))
+        let question = about.ok_or(DecodeError::Invalid)?;
+        Ok((question, Self { until, given, held }))
     }
 }
 
 /// The answers the members gave to the requests a shard's apps await.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Answers(BTreeMap<OutcallId, Tally>);
+pub(super) struct Answers(BTreeMap<Question, Tally>);
 
 impl Answers {
     /// None.
@@ -217,11 +312,17 @@ impl Answers {
             return;
         }
         let awaited: BTreeSet<OutcallId> = kv.outbox().map(|(id, _)| id).collect();
-        self.0.retain(|id, _| awaited.contains(id));
+        self.0.retain(|question, _| {
+            if question.key.is_empty() {
+                awaited.contains(&question.id)
+            } else {
+                question.is_open(kv)
+            }
+        });
     }
 
     /// Takes the answer `bytes` that `member` gave at `now` to a request
-    /// an app of `kv` awaits.
+    /// an app of `kv` awaits, and returns its space, if that shares the shard.
     ///
     /// # Errors
     ///
@@ -231,18 +332,19 @@ impl Answers {
         (kv, now): (&FieldedState, Deadline),
         member: NodeId,
         bytes: &[u8],
-    ) -> Result<(), Disallowed> {
+    ) -> Result<Option<Tenant>, Disallowed> {
         if bytes.len() > MOST {
             return Err(Disallowed::new(format_args!(
                 "an answer holds {MOST} bytes at most"
             )));
         }
         let (digest, held) = Held::read(bytes).map_err(|_| Disallowed::new("not an answer"))?;
-        let id = held.id();
-        if !requests(kv).any(|(awaited, _)| awaited == id) {
+        let question = held.question.clone();
+        if !question.is_open(kv) {
             return Err(Disallowed::new("no app awaits the answer"));
         }
-        let tally = self.0.entry(id).or_insert_with(|| Tally {
+        let tenant = question.tenant();
+        let tally = self.0.entry(question).or_insert_with(|| Tally {
             until: now.after(WAITS),
             given: BTreeMap::new(),
             held: BTreeMap::new(),
@@ -252,39 +354,69 @@ impl Answers {
         }
         let _first = tally.given.insert(member, digest);
         let _held = tally.held.entry(digest).or_insert(held);
-        Ok(())
+        Ok(tenant)
     }
 
-    /// What the app that awaits `id` is told at `now`, by the members of
+    /// What the app that asked `question` is told at `now`, by the members of
     /// `committee`; `None` while it waits.
     pub(super) fn verdict(
         &self,
-        id: OutcallId,
+        question: &Question,
         committee: &Committee,
         now: Deadline,
     ) -> Option<Outcalled> {
-        self.0.get(&id)?.verdict(id, committee, now)
+        let tally = self.0.get(question)?;
+        tally.verdict(question.id, committee, now)
     }
 
-    /// From when on there is a verdict on `id` whoever else answers;
+    /// Takes off the answers that the apps of the spaces of `kv` are told at
+    /// `now`, by the members of `committee`: what has the shard do so, each.
+    pub(super) fn land(
+        &mut self,
+        kv: &FieldedState,
+        committee: &Committee,
+        now: Deadline,
+    ) -> Vec<WriteBatch> {
+        let landed = self.0.iter().filter_map(|(question, tally)| {
+            let _tenant = question.tenant()?;
+            let outcalled = tally.verdict(question.id, committee, now)?;
+            Some((question.clone(), outcalled))
+        });
+        let landed: BTreeMap<_, _> = landed.collect();
+        self.0.retain(|question, _| !landed.contains_key(question));
+        let told = landed.iter().filter_map(|(question, outcalled)| {
+            question.inquiry(kv)?.answered(outcalled, now).ok()
+        });
+        told.collect()
+    }
+
+    /// When there is something to [land](Answers::land) next.
+    pub(super) fn landing(&self, committee: &Committee) -> Option<Deadline> {
+        let theirs = self.0.keys().filter(|question| !question.key.is_empty());
+        theirs
+            .filter_map(|question| self.decided(question, committee))
+            .min()
+    }
+
+    /// From when on there is a verdict on `question` whoever else answers;
     /// `None` while no one answered.
-    pub(super) fn decided(&self, id: OutcallId, committee: &Committee) -> Option<Deadline> {
-        let tally = self.0.get(&id)?;
+    pub(super) fn decided(&self, question: &Question, committee: &Committee) -> Option<Deadline> {
+        let tally = self.0.get(question)?;
         let start = Deadline::ZERO;
-        let already = tally.verdict(id, committee, start).is_some();
+        let already = tally.verdict(question.id, committee, start).is_some();
         Some(if already { start } else { tally.until })
     }
 
-    /// When the member `sitting` is to send the request `id`; `None`
+    /// When the member `sitting` is to send the request of `question`; `None`
     /// when it need not, having answered, or as the answer stands.
-    pub(super) fn turn(&self, id: OutcallId, sitting: Sitting<'_>) -> Option<Turn> {
+    pub(super) fn turn(&self, question: &Question, sitting: Sitting<'_>) -> Option<Turn> {
         let (member, committee) = (sitting.member(), sitting.committee());
-        let tally = self.0.get(&id);
+        let tally = self.0.get(question);
         let answered = tally.is_some_and(|tally| tally.given.contains_key(&member));
-        if answered || self.decided(id, committee) == Some(Deadline::ZERO) {
+        if answered || self.decided(question, committee) == Some(Deadline::ZERO) {
             return None;
         }
-        let (at, _) = id.parts();
+        let (at, _) = question.id.parts();
         let place = sitting.place(at.get())?;
         let came = tally.map_or(0, |tally| tally.given.len());
         let faults = committee.faults();
@@ -334,12 +466,12 @@ impl Answers {
     ) -> Result<Self, DecodeError> {
         let mut answers = Self::default();
         for _ in 0..read_count(reader)? {
-            let (id, tally) = Tally::decode(reader, chunks)?;
+            let (question, tally) = Tally::decode(reader, chunks)?;
             let last = answers.0.last_key_value();
-            if last.is_some_and(|(last, _)| *last >= id) {
+            if last.is_some_and(|(last, _)| *last >= question) {
                 return Err(DecodeError::Invalid);
             }
-            let _none = answers.0.insert(id, tally);
+            let _none = answers.0.insert(question, tally);
         }
         Ok(answers)
     }

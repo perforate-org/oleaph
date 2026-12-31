@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_gql::{
-    By, Carriers, Catalog, Column, Definition, Direction, End, Finds, Name, Nulls, Parsed, Phase,
-    Query, Rows, Sharing, Sorted, Subject, TableChange, Text, Unfit, Value, tell,
+    By, Carriers, Catalog, Column, Contents, Definition, Direction, End, Finds, Name, Nulls,
+    Parsed, Phase, Query, Rows, Sharing, Sorted, Subject, TableChange, Text, Unfit, Value, tell,
 };
 use oleaph_system::{SETTINGS, Standing, Told};
 
@@ -253,7 +253,7 @@ fn an_index_is_told_of_with_its_table_alone() {
 }
 
 #[test]
-fn an_index_of_words_is_told_from_the_others() {
+fn an_index_is_told_with_what_it_includes() {
     let (declared, person) = unindexed(
         &Catalog::default(),
         "CREATE TABLE person (name text, height int)",
@@ -262,13 +262,99 @@ fn an_index_of_words_is_told_from_the_others() {
         [0, 1].map(|nth| declared.table(person).unwrap().columns()[nth].property());
     let called = Name::new("words").unwrap();
     let by: By = By::from(name_of).keeping([height]).unwrap();
-    let index = declared.index(&called, (person.carriers(), by), Finds::Words);
-    let client = Client::of(index.unwrap().0);
-    let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique FROM pg_class c \
-                JOIN pg_am a ON a.oid = c.relam JOIN pg_index i ON i.indexrelid = c.oid";
-    let told =
-        "CREATE INDEX words ON public.person USING bm25 (name) INCLUDE (height) | bm25 | false";
-    assert_eq!(rows(&client, text), [told]);
+    let text = "SELECT pg_get_indexdef(c.oid), a.amname, i.indisunique, i.indnkeyatts, i.indnatts, \
+                i.indkey FROM pg_class c JOIN pg_am a ON a.oid = c.relam \
+                JOIN pg_index i ON i.indexrelid = c.oid";
+    for (finds, unique, by_what, is_unique) in [
+        (Finds::Words, "", "bm25", false),
+        (Sharing::Alone.into(), "UNIQUE ", "btree", true),
+    ] {
+        let index = declared.index(&called, (person.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let nulls = if is_unique { " NULLS NOT DISTINCT" } else { "" };
+        let told = format!(
+            "CREATE {unique}INDEX words ON public.person USING {by_what} (name) INCLUDE \
+             (height){nulls} | {by_what} | {is_unique} | 1 | 2 | {{1,2}}"
+        );
+        assert_eq!(rows(&client, text), [told]);
+    }
+}
+
+#[test]
+fn an_index_of_contents_is_told_with_its_classes() {
+    let (declared, note) = unindexed(
+        &Catalog::default(),
+        "CREATE TABLE note (id int, tags text[], doc jsonb)",
+    );
+    let of = [1, 2].map(|nth| declared.table(note).unwrap().columns()[nth].property());
+    let by: By = By::new(of.map(Sorted::from)).unwrap();
+    let text = "SELECT pg_get_indexdef(i.indexrelid), a.amname, string_agg(o.opcname, ',' ORDER BY k.nth), \
+                string_agg(o.opckeytype::text, ',' ORDER BY k.nth), bool_and(o.opcdefault) \
+                FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid JOIN pg_am a ON a.oid = c.relam \
+                CROSS JOIN unnest(i.indclass) WITH ORDINALITY k (class, nth) \
+                JOIN pg_opclass o ON o.oid = k.class AND o.opcmethod = a.oid \
+                GROUP BY i.indexrelid, a.amname";
+    for (contents, class, said, keeps, is_usual) in [
+        (Contents::Keyed, "jsonb_ops", "", 25, true),
+        (
+            Contents::Valued,
+            "jsonb_path_ops",
+            " jsonb_path_ops",
+            23,
+            false,
+        ),
+    ] {
+        let finds = Finds::Contents(contents);
+        let called = Name::new("had").unwrap();
+        let index = declared.index(&called, (note.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let told = format!(
+            "CREATE INDEX had ON public.note USING gin (tags, doc{said}) | gin | \
+             array_ops,{class} | 2283,{keeps} | {is_usual}"
+        );
+        assert_eq!(rows(&client, text), [told]);
+    }
+}
+
+#[test]
+fn an_index_of_words_and_the_languages_are_told() {
+    let (declared, post) = unindexed(&Catalog::default(), "CREATE TABLE post (says tsvector)");
+    let by: By = By::from(declared.table(post).unwrap().columns()[0].property());
+    for (finds, class) in [
+        (Finds::Contents(Contents::Keyed), "tsvector_ops | 25"),
+        (Sharing::Many.into(), "tsvector_ops | 0"),
+    ] {
+        let called = Name::new("found").unwrap();
+        let index = declared.index(&called, (post.carriers(), by.clone()), finds);
+        let client = Client::of(index.unwrap().0);
+        let text = "SELECT o.opcname, o.opckeytype::text FROM pg_index i \
+                    JOIN pg_opclass o ON o.oid = i.indclass[0]";
+        assert_eq!(rows(&client, text), [class]);
+    }
+    let client = Client::of(declared);
+    // As psql lists them.
+    let configurations = "SELECT n.nspname, c.cfgname, p.prsname, pg_ts_config_is_visible(c.oid) \
+                          FROM pg_ts_config c JOIN pg_namespace n ON n.oid = c.cfgnamespace \
+                          JOIN pg_ts_parser p ON p.oid = c.cfgparser ORDER BY 1, 2";
+    let told = rows(&client, configurations);
+    assert_eq!(told.len(), 30);
+    assert_eq!(told[0], "pg_catalog | arabic | default | true");
+    // Which of them read a word of Latin letters, and one of any.
+    let words = "SELECT c.oid, c.cfgname, string_agg(d.dictname, ',' ORDER BY m.maptokentype), \
+                 min(d.dictinitoption) \
+                 FROM pg_ts_config c JOIN pg_ts_config_map m ON m.mapcfg = c.oid \
+                 JOIN pg_ts_dict d ON d.oid = m.mapdict JOIN pg_ts_template t ON t.oid = d.dicttemplate \
+                 WHERE c.cfgname IN ('simple', 'russian', 'yiddish') AND m.maptokentype IN (1, 2, 3) \
+                 GROUP BY 1, 2 ORDER BY 1";
+    assert_eq!(
+        rows(&client, words),
+        [
+            "3748 | simple | simple,simple,simple | -",
+            "13131 | russian | english_stem,russian_stem,simple | \
+             language = 'english', stopwords = 'english'",
+            "13143 | yiddish | yiddish_stem,yiddish_stem,simple | language = 'yiddish'",
+        ]
+    );
 }
 
 /// The rows that answer `text`, the cells of each apart by bars.
@@ -696,6 +782,163 @@ fn a_table_that_a_query_fills_is_told_of_as_a_materialized_view() {
     }
     let told = rows(&client, "SELECT pg_get_viewdef('total'::regclass)").join("");
     assert!(told.to_lowercase().contains(asked), "{told}");
+}
+
+/// `catalog` once what `text` defines is in it, which is about no rows.
+fn defined(catalog: &Catalog, text: &str) -> Catalog {
+    let Err(Unfit::Defining(defining)) = Parsed::of(&Text::sql(text)) else {
+        panic!("{text} defines nothing");
+    };
+    let definition = Definition::of(&defining, catalog).unwrap();
+    let change = definition.pieces().next().unwrap().change(catalog);
+    let change = change.unwrap();
+    if let TableChange::Confine(name, domain) = &change {
+        catalog.confine(name, domain).unwrap()
+    } else if let TableChange::Enumerate(name, labels) = &change {
+        catalog.enumerate(name, labels).unwrap()
+    } else {
+        panic!("{change:?}")
+    }
+}
+
+/// What is asked of domains, and what is told.
+const DOMAINS: &[(&str, &[&str])] = &[
+    (
+        "SELECT typname, typlen, typcategory, typtype, typnotnull, format_type(typbasetype, typtypmod), \
+         typdefault, typinput::regproc, typcollation, typarray FROM pg_type WHERE typtype = 'd' ORDER BY 1",
+        &[
+            "email | -1 | S | d | true | text | 'x@y'::text | domain_in | 100 | 0",
+            "fine | 4 | E | d | false | mood | 'ok'::mood | domain_in | 0 | 0",
+            "key | 16 | U | d | false | uuid | gen_random_uuid() | domain_in | 0 | 0",
+            "money2 | -1 | N | d | false | numeric(6,2) | - | domain_in | 0 | 0",
+            "positive | 4 | N | d | false | integer | - | domain_in | 0 | 0",
+            "small | 4 | N | d | false | positive | 3 | domain_in | 0 | 0",
+        ],
+    ),
+    (
+        "SELECT attname, format_type(atttypid, atttypmod), attlen, atttypmod, attnotnull, \
+         pg_get_expr(d.adbin, d.adrelid) FROM pg_attribute LEFT JOIN pg_attrdef d \
+         ON d.adrelid = attrelid AND d.adnum = attnum WHERE attrelid = 't'::regclass ORDER BY attnum",
+        &[
+            "id | positive | 4 | -1 | true | -",
+            "m | email | -1 | -1 | false | -",
+            "s | small | 4 | -1 | false | 4",
+            "f | fine | 4 | -1 | false | -",
+            "n | money2 | -1 | -1 | true | -",
+        ],
+    ),
+    (
+        "SELECT conname, contype, conrelid, contypid::regtype, conkey, connoinherit, \
+         pg_get_constraintdef(oid) FROM pg_constraint WHERE contypid <> 0 ORDER BY 1",
+        &[
+            "has_at | c | 0 | email | - | false | CHECK ((VALUE LIKE '%@%'))",
+            "positive_check | c | 0 | positive | - | false | CHECK ((VALUE > 0))",
+            "small_check | c | 0 | small | - | false | CHECK ((VALUE < 10))",
+        ],
+    ),
+    (
+        "SELECT domain_schema, domain_name, data_type, character_octet_length, numeric_precision, \
+         numeric_scale, domain_default, udt_schema, udt_name FROM information_schema.domains ORDER BY 2",
+        &[
+            "public | email | text | 1073741824 | - | - | 'x@y'::text | pg_catalog | text",
+            "public | fine | USER-DEFINED | - | - | - | 'ok'::mood | public | mood",
+            "public | key | uuid | - | - | - | gen_random_uuid() | pg_catalog | uuid",
+            "public | money2 | numeric | - | 6 | 2 | - | pg_catalog | numeric",
+            "public | positive | integer | - | 32 | 0 | - | pg_catalog | int4",
+            "public | small | USER-DEFINED | - | - | - | 3 | public | positive",
+        ],
+    ),
+    (
+        "SELECT column_name, data_type, udt_name, domain_name, domain_schema, column_default, \
+         is_nullable, numeric_precision FROM information_schema.columns WHERE table_name = 't' \
+         ORDER BY ordinal_position",
+        &[
+            "id | integer | int4 | positive | public | - | NO | 32",
+            "m | text | text | email | public | - | NO | -",
+            "s | USER-DEFINED | positive | small | public | 4 | YES | -",
+            "f | USER-DEFINED | mood | fine | public | - | YES | -",
+            "n | numeric | numeric | money2 | public | - | NO | 6",
+        ],
+    ),
+    (
+        "SELECT constraint_name, check_clause FROM information_schema.check_constraints \
+         WHERE constraint_name NOT LIKE '%_not_null' ORDER BY 1",
+        &[
+            "has_at | ((VALUE LIKE '%@%'))",
+            "positive_check | ((VALUE > 0))",
+            "small_check | ((VALUE < 10))",
+        ],
+    ),
+    (
+        "SELECT constraint_name FROM information_schema.table_constraints \
+         WHERE constraint_name NOT LIKE '%_not_null'",
+        &["t_pkey"],
+    ),
+    (
+        "SELECT constraint_name FROM information_schema.constraint_table_usage",
+        &["t_pkey"],
+    ),
+    (
+        "SELECT column_name FROM information_schema.constraint_column_usage",
+        &["id"],
+    ),
+    ("SELECT relchecks FROM pg_class WHERE relname = 't'", &["0"]),
+    (
+        "SELECT objid::regtype, refobjid::regtype, deptype FROM pg_depend \
+         WHERE classid = 'pg_type'::regclass ORDER BY 1",
+        &["fine | mood | n", "small | positive | n"],
+    ),
+    (
+        "SELECT 'small'::regtype, 'public.small'::regtype, to_regtype('small[]'), to_regtype('_small'), \
+         to_regtype('mood[]'), pg_type_is_visible('small'::regtype)",
+        &["small | small | - | - | mood[] | true"],
+    ),
+    (
+        "SELECT enumlabel FROM pg_enum WHERE enumtypid = 'fine'::regtype",
+        &[],
+    ),
+];
+
+#[test]
+fn a_domain_is_told_of_with_its_rules() {
+    let mut catalog = Catalog::default();
+    for text in [
+        "CREATE TYPE mood AS ENUM ('sad', 'ok')",
+        "CREATE DOMAIN positive AS integer CHECK (VALUE > 0)",
+        "CREATE DOMAIN email AS text DEFAULT 'x@y' NOT NULL CONSTRAINT has_at CHECK (VALUE LIKE '%@%')",
+        "CREATE DOMAIN small AS positive DEFAULT 3 CHECK (VALUE < 10)",
+        "CREATE DOMAIN fine AS mood DEFAULT 'ok'",
+        "CREATE DOMAIN money2 AS numeric(6,2)",
+        "CREATE DOMAIN key AS uuid DEFAULT gen_random_uuid()",
+    ] {
+        catalog = defined(&catalog, text);
+    }
+    catalog = declared(
+        &catalog,
+        "CREATE TABLE t (id positive PRIMARY KEY, m email, s small DEFAULT 4, f fine, \
+         n money2 NOT NULL)",
+    );
+    let client = Client::of(catalog);
+    for (text, wanted) in DOMAINS {
+        assert_eq!(rows(&client, text), *wanted, "{text}");
+    }
+}
+
+#[test]
+fn a_remark_on_a_domain_is_of_that_alone() {
+    let mut catalog = Catalog::default();
+    for domain in ["few", "more", "most"] {
+        catalog = defined(&catalog, &format!("CREATE DOMAIN {domain} AS integer"));
+    }
+    let more = Subject::Type(Name::new("more").unwrap());
+    catalog = catalog.remark(&more, Some("than few")).unwrap();
+    let client = Client::of(catalog);
+    let asked = "SELECT typname, obj_description(oid, 'pg_type') FROM pg_type \
+                 WHERE typtype = 'd' ORDER BY 1";
+    assert_eq!(
+        rows(&client, asked),
+        ["few | -", "more | than few", "most | -"]
+    );
 }
 
 #[test]

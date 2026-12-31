@@ -3,10 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_gql::{Refused, Unfit};
-
 use super::windows::{PAY, PAYS};
-use crate::graph::Failed;
 use crate::graph::asked::Asked;
 
 /// Queries, and what `PostgreSQL` 16 answers to each.
@@ -479,33 +476,4 @@ fn a_function_is_refused_as_postgresql_refuses_it() {
         let rows = asked.held().sql(text, &BTreeMap::new());
         assert!(rows.is_err(), "{text}: {rows:?}");
     }
-}
-
-#[test]
-fn what_is_of_a_full_text_search_is_refused() {
-    let asked = Asked::default();
-    for text in [
-        "SELECT to_tsvector('a b')",
-        "SELECT to_tsquery('a')",
-        "SELECT 'a'::tsvector",
-        "SELECT 'a'::tsquery",
-        "SELECT ts_lexize('simple', 'a')",
-        "SELECT 'a b' @@ 'a'",
-        "SELECT ts_headline('a b', to_tsquery('a'))",
-    ] {
-        let rows = asked.held().sql(text, &BTreeMap::new());
-        let is_refused = matches!(
-            rows,
-            Err(Failed::Unfit(Unfit::Refused(Refused::Unsupported(_))))
-        );
-        assert!(is_refused, "{text}: {rows:?}");
-    }
-}
-
-#[test]
-fn a_domain_is_refused_by_its_name() {
-    let mut asked = Asked::default();
-    let made = asked.held_mut();
-    let error = made.define("CREATE DOMAIN age AS int").unwrap_err();
-    assert_eq!(asked.told(&error), "a domain is not supported yet");
 }

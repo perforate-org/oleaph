@@ -231,6 +231,8 @@ mod tests {
         put("2");
         drop(key::add(&seal).unwrap());
         put("3");
+        let holds = sealed(&place, &seal).unwrap().names("").unwrap();
+        assert_eq!(holds, ["log"], "the copies are not of the archive");
         let bare = place.open().unwrap();
         let [one, _] = &bare.vault().names(COPIES).unwrap()[..] else {
             panic!("a copy of each key, once");

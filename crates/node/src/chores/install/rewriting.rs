@@ -72,7 +72,7 @@ fn looks(replica: &Replica, registry: &Registry) -> Vec<Looked> {
         let there = kv.apps().filter(|(app, _)| changing.contains(app));
         let looks = there.map(|(app, editions)| {
             let keys = app.keys().within(state.shard().keys());
-            let look = Look::new(editions.writing(), keys, Left::of(kv, app));
+            let look = Look::new(editions.writing(), keys, Left::of(kv.rewriting(app)));
             Looked::new((space, app.clone()), shard, look)
         });
         looks.collect()

@@ -4,6 +4,7 @@
 use std::net::IpAddr;
 
 use leaph_gql::value::network::Network;
+use leaph_gql::value::search::{TsQuery, TsVector};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Value, store};
 
@@ -96,6 +97,8 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
         Value::Float64(number) => put(&number.to_be_bytes()),
         Value::Decimal(number) => numeric::write(&number.to_string(), out)?,
         Value::Uuid(uuid) => put(&uuid.into_bytes()),
+        Value::TsVector(vector) => put(&vector.sent()),
+        Value::TsQuery(query) => put(&query.sent()),
         Value::Inet(address) => put(&addressed(address, 0)),
         Value::Cidr(network) => put(&addressed(network, 1)),
         Value::Text(text) => put(text.as_bytes()),
@@ -202,6 +205,8 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
             let network = address(bytes)?;
             (network.network() == network).then_some(Value::Cidr(network))?
         }
+        Scalar::TsVector => Value::TsVector(TsVector::received(bytes)?),
+        Scalar::TsQuery => Value::TsQuery(TsQuery::received(bytes)?),
         Scalar::Json => from_json(&text()?)?,
         Scalar::Jsonb => match bytes.split_first()? {
             (&JSONB, spelt) => from_json(str::from_utf8(spelt).ok()?)?,

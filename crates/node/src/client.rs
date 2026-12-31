@@ -1057,23 +1057,27 @@ pub struct Hearers {
 impl Hearers {
     /// Whether to believe one node alone of what is published on
     /// `channel`: unless a committee keeps its app's shards, for which one
-    /// says nothing.
+    /// says nothing, or the node names a space by an id of its own.
     fn believes(&self, channel: &[u8]) -> bool {
-        Channels::space(channel).is_some_and(|space| !self.vouching.knows(space))
+        Channels::space(channel)
+            .is_some_and(|space| !space.is_private() && !self.vouching.knows(space))
     }
 
-    /// The channel of an app to hand `message` out on now, if enough
-    /// members told by now, with `from`, that it was published there, as
-    /// `noticed` says.
+    /// The space, and the channel of an app of it, to hand `message` out on
+    /// now, if enough members told by now, with `from`, that it was published
+    /// there, as `noticed` says.
     fn vouched<'channel>(
         &self,
         from: NodeId,
         noticed: &'channel [u8],
         message: &[u8],
-    ) -> Option<&'channel [u8]> {
+    ) -> Option<(SpaceId, &'channel [u8])> {
         let (notice, channel) = Notice::split(noticed)?;
         let told = (Channels::space(channel)?, channel, message);
-        (self.vouching.heard(from, notice, told) == Verdict::Hand).then_some(channel)
+        match self.vouching.heard(from, &notice, told) {
+            Verdict::Hand(space) => Some((space, channel)),
+            Verdict::Keep => None,
+        }
     }
 }
 
@@ -1097,8 +1101,8 @@ impl Hearing for Hearers {
             }
             Plane::Committee => {
                 let vouched = self.vouched(from, channel, message);
-                if let (Some(on), Some(channels)) = (vouched, self.apps.get()) {
-                    channels.hear(on, message);
+                if let (Some((space, on)), Some(channels)) = (vouched, self.apps.get()) {
+                    channels.hear_of(space, on, message);
                 }
             }
         }
@@ -1228,11 +1232,13 @@ impl Posts for Broadcasting {
         else {
             return;
         };
-        if self.vouching.own(notice) == Verdict::Hand {
-            self.channels.hear(&channel, &message);
+        if let Verdict::Hand(space) = self.vouching.own(&notice, space) {
+            self.channels.hear_of(space, &channel, &message);
         }
-        let channel = notice.on(&channel);
-        self.spread.spread(Plane::Committee, &channel, &message);
+        // A part of a shard is named by a few bytes.
+        if let Ok(channel) = notice.on(&channel) {
+            self.spread.spread(Plane::Committee, &channel, &message);
+        }
     }
 }
 
@@ -1434,18 +1440,21 @@ mod tests {
         let hearers = Hearers::default();
         let committee = (1..=4).map(NodeId::new).collect();
         let shard = ShardId::new(40);
-        let believed = [(shard, (SpaceId::new(7), committee))].into();
+        let ours = oleaph_client::Occupants::whole(SpaceId::new(7));
+        let believed = [(shard, (ours, committee))].into();
         hearers.vouching.believe(believed);
         let (plain, _) = published(1);
         let (channel, message) = published(7);
         assert!(hearers.believes(&plain));
         assert!(!hearers.believes(&channel), "a committee's");
         assert!(!hearers.believes(b"no channel"));
-        let noticed = Notice::new(shard, (1, 0)).on(&channel);
+        let (own, _) = published(u32::MAX);
+        assert!(!hearers.believes(&own), "an id of the other node's own");
+        let noticed = Notice::new(shard, (1, 0)).on(&channel).unwrap();
         let one = hearers.vouched(NodeId::new(1), &noticed, &message);
         assert_eq!(one, None);
         let two = hearers.vouched(NodeId::new(2), &noticed, &message);
-        assert_eq!(two, Some(&*channel));
+        assert_eq!(two, Some((SpaceId::new(7), &*channel)));
     }
 
     #[tokio::test]
