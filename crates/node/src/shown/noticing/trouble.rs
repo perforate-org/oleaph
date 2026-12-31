@@ -16,6 +16,8 @@ pub(super) enum Trouble {
     Behind(ShardId),
     /// It has another state than the others.
     Astray(ShardId),
+    /// It stopped by itself.
+    Broken(ShardId),
     /// The disk is nearly full.
     Short,
     /// It is about to be.
@@ -33,7 +35,7 @@ impl Trouble {
     /// is none.
     pub(super) const fn patience(self) -> Duration {
         Duration::from_secs(match self {
-            Self::Astray(_) | Self::Short | Self::Scarce | Self::Slow => 0,
+            Self::Astray(_) | Self::Broken(_) | Self::Short | Self::Scarce | Self::Slow => 0,
             Self::Leaderless(_) => 3,
             Self::Behind(_) => 10,
             Self::Silent(_) | Self::Apart(_) => 20,
@@ -43,7 +45,7 @@ impl Trouble {
     /// How much it matters.
     pub(super) const fn level(self) -> Level {
         match self {
-            Self::Astray(_) | Self::Scarce => Level::Error,
+            Self::Astray(_) | Self::Broken(_) | Self::Scarce => Level::Error,
             Self::Leaderless(_)
             | Self::Behind(_)
             | Self::Short
@@ -68,6 +70,7 @@ impl fmt::Display for Trouble {
                     "the state of {shard} is the one its committee signs again"
                 )
             }
+            Self::Broken(shard) => write!(f, "the replica of {shard} runs again"),
             Self::Short => f.write_str("the disk has room again"),
             Self::Scarce => f.write_str("the disk is no longer about to be full"),
             Self::Slow => f.write_str("the disk writes as fast as before again"),
