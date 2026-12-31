@@ -12,15 +12,29 @@ import (
 	"github.com/perforate-org/oleaph-go/internal/host"
 )
 
-// Caching is how long the nodes may serve an answer again without a call of the app.
+// Caching is how long the nodes may serve an answer again without a call of the app: until anything
+// changes that the call read, unless it says otherwise.
 type Caching struct {
-	// Tags is what the answer shows: it is drawn anew once any was given to [Invalidate].
+	// Tags is what the answer shows, if not every change of what was read is to have it drawn anew: only
+	// [Invalidate] of any of these is.
 	Tags []string
-	// MaxAge is how long the answer is fresh: as long as its tags hold, if zero.
+	// Until is what else ends it, if there are no Tags.
+	Until Until
+	// MaxAge is how long the answer is fresh at most, if not zero. The time and chance are not data: an
+	// answer that shows them needs it.
 	MaxAge time.Duration
-	// Stale is how long after that it is still served, as another is drawn.
+	// Stale is how long after MaxAge it is still served, as another is drawn.
 	Stale time.Duration
 }
+
+// Until is what has an answer drawn anew.
+type Until int
+
+// A change of anything that the call read, or only its age, whatever changed.
+const (
+	DataChanges Until = iota
+	AgeEnds
+)
 
 // tags is a number for each tag, which grows with whatever the tag stands for: what the SDK for
 // JavaScript keeps too.
@@ -35,7 +49,7 @@ const mostStep = 1 << 20
 // for as long as caching says. Call it before anything is written, in the call that reads what the
 // answer shows.
 //
-//	oleaph.Cache(w, oleaph.Caching{Tags: []string{"item:" + id}})
+//	oleaph.Cache(w, oleaph.Caching{})
 //
 // A node keeps an answer to a request without cookies or any other header of the visitor's, so none is
 // served to another visitor. One that sets a cookie, or has more than 128 tags, is not kept.
@@ -47,6 +61,9 @@ func Cache(w http.ResponseWriter, caching Caching) {
 			held += "=" + base64.RawURLEncoding.EncodeToString(tags.held.bytes(number))
 		}
 		holding = append(holding, held)
+	}
+	if len(caching.Tags) == 0 && caching.Until == DataChanges {
+		holding = []string{"*"}
 	}
 	if len(holding) > 0 {
 		w.Header().Set("Oleaph-Kept-While", strings.Join(holding, ", "))

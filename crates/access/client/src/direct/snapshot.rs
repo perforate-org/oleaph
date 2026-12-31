@@ -32,6 +32,7 @@ use oleaph_storage::{Deadline, End, KeyValue, Span, Unsettled, Version};
 use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
+use crate::across::telling::caught_up;
 use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reached, Reply, Sight, Walk, Wording};
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
@@ -531,6 +532,38 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         Ok(None)
     }
 
+    /// The shard that the leader's node is to run a query near which reads
+    /// this; `None` when whoever asks does as well to run it itself: it is in
+    /// a node, or one shard holds the whole graph and answers a query as it
+    /// is, or a committee keeps it, where no node's word is taken for what is
+    /// read.
+    #[must_use]
+    pub fn errand(&self) -> Option<ShardId> {
+        let is_near = self.shards.inside().is_some();
+        if is_near || self.shards.assurance(self.space) != Some(Assurance::Cft) {
+            return None;
+        }
+        let runs = self.shards.partitions(self.space);
+        let shards: BTreeSet<_> = runs.into_iter().map(|(_, shard)| shard).collect();
+        // Where the query sets out is not known, so any shard is as good.
+        let drawn = self.shards.next_txn().get();
+        let drawn = drawn.checked_rem(u128::try_from(shards.len()).ok()?)?;
+        let drawn = usize::try_from(drawn).ok()?;
+        (shards.len() > 1).then(|| shards.into_iter().nth(drawn))?
+    }
+
+    /// Has the node of the leader of `shard`, which [`Self::errand`] gave, run
+    /// `asked`, which changes nothing: what the node says of it, or `None` when
+    /// it says nothing.
+    pub async fn sent(&self, shard: ShardId, asked: Vec<u8>) -> Option<Vec<u8>> {
+        // Nobody knows yet what the query reads.
+        caught_up(self.shards, |_, _| true).await;
+        match self.shards.call(shard, Call::Run(asked)).await {
+            Some(Reply::Ran(ran)) => Some(ran),
+            Some(_) | None => None,
+        }
+    }
+
     /// The shard that holds all of the space's graph, if one does.
     fn alone(&self) -> Option<ShardId> {
         let runs = self.shards.partitions(self.space);
@@ -874,6 +907,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             }
             Look::Value(key) | Look::Start(key) => self.direct().locate(self.space, key),
             Look::Sweep(window) => self.direct().locate(self.space, window.span().start()),
+            Look::Mind(mind) => self.direct().locate(self.space, mind.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_) => Err(unfit()),
         }
     }

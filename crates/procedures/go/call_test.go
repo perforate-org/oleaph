@@ -337,6 +337,19 @@ func TestTheCallerIsWhoSignedTheCall(t *testing.T) {
 	expect(t, said(func(r *http.Request) *http.Request { return oleaphtest.CalledByDaemon("bot", r) }), "falsebottrue")
 }
 
+func TestAnAnswerIsKeptUntilWhatItReadChanges(t *testing.T) {
+	oleaphtest.Empty(t)
+	for want, caching := range map[string]oleaph.Caching{
+		"[*] []":            {},
+		"[*] [max-age=60]":  {MaxAge: time.Minute},
+		"[] [max-age=3600]": {Until: oleaph.AgeEnds, MaxAge: time.Hour},
+	} {
+		w := httptest.NewRecorder()
+		oleaph.Cache(w, caching)
+		expect(t, fmt.Sprint(w.Header().Values("Oleaph-Kept-While"), " ", w.Header().Values("CDN-Cache-Control")), want)
+	}
+}
+
 func TestATagSaysWhetherAnAnswerStillHolds(t *testing.T) {
 	oleaphtest.Empty(t)
 	header := func() string {

@@ -165,13 +165,15 @@ writes. A message gets there at most once: what must not be lost is written too.
 ## Pages that nodes keep
 
 ```go
-oleaph.Cache(w, oleaph.Caching{Tags: []string{"item:" + id}}) // in the GET, before the page
-oleaph.Invalidate("item:" + id)                               // in the call that changes the item
+oleaph.Cache(w, oleaph.Caching{}) // in a GET, before the page is written
 ```
 
-A node serves the page again without a call of the app, until a tag is invalidated, or for as long as
-`MaxAge` and `Stale` say. It has the page drawn from a request without the visitor's cookies and
-headers, so none is shown to another visitor, and keeps none that sets a cookie.
+A node serves the page again without a call of the app until anything changes that the call read. Give
+it a `MaxAge` too if it shows the time. With `Tags: []string{"item:" + id}` it is drawn anew only after
+`oleaph.Invalidate("item:" + id)`, which suits a page that reads much which it does not show.
+
+A node has the page drawn from a request without the visitor's cookies and headers, so none is shown to
+another visitor, and keeps none that sets a cookie.
 
 ## Not there yet
 
