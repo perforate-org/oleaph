@@ -62,12 +62,15 @@ impl Pledge {
         }
     }
 
-    /// Of a shard that a split makes of the one this is of: whoever leads
-    /// it knows nothing of what the leader before the split answered.
-    pub(crate) fn inherited(self) -> Self {
+    /// Of a shard that a split, stamped with `moment`, makes of the one this
+    /// is of. Whoever leads it knows nothing of what the leader before the
+    /// split answered, but that it answered nothing at or past `moment` until
+    /// the split applied: it answers only once it applied all it proposed
+    /// before. So the new shard need not wait for all that leader pledged.
+    pub(crate) fn parted(self, moment: Deadline) -> Self {
         Self {
-            term: Term::ZERO,
-            ..self.passed()
+            floor: self.floor.max(moment),
+            ..Self::new()
         }
     }
 

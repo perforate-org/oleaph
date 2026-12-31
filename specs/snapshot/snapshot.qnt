@@ -29,6 +29,10 @@
 ///   at, and has every command after apply past that. What it remembers is
 ///   lost with it, so the next leader takes the ceiling for it. Only one
 ///   leader answers at a time, by its lease (`specs/raft`).
+/// - A split makes a shard of some of another's keys, where the split is in
+///   that one's log. Its leader stamps the split past the last moment it
+///   answered at, and answers nothing more until it applied it: the new shard
+///   starts there, and need not take the ceiling for what was answered.
 /// - A Byzantine fault tolerant shard has no such leader: its members wait
 ///   for the shard's clock, which the time of each height they decide moves
 ///   on (`tick`), and make heights for it while a reader waits.
@@ -48,8 +52,10 @@ module snapshot {
   // Parameters
   // ------------------------------------------------------------------
 
-  /// The shard each key lives on.
+  /// The shard each key lives on, once every split is done.
   const ShardOf: str -> str
+  /// The shards that a split makes, and which one it splits.
+  const From: str -> str
   /// What each transaction reads and writes.
   const Reads: str -> Set[str]
   const Writes: str -> Set[str]
@@ -71,8 +77,6 @@ module snapshot {
   pure val Never: int = -1
 
   pure def touches(t: str): Set[str] = Reads.get(t).union(Writes.get(t))
-  pure def shardsOf(t: str): Set[str] = touches(t).map(k => ShardOf.get(k))
-  pure def on(ks: Set[str], s: str): Set[str] = ks.filter(k => ShardOf.get(k) == s)
   pure def later(a: int, b: int): int = if (a > b) a else b
 
   // ------------------------------------------------------------------
@@ -84,6 +88,8 @@ module snapshot {
   type Applied = { by: str, at: int, then: int }
 
   type Shard = {
+    // Whether it is there: a split that is to make it did.
+    there: bool,
     clock: int,
     // How far past its clock a leader may answer: in its log.
     ceiling: int,
@@ -120,14 +126,23 @@ module snapshot {
   // A shard, read
   // ------------------------------------------------------------------
 
+  /// Where `s` is: on the shard it is split from until it is.
+  def standing(s: str): str = if (shards.get(s).there) s else From.get(s)
+  /// The shard that holds `k`.
+  def holder(k: str): str = standing(ShardOf.get(k))
+  /// The shard `t` is decided on.
+  def primary(t: str): str = standing(Primary.get(t))
+  def shardsOf(t: str): Set[str] = touches(t).map(k => holder(k))
+  def on(ks: Set[str], s: str): Set[str] = ks.filter(k => holder(k) == s)
+
   /// What `k` holds as of moment `at`.
   def valueAt(k: str, at: int): str =
-    shards.get(ShardOf.get(k)).applied.foldl(Initial, (held, a) =>
+    shards.get(holder(k)).applied.foldl(Initial, (held, a) =>
       if (a.at <= at and Writes.get(a.by).contains(k)) a.by else held)
 
   /// What `k` holds.
   def value(k: str): str =
-    shards.get(ShardOf.get(k)).applied.foldl(Initial, (held, a) =>
+    shards.get(holder(k)).applied.foldl(Initial, (held, a) =>
       if (Writes.get(a.by).contains(k)) a.by else held)
 
   /// The last moment nothing can still commit at on `s`.
@@ -165,7 +180,7 @@ module snapshot {
   // ------------------------------------------------------------------
 
   action init = all {
-    shards' = Shards.mapBy(_ => { clock: 1, ceiling: 0, answered: 0, prepared: Map(), applied: List() }),
+    shards' = Shards.mapBy(s => { there: not(From.keys().contains(s)), clock: 1, ceiling: 0, answered: 0, prepared: Map(), applied: List() }),
     heard' = tuples(Txns, Shards).mapBy(_ => Never),
     seen' = tuples(Txns, Keys).mapBy(_ => Unread),
     commits' = List(),
@@ -175,6 +190,7 @@ module snapshot {
 
   /// Time passes on `s`: a command moves its clock on.
   action tick(s: str): bool = all {
+    shards.get(s).there,
     shards.get(s).clock < Latest,
     shards' = shards.setBy(s, held => { ...held, clock: held.clock + 1 }),
     heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
@@ -182,6 +198,7 @@ module snapshot {
 
   /// The leader of `s` has its log hold a ceiling of `at`.
   action raise(s: str, at: int): bool = all {
+    shards.get(s).there,
     shards.get(s).ceiling < at,
     shards' = shards.setBy(s, held => { ...held, ceiling: at }),
     heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
@@ -189,7 +206,21 @@ module snapshot {
 
   /// Another replica leads `s`, which knows of the log alone.
   action lead(s: str): bool = all {
+    shards.get(s).there,
     shards' = shards.setBy(s, held => { ...held, answered: held.ceiling }),
+    heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
+  }
+
+  /// The shard `s` is split from splits, which holds no part prepared: `s`
+  /// starts as that shard is, but its clock shows the moment the split
+  /// applies at, past what the leader answered, and it has no ceiling yet.
+  action split(s: str): bool = all {
+    not(shards.get(s).there),
+    val from = shards.get(From.get(s))
+    all {
+      from.prepared.keys() == Set(),
+      shards' = shards.set(s, { ...from, clock: present(from), ceiling: 0, answered: 0 }),
+    },
     heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt, saw' = saw,
   }
 
@@ -203,6 +234,8 @@ module snapshot {
     shardsOf(t).size() > 1,
     shardsOf(t).contains(s),
     heard.get((t, s)) == Never,
+    // One that a single shard committed before it split is done.
+    not(isCommitted(t)),
     not(locked(s, t)),
     val at = present(shards.get(s))
     all {
@@ -224,7 +257,7 @@ module snapshot {
 
   /// The primary commits `t`, every part of it prepared.
   action commit(t: str): bool = {
-    val p = Primary.get(t)
+    val p = primary(t)
     val past = shardsOf(t).fold(0, (at, s) => later(at, heard.get((t, s)) + 1))
     val at = later(present(shards.get(p)), past)
     all {
@@ -247,7 +280,7 @@ module snapshot {
 
   /// `t`, on one shard, commits as the shard applies it.
   action commitOne(t: str): bool = {
-    val s = Primary.get(t)
+    val s = primary(t)
     val at = present(shards.get(s))
     all {
       shardsOf(t).size() == 1,
@@ -273,9 +306,9 @@ module snapshot {
   action look(r: str, k: str): bool = all {
     readsAt.get(r) != Never,
     saw.get((r, k)) == Unread,
-    readsAt.get(r) <= answerable(ShardOf.get(k)),
+    readsAt.get(r) <= answerable(holder(k)),
     saw' = saw.set((r, k), valueAt(k, readsAt.get(r))),
-    shards' = shards.setBy(ShardOf.get(k), held =>
+    shards' = shards.setBy(holder(k), held =>
       { ...held, answered: later(held.answered, readsAt.get(r)) }),
     heard' = heard, seen' = seen, commits' = commits, readsAt' = readsAt,
   }
@@ -290,6 +323,7 @@ module snapshot {
       tick(s),
       raise(s, at),
       lead(s),
+      split(s),
       prepare(t, s),
       commit(t),
       tell(t, s),
@@ -341,7 +375,7 @@ module snapshot {
   /// it held prepared, if it is one of them. Its lock let nothing else write
   /// `k` since it prepared.
   def restoredWith(k: str, asked: int, committed: Set[str]): str = {
-    val s = ShardOf.get(k)
+    val s = holder(k)
     val end = cut(s, asked).foldl({ by: Initial, every: Set() }, (last, a) => {
       by: if (Writes.get(a.by).contains(k)) a.by else last.by,
       every: last.every.union(Set(a.by)),
@@ -354,7 +388,7 @@ module snapshot {
 
   /// The moments every shard's clock went past.
   val passed: Set[int] =
-    0.to(Latest).filter(at => Shards.forall(s => shards.get(s).clock > at))
+    0.to(Latest).filter(at => Shards.forall(s => shards.get(s).clock > at or not(shards.get(s).there)))
 
   //= docs/backup.md#backup-and-restore
   //# you can start a new cluster as things were at any moment it covers
@@ -376,8 +410,8 @@ module snapshot {
     and {
       by != Unread,
       by != Initial,
-      ShardOf.get(rk._2) != Primary.get(by),
-      Keys.exists(k => ShardOf.get(k) == Primary.get(by) and saw.get((rk._1, k)) == by),
+      holder(rk._2) != primary(by),
+      Keys.exists(k => holder(k) == primary(by) and saw.get((rk._1, k)) == by),
     }
   }))
   /// No restored cluster settles a part its shard was not told of yet.
@@ -386,6 +420,12 @@ module snapshot {
   /// No leader answers at a moment its shard's clock is short of.
   val answeredAhead: bool = not(Shards.exists(s =>
     shards.get(s).answered >= shards.get(s).clock and shards.get(s).answered < shards.get(s).ceiling))
+  /// No shard that a split made commits at or before its parent's ceiling.
+  val startedBelowTheCeiling: bool = not(From.keys().exists(s => and {
+    shards.get(s).there,
+    shards.get(s).clock <= shards.get(From.get(s)).ceiling,
+    shards.get(s).applied.length() > shards.get(From.get(s)).applied.length(),
+  }))
   /// No reader sees a past state: a key written since.
   val sawThePast: bool = not(tuples(Readers, Keys).exists(rk =>
     saw.get(rk) != Unread and saw.get(rk) != value(rk._2)))
@@ -400,6 +440,7 @@ module snapshot {
 module two {
   import snapshot(
     ShardOf = Map("x" -> "A", "y" -> "B", "z" -> "B"),
+    From = Map(),
     Reads = Map("T1" -> Set(), "T2" -> Set("x"), "W" -> Set(), "V" -> Set("z")),
     Writes = Map("T1" -> Set("x", "y"), "T2" -> Set("z"), "W" -> Set("x"), "V" -> Set("y")),
     Primary = Map("T1" -> "A", "T2" -> "B", "W" -> "A", "V" -> "B"),
@@ -514,5 +555,62 @@ module two {
       .then(commitOne("W"))
       .then(pick("R", 1))
       .then(look("R", "x"))
+      .fail()
+}
+
+/// One shard that splits: `x` stays on A, `u` goes to C.
+///
+/// - T writes both, on one shard before the split and across two after it.
+/// - W writes `x` alone, U writes `u` alone, V reads `x` and writes `u`.
+/// - R and Q read past moments.
+module halves {
+  import snapshot(
+    ShardOf = Map("x" -> "A", "u" -> "C"),
+    From = Map("C" -> "A"),
+    Reads = Map("T" -> Set(), "W" -> Set(), "U" -> Set(), "V" -> Set("x")),
+    Writes = Map("T" -> Set("x", "u"), "W" -> Set("x"), "U" -> Set("u"), "V" -> Set("u")),
+    Primary = Map("T" -> "A", "W" -> "A", "U" -> "C", "V" -> "C"),
+    Readers = Set("R", "Q"),
+    Latest = 5,
+  ).*
+
+  /// The new half commits just past what was answered, however far A's
+  /// leader may answer, and what was read of its keys stands.
+  run aHalfStartsPastWhatWasAnsweredTest =
+    init
+      .then(raise("A", 5))
+      .then(pick("R", 2))
+      .then(look("R", "u"))
+      .then(split("C"))
+      .then(commitOne("U"))
+      .then(pick("Q", 3))
+      .then(raise("C", 3))
+      .then(look("Q", "u"))
+      .expect(and {
+        momentOf("U") == 3,
+        saw.get(("R", "u")) == "init" and saw.get(("Q", "u")) == "U",
+        safety,
+      })
+
+  /// A later leader of A knows less, and so does the half made then.
+  run aHalfOfALaterLeadersShardTest =
+    init
+      .then(raise("A", 3))
+      .then(pick("R", 2))
+      .then(look("R", "u"))
+      .then(lead("A"))
+      .then(split("C"))
+      .then(commitOne("U"))
+      .expect(momentOf("U") == 4 and safety)
+
+  /// No shard splits while it holds a part prepared, nor twice.
+  run aShardSplitsOnceTest =
+    init
+      .then(split("C"))
+      .then(prepare("T", "A"))
+      .then(prepare("T", "C"))
+      .then(commit("T"))
+      .then(tell("T", "C"))
+      .then(all { assert(value("x") == "T" and value("u") == "T" and safety), split("C") })
       .fail()
 }

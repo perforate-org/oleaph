@@ -34,13 +34,16 @@ fn commands_of_a_later_term_apply_past_what_was_pledged() {
 }
 
 #[test]
-fn a_new_shard_starts_past_what_was_pledged() {
-    assert_eq!(Pledge::new().inherited(), Pledge::new());
+fn a_new_shard_starts_where_its_split_was_stamped() {
+    assert_eq!(Pledge::new().parted(Deadline::ZERO), Pledge::new());
     let mut pledge = Pledge::new();
     pledge.enter(Term::new(4));
     pledge.raise(at(9));
-    let mut right = pledge.inherited();
-    assert_eq!(right.applies_at(at(0)), at(10));
+    let mut right = pledge.parted(at(5));
+    assert_eq!(right.applies_at(at(0)), at(5), "not all of the pledge");
+    pledge.enter(Term::new(5));
+    let later = pledge.parted(at(5));
+    assert_eq!(later.applies_at(at(0)), at(10), "an earlier leader's");
     right.raise(at(20));
     right.enter(Term::new(1));
     assert_eq!(right.applies_at(at(0)), at(21), "its terms count anew");
@@ -97,12 +100,13 @@ fn a_leader_waits_for_its_clock_to_be_where_commands_apply() {
     assert_eq!(Pledge::new().behind(at(0)), Duration::ZERO, "nowhere yet");
     let mut pledge = Pledge::new();
     pledge.raise(at(ahead()));
-    let next = pledge.inherited();
+    let mut next = pledge;
+    next.enter(Term::new(1));
     let whole = AHEAD.saturating_add(Duration::from_nanos(1));
     assert_eq!(next.behind(at(0)), whole, "all of a pledge, and past it");
     assert_eq!(next.behind(at(ahead())), Duration::from_nanos(1));
     assert_eq!(next.behind(at(ahead() + 1)), Duration::ZERO);
     assert_eq!(next.behind(at(ahead() + 9)), Duration::ZERO, "past it");
-    pledge.raise(Deadline::from_millis(1 << 40));
-    assert_eq!(pledge.inherited().behind(at(0)), MOST_BEHIND, "no longer");
+    let far = pledge.parted(Deadline::from_millis(1 << 40));
+    assert_eq!(far.behind(at(0)), MOST_BEHIND, "no longer");
 }

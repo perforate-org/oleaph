@@ -161,7 +161,7 @@ impl Replaced {
             return Ok(());
         }
         for name in &self.names {
-            disk::remove_file(&self.dir.join(name))?;
+            disk::remove_apart(&self.dir.join(name))?;
         }
         disk::sync_dir(&self.dir)?;
         Ok(())

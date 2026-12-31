@@ -73,8 +73,8 @@ mod wall;
 
 #[cfg(feature = "bft")]
 pub use bft::{
-    Believed, BftReplica, Birth, Notice, Posts, Replicas, Taken, Tidings, Verdict, Vouching, Wire,
-    Wiring,
+    Believed, BftReplica, Birth, Births, Notice, Posts, Replicas, Taken, Tidings, Verdict,
+    Vouching, Wire, Wiring,
 };
 pub use connection::{Quic, QuicLink};
 pub use endpoint::socket::Cramped;

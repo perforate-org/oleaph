@@ -193,9 +193,6 @@ struct Changed {
 pub(super) struct Grown {
     /// Where it is among the nodes beside the tree's.
     root: Root,
-    /// How many keys it has more than before, and how many fewer.
-    more: usize,
-    fewer: usize,
     changed: Changed,
 }
 
@@ -208,30 +205,24 @@ impl Grown {
         now: Generation,
         change: impl FnOnce(&mut Batch<'_>) -> Result<(), E>,
     ) -> Result<Self, E> {
-        // Half of all numbers, so that it counts up and down alike.
-        const HAD: usize = usize::MAX >> 1;
         let mut beside = Beside::new(nodes);
-        let (mut root, mut len) = (Some(root), HAD);
-        let mut batch = beside.batch((&mut root, &mut len), now);
+        let mut root = Some(root);
+        let mut batch = beside.batch(&mut root, now);
         change(&mut batch)?;
         drop(batch);
         Ok(Self {
             root,
-            more: len.saturating_sub(HAD),
-            fewer: HAD.saturating_sub(len),
             changed: beside.into_changed(),
         })
     }
 
     /// Puts it in the nodes `beds` and `forks` of the tree, in generation
-    /// `now`, has `len` count its keys, and gives where it is.
+    /// `now`, and gives where it is.
     pub(super) fn put_in(
         self,
         nodes: (&mut Arena<Bed>, &mut Arena<Fork>),
-        len: &mut usize,
         now: Generation,
     ) -> Root {
-        *len = len.saturating_add(self.more).saturating_sub(self.fewer);
         let (place, hash) = self.root.unzip();
         self.changed.put_in(nodes, now, place).zip(hash)
     }
@@ -246,14 +237,9 @@ impl<'tree> Beside<'tree> {
         }
     }
 
-    /// Changes to the subtree at `root`, of which `len` counts the keys, to
-    /// be put in in generation `now`.
-    fn batch<'to>(
-        &'to mut self,
-        subtree: (&'to mut Root, &'to mut usize),
-        now: Generation,
-    ) -> Batch<'to> {
-        Batch::over((&mut self.beds, &mut self.forks), subtree, now)
+    /// Changes to the subtree at `root`, to be put in in generation `now`.
+    fn batch<'to>(&'to mut self, root: &'to mut Root, now: Generation) -> Batch<'to> {
+        Batch::over((&mut self.beds, &mut self.forks), root, now)
     }
 
     /// What changed.

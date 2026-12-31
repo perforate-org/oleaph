@@ -247,7 +247,7 @@ impl Pages {
         };
         files.checkpoint = Checkpoint::new(seq, meta);
         listing::replace(dir, &pages.files.encode()?)?;
-        disk::remove_file(&dir.join(overlay_name(last.number)))?;
+        disk::remove_apart(&dir.join(overlay_name(last.number)))?;
         disk::sync_dir(dir)?;
         Ok(pages)
     }
@@ -734,7 +734,7 @@ fn remove_unlisted(dir: &Path, listed: &CurrentFiles) -> io::Result<()> {
         let name = entry.file_name();
         let named = kept.iter().any(|kept| name.as_os_str() == kept.as_str());
         if !named && !entry.file_type()?.is_dir() {
-            disk::remove_file(&entry.path())?;
+            disk::remove_apart(&entry.path())?;
             removed = true;
         }
     }

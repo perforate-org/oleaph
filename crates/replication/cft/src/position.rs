@@ -23,6 +23,11 @@ impl Time {
     pub(crate) const fn after(self, millis: u64) -> Self {
         Self(self.0.saturating_add(millis))
     }
+
+    /// How many milliseconds it is after `earlier`, none if it is before.
+    pub(crate) const fn since(self, earlier: Self) -> u64 {
+        self.0.saturating_sub(earlier.0)
+    }
 }
 
 /// A term: the stretch of time one election starts, with at most one
