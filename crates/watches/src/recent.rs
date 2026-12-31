@@ -6,7 +6,7 @@ use oleaph_graph::Spot;
 use oleaph_storage::Version;
 
 use crate::reads::Reads;
-use crate::stretch::{Place, Stretch};
+use crate::stretch::{Place as _, Stretch};
 
 /// How many changes are kept at most.
 const MOST: usize = 65_536;
@@ -26,9 +26,9 @@ impl Touch {
     /// Whether it may change what was read.
     fn changes(&self, reads: &Reads) -> bool {
         match self {
-            Self::Key(key) => reads.keys.looks_at(key),
-            Self::Keys(keys) => reads.keys.meets(keys),
-            Self::Spots(spots) => reads.spots.meets(spots),
+            Self::Key(key) => reads.looked_keys().looks_at(key),
+            Self::Keys(keys) => reads.looked_keys().meets(keys),
+            Self::Spots(spots) => reads.looked_spots().meets(spots),
         }
     }
 

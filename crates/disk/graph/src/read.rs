@@ -23,6 +23,7 @@ use std::ops::RangeInclusive;
 use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec::{DecodeError, Reader};
 
+use crate::change::spot::{self, Spots};
 use crate::id::{Ends, GlobalVertexId, Step, Vgp};
 use crate::value::AnyProperty;
 
@@ -68,6 +69,13 @@ pub enum GraphRead {
 }
 
 impl GraphRead {
+    /// Where the read looks: what it found stands until a change shows there.
+    /// `None` for one that looks at more than changes tell of.
+    #[must_use]
+    pub fn spots(&self) -> Option<Spots> {
+        spot::read(self)
+    }
+
     /// The vertex it reads, if it reads one.
     #[must_use]
     pub const fn vertex(&self) -> Option<GlobalVertexId> {
@@ -341,6 +349,19 @@ pub struct Roster {
 }
 
 impl Roster {
+    /// Where the roster looks, as [`GraphRead::spots`] says of a read.
+    #[must_use]
+    pub fn spots(&self) -> Spots {
+        spot::roster(self)
+    }
+
+    /// Where it looked to list `page`: no further than its last, if that is as
+    /// many as it wants.
+    #[must_use]
+    pub fn spots_to(&self, page: &[GlobalVertexId]) -> Spots {
+        spot::page(self, page)
+    }
+
     /// The most vertices one finds.
     pub const MOST: u32 = 1 << 14;
 

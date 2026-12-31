@@ -8,7 +8,9 @@ use oleaph_storage::{Deadline, Span, Version};
 use proptest::collection::vec;
 use proptest::prelude::*;
 
-use super::{Heard, Holder, MOST_BYTES, Number, PATIENCE, Placed, Reign, Seen, Watches, Word};
+use super::{
+    Heard, Holder, MOST_BYTES, Noting, Number, PATIENCE, Placed, Reign, Seen, Watches, Word,
+};
 use crate::reads::Reads;
 use crate::stretch::Stretch;
 use crate::tests::{key, span};
@@ -27,13 +29,17 @@ fn newest(version: u64) -> Seen<impl Fn(Version) -> bool> {
 
 fn of(keys: &[&str]) -> Reads {
     let mut reads = Reads::default();
-    keys.iter().for_each(|key| reads.key(key.as_bytes()));
+    for key in keys {
+        reads.key(key.as_bytes());
+    }
     reads
 }
 
 fn write(watches: &Watches, version: u64, keys: &[&str]) {
     if let Some(mut noting) = watches.noting(Version::new(version)) {
-        keys.iter().for_each(|key| noting.key(key.as_bytes()));
+        for key in keys {
+            noting.key(key.as_bytes());
+        }
         noting.done(at(version));
     }
 }
@@ -45,6 +51,12 @@ fn heard(watches: &Watches, reign: Reign, heard: u64) -> Vec<(u64, u64)> {
     words
         .map(|word| (word.number.get(), word.moment.millis()))
         .collect()
+}
+
+/// How many bytes `watches` takes, and how many watches there are.
+fn kept(watches: &Watches) -> (usize, usize) {
+    let inner = watches.0.lock();
+    (inner.size, inner.watches.len())
 }
 
 #[test]
@@ -66,8 +78,7 @@ fn a_change_is_told_once_until_it_is_heard() {
     assert_eq!(heard(&watches, reign, 1).len(), 2, "those not heard");
     assert_eq!(heard(&watches, reign, 1).len(), 2, "again");
     assert_eq!(heard(&watches, reign, 3), [], "all are");
-    let inner = watches.0.lock();
-    assert_eq!((inner.size, inner.watches.len()), (0, 0), "nothing is left");
+    assert_eq!(kept(&watches), (0, 0), "nothing is left");
 }
 
 #[test]
@@ -77,8 +88,8 @@ fn what_changed_since_it_was_read_is_not_watched() {
     write(&watches, 5, &["a"]);
     write(&watches, 6, &["b"]);
     let place = |key: &str, seen: u64, late: u64| {
-        let sees = |version: Version| version.get() == late;
-        let seen = Seen::new(Version::new(seen), Version::new(6), sees);
+        let is_seen = |version: Version| version.get() == late;
+        let seen = Seen::new(Version::new(seen), Version::new(6), is_seen);
         watches.place((NODE, reign), (Number::new(1), of(&[key])), &seen)
     };
     assert_eq!(place("a", 4, 0), Placed::Changed);
@@ -158,7 +169,7 @@ async fn who_waits_is_rung() {
 fn a_shard_watches_no_more_than_it_can() {
     let watches = Watches::default();
     let reign = watches.hold(NODE, at(0));
-    let long = "a".repeat(MOST_BYTES / 8);
+    let long = "a".repeat(MOST_BYTES.div_euclid(8));
     let mut placed = Vec::new();
     for number in 0..5 {
         let key = format!("{long}{number}");
@@ -176,6 +187,13 @@ fn a_shard_watches_no_more_than_it_can() {
     assert_eq!(again, Placed::Watching, "there is room again");
 }
 
+/// Has `watches` note that `version` changes what `changes` says.
+fn note(watches: &Watches, version: u64, changes: impl FnOnce(&mut Noting<'_>)) {
+    let mut noting = watches.noting(Version::new(version)).unwrap();
+    changes(&mut noting);
+    noting.done(at(version));
+}
+
 #[test]
 fn a_change_of_the_graph_is_told() {
     let watches = Watches::default();
@@ -189,9 +207,9 @@ fn a_change_of_the_graph_is_told() {
         let placed = watches.place((NODE, reign), (number, reads), &newest(0));
         assert_eq!(placed, Placed::Watching);
     }
-    let mut noting = watches.noting(Version::new(1)).unwrap();
-    noting.spots(&labels(2).spots().unwrap());
-    noting.done(at(1));
+    note(&watches, 1, |noting| {
+        noting.spots(&labels(2).spots().unwrap())
+    });
     assert_eq!(heard(&watches, reign, 0), [(2, 1)]);
     let mut late = Reads::default();
     late.spots(&labels(2).spots().unwrap());
@@ -220,10 +238,12 @@ fn step() -> impl Strategy<Value = Step> {
 
 fn reads_of(keys: &[Vec<u8>], spans: &[Span]) -> Reads {
     let mut reads = Reads::default();
-    keys.iter().for_each(|key| reads.key(key));
-    spans.iter().for_each(|span| {
+    for key in keys {
+        reads.key(key);
+    }
+    for span in spans {
         reads.keys(Bound::Included(span.start()), span.end().bound());
-    });
+    }
     reads
 }
 
@@ -241,16 +261,20 @@ proptest! {
         for step in steps {
             match step {
                 Step::Write(keys, spans) => {
-                    version += 1;
-                    let mut noting = watches.noting(Version::new(version)).unwrap();
-                    keys.iter().for_each(|key| noting.key(key));
-                    spans.iter().for_each(|span| noting.span(span));
-                    noting.done(at(version));
+                    version = version.saturating_add(1);
+                    note(&watches, version, |noting| {
+                        for key in &keys {
+                            noting.key(key);
+                        }
+                        for span in &spans {
+                            noting.span(span);
+                        }
+                    });
                     writes.push((keys, spans));
                 }
                 Step::Read(keys, spans) => asked.push((version, keys, spans)),
                 Step::Place(back) => {
-                    let Some(number) = asked.len().checked_sub(back + 1) else { continue };
+                    let Some(number) = asked.len().checked_sub(back.saturating_add(1)) else { continue };
                     if placed.contains_key(&number) {
                         continue;
                     }
@@ -261,7 +285,7 @@ proptest! {
                     let _new = placed.insert(number, (came, version));
                 }
                 Step::Leave(back) => {
-                    let Some(number) = asked.len().checked_sub(back + 1) else { continue };
+                    let Some(number) = asked.len().checked_sub(back.saturating_add(1)) else { continue };
                     watches.leave(NODE, &[Number::new(u64::try_from(number).unwrap())]);
                     if placed.contains_key(&number) {
                         left.push((number, version));
@@ -273,9 +297,9 @@ proptest! {
         for (number, (came, when)) in placed {
             let (seen, keys, spans) = &asked[number];
             let reads = reads_of(keys, spans);
-            let changes = writes.iter().zip(1_u64..).filter(|((keys, spans), _)| {
-                keys.iter().any(|key| reads.keys.looks_at(&key.as_slice().into()))
-                    || spans.iter().any(|span| reads.keys.meets(&Stretch::from(span)))
+            let changes = writes.iter().zip(1_u64..).filter(|((wrote, over), _)| {
+                wrote.iter().any(|key| reads.looked_keys().looks_at(&key.as_slice().into()))
+                    || over.iter().any(|span| reads.looked_keys().meets(&Stretch::from(span)))
             });
             let first = { changes }.map(|(_, version)| version).find(|version| version > seen);
             let is_late = first.is_some_and(|first| first <= when);

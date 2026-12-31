@@ -58,8 +58,9 @@ impl Number {
     }
 }
 
-/// The time that a replica has watched for a holder without a break. Two
-/// replicas, or one before and after it forgot the holder, never tell the
+/// The time that a replica has watched for a holder without a break.
+///
+/// Two replicas, or one before and after it forgot the holder, never tell the
 /// same: what was watched in another reign is not watched any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Reign(u64);
@@ -212,7 +213,10 @@ impl Watch {
     /// About how many bytes it takes, in the indexes too.
     fn size(&self) -> usize {
         let reads = &self.reads;
-        let count = reads.keys.len().saturating_add(reads.spots.len());
+        let count = reads
+            .looked_keys()
+            .len()
+            .saturating_add(reads.looked_spots().len());
         let entries = count.saturating_mul(64);
         let twice = reads.size().saturating_mul(2);
         size_of::<Self>()
@@ -268,11 +272,10 @@ impl Watches {
         if held.reign == reign {
             held.hears(heard);
         }
-        Words::new(
-            held.reign,
-            held.words.iter().copied().collect(),
-            held.said(),
-        )
+        let words = held.words.iter().copied().collect();
+        let told = Words::new(held.reign, words, held.said());
+        drop(inner);
+        told
     }
 
     /// What rings once there is a word for `holder` that there was not.
@@ -382,10 +385,10 @@ impl Inner {
             return Placed::Changed;
         }
         self.counted = self.counted.wrapping_add(1);
-        let id = WatchId(self.counted);
+        let id = WatchId::new(self.counted);
         let former = held.watches.insert(watch.number, id);
-        self.keys.add(id, &watch.reads.keys);
-        self.spots.add(id, &watch.reads.spots);
+        self.keys.add(id, watch.reads.looked_keys());
+        self.spots.add(id, watch.reads.looked_spots());
         self.size = self.size.saturating_add(size);
         let _new = self.watches.insert(id, watch);
         if let Some(former) = former {
@@ -397,8 +400,8 @@ impl Inner {
     /// Takes the watch `id` out, but for what its holder knows of it.
     fn take(&mut self, id: WatchId) -> Option<Watch> {
         let watch = self.watches.remove(&id)?;
-        self.keys.remove(id, &watch.reads.keys);
-        self.spots.remove(id, &watch.reads.spots);
+        self.keys.remove(id, watch.reads.looked_keys());
+        self.spots.remove(id, watch.reads.looked_spots());
         self.size = self.size.saturating_sub(watch.size());
         Some(watch)
     }
@@ -432,7 +435,15 @@ impl Noting<'_> {
         match noted {
             Noted::Key(key, _) | Noted::Wrote(key) => self.key(key),
             Noted::Handed(span) => self.span(span),
-            _ => {}
+            Noted::Forgot(..)
+            | Noted::Took(..)
+            | Noted::Txn(_)
+            | Noted::Moment(_)
+            | Noted::Partition(_)
+            | Noted::Published(..)
+            | Noted::Burned(_)
+            | Noted::Logged(..)
+            | _ => {}
         }
     }
 

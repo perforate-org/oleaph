@@ -11,7 +11,13 @@ mod stretches;
 
 /// One watch, of those a registry has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct WatchId(pub(crate) u64);
+pub(crate) struct WatchId(u64);
+
+impl WatchId {
+    pub(crate) const fn new(count: u64) -> Self {
+        Self(count)
+    }
+}
 
 /// Some watches: mostly one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,7 +117,7 @@ impl<P: Place> Index<P> {
     /// Adds to `found` those that look at some place of `stretch`, each once
     /// or more.
     pub(crate) fn within(&self, stretch: &Stretch<P>, found: &mut Vec<WatchId>) {
-        let places = self.places.range(&stretch.start..);
+        let places = self.places.range(stretch.start()..);
         let places = places.take_while(|(place, _)| stretch.has(place));
         found.extend(places.flat_map(|(_, ids)| ids.each()));
         self.stretches.within(stretch, found);
@@ -133,10 +139,12 @@ mod tests {
     fn reads() -> impl Strategy<Value = Reads> {
         (vec(key(), 0..4), vec(span(), 0..3)).prop_map(|(keys, spans)| {
             let mut reads = Reads::default();
-            keys.iter().for_each(|key| reads.key(key));
-            spans.iter().for_each(|span| {
+            for key in &keys {
+                reads.key(key);
+            }
+            for span in &spans {
                 reads.keys(Bound::Included(span.start()), span.end().bound());
-            });
+            }
             reads
         })
     }
@@ -153,18 +161,18 @@ mod tests {
             let mut index = Index::default();
             let ids = |at: usize| WatchId(u64::try_from(at).unwrap());
             for (at, (reads, _)) in watches.iter().enumerate() {
-                index.add(ids(at), &reads.keys);
+                index.add(ids(at), reads.looked_keys());
             }
             for (at, (reads, stays)) in watches.iter().enumerate() {
                 if !stays {
-                    index.remove(ids(at), &reads.keys);
+                    index.remove(ids(at), reads.looked_keys());
                 }
             }
             let places = places.iter().map(|key| Stretch::of(key.as_slice().into()));
             let spans = spans.iter().map(Stretch::from);
             for stretch in places.chain(spans) {
                 let expected: Vec<_> = { watches.iter().enumerate() }
-                    .filter(|(_, (reads, stays))| *stays && reads.keys.meets(&stretch))
+                    .filter(|(_, (reads, stays))| *stays && reads.looked_keys().meets(&stretch))
                     .map(|(at, _)| ids(at))
                     .collect();
                 let sorted = |mut found: Vec<WatchId>| {
@@ -175,10 +183,10 @@ mod tests {
                 let mut found = Vec::new();
                 index.within(&stretch, &mut found);
                 prop_assert_eq!(sorted(found), &expected[..], "{:?}", &stretch);
-                if stretch == Stretch::of(stretch.start.clone()) {
-                    let mut found = Vec::new();
-                    index.at(&stretch.start, &mut found);
-                    prop_assert_eq!(sorted(found), expected, "{:?}", stretch);
+                if stretch == Stretch::of(stretch.start().clone()) {
+                    let mut there = Vec::new();
+                    index.at(stretch.start(), &mut there);
+                    prop_assert_eq!(sorted(there), expected, "{:?}", stretch);
                 }
             }
         }

@@ -270,7 +270,7 @@ impl<'shard, M> Glance<'shard, M> {
 }
 
 /// Why a call stops that reads what `kv` cannot tell any more.
-fn forgotten<M: Keys>(kv: &KvStateOn<M>) -> Abort {
+const fn forgotten<M: Keys>(kv: &KvStateOn<M>) -> Abort {
     let at = kv.version();
     Abort::Unreadable(Unreadable::Forgotten { at, horizon: at })
 }

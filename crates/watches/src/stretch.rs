@@ -48,8 +48,8 @@ pub(crate) enum Until<P> {
 /// Every place from `start` on until `end`: at least one.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Stretch<P> {
-    pub(crate) start: P,
-    pub(crate) end: Until<P>,
+    start: P,
+    end: Until<P>,
 }
 
 impl<P: Place> Stretch<P> {
@@ -57,6 +57,23 @@ impl<P: Place> Stretch<P> {
     pub(crate) fn of(place: P) -> Self {
         let end = place.next().map_or(Until::Last, Until::Before);
         Self { start: place, end }
+    }
+
+    /// That from `start` until `end`, which is past it.
+    pub(crate) const fn new(start: P, end: Until<P>) -> Self {
+        Self { start, end }
+    }
+
+    pub(crate) const fn start(&self) -> &P {
+        &self.start
+    }
+
+    pub(crate) const fn end(&self) -> &Until<P> {
+        &self.end
+    }
+
+    pub(crate) fn into_parts(self) -> (P, Until<P>) {
+        (self.start, self.end)
     }
 
     /// Whether `place` is in it.
@@ -104,7 +121,7 @@ impl From<&Span> for Stretch<Box<[u8]>> {
     fn from(span: &Span) -> Self {
         let end = match span.end() {
             End::Before(end) => Until::Before(end.as_slice().into()),
-            _ => Until::Last,
+            End::Unbounded | _ => Until::Last,
         };
         let start = span.start().into();
         Self { start, end }

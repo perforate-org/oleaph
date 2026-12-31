@@ -778,9 +778,10 @@ impl Call {
     /// longer than to look something up: milliseconds, for one in JS.
     #[must_use]
     pub const fn runs_an_app(&self) -> bool {
-        match self {
-            Self::Live(asked) => asked.runs_an_app(),
-            _ => matches!(self, Self::Query(_) | Self::Rehearse(_)),
+        if let Self::Live(asked) = self {
+            asked.runs_an_app()
+        } else {
+            matches!(self, Self::Query(_) | Self::Rehearse(_))
         }
     }
 

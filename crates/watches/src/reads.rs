@@ -21,8 +21,8 @@ const TOGETHER: usize = 64;
 /// its answer stands until one of them changes.
 #[derive(Debug, Clone, Default)]
 pub struct Reads {
-    pub(crate) keys: Looked<Box<[u8]>>,
-    pub(crate) spots: Looked<Spot>,
+    keys: Looked<Box<[u8]>>,
+    spots: Looked<Spot>,
 }
 
 impl Reads {
@@ -41,6 +41,14 @@ impl Reads {
     /// Adds that it looked at `spots` of the graph.
     pub fn spots(&mut self, spots: &Spots) {
         self.spots.stretch(spots.into());
+    }
+
+    pub(crate) const fn looked_keys(&self) -> &Looked<Box<[u8]>> {
+        &self.keys
+    }
+
+    pub(crate) const fn looked_spots(&self) -> &Looked<Spot> {
+        &self.spots
     }
 
     /// About how many bytes it takes.
@@ -116,8 +124,8 @@ impl<P: Place> Looked<P> {
     }
 
     fn stretch(&mut self, stretch: Stretch<P>) {
-        if stretch == Stretch::of(stretch.start.clone()) {
-            self.place(stretch.start);
+        if stretch == Stretch::of(stretch.start().clone()) {
+            self.place(stretch.into_parts().0);
         } else {
             self.lay(stretch);
             self.bound();
@@ -131,13 +139,14 @@ impl<P: Place> Looked<P> {
     }
 
     /// Adds `stretch`, as one with those it meets or touches.
-    fn lay(&mut self, Stretch { mut start, mut end }: Stretch<P>) {
+    fn lay(&mut self, stretch: Stretch<P>) {
+        let (mut start, mut end) = stretch.into_parts();
         while let Some((other, until)) = self.last_to(&end)
             && (is_past(until, &start) || *until == Until::Before(start.clone()))
         {
             let other = other.clone();
-            if let Some(until) = self.stretches.remove(&other) {
-                end = end.max(until);
+            if let Some(past) = self.stretches.remove(&other) {
+                end = end.max(past);
             }
             start = start.min(other);
         }
@@ -161,12 +170,9 @@ impl<P: Place> Looked<P> {
         all.sort_unstable();
         *self = Self::default();
         for together in all.chunks(TOGETHER) {
-            let end = together.iter().map(|one| &one.end).max();
+            let end = together.iter().map(Stretch::end).max();
             if let Some((first, end)) = together.first().zip(end) {
-                self.lay(Stretch {
-                    start: first.start.clone(),
-                    end: end.clone(),
-                });
+                self.lay(Stretch::new(first.start().clone(), end.clone()));
             }
         }
     }
@@ -181,10 +187,9 @@ impl<P: Place> Looked<P> {
     }
 
     pub(crate) fn stretches(&self) -> impl Iterator<Item = Stretch<P>> {
-        self.stretches.iter().map(|(start, end)| Stretch {
-            start: start.clone(),
-            end: end.clone(),
-        })
+        self.stretches
+            .iter()
+            .map(|(start, end)| Stretch::new(start.clone(), end.clone()))
     }
 
     /// All of it as stretches.
@@ -201,13 +206,13 @@ impl<P: Place> Looked<P> {
     /// Whether some place of `stretch` is among them.
     pub(crate) fn meets(&self, stretch: &Stretch<P>) -> bool {
         self.places
-            .range(&stretch.start..)
+            .range(stretch.start()..)
             .next()
             .is_some_and(|place| stretch.has(place))
-            || self.has(&stretch.start)
+            || self.has(stretch.start())
             || self
                 .stretches
-                .range(&stretch.start..)
+                .range(stretch.start()..)
                 .next()
                 .is_some_and(|(start, _)| stretch.has(start))
     }
@@ -247,14 +252,14 @@ mod tests {
                 reads.keys(Bound::Included(span.start()), span.end().bound());
                 keys.get(at).into_iter().for_each(|key| reads.key(key));
             }
-            keys.iter().for_each(|key| reads.key(key));
+            for key in &keys { reads.key(key); }
             // Every key there is of up to four letters.
             let letters = || [None, Some(0_u8), Some(1), Some(2)];
             let all = letters().into_iter().flat_map(|one| {
                 letters().into_iter().flat_map(move |two| letters().map(|three| (one, two, three)))
             });
             let all: Vec<Vec<u8>> = all
-                .map(|(one, two, three)| [one, two, three].into_iter().flatten().collect())
+                .map(|(one, two, three)| one.into_iter().chain(two).chain(three).collect())
                 .collect();
             let looked = |key: &[u8]| {
                 keys.iter().any(|one| one == key) || spans.iter().any(|span| has(span, key))
@@ -271,7 +276,7 @@ mod tests {
             }
             let stretches: Vec<_> = reads.keys.stretches().collect();
             for pair in stretches.windows(2) {
-                prop_assert!(pair[0].end < Until::Before(pair[1].start.clone()), "{:?}", pair);
+                prop_assert!(*pair[0].end() < Until::Before(pair[1].start().clone()), "{:?}", pair);
             }
         }
     }
@@ -283,9 +288,9 @@ mod tests {
             recorder.expires(Deadline::from_millis(end));
         }
         recorder.key(b"a");
-        let recorded = recorder.recorded();
-        assert_eq!(recorded.until, Some(Deadline::from_millis(5)));
-        assert!(recorded.reads.keys.looks_at(&b"a"[..].into()));
+        let all = recorder.recorded();
+        assert_eq!(all.until, Some(Deadline::from_millis(5)));
+        assert!(all.reads.keys.looks_at(&b"a"[..].into()));
     }
 
     #[test]
@@ -298,7 +303,11 @@ mod tests {
         assert_eq!(reads.keys.len(), MOST);
         assert!(!reads.keys.looks_at(&key(1).into()));
         reads.key(&key(MOST * 2));
-        assert_eq!(reads.keys.len(), MOST / TOGETHER + 1, "the last one alone");
+        assert_eq!(
+            reads.keys.len(),
+            MOST.div_euclid(TOGETHER) + 1,
+            "the last one alone"
+        );
         assert!(reads.keys.looks_at(&key(1).into()), "what lies between too");
         assert!((0..=MOST).all(|at| reads.keys.looks_at(&key(at * 2).into())));
         assert!(!reads.keys.looks_at(&key(MOST * 2 + 1).into()));

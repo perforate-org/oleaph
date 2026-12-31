@@ -80,6 +80,7 @@ oleaph-jobs = { path = "crates/crypto/jobs" }
 oleaph-join = { path = "crates/access/join" }
 oleaph-mcp = { path = "crates/access/mcp" }
 oleaph-lenticel = { path = "crates/access/lenticel" }
+oleaph-live = { path = "crates/access/live" }
 oleaph-sdk = { path = "crates/access/sdk" }
 oleaph-grants = { path = "crates/access/gql/grants" }
 oleaph-gql = { path = "crates/access/gql" }

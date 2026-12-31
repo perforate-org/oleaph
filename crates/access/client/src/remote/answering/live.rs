@@ -457,7 +457,7 @@ async fn kept(
     let reply = match read {
         Read::Looks(asked) => as_of::lead(replica, &asked, Some(&recorder)).await,
         // The node that asks checked who calls, as for any call of an app.
-        Read::App(moment, call) => query::lead(replica, index, (moment, *call), &recorder).await,
+        Read::App(_, call) => query::lead(replica, index, (moment, *call), &recorder).await,
     };
     if !matches!(reply, Reply::AsOf(_) | Reply::Applied(_)) {
         return reply;

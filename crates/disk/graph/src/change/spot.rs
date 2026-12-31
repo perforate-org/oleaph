@@ -119,46 +119,36 @@ fn within(vertex: GlobalVertexId, facets: RangeInclusive<Facet>) -> Spots {
     Spot::of(vertex, *facets.start())..=Spot::of(vertex, *facets.end())
 }
 
-impl GraphRead {
-    /// Where the read looks: what it found stands until a change shows there.
-    /// `None` for one that looks at more than changes tell of.
-    #[must_use]
-    pub fn spots(&self) -> Option<Spots> {
-        Some(match self {
-            Self::Neighbors(of) | Self::Edges(of) | Self::Degree(of) => {
-                Spot::at_edges(of.vertex(), Step::new(of.label(), of.direction()))
-            }
-            Self::Between(ends) => {
-                let step = Step::new(ends.label(), Direction::Outgoing);
-                Spot::at_edges(ends.from(), step)
-            }
-            Self::Property(vertex, property) => Spot::at_property(*vertex, property.id()),
-            Self::Properties(vertex) => within(*vertex, Facet::properties()),
-            Self::Labels(vertex) => Spot::at_labels(*vertex),
-            Self::Incident(vertex, _) => within(*vertex, Facet(EDGES)..=Facet::LAST),
-            Self::Room(_) => return None,
-        })
-    }
+/// Where `read` looks, as [`GraphRead::spots`] says.
+pub(crate) fn read(read: &GraphRead) -> Option<Spots> {
+    Some(match read {
+        GraphRead::Neighbors(of) | GraphRead::Edges(of) | GraphRead::Degree(of) => {
+            Spot::at_edges(of.vertex(), Step::new(of.label(), of.direction()))
+        }
+        GraphRead::Between(ends) => {
+            let step = Step::new(ends.label(), Direction::Outgoing);
+            Spot::at_edges(ends.from(), step)
+        }
+        GraphRead::Property(vertex, property) => Spot::at_property(*vertex, property.id()),
+        GraphRead::Properties(vertex) => within(*vertex, Facet::properties()),
+        GraphRead::Labels(vertex) => Spot::at_labels(*vertex),
+        GraphRead::Incident(vertex, _) => within(*vertex, Facet(EDGES)..=Facet::LAST),
+        GraphRead::Room(_) => return None,
+    })
 }
 
-impl Roster {
-    /// Where the roster looks, as [`GraphRead::spots`] says of a read.
-    #[must_use]
-    pub fn spots(&self) -> Spots {
-        let vertices = self.vertices();
-        let of = |vertex: &GlobalVertexId| Spot::listed(self.label(), *vertex);
-        of(vertices.start())..=of(vertices.end())
-    }
+/// Where `roster` looks, as [`Roster::spots`] says.
+pub(crate) fn roster(roster: &Roster) -> Spots {
+    let vertices = roster.vertices();
+    let of = |vertex: &GlobalVertexId| Spot::listed(roster.label(), *vertex);
+    of(vertices.start())..=of(vertices.end())
+}
 
-    /// Where it looked to list `page`: no further than its last, if that is as
-    /// many as it wants.
-    #[must_use]
-    pub fn spots_to(&self, page: &[GlobalVertexId]) -> Spots {
-        let spots = self.spots();
-        let last = page.last().filter(|_| page.len() >= self.most());
-        let end = last.map_or(*spots.end(), |last| Spot::listed(self.label(), *last));
-        *spots.start()..=end
-    }
+/// Where `of` looked to list `page`, as [`Roster::spots_to`] says.
+pub(crate) fn page(of: &Roster, page: &[GlobalVertexId]) -> Spots {
+    let (start, end) = roster(of).into_inner();
+    let last = page.last().filter(|_| page.len() >= of.most());
+    start..=last.map_or(end, |last| Spot::listed(of.label(), *last))
 }
 
 #[cfg(test)]

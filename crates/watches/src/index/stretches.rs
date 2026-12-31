@@ -51,7 +51,7 @@ impl<P: Place> Stretches<P> {
         }
         self.drawn = self.drawn.wrapping_add(1);
         let node = Node {
-            furthest: stretch.end.clone(),
+            furthest: stretch.end().clone(),
             ids: Ids::One(id),
             rank: self.ranks.hash_one(self.drawn),
             before: None,
@@ -69,32 +69,32 @@ impl<P: Place> Stretches<P> {
     }
 
     pub(super) fn at(&self, place: &P, found: &mut Vec<WatchId>) {
-        look(&self.root, &|start| start <= place, place, found);
+        look(self.root.as_deref(), &|start| start <= place, place, found);
     }
 
     pub(super) fn within(&self, stretch: &Stretch<P>, found: &mut Vec<WatchId>) {
-        let starts = |start: &P| is_past(&stretch.end, start);
-        look(&self.root, &starts, &stretch.start, found);
+        let starts = |start: &P| is_past(stretch.end(), start);
+        look(self.root.as_deref(), &starts, stretch.start(), found);
     }
 }
 
 /// Adds to `found` those of `tree` that reach past `from` and start where
 /// `starts` holds, which holds of none after one it does not hold of.
 fn look<P: Place>(
-    tree: &Tree<P>,
+    tree: Option<&Node<P>>,
     starts: &impl Fn(&P) -> bool,
     from: &P,
     found: &mut Vec<WatchId>,
 ) {
-    let Some(node) = tree.as_ref().filter(|node| is_past(&node.furthest, from)) else {
+    let Some(node) = tree.filter(|node| is_past(&node.furthest, from)) else {
         return;
     };
-    look(&node.before, starts, from, found);
-    if starts(&node.stretch.start) {
-        if is_past(&node.stretch.end, from) {
+    look(node.before.as_deref(), starts, from, found);
+    if starts(node.stretch.start()) {
+        if is_past(node.stretch.end(), from) {
             found.extend(node.ids.each());
         }
-        look(&node.after, starts, from, found);
+        look(node.after.as_deref(), starts, from, found);
     }
 }
 
@@ -189,7 +189,7 @@ impl<P: Place> Node<P> {
         let under = [&self.before, &self.after].into_iter().flatten();
         let furthest = under
             .map(|node| &node.furthest)
-            .fold(&self.stretch.end, Ord::max);
+            .fold(self.stretch.end(), Ord::max);
         if self.furthest != *furthest {
             let _was = mem::replace(&mut self.furthest, furthest.clone());
         }

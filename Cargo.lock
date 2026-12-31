@@ -3735,6 +3735,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-live"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "oleaph-client",
+ "oleaph-consensus",
+ "oleaph-gql",
+ "oleaph-graph",
+ "oleaph-meta",
+ "oleaph-query",
+ "oleaph-shard",
+ "oleaph-storage",
+ "oleaph-watches",
+ "parking_lot",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oleaph-logs"
 version = "0.0.1"
 dependencies = [
@@ -4315,6 +4335,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-graph",
  "oleaph-history",
+ "oleaph-live",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-resp",
