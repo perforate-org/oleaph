@@ -768,7 +768,7 @@ jobs:
             echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
             # The proofs in Lean, and the model they follow runs of.
-            echo "lean=$(any '^lean/|^specs/dag/|^\.github/workflows/lean\.yml$')"
+            echo "lean=$(any '^lean/|^specs/(dag|raft)/|^\.github/workflows/lean\.yml$')"
             # What checks signatures, and with which crates.
             echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
             # What the released programs and packages link, and may link.

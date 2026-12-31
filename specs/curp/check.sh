@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 # The checks of curp.qnt, the fast path of a CFT shard: a write done in one
-# round trip once the leader appended it and a superquorum recorded it.
+# round trip once the leader appended it and a superquorum recorded it; and of
+# replicas.qnt, which has the log and the disk of each replica.
 # Run through specs/check.sh, which runs every spec's checks.
 set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=../common.sh
 . ../common.sh
 spec=curp.qnt
+replicas=replicas.qnt
 
 if runs mutants; then
   step "typecheck"
@@ -45,10 +47,29 @@ if runs mutants; then
     "drops a write the log holds|s/    not\(ids\(log\)\.contains\(id\)\),\n    not\(drops\(log\)\.contains\(id\)\),\n    log\.length\(\) < MaxLog,\n    log' = log\.append\(\{ id: -id/    not(drops(log).contains(id)),\n    log.length() < MaxLog,\n    log' = log.append({ id: -id/"
   )
   check_mutants "$spec" n3 n5
+
+  # Its scenarios leave next to nothing to chance.
+  scenario_samples=20
+  quint typecheck "$replicas"
+  for main in r3 r4 r5; do
+    step "scenarios of $main"
+    quint test "${backend[@]}" --max-samples "$scenario_samples" --main "$main" "$replicas"
+  done
+  mutants=(
+    "counts a note of a life the leader does not know of|s/told\.contains\(\{ id: id, by: u, term: o\.term, life: o\.knows\.get\(u\) \}\)/told.exists(n => n.id == id and n.by == u and n.term == o.term)/"
+    "a superquorum as of the odd number before|s/pure val Superquorum: int = \(Size \+ Size \/ 2\) \/ 2 \+ 1/pure val Superquorum: int = (Size - 1) \/ 2 + ((Size - 1) \/ 2 + 1) \/ 2 + 1/"
+    "a leader answers before it committed anything|s/      s\.began == s\.term,\n//"
+    "a replica that lost its disk is one of a quorum|s/if \(well == group\) 2 \* group/if (group != Replicas) 2 * group/"
+    "a replica is well as soon as it takes a log|s/sick: t\.sick and not\(known\)/sick: false/"
+    "takes back nothing|s/    val back = noted\.exclude\(ids\(s\.log\)\)\.filter/    val back = noted.exclude(noted).filter/"
+    "takes back what anyone noted|s/size\(\) >= Recovered\)/size() >= 1)/"
+  )
+  check_mutants "$replicas" r3 r4 r5
 fi
 
 if runs simulate; then
   simulate "$spec" n3 n5
+  simulate "$replicas" r3 r4 r5
 
   # Witnesses: each state worth checking is reached.
   witnesses=(

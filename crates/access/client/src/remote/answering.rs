@@ -111,12 +111,12 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
             Ok(Accepted::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
             }) => Reply::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
             },
             Ok(Accepted::Applied(outcome)) => Reply::Applied(outcome),

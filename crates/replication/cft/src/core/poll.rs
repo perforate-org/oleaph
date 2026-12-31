@@ -21,6 +21,8 @@ pub(crate) struct Poll {
     /// Those, among both, whose disks lost something: what a quorum
     /// acknowledged, they may lack.
     lost: BTreeSet<NodeId>,
+    /// Those that vote for another, or never will for it.
+    refused: BTreeSet<NodeId>,
     /// The incarnation each said in that it would vote for it, or forgot.
     met: BTreeMap<NodeId, Incarnation>,
 }
@@ -51,7 +53,7 @@ impl Poll {
         let (answered, disk) = match verdict {
             Verdict::Granted(disk) => (&mut self.granted, disk),
             Verdict::Forgot(disk) => (&mut self.forgot, disk),
-            Verdict::Refused => return,
+            Verdict::Refused => (&mut self.refused, Disk::Kept),
         };
         let _new: bool = answered.insert(voter);
         if disk == Disk::Lost {
@@ -78,6 +80,11 @@ impl Poll {
     /// Whether a quorum of `members` votes for it.
     pub(crate) fn carries(&self, members: &Members) -> bool {
         members.quorum(&self.granted)
+    }
+
+    /// Whether no quorum of `members` is left that may vote for it.
+    pub(crate) fn failed(&self, members: &Members) -> bool {
+        members.blocks(&self.refused)
     }
 
     /// Whether they carry a revival: every voter of `members` answered,
