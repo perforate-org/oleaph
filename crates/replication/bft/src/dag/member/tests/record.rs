@@ -300,17 +300,23 @@ fn a_trail_holds_the_heights_until_they_are_recorded() {
         past(&mut table, 4, 4, u64::MAX).is_empty(),
         "nothing said twice"
     );
+}
 
-    // More than it holds: the first go.
-    for nonce in 5..=40 {
-        table.submit(0, put(nonce, &nonce.to_string(), b"1"));
-        table.carry();
-    }
-    let full = table.members[0].trailed(Height::new(4), Height::ZERO, 1);
-    let Some(Trailed::Gone(before)) = full else {
-        panic!("{full:?}");
+#[test]
+fn a_record_that_lost_heights_goes_on_from_the_last_state() {
+    let mut table = Table::of(keeping);
+    // More than the trail holds.
+    write(&mut table, 40);
+    let member = &mut table.members[0];
+    let Some(Trailed::Gone(before)) = member.trailed(Height::ZERO, Height::ZERO, 1) else {
+        panic!("it holds them all");
     };
-    assert!((5..40).contains(&before.get()), "{before:?}");
+    let state = member.picture().unwrap().state().height();
+    assert!(before <= state, "{before:?} is gone, {state:?} is kept");
+    let last = member.height();
+    let after = past(&mut table, state.get(), 0, u64::MAX);
+    let all = state.get() + 1..=last.get();
+    assert_eq!(heights(&after).0, all.collect::<Vec<_>>());
 }
 
 /// The heights and certificates `trail` holds past `after`.
@@ -336,8 +342,11 @@ fn a_trail_holds_as_many_bytes_as_it_may() {
     let one = Trailed::Heights(Stretch::new(record[..1].to_vec(), Vec::new())) == one;
     assert!(one, "as many bytes as asked for");
     trail.pass(record[2].clone());
+    assert_eq!(held(&mut trail, 0).0, [1, 2, 3], "no state is after them");
+    trail.settle(Height::new(3));
     let gone = trail.past(Height::ZERO, Height::ZERO, u64::MAX);
     assert_eq!(gone, Trailed::Gone(Height::new(1)));
+    assert_eq!(held(&mut trail, 1).0, [2, 3], "it may hold two");
 
     let (height, time) = (Height::new(9), Time::new(90));
     trail.leap(height, time);
@@ -347,7 +356,24 @@ fn a_trail_holds_as_many_bytes_as_it_may() {
 }
 
 #[test]
-fn a_trail_remembers_the_last_four_states() {
+fn a_trail_holds_what_comes_after_the_last_state() {
+    let mut table = Table::of(unwritten);
+    write(&mut table, 4);
+    let record = record(&table, 0);
+    let mut trail = Trail::new(0, Height::ZERO, Time::ZERO);
+    for passed in &record[..3] {
+        trail.pass(passed.clone());
+    }
+    trail.settle(Height::new(2));
+    trail.settle(Height::new(1));
+    trail.pass(record[3].clone());
+    let gone = trail.past(Height::new(1), Height::ZERO, u64::MAX);
+    assert_eq!(gone, Trailed::Gone(Height::new(2)));
+    assert_eq!(held(&mut trail, 2).0, [3, 4], "however many bytes");
+}
+
+#[test]
+fn a_trail_remembers_four_states_and_those_after_the_last_it_settled_on() {
     let mut table = Table::of(keeping);
     write(&mut table, 8);
     let mut trail = Trail::new(u64::MAX, Height::ZERO, Time::ZERO);
@@ -357,8 +383,13 @@ fn a_trail_remembers_the_last_four_states() {
         trail.pass(passed);
         assert_eq!(trail.kept(Height::new(height)), time);
         let first = trail.kept(Height::ZERO);
-        assert_eq!(first.is_some(), height < 8, "at {height}");
+        assert!(first.is_some(), "at {height}");
     }
+    trail.settle(Height::ZERO);
+    assert!(trail.kept(Height::ZERO).is_some(), "it goes on from there");
+    trail.settle(Height::new(8));
+    assert!(trail.kept(Height::ZERO).is_none(), "one of five");
+    assert!(trail.kept(Height::new(2)).is_some(), "the oldest of four");
 }
 
 #[test]
