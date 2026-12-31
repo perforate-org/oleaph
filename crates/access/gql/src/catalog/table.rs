@@ -41,7 +41,7 @@ use self::rows::Owner;
 pub use self::rows::Rows;
 pub use self::rules::Openness;
 use self::sequence::{Separate, Sequence, Sequences};
-pub use self::undeclared::Undeclared;
+pub use self::undeclared::{Reliance, Sort, Thing, Undeclared};
 use super::by::By;
 use super::columns::Fixed;
 use super::index::End;
@@ -1441,6 +1441,10 @@ impl Tables {
         name: &Name,
         called: impl Fn(Rows) -> Name,
     ) -> Result<Self, Undeclared> {
+        // A column of the domain has values of the type as well.
+        if let Some(by) = self.domains.by(name) {
+            return Err(Undeclared::Confined(by.clone()));
+        }
         let mut columns = self.iter().flat_map(|(rows, table)| {
             let columns = table.columns.iter();
             columns.map(move |column| (rows, column))
@@ -1450,9 +1454,6 @@ impl Tables {
         if let Some((rows, column)) = user {
             let owner = (rows, column.property());
             return Err(Undeclared::Typed(called(rows), owner, name.clone()));
-        }
-        if let Some(by) = self.domains.by(name) {
-            return Err(Undeclared::Confined(by.clone()));
         }
         Ok(Self {
             types: self.types.without(name),

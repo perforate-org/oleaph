@@ -3,5 +3,6 @@
 mod comments;
 mod domains;
 mod enums;
+mod noted;
 mod searched;
 mod temporary;

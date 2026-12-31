@@ -6,6 +6,7 @@ mod conditions;
 pub(crate) mod derived;
 mod domains;
 mod emptying;
+pub(crate) mod falling;
 mod keys;
 pub(crate) mod likened;
 mod references;
@@ -26,6 +27,7 @@ use leaph_sql::{Lowered, SqlError, Verb};
 
 use self::conditions::Requiring;
 use self::derived::Derived;
+use self::falling::Fallout;
 use self::keys::Keys;
 use self::likened::Likened;
 use self::references::Referring;
@@ -41,6 +43,7 @@ use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::alteration::recounting::Recounting;
+use crate::catalog::table::alteration::renaming::unenumerated;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
 use crate::catalog::table::domain::Domain;
@@ -49,7 +52,9 @@ use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::view::{Instead, Virtual};
-use crate::catalog::table::{Column, More, Openness, Orphan, Rows, Storage, Table, Undeclared};
+use crate::catalog::table::{
+    Column, More, Openness, Orphan, Rows, Sort, Storage, Table, Undeclared,
+};
 use crate::catalog::{Catalog, Named};
 use crate::plan::lower::Refused;
 
@@ -72,6 +77,18 @@ pub struct Piece<'a> {
     whole: &'a SchemaChange,
     /// Which change of a table it is, if it is one.
     place: usize,
+}
+
+/// What the names in a statement are of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Target {
+    /// Things of this sort, which are to go.
+    Gone(Sort),
+    /// Parts of the table of this name.
+    Part(Name),
+    /// Anything.
+    Other,
 }
 
 /// How a statement is carried out.
@@ -205,6 +222,73 @@ impl TableChange {
         }
     }
 
+    /// Whether the statement says that it is fine to do nothing where `why` keeps this from
+    /// being done: something is there already, or is not.
+    #[must_use]
+    pub const fn is_fine(&self, why: &Undeclared) -> bool {
+        if let Self::Relabel(change) = self {
+            return matches!(change.otherwise(), Otherwise::Holds)
+                && matches!(why, Undeclared::LabelExists(_));
+        }
+        matches!(self.otherwise(), Otherwise::Holds)
+            && matches!(
+                why,
+                Undeclared::Exists(_)
+                    | Undeclared::Missing(_)
+                    | Undeclared::ColumnExists(_)
+                    | Undeclared::NoColumn(_)
+                    | Undeclared::NoKey(_)
+                    | Undeclared::IndexExists(_)
+                    | Undeclared::NoIndex(_)
+                    | Undeclared::SequenceExists(_)
+                    | Undeclared::NoSequence(_)
+                    | Undeclared::ViewExists(_)
+                    | Undeclared::NoView(_)
+                    | Undeclared::NoType(_)
+                    | Undeclared::SchemaExists(_)
+                    | Undeclared::NoSchema(_)
+            )
+    }
+
+    /// What to do where it is done already.
+    const fn otherwise(&self) -> Otherwise {
+        match self {
+            Self::Make(_, _, otherwise)
+            | Self::Widen(_, _, _, otherwise)
+            | Self::Narrow(_, _, _, otherwise)
+            | Self::Unbind(_, _, _, otherwise)
+            | Self::Drop(_, _, otherwise)
+            | Self::Index(
+                IndexChange::Make { otherwise, .. } | IndexChange::Drop { otherwise, .. },
+            )
+            | Self::Count(_, _, otherwise)
+            | Self::Uncount(_, _, otherwise)
+            | Self::Unshow(_, _, otherwise)
+            | Self::Unenumerate(_, _, otherwise)
+            | Self::House(_, otherwise)
+            | Self::Unhouse(_, _, otherwise)
+            | Self::Astray(_, otherwise) => *otherwise,
+            Self::Relabel(change) => change.otherwise(),
+            Self::Alter(..)
+            | Self::Bind(..)
+            | Self::Refer(..)
+            | Self::Require(..)
+            | Self::Prove(..)
+            | Self::Adopt(..)
+            | Self::Own(..)
+            | Self::Restart(..)
+            | Self::Recount(_)
+            | Self::Show(..)
+            | Self::Fill(..)
+            | Self::Blank(_)
+            | Self::Enumerate(..)
+            | Self::Confine(..)
+            | Self::Rename(_)
+            | Self::Empty(..)
+            | Self::Remark(..) => Otherwise::Fails,
+        }
+    }
+
     /// What becomes of the references that need what is to go.
     #[must_use]
     pub const fn dependents(&self) -> Dependents {
@@ -241,6 +325,94 @@ impl TableChange {
             | Self::Remark(..)
             | Self::Astray(..) => Dependents::Hold,
         }
+    }
+
+    /// `catalog` without what this takes away.
+    fn taken(&self, catalog: &Catalog) -> Result<Catalog, Undeclared> {
+        match self {
+            Self::Drop(rows, ..) => {
+                let leaving = catalog.leave(*rows)?;
+                let since = leaving.table(*rows).map(Table::since);
+                leaving.undeclare(*rows, since.unwrap_or_default())
+            }
+            Self::Narrow(rows, column, ..) => catalog.narrow(*rows, column.property()),
+            Self::Unbind(rows, name, ..) => catalog.unbind(*rows, name),
+            Self::Uncount(name, ..) => catalog.uncount(name),
+            Self::Unshow(name, ..) => catalog.unshow(name),
+            Self::Unenumerate(name, ..) => unenumerated(catalog, name),
+            Self::Unhouse(name, ..) => catalog.unhouse(name),
+            Self::Index(IndexChange::Drop { name, finds, .. }) => {
+                let there = catalog.index_called(name, *finds);
+                let there = there.map(|_| catalog.clone());
+                there.ok_or_else(|| Undeclared::NoIndex(name.clone()))
+            }
+            Self::Astray(why, _) => Err(why.clone()),
+            Self::Make(..)
+            | Self::Widen(..)
+            | Self::Alter(..)
+            | Self::Bind(..)
+            | Self::Refer(..)
+            | Self::Require(..)
+            | Self::Prove(..)
+            | Self::Adopt(..)
+            | Self::Index(IndexChange::Make { .. })
+            | Self::Count(..)
+            | Self::Own(..)
+            | Self::Restart(..)
+            | Self::Recount(_)
+            | Self::Show(..)
+            | Self::Fill(..)
+            | Self::Blank(_)
+            | Self::Enumerate(..)
+            | Self::Confine(..)
+            | Self::Relabel(_)
+            | Self::Rename(_)
+            | Self::House(..)
+            | Self::Empty(..)
+            | Self::Remark(..) => Ok(catalog.clone()),
+        }
+    }
+
+    /// Why it does nothing by what `catalog` has, where the statement says that this is
+    /// fine.
+    #[must_use]
+    pub fn skipped(&self, catalog: &Catalog) -> Option<Undeclared> {
+        let why = self.taken(catalog).err();
+        why.filter(|why| self.is_fine(why))
+    }
+
+    /// What takes away, with all that needs that, what keeps this from being done as `why`
+    /// says, by the numbers of `catalog`; `None` when that is nothing which could go.
+    #[must_use]
+    pub fn needing(&self, why: &Undeclared, catalog: &Catalog) -> Option<Self> {
+        let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+        match (why, self) {
+            (Undeclared::Viewed(name) | Undeclared::Needed(name), _) => {
+                let rows = catalog.rows_called(name);
+                let table = rows.map(|rows| Self::Drop(rows, goes, holds));
+                Some(table.unwrap_or_else(|| Self::Unshow(name.clone(), goes, holds)))
+            }
+            (Undeclared::Confined(name), _) => Some(Self::Unenumerate(name.clone(), goes, holds)),
+            (Undeclared::Typed(_, of, _), _) => Self::losing(*of, catalog),
+            (Undeclared::Computing(name), Self::Narrow(rows, ..)) => {
+                Self::losing((*rows, catalog.property(name)?), catalog)
+            }
+            _ => None,
+        }
+    }
+
+    /// What takes the column `of` away by the numbers of `catalog`, or the whole table
+    /// where a query says what that has; `None` when there is no such column.
+    fn losing(of: Owner, catalog: &Catalog) -> Option<Self> {
+        let (rows, property) = of;
+        let table = catalog.table(rows)?;
+        let column = table.column(property)?.clone();
+        let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+        Some(if table.openness().is_of_query() {
+            Self::Drop(rows, goes, holds)
+        } else {
+            Self::Narrow(rows, column, goes, holds)
+        })
     }
 }
 
@@ -337,6 +509,16 @@ impl Definition {
         Ok(names)
     }
 
+    /// What falls with all that it takes away, by the numbers of `catalog`.
+    #[must_use]
+    pub fn fallout(&self, catalog: &Catalog) -> Fallout {
+        let changes = self.pieces().filter_map(|piece| piece.change(catalog).ok());
+        // The first is to be the first that is taken.
+        let mut changes: Vec<_> = changes.collect();
+        changes.reverse();
+        Fallout::new(changes, catalog)
+    }
+
     /// How it is carried out.
     #[must_use]
     pub fn pace(&self) -> Pace {
@@ -416,6 +598,29 @@ impl Definition {
         (0..count).map(move |place| Piece { whole, place })
     }
 
+    /// Whether it leaves tables without rows.
+    #[must_use]
+    pub const fn empties(&self) -> bool {
+        matches!(self.0, SchemaChange::Truncate(_))
+    }
+
+    /// What its names are of.
+    #[must_use]
+    pub fn target(&self) -> Target {
+        let sort = match &self.0 {
+            SchemaChange::DropTable(_) => Sort::Table,
+            SchemaChange::DropIndex(_) => Sort::Index,
+            SchemaChange::DropSequence(_) => Sort::Sequence,
+            SchemaChange::DropView(_) => Sort::View,
+            SchemaChange::DropMaterializedView(_) => Sort::Materialized,
+            SchemaChange::AlterTable(alter) => {
+                return Name::new(alter.table()).map_or(Target::Other, Target::Part);
+            }
+            _ => return Target::Other,
+        };
+        Target::Gone(sort)
+    }
+
     /// How it asks again what fills a table of `catalog`: `None` when it does not, or not
     /// a table that is there.
     #[must_use]
@@ -467,6 +672,15 @@ impl Definition {
 }
 
 impl Piece<'_> {
+    /// What falls with what it takes away, by the numbers of `catalog`.
+    #[must_use]
+    pub fn fallout(&self, catalog: &Catalog) -> Fallout {
+        if let SchemaChange::Truncate(truncate) = self.whole {
+            return Fallout::of_rows(emptying::needs(truncate, catalog));
+        }
+        Fallout::new(self.change(catalog).into_iter().collect(), catalog)
+    }
+
     /// The change, by the numbers of `catalog`, which has all names.
     ///
     /// # Errors
@@ -494,7 +708,7 @@ impl Piece<'_> {
                 altered((alter, change), catalog)
             }
             SchemaChange::DropTable(drop) => {
-                let table = self.named(drop)?;
+                let table = self.found(drop, Sort::Table, catalog)?;
                 let otherwise = missing(drop.missing());
                 let Some(rows) = catalog.rows_called(&table) else {
                     return Ok(TableChange::Astray(Undeclared::Missing(table), otherwise));
@@ -518,24 +732,28 @@ impl Piece<'_> {
                 Ok(TableChange::Index(index?))
             }
             SchemaChange::DropIndex(drop) => Ok(TableChange::Index(IndexChange::Drop {
-                name: self.named(drop)?,
+                name: self.found(drop, Sort::Index, catalog)?,
                 finds: None,
                 otherwise: missing(drop.missing()),
             })),
             SchemaChange::CreateSequence(create) => sequences::made(create, catalog),
             SchemaChange::AlterSequence(alter) => sequences::altered(alter, self.place, catalog),
             SchemaChange::DropSequence(drop) => {
-                sequences::dropped(self.named(drop)?, drop, catalog)
+                sequences::dropped(self.found(drop, Sort::Sequence, catalog)?, drop, catalog)
             }
             SchemaChange::CreateView(create) => views::made(create, catalog),
-            SchemaChange::DropView(drop) => Ok(views::dropped(self.named(drop)?, drop)),
+            SchemaChange::DropView(drop) => {
+                Ok(views::dropped(self.found(drop, Sort::View, catalog)?, drop))
+            }
             SchemaChange::FillTable(fill) if let Some(view) = fill.view() => {
                 refreshed::made((fill, view), catalog)
             }
             SchemaChange::RefreshView(refresh) => refreshed::blank(refresh, catalog),
-            SchemaChange::DropMaterializedView(drop) => {
-                refreshed::dropped(&self.named(drop)?, drop, catalog)
-            }
+            SchemaChange::DropMaterializedView(drop) => refreshed::dropped(
+                &self.found(drop, Sort::Materialized, catalog)?,
+                drop,
+                catalog,
+            ),
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter, catalog),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
@@ -577,6 +795,16 @@ impl Piece<'_> {
         }
     }
 
+    /// As [`Self::named`], where what `catalog` has of that name is of this `sort`, if there
+    /// is anything.
+    fn found(&self, drop: &Dropped, sort: Sort, catalog: &Catalog) -> Result<Name, Unmade> {
+        let name = self.named(drop)?;
+        match falling::sort_called(&name, catalog) {
+            Some(other) if other != sort => Err(Undeclared::Unlike(name, sort, other).into()),
+            _ => Ok(name),
+        }
+    }
+
     /// The name of what goes, of those that `drop` has.
     fn named(&self, drop: &Dropped) -> Result<Name, Unmade> {
         let named = drop.names().get(self.place);
@@ -594,7 +822,7 @@ fn altered(
     let held = catalog.rows_called(&of);
     let Some((rows, table)) = held.and_then(|rows| Some((rows, catalog.table(rows)?))) else {
         return Ok(TableChange::Astray(
-            Undeclared::Missing(of),
+            absent(of, catalog)?,
             missing(alter.missing()),
         ));
     };
@@ -680,6 +908,14 @@ fn altered(
             Ok(TableChange::Alter(rows, Box::new(alteration)))
         }
         _ => Err(refused("this change of a table").into()),
+    }
+}
+
+/// That there is no table called `name` in `catalog`, or that this is something else.
+fn absent(name: Name, catalog: &Catalog) -> Result<Undeclared, Undeclared> {
+    match falling::sort_called(&name, catalog) {
+        Some(other) => Err(Undeclared::Unlike(name, Sort::Table, other)),
+        None => Ok(Undeclared::Missing(name)),
     }
 }
 

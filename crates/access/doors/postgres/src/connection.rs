@@ -621,6 +621,9 @@ impl<'a, S: Shards> Connection<'a, S> {
         let statement = (data.verb(), data.text(), data.asks());
         let asked = apart(|| self.block.ask(statement, parameters, with, &self.settings)).await;
         let answer = asked?;
+        for note in answer.remarks().iter().flat_map(Refusal::remarks) {
+            replies.noted(&note);
+        }
         let answer = shown(answer, self.settings.zone())?;
         for (name, value, of) in data.sets(parameters) {
             if of == SetOf::Any || self.settings.get(name).is_ok() {

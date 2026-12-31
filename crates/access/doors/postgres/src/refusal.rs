@@ -2,13 +2,15 @@
 //! letters that programs go by, and words for people.
 
 use leaph_sql::SqlError;
-use oleaph_gql::Unfit;
+use oleaph_gql::{Remark, Unfit};
 pub(crate) use oleaph_query::State;
 use oleaph_query::{Broken, Fault, Unanswered};
 
 mod blame;
+mod declared;
 
 use self::blame::Blame;
+use self::declared::{Told, remarked};
 
 /// How bad it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,6 +100,19 @@ impl Refusal {
         }
     }
 
+    /// It, with `more` to say, each by the letter that a client knows it by.
+    fn with(self, more: Vec<(u8, String)>) -> Self {
+        Self {
+            blamed: more,
+            ..self
+        }
+    }
+
+    /// What there is to say of what a statement did, by `remark`.
+    pub(crate) fn remarks(remark: &Remark) -> Vec<Self> {
+        remarked(remark)
+    }
+
     /// The same, where it is what the client wants to know.
     pub(crate) fn info(said: impl Into<String>) -> Self {
         Self {
@@ -150,6 +165,11 @@ impl Refusal {
 impl From<Unanswered> for Refusal {
     fn from(why: Unanswered) -> Self {
         let state = State::from(&why);
+        if let Unanswered::Unchanged(unchanged) = &why
+            && let Some(told) = Told::unchanged(unchanged)
+        {
+            return Self::new(state, told.said).with(told.fields);
+        }
         let blame = if let Unanswered::Taken(about) = &why {
             Blame::taken(about)
         } else if let Unanswered::Breach { why, about, .. } = &why {

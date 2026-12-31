@@ -53,7 +53,7 @@ fn labels_go_as_texts() {
         assert_eq!(client.told(read.sync()).await, ids);
         let undone = [
             ("BEGIN", "BEGIN, within"),
-            ("DROP TYPE mood CASCADE", "DROP TYPE, within"),
+            ("DROP TYPE mood CASCADE", "note 00000, DROP TYPE, within"),
             (
                 "SELECT * FROM p ORDER BY id",
                 "gives [id:23], (1), (2), (3), SELECT 3, within",

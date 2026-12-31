@@ -13,7 +13,7 @@ use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::table::domain::{Check, Domain};
 use crate::catalog::table::preset::Preset;
-use crate::catalog::table::{Need, Undeclared};
+use crate::catalog::table::{Need, Sort, Undeclared};
 
 /// What `create` makes, by what `catalog` has.
 pub(super) fn made(create: &CreateDomain, catalog: &Catalog) -> Result<TableChange, Unmade> {
@@ -95,7 +95,7 @@ pub(super) fn dropped(
     catalog: &Catalog,
 ) -> Result<TableChange, Unmade> {
     if catalog.enumerated(&name).is_some() {
-        return Err(refused(&format!("{name}, which is no domain, as one")).into());
+        return Err(Undeclared::Unlike(name, Sort::Domain, Sort::Type).into());
     }
     Ok(types::dropped(name, drop))
 }

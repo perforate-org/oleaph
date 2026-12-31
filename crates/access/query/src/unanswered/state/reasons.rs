@@ -9,7 +9,9 @@ use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
 use leaph_sql::{Miswindow, SqlError};
 use oleaph_client::Error as Failure;
-use oleaph_gql::{Missed, NotStored, Refused, Undeclared, Unfit, Unindexed, Untimed, Untold, Why};
+use oleaph_gql::{
+    Missed, NotStored, Refused, Target, Undeclared, Unfit, Unindexed, Untimed, Untold, Why,
+};
 
 #[expect(
     clippy::wildcard_enum_match_arm,
@@ -23,6 +25,11 @@ impl From<&Unanswered> for State {
             | Unanswered::Ungranted(Ungranted::Client(why))
             | Unanswered::Broken(Broken::Unread(why)) => Self::from(why),
             Unanswered::Catalog(Uncataloged::Undeclared(why)) => Self::from(why),
+            Unanswered::Unchanged(unchanged) => match (unchanged.why(), unchanged.target()) {
+                // Whoever names an index means nothing else.
+                (Undeclared::NoIndex(_), Target::Gone(_)) => Self::NoSetting,
+                (other, _) => Self::from(other),
+            },
             Unanswered::Catalog(Uncataloged::Unindexed(why)) => Self::from(why),
             Unanswered::Broken(Broken::Fault(why)) => Self::from(why),
             Unanswered::Broken(Broken::TooMany) => Self::TooLarge,
