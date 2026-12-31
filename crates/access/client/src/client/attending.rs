@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Outcome};
+use oleaph_storage::{Abort, Outcome, Version};
 use parking_lot::Mutex;
 
 use super::agree::{self, Asks};
@@ -39,6 +39,10 @@ pub(super) trait Seats: Asks + Lodges + Sync {
 
     /// Goes by `reply` of `shard` from now on.
     fn learns(&self, shard: ShardId, reply: &Reply) -> impl Future<Output = ()> + Send;
+
+    /// The version that `shard` is known to have reached, a shard of a committee:
+    /// what a member tells may be older.
+    fn floor(&self, shard: ShardId) -> Version;
 
     /// The shard `own` as a space is routed by it that shares its shard, and
     /// where that is; `None` when it is no such shard.
@@ -95,7 +99,27 @@ pub(super) async fn attend(
     match trusting {
         Trusting::Shard(doubted) => agreed(client, asked, doubted).await,
         Trusting::Beside => beside(client, client.neighbour()?, asked).await,
+        Trusting::Member(id) => alone(client, id, asked).await,
     }
+}
+
+/// What the member `id` says that `live` comes to on `shard`. That may be less
+/// than this client saw of the shard.
+async fn alone(
+    client: &impl Seats,
+    id: NodeId,
+    (shard, live): (ShardId, Live),
+) -> Option<Attended> {
+    let keeps = client.lodged(shard);
+    let keeps = keeps.map_or(shard, |(_, home, _)| home.shard());
+    // It is to tell of all that was seen before it is asked.
+    let floor = client.floor(keeps);
+    let asked = Request::Shard(shard, Call::Live(Box::new(live)));
+    let reply = client.ask_one(id, asked).await?;
+    let Reply::Told(told) = reply else {
+        return Some(Attended::Unwatched(reply));
+    };
+    Some(Attended::By(vec![(Voice::Member(id), told.above(floor))]))
 }
 
 /// What `live` comes to on the Byzantine fault tolerant `shard`, which may be

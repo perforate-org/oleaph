@@ -1773,19 +1773,11 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         if self.committee(shard).is_some() || self.housed(shard).is_some() {
             return Box::pin(attending::attend(self, (shard, live), trusting)).await;
         }
-        if trusting == Trusting::Beside {
+        if !matches!(trusting, Trusting::Shard(_)) {
             return None;
         }
         let reply = self.call(shard, Call::Live(Box::new(live))).await?;
         Some(Attended::of(Voice::Leader, reply))
-    }
-
-    /// What a member of a committee told may be old: its own writes, and what
-    /// it read, tell better. A leader is not behind.
-    #[cfg(feature = "bft")]
-    fn floor(&self, shard: ShardId) -> Version {
-        let keeps = self.housed(shard).map_or(shard, |(home, _)| home.shard());
-        self.provers.lock().floor(keeps)
     }
 
     fn now(&self) -> Deadline {

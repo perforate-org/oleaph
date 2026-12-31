@@ -25,8 +25,8 @@ use super::reader::{Follows, Keeps, Live, Name, Told};
 use crate::Witness;
 use crate::answer::{Answer, Called};
 use crate::asked::rates::Tab;
+use crate::pages::watched::{Later, Remains, Watcher};
 use crate::tests::{Echo, signer_of, soon};
-use crate::watched::{Later, Remains, Watcher};
 
 /// What a session was asked for, by the name it is followed as.
 #[derive(Debug, Clone, PartialEq, Eq)]

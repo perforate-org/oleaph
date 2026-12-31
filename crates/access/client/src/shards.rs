@@ -102,26 +102,29 @@ pub trait Shards: Sync {
 
     /// Makes `live`, a read whose answer is to be kept up to date, on `shard`:
     /// what it came to, by the word of those that `trusting` names, or `None`
-    /// when too few of them answered in time.
+    /// when too few of them answered in time. Of all that applied, a member
+    /// that knows less of the shard than this client saw tells that it may lack
+    /// some.
     fn attend(
         &self,
         shard: ShardId,
         live: Live,
         trusting: Trusting<'_>,
     ) -> impl Future<Output = Option<Attended>> + Send {
-        let led = matches!(trusting, Trusting::Shard(_));
-        let asked = led.then(|| self.call(shard, Call::Live(Box::new(live))));
+        let voice = match trusting {
+            Trusting::Shard(_) => Some(Voice::Leader),
+            Trusting::Member(node) => Some(Voice::Member(node)),
+            Trusting::Beside => None,
+        };
         async move {
-            let reply = asked?.await?;
-            Some(Attended::of(Voice::Leader, reply))
+            let call = Call::Live(Box::new(live));
+            let voice = voice?;
+            let reply = match voice {
+                Voice::Leader => self.call(shard, call).await?,
+                Voice::Member(node) => self.ask_one(node, Request::Shard(shard, call)).await?,
+            };
+            Some(Attended::of(voice, reply))
         }
-    }
-
-    /// The version that this client knows `shard` to have reached, so that it
-    /// believes nothing older of it: zero, unless whoever answers for it may be
-    /// behind.
-    fn floor(&self, _shard: ShardId) -> Version {
-        Version::ZERO
     }
 
     /// Now, on the clock that coordinators share.
@@ -273,10 +276,6 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         trusting: Trusting<'_>,
     ) -> impl Future<Output = Option<Attended>> + Send {
         S::attend(self, shard, live, trusting)
-    }
-
-    fn floor(&self, shard: ShardId) -> Version {
-        S::floor(self, shard)
     }
 
     fn now(&self) -> Deadline {

@@ -36,6 +36,7 @@ mod room;
 mod shelf;
 mod slot;
 mod views;
+pub(crate) mod watched;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -53,11 +54,11 @@ use self::page::{Drawn, Fit, Page, Reader};
 use self::shelf::Shelf;
 use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 pub use self::views::{Viewed, Views};
+use self::watched::Watcher;
 use crate::Apps;
 use crate::answer::Answer;
 use crate::asked::numbered::called;
 use crate::asked::rates::Tab;
-use crate::watched::Watcher;
 
 /// How often a request looks for the page kept before it has its own drawn.
 /// Two or three do, unless the page changes all the while: what comes of a

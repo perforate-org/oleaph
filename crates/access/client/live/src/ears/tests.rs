@@ -31,8 +31,6 @@ struct Committee {
     /// What the member that is asked for changes tells, if anything.
     tells: Mutex<Vec<(u64, Changes)>>,
     doubted: Mutex<BTreeSet<NodeId>>,
-    /// What the shard reached, as whoever asks knows.
-    floor: Version,
 }
 
 fn at(millis: u64) -> Deadline {
@@ -60,7 +58,6 @@ impl Committee {
             asked: asked.to_vec(),
             tells: Mutex::default(),
             doubted: Mutex::default(),
-            floor: Version::new(3),
         }
     }
 
@@ -89,10 +86,6 @@ impl Shards for Committee {
         None
     }
 
-    fn floor(&self, _shard: ShardId) -> Version {
-        self.floor
-    }
-
     fn now(&self) -> Deadline {
         *self.now.lock()
     }
@@ -118,14 +111,15 @@ impl Shards for Committee {
         TxnId::new(0)
     }
 
-    async fn attend(
-        &self,
-        _shard: ShardId,
-        _live: Live,
-        trusting: Trusting<'_>,
-    ) -> Option<Attended> {
-        let Trusting::Shard(doubted) = trusting else {
-            return None;
+    async fn attend(&self, shard: ShardId, live: Live, trusting: Trusting<'_>) -> Option<Attended> {
+        let doubted = match trusting {
+            Trusting::Shard(doubted) => doubted,
+            Trusting::Member(id) => {
+                let asked = Request::Shard(shard, Call::Live(Box::new(live)));
+                let reply = self.ask_one(id, asked).await?;
+                return Some(Attended::of(Voice::Member(id), reply));
+            }
+            Trusting::Beside | _ => return None,
         };
         *self.doubted.lock() = doubted.clone();
         let told = self.asked.iter().map(|id| {
@@ -277,7 +271,7 @@ fn what_nobody_reads_any_more_is_watched_by_nobody() {
 }
 
 #[test]
-fn it_remains_once_each_who_watches_says_so_and_knows_as_much() {
+fn it_remains_once_each_who_watches_says_so() {
     let ears = Ears::new().unwrap();
     let committee = Committee::of(&[1, 2]);
     let watch = read(&ears, &committee, 10);
@@ -286,9 +280,13 @@ fn it_remains_once_each_who_watches_says_so_and_knows_as_much() {
     committee.tell(1, at_version(3));
     committee.tell(2, at_version(4));
     assert!(remains());
-    committee.tell(2, at_version(2));
-    assert!(!remains(), "one is behind");
-    assert_eq!(watch.standing(at(10)), Standing::Stands, "and may catch up");
+    committee.tell(2, quiet(0).once(Applied::Open(at(5))));
+    assert!(!remains(), "one may lack some");
+    assert_eq!(
+        watch.standing(at(10)),
+        Standing::Stands,
+        "and hear of it yet"
+    );
     committee.tell(2, changed(0, 25));
     assert!(!remains());
 }

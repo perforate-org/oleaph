@@ -182,20 +182,19 @@ fn a_bell_forgets_the_listeners_that_are_gone() {
     assert!(is_woken(&two) && is_woken(&three));
 }
 
-/// Whether `FIRST` remains on a shard at `floor`, as the leader answers with each of
+/// Whether `FIRST` remains, as the leader answers with each of
 /// `answers` in turn, and then no more; and what it was asked with.
-fn remains(ear: &Ear, floor: u64, answers: &[(Reign, Changes)]) -> (bool, Vec<Option<Deadline>>) {
+fn remains(ear: &Ear, answers: &[(Reign, Changes)]) -> (bool, Vec<Option<Deadline>>) {
     let asked = Mutex::new(Vec::new());
     let asks = |past| {
-        let mut asked = asked.lock();
-        let answer = answers.get(asked.len());
-        asked.push(past);
+        let answer = answers.get(asked.lock().len());
+        asked.lock().push(past);
         if let Some((reign, changes)) = answer {
             tell(ear, *reign, changes);
         }
         std::future::ready(answer.is_some())
     };
-    let remaining = ear.remains((FIRST, Version::new(floor)), asks);
+    let remaining = ear.remains(FIRST, asks);
     let remains = remaining.now_or_never().unwrap();
     (remains, asked.into_inner())
 }
@@ -212,7 +211,7 @@ const fn through(version: u64) -> Applied {
 #[test]
 fn it_remains_once_the_leader_says_so_when_asked() {
     let (ear, _listener) = ear();
-    let (is_kept, asked) = remains(&ear, 0, &[nothing(through(1))]);
+    let (is_kept, asked) = remains(&ear, &[nothing(through(1))]);
     assert_eq!(
         (is_kept, asked),
         (false, vec![]),
@@ -221,12 +220,10 @@ fn it_remains_once_the_leader_says_so_when_asked() {
     ear.placed(FIRST, ONE);
     // What it said before does not count.
     tell(&ear, ONE, &nothing(through(9)).1);
-    assert_eq!(remains(&ear, 0, &[]), (false, vec![None]));
-    assert_eq!(remains(&ear, 7, &[nothing(through(7))]), (true, vec![None]));
-    let behind = remains(&ear, 7, &[nothing(through(6))]);
-    assert_eq!(behind, (false, vec![None]), "it knows less than was seen");
+    assert_eq!(remains(&ear, &[]), (false, vec![None]));
+    assert_eq!(remains(&ear, &[nothing(through(7))]), (true, vec![None]));
     let other = (TWO, changes(&[], 0, 0));
-    assert_eq!(remains(&ear, 0, &[other]), (false, vec![None]));
+    assert_eq!(remains(&ear, &[other]), (false, vec![None]));
 }
 
 #[test]
@@ -234,8 +231,8 @@ fn it_does_not_remain_once_there_is_a_word_of_it() {
     let (ear, _listener) = ear();
     ear.placed(FIRST, ONE);
     let word = (ONE, changes(&[(FIRST, 90)], 1, 0));
-    assert_eq!(remains(&ear, 0, &[word]), (false, vec![None]));
-    assert_eq!(remains(&ear, 0, &[]), (false, vec![]), "nobody is asked");
+    assert_eq!(remains(&ear, &[word]), (false, vec![None]));
+    assert_eq!(remains(&ear, &[]), (false, vec![]), "nobody is asked");
 }
 
 #[test]
@@ -243,10 +240,10 @@ fn it_remains_once_what_began_before_ended() {
     let (ear, _listener) = ear();
     ear.placed(FIRST, ONE);
     let open = || nothing(Applied::Open(at(5)));
-    let told = remains(&ear, 0, &[open(), open(), nothing(through(1))]);
+    let told = remains(&ear, &[open(), open(), nothing(through(1))]);
     assert_eq!(told, (true, vec![None, Some(at(5)), Some(at(5))]));
     let never = vec![open(); 2 * MOST_LOOKS];
-    let (is_kept, asked) = remains(&ear, 0, &never);
+    let (is_kept, asked) = remains(&ear, &never);
     assert_eq!((is_kept, asked.len()), (false, MOST_LOOKS));
 }
 
@@ -265,7 +262,7 @@ fn those_who_ask_while_another_does_share_the_next_answer() {
             true
         }
     };
-    let looks = (0..50).map(|_| ear.remains((FIRST, Version::ZERO), asks));
+    let looks = (0..50).map(|_| ear.remains(FIRST, asks));
     let mut all = std::pin::pin!(join_all(looks));
     assert!(all.as_mut().now_or_never().is_none());
     assert_eq!(*asked.lock(), 1);

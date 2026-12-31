@@ -144,6 +144,12 @@ impl Shop {
         (state.asked.len(), state.checked)
     }
 
+    /// What its page is drawn from.
+    fn read(&self) -> (BTreeMap<Vec<u8>, Vec<u8>>, u8) {
+        let state = self.state.lock();
+        (state.keys.clone(), state.version)
+    }
+
     /// How many visitors a new page kept answered, how many one out of date,
     /// and for how many it was drawn.
     fn viewed(&self) -> (u64, u64, u64) {

@@ -29,8 +29,8 @@ pub struct Rest {
 impl Rest {
     /// What was `noted`; `None` when some of it may change unheard.
     pub(crate) fn of(noted: Noted) -> Option<Self> {
-        let (watches, watched, until) = noted.into_parts();
-        (watched == Watched::All).then_some(Self { watches, until })
+        let (watches, hearing, until) = noted.into_parts();
+        (hearing == Watched::All).then_some(Self { watches, until })
     }
 
     /// Whether none of it changed, as those that `ears` hear on `shards` say

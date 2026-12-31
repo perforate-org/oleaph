@@ -229,6 +229,54 @@ fn what_an_app_of_a_bft_space_answers_is_followed() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
+/// The body of `page` as it comes from what a node keeps, and that alone: every
+/// view shows `count`.
+fn kept(addr: &str, page: &str, count: u32) {
+    let ends = format!("\r\n\r\n{count}");
+    for _ in 0..200 {
+        let shown = http(addr, "GET", page, "");
+        assert!(shown.ends_with(&ends), "{count}: {shown}");
+        if shown.contains("cache-status: oleaph; hit\r\n") {
+            return;
+        }
+    }
+    panic!("{page} is not kept");
+}
+
+//= docs/apps.md#kept-pages
+//# Before every answer the node checks that the data and the app are still the
+//# same, so a change shows on the next view.
+#[test]
+fn a_page_is_kept_until_what_it_read_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = served(dir.path());
+    let install = format!("install default site {WEB_GUEST}");
+    drop(ask_for(&mut console, &install, 1, "ok: "));
+    let page = (addr.as_str(), "GET", "/default/site/tally");
+    drop(http_until(&mut console, page, "HTTP/1.1 200 "));
+    for count in 0..20 {
+        kept(&addr, "/default/site/tally", count);
+        drop(http(&addr, "POST", "/default/site/count", ""));
+    }
+    drop(console.quit());
+}
+
+#[test]
+fn a_page_of_a_bft_space_is_kept_until_what_it_read_changes() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = on_ledger(ours, &["install", "web", WEB_GUEST]);
+    assert_eq!(installed, took("web", WEB_GUEST));
+    for count in 0..5 {
+        kept(&addr, "/ledger/web/tally", count);
+        let (written, _) = http_signed(&addr, ("POST", "/ledger/web/count"), 1);
+        assert!(written.starts_with(b"HTTP/1.1 200 "));
+    }
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_query_of_a_bft_space_is_followed() {
     let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());

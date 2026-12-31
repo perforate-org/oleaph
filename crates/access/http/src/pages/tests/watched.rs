@@ -6,7 +6,7 @@ use oleaph_storage::KEPT_WHILE_READ;
 
 use super::*;
 use crate::answer::Called;
-use crate::watched::{Later, Remains, Watcher};
+use crate::pages::watched::{Later, Remains, Watcher};
 
 /// Watches what a shop reads: all of its keys, and its version.
 struct Watching {
@@ -27,14 +27,6 @@ impl fmt::Debug for Read {
     }
 }
 
-impl Shop {
-    /// What its page is drawn from.
-    fn read(&self) -> (BTreeMap<Vec<u8>, Vec<u8>>, u8) {
-        let state = self.state.lock();
-        (state.keys.clone(), state.version)
-    }
-}
-
 impl Watcher for Watching {
     fn run<'of>(
         &'of self,
@@ -42,7 +34,10 @@ impl Watcher for Watching {
         tab: &'of Tab,
     ) -> Later<'of, (Called, Option<Arc<dyn Remains>>)> {
         Box::pin(async move {
-            *self.drew.lock() += 1;
+            {
+                let mut drew = self.drew.lock();
+                *drew = drew.saturating_add(1);
+            }
             let was = self.shop.read();
             let ran = self.shop.call(space, call).await;
             let is_so = was == self.shop.read();
@@ -102,9 +97,9 @@ async fn a_page_is_served_until_anything_it_read_changes() {
     assert_eq!(shop.counts(), (2, 2));
     shop.charge("6");
     shop.say(&[(KEPT_WHILE, KEPT_WHILE_READ)]);
-    let renewed = got(RENEWED, "6 by 1 for all");
-    assert_eq!(get(&pages, &shop, &[]).await, renewed);
-    assert_eq!(get(&pages, &shop, &[]).await, got(HIT, "6 by 1 for all"));
+    for served in [RENEWED, HIT] {
+        assert_eq!(get(&pages, &shop, &[]).await, got(served, "6 by 1 for all"));
+    }
     shop.install(2);
     let renewed = got(RENEWED, "6 by 2 for all");
     assert_eq!(get(&pages, &shop, &[]).await, renewed);
@@ -130,7 +125,7 @@ async fn a_page_whose_app_begins_to_say_so_is_drawn_once_more() {
 
 #[tokio::test(start_paused = true)]
 async fn a_page_is_not_kept_if_nobody_tells_whether_what_it_read_changes() {
-    let (shop, watching) = read();
+    let (shop, _watching) = read();
     let pages = Arc::new(Pages::new(Keeping::default(), None));
     for drawn in 1..=3 {
         assert_eq!(get(&pages, &shop, &[]).await, got(OWN, "5 by 1 for all"));
@@ -138,7 +133,11 @@ async fn a_page_is_not_kept_if_nobody_tells_whether_what_it_read_changes() {
         assert_eq!(shop.counts(), (drawn, 0));
     }
     assert_eq!(shop.viewed(), (0, 0, 3), "none was kept");
-    // Nor if that changes while it is drawn: it is drawn as often as twice.
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_page_is_not_kept_if_what_it_read_changes_each_time_it_is_drawn() {
+    let (shop, watching) = read();
     let pages = watched_by(&watching, Keeping::default());
     Shop::hold(&shop.draws);
     let own = come(&pages, &shop);
@@ -152,7 +151,7 @@ async fn a_page_is_not_kept_if_nobody_tells_whether_what_it_read_changes() {
         settle().await;
     }
     assert_eq!(own.await.unwrap(), got(OWN, "5 by 1 for all"));
-    assert_eq!((shop.counts(), *watching.drew.lock()), ((6, 0), 2));
+    assert_eq!((shop.counts(), *watching.drew.lock()), ((3, 0), 2));
     shop.draws.add_permits(FREELY);
     assert_eq!(get(&pages, &shop, &[]).await, got(OWN, "7 by 1 for all"));
 }

@@ -24,7 +24,7 @@ use crate::MOST_MESSAGE;
 use crate::answer::{Answer, Called};
 use crate::asked::numbered::numbered;
 use crate::asked::rates::Tab;
-use crate::watched::{Later, Remains, Watcher};
+use crate::pages::watched::{Later, Remains, Watcher};
 
 /// How long an answer is good for that may rest on more than what the shards
 /// hold: on what time it is, for one.
@@ -65,12 +65,13 @@ impl Live {
     where
         S: Shards + Send + 'static,
     {
+        let reads: Believing = Arc::new(reads);
         let reader = Reader {
             known: Box::new(known),
-            reads: Box::new(reads),
+            reads: Arc::clone(&reads),
         };
-        let keeper = Keeper::new(shards, reader)?;
-        Ok(Self(Arc::new(Keeping(Arc::new(keeper)))))
+        let keeper = Arc::new(Keeper::new(shards, reader)?);
+        Ok(Self(Arc::new(Keeping { keeper, reads })))
     }
 
     /// Hears what changes, for as long as it is polled: without it those who
@@ -81,8 +82,7 @@ impl Live {
 
     /// What runs calls whose answers are kept while what they read is so.
     pub(crate) fn watcher(&self) -> Arc<dyn Watcher> {
-        let keeps = Arc::clone(&self.0);
-        keeps
+        Arc::<dyn Keeps>::clone(&self.0)
     }
 
     /// The questions of one more client: none yet.
@@ -103,15 +103,18 @@ pub(super) trait Keeps: Watcher {
     fn session(&self) -> Box<dyn Follows>;
 }
 
-struct Keeping<S: Shards + Send>(Arc<Keeper<S, Reader>>);
+struct Keeping<S: Shards + Send> {
+    keeper: Arc<Keeper<S, Reader>>,
+    reads: Believing,
+}
 
 impl<S: Shards + Send + 'static> Keeps for Keeping<S> {
     fn listen(&self) -> Later<'_, ()> {
-        Box::pin(self.0.listen())
+        Box::pin(self.keeper.listen())
     }
 
     fn session(&self) -> Box<dyn Follows> {
-        Box::new(Session::<S, Reader, Name>::new(Arc::clone(&self.0)))
+        Box::new(Session::<S, Reader, Name>::new(Arc::clone(&self.keeper)))
     }
 }
 
@@ -122,16 +125,16 @@ impl<S: Shards + Send + 'static> Watcher for Keeping<S> {
         tab: &'of Tab,
     ) -> Later<'of, (Called, Option<Arc<dyn Remains>>)> {
         Box::pin(async move {
-            let reads = self.0.source().reads.as_ref();
+            let reads = self.reads.as_ref();
             let running = Running {
                 space,
                 call,
                 tab,
                 reads,
             };
-            let (called, rest) = self.0.once(&running).await;
+            let (called, rest) = self.keeper.once(&running).await;
             let remains = rest.map(|rest| -> Arc<dyn Remains> {
-                let keeper = Arc::clone(&self.0);
+                let keeper = Arc::clone(&self.keeper);
                 Arc::new(Resting { keeper, rest })
             });
             (called, remains)
@@ -194,7 +197,7 @@ impl<S: Shards + Send + 'static> Follows for Session<S, Reader, Name> {
 }
 
 /// How many nodes answer a call to a space.
-type Believing = Box<dyn Fn(SpaceId, &Call) -> Reads + Send + Sync>;
+type Believing = Arc<dyn Fn(SpaceId, &Call) -> Reads + Send + Sync>;
 
 /// Answers questions as a server does the requests that they are.
 struct Reader {

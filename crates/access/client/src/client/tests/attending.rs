@@ -4,11 +4,11 @@ use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
 use oleaph_storage::{Abort, Barred, Deadline, Outcome, Version};
-use oleaph_watches::{Holder, Number, Placed, Reign};
+use oleaph_watches::{Heard, Holder, Number, Placed, Reign};
 
 use super::{Node, Nodes, Stopped, committee, ledger, node, ready};
 use crate::client::Client;
-use crate::remote::{Findings, Kept, Live, Read, Reply, Told, What};
+use crate::remote::{Applied, Changes, Findings, Heed, Kept, Live, Read, Reply, Told, What};
 use crate::shards::Shards as _;
 use crate::shards::voices::{Attended, Trusting, Voice};
 
@@ -116,4 +116,38 @@ fn a_node_that_is_believed_alone_tells_of_changes_alone() {
     );
     let unable = committee(&[(2, Node::says(Reply::NoReplica))]).beside(NodeId::new(2));
     assert_eq!(attended(&unable, Trusting::Beside), None);
+}
+
+/// What the member 1, which knows the shard as of `version`, is taken to have told
+/// of all that applied, by a client that saw the shard as of 6.
+fn heeded(version: u64) -> Applied {
+    let quiet = Deadline::from_millis(5);
+    let through = Applied::Through(Version::new(version));
+    let changes = Changes::new(Vec::new(), Heard::new(0), quiet).once(through);
+    let told = Told::new(Reign::new(1), What::Changes(changes));
+    let client = committee(&[(1, Node::says(Reply::Told(Box::new(told))))]);
+    let seen = Reply::Values(Version::new(6), Vec::new());
+    client.provers.lock().saw(ledger().id(), &seen);
+    let live = Live::heed(
+        Holder::new(7),
+        Heed::applied((Reign::new(1), Heard::new(0)), None),
+    );
+    let heard = ready(client.attend(ledger().id(), live, Trusting::Member(node(1))));
+    let Some(Some(Attended::By(heard))) = heard else {
+        panic!("told");
+    };
+    let [(Voice::Member(id), heard)] = &heard[..] else {
+        panic!("by one member");
+    };
+    assert_eq!(*id, node(1));
+    let What::Changes(taken) = heard.what() else {
+        panic!("of changes");
+    };
+    taken.applied
+}
+
+#[test]
+fn a_member_that_is_behind_may_lack_some_changes() {
+    assert_eq!(heeded(6), Applied::Through(Version::new(6)));
+    assert_eq!(heeded(5), Applied::Open(Deadline::from_millis(5)));
 }

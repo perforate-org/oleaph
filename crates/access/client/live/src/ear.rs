@@ -166,11 +166,6 @@ impl Post {
         self.ear.voice
     }
 
-    /// What shard it is of.
-    pub(crate) fn shard(&self) -> ShardId {
-        self.ear.shard
-    }
-
     /// See [`Ear::settle`].
     pub(crate) async fn settle<'post, F>(
         &'post self,
@@ -186,15 +181,13 @@ impl Post {
     /// See [`Ear::remains`].
     pub(crate) async fn remains<'post, F>(
         &'post self,
-        floor: Version,
         asks: impl Fn(&'post Ear, Option<Deadline>) -> F + Send + Sync,
     ) -> bool
     where
         F: Future<Output = bool> + Send,
     {
         let ear = &*self.ear;
-        ear.remains((self.number, floor), |past| asks(ear, past))
-            .await
+        ear.remains(self.number, |past| asks(ear, past)).await
     }
 
     /// See [`Ear::placed`].
@@ -284,13 +277,13 @@ impl Ear {
     }
 
     /// Whether what `number` looks at is what it was, by whoever tells that
-    /// once this is called, of a shard at `floor` or later. It is asked as
-    /// `asks` does, which says whether it answered: once for all who come
-    /// before that. It is given the moment by which a transaction began that
-    /// may have committed, if the last answer told of one.
+    /// once this is called. It is asked as `asks` does, which says whether it
+    /// answered: once for all who come before that. It is given the moment by
+    /// which something may have applied that the last answer did not tell of,
+    /// if there is one.
     pub(crate) async fn remains<F>(
         &self,
-        (number, floor): (Number, Version),
+        number: Number,
         asks: impl Fn(Option<Deadline>) -> F + Send,
     ) -> bool
     where
@@ -304,7 +297,7 @@ impl Ear {
                 return false;
             }
             let past = match latest {
-                Some(Applied::Through(version)) => return version >= floor,
+                Some(Applied::Through(_)) => return true,
                 Some(Applied::Open(past)) => Some(past),
                 Some(_) | None => None,
             };

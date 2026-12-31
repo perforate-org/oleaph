@@ -1,6 +1,7 @@
 //! What a node hears from those that watch what it read, on all shards.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::io;
 use std::mem;
 use std::pin::pin;
@@ -12,8 +13,8 @@ use futures_util::StreamExt as _;
 use futures_util::future::select;
 use futures_util::stream::FuturesUnordered;
 use oleaph_client::{
-    Attended, Call, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Request, Shards, Told,
-    Trusting, Voice, What,
+    Attended, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Shards, Told, Trusting, Voice,
+    What,
 };
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Reads};
@@ -257,15 +258,15 @@ impl Ears {
     ) -> bool {
         let question = ear.ask(MOST_LEFT);
         let heed = question.heed(heed);
-        let call = Call::Live(Box::new(Live::heed(self.holder, heed)));
-        let reply = match ear.voice() {
-            Voice::Member(node) => {
-                let asked = Request::Shard(ear.shard(), call);
-                shards.ask_one(node, asked).await
-            }
-            Voice::Leader | _ => shards.call(ear.shard(), call).await,
+        let live = Live::heed(self.holder, heed);
+        let nobody = BTreeSet::new();
+        let trusting = match ear.voice() {
+            Voice::Member(node) => Trusting::Member(node),
+            Voice::Leader | _ => Trusting::Shard(&nobody),
         };
-        if let Some(Reply::Told(told)) = reply
+        let attended = shards.attend(ear.shard(), live, trusting).await;
+        if let Some(Attended::By(mut told)) = attended
+            && let Some((_, told)) = told.pop()
             && let (reign, What::Changes(changes)) = told.into_parts()
         {
             question.answered(reign, &changes);
@@ -339,7 +340,7 @@ impl Ears {
             }
             is_answered
         };
-        post.remains(shards.floor(post.shard()), asks).await
+        post.remains(asks).await
     }
 
     /// Whoever has `post` did not tell by `now` whether what it watches stands.

@@ -13,7 +13,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
 29228275ee8ca20c crates/access/client/src/client/tests.rs one_member_s_proof_answers_a_read
-30c4c49a4fcf68f1 crates/access/client/src/client/tests/attending.rs a_node_that_is_believed_alone_tells_of_changes_alone
+105961adc1751e50 crates/access/client/src/client/tests/attending.rs a_node_that_is_believed_alone_tells_of_changes_alone
 d83e1496f5a3b5cf crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
@@ -132,11 +132,12 @@ e9d8c2f335cb0fc3 crates/access/gql/tests/queries/made_up/viewed/written/scenes.r
 fda43b125a45edfe crates/access/http/src/calls/outcall/tests.rs only_places_named_are_called_and_a_name_may_not_lead_inside
 028bd6db71b9622c crates/access/http/src/pages/tests.rs a_page_kept_is_served_until_what_it_shows_changes
 51b77feb9eb88ed0 crates/access/http/src/pages/tests.rs a_page_on_disk_outlasts_the_server
-5d4177ac6a9c0b43 crates/access/http/src/pages/tests.rs whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it
+5666bdf64cca06b2 crates/access/http/src/pages/tests.rs whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it
+d06e34f4c0e71e1e crates/access/http/src/pages/tests/watched.rs a_page_is_served_until_anything_it_read_changes
 47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
 fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
 3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
-0936542dcc5c8599 crates/access/http/src/socket/live/tests.rs a_space_that_believes_only_callers_is_given_what_they_signed
+67e5643d4677f60e crates/access/http/src/socket/live/tests.rs a_space_that_believes_only_callers_is_given_what_they_signed
 f8d8b6815101e530 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
 d96288e95665959e crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
@@ -450,6 +451,7 @@ bbe926f68711058d crates/node/tests/console/apps/deploying.rs a_machine_puts_an_a
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
 c47ab595f3623a12 crates/node/tests/console/apps/live.rs a_client_is_told_every_few_seconds_that_its_answers_stand
+4f86257f785e93a1 crates/node/tests/console/apps/live.rs a_page_is_kept_until_what_it_read_changes
 91d8c8e2ebf079c2 crates/node/tests/console/apps/live.rs a_statement_that_writes_is_not_followed
 3c2dcb92770f1ce3 crates/node/tests/console/apps/live.rs what_a_client_follows_is_sent_again_whenever_it_is_another
 e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_an_app_logged_for_a_request
@@ -714,6 +716,7 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 29ca16bf79aa4f9c specs/live/committee.qnt heldStands
 d151c8ad86c0bfaa specs/live/live.qnt noneMissed
 dc7676d2611fb8e6 specs/live/live.qnt shownIsTrue
+b517ce3715074a83 specs/live/once.qnt current
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
 ecb927f5c8051c38 specs/mailbox/mailbox.qnt inOrder

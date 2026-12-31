@@ -558,6 +558,19 @@ impl Told {
         Self::new(reign, What::Changes(changes))
     }
 
+    /// The same, by one that is to know the shard as of `floor` at least: if
+    /// it does not, some may have applied that it did not tell of.
+    #[cfg(feature = "bft")]
+    pub(crate) const fn above(mut self, floor: Version) -> Self {
+        if let What::Changes(changes) = &mut self.what
+            && let Applied::Through(version) = changes.applied
+            && version.get() < floor.get()
+        {
+            changes.applied = Applied::Open(changes.quiet);
+        }
+        self
+    }
+
     /// What it tells.
     #[cfg(feature = "bft")]
     pub(crate) const fn what(&self) -> &What {
@@ -762,6 +775,9 @@ fn found(reply: Reply) -> Result<Findings, Reply> {
     }
 }
 
+/// The least that a moment is past another.
+const MOMENT: Duration = Duration::from_nanos(1);
+
 /// What changed of what `holder` has watched, as `heed` asks: it does not
 /// wait.
 async fn heeded(
@@ -770,29 +786,32 @@ async fn heeded(
     heed: &Heed,
 ) -> Reply {
     watches.leave(holder, &heed.left);
-    let (past, pledged) = match heed.until {
-        Until::Moment(past) => {
-            let past = past.max(replica.moment());
-            match replica.pledge(past).await {
-                Ok(pledged) => (past, pledged),
-                Err(error) => return failed(error),
-            }
-        }
-        Until::Applied(past) => (past.unwrap_or_else(|| replica.moment()), Deadline::ZERO),
+    let pledged = match heed.until {
+        Until::Moment(past) => match replica.pledge(past.max(replica.moment())).await {
+            Ok(pledged) => pledged,
+            Err(error) => return failed(error),
+        },
+        Until::Applied(_) => Deadline::ZERO,
     };
     // The words are read after the moment is closed: they are all by then. They
     // are also all of what applied, as a read finds it.
     let told = replica.read(|state| {
+        let past = match heed.until {
+            Until::Moment(past) => past.max(replica.moment()),
+            // Whatever began here did by the clock of what applied, which may be
+            // ahead of the replica's.
+            Until::Applied(past) => past.unwrap_or_else(|| state.kv().now()),
+        };
         let quiet = match state.pledged(pledged).as_of(past) {
             Ok(_) => past,
             Err(Unsettled::Open { closed }) => closed,
             Err(Unsettled::Forgotten | _) => Deadline::ZERO,
         };
-        // But for the clock, only a transaction holds the moment open.
-        let applied = match state.pledged(past).as_of(past) {
-            Err(Unsettled::Open { .. }) => Applied::Open(past),
-            Ok(_) | Err(_) => Applied::Through(KvStateOn::version(state.kv())),
-        };
+        let held = state.kv().held_before(past.after(MOMENT));
+        let applied = held.map_or_else(
+            || Applied::Through(KvStateOn::version(state.kv())),
+            |_| Applied::Open(past),
+        );
         let words = watches.words(holder, heed.heard, replica.moment());
         Told::changes(words, (quiet, applied))
     });

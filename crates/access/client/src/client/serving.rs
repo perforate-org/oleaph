@@ -207,6 +207,10 @@ impl<R: Reach, T: Time> Seats for Client<R, T> {
         self.heard(shard, reply).await;
     }
 
+    fn floor(&self, shard: ShardId) -> Version {
+        self.provers.lock().floor(shard)
+    }
+
     fn lodged(&self, own: ShardId) -> Option<(Shard, Home, Sight)> {
         let (home, sight) = self.housed(own)?;
         Some((self.mapped(own)?, home, sight))

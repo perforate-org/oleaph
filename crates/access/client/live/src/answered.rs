@@ -142,11 +142,6 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         self.ears.listen(&self.shards).await;
     }
 
-    /// What answers the questions.
-    pub const fn source(&self) -> &Q {
-        &self.source
-    }
-
     /// What `reads` reads now, and what that rests on, if a change of any of
     /// it is told of and none was since.
     pub async fn once<R: Once<S>>(&self, reads: &R) -> (R::Found, Option<Rest>) {

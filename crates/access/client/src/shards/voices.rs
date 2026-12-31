@@ -31,6 +31,8 @@ pub enum Trusting<'known> {
     Shard(&'known BTreeSet<NodeId>),
     /// That of the replica beside the client alone.
     Beside,
+    /// That of this member alone, which is one of several that are asked.
+    Member(NodeId),
 }
 
 /// What a read came to whose answer is to be kept up to date.

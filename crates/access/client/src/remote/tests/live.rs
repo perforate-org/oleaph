@@ -3,10 +3,11 @@
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use oleaph_consensus::Route;
+use oleaph_consensus::{Replicated as _, Route};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Access, Command, Deadline, Delivery, End, Interpreted, MessageId, Outcome, Span, Version,
+    Access, Command, Deadline, Delivery, Draft, End, Interpreted, MessageId, Outcome, Prepare,
+    Primary, Span, TxnId, Version, WriteBatch,
 };
 use oleaph_watches::{Heard, Holder, Number, Placed, Reign, Word};
 use proptest::prelude::*;
@@ -38,14 +39,14 @@ fn heed() -> impl Strategy<Value = Heed> {
     let within = any::<u32>().prop_map(|millis| Duration::from_millis(millis.into()));
     let past = prop_oneof![
         moment().prop_map(Until::Moment),
-        (1..).prop_map(|nanos| Until::Applied(Some(Deadline::from_nanos(nanos)))),
+        (1_u64..).prop_map(|nanos| Until::Applied(Some(Deadline::from_nanos(nanos)))),
         Just(Until::Applied(None)),
     ];
     (any::<(u64, u64)>(), past, within, left).prop_map(|((reign, heard), until, within, left)| {
         let heard = (Reign::new(reign), Heard::new(heard));
         let heed = match until {
-            Until::Moment(past) => Heed::new(heard, past),
-            Until::Applied(past) => Heed::applied(heard, past),
+            Until::Moment(moment) => Heed::new(heard, moment),
+            Until::Applied(began) => Heed::applied(heard, began),
         };
         heed.waiting(within).leaving(left)
     })
@@ -93,9 +94,8 @@ fn told() -> impl Strategy<Value = Told> {
         moment().prop_map(Applied::Open),
     ];
     let changes = (words, any::<u64>(), moment(), applied);
-    let changes = changes.prop_map(|(words, heard, quiet, applied)| {
-        let changes = Changes::new(words, Heard::new(heard), quiet);
-        What::Changes(changes.once(applied))
+    let changes = changes.prop_map(|(told, heard, quiet, once)| {
+        What::Changes(Changes::new(told, Heard::new(heard), quiet).once(once))
     });
     let what = prop_oneof![kept, changes];
     (any::<u64>(), what).prop_map(|(reign, what)| Told::new(Reign::new(reign), what))
@@ -207,4 +207,48 @@ fn who_heard_of_another_reign_is_told_at_once() {
     };
     let (reign, _) = told.into_parts();
     assert!(!stirred(reign), "nothing changed");
+}
+
+/// What is told of all that applied on `replica`, by when those that began by
+/// `past` ended.
+fn all_applied(replica: &Fake, past: Option<Deadline>) -> Applied {
+    let heed = Heed::applied((Reign::new(0), Heard::new(0)), past);
+    let Reply::Told(told) = ask(replica, Call::Live(Box::new(Live::heed(HOLDER, heed)))) else {
+        panic!("told");
+    };
+    let (_, What::Changes(changes)) = told.into_parts() else {
+        panic!("what changed");
+    };
+    changes.applied
+}
+
+#[test]
+fn what_applied_is_told_of_but_for_transactions_that_may_have_committed() {
+    let replica = Fake::whole(Route::Here).watching();
+    let put = |key: &str| WriteBatch::new().put(key, "1");
+    let through = |version| Applied::Through(Version::new(version));
+    let _wrote = replica.apply(Command::Kv(put("a")));
+    assert_eq!(all_applied(&replica, None), through(1));
+    // Once the clock went on, the moment it began at is past.
+    replica.tick(NOW + 5);
+    let began = Deadline::from_millis(NOW + 5);
+    let mut draft = Draft::new(Version::new(1));
+    draft.put("b", "1");
+    let part = draft.into_part(SpaceId::DEFAULT);
+    let primary = Primary::new(SpaceId::DEFAULT, "b");
+    let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::MAX, part).unwrap();
+    let _prepared = replica.apply(Command::Prepare(prepare));
+    replica.tick(NOW + 9);
+    let _later = replica.apply(Command::Kv(put("c")));
+    assert_eq!(all_applied(&replica, Some(began)), Applied::Open(began));
+    // The clock of the replica itself may be behind what applied.
+    assert!(replica.moment() < began);
+    let latest = Deadline::from_millis(NOW + 9);
+    assert_eq!(all_applied(&replica, None), Applied::Open(latest));
+    let before = Deadline::from_millis(NOW + 4);
+    assert_eq!(
+        all_applied(&replica, Some(before)),
+        through(3),
+        "it began later"
+    );
 }

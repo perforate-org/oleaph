@@ -20,7 +20,7 @@ pub(crate) use self::stored::{decode, encode};
 use super::Address;
 use crate::Apps;
 use crate::answer::{Answer, REQUEST, names};
-use crate::watched::Remains;
+use crate::pages::watched::Remains;
 
 /// The most keys a page may name in [`KEPT_WHILE`]: each is read before the
 /// page is served again.

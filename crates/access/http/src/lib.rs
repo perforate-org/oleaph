@@ -332,7 +332,6 @@ mod fetched;
 mod pages;
 mod signed;
 mod socket;
-mod watched;
 
 use std::convert::Infallible;
 use std::fmt;
