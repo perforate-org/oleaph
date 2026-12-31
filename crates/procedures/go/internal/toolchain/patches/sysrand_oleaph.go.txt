@@ -1,0 +1,28 @@
+package sysrand
+
+import (
+	"runtime"
+	_ "unsafe"
+)
+
+//go:linkname oleaphIsBuilding runtime.oleaphIsBuilding
+func oleaphIsBuilding() bool
+
+// oleaphDraws says which functions are drawing, if the app is being built, for the build to read: what
+// they draw then is the same in every call and no secret.
+func oleaphDraws() {
+	if !oleaphIsBuilding() {
+		return
+	}
+	at := make([]uintptr, 32)
+	frames := runtime.CallersFrames(at[:runtime.Callers(3, at)])
+	said := "oleaph-draws"
+	for {
+		frame, more := frames.Next()
+		said += " " + frame.Function
+		if !more {
+			break
+		}
+	}
+	println(said)
+}
