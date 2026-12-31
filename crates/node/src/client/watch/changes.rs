@@ -24,6 +24,10 @@ const EVERY: Duration = Duration::from_millis(100);
 /// How soon a shard that did not answer is asked again.
 const PATIENCE: Duration = Duration::from_secs(1);
 
+/// How long a space that is to keep what it changes may take to begin with it:
+/// its shards hear of it within some seconds.
+const SETTLING: Duration = Duration::from_secs(10);
+
 /// How often a line tells of nothing while nothing changes: whoever goes on from
 /// its moment later does not ask for what no shard keeps any more.
 const STILL: Duration = Duration::from_secs(10);
@@ -42,40 +46,65 @@ pub async fn tell(tracing: &Tracing) -> Result<(), NodeError> {
     let (_endpoint, client) = joining.entry().join().await?;
     let space = resolve(&client, joining.space()).await?;
     let client = Arc::new(client);
-    let from = |after| Follower::new(Arc::clone(&client), space, after);
-    let (mut trail, mut shown) = match tracing.beginning() {
-        // What the copy begins with names all.
-        Beginning::All => (Trail::of_all(from(client.now())), Shown::new(written)),
-        Beginning::Now => after(from(client.now())).await?,
-        Beginning::After(moment) => after(from(moment.deadline())).await?,
+    let start = async || {
+        let from = |after| Follower::new(Arc::clone(&client), space, after);
+        Ok::<_, NodeError>(match tracing.beginning() {
+            // What the copy begins with names all.
+            Beginning::All => (Trail::of_all(from(client.now())), Shown::new(written)),
+            Beginning::Now => after(from(client.now())).await?,
+            Beginning::After(moment) => after(from(moment.deadline())).await?,
+        })
     };
-    let mut last = Instant::now();
+    let (mut trail, mut shown) = start().await?;
+    let began = Instant::now();
+    let mut last = None;
     loop {
         let known = trail.known();
         let moments = match trail.next(client.now()).await {
             Ok(moments) => moments,
-            Err(error) if error.is_passing() => {
+            Err(error) => {
+                let settles = last.is_none()
+                    && began.elapsed() < SETTLING
+                    && may_settle(&error, tracing.beginning());
+                if !settles && !error.is_passing() {
+                    return Err(unfollowed(error, joining.space()));
+                }
                 let line = format!("oleaph: {error}; asking again\n");
                 stderr().write_all(line.as_bytes()).await?;
                 sleep(PATIENCE).await;
+                if settles {
+                    (trail, shown) = start().await?;
+                }
                 continue;
             }
-            Err(error) => return Err(unfollowed(error, joining.space())),
         };
         let lines = moments.iter();
         let lines = lines.filter_map(|moment| shown.line(moment, known));
         let mut lines: Vec<_> = lines.collect();
         let is_whole = known != trail.known();
-        if is_whole || (lines.is_empty() && known == Known::All && last.elapsed() >= STILL) {
+        let is_still = || known == Known::All && last.unwrap_or(began).elapsed() >= STILL;
+        if is_whole || (lines.is_empty() && is_still()) {
             lines.push(shown.still(trail.told()));
         }
         if !lines.is_empty() {
             put(&lines).await?;
-            last = Instant::now();
+            last = Some(Instant::now());
         }
         if known == Known::All {
             sleep(EVERY).await;
         }
+    }
+}
+
+/// Whether what failed with `error` as it was to start from `beginning` may go
+/// well from the next moment on, as the space has only just been told to keep
+/// what it changes.
+const fn may_settle(error: &Error, beginning: Beginning) -> bool {
+    match error {
+        Error::Unkept(_) => true,
+        // Some shard began after the moment to start from.
+        Error::Forgotten(_) => matches!(beginning, Beginning::All | Beginning::Now),
+        _ => false,
     }
 }
 

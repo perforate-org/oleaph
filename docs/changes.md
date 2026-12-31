@@ -18,7 +18,8 @@ oleaph changes … --from 2026-12-31T00:00:00.000000000Z
 In a `bft` space a controller says `kept`, from another machine:
 `oleaph apps --dir me --charter cluster.charter --space ledger changes kept`.
 
-It goes on until you stop it. Any client that the cluster lets join may follow a space, as it may
+It takes some seconds until every shard keeps its changes, and `oleaph changes` waits for that. Then
+it goes on until you stop it. Any client that the cluster lets join may follow a space, as it may
 read all of it too.
 
 ## What a line says
