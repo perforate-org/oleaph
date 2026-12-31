@@ -2531,6 +2531,28 @@ module n3 {
         safety,
       })
 
+  /// n3's disk lost all it held, its vote among it, and n3 votes for n2's
+  /// revival. That makes n2 the leader, but not n3 whole: it still does not
+  /// know what it voted for before.
+  run aRevivalMakesNoEmptyVoterWholeTest =
+    aLooseCrashForgetsTest
+      .then(crash("n1"))
+      .then(wipe("n3", 0))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receivePreVote("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Refused, forgot: true, damaged: true, incarnation: 10, asked: 2 }))
+      .expect(replicas.get("n2").role == Candidate and replicas.get("n2").reviving)
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 2), ("n3", 10)), incarnation: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 2), ("n3", 10)), incarnation: 2 }))
+      .expect(replicas.get("n3").voted == "n2" and replicas.get("n3").recall == Empty)
+      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: true, asked: 2 }))
+      .expect(replicas.get("n2").role == Leader and safety)
+
   pure val Handed: { term: int, from: str, to: str } = { term: 1, from: "n1", to: "n2" }
 
   /// n1, which holds a lease, hands its lead to n2, whose disk holds all

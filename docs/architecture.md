@@ -91,7 +91,7 @@ Not guaranteed:
 | Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee; and that they go on deciding, and complete each change of the committee, once the network delivers in time |
 | Proof in Lean ([`lean/Raft`](../lean/Raft/README.md)) | that a `cft` shard whose durability is `sync` or `fast` never loses a write that it answered, for any number of replicas, also while its members change and disks fail |
 | The lists of [what works](README.md#look-up-what-works) | every example in them is run, and has to work or be refused as the list says |
-| Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
+| Property tests and mutation tests | codecs and the database against a model; every change is tested with mutated code, once it is merged |
 
 None of this proves that the whole system is correct. The history checks do not cover real-time
 order, anomalies of range reads, or transactions across spaces. Nobody outside the project has
