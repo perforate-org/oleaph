@@ -756,6 +756,32 @@ fn a_large_table_that_is_emptied_is_as_it_was_but_for_its_rows() {
 }
 
 #[test]
+fn what_is_left_of_a_table_goes_in_nobodys_way() {
+    over(800, async |cluster| {
+        let asked = Asked(cluster);
+        let fill = "INSERT INTO person SELECT n, n FROM generate_series(1, 5000) AS g(n)";
+        for statement in [
+            "CREATE TABLE person (id INT PRIMARY KEY, no INT UNIQUE)",
+            fill,
+            "TRUNCATE person",
+        ] {
+            asked.does(statement).await;
+        }
+        let catalogs = Catalogs::new(cluster);
+        assert!(catalogs.read(HERE).await.unwrap().has_left());
+
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within.does(&[fill]).await;
+        queries.clear_away(HERE).await.unwrap();
+        assert!(!catalogs.read(HERE).await.unwrap().has_left());
+        within.commit().await;
+        let count = asked.sql("SELECT count(*) FROM person").await;
+        assert_eq!(count, [[Value::Int64(5_000)]]);
+    });
+}
+
+#[test]
 fn what_has_a_label_besides_that_of_a_table_that_is_emptied_stays_without() {
     over(772, async |cluster| {
         let asked = Asked(cluster);

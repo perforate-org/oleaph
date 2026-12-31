@@ -1191,14 +1191,15 @@ impl Indexes {
         Ok(Ok(next))
     }
 
-    /// These without index `id`, which is gone and has no entry left.
+    /// These without index `id`, which is gone and has no entry left. By the same
+    /// mark: nobody read or kept it by these either, so that whoever is at
+    /// something by them goes on.
     pub(crate) fn without(&self, id: IndexId) -> Result<Self, Unindexed> {
         let mut next = self.clone();
         let index = next.held.remove(&id).ok_or(Unindexed::Missing(id))?;
         if index.phase != Phase::Gone {
             return Err(Unindexed::Untimely(index.name().clone()));
         }
-        next.mark = self.mark.next();
         Ok(next)
     }
 
@@ -1593,7 +1594,9 @@ mod tests {
                 };
                 if let Ok(next) = next {
                     let is_named = next.next > indexes.next || what == 6;
-                    prop_assert!(next == indexes || is_named || next.mark() > indexes.mark());
+                    let is_same = next == indexes || is_named || what == 7;
+                    prop_assert!(is_same || next.mark() > indexes.mark());
+                    prop_assert!(what != 7 || next.mark() == indexes.mark());
                     indexes = next;
                 }
                 let bytes = encoded(&indexes);

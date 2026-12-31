@@ -247,11 +247,13 @@ impl Layouts {
         let _layout = self.edges.remove(&label);
     }
 
-    /// Has the edges of the second label carry what those of the first do.
-    pub(super) fn follow(&mut self, [before, now]: [EdgeLabel; 2]) {
+    /// Has the edges of the second label, which it comes to, carry what those of the
+    /// first do.
+    pub(super) fn follow(&mut self, [before, now]: [EdgeLabel; 2]) -> EdgeLabel {
         if let Some(layout) = self.edges.get(&before).cloned() {
             let _none = self.edges.insert(now, layout);
         }
+        now
     }
 
     /// These, where the edges of `label` carry what they did under the first of two

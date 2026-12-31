@@ -8,7 +8,6 @@
 //! would be there for nobody.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 
@@ -107,8 +106,8 @@ impl Anew {
 ///
 /// # Errors
 ///
-/// [`Undeclared::Busy`] when someone changes one of them, or [`Undeclared::Missing`],
-/// and when no number is left for a label or an index.
+/// [`Undeclared::Busy`] when someone changes one of them, or it is not there, and
+/// when no number is left for a label or an index.
 pub fn remade<E>(
     held: &Catalog,
     tables: &BTreeSet<Rows>,
@@ -117,35 +116,33 @@ where
     E: From<Undeclared> + From<Unnamed> + From<Unindexed>,
 {
     let mut next = held.clone();
-    let at = held.version.saturating_add(1);
     let mut anew = Anew(BTreeMap::new());
     for rows in tables {
         let name = held.called(*rows);
-        let _settled = held.tables.settled_one(*rows, &name)?;
-        let labels = next.labels_of(*rows);
-        labels.discard(rows.number(), at);
-        let _new = labels.learn(&name)?;
-        let now = match rows {
-            Rows::Nodes(_) => next.node_label(&name).map(Rows::Nodes),
-            Rows::Edges(_) => next.edge_label(&name).map(Rows::Edges),
-        };
-        let now = now.ok_or(Undeclared::Missing(name))?;
-        let _none = anew.0.insert(*rows, now);
-        if let (Rows::Edges(before), Rows::Edges(now)) = (*rows, now) {
-            Arc::make_mut(&mut next.layouts).follow([before, now]);
+        if !held.table(*rows).is_some_and(Table::is_settled) {
+            return Err(Undeclared::Busy(name).into());
         }
+        let _none = anew.0.insert(*rows, next.relabel(*rows)?);
     }
-    let busy = |carriers| Undeclared::Busy(held.called(Rows::under(carriers)));
-    let indexes = held.indexes.remade(|carriers| anew.carriers(carriers));
-    let indexes = indexes?.map_err(busy)?;
-    let (made, numbered) = anew.tables(&held.tables);
-    let subjects = held.comments.iter();
+    let subjects = held.comments();
     let subjects =
         subjects.filter_map(|(subject, _)| Some([subject.clone(), anew.subject(subject)?]));
     for [before, now] in subjects {
         next = next.retold([&before, &now]);
     }
-    Ok((next.tabled(made, &indexes), numbered))
+    let mut numbered = Vec::new();
+    let made = |all: &Tables| {
+        let made;
+        (made, numbered) = anew.tables(all);
+        Ok(made)
+    };
+    let next = next.turned(made, |indexes| {
+        let busy = |carriers| Undeclared::Busy(held.called(Rows::under(carriers)));
+        let remade = indexes.remade(|carriers| anew.carriers(carriers))?;
+        // Whoever writes a row has to know of it, of a table without indexes too.
+        Ok::<_, E>(remade.map_err(busy)?.renewed())
+    })?;
+    Ok((next, numbered))
 }
 
 #[cfg(test)]
