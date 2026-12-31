@@ -360,7 +360,7 @@ fn a_split_or_a_new_state_moves_a_held_state_on() {
 /// The key `change` noted, as written or as what it takes.
 fn change_key(change: Noted<'_>) -> Vec<u8> {
     match change {
-        Noted::Key(key, _) | Noted::Took(key, ..) => key.to_vec(),
+        Noted::Key(key, _) | Noted::Took(key, ..) | Noted::Put(_, key, _) => key.to_vec(),
         other @ (Noted::Txn(_) | _) => panic!("a key: {other:?}"),
     }
 }
@@ -382,7 +382,8 @@ fn applying_notes_the_keys_it_writes_and_no_others() {
         "applied"
     );
     let apple = || b"apple".to_vec();
-    assert_eq!(noted, [apple(), apple()], "what it took, and that it wrote");
+    let told = "what it took, what it holds, and that it wrote";
+    assert_eq!(noted, [apple(), apple(), apple()], "{told}");
     noted.clear();
     let misrouted = state
         .apply_noting(Version::new(2), Deadline::ZERO, put("melon"), |change| {

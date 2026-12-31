@@ -6,7 +6,7 @@ use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, Barred, Call, Caller, Command, Curb, Deadline, Digest, Draft, Face, Finished, Fuel,
-    Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, ReadFuel,
+    Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, ReadFuel, Recording,
     RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
 };
 
@@ -352,6 +352,7 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
             digest: Digest::component(b"one"),
             turn: 0,
         },
+        Install::Recording(Recording::Changes),
     ];
     for install in refused {
         let why = refusal(&mut ledger, within(SHOP, install.clone()));

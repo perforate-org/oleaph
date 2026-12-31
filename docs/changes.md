@@ -57,7 +57,6 @@ A line tells of one moment, and of all that a transaction changed then:
 - **The first copy fits what follows.** It is read in parts while others go on writing. A line with
   `"copying": true` belongs to it. The first line without it says that you have all that the space
   held at that moment.
-
 - **On a `bft` space, a change is told once more members say the same than may lie.** One that lies
   can neither make a change up nor hide one.
 
