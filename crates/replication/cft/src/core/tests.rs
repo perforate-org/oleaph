@@ -1074,6 +1074,11 @@ fn one_replica_founds_a_shard_once() {
         super::FoundError::Founded,
         "once"
     );
+    let mut lost = Core::recover(config(1, 7), core.hard(), Base::default(), Vec::new());
+    assert!(
+        lost.found(group(3)).is_ok(),
+        "again, if it stopped before its disk held that"
+    );
     let mut follower = Core::new(config(2, 7));
     let _took = follower.handle(Event::Received {
         from: node(1),

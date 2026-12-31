@@ -163,6 +163,11 @@ Once a majority runs again, the replica that holds the most leads. Writes that o
 held are gone. `status` shows `Lost` for each replica this is about, and a replica that the others
 can still help refuses.
 
+In a space that syncs its disks every so often ([`interval`](#durability)), a power loss of a
+majority can do the same, as it takes what no disk held yet. It can also take back the removal of a
+node: keep a node that you removed running for one interval more, as every node that a shard still
+counts has to answer before it goes on.
+
 ## Where replicas are
 
 In a cluster of four nodes or more, each shard has three replicas, and the nodes decide among

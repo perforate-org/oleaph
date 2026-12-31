@@ -812,7 +812,9 @@ impl Core {
         if voters.is_empty() {
             return Err(FoundError::NoVoters);
         }
-        if self.log.last_index() != Index::ZERO || self.hard.recall() != Recall::Empty {
+        // One that stopped before its disk held the first entry founds again.
+        let new = matches!(self.hard.recall(), Recall::Empty | Recall::Founding);
+        if self.log.last_index() != Index::ZERO || !new {
             return Err(FoundError::Founded);
         }
         let before = (self.hard, self.commit);
