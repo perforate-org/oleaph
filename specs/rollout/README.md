@@ -94,5 +94,8 @@ though some members lie. In the code, the ledger's part is
   it. So the app goes on to a format that the version before cannot read only once `f + 1` members
   say that every other shard gave it to everybody too.
 - **A shard that no controller reached holds the others** at their step.
+- **A space that shares its shard has no other one.** Its members have nobody to wait for, and the
+  ledger acts as it hears the last member that it takes, if the time of the step is over. A report
+  that comes before that is not counted, and the member makes it again.
 
 Instance `four` has two shards, whose committees have four members. One of each lies.

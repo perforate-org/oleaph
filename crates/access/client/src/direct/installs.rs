@@ -199,6 +199,17 @@ impl<'shards, S: Shards> Controller<'shards, S> {
         shards.ok_or(Error::Unmapped(space))
     }
 
+    /// The shard of `space`, if it shares it with others.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unmapped`] when no shard of the space is known.
+    pub async fn shared(&self, space: SpaceId) -> Result<Option<ShardId>, Error> {
+        let shards = self.shards_of(space).await?;
+        let mut ids = shards.iter().map(Shard::id);
+        Ok(ids.find(|shard| self.shards.known_as(*shard) != *shard))
+    }
+
     /// The versions of `app` that each shard of `space` keeps which has it, and
     /// what that has left of the app's data in a format of before, as they tell.
     ///

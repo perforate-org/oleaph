@@ -6,6 +6,7 @@ use std::mem;
 use oleaph_storage::{Command, Deadline, FieldedState, Noted, Notes as _, WriteBatch};
 
 use super::Disallowed;
+use super::apps::housed;
 use super::shared::{Grown, Meter, Quota, Remade, Tenant, second_of};
 use crate::rejection::{Fault, Undone};
 
@@ -85,21 +86,29 @@ impl Spaces {
         Ok(())
     }
 
-    /// What writes down in `kv` what they used, if they share the shard on
+    /// What writes down in `kv` at `now` what they used, if they share the shard on
     /// `quota`, what they hold after it, and when their next timers are due.
     pub(in crate::replica) fn used(
         &mut self,
-        kv: &FieldedState,
+        (kv, now): (&FieldedState, Deadline),
         quota: Option<Quota>,
     ) -> Result<WriteBatch, Fault> {
         let grown = self.take_grown();
-        if quota.is_none() {
+        let Some(quota) = quota else {
             return Ok(WriteBatch::new());
+        };
+        if grown.written().next().is_some() {
+            // What the shard did by itself for one counts too, if none of them
+            // did anything.
+            let _garbled = self.metering((kv, now), quota)?.err();
         }
         let used = self.meter.take().map(|meter| meter.close(kv, &grown));
         // A record that does not read is of no space that wrote.
         let used = used.map(Undone::apart).transpose()?;
-        grown.listing(kv, used.and_then(Result::ok).unwrap_or_default())
+        grown.listing(
+            (kv, housed::are_open),
+            used.and_then(Result::ok).unwrap_or_default(),
+        )
     }
 
     /// Goes on after what the shard keeps of them was written down: that
@@ -124,6 +133,9 @@ impl Spaces {
         };
         let meter = Meter::new(kv, second_of(now), quota);
         let moved = meter.and_then(|meter| meter.moved(&grown));
-        grown.listing(kv, Undone::apart(moved)?.unwrap_or_default())
+        grown.listing(
+            (kv, housed::are_open),
+            Undone::apart(moved)?.unwrap_or_default(),
+        )
     }
 }

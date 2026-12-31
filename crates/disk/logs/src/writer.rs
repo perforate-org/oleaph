@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 
 use crate::block::Filling;
-use crate::files::{Shelves, owners};
+use crate::files::{self, Shelves, owners};
 use crate::gauge::Gauge;
 use crate::query::{self, Found, Query};
 use crate::tail::{self, Later, Position};
@@ -186,6 +186,26 @@ impl Logs {
         let mut owners = owners(&self.dir)?;
         owners.sort();
         Ok(owners)
+    }
+
+    /// What was said last of [whose](Logs::own) `place` is, if there still are
+    /// logs of it.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read.
+    pub fn whose(&self, place: &Place) -> io::Result<Option<Vec<u8>>> {
+        files::whose(&self.dir, place)
+    }
+
+    /// Keeps `whose` place `place` is beside its logs, for as long as there are
+    /// any: a node that holds no more of a space knows whose it was by that.
+    ///
+    /// # Errors
+    ///
+    /// When there are no logs of it, or this cannot be written.
+    pub fn own(&self, place: &Place, whose: &[u8]) -> io::Result<()> {
+        files::own(&self.dir, place, whose)
     }
 
     /// Removes what there is of `owner`.

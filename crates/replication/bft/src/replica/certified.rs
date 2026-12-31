@@ -1300,6 +1300,16 @@ impl Certified {
         mails.is_ok_and(|mails| !mails.is_empty())
     }
 
+    /// Whether it says the shard holds any of what `window` asks for at its
+    /// newest version, before anything checked its certificate.
+    #[must_use]
+    pub fn claims_any(&self, window: &Window) -> bool {
+        let root = self.certificate.applied().root();
+        let at = self.proof.state(root).map(|summary| summary.version);
+        let held = at.and_then(|at| self.proof.keys(root, at, window));
+        matches!(held, Ok(Keys::Read(held)) if !held.is_empty())
+    }
+
     /// Writes the proof, then the certificate.
     ///
     /// # Errors

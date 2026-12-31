@@ -10,6 +10,7 @@ use super::{
     registered_committee, unchanged,
 };
 use crate::ledger::split_ledger;
+use crate::tenants::{free_door, hosting, lodge};
 use crate::{ANSWER_TIMEOUT, Console, ask_for, key_of, once};
 
 /// Those who use the app.
@@ -419,5 +420,76 @@ fn a_committee_stops_a_version_that_fails_people() {
     assert_eq!(of_it.len(), 2, "{errors}");
     let in_shadow = |line: &&str| line.contains(" failed in the shadow ");
     assert_eq!(of_it.into_iter().filter(in_shadow).count(), 1, "{errors}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
+//# its shard has it go on or back by itself, as in a shard of its own.
+#[test]
+fn a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard() {
+    let [node, ann, folder] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let web = free_door();
+    let lines = ("steward OWN", "1000 1000");
+    let more = ["--http", web.as_str()];
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let apps = |words: &[&str]| {
+        let given = charters.iter().flat_map(|charter| ["--charter", charter]);
+        let joins = ["--dir", ann.path().to_str().unwrap()];
+        let args = joins.into_iter().chain(given).chain(["--space", "shop"]);
+        let args = args.chain(words.iter().copied());
+        once("apps", &args.collect::<Vec<_>>())
+    };
+    let done = |words: &[&str]| {
+        let (is_done, said) = apps(words);
+        assert!(is_done, "{said}");
+    };
+    let steers = |words: &[&str]| apps(&[&["rollout", "site"], words].concat());
+    let before = unchanged(node.path());
+    let (old, new) = (edition_of(&before), edition_of(WEB_GUEST));
+    done(&["install", "site", &before]);
+    done(&["try", "site", WEB_GUEST]);
+    let version = new.to_string();
+    let greeted = || {
+        let greets = |one: &usize| is_greeted_in("shop", &web, *one);
+        (0..PEOPLE).filter(greets).count()
+    };
+    let (_, half) = steers(&["begin", &version, "50% 1h"]);
+    let half_of_them = format!("ok: 50% of the people get version {new} of site, the others {old}");
+    assert!(half.starts_with(&half_of_them), "{half}");
+    let some = greeted();
+    assert!((4..=20).contains(&some), "{some}");
+    assert_eq!(steers(&["abort"]), (true, everybody(old)));
+    let (_, again) = steers(&["begin", &version, "50% 1s"]);
+    assert!(again.starts_with(&half_of_them), "{again}");
+    let is_through = console.rounds_until("beat", |_| steers(&[]).1 == everybody(new));
+    assert!(is_through, "{:?}", steers(&[]));
+    let is_greeting = console.rounds_until("beat", |_| greeted() == PEOPLE);
+    assert!(is_greeting, "{} of them", greeted());
+
+    let broken = folder.path().join("broken");
+    patched(b"/add", b"/big", &broken);
+    let broken = broken.to_str().unwrap();
+    done(&["try", "site", broken]);
+    let failing = edition_of(broken).to_string();
+    done(&["rollout", "site", "begin", &failing, "50% 1h"]);
+    let is_stopped = console.rounds_until("beat", |_| {
+        let _some = greeted();
+        steers(&[]).1 == everybody(new)
+    });
+    assert!(is_stopped, "{:?}", steers(&[]));
+    assert_eq!(greeted(), PEOPLE);
+    let errors = ask_for(&mut console, "errors shop site", 5, "s91 version ");
+    let failed = format!("s91 version {failing} failed ");
+    assert!(errors.contains(&failed), "{errors}");
+    let (_, history) = apps(&["history", "site"]);
+    let did: Vec<_> = history
+        .lines()
+        .filter_map(|line| line.split(' ').nth(1))
+        .collect();
+    let new_again = ["stopped", "50%", "tried", "100%", "50%"];
+    let at_first = ["stopped", "50%", "tried", "live"];
+    assert_eq!(did, [&new_again[..], &at_first].concat(), "{history}");
     assert!(console.quit().is_empty(), "nothing more");
 }
