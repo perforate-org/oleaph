@@ -15,8 +15,8 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults};
 use oleaph_storage::{
-    Access, Allowance, AppName, Body, Calling, Deadline, Editions, Interpret, Interpreted,
-    Language, Library, Lifetime, Shown, TxnId, WriteBatch, interpret_with,
+    Abort, Access, Allowance, AppName, Body, Calling, Deadline, Editions, Failure, Interpret,
+    Interpreted, Language, Library, Lifetime, Quota, Shown, TxnId, WriteBatch, interpret_with,
 };
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -137,6 +137,8 @@ impl Shards for World {
 enum Ask {
     /// What a key holds.
     Value(&'static str),
+    /// The same, asked for with room for a value of one byte alone.
+    Short(&'static str),
     /// The same, which takes a second.
     Slowly(&'static str),
     /// How often it was asked, which is good for two seconds.
@@ -180,6 +182,17 @@ impl Source<Arc<World>> for Arc<Asked> {
         };
         Ok(match ask {
             Ask::Value(key) => Found::new(value(key).await?),
+            Ask::Short(key) => {
+                let quota = Quota::of(Quota::weigh(1));
+                let latest = Call::Latest(vec![(*key).into()], quota);
+                let said = shards.call(ShardId::FIRST, latest).await;
+                let said = said.ok_or_else(Unfound::new)?;
+                Found::new(if let Reply::Values(_, values) = said {
+                    format!("{values:?}")
+                } else {
+                    format!("{said:?}")
+                })
+            }
             Ask::Slowly(key) => {
                 shards.pause(secs(1)).await;
                 Found::new(value(key).await?)
@@ -305,6 +318,23 @@ impl Follower {
     fn answer(&self, name: &'static str) -> Option<&str> {
         self.session.answer(&name).map(String::as_str)
     }
+}
+
+#[test]
+fn a_value_too_long_for_whoever_asks_is_refused_with_its_size() {
+    follower(Hearing::Listens, async |follower| {
+        follower.session.follow("a", Ask::Short("a"));
+        assert_eq!(follower.changed().await, ["a"]);
+        assert_eq!(follower.answer("a"), Some("[None]"));
+        follower.world.put("a", "1").await;
+        assert_eq!(follower.changed().await, ["a"]);
+        assert_eq!(follower.answer("a"), Some("[Some([49])]"));
+        follower.world.put("a", "12").await;
+        assert_eq!(follower.changed().await, ["a"]);
+        let size = Failure::TooMuch(Quota::weigh(2));
+        let refused = Reply::Refused(Abort::Failed(size));
+        assert_eq!(follower.answer("a"), Some(&*format!("{refused:?}")));
+    });
 }
 
 //= docs/live.md#what-it-promises

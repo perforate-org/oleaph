@@ -11,8 +11,8 @@ use oleaph_meta::Assurance;
 use oleaph_meta::keepers::Layouts;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Allowance, AppName, Command, Deadline, Editions, Pauses, Searchable, Settling, TxnId,
-    Version,
+    Abort, Allowance, AppName, Command, Deadline, Editions, Pauses, Quota, Searchable, Settling,
+    TxnId, Version,
 };
 use oleaph_watches::Placed;
 use parking_lot::Mutex;
@@ -137,24 +137,23 @@ impl<'ears, S: Shards> Listening<'ears, S> {
     }
 
     /// The values of `keys` on `shard`, as [`Call::Latest`] asks for them.
-    async fn latest(&self, shard: ShardId, keys: Vec<Vec<u8>>) -> Option<Reply> {
+    async fn latest(&self, shard: ShardId, keys: Vec<Vec<u8>>, quota: Quota) -> Option<Reply> {
         let looks = keys.into_iter().map(Look::Value).collect();
         let sights = match self.look(shard, looks).await? {
             Ok(sights) => sights,
             Err(reply) => return Some(reply),
         };
-        let values = sights.into_iter().map(|sight| {
-            if let Sight::Value(value) = sight {
-                Some(value)
-            } else {
-                None
-            }
-        });
-        let values = values.collect::<Option<Vec<_>>>();
-        Some(values.map_or_else(
-            || Reply::Failed("a value for each key".to_owned()),
-            |values| Reply::Values(Version::ZERO, values),
-        ))
+        let mut values = quota.gather();
+        for sight in sights {
+            let Sight::Value(value) = sight else {
+                return Some(Reply::Failed("a value for each key".to_owned()));
+            };
+            values.add(value.as_ref().map_or(0, Vec::len), || value);
+        }
+        Some(match values.all() {
+            Ok(values) => Reply::Values(Version::ZERO, values),
+            Err(failure) => Reply::Refused(Abort::Failed(failure)),
+        })
     }
 
     /// What `read` finds on `shard`, as [`Call::LatestGraph`] asks for it.
@@ -190,8 +189,8 @@ impl<S: Shards> Shards for Listening<'_, S> {
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
         if let Call::AsOf(asked) = call {
             self.read(shard, Read::Looks(asked)).await
-        } else if let Call::Latest(keys) = call {
-            self.latest(shard, keys).await
+        } else if let Call::Latest(keys, quota) = call {
+            self.latest(shard, keys, quota).await
         } else if let Call::LatestGraph(read) = call {
             self.latest_graph(shard, read).await
         } else if let Call::Propose(Command::Call(call)) = call {
