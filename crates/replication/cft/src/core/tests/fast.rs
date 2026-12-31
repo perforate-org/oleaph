@@ -1,7 +1,7 @@
 //! Scenarios of the fast path (CURP): witnesses, the leader's append, and
 //! what a new leader takes back. `specs/curp/curp.qnt` models them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use oleaph_consensus::NodeId;
 
@@ -679,10 +679,7 @@ fn a_leader_names_no_witness_that_lacks_all_of_its_log() {
 #[test]
 fn a_leader_names_no_learner_as_a_witness() {
     let mut cluster = committed_at_1000();
-    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
-    let (voters, learners) = ([1, 2].map(node).into(), [node(3)].into());
-    let (_, step) = core.change(voters, learners).unwrap();
-    cluster.carry(node(1), step);
+    begin_change(&mut cluster, &[1, 2], &[3]);
     for _ in 0..4 {
         deliver(&mut cluster);
         for id in 1..=3 {
@@ -697,13 +694,18 @@ fn a_leader_names_no_learner_as_a_witness() {
     assert_eq!(witnesses.needed(), 1);
 }
 
+/// Has n1 append a change of the members to `voters` and `learners`.
+fn begin_change(cluster: &mut Cluster, voters: &[u64], learners: &[u64]) {
+    let [voters, learners] = [voters, learners].map(|ids| ids.iter().copied().map(node).collect());
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let (_, step) = core.change(voters, learners).unwrap();
+    cluster.carry(node(1), step);
+}
+
 /// Has n1 change the voters to `voters`, which it and n2 commit. What n1 and
 /// n3 send each other is lost.
 fn change(cluster: &mut Cluster, voters: &[u64]) {
-    let voters: BTreeSet<NodeId> = voters.iter().copied().map(node).collect();
-    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
-    let (_, step) = core.change(voters, BTreeSet::new()).unwrap();
-    cluster.carry(node(1), step);
+    begin_change(cluster, voters, &[]);
     for _ in 0..4 {
         cluster
             .flight
@@ -747,10 +749,7 @@ fn a_leader_names_each_witness_in_the_incarnation_it_heard_from() {
 #[test]
 fn a_leader_names_no_witnesses_while_its_members_change_or_before_an_entry_of_its_own_commits() {
     let mut cluster = committed_at_1000();
-    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
-    let voters = [1, 2].map(node).into();
-    let (_, step) = core.change(voters, BTreeSet::new()).unwrap();
-    cluster.carry(node(1), step);
+    begin_change(&mut cluster, &[1, 2], &[]);
     assert_eq!(
         cluster.replicas[&node(1)].core.witnesses(),
         None,
@@ -779,10 +778,7 @@ fn a_witness_that_joins_again_does_not_count_in_an_earlier_incarnation() {
 #[test]
 fn a_leader_names_no_witnesses_until_it_leaves_the_old_voters_behind() {
     let mut cluster = committed_at_1000();
-    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
-    let voters = [1, 2].map(node).into();
-    let (_, step) = core.change(voters, BTreeSet::new()).unwrap();
-    cluster.carry(node(1), step);
+    begin_change(&mut cluster, &[1, 2], &[]);
     deliver(&mut cluster);
     for id in [1, 2] {
         cluster.sync(node(id));
