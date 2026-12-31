@@ -53,7 +53,17 @@ impl Shard {
     }
 
     /// The status and body that `method` on `target` answers at `moment`.
-    fn at(&mut self, moment: u64, (method, target, body): (Method, &str, &str)) -> (u16, String) {
+    fn at(&mut self, moment: u64, asked: (Method, &str, &str)) -> (u16, String) {
+        let (status, said, _) = self.burning(moment, asked);
+        (status, said)
+    }
+
+    /// The same, and the fuel that the call burns.
+    fn burning(
+        &mut self,
+        moment: u64,
+        (method, target, body): (Method, &str, &str),
+    ) -> (u16, String, u64) {
         self.version = self.version.saturating_add(1);
         let incoming = Incoming::new(method, target, Vec::new(), body.as_bytes().to_vec());
         let outcome = self
@@ -66,13 +76,14 @@ impl Shard {
             .unwrap_or_else(|never| match never {});
         let Outcome::Called {
             reply: Interpreted::Replied(reply),
+            burned,
             ..
         } = outcome
         else {
             panic!("{target}: no response: {outcome:?}");
         };
         let (status, _, said) = Response::try_from(reply.as_slice()).unwrap().into_parts();
-        (status, String::from_utf8(said).unwrap())
+        (status, String::from_utf8(said).unwrap(), burned)
     }
 
     fn get(&mut self, target: &str) -> (u16, String) {
@@ -121,6 +132,25 @@ fn a_post_writes_the_apps_area_and_a_get_reads_it() {
 }
 
 #[test]
+fn each_type_keeps_what_a_call_gives_it() {
+    let mut shard = Shard::of("app");
+    let first = answers(200, "2 true 1 0 b");
+    assert_eq!(shard.post("/kept/k?word=b", ""), first);
+    let again = answers(200, "1 false 2 2 b!");
+    assert_eq!(shard.post("/kept/k?word=b", ""), again);
+    assert_eq!(
+        shard.post("/kept/k?word=a", ""),
+        answers(200, "0 true 3 4 b")
+    );
+    let refused = answers(429, "too many\n");
+    assert_eq!(shard.post("/kept/k?word=c", ""), refused);
+    let kept = r#"[a b] a a 0 [2b 3b? 4a 5a?] 3 "b\x00\x00\x00\x00\x00\x00\x00b" [b2 a1]"#;
+    assert_eq!(shard.get("/kept/k"), answers(200, kept));
+    let (_, later) = shard.at(61_000, (Method::Get, "/kept/k", ""));
+    assert!(later.starts_with("[a b] a  3 ["), "a minute on: {later}");
+}
+
+#[test]
 fn a_call_that_fails_writes_nothing() {
     let mut shard = Shard::of("app");
     let failed = answers(500, "Internal Server Error\n");
@@ -140,6 +170,47 @@ fn chance_and_time_are_the_calls() {
     assert_eq!(replica.get("/chance"), first, "every replica draws alike");
     let slept = shard.at(1_798_000_000_000, (Method::Get, "/sleep", ""));
     assert_eq!(slept, answers(200, "1798000000000 true"));
+}
+
+/// What a member of a BFT space has to come to as every other does, whatever its
+/// processor: one that burned more fuel, say, would hold another state than they.
+///
+/// Leaves it in `go-answers.txt` of Cargo's directory for tests, for CI to
+/// compare with that of another processor.
+#[test]
+fn every_run_answers_alike_and_burns_as_much() {
+    let run = || {
+        let mut said = String::new();
+        for (name, asked) in [
+            (
+                "app",
+                &[
+                    (Method::Get, "/chance", ""),
+                    (Method::Get, "/work", ""),
+                    (Method::Post, "/rooms/a", r#"{"by":"ann","text":"<hi>"}"#),
+                    (Method::Get, "/rooms/a?page", ""),
+                    (Method::Post, "/kept/k?word=a", ""),
+                    (Method::Post, "/kept/k?word=b", ""),
+                    (Method::Get, "/kept/k", ""),
+                    (Method::Post, "/panic", ""),
+                ][..],
+            ),
+            ("chi", &[(Method::Get, "/users/42", "")]),
+            ("echo", &[(Method::Get, "/users/42", "")]),
+            ("gin", &[(Method::Get, "/users/42", "")]),
+        ] {
+            let mut shard = Shard::of(name);
+            for (moment, &call) in (1_000..).zip(asked) {
+                let (status, body, burned) = shard.burning(moment, call);
+                said.push_str(&format!("{name} {} {status} {burned} {body}\n", call.1));
+            }
+        }
+        said
+    };
+    let first = run();
+    assert_eq!(first, run());
+    let kept = concat!(env!("CARGO_TARGET_TMPDIR"), "/go-answers.txt");
+    std::fs::write(kept, first).unwrap();
 }
 
 #[test]

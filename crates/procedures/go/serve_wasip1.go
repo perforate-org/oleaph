@@ -8,6 +8,8 @@ import (
 	"go.bytecodealliance.org/wasi/wasihttp"
 
 	_ "github.com/perforate-org/oleaph-go/internal/base"
+	"github.com/perforate-org/oleaph-go/internal/calls"
+	"github.com/perforate-org/oleaph-go/internal/host"
 )
 
 var served http.Handler
@@ -26,7 +28,8 @@ func init() {
 	debug.SetMemoryLimit(mostMemory)
 	wasihttp.HandleFunc(func(w http.ResponseWriter, r *http.Request) {
 		reseed()
-		answerOf(served, r).to(w)
+		host.Begin()
+		calls.Of(served, r).To(w)
 	})
 }
 
@@ -42,7 +45,7 @@ func appMain()
 //
 //go:wasmexport oleaph_init
 func oleaphInit() {
-	imported = &imports
+	host.Keep()
 	appMain()
 	if served == nil {
 		panic("oleaph: main ended without a call of oleaph.Serve")

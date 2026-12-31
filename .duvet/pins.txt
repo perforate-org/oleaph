@@ -487,7 +487,7 @@ c2e8eb2a7fbf163b crates/node/tests/console/archive.rs a_node_archives_a_bft_shar
 6cb64eea16353df2 crates/node/tests/console/archive.rs a_node_tells_how_its_archiving_goes
 797ceae3b38189cc crates/node/tests/console/archive.rs a_sealed_archive_restores_with_its_key_alone_even_once_lost
 d6d3fadbd15a091f crates/node/tests/console/archive.rs an_archive_restores_as_a_new_cluster_as_of_a_moment
-2d10d463a3d03864 crates/node/tests/console/archive.rs every_member_of_a_committee_goes_back_to_the_same_state
+5e74c61447b0b8ca crates/node/tests/console/archive.rs every_member_of_a_committee_goes_back_to_the_same_state
 ed188e5718a21c83 crates/node/tests/console/browser.rs a_console_opens_while_no_shard_has_a_leader
 8ce8440cb33ea8cd crates/node/tests/console/browser.rs an_operator_links_a_repository_and_sees_what_it_deploys
 0bbbe8bd789aed8b crates/node/tests/console/browser.rs an_operator_s_browser_reads_what_apps_logged
@@ -539,6 +539,10 @@ f850bbb19174d507 crates/procedures/cohort/src/failing.rs each_is_counted_once_an
 bbfc41a51d568074 crates/procedures/deploy/src/tests.rs no_link_is_followed
 efcc0270cc9e9df4 crates/procedures/deploy/src/tests.rs the_files_of_a_version_stay_while_it_is_kept_and_a_day_more
 06b82d16f308aa01 crates/procedures/deploy/src/tests.rs the_next_version_is_told_by_what_changed
+a9e323b036f7ea65 crates/procedures/go/kept_test.go TestRecordsLieAsInEveryLanguage
+2ff09c3786f29446 crates/procedures/go/kept_test.go TestTakesLieAsInEveryLanguage
+c9e561b7aebbfd2a crates/procedures/go/scope_test.go TestAScopeLiesAsInEveryLanguage
+a9e03b71147b529f crates/procedures/go/scope_test.go TestMapsAreLaidOutAsInEveryLanguage
 9a029bd485ba5e46 crates/procedures/guest/src/kept/limit/tests.rs a_take_is_let_through_again_once_it_is_old_enough
 fdb0c22f6b68d7b1 crates/procedures/guest/src/kept/limit/tests.rs no_stretch_of_time_has_more
 45e2316b8d43e7b4 crates/procedures/guest/src/kept/limit/tests.rs takes_lie_as_the_js_sdk_lays_them_out

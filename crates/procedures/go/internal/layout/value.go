@@ -1,4 +1,4 @@
-package oleaph
+package layout
 
 import (
 	"bytes"
@@ -10,18 +10,18 @@ import (
 	"unicode/utf8"
 )
 
-// A valueLayout lays out a type of value: text and bytes as they are, integers in decimal, a bool as 1
+// Value lays out a type of value: text and bytes as they are, integers in decimal, a bool as 1
 // or 0, as every other language's SDK does, and anything else as JSON.
-type valueLayout interface {
-	put(v reflect.Value) ([]byte, error)
-	take(from []byte, v reflect.Value) error
+type Value interface {
+	Put(v reflect.Value) ([]byte, error)
+	Take(from []byte, v reflect.Value) error
 }
 
 var errMalformed = errors.New("it holds something else")
 
-// layoutOfValue is the layout of values of type t. It panics if t cannot be a value, which, as maps
+// ValueOf is the layout of values of type t. It panics if t cannot be a value, which, as maps
 // are declared in variables, fails the build.
-func layoutOfValue(t reflect.Type) valueLayout {
+func ValueOf(t reflect.Type) Value {
 	switch t.Kind() {
 	case reflect.String:
 		return textValue{}
@@ -43,14 +43,11 @@ func layoutOfValue(t reflect.Type) valueLayout {
 
 type textValue struct{}
 
-func (textValue) put(v reflect.Value) ([]byte, error) {
-	if !utf8.ValidString(v.String()) {
-		return nil, errors.New("the string is not UTF-8: keep it as a []byte")
-	}
-	return []byte(v.String()), nil
+func (textValue) Put(v reflect.Value) ([]byte, error) {
+	return []byte(v.String()), Text(v.String())
 }
 
-func (textValue) take(from []byte, v reflect.Value) error {
+func (textValue) Take(from []byte, v reflect.Value) error {
 	if !utf8.Valid(from) {
 		return errMalformed
 	}
@@ -60,14 +57,14 @@ func (textValue) take(from []byte, v reflect.Value) error {
 
 type boolValue struct{}
 
-func (boolValue) put(v reflect.Value) ([]byte, error) {
+func (boolValue) Put(v reflect.Value) ([]byte, error) {
 	if v.Bool() {
 		return []byte("1"), nil
 	}
 	return []byte("0"), nil
 }
 
-func (boolValue) take(from []byte, v reflect.Value) error {
+func (boolValue) Take(from []byte, v reflect.Value) error {
 	if len(from) != 1 || from[0] != '0' && from[0] != '1' {
 		return errMalformed
 	}
@@ -77,9 +74,9 @@ func (boolValue) take(from []byte, v reflect.Value) error {
 
 type intValue struct{}
 
-func (intValue) put(v reflect.Value) ([]byte, error) { return strconv.AppendInt(nil, v.Int(), 10), nil }
+func (intValue) Put(v reflect.Value) ([]byte, error) { return strconv.AppendInt(nil, v.Int(), 10), nil }
 
-func (intValue) take(from []byte, v reflect.Value) error {
+func (intValue) Take(from []byte, v reflect.Value) error {
 	n, err := strconv.ParseInt(string(from), 10, v.Type().Bits())
 	if err != nil || !bytes.Equal(strconv.AppendInt(nil, n, 10), from) {
 		return errMalformed
@@ -90,11 +87,11 @@ func (intValue) take(from []byte, v reflect.Value) error {
 
 type uintValue struct{}
 
-func (uintValue) put(v reflect.Value) ([]byte, error) {
+func (uintValue) Put(v reflect.Value) ([]byte, error) {
 	return strconv.AppendUint(nil, v.Uint(), 10), nil
 }
 
-func (uintValue) take(from []byte, v reflect.Value) error {
+func (uintValue) Take(from []byte, v reflect.Value) error {
 	n, err := strconv.ParseUint(string(from), 10, v.Type().Bits())
 	if err != nil || !bytes.Equal(strconv.AppendUint(nil, n, 10), from) {
 		return errMalformed
@@ -112,14 +109,14 @@ const (
 
 type bytesValue struct{}
 
-func (bytesValue) put(v reflect.Value) ([]byte, error) {
+func (bytesValue) Put(v reflect.Value) ([]byte, error) {
 	if held := v.Bytes(); len(held) > 0 && held[0] == marked {
 		return append([]byte{marked, firstFormat}, held...), nil
 	}
 	return v.Bytes(), nil
 }
 
-func (bytesValue) take(from []byte, v reflect.Value) error {
+func (bytesValue) Take(from []byte, v reflect.Value) error {
 	if len(from) > 0 && from[0] == marked {
 		if len(from) < 2 || from[1] != firstFormat {
 			return errors.New("it is in a later format")
@@ -130,10 +127,32 @@ func (bytesValue) take(from []byte, v reflect.Value) error {
 	return nil
 }
 
+// Empty is the layout of a value that is only there: nothing is kept of it.
+type Empty struct{}
+
+// Put keeps nothing.
+func (Empty) Put(reflect.Value) ([]byte, error) { return nil, nil }
+
+// Take refuses all but nothing.
+func (Empty) Take(from []byte, _ reflect.Value) error {
+	if len(from) > 0 {
+		return errMalformed
+	}
+	return nil
+}
+
 type jsonValue struct{}
 
-func (jsonValue) put(v reflect.Value) ([]byte, error) { return jsonv2.Marshal(v.Interface()) }
+func (jsonValue) Put(v reflect.Value) ([]byte, error) { return jsonv2.Marshal(v.Interface()) }
 
-func (jsonValue) take(from []byte, v reflect.Value) error {
+func (jsonValue) Take(from []byte, v reflect.Value) error {
 	return jsonv2.Unmarshal(from, v.Addr().Interface())
+}
+
+// Text says what is wrong with s as text, which is UTF-8 in every language.
+func Text(s string) error {
+	if !utf8.ValidString(s) {
+		return errors.New("the string is not UTF-8: keep it as a []byte")
+	}
+	return nil
 }

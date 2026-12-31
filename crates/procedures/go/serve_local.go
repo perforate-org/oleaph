@@ -7,12 +7,9 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"sync"
+
+	"github.com/perforate-org/oleaph-go/internal/calls"
 )
-
-var here = &memory{}
-
-var host database = here
 
 // Serve has handler answer the app's requests. Call it last in main.
 //
@@ -21,24 +18,5 @@ var host database = here
 func Serve(handler http.Handler) {
 	at := "localhost:" + cmp.Or(os.Getenv("PORT"), "3000")
 	log.Printf("http://%s, from a database in memory", at)
-	log.Fatal(http.ListenAndServe(at, local(handler)))
-}
-
-// local has handler answer as it does in a space: one call at a time, all of its writes or none.
-func local(handler http.Handler) http.Handler {
-	var one sync.Mutex
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		one.Lock()
-		defer one.Unlock()
-		if r.Method == http.MethodGet || r.Method == http.MethodHead {
-			here.begin(reads)
-		} else {
-			here.begin(writes)
-		}
-		answered := answerOf(handler, r)
-		if answered.failed() {
-			here.undo()
-		}
-		answered.to(w)
-	})
+	log.Fatal(http.ListenAndServe(at, calls.Local(handler)))
 }
