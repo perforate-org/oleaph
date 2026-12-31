@@ -38,6 +38,7 @@ It is not published yet. Until then, build it once and point your module at it:
 crates/procedures/go/build.sh          # needs Rust with the target wasm32-wasip1, and Go
 go mod edit -replace github.com/perforate-org/oleaph-go=<oleaph>/crates/procedures/go
 go get -tool github.com/perforate-org/oleaph-go/cmd/oleaph-go
+go mod tidy
 ```
 
 ## Data
