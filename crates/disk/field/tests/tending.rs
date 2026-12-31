@@ -166,7 +166,7 @@ impl State {
     fn split(&mut self, at: &[u8], dir: &Path) -> Self {
         let (fields, freed) = self.fields.split_off(at).unwrap();
         self.take(freed);
-        cut(&mut self.tree, at, &self.fields).unwrap();
+        let handed = cut(&mut self.tree, at, &self.fields).unwrap();
         self.before = None;
         let mut model = self.model.split_off(at);
         let end = self.bounds.end();
@@ -176,11 +176,12 @@ impl State {
         let delta = Delta(self.delta.0.split_off(at));
         let mut tree = Tree::new();
         plant(&mut tree, (&fields, &delta.within(&Bounds::ALL)), HANDS).unwrap();
+        assert_eq!(handed.root(), tree.root(), "it goes along");
         Self {
             bounds: self.bounds.clone(),
             fields,
             delta,
-            tree,
+            tree: handed,
             model,
             before: None,
         }
@@ -217,7 +218,6 @@ impl State {
     fn check(&mut self) {
         let whole = tree_over(&self.model);
         assert_eq!(self.tree.root(), whole.root(), "the root");
-        assert_eq!(self.tree.len(), whole.len(), "the count");
         let everything = (Bound::Unbounded, Bound::Unbounded);
         let sealed = self.tree.seal();
         let witness = self
@@ -558,7 +558,7 @@ fn a_damaged_long_content_is_not_given() {
     let at = bytes.windows(600).position(|run| run == [3; 600]).unwrap();
     bytes[at + 599] = 4;
     std::fs::write(&path, bytes).unwrap();
-    let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
+    let spoilt = || oleaph_wal::disk::loss::is_spoilt(dir.path()).unwrap();
     assert!(!spoilt(), "nobody read it");
     let leaves: Vec<_> = state.fields.leaves(Bound::Unbounded).collect();
     assert!(

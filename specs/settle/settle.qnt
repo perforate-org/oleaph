@@ -16,6 +16,9 @@
 /// - A member keeps the state it goes by, the settled one, and all blocks
 ///   after it, until it holds a quorum's word for a later one.
 /// - Of the later ones it keeps the newest alone, to start again from.
+/// - It goes on while a state is written, and may come to the next heights that
+///   a state is kept at meanwhile. Those are written in turn: the newest it has
+///   may be of some heights before the one it is at.
 /// - One that takes a state may need longer for it than the others for the
 ///   next: they keep that one too while it does. It goes on from there as
 ///   whoever is that far does, with another state if need be. Nothing here
@@ -26,6 +29,11 @@
 /// - A member takes in blocks only while a quorum of its committee says that
 ///   it has not gone on (`specs/tenure`, `guarded`). Those of the committee
 ///   that have yet to come to the epoch cannot say so, and come first.
+/// - A shard that a split made starts from memory, and is written behind. Until
+///   that is done, only a state of before the split, with the blocks since,
+///   makes it again: a member has no later state on disk before the new shard.
+///   One that takes a state of after the split from the others learns of the
+///   new shard from the registry, and takes a state of that one too.
 /// - A member shows how each epoch it went past ended, to one that is any
 ///   number of epochs behind.
 ///
@@ -47,6 +55,8 @@ module settling {
   const Committees: List[Set[int]]
   /// The height each epoch but the last ends at.
   const Ends: List[int]
+  /// The height that splits the shard: past `MaxHeight` for none.
+  const Split: int
   /// The members that lie.
   const Corrupt: Set[int]
   /// The last height decided: a bound for the checker.
@@ -62,8 +72,9 @@ module settling {
 
   /// What an honest member holds: the epoch it is in, the height it applied,
   /// the newest state it has whole, and the one it settled on: it has that
-  /// state too, and every block of its epoch after it.
-  type Member = { epoch: int, applied: int, newest: int, settled: int }
+  /// state too, and every block of its epoch after it. `born` is whether it needs
+  /// to make the new shard no more: it is on its disk, or others hand it over.
+  type Member = { epoch: int, applied: int, newest: int, settled: int, born: bool }
 
   /// A member's word, given in `epoch`, for the state at `height`.
   type Word = { epoch: int, node: int, height: int }
@@ -166,10 +177,12 @@ module settling {
   /// `n` takes the state `giver` settled on, and settles on it.
   action take(giver: int, n: int): bool =
     val held = members.get(giver)
+    val own = members.get(n)
     all {
       hands(giver, n),
       becomes(n, {
-        epoch: held.epoch, applied: held.settled, newest: held.settled, settled: held.settled
+        epoch: held.epoch, applied: held.settled, newest: held.settled, settled: held.settled,
+        born: own.born or held.settled >= Split
       }),
     }
 
@@ -185,7 +198,10 @@ module settling {
       own.applied < height,
       led(own.epoch, epoch),
       shown(epoch, height),
-      becomes(n, { epoch: epoch, applied: height, newest: height, settled: height }),
+      becomes(n, {
+        epoch: epoch, applied: height, newest: height, settled: height,
+        born: own.born or height >= Split
+      }),
     }
 
   /// `n` says in a block that it applied the height it is at: not once its
@@ -201,13 +217,28 @@ module settling {
       closings' = closings,
     }
 
-  /// `n` writes the state it is at whole to its disk.
-  action keep(n: int): bool =
+  /// `n` writes the new shard to its disk.
+  action bear(n: int): bool =
     val member = members.get(n)
     all {
-      member.newest < member.applied,
-      becomes(n, { ...member, newest: member.applied }),
+      member.applied >= Split,
+      not(member.born),
+      becomes(n, { ...member, born: true }),
     }
+
+  /// `n` has the state at `height` whole on its disk, where it was or still
+  /// is: it may have come further while that was written.
+  action keep(n: int, height: int): bool =
+    val member = members.get(n)
+    all {
+      member.newest < height,
+      height <= member.applied,
+      height < Split or member.born,
+      becomes(n, { ...member, newest: height }),
+    }
+
+  /// `n` has the state it is at whole on its disk.
+  action keepOwn(n: int): bool = keep(n, members.get(n).applied)
 
   /// `n` settles on its newest state, and lets go of what came before.
   action settle(n: int): bool =
@@ -248,7 +279,7 @@ module settling {
   /// Everyone knows the shard's charter, and starts from there.
   action init: bool = all {
     top' = 0,
-    members' = Honest.mapBy(_ => { epoch: 0, applied: 0, newest: 0, settled: 0 }),
+    members' = Honest.mapBy(_ => { epoch: 0, applied: 0, newest: 0, settled: 0, born: false }),
     words' = Set(),
     closings' = Set(),
   }
@@ -257,7 +288,13 @@ module settling {
     { nondet who = Honest.powerset().oneOf() decide(who) },
     {
       nondet n = Honest.oneOf()
-      any { catchUp(n), speak(n), keep(n), settle(n), close(n), enter(n) }
+      any {
+        catchUp(n), speak(n), bear(n), settle(n), close(n), enter(n),
+        {
+          nondet height = 1.to(MaxHeight).oneOf()
+          keep(n, height)
+        },
+      }
     },
     {
       nondet giver = Honest.oneOf()
@@ -284,7 +321,7 @@ module settling {
       nondet n = Honest.filter(n =>
         ends(members.get(n).epoch, members.get(n).applied)
       ).oneOf()
-      any { keep(n), close(n), enter(n) }
+      any { bear(n), keepOwn(n), close(n), enter(n) }
     },
     {
       nondet giver = Honest.oneOf()
@@ -318,7 +355,14 @@ module settling {
     member.settled > 0 implies shown(member.epoch, member.settled) and led(0, member.epoch)
   )
 
-  val safety: bool = helped and provable
+  /// Whoever stops at any moment goes on from its newest state and the blocks it
+  /// has after that: it splits the shard again, or has the new one on disk.
+  val handedOn: bool = Honest.forall(n =>
+    val member = members.get(n)
+    member.newest >= Split implies member.born
+  )
+
+  val safety: bool = helped and provable and handedOn
 
   // Witnesses: states the simulations should reach.
   /// Someone is two epochs behind another.
@@ -339,7 +383,8 @@ module n4c1 {
     Committees = [Set(1, 2, 3, 4), Set(1, 2, 4, 5), Set(1, 4, 5, 6)],
     Ends = [2, 4],
     Corrupt = Set(4),
-    MaxHeight = 6
+    MaxHeight = 6,
+    Split = 7
   ).*
 
   action both(a: int, b: int): bool = decide(Set(a, b))
@@ -348,14 +393,14 @@ module n4c1 {
   /// others hold on to what it needs.
   run laggingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1)).then(keep(2))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1)).then(keepOwn(2))
       .expect(safety and not(shown(0, 1)))
       .then(settle(1).fail())
 
   /// Nor do they go on to the next epoch without it.
   run waitingTest =
     init
-      .then(both(1, 2)).then(both(1, 2)).then(keep(1)).then(keep(2))
+      .then(both(1, 2)).then(both(1, 2)).then(keepOwn(1)).then(keepOwn(2))
       .then(close(1)).then(close(2))
       .expect(safety)
       .then(enter(1).fail())
@@ -363,7 +408,7 @@ module n4c1 {
   /// Once it caught up, they settle.
   run settlingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .then(catchUp(3)).then(speak(3))
       .then(settle(1))
       .expect(safety and members.get(1).settled == 1 and hands(1, 5) and not(sends(1, 5)))
@@ -374,9 +419,9 @@ module n4c1 {
   /// that, and is helped from there.
   run lendingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .then(catchUp(3)).then(speak(3)).then(settle(1))
-      .then(both(1, 2)).then(catchUp(3)).then(keep(1)).then(keep(2)).then(keep(3))
+      .then(both(1, 2)).then(catchUp(3)).then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3)).then(enter(1))
       .expect(safety and members.get(1).settled == 2)
       .then(takeLent(1, 5, 0, 1))
@@ -388,7 +433,7 @@ module n4c1 {
   run ended =
     init
       .then(both(1, 2)).then(both(1, 2)).then(catchUp(3)).then(catchUp(3))
-      .then(keep(1)).then(keep(2)).then(keep(3))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3))
       .then(enter(1)).then(enter(2)).then(enter(3))
 
@@ -397,7 +442,7 @@ module n4c1 {
   run newcomerTest =
     ended
       .expect(safety and hands(1, 5) and not(sends(3, 5)))
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .expect(safety and not(shown(1, 3)))
       .then(take(1, 5))
       .expect(safety and members.get(5).epoch == 1)
@@ -408,7 +453,7 @@ module n4c1 {
   run farTest =
     ended
       .then(both(1, 2)).then(both(1, 2)).then(take(1, 5)).then(catchUp(5)).then(catchUp(5))
-      .then(keep(1)).then(keep(2)).then(keep(5))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(5))
       .then(close(1)).then(close(2)).then(close(5))
       .then(enter(1)).then(enter(2)).then(enter(5))
       .expect(safety and members.get(6).epoch == 0 and hands(1, 6))
@@ -425,17 +470,58 @@ module n4c0 {
     Committees = [Set(1, 2, 3, 4), Set(5, 6, 7, 8)],
     Ends = [1],
     Corrupt = Set(4, 8),
-    MaxHeight = 3
+    MaxHeight = 3,
+    Split = 4
   ).*
 
   /// The members that left hand the state over.
   run replacedTest =
     init
       .then(decide(Set(1, 2, 3)))
-      .then(keep(1)).then(keep(2)).then(keep(3))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3)).then(enter(1))
       .expect(safety and hands(1, 5))
       .then(take(1, 5)).then(take(5, 6))
       .then(decide(Set(5, 6)))
       .expect(safety)
+}
+
+/// A shard that its second height splits, and whose fourth ends an epoch.
+module n4s1 {
+  import settling(
+    F = 1,
+    Committees = [Set(1, 2, 3, 4), Set(1, 2, 4, 5)],
+    Ends = [4],
+    Corrupt = Set(4),
+    MaxHeight = 5,
+    Split = 2
+  ).*
+
+  run split = init.then(decide(Set(1, 2, 3))).then(keepOwn(1)).then(decide(Set(1, 2, 3)))
+
+  /// No state of after the split is there before the new shard is.
+  run waitingTest =
+    split.then(keepOwn(1).fail())
+
+  /// The state of before the split may still be on its way then.
+  run behindTest =
+    init
+      .then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3)))
+      .then(keep(1, 1))
+      .expect(safety and members.get(1).newest == 1)
+      .then(keep(1, 2).fail())
+
+  /// What was written behind comes one after another.
+  run inTurnTest =
+    init
+      .then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3)))
+      .then(bear(1)).then(keep(1, 2)).then(speak(1))
+      .expect(safety and members.get(1).newest == 2)
+      .then(keep(1, 3))
+      .expect(safety and members.get(1).newest == 3)
+
+  run bornTest =
+    split
+      .then(bear(1)).then(keepOwn(1))
+      .expect(safety and members.get(1).newest == 2)
 }

@@ -10,7 +10,6 @@
 //! and goes itself once no moment is kept that the shard was there at.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -24,7 +23,7 @@ use tokio::task::JoinSet;
 
 use crate::charter::Committees;
 use crate::charter::chronicle::{Chronicle, Kept, Told};
-use crate::charter::lineage::{self, Removed};
+use crate::charter::lineage::{self, Cradles, Removed};
 use crate::chores::archive::TRIMMED;
 use crate::chores::archive::bodies::is_recent;
 
@@ -51,7 +50,7 @@ const AHEAD: Duration = Duration::from_secs(10);
 pub struct Lines {
     archive: Archive,
     /// Where the node keeps what the shards that splits made started from.
-    births: PathBuf,
+    births: Cradles,
     /// How long the archive gives moments back.
     kept: Duration,
     each: BTreeMap<ShardId, Line>,
@@ -99,7 +98,7 @@ impl Lines {
     /// Records in `archive`, which keeps the moments of the last `kept`, of a
     /// node that keeps its replicas in `births`.
     #[must_use]
-    pub const fn new(archive: Archive, kept: Duration, births: PathBuf) -> Self {
+    pub const fn new(archive: Archive, kept: Duration, births: Cradles) -> Self {
         Self {
             archive,
             births,
@@ -146,8 +145,12 @@ impl Lines {
         let before = now.checked_sub(kept).unwrap_or(UNIX_EPOCH);
         let mut ended = Ok(());
         // One of no height has nothing to record, and does not know its
-        // space yet when the node adopted it.
-        let begun = |(_, replica): &(&ShardId, &Arc<BftReplica>)| replica.height() > Height::ZERO;
+        // space yet when the node adopted it. What one started from is read
+        // from the disk, once it is there.
+        let births = self.births.clone();
+        let begun = |(shard, replica): &(&ShardId, &Arc<BftReplica>)| {
+            replica.height() > Height::ZERO && !births.owe(**shard)
+        };
         for (shard, replica) in committees.iter().filter(begun) {
             let recorded = self.line(*shard, replica).and_then(|line| {
                 line.record(replica, now)?;
@@ -167,7 +170,7 @@ impl Lines {
         committees: &Committees,
         (before, now): (SystemTime, SystemTime),
     ) -> Result<(), Broken> {
-        for removed in Removed::all(&self.births)? {
+        for removed in Removed::all(self.births.dir())? {
             let shard = removed.shard();
             let trimmed = match self.past.get(&shard) {
                 Some(Past::Erased) => continue,
@@ -199,7 +202,7 @@ impl Lines {
             Entry::Vacant(place) => {
                 let founded = replica.founded();
                 let chronicle = Chronicle::of(self.archive.clone(), shard, founded);
-                if let Some((vouchers, born)) = lineage::origin(&self.births, shard)? {
+                if let Some((vouchers, born)) = lineage::origin(self.births.dir(), shard)? {
                     let told = Told::new(replica.shard().space(), vouchers);
                     chronicle.begin(&told, born.as_ref())?;
                 }

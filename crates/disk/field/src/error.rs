@@ -4,7 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
-use oleaph_wal::loss;
+use oleaph_wal::disk::loss;
 
 /// Why a field could not be written or read.
 #[derive(Debug, thiserror::Error)]

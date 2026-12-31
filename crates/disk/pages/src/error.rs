@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::DecodeError;
-use oleaph_wal::loss;
+use oleaph_wal::disk::loss;
 
 use crate::PageId;
 

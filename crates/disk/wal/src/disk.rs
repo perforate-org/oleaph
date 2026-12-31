@@ -21,13 +21,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::apart::{Apart, Closing};
 use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
+pub mod loss;
 pub mod power_loss;
 mod scratch;
+mod sheet;
 
-pub use self::scratch::{Scratch, drop_apart};
+pub use self::scratch::Scratch;
+pub use self::sheet::Sheet;
 
 /// What a store does to a file, recorded when the `power-loss` feature
 /// is on and a watched directory holds the file.
@@ -137,14 +141,38 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 }
 
 /// Removes the file at `path`. Its removal is durable once its directory
-/// is synced.
+/// is synced. It does not wait for the file system to free what was in it.
 ///
 /// # Errors
 ///
 /// When the file cannot be removed, or is not there.
 pub fn remove_file(path: &Path) -> io::Result<()> {
+    let last = unlink(path, || File::open(path))?;
+    if let Some(last) = last {
+        Closing::Whole(last).hand_over();
+    }
+    Ok(())
+}
+
+/// Removes the file at `path`, as [`remove_file`] does: one that whoever has
+/// it open has as an [`Apart`].
+///
+/// # Errors
+///
+/// As [`remove_file`].
+pub fn remove_apart(path: &Path) -> io::Result<()> {
+    unlink(path, || Apart::open(path)).map(drop)
+}
+
+/// Removes the file at `path`, which `open` opens, and gives that: its space
+/// is free once nobody has it open, and this is the last to, if all others
+/// are done with it.
+fn unlink<T>(path: &Path, open: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
     note(Event::Removing(path))?;
-    fs::remove_file(path)
+    // Windows keeps the name of a file that is open.
+    let last = cfg!(unix).then(open).and_then(Result::ok);
+    fs::remove_file(path)?;
+    Ok(last)
 }
 
 /// Creates the file at `path`, which must not exist, with what `write`
@@ -157,7 +185,7 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 /// fails.
 pub fn create<F>(path: &Path, write: F) -> io::Result<File>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     let mut file = OpenOptions::new()
         .read(true)
@@ -165,7 +193,7 @@ where
         .create_new(true)
         .open(path)?;
     note(Event::CreatedFile(path))?;
-    write(&mut file)?;
+    write(&mut Sheet::new(&mut file, path))?;
     sync(&file, path, Reach::All)?;
     note(Event::Synced(path, file.metadata()?.len()))?;
     Ok(file)
@@ -218,7 +246,7 @@ pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
 /// As [`place`], and when `dir` cannot be synced.
 pub fn replace<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     place(dir, path, prefix, write)?;
     sync_dir(dir)
@@ -235,7 +263,7 @@ where
 /// As [`Draft::write`] and [`Draft::place`].
 pub fn place<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     Draft::write(dir, prefix, write)?.place(path).map(drop)
 }
@@ -258,11 +286,12 @@ impl Draft {
     /// When the file cannot be written or synced, or when `write` fails.
     pub fn write<F>(dir: &Path, prefix: &str, write: F) -> io::Result<Self>
     where
-        F: FnOnce(&mut File) -> io::Result<()>,
+        F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
     {
         let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
         note(Event::CreatedFile(temp.path()))?;
-        write(temp.as_file_mut())?;
+        let path = temp.path().to_path_buf();
+        write(&mut Sheet::new(temp.as_file_mut(), &path))?;
         let file = temp.as_file();
         sync(file, temp.path(), Reach::All)?;
         note(Event::Synced(temp.path(), file.metadata()?.len()))?;
@@ -461,7 +490,25 @@ fn parent(path: &Path) -> &Path {
 
 #[cfg(test)]
 mod tests {
-    use super::{AHEAD, Appender, SHORT};
+    use std::io::ErrorKind;
+
+    use super::{AHEAD, Appender, SHORT, remove_apart};
+    use crate::{Apart, At as _};
+
+    #[test]
+    fn a_removed_file_is_gone_but_for_whoever_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, b"held").unwrap();
+        let held = Apart::open(&path).unwrap();
+        remove_apart(&path).unwrap();
+        assert_eq!(Apart::open(&path).unwrap_err().kind(), ErrorKind::NotFound);
+        if cfg!(unix) {
+            let mut read = [0; 4];
+            held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
+            assert_eq!(&read, b"held");
+        }
+    }
 
     #[test]
     fn every_write_ends_with_the_mark_and_goes_over_what_the_file_has() {

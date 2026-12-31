@@ -326,7 +326,7 @@ fn a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_other
         drop(leads);
         let pages = cluster.home(node, ShardId::FIRST).join("pages");
         fs::create_dir_all(&pages).unwrap();
-        oleaph_wal::loss::spoil(&pages.join("1.overlay"));
+        oleaph_wal::disk::loss::spoil(&pages.join("1.overlay"));
         let told = cluster.mended(node).await;
         assert!(
             matches!(told.as_slice(), [Notice::Lost { .. }, _]),
@@ -350,7 +350,7 @@ fn a_damaged_page_stops_nobody_while_no_other_can_replace_it() {
         SimRuntime::sleep(Duration::from_secs(10)).await;
         let pages = cluster.home(1, ShardId::FIRST).join("pages");
         fs::create_dir_all(&pages).unwrap();
-        oleaph_wal::loss::spoil(&pages.join("1.overlay"));
+        oleaph_wal::disk::loss::spoil(&pages.join("1.overlay"));
         assert!(cluster.store(1).inbox().mend().unwrap().is_empty());
         let held = cluster.store(1).inbox().replica(ShardId::FIRST);
         assert!(held.is_some_and(|replica| replica.runs()), "all there is");

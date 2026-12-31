@@ -717,7 +717,7 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     pages.write(PageId::new(1)).unwrap()[5] = 9;
     checkpoint(&mut pages);
     drop(pages);
-    let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
+    let spoilt = || oleaph_wal::disk::loss::is_spoilt(dir.path()).unwrap();
     assert_eq!(
         Pages::open(dir.path())
             .unwrap()

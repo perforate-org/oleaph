@@ -70,16 +70,16 @@ fn open(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<(), FieldError> {
 }
 
 /// Takes out of `tree` all it held within the bounds of `fields` from `at`
-/// on, once they were [split](Fields::split_off) there.
+/// on, once they were [split](Fields::split_off) there, and gives the tree
+/// of that. It takes no longer for many keys.
 ///
 /// # Errors
 ///
 /// When a page cannot be read: the tree is then of no use.
-pub fn cut(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<(), FieldError> {
+pub fn cut(tree: &mut Tree, at: &[u8], fields: &Fields) -> Result<Tree, FieldError> {
     open(tree, at, fields)?;
     let rest = fields.rest(at);
-    tree.batch().clear(rest.start(), rest.end());
-    Ok(())
+    Ok(tree.split_off(rest.start(), rest.end()))
 }
 
 /// Has `tree` name `plots`, all those of the keys within `bounds`, in place

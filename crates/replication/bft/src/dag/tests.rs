@@ -1093,6 +1093,22 @@ fn a_dag_lets_go_of_the_rounds_its_holder_keeps_none_of_but_its_own_last() {
 }
 
 #[test]
+fn a_dag_lets_go_of_many_rounds_a_few_at_a_time() {
+    let mut member = shallow();
+    three(&mut member, 1..=70);
+    let far = Round::new(90);
+    let own = of(3, 1);
+    // Rounds 0 to 31, but its own last, and then that of its own again.
+    let counts = [4 + 3 * 31 - 1, 3 * 31, 3 * 8, 0];
+    for count in counts {
+        let gone = member.dag.forget(far, own);
+        assert_eq!(gone.len(), count);
+        assert!(gone.iter().all(|id| member.dag.get(*id).is_none()));
+        assert!(member.dag.get(own).is_some(), "it stays");
+    }
+}
+
+#[test]
 fn a_ledger_forgets_that_a_block_is_committed() {
     let mut member = opened(&[of(1, 1)]);
     member.take(of(2, 2), &[of(2, 1), of(1, 1), of(3, 1), of(4, 1)]);
