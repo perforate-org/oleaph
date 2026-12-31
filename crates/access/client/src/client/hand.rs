@@ -1,6 +1,7 @@
 //! What a client hears of a write it hands in: the replies of the member
 //! that takes it and of those that watch for it, until enough agree on
-//! what became of each of its ingresses.
+//! what became of each of its ingresses. Writes that come meanwhile are handed
+//! in together ([`batch`]).
 
 use std::collections::BTreeSet;
 
@@ -8,19 +9,23 @@ use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
 
 pub(super) use self::absent::Absent;
+pub(super) use self::batch::{Batching, Joined, Turn, yielded};
 pub(super) use self::budget::Budget;
 pub(super) use self::on::{Keepers, hand_on};
 pub(super) use self::over::{Hands, settle};
+pub(super) use self::signs::{Signs, proposed};
 pub(super) use self::usual::Usual;
 use super::agree::Tally;
 use crate::remote::{Call, Reply};
 use crate::signed::settled;
 
 mod absent;
+mod batch;
 mod budget;
 mod held;
 mod on;
 mod over;
+mod signs;
 mod usual;
 
 /// A write a client hands in: the shard it goes to, the call that hands

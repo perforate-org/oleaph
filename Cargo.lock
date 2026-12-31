@@ -3588,6 +3588,7 @@ version = "0.0.1"
 dependencies = [
  "parking_lot",
  "rayon",
+ "rustix",
 ]
 
 [[package]]
@@ -3971,6 +3972,7 @@ dependencies = [
  "oleaph-filecoin",
  "oleaph-follow",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-http",
  "oleaph-idle",
  "oleaph-index",
@@ -4546,6 +4548,7 @@ dependencies = [
  "blake3",
  "crc32c",
  "oleaph-crypto",
+ "oleaph-hands",
  "oleaph-metrics",
  "proptest",
  "tempfile",

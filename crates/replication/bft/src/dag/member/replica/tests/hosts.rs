@@ -18,7 +18,7 @@ impl Host for Idle {
     fn meet(&self, _node: NodeId, _peer: &Peer) {}
 
     fn parting(&self) -> Parting {
-        Parting::new(|_parted| {})
+        Parting::new(|parted| parted.tell(Fate::Kept))
     }
 
     fn post(&self, _space: SpaceId, _posted: &Posted) {}

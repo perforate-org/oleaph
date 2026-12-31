@@ -298,8 +298,8 @@ impl<'a, S: Shards> Block<'a, S> {
         self.check()?;
         self.locks.check()?;
         let Some(looked) = self.temporary.look(text) else {
-            let with = (company, entry);
-            return apart(|| self.asked((verb, text, asks), parameters, with, settings)).await;
+            let statement = (verb, text, asks);
+            return apart(|| self.asked(statement, parameters, (company, entry), settings)).await;
         };
         let mut aside = Aside::new(self, (company, entry), settings);
         apart(|| aside.ask((verb, text, asks), &looked, parameters)).await
@@ -316,7 +316,7 @@ impl<'a, S: Shards> Block<'a, S> {
         let parameters = &*settings.placed(self.told((text, asks), parameters, settings));
         let queries = &self.queries;
         if self.open.is_none() && company == Company::Alone {
-            let asked = queries.ask(self.space, text.clone(), parameters);
+            let asked = apart(|| queries.ask(self.space, text.clone(), parameters));
             let answer = if verb == Verb::Select {
                 // It may change something on the way to its rows.
                 entry.unless_stopped(asked).await?
@@ -335,7 +335,7 @@ impl<'a, S: Shards> Block<'a, S> {
             .await?;
         match &mut open.work {
             Work::Changes(transaction) => {
-                let asked = transaction.ask(text.clone(), parameters);
+                let asked = apart(|| transaction.ask(text.clone(), parameters));
                 let answer = entry.unless_stopped(asked).await?;
                 // Whoever said `BEGIN` may go back to a savepoint and on from there,
                 // and so may `DO`.
@@ -348,7 +348,7 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             Work::Reads(moment, _) if verb == Verb::Select => {
                 let at = (self.space, *moment);
-                let asked = queries.read_at(at, text.clone(), parameters);
+                let asked = apart(|| queries.read_at(at, text.clone(), parameters));
                 entry.unless_stopped(asked).await
             }
             work @ (Work::Reads(..) | Work::Nothing(_)) => Err(work.may_not(verb)),

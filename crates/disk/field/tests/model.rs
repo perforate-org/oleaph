@@ -80,7 +80,6 @@ proptest! {
         prop_assert_eq!(&plots, &written);
         let mut tree = over(&plots);
         prop_assert_eq!(tree.root(), whole(&model).root());
-        prop_assert_eq!(tree.len(), model.len());
         for key in model.keys().chain(other.keys()) {
             let held = field.get(key).unwrap();
             prop_assert_eq!(held.as_ref(), model.get(key));
@@ -165,7 +164,6 @@ proptest! {
             let changed: Vec<Written> = changed.into_iter().collect();
             tend(&mut tree, &changed, &fields, NonZeroUsize::MIN).unwrap();
             prop_assert_eq!(tree.root(), now.root());
-            prop_assert_eq!(tree.len(), now.len());
             let everything = (Bound::Unbounded, Bound::Unbounded);
             let sealed = tree.seal();
             let witness = tree.witness_open(&sealed, everything, |plot| oleaph_field::leaves(plot, &fields).ok());

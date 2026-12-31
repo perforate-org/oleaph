@@ -112,6 +112,15 @@ impl Settled {
         }
     }
 
+    /// The same, to change.
+    pub(super) fn parted_mut(&mut self) -> &mut [Parted] {
+        if let Self::Listed(_, parted) = self {
+            parted
+        } else {
+            &mut []
+        }
+    }
+
     /// What becomes of a proof from another shard, by what became of each
     /// thing it shows: [`Settled::Carried`] when that took one, or else the
     /// first tells why not.

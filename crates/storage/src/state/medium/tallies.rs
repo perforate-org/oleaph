@@ -1,7 +1,6 @@
 //! What keys weigh, stretch by stretch: so that a state finds its middle
 //! and parts there without reading its keys.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -10,17 +9,17 @@ use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_cow::{CowMap, Pack, Parts, Weigh, Weight};
 
 use crate::command::app::AppName;
-use crate::state::medium::{Areas, PagedError, area};
+use crate::state::medium::{Areas, Record, area};
 use crate::state::{History, Versions};
 
 /// How many bytes the keys of a stretch weigh at most, unless it is of one
 /// key. Whoever asks for more than whole stretches reads one: a longer one
 /// takes longer to read, and shorter ones are more to keep.
-const MOST: u64 = 2 << 20;
+pub(in crate::state) const MOST: u64 = 2 << 20;
 
 /// What some keys weigh, and the bytes that count against each app.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Tally {
+pub(in crate::state) struct Tally {
     weight: Weight,
     areas: Areas,
 }
@@ -28,7 +27,7 @@ pub(super) struct Tally {
 impl Tally {
     /// That of `key` alone, which holds `versions`: nothing if there are
     /// none.
-    pub(super) fn of(key: &[u8], versions: &Versions) -> Self {
+    pub(in crate::state) fn of(key: &[u8], versions: &Versions) -> Self {
         if versions.count() == 0 {
             return Self::default();
         }
@@ -37,6 +36,15 @@ impl Tally {
             weight: versions.weight(key),
             areas: area(key, &history).into_iter().collect(),
         }
+    }
+
+    /// That of one key which counts `charge` against an app, and weighs as
+    /// many bytes: nothing if it counts none.
+    pub(in crate::state) fn charged(charge: Option<(AppName, u64)>) -> Self {
+        charge.map_or_else(Self::default, |(app, bytes)| Self {
+            weight: Weight::new(1, bytes),
+            areas: Areas::from([(app, bytes)]),
+        })
     }
 
     /// Both together.
@@ -135,7 +143,7 @@ enum Counting {
 ///
 /// A clone shares them, at the cost of a reference count.
 #[derive(Debug, Clone)]
-pub(super) struct Tallies {
+pub(in crate::state) struct Tallies {
     /// By the first key each is of. None is of no keys.
     each: CowMap<Tally>,
     counting: Counting,
@@ -155,52 +163,69 @@ impl Default for Tallies {
 
 /// A stretch that is to become two: the keys it is of, and what they weigh.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Crowded {
+pub(in crate::state) struct Crowded {
     start: Vec<u8>,
     bytes: u64,
 }
 
 impl Crowded {
     /// The first of its keys.
-    pub(super) fn start(&self) -> &[u8] {
+    pub(in crate::state) fn start(&self) -> &[u8] {
         &self.start
     }
 }
 
 impl Tallies {
-    /// Those of the keys `held`, in order, each with its versions.
-    pub(super) fn of<'k>(held: impl Iterator<Item = (&'k [u8], Cow<'k, Versions>)>) -> Self {
+    /// Those of the keys `held`, in order, each with its own: of stretches
+    /// that weigh about half of `most`, and at most that from now on.
+    ///
+    /// # Errors
+    ///
+    /// The first error among them.
+    pub(in crate::state) fn of<K: AsRef<[u8]>, E>(
+        held: impl Iterator<Item = Result<(K, Tally), E>>,
+        most: u64,
+    ) -> Result<Self, E> {
         let mut each = CowMap::<Tally>::default();
-        let mut start: Option<&[u8]> = None;
+        let mut start: Option<K> = None;
         let mut bytes = 0_u64;
-        for (key, versions) in held {
-            let tally = Tally::of(key, &versions);
+        for key in held {
+            let (key, tally) = key?;
             bytes = bytes.saturating_add(tally.weight.bytes());
-            if bytes > MOST.div_euclid(2) {
+            if bytes > most.div_euclid(2) {
                 bytes = tally.weight.bytes();
                 start = None;
             }
-            each.update(start.get_or_insert(key), |stretch| stretch.add(&tally));
+            let start = start.get_or_insert(key);
+            each.update(start.as_ref(), |stretch| stretch.add(&tally));
         }
-        Self {
+        Ok(Self {
             each,
-            ..Self::default()
-        }
+            counting: Counting::Here,
+            most,
+        })
     }
 
     /// The same, where each is to weigh at most `most` bytes from now on.
-    #[cfg(test)]
-    pub(super) fn of_at_most(self, most: u64) -> Self {
+    pub(in crate::state) fn of_at_most(self, most: u64) -> Self {
         Self { most, ..self }
     }
 
+    /// The first key of each stretch, and what its keys weigh.
+    #[cfg(test)]
+    pub(in crate::state) fn stretches(&self) -> Vec<(Vec<u8>, Weight)> {
+        let each = self.each.range(Bound::Unbounded, Bound::Unbounded);
+        each.map(|(start, tally)| (start.to_vec(), tally.whole().weight))
+            .collect()
+    }
+
     /// What all the keys weigh.
-    pub(super) fn weight(&self) -> Weight {
+    pub(in crate::state) fn weight(&self) -> Weight {
         self.each.weigh(Bound::Unbounded, Bound::Unbounded)
     }
 
     /// The bytes of all the keys that count against each app.
-    pub(super) fn areas(&self) -> Areas {
+    pub(in crate::state) fn areas(&self) -> Areas {
         let mut all = Tally::default();
         for (_, tally) in self.each.range(Bound::Unbounded, Bound::Unbounded) {
             all.add(&tally.whole());
@@ -219,14 +244,19 @@ impl Tallies {
     }
 
     /// The first key of the stretch after that of `start`, if there is one.
-    pub(super) fn after(&self, start: &[u8]) -> Option<Vec<u8>> {
+    pub(in crate::state) fn after(&self, start: &[u8]) -> Option<Vec<u8>> {
         let mut after = self.each.range(Bound::Excluded(start), Bound::Unbounded);
         after.next().map(|(next, _)| next.to_vec())
     }
 
     /// Counts that `key` was `was` and is `now`: the stretch it is in, if
     /// that is to become two.
-    pub(super) fn shift(&mut self, key: &[u8], was: Tally, now: Tally) -> Option<Crowded> {
+    pub(in crate::state) fn shift(
+        &mut self,
+        key: &[u8],
+        was: Tally,
+        now: Tally,
+    ) -> Option<Crowded> {
         if was == now {
             return None;
         }
@@ -259,13 +289,13 @@ impl Tallies {
     /// Has the lanes it is [parted](Tallies::part) into next each have
     /// stretches of their own, which it makes two of as it goes: one is to
     /// be [cut](Tallies::cut) at each place it is parted at first.
-    pub(super) fn apart(&mut self) {
+    pub(in crate::state) fn apart(&mut self) {
         self.counting = Counting::Apart;
     }
 
     /// What each lane counts by, parted before each of `cuts`, to
     /// [join](Tallies::join) once they are done.
-    pub(super) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
+    pub(in crate::state) fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
         let most = self.most;
         let lane = |each, counting| Self {
             each,
@@ -283,7 +313,7 @@ impl Tallies {
 
     /// Takes in what the next of the lanes, in their order, counted: the
     /// stretches that are to become two.
-    pub(super) fn join(&mut self, lane: Self) -> Vec<Crowded> {
+    pub(in crate::state) fn join(&mut self, lane: Self) -> Vec<Crowded> {
         match lane.counting {
             Counting::Here => Vec::new(),
             Counting::Beside(shifts) => {
@@ -324,7 +354,7 @@ impl Tallies {
     }
 
     /// Has a stretch start at the cut `(at, before)`.
-    pub(super) fn cut(&mut self, (at, before): Cut) {
+    pub(in crate::state) fn cut(&mut self, (at, before): Cut) {
         let start = self.stretch(&at);
         if start == at {
             return;
@@ -347,12 +377,12 @@ impl Tallies {
 
     /// The first key of the stretch that `at` is within, unless one starts
     /// there.
-    pub(super) fn within(&self, at: &[u8]) -> Option<Vec<u8>> {
+    pub(in crate::state) fn within(&self, at: &[u8]) -> Option<Vec<u8>> {
         Some(self.stretch(at)).filter(|start| start != at)
     }
 
     /// Hands on the stretches from `at` on, where one starts.
-    pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
+    pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {
         Self {
             each: self.each.split_off(at),
             counting: Counting::Here,
@@ -363,14 +393,14 @@ impl Tallies {
     /// The first key of the stretch in which the keys up to there come to
     /// `bytes`, and how many those before it come to: `None` if all come to
     /// less.
-    pub(super) fn reaching(&self, bytes: u64) -> Option<(Vec<u8>, u64)> {
+    pub(in crate::state) fn reaching(&self, bytes: u64) -> Option<(Vec<u8>, u64)> {
         let start = self.each.reaching(bytes.saturating_sub(1))?;
         let before = self.each.weigh(Bound::Unbounded, Bound::Excluded(start));
         Some((start.to_vec(), before.bytes()))
     }
 
     /// Writes `stretches u32 | (first key | tally)*`.
-    pub(super) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+    pub(in crate::state) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         // Each weighs many keys, so the map does not know how many it holds.
         let all = || self.each.range(Bound::Unbounded, Bound::Unbounded);
         put_count(out, all().count())?;
@@ -382,7 +412,7 @@ impl Tallies {
     }
 
     /// Reads what [`Tallies::encode`] wrote.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::state) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut each = CowMap::default();
         for _ in 0..reader.read::<u32>()? {
             let start = reader.bytes()?;
@@ -412,11 +442,11 @@ impl Eq for Tallies {}
 
 /// Where to cut a stretch: the first key after that, and what its keys before
 /// come to.
-pub(super) type Cut = (Vec<u8>, Tally);
+pub(in crate::state) type Cut = (Vec<u8>, Tally);
 
 /// What to cut a stretch at.
 #[derive(Debug)]
-pub(super) enum Cutting<'c> {
+pub(in crate::state) enum Cutting<'c> {
     /// The middle of its bytes, unless it is of one key.
     Middle(&'c Crowded),
     /// This key: to go by the keys before it alone.
@@ -424,15 +454,17 @@ pub(super) enum Cutting<'c> {
 }
 
 impl Cutting<'_> {
-    /// Where that is in a stretch of `keys`, in order, if it is there.
+    /// Where that is in a stretch of `keys`, in order, each of which weighs
+    /// what `weigh` tells, if it is there.
     ///
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub(super) fn of<'k>(
+    pub(in crate::state) fn of<'k, E>(
         &self,
-        keys: impl Iterator<Item = Result<(Cow<'k, [u8]>, History<'k>), PagedError>>,
-    ) -> Result<Option<Cut>, PagedError> {
+        keys: impl Iterator<Item = Result<Record<'k>, E>>,
+        weigh: impl Fn(&[u8], History<'k>) -> Tally,
+    ) -> Result<Option<Cut>, E> {
         let most = match self {
             Self::Middle(crowded) => crowded.bytes.div_euclid(2),
             Self::Key(_) => u64::MAX,
@@ -440,7 +472,7 @@ impl Cutting<'_> {
         let mut before = Tally::default();
         for record in keys {
             let (key, versions) = record?;
-            let next = Tally::of(&key, &versions.into_versions());
+            let next = weigh(&key, versions);
             let with = before.weight.plus(next.weight);
             if before.weight.keys() > 0 && with.bytes() > most {
                 return Ok(Some((key.into_owned(), before)));
@@ -457,10 +489,9 @@ impl Cutting<'_> {
 #[cfg(test)]
 mod tests {
     use std::borrow::Cow;
-    use std::ops::Bound;
 
     use super::{Crowded, Cutting, MOST, Tallies, Tally};
-    use crate::state::medium::{Fielded, Lanes as _};
+    use crate::state::medium::Sure as _;
     use crate::state::{History, Version, Versions};
 
     /// What a key of one byte weighs that holds `len` bytes.
@@ -474,8 +505,8 @@ mod tests {
 
     /// The first key of each stretch.
     fn starts(tallies: &Tallies) -> Vec<Vec<u8>> {
-        let each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
-        each.map(|(start, _)| start.to_vec()).collect()
+        let each = tallies.stretches().into_iter();
+        each.map(|(start, _)| start).collect()
     }
 
     #[test]
@@ -485,10 +516,8 @@ mod tests {
         let len = usize::try_from(quarter.saturating_sub(least)).unwrap();
         assert_eq!(tally(0, len).weight.bytes(), quarter, "two are just half");
         let keys: Vec<[u8; 1]> = (0..5).map(|key| [key]).collect();
-        let all = keys
-            .iter()
-            .map(|key| (key.as_slice(), Cow::Owned(held(len))));
-        let mut tallies = Tallies::of(all);
+        let all = keys.iter().map(|key| Ok((key, Tally::of(key, &held(len)))));
+        let mut tallies = Tallies::of(all, MOST).sure();
         assert_eq!(starts(&tallies), [[0], [2], [4]], "two of them in each");
         let whole: u64 = (0..5).map(|key| tally(key, len).weight.bytes()).sum();
         assert_eq!(tallies.weight().bytes(), whole);
@@ -543,70 +572,12 @@ mod tests {
         assert_eq!(come(1, 100), None, "as much as it may");
         let crowded = come(2, 100).unwrap();
         assert_eq!(crowded.bytes, one.saturating_mul(3));
-        let first = std::iter::once(([3].as_slice(), Cow::Owned(held(100))));
-        let mut next = Tallies::of(first).of_at_most(one);
+        let first = std::iter::once(Ok(([3], tally(3, 100))));
+        let mut next = Tallies::of(first, one).sure();
         let two = next.shift(&[4], Tally::default(), tally(4, 100)).unwrap();
         assert_eq!(two.start(), [3]);
         let mut lone = Tallies::default().of_at_most(one);
         assert_eq!(lone.shift(&[0], Tally::default(), tally(0, 900)), None);
-    }
-
-    #[test]
-    fn the_stretches_of_lanes_that_grow_apart_stay_small() {
-        let most = tally(0, 100).weight.bytes().saturating_mul(4);
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = Fielded::new(dir.path()).unwrap().taking(most);
-        let set = |into: &mut Fielded, keys: std::ops::Range<u8>, versions: Option<&Versions>| {
-            for key in keys {
-                into.set(&[key], Version::new(1), versions.cloned())
-                    .unwrap();
-            }
-        };
-        set(&mut state, 20..24, Some(&held(100)));
-        // The last two start where there is no key yet, and one loses all.
-        let mut lanes = state
-            .part_apart(&[vec![10], vec![22], vec![30], vec![60]])
-            .unwrap();
-        let [first, gone, within, next, last] = lanes.as_mut_slice() else {
-            panic!("one more than there are cuts");
-        };
-        set(first, 0..10, Some(&held(100)));
-        set(gone, 20..22, None);
-        set(within, 24..30, Some(&held(100)));
-        set(within, 26..30, None);
-        set(next, 30..31, Some(&held(100)));
-        set(last, 60..61, Some(&held(100)));
-        state.unite(lanes).unwrap();
-        let tallies = &state.kept.as_ref().unwrap().tallies;
-        let each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
-        let each: Vec<_> = each.map(|(_, tally)| tally.whole().weight).collect();
-        assert!(
-            each.iter()
-                .all(|weight| weight.bytes() <= most && weight.keys() > 0)
-        );
-        assert_eq!(tallies.weight().keys(), 10 + 4 + 1 + 1);
-        assert_eq!(tallies.weight(), state.tallied().weight());
-        // The key at the end is in one with that before.
-        assert_eq!(starts(tallies).last(), Some(&vec![30]));
-        // From here on it counts as before.
-        set(&mut state, 61..70, Some(&held(100)));
-        let after = &state.kept.as_ref().unwrap().tallies;
-        assert_eq!(after.weight(), state.tallied().weight());
-    }
-
-    #[test]
-    fn the_stretches_of_a_state_that_grows_stay_small() {
-        let most = tally(0, 100).weight.bytes().saturating_mul(2);
-        let dir = tempfile::tempdir().unwrap();
-        let mut state = Fielded::new(dir.path()).unwrap().taking(most);
-        for key in 0..8 {
-            let versions = Some(held(100));
-            state.set(&[key], Version::new(1), versions).unwrap();
-        }
-        let tallies = &state.kept.as_ref().unwrap().tallies;
-        let mut each = tallies.each.range(Bound::Unbounded, Bound::Unbounded);
-        assert!(each.all(|(_, tally)| tally.whole().weight.bytes() <= most));
-        assert_eq!(tallies.weight().keys(), 8);
     }
 
     #[test]
@@ -622,7 +593,8 @@ mod tests {
         let cut = |lens: &'static [usize], bytes: u64| {
             let start = vec![0];
             let crowded = Crowded { start, bytes };
-            let cut = Cutting::Middle(&crowded).of(keys(lens)).unwrap();
+            let weigh = |key: &[u8], history: History<'_>| Tally::of(key, &history.into_versions());
+            let cut = Cutting::Middle(&crowded).of(keys(lens), weigh).sure();
             cut.map(|(at, before)| (at, before.weight.keys()))
         };
         let four = one.saturating_mul(4);

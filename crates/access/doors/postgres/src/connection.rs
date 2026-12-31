@@ -460,7 +460,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             Asked::Session(session) => apart(|| self.session(session, company, replies)).await,
             Asked::Execute(kept, values) => {
                 let given = match values {
-                    Some(values) => self.row(values, company, replies).await?,
+                    Some(values) => apart(|| self.row(values, company, replies)).await?,
                     None => Vec::new(),
                 };
                 let parameters = numbered(kept.take(&given, self.settings.zone())?);

@@ -91,7 +91,7 @@ impl<L: Site> Tabling<L> {
         let mut cleared = None;
         loop {
             let done = apart(|| self.once(change)).await;
-            if let Some(first) = self.first(&done, together).await? {
+            if let Some(first) = apart(|| self.first(&done, together)).await? {
                 apart(|| self.one(first, together)).await?;
                 continue;
             }
@@ -108,7 +108,7 @@ impl<L: Site> Tabling<L> {
                 ) if dependents == Dependents::Go
                     || together.iter().any(|other| other.is_of_table(rows)) =>
                 {
-                    let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
+                    let gone = apart(|| self.without(rows, |held| held.unbind(rows, &name))).await;
                     // Someone else may have dropped it.
                     held(gone, Otherwise::Holds)?;
                 }
@@ -187,7 +187,7 @@ impl<L: Site> Tabling<L> {
     }
 
     /// Makes `change`, unless something else is in its way. Each of these is
-    /// boxed that goes through rows, as in [`Self::with`].
+    /// [`apart`] that does more than change the catalog.
     async fn once(&mut self, change: &TableChange) -> Result<(), Unanswered> {
         match change {
             TableChange::Make(rows, table, otherwise) => {
@@ -208,7 +208,7 @@ impl<L: Site> Tabling<L> {
                 apart(|| self.bind(*rows, key, Some(index))).await
             }
             TableChange::Unbind(rows, name, _, otherwise) => {
-                let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
+                let gone = apart(|| self.without(*rows, |held| held.unbind(*rows, name))).await;
                 held(gone, *otherwise)
             }
             TableChange::Drop(rows, dependents, otherwise) => {
@@ -230,8 +230,8 @@ impl<L: Site> Tabling<L> {
                 self.site().go_on(*sequence, Onward::With(*number)).await
             }
             TableChange::Recount(recounting) => {
-                let work = Whole::Recounted(recounting.as_ref().clone());
-                self.site().whole(work).await
+                self.whole(Whole::Recounted(recounting.as_ref().clone()))
+                    .await
             }
             TableChange::Uncount(name, _, otherwise) => {
                 let before = self.read().await?;
@@ -270,7 +270,7 @@ impl<L: Site> Tabling<L> {
                 self.viewed(|held| unenumerated(held, name)).await,
                 *otherwise,
             ),
-            TableChange::Rename(change) => self.site().whole(Whole::Renamed(change.clone())).await,
+            TableChange::Rename(change) => self.whole(Whole::Renamed(change.clone())).await,
             TableChange::House(name, otherwise) => {
                 let made = self.with(|held| held.house(name)).await;
                 held(made.map(|_| ()), *otherwise)
@@ -318,8 +318,7 @@ impl<L: Site> Tabling<L> {
         tables: &BTreeSet<Rows>,
         sequences: &[Sequence],
     ) -> Result<(), Unanswered> {
-        self.site()
-            .whole(Whole::Emptied(tables.clone(), Dependents::Hold))
+        self.whole(Whole::Emptied(tables.clone(), Dependents::Hold))
             .await?;
         for sequence in sequences {
             let first = Onward::With(sequence.steps().start());
@@ -332,7 +331,7 @@ impl<L: Site> Tabling<L> {
     async fn blank(&mut self, rows: Rows) -> Result<(), Unanswered> {
         let _latest = self.with(|held| held.open(rows, Openness::Strict)).await?;
         let work = Whole::Emptied(BTreeSet::from([rows]), Dependents::Hold);
-        apart(|| self.site().whole(work)).await
+        self.whole(work).await
     }
 
     /// Declares `table` of `rows`.
@@ -366,7 +365,7 @@ impl<L: Site> Tabling<L> {
         let before = self.read().await?;
         if altered.is_worked() {
             let work = Whole::Worked(rows, Box::new(altered.clone()));
-            self.site().whole(work).await?;
+            self.whole(work).await?;
         }
         let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
@@ -668,6 +667,11 @@ impl<L: Site> Tabling<L> {
         Error: From<E>,
     {
         apart(|| self.site().change(change))
+    }
+
+    /// Does `work` to all rows of its tables at once.
+    fn whole(&mut self, work: Whole) -> BoxFuture<'_, Result<(), Unanswered>> {
+        apart(|| self.site().whole(work))
     }
 
     /// The catalog as it is now.
