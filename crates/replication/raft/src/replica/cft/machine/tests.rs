@@ -338,9 +338,13 @@ fn a_right_half_in_pages_is_planted_with_its_checkpoint() {
     let shard = ShardId::new(9);
     let seeds = replica.layout.seeds().unwrap();
     assert_eq!(seeds, [(shard, Seed::Paged)], "no store plants it: at once");
+    let home = replica.layout.home(shard);
+    let early = replica.nursery.take_for(shard, &home);
+    assert!(early.is_none(), "its pages are not in the home yet");
     assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Moved);
     assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Held);
     let mut right = replica.open_shard(shard);
+    assert!(replica.nursery.take(shard).is_none(), "it took the state");
     assert_eq!(right.applied(), Index::new(7));
     assert!(right.apply(Index::new(8), &put(&[5])).is_ok());
     let _image = right.image(Index::new(8)).unwrap();
@@ -352,6 +356,22 @@ fn a_right_half_in_pages_is_planted_with_its_checkpoint() {
         "it checkpoints where it went"
     );
     assert_eq!(keys(&again).kv().len(), Ok(3), "from 2 on, and the one put");
+}
+
+#[test]
+fn a_split_that_applies_again_makes_no_seed_for_a_home_with_a_state() {
+    let replica = Replica::new(Keys::InPages);
+    let shard = ShardId::new(9);
+    let split_off = || {
+        let mut machine = filled(&replica, 4);
+        let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+        assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    };
+    split_off();
+    assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Moved);
+    replica.nursery.forget(shard);
+    split_off();
+    assert_eq!(replica.layout.seeds().unwrap(), [], "it needs none");
 }
 
 /// Sends `from`'s image at its applied index to `to`, chunk by chunk.
@@ -772,7 +792,8 @@ fn an_image_of_its_own_stands_in_for_a_seed_not_written_yet() {
         let mut right = replica.open_shard(shard);
         assert!(right.apply(Index::new(8), &put(&[5])).is_ok());
         let _image = right.image(Index::new(8)).unwrap();
-        assert!(!replica.layout.home(shard).is_unseeded(), "it has a state");
+        let home = replica.layout.home(shard);
+        assert!(home.holds_state() && !home.is_unseeded(), "it has a state");
         assert!(right.apply(Index::new(9), &put(&[6])).is_ok());
         replica.nursery.sown(shard).unwrap();
         right.seed().unwrap();
@@ -875,8 +896,10 @@ fn a_shard_whose_first_state_a_crash_took_stays_closed() {
 fn a_log_goes_only_once_the_seeds_of_its_splits_are_written() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = split_unseeded(&replica);
+    let split = Index::new(7);
+    assert!(!replica.nursery.is_sown_through(SHARD, split), "not yet");
     machine.relinquish().unwrap();
-    assert!(!replica.nursery.sowing(ShardId::new(9)), "written");
+    assert!(replica.nursery.is_sown_through(SHARD, split), "written");
     assert!(replica.layout.seed_snapshot(ShardId::new(9)).is_some());
 }
 

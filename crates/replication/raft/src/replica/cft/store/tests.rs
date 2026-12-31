@@ -518,13 +518,19 @@ async fn split_unplanted(
     posts: &Posts,
 ) -> (Vec<Store<Test, Posts>>, ShardId) {
     let stores = open(root, posts, &[1]);
+    let right = found_and_split(&stores).await;
+    (stores, right)
+}
+
+/// Founds the lone store of `stores`, and splits its first shard so.
+async fn found_and_split(stores: &[Store<Test, Posts>]) -> ShardId {
     stores[0].found([(id(1), peer(1))]).unwrap();
-    let first = leader(&stores, ShardId::FIRST).await;
+    let first = leader(stores, ShardId::FIRST).await;
     let writes = WriteBatch::new().put("a", "1").put("z", "2");
     let _written = first.write(writes).await.unwrap();
     let right = ShardId::new(7);
     let _halves = first.split(b"m", right).await.unwrap();
-    (stores, right)
+    right
 }
 
 /// That the lone store's `shard` holds "z" and takes a write, and does
@@ -627,6 +633,58 @@ fn a_shard_that_crashes_before_its_seed_is_written_keeps_its_writes() {
         for store in again {
             store.shutdown().unwrap();
         }
+    });
+}
+
+#[test]
+fn a_seed_in_pages_is_planted_before_its_replica_opens() {
+    SimRuntime::with_seed(14).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let stores = open(&root, &posts, &[1]);
+        stores[0].keep_in_pages(ShardId::FIRST).unwrap();
+        let right = found_and_split(&stores).await;
+        let shared = &stores[0].shared;
+        shared.nursery.sown(right).unwrap();
+        let open = stores[0].inbox().replica(right);
+        assert!(open.is_none(), "written before it opens");
+        stores[0].plant().unwrap();
+        lasts(&root, &posts, stores, right).await;
+    });
+}
+
+#[test]
+fn a_seed_is_written_though_nothing_asks_for_it() {
+    SimRuntime::with_seed(15).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        let home = stores[0].shared.layout.home(right);
+        for _ in 0..500 {
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+            if home.holds_state() {
+                break;
+            }
+        }
+        assert!(home.holds_state(), "some time after the split");
+        lasts(&root, &posts, stores, right).await;
+    });
+}
+
+#[test]
+fn a_shard_that_opened_before_its_seed_was_written_takes_it_as_its_own() {
+    SimRuntime::with_seed(13).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (stores, right) = split_unplanted(&root, &posts).await;
+        stores[0].plant().unwrap();
+        let _new = leader(&stores, right).await;
+        let shared = &stores[0].shared;
+        assert!(shared.layout.home(right).lacks_state(), "not written yet");
+        shared.nursery.sown(right).unwrap();
+        stores[0].plant().unwrap();
+        assert!(!shared.layout.home(right).is_unseeded(), "it is its own");
+        lasts(&root, &posts, stores, right).await;
     });
 }
 
