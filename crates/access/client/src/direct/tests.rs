@@ -29,7 +29,6 @@ use oleaph_storage::{
 };
 use parking_lot::Mutex;
 
-use super::newest::Newest;
 use super::{Direct, Next, Watched};
 use crate::remote::{
     ASKED_PASSAGES, Answered, Ask, Asking, Call, Chosen, Depth, Indexed, Indexing, Parted, Parting,
@@ -238,7 +237,7 @@ fn most(span: Span) -> Window {
     Window::new(
         span,
         Order::Ascending,
-        Limit::bytes(Quota::MOST.bytes() + 1),
+        Limit::bytes(Quota::MOST.bytes().saturating_add(1)),
     )
 }
 
@@ -800,7 +799,7 @@ fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
         looks: Mutex::new([vec![shard()]].into()),
         ..Scripted::new([left])
     };
-    let read = Newest::of(Direct::new(&shards))
+    let read = Direct::new(&shards)
         .versioned(SpaceId::DEFAULT, &[b"a".to_vec(), b"n".to_vec()])
         .now_or_never()
         .expect("ready");

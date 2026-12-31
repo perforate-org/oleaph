@@ -289,7 +289,8 @@ fn an_mset_over_two_shards_sets_all_or_none() {
         for round in 0..20 {
             let set = |by: &str| format!("MSET counter/0 {by}{round:02} counter/3 {by}{round:02}");
             let (first, second) = (set("a"), set("b"));
-            let (first, second) = join(redis(&mut one, &first), redis(&mut other, &second)).await;
+            let both = join(redis(&mut one, &first), redis(&mut other, &second));
+            let (first, second) = Box::pin(both).await;
             assert!(
                 [&first, &second].iter().any(|told| *told == "+OK\r\n"),
                 "{round}: {first}, {second}"

@@ -3,11 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use oleaph_meta::Assurance;
-use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Abort, Failure, KeyValue, Limit, Order, Quota, Span, Version, Window};
+use oleaph_shard::{ShardId, SpaceId};
+use oleaph_storage::{Abort, Failure, KeyValue, Limit, Order, Quota, Span, Window};
 
-use super::{Direct, misrouted};
+use super::misrouted;
+use crate::across::glance::glance;
 use crate::remote::{Call, MOST_LATEST, Reply};
 use crate::shards::pauses::pauses;
 use crate::shards::{Error, Shards};
@@ -16,9 +16,13 @@ use crate::shards::{Error, Shards};
 /// was asked for.
 const MORE: u64 = 4;
 
-/// Reads of the newest values, as [`Direct`] says.
+/// Reads of the newest values that `shards` hold, no more than `quota` of
+/// them.
 #[derive(Debug)]
-pub(super) struct Newest<'shards, S>(Direct<'shards, S>);
+pub(super) struct Newest<'shards, S> {
+    shards: &'shards S,
+    quota: Quota,
+}
 
 impl<S> Clone for Newest<'_, S> {
     fn clone(&self) -> Self {
@@ -29,25 +33,12 @@ impl<S> Clone for Newest<'_, S> {
 impl<S> Copy for Newest<'_, S> {}
 
 impl<'shards, S: Shards> Newest<'shards, S> {
-    /// Those that `direct` makes, within its quota.
-    pub(super) const fn of(direct: Direct<'shards, S>) -> Self {
-        Self(direct)
+    /// Those on `shards`, within `quota`.
+    pub(super) const fn new(shards: &'shards S, quota: Quota) -> Self {
+        Self { shards, quota }
     }
 
-    /// [`Direct::get_all`].
-    pub(super) async fn get_all(
-        self,
-        space: SpaceId,
-        keys: &[Vec<u8>],
-    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        match self.0.shards.assurance(space) {
-            Some(Assurance::Cft) => self.latest(space, keys).await,
-            Some(Assurance::Bft | _) => self.versioned(space, keys).await,
-            None => Err(Error::Unmapped(space)),
-        }
-    }
-
-    /// [`Direct::get_all`] on a crash fault tolerant space: a
+    /// The values of `keys` of a crash fault tolerant `space`: a
     /// [`Call::Latest`] to each shard the keys lie on, again for the keys
     /// of a shard that split meanwhile.
     pub(super) async fn latest(
@@ -55,11 +46,11 @@ impl<'shards, S: Shards> Newest<'shards, S> {
         space: SpaceId,
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        let mut read = Found::none(keys.len(), self.0.quota);
+        let mut read = Found::none(keys.len(), self.quota);
         let mut pauses = pauses();
         loop {
             let mut error = None;
-            for (shard, places) in self.unread(space, keys, &read.slots)? {
+            for (shard, places) in self.unread(space, keys, &read)? {
                 error = self
                     .latest_on(shard, keys, &places, &mut read)
                     .await?
@@ -71,7 +62,7 @@ impl<'shards, S: Shards> Newest<'shards, S> {
             let Some(pause) = pauses.next() else {
                 return Err(error);
             };
-            self.0.shards.pause(pause).await;
+            self.shards.pause(pause).await;
         }
     }
 
@@ -81,19 +72,14 @@ impl<'shards, S: Shards> Newest<'shards, S> {
         self,
         space: SpaceId,
         keys: &[Vec<u8>],
-        read: &[Slot],
+        read: &Found,
     ) -> Result<Vec<(ShardId, Vec<usize>)>, Error> {
         let mut shards: BTreeMap<ShardId, Vec<usize>> = BTreeMap::new();
-        let unread = keys
-            .iter()
-            .zip(read)
-            .enumerate()
-            .filter(|(_, (_, slot))| **slot == Slot::Unread);
-        for (at, (key, _)) in unread {
-            shards
-                .entry(self.0.locate(space, key)?)
-                .or_default()
-                .push(at);
+        for at in read.unread() {
+            let Some(key) = keys.get(at) else { continue };
+            let shard = self.shards.locate(space, key);
+            let shard = shard.ok_or(Error::Unmapped(space))?;
+            shards.entry(shard).or_default().push(at);
         }
         let mut calls = Vec::new();
         for (shard, places) in shards {
@@ -118,7 +104,7 @@ impl<'shards, S: Shards> Newest<'shards, S> {
     ) -> Result<Option<Error>, Error> {
         let asked = places.iter().filter_map(|at| keys.get(*at).cloned());
         let call = Call::Latest(asked.collect(), read.left());
-        let reply = self.0.call(shard, call).await?;
+        let reply = glance(self.shards, shard, call).await?;
         if let Reply::Refused(Abort::Failed(Failure::TooMuch(bytes))) = reply {
             read.pass(places, bytes);
             return Ok(None);
@@ -133,50 +119,13 @@ impl<'shards, S: Shards> Newest<'shards, S> {
         Ok(None)
     }
 
-    /// [`Direct::get_all`] on a Byzantine fault tolerant space: each
-    /// shard's keys read at the version its leader names first.
-    pub(super) async fn versioned(
-        self,
-        space: SpaceId,
-        keys: &[Vec<u8>],
-    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
-        let mut values = self.0.quota.gather();
-        let shards = keys
-            .iter()
-            .map(|key| self.0.locate(space, key))
-            .collect::<Result<Vec<_>, _>>()?;
-        for (key, shard) in keys.iter().zip(&shards) {
-            let shard = *shard;
-            let alone = shards.iter().filter(|other| **other == shard).count() == 1;
-            if alone && let Some([value]) = self.newest(shard, key).await {
-                values.add(value.as_ref().map_or(0, Vec::len), || value);
-                continue;
-            }
-            let value = if let Some((held, at)) = versions.get(&shard) {
-                self.0.value(held, *at, key).await?
-            } else {
-                let there = keys.iter().zip(&shards).filter(|(_, on)| **on == shard);
-                let there = there.map(|(wanted, _)| wanted.as_slice());
-                let (held, at) = self.0.begin_on(shard, there).await?;
-                let value = self.0.value(&held, at, key).await?;
-                let _earlier = versions.insert(held.id(), (held, at));
-                value
-            };
-            values.add(value.as_ref().map_or(0, Vec::len), || value);
-        }
-        values.all().map_err(unfit)
-    }
-
     /// The newest value of `key` on the Byzantine fault tolerant shard
     /// `shard`, in one round: one member proves it, as its committee
     /// certified it lately, or enough members agree on it. `None` when
     /// neither came, and the key is to be read at a version begun first.
-    pub(super) async fn newest(self, shard: ShardId, key: &[u8]) -> Option<[Option<Vec<u8>>; 1]> {
-        let reply = self
-            .0
-            .call(shard, Call::Latest(vec![key.to_vec()], Quota::MOST))
-            .await;
+    pub(super) async fn proven(self, shard: ShardId, key: &[u8]) -> Option<[Option<Vec<u8>>; 1]> {
+        let call = Call::Latest(vec![key.to_vec()], Quota::MOST);
+        let reply = glance(self.shards, shard, call).await;
         let Ok(Reply::Values(_, read)) = reply else {
             return None;
         };
@@ -209,7 +158,7 @@ pub(super) fn fitting(quota: Quota, entries: Vec<KeyValue>) -> Result<Vec<KeyVal
     Err(unfit(Failure::TooMuch(bytes.max(more))))
 }
 
-/// Where a key of [`Direct::get_all`] stands.
+/// Where one of the keys to read stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Slot {
     /// It is to be read.
@@ -228,7 +177,7 @@ impl Slot {
     }
 }
 
-/// What [`Direct::get_all`] read so far: once that comes to more than the
+/// What was read so far: once that comes to more than the
 /// quota, only how much there is.
 struct Found {
     slots: Vec<Slot>,
@@ -244,6 +193,14 @@ impl Found {
             quota,
             bytes: 0,
         }
+    }
+
+    /// The places of the keys to read.
+    fn unread(&self) -> impl Iterator<Item = usize> {
+        let slots = self.slots.iter().enumerate();
+        slots
+            .filter(|(_, slot)| **slot == Slot::Unread)
+            .map(|(at, _)| at)
     }
 
     /// How much more fits.

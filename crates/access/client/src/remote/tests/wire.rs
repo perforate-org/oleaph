@@ -289,6 +289,21 @@ fn of_apps() -> impl Strategy<Value = Call> {
     ]
 }
 
+/// Reads of sorted sets and lists.
+fn sets_and_lists() -> impl Strategy<Value = Call> {
+    prop_oneof![
+        (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
+            oleaph_storage::Scores::new(head),
+            Ask::Rank(name)
+        ))),
+        (bytes(), any::<u64>()).prop_map(|(head, at)| Call::LatestIndexing(Indexing::new(
+            oleaph_storage::Members::new(head),
+            Place::Ahead(at),
+            Place::Behind(at)
+        ))),
+    ]
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -322,15 +337,7 @@ fn call() -> impl Strategy<Value = Call> {
             }
         }),
         window().prop_map(Call::LatestRange),
-        (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
-            oleaph_storage::Scores::new(head),
-            Ask::Rank(name)
-        ))),
-        (bytes(), any::<u64>()).prop_map(|(head, at)| Call::LatestIndexing(Indexing::new(
-            oleaph_storage::Members::new(head),
-            Place::Ahead(at),
-            Place::Behind(at)
-        ))),
+        sets_and_lists(),
         slices(),
         (partition(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
             Call::LatestGraph(neighbors_of(

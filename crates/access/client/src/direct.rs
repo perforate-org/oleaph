@@ -151,14 +151,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             Some(Assurance::Cft) => {}
             Some(Assurance::Bft | _) => {
                 let shard = self.locate(space, key)?;
-                if let Some([value]) = Newest::of(self).newest(shard, key).await {
+                if let Some([value]) = self.newest().proven(shard, key).await {
                     return Ok(value);
                 }
                 return Ok(self.read(space, key).await?.1);
             }
             None => return Err(Error::Unmapped(space)),
         }
-        let mut values = Newest::of(self).latest(space, &[key.to_vec()]).await?;
+        let mut values = self.newest().latest(space, &[key.to_vec()]).await?;
         Ok(values.pop().flatten())
     }
 
@@ -176,7 +176,51 @@ impl<'shards, S: Shards> Direct<'shards, S> {
         space: SpaceId,
         keys: &[Vec<u8>],
     ) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        Newest::of(self).get_all(space, keys).await
+        match self.shards.assurance(space) {
+            Some(Assurance::Cft) => self.newest().latest(space, keys).await,
+            Some(Assurance::Bft | _) => self.versioned(space, keys).await,
+            None => Err(Error::Unmapped(space)),
+        }
+    }
+
+    /// [`Direct::get_all`] on a Byzantine fault tolerant space: each
+    /// shard's keys read at the version its leader names first.
+    async fn versioned(
+        self,
+        space: SpaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut versions: BTreeMap<ShardId, (Shard, Version)> = BTreeMap::new();
+        let mut values = self.quota.gather();
+        let shards = keys
+            .iter()
+            .map(|key| self.locate(space, key))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (key, shard) in keys.iter().zip(&shards) {
+            let shard = *shard;
+            let alone = shards.iter().filter(|other| **other == shard).count() == 1;
+            if alone && let Some([value]) = self.newest().proven(shard, key).await {
+                values.add(value.as_ref().map_or(0, Vec::len), || value);
+                continue;
+            }
+            let value = if let Some((held, at)) = versions.get(&shard) {
+                self.value(held, *at, key).await?
+            } else {
+                let there = keys.iter().zip(&shards).filter(|(_, on)| **on == shard);
+                let there = there.map(|(wanted, _)| wanted.as_slice());
+                let (held, at) = self.begin_on(shard, there).await?;
+                let value = self.value(&held, at, key).await?;
+                let _earlier = versions.insert(held.id(), (held, at));
+                value
+            };
+            values.add(value.as_ref().map_or(0, Vec::len), || value);
+        }
+        values.all().map_err(unfit)
+    }
+
+    /// The newest values, within its quota.
+    const fn newest(self) -> Newest<'shards, S> {
+        Newest::new(self.shards, self.quota)
     }
 
     /// The entries of `space` from `start` on: about a megabyte of
