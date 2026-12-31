@@ -48,6 +48,9 @@ cargo build --release -p oleaph-node
 target/release/oleaph --version
 ```
 
+A node built so runs without its [console in a browser](browser.md#open-it), whose page is made
+before.
+
 ## Run one node for a program
 
 A program that uses the [TypeScript](../crates/access/napi/README.md) or the

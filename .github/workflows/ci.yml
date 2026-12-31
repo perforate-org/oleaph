@@ -636,6 +636,7 @@ jobs:
       specs: ${{ steps.paths.outputs.specs }}
       lean: ${{ steps.paths.outputs.lean }}
       lattices: ${{ steps.paths.outputs.lattices }}
+      licenses: ${{ steps.paths.outputs.licenses }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -658,6 +659,8 @@ jobs:
             echo "lean=$(any '^lean/|^specs/dag/|^\.github/workflows/lean\.yml$')"
             # What checks signatures, and with which crates.
             echo "lattices=$(any '^crates/crypto/|^vendor/|^Cargo\.lock$|^\.github/workflows/ci\.yml$')"
+            # What the released programs and packages link, and may link.
+            echo "licenses=$(any '(^|/)Cargo\.(lock|toml)$|(^|/)about\.(toml|hbs)$|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
       - if: steps.paths.outputs.rust == 'true'
         uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
@@ -718,6 +721,30 @@ jobs:
         env:
           LATTICE_ROUNDS: 3000
         run: cargo test -p oleaph-crypto --test lattices --locked
+
+  # A dependency under a license that is not accepted fails here, on the pull
+  # request that brings it, and not when a release is made.
+  licenses:
+    name: licenses of what a release links
+    needs: changes
+    if: needs.changes.outputs.licenses == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: cargo-about@0.9.3
+      - name: The node
+        run: cargo about generate --fail --locked -c crates/node/about.toml -m crates/node/Cargo.toml about.hbs -o node.txt
+      - name: The client for Node
+        run: cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi.txt
+      - name: The client for Python
+        run: cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python.txt
 
   mutants:
     name: mutants
@@ -806,6 +833,7 @@ jobs:
       - outside
       - changes
       - lattices
+      - licenses
       - mutants
       - verus
       - lean

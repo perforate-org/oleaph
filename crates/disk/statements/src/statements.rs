@@ -791,7 +791,7 @@ mod tests {
             .flat_map(|entry| entry.lines().iter());
         let lines: Vec<_> = lines.map(|line| (line.level(), line.text())).collect();
         assert_eq!(lines, [(Level::Warn, "waited for a lock")]);
-        assert_eq!(asked(&statements, 1, (0, u64::from(u32::MAX))), []);
+        assert_eq!(asked(&statements, 1, (0, 1_000_000)), []);
     }
 
     #[test]

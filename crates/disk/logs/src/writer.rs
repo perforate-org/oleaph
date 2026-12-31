@@ -559,7 +559,8 @@ mod tests {
     fn what_cannot_be_written_is_told_once() {
         let dir = tempfile::tempdir().unwrap();
         let logs = open(dir.path());
-        fs::write(dir.path().join("1"), "in the way").unwrap();
+        fs::create_dir_all(dir.path().join("1")).unwrap();
+        fs::write(dir.path().join("1/shop"), "in the way").unwrap();
         logs.of(owner("shop")).keep(line("one"));
         assert_eq!(logs.find(&owner("shop"), &Query::last(9)).ok(), None);
         assert!(logs.trouble().is_some());
