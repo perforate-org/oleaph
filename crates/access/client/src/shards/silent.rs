@@ -77,6 +77,16 @@ struct Heard {
     doubted: Option<(NodeId, Deadline)>,
 }
 
+impl Heard {
+    /// Notes that `id` has kept a call waiting since `since`, unless one
+    /// waited for it before.
+    fn doubt(&mut self, id: NodeId, since: Deadline) {
+        if self.doubted.is_none_or(|(before, _)| before != id) {
+            self.doubted = Some((id, since));
+        }
+    }
+}
+
 impl Silent {
     /// What `asked`, which makes `request` on `id`, the leader of `shard` as
     /// far as the client knows, comes to; or where to go on once one of
@@ -161,10 +171,7 @@ impl Silent {
     /// Notes that `id` has kept a call on `shard` waiting since `since`.
     fn keeps_waiting(&self, shard: ShardId, id: NodeId, since: Deadline) {
         let mut shards = self.shards.lock();
-        let doubted = &mut shards.entry(shard).or_default().doubted;
-        if doubted.is_none_or(|(before, _)| before != id) {
-            *doubted = Some((id, since));
-        }
+        shards.entry(shard).or_default().doubt(id, since);
     }
 
     /// Notes that a call on `shard` waits for `id` no longer: it answered, or
