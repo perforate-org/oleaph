@@ -126,7 +126,7 @@ Queries in GQL ask the same graph, by the same names:
 ```ts
 const query = "MATCH (a:Person)-[:FOLLOWS]->(b) WHERE element_id(a) = $a RETURN b, count(b) AS n";
 const result = await db.gql(query, { a: alice });
-result.rows; // [{ b: { id: bob, ... }, n: 1n }]
+result.rows; // [{ b: { id: 1n, ... }, n: 1n }]
 result.as({ b: t.node, n: t.number }); // [{ b: { id: bob, ... }, n: 1 }]
 ```
 

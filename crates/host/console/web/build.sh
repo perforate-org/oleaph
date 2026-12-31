@@ -62,7 +62,7 @@ made="$(mktemp -d)"
 trap 'rm -rf "$made"' EXIT
 "$NSH" package App.tsx --target web --out "$made"
 find dist -mindepth 1 ! -name .gitignore -delete
-cp -r "$made"/*/. dist/
+cp -R "$made"/*/. dist/
 # What highlights code and sets formulas, which the console shows none of.
 rm -f dist/nsh-syntaxes.* dist/nsh-math.*
 

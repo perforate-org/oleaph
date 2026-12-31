@@ -71,8 +71,11 @@ curl --fail --silent --show-error "http://$http/default/_gql" --data '{"query": 
 grep -q '\[\[2\]\]' answer
 # The page, and a script that it starts with: a node can be built without them.
 curl --fail --silent --show-error "http://$console/" > answer
-script=$(grep -o '/nsh\.[0-9a-f]*\.js' answer | head -n 1)
-curl --fail --silent --show-error --compressed "http://$console${script:?the node has no console}" > answer
+if ! script=$(grep -o '/nsh\.[0-9a-f]*\.js' answer | head -n 1); then
+  echo "the node was built without its console" >&2
+  exit 1
+fi
+curl --fail --silent --show-error --compressed "http://$console$script" > answer
 test -s answer
 stop
 echo
