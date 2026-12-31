@@ -5,20 +5,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::{Duration, SystemTime};
 
-use futures_util::future::join_all;
-use oleaph_client::{Client, Reach};
+use oleaph_client::Client;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_join::resolve;
 use oleaph_logs::{Moment, Place, Query};
 use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
 use oleaph_shard::SpaceId;
-use oleaph_storage::place_of;
 use tokio::io::{AsyncWriteExt as _, stderr, stdout};
+use tokio::time::Instant;
 
-use super::asking::{Asking, Untold};
 use super::question::{Inquiry, Of, Question};
 use super::said::{Gathered, Seen};
+use super::whereabouts::Whereabouts;
 use crate::NodeError;
 use crate::args::looking::{Going, Looking, Source, Wanted};
 use crate::chores::install::Unrecorded;
@@ -45,15 +44,13 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
     let (endpoint, client) = entry.join().await?;
     let space = resolve(&client, name).await?;
     let quic = entry.introduced(&endpoint)?;
-    let nodes = client.keepers(space);
-    if nodes.is_empty() {
+    if client.keepers(space).is_empty() {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
     }
     let of = Of::Named(name.clone(), looking.source().clone());
-    let asking = Asking::new(quic.clone(), nodes);
-    let lookout = Lookout::new(asking, (place(&client, space), of));
-    let lookout = lookout.and_before(&quic, &client, (space, name)).await;
     let began = now();
+    let found = Whereabouts::find(&quic, &client, (space, name), began).await;
+    let mut lookout = Lookout::new(found, of);
     let mut gathered = lookout.gather(looking.wanted().query(began)).await;
     if gathered.is_barred() {
         return Err(Unrecorded::Uncontrolled(name.clone()).into());
@@ -69,6 +66,7 @@ pub async fn show(looking: &Looking) -> Result<(), NodeError> {
     let mut seen = Seen::from(gathered.new_from(most, began), gathered);
     loop {
         tokio::time::sleep(EVERY).await;
+        lookout = lookout.kept_up(&quic, &client, (space, name)).await;
         let since = now().before(BACK);
         let query = looking.wanted().query(began).up_to(MOST_NEW);
         let query = query.between(since, Moment::from_millis(u64::MAX));
@@ -88,9 +86,8 @@ pub(crate) async fn look(
 ) -> String {
     let (space, name) = named;
     let of = Of::Named(name.clone(), source.clone());
-    let asking = Asking::of(quic.clone(), client, space);
-    let lookout = Lookout::new(asking, (place(client, space), of));
-    let lookout = lookout.and_before(&quic, client, (space, &name)).await;
+    let found = Whereabouts::find(&quic, client, (space, &name), now()).await;
+    let lookout = Lookout::new(found, of);
     let mut gathered = lookout.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     written(&gathered, source)
@@ -128,24 +125,11 @@ pub(crate) async fn gathered(
     (space, source): (SpaceId, Option<Source>),
     wanted: &Wanted,
 ) -> Gathered {
-    let of = (whole(space), Of::Any(source));
-    let lookout = Lookout::new(Asking::new(quic, nodes), of);
+    let found = Whereabouts::whole(quic, nodes, space);
+    let lookout = Lookout::new(found, Of::Any(source));
     let mut gathered = lookout.gather(wanted.query(now())).await;
     gathered.keep_last(wanted.most());
     gathered
-}
-
-/// Where the apps of `space` run, by the id `client` knows it by.
-pub(super) fn place(client: &Client<impl Reach, Wall>, space: SpaceId) -> Place {
-    client.home(space).map_or_else(
-        || whole(space),
-        |(shard, tenant)| place_of(shard.get(), &tenant.prefix()),
-    )
-}
-
-/// Where the apps of `space` run, which has shards of its own.
-fn whole(space: SpaceId) -> Place {
-    Place::Space(space.get().into())
 }
 
 /// Shows what was `gathered`, and what is missing from it that was not `told`
@@ -172,72 +156,40 @@ pub(super) fn now() -> Moment {
 
 /// What asks nodes for the logs of apps.
 struct Lookout {
-    asking: Asking,
-    /// What each is asked, but for which calls.
-    question: Question,
-    /// The nodes of the shards that the space left lately, and what those are
-    /// asked.
-    before: Vec<(Asking, Question)>,
-    /// Why it is not known where the space was before, if it is not.
-    unknown: Option<String>,
+    whereabouts: Whereabouts,
+    of: Of,
 }
 
 impl Lookout {
-    fn new(asking: Asking, (place, of): (Place, Of)) -> Self {
-        Self {
-            asking,
-            question: Question::new(place, of, Query::last(0)),
-            before: Vec::new(),
-            unknown: None,
-        }
+    const fn new(whereabouts: Whereabouts, of: Of) -> Self {
+        Self { whereabouts, of }
     }
 
-    /// The same, which also asks the nodes of the shards that `space`, as
-    /// `client` knows the one `name`, left lately.
-    async fn and_before(
+    /// Itself, or once a while passed one that looked again for `space`,
+    /// which `client` knows by this id and `name`.
+    async fn kept_up(
         self,
         quic: &Quic,
         client: &Client<Quic, Wall>,
-        (space, name): (SpaceId, &SpaceName),
+        named: (SpaceId, &SpaceName),
     ) -> Self {
-        let Some((_, tenant)) = client.home(space) else {
-            return self;
+        let whereabouts = if let Some(lasting) = self.whereabouts.lasting(Instant::now()) {
+            lasting
+        } else {
+            let _learned = client.learn().await;
+            Whereabouts::find(quic, client, named, now()).await
         };
-        let second = Duration::from_millis(now().millis()).as_secs();
-        let left = match client.lodging().left(name, second).await {
-            Ok(left) => left.into_iter(),
-            Err(why) => {
-                let unknown = format!("where {name} was before is not known: {why}");
-                return Self {
-                    unknown: Some(unknown),
-                    ..self
-                };
-            }
-        };
-        let before = left.map(|(shard, nodes)| {
-            let place = place_of(shard.get(), &tenant.prefix());
-            (Asking::new(quic.clone(), nodes), self.question.at(place))
-        });
-        let before = before.collect();
-        Self { before, ..self }
+        Self::new(whereabouts, self.of)
     }
 
     /// What all of the nodes tell of what `query` asks for.
     async fn gather(&self, query: Query) -> Gathered {
         let mut gathered = Gathered::default();
-        gathered.lack(self.unknown.clone());
-        let before = self.before.iter().map(async |(asking, question)| {
-            let inquiry = Inquiry::Logs(question.asking(query.clone()));
-            asking.ask(&inquiry).await
-        });
-        for (node, told) in join_all(before).await.into_iter().flatten() {
-            // One that has no logs of the space knows nothing of it any more.
-            if told != Err(Untold::Barred) {
-                gathered.take(node, told);
-            }
-        }
-        let inquiry = Inquiry::Logs(self.question.asking(query));
-        for (node, told) in self.asking.ask(&inquiry).await {
+        gathered.lack(self.whereabouts.unknown().map(str::to_owned));
+        let inquiry = |_, place: &Place| {
+            Inquiry::Logs(Question::new(place.clone(), self.of.clone(), query.clone()))
+        };
+        for ((node, _), told) in self.whereabouts.ask(inquiry).await {
             gathered.take(node, told);
         }
         gathered
