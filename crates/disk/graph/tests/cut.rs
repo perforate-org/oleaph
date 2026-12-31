@@ -11,9 +11,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
-    AnyProperty, Applied, Change, Common, Draft, EdgeValue, Ends, Error, Found, GlobalVertexId,
-    GraphRead, Keeping, Neighbors, Partitions, PropertyValue, Refusal, Roster, Step, Touched,
-    Tract, Vgp, Writing,
+    AnyProperty, Applied, Change, Checking, Common, Draft, EdgeValue, Ends, Error, Found,
+    GlobalVertexId, GraphRead, Keeping, Neighbors, Partitions, PropertyValue, Refusal, Roster,
+    Step, Touched, Tract, Vgp, Writing,
 };
 use oleaph_pages as _;
 use proptest::collection::vec;
@@ -211,7 +211,7 @@ impl Graph {
         let mut after = None;
         while let Some((chunk, mark)) = self.held.chunk_after(after) {
             assert!(after < Some(mark), "{mark:?} after {after:?}");
-            let taken = held.take_chunk(&chunk, |_| Some(Keeping::Held));
+            let taken = held.take_chunk(&chunk, Checking::Whole, |_| Some(Keeping::Held));
             assert_eq!(taken, Ok(mark), "in its turn");
             after = Some(mark);
         }

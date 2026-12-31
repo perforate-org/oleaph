@@ -38,7 +38,7 @@ use oleaph_pages::{
 use crate::id::Tract;
 use crate::partitions::chunks::Keeping;
 use crate::partitions::memory::{Marks, PAGE, Resting, SharedMemory, Slot};
-use crate::partitions::sheet::{Layers, Sheet};
+use crate::partitions::sheet::{Checking, Layers, Sheet};
 use crate::partitions::{Error, Partitions};
 
 /// Pages a region holds: 1 MiB.
@@ -181,7 +181,8 @@ impl Stored {
             }
         }
         for (tract, layers) in Layers::of(held) {
-            let opened = partitions.open(tract, layers);
+            // A page that is not as it was written was not read.
+            let opened = partitions.open(tract, layers, Checking::Header);
             opened.map_err(|source| StoredError::Graph { tract, source })?;
         }
         Arc::make_mut(&mut self.layout).checkpointed = marks(&partitions);
