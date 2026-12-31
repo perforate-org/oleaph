@@ -45,7 +45,7 @@ use self::running::{Body, Kept, formats};
 use self::setups::{Begun, Setups};
 use self::shadow::{Shadowing, Shadows, Trying};
 use self::usage::charge::Charge;
-use self::usage::{Spent, Usage};
+use self::usage::{Recount, Spent, Usage};
 use crate::across::Deadline;
 use crate::command::app::{AppName, Resident};
 use crate::command::body::{Access, Digest, Release, Writing};
@@ -966,8 +966,15 @@ impl Procedures {
 
     /// Counts a write of `key`, whose newest value was `before`, or none,
     /// and now is `after`.
-    pub(crate) fn wrote(&mut self, key: &[u8], before: Option<&[u8]>, after: Option<&[u8]>) {
-        self.usage.wrote(key, before, after);
+    ///
+    /// What it counted against an app, and counts now, if that changed.
+    pub(crate) fn wrote(
+        &mut self,
+        key: &[u8],
+        before: Option<&[u8]>,
+        after: Option<&[u8]>,
+    ) -> Option<Recount> {
+        self.usage.wrote(key, before, after)
     }
 
     /// Counts `fuel` burned by a call of `app`.

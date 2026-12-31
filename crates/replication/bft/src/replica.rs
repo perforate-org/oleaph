@@ -38,7 +38,8 @@ pub use self::rules::shared::{
 };
 pub use self::rules::writers::{Admit, Writers};
 pub use self::rules::{Disallowed, Proofs, Reaps, Rules, Sight};
-pub(crate) use self::states::Snapshot;
+pub use self::states::Fate;
+pub(crate) use self::states::{Birth, Birthmark, Births, Snapshot};
 pub(crate) use self::states::{Chunks, Depot, Whole, annals, start};
 pub use self::states::{KeysIn, Slack};
 pub use self::terms::{

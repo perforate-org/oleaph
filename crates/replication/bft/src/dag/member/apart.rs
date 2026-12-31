@@ -31,7 +31,7 @@ use super::runner::{By, Due, Executed, Load, Runner};
 use super::{Ran, Settling};
 use crate::checkpoint::Height;
 use crate::dag::{BlockId, Making, Slot, Standing, Subdag};
-use crate::replica::Parted;
+use crate::replica::{Fate, Parted};
 
 mod ahead;
 mod room;
@@ -59,7 +59,8 @@ const LATE: usize = 64;
 /// Whoever hears of a height as soon as it ran.
 pub(super) trait Audience: fmt::Debug + Send + Sync {
     /// A height made `parted`, a shard split off: nobody can read yet that
-    /// the height ran.
+    /// the height ran. Whoever starts it says when it is on disk
+    /// ([`Parted::tell`]).
     fn part(&self, parted: &Parted);
 
     /// A height ran the commands `ran`, which nobody learned of yet. It sets
@@ -76,7 +77,10 @@ pub(super) type Telling<'a> = Box<dyn FnOnce(&Holding) + 'a>;
 pub(super) struct Nobody;
 
 impl Audience for Nobody {
-    fn part(&self, _parted: &Parted) {}
+    /// No node starts it.
+    fn part(&self, parted: &Parted) {
+        parted.tell(Fate::Kept);
+    }
 
     fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
         Box::new(|_holding| ())

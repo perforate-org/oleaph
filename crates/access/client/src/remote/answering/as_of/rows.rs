@@ -3,8 +3,8 @@
 use futures_util::FutureExt as _;
 use lara_graph::NodeLabel;
 use oleaph_gql::{
-    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Scored, Scoring,
-    Stage, Stretch,
+    Apart, Distance, Fragment, Going, Graph, Listing, Mark, Page, Paged, RecordOf, Room, Scored,
+    Scoring, Stage, Stretch,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal, Vgp};
 use oleaph_storage::Keys;
@@ -91,10 +91,11 @@ pub(super) struct Rows {
 
 impl Rows {
     /// The rows of the fragment that `bytes` are, all of which want
-    /// partitions in `part`.
+    /// partitions in `part`, which take their memory of `room`.
     pub(super) fn begin<M: Keys>(
         part: &Part<'_, M>,
         bytes: &[u8],
+        room: Room,
     ) -> Result<Self, Blind<M::Error>> {
         let fragment = Fragment::decode(bytes).map_err(|error| unfit(&error))?;
         let mut rows = 0_usize;
@@ -107,8 +108,9 @@ impl Rows {
         if rows > MOST_LATEST {
             return Err(Blind::Unfit(format!("{rows} rows in a call")));
         }
+        let going = Going::begin(fragment).map_err(|error| unfit(&error))?;
         Ok(Self {
-            going: Going::begin(fragment).map_err(|error| unfit(&error))?,
+            going: going.in_room(room),
             turns: TURNS,
         })
     }

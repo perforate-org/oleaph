@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc c44303c1cc576218bdf62d736fd9a373bc6d7aaf2f4da648da14086b76194b55 # shrinks to acts = [Write([(151, Some(0)), (151, None)]), Gather, Write([(0, None)]), Write([(0, None)]), Shelve, Install, Shelve], taking = 1, kept = 1
+cc c76864ebfbb734487d499600cd339c73754159e91890d7e23c7e2939713c7f7f # shrinks to acts = [Write([(128, Some(0))])], taking = 1, kept = 1

@@ -21,6 +21,7 @@ oleaph-cft.workspace = true
 oleaph-crypto.workspace = true
 oleaph-feed.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }
+oleaph-hands.workspace = true
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true

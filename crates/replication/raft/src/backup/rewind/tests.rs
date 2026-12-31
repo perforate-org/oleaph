@@ -97,7 +97,11 @@ impl Cluster {
     /// Splits the first shard, unless a transaction holds it.
     fn split(&mut self) {
         let split = Proposal::split(Split::new(MIDDLE, THIRD, Epoch::ZERO)).unwrap();
-        let order = Order::Split(split, oleaph_cft::Members::new([].into(), [].into()));
+        let order = Order::Split(
+            Deadline::ZERO,
+            split,
+            oleaph_cft::Members::new([].into(), [].into()),
+        );
         let live = self.live(FIRST);
         let _split = live.append(Payload::Command(order.encode().unwrap().into()));
         let at = live.last();

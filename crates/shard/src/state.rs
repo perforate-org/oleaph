@@ -9,9 +9,9 @@ use std::ops::{ControlFlow, DerefMut, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{
-    Answer, Change, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
+    Answer, Change, Checking, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
     Error as GraphError, Keeping, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap, Tract,
     Vgp, Writing,
 };
@@ -380,7 +380,7 @@ impl<M: Keys> ShardStateOn<M> {
         let mut state = Self::reopen(&mut Reader::new(head), keys)?;
         for chunk in pages {
             let framed = chunk.strip_prefix(PAGES.as_slice());
-            let _mark = state.take_pages(framed.ok_or(DecodeError::Invalid)?)?;
+            let _mark = state.take_pages(framed.ok_or(DecodeError::Invalid)?, Checking::Whole)?;
         }
         if state.graph.is_assembling() {
             return Err(DecodeError::Truncated);
@@ -1427,7 +1427,7 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Starts taking the state as it is: holds it, or when its keys are
     /// kept in pages takes what a checkpoint of them needs, whose meta is
-    /// `meta` then the head.
+    /// `meta`, what follows from its keys and the head.
     ///
     /// # Errors
     ///
@@ -1440,6 +1440,9 @@ impl<M: Keys> ShardStateOn<M> {
         if self.kv.checkpoints().is_none() {
             return Ok(Start::Held(Box::new(self.hold()?)));
         }
+        let mut found = Vec::new();
+        self.kv.encode_found(&mut found)?;
+        put_bytes(&mut meta, &found)?;
         let head = self.head()?;
         meta.extend_from_slice(&head);
         let graph = self.graph.clone();
@@ -1617,6 +1620,7 @@ impl<M: Keys> ShardStateOn<M> {
         if !fresh(&kept, &meta) {
             return Self::refilled(keys, meta, state);
         }
+        let found = head.bytes()?;
         let tail = head.rest();
         let mut keys = keys;
         let graph = keys.read_graph().map_err(Unopened::Medium)?;
@@ -1636,6 +1640,7 @@ impl<M: Keys> ShardStateOn<M> {
             })
             .transpose()?;
         let mut opened = Self::reopen(&mut Reader::new(tail), keys)?;
+        opened.kv.remember(&mut Reader::new(found))?;
         opened.hold_graph(graph);
         Ok((kept, opened, pinned))
     }
@@ -1768,12 +1773,39 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium<Error = Infallible> + Default,
     {
+        Self::assembled(chunks, Checking::Whole)
+    }
+
+    /// As [`Self::assemble`], of chunks that this very software cut, and that
+    /// a checksum says are as they were: its graph is not checked whole
+    /// again, which takes several times as long as the rest.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::assemble`].
+    pub fn assemble_kept<'c>(
+        chunks: impl IntoIterator<Item = &'c [u8]>,
+    ) -> Result<Self, DecodeError>
+    where
+        M: Medium<Error = Infallible> + Default,
+    {
+        Self::assembled(chunks, Checking::Header)
+    }
+
+    /// The state of `chunks`, its graph checked as `checking` says.
+    fn assembled<'c>(
+        chunks: impl IntoIterator<Item = &'c [u8]>,
+        checking: Checking,
+    ) -> Result<Self, DecodeError>
+    where
+        M: Medium<Error = Infallible> + Default,
+    {
         let mut chunks = chunks.into_iter();
         let head = chunks.next().ok_or(DecodeError::Truncated)?;
         let mut state = Self::reopen(&mut Reader::new(head), M::default())?;
         let mut last = None;
         for chunk in chunks {
-            last = Some(state.take_chunk(chunk, last.as_ref()).sure()?);
+            last = Some(state.take(chunk, last.as_ref(), checking).sure()?);
         }
         if state.graph.is_assembling() {
             return Err(DecodeError::Truncated);
@@ -1803,8 +1835,21 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
+        self.take(chunk, after, Checking::Whole)
+    }
+
+    /// As [`Self::take_chunk`], a graph being checked as `checking` says.
+    fn take(
+        &mut self,
+        chunk: &[u8],
+        after: Option<&Mark>,
+        checking: Checking,
+    ) -> Result<Result<Mark, DecodeError>, M::Error>
+    where
+        M: Medium,
+    {
         if let Some(pages) = chunk.strip_prefix(PAGES.as_slice()) {
-            return Ok(self.take_pages(pages).map(Mark::Pages));
+            return Ok(self.take_pages(pages, checking).map(Mark::Pages));
         }
         let after = match after {
             None => None,
@@ -1824,9 +1869,13 @@ impl<M: Keys> ShardStateOn<M> {
     }
 
     /// Puts a chunk of the graph's pages in, as [`Self::take_chunk`] does.
-    fn take_pages(&mut self, pages: &[u8]) -> Result<oleaph_graph::Mark, DecodeError> {
+    fn take_pages(
+        &mut self,
+        pages: &[u8],
+        checking: Checking,
+    ) -> Result<oleaph_graph::Mark, DecodeError> {
         let held = self.shard.keys();
-        self.graph.take_chunk(pages, |tract| {
+        self.graph.take_chunk(pages, checking, |tract| {
             let vgps = tract.vgps();
             if holds_partitions(held, &vgps) {
                 return Some(Keeping::Held);

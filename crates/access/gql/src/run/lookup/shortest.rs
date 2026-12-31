@@ -11,9 +11,10 @@ use super::walks::walked;
 use crate::plan::{Along, Chosen, Hop, Landing, Once, Walks};
 use crate::row::Row;
 use crate::row::element::{Edge, Walk};
+use crate::run::Broken;
 use crate::run::facts::Facts;
+use crate::run::facts::gathered::{MOST_ROWS, is_within_bounds};
 use crate::run::graph::Graph;
-use crate::run::{Broken, MOST_ROWS, is_within_bounds, within_bounds};
 
 /// The edges that lead on from each vertex, and where to.
 type Lead = HashMap<GlobalVertexId, Vec<(Edge, GlobalVertexId)>>;
@@ -66,7 +67,7 @@ pub(super) async fn shortest<G: Graph>(
             search.ways(between, most)
         }
     };
-    let mut found = Vec::new();
+    let mut found = source.1.gather();
     for start in starts {
         let aims = match hop.to {
             Landing::Meet(_) => aim(start).into_iter().collect(),
@@ -79,11 +80,10 @@ pub(super) async fn shortest<G: Graph>(
             let taken = ways(ends).into_iter();
             let begun = || Walk::at(ends.0);
             let taken = taken.filter_map(|way| way.into_iter().try_fold(begun(), Walk::then));
-            found.extend(taken.filter_map(|walk| walked(hop, walks, start.0, &walk)));
-            found = within_bounds(found)?;
+            found.add(taken.filter_map(|walk| walked(hop, walks, start.0, &walk)))?;
         }
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// Whether one of `walks` between `ends` comes back to where it began.

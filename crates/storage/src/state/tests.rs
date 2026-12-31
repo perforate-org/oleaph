@@ -1764,6 +1764,7 @@ mod handover;
 mod lanes;
 mod leading;
 mod usage;
+mod walked;
 mod witness;
 
 #[test]

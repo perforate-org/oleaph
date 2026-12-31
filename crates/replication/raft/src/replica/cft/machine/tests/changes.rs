@@ -222,7 +222,7 @@ fn both_halves_of_a_split_shard_go_on() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = recorded(&replica);
     let split = Split::new(*b"m", ShardId::new(9), Epoch::ZERO);
-    let order = Order::Split(Proposal::split(split).unwrap(), members());
+    let order = Order::Split(Deadline::ZERO, Proposal::split(split).unwrap(), members());
     let order = order.encode().unwrap();
     assert!(machine.apply(Index::new(7), &order).is_ok());
     replica.nursery.sown(ShardId::new(9)).unwrap();

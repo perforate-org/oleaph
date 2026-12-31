@@ -71,6 +71,7 @@ mod segment;
 mod view;
 
 pub use at::At;
+pub use disk::apart::{Apart, drop_apart};
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::{MAX_PAYLOAD_LEN, Payload};

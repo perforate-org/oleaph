@@ -8,6 +8,7 @@ mod shared;
 mod states;
 mod telling;
 mod threads;
+mod trees;
 
 use crate::rejection::Faulty as _;
 use oleaph_shard::{Applied, ShardState};

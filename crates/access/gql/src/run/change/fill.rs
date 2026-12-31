@@ -48,7 +48,7 @@ pub async fn fill<G: Graph>(
     });
     let wants: BTreeSet<_> = wants.collect();
     let mut facts = Facts::laid(catalog.layouts());
-    facts.learn(facts.look(graph, wants).await?)?;
+    facts.find(graph, wants).await?;
     let reckoner = Reckoner::default();
     let mut gained = Vec::new();
     for vertex in vertices {
@@ -77,7 +77,7 @@ pub async fn fill_edges<G: Graph>(
     let owner = |edge: &Numbered| Edge::new(edge.ends, edge.number);
     let wants = edges.iter().map(owner).map(Owner::Edge).map(Want::Record);
     let mut facts = Facts::laid(catalog.layouts());
-    facts.learn(facts.look(graph, wants.collect()).await?)?;
+    facts.find(graph, wants.collect()).await?;
     let keeps = |edge: &Edge| {
         let record = facts.record(Owner::Edge(*edge));
         edge.packed().is_none() && record.is_some_and(|record| !record.is_empty())

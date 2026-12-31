@@ -107,9 +107,7 @@ impl Holding {
         ran(came.0, &runner);
         stood.announce(runner.ledger(), &self.watches);
         self.record(&mut runner, &due)?;
-        let executed = runner.finish(due, came)?;
-        let each = executed.settling().ran().iter();
-        each.flat_map(|one| one.settled().parted()).for_each(part);
+        let executed = runner.finish(due, came, part)?;
         drop(runner);
         Ok(executed)
     }
@@ -160,6 +158,12 @@ impl Holding {
     pub(super) fn gather(&self) -> io::Result<()> {
         let runner = self.runner.try_write();
         runner.map_or(Ok(()), |mut runner| runner.gather())
+    }
+
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`](super::archive::Archive::wait) does.
+    pub(super) fn wait(&self) {
+        self.runner.write().wait();
     }
 
     /// How many bytes of the ledger's graph are in memory.

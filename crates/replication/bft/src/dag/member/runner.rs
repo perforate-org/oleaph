@@ -23,7 +23,7 @@ use crate::order::{Docket, Order};
 use crate::rejection::Rejection;
 #[cfg(test)]
 use crate::replica::Depot;
-use crate::replica::{self, Ledger, Outline, Rehearsed, Settled};
+use crate::replica::{self, Ledger, Outline, Parted, Rehearsed, Settled};
 use crate::vertex::Applied;
 use crate::vertex::Given;
 use crate::view::Time;
@@ -447,6 +447,9 @@ impl Runner {
     /// epoch at this height: the state there is kept, whenever the last
     /// was, for the next committee starts from it.
     ///
+    /// It calls `part` with each shard a split among the commands made, before
+    /// anything that waits for that to be on disk.
+    ///
     /// # Errors
     ///
     /// When a key cannot be read, or the state at a checkpoint not kept.
@@ -454,6 +457,7 @@ impl Runner {
         &mut self,
         mut due: Due,
         (by, mut settled): (By, Vec<Settled>),
+        part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let burned = self.ledger.burned();
         // Only now, as what ran ahead holds for the ledger as it was then.
@@ -472,6 +476,12 @@ impl Runner {
         } else {
             (None, Vec::new())
         };
+        self.ledger.hand_on(&mut settled)?;
+        for parted in settled.iter().flat_map(Settled::parted) {
+            let (handed, birth) = parted.handed();
+            self.archive.bears(birth);
+            part(&handed);
+        }
         let names = due.naming != Naming::Unnamed;
         if names || ended.is_some() {
             self.ledger.name()?;
@@ -571,6 +581,12 @@ impl Runner {
         Ok(before)
     }
 
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`] does.
+    pub(super) const fn wait(&mut self) {
+        self.archive.wait();
+    }
+
     /// Writes keys of the ledger into files, as [`Archive::gather`] does.
     ///
     /// # Errors
@@ -584,9 +600,11 @@ impl Runner {
     ///
     /// # Errors
     ///
-    /// As [`Archive::settle`].
+    /// As [`Archive::learn`].
     pub(super) fn settle(&mut self, shown: Message) -> io::Result<()> {
-        self.archive.settle(shown, &mut self.ledger)
+        let word = (self.ledger.height(), shown);
+        let _settled = self.archive.learn(Some(word), &mut self.ledger)?;
+        Ok(())
     }
 
     /// Moves the ledger on to the state `taken`, and keeps it. The member

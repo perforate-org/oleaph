@@ -17,7 +17,7 @@ use crate::run::group::multiplied;
 use crate::run::lookup::closing::Closed;
 use crate::run::lookup::shortest::shortest;
 use crate::run::lookup::walks::walks;
-use crate::run::{Broken, is_met, within_bounds};
+use crate::run::{Broken, is_met};
 
 /// A row for each place that `hop` leads each of `rows` to.
 pub(in crate::run) async fn hop<G: Graph>(
@@ -121,16 +121,15 @@ async fn onward<G: Graph>(
     let places = |start| edges.get(start).map_or(0, Vec::len);
     let led = starts.iter().map(|(row, start)| (*row, places(start)));
     let closed = Closed::of((graph, facts), hop, led).await?;
-    let mut found = Vec::new();
+    let mut found = facts.gather();
     for (row, start) in starts {
         let ends = closed.from(row);
         let edges = edges.get(&start).into_iter().flatten();
         let edges = edges.filter_map(|edge| Some((*edge, end(hop.along, start, *edge)?)));
         let edges = edges.filter(|(_, end)| ends.have(*end));
-        found.extend(edges.filter_map(|edge| landed(hop, row, edge)));
-        found = within_bounds(found)?;
+        found.add(edges.filter_map(|edge| landed(hop, row, edge)))?;
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// The vertex that `edge` leads to from `start` along `along`; `None` when it
@@ -180,16 +179,15 @@ async fn across<G: Graph>(
     let aims: Vec<_> = aims.collect();
     let asked = aims.iter().map(|(_, ends)| *ends).collect();
     let edges = facts.between(graph, &asked).await?;
-    let mut found = Vec::new();
+    let mut found = facts.gather();
     for (row, ends) in aims {
         let edges = edges.get(&ends).into_iter().flatten();
-        found.extend(edges.filter_map(|edge| {
+        found.add(edges.filter_map(|edge| {
             let end = end(hop.along, ends.from(), *edge)?;
             landed(hop, row, (*edge, end))
-        }));
-        found = within_bounds(found)?;
+        }))?;
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// `row` once `hop` took `edge` from it, to `end`; `None` when that is not

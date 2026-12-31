@@ -9,7 +9,11 @@ use std::sync::Arc;
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
+#[cfg(test)]
+use oleaph_graph::Roots;
 use oleaph_graph::{Listed, Renewal, Unrenewed};
+#[cfg(test)]
+use oleaph_shard::FieldedShard;
 use oleaph_storage::{
     Fielded, Footprint, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
 };
@@ -19,6 +23,8 @@ use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
 use crate::replica::certified::{Between, Near, StateTree, Touched};
 use crate::replica::pieces::{read_leaves, write_leaves};
+#[cfg(test)]
+use crate::replica::states::leaves;
 use crate::replica::states::{Grown, undecodable};
 use crate::view::Height;
 
@@ -307,6 +313,21 @@ pub(crate) struct Haul {
 impl Haul {
     /// How many bytes of the keys it took change those of a member at once.
     const BULK: usize = 1 << 20;
+
+    /// All that `state` holds, with the chunks `framed` holds.
+    #[cfg(test)]
+    pub(super) fn of(state: &FieldedShard, framed: Vec<u8>) -> Self {
+        let graph = state.graph();
+        let pages = Roots::of(graph).chunks(graph).into_iter().map(|listed| {
+            let chunk = graph.chunk_from(listed.from()).unwrap();
+            (listed, Spooled::Here(chunk))
+        });
+        let leaves = leaves(state);
+        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
+        let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
+        let all = Load::taken(leaves, &mut Spool::default());
+        Self::new((framed, pages.collect()), keys, all.into_iter().collect())
+    }
 
     /// The state of the chunks `framed` holds, of `pages`, those of its graph,
     /// and of `loads`, the keys whose tree has the root `keys`.

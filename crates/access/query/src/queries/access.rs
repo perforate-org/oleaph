@@ -11,8 +11,9 @@ use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Basis, Errand, Shards, Snapshot, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Edit, Explained, Found, Graph, Heeded, Mark, Named, Parsed, Parted,
-    Query, Refused, Sequence, Shape, SubGraph, SystemQuery, Text, Unfit, Value, Viewed, tell,
+    Answer, Answered, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Mark, Named, Parsed,
+    Parted, Query, Refused, Room, Sequence, Shape, SubGraph, SystemQuery, Text, Unfit, Value,
+    Viewed, tell,
 };
 use oleaph_grants::Grants;
 use oleaph_logs::RequestId;
@@ -41,16 +42,19 @@ pub(crate) struct Access<'shards, S> {
     asking: Asking,
     /// The number of the request that asks, if it has one.
     request: Option<RequestId>,
+    /// What each query and transaction takes as much memory as.
+    room: Room,
 }
 
 impl<'shards, S: Shards> Access<'shards, S> {
     /// That of one whom the spaces are open to.
-    pub(super) const fn new(shards: &'shards S, known: Arc<Known>) -> Self {
+    pub(super) fn new(shards: &'shards S, known: Arc<Known>) -> Self {
         Self {
             shards,
             known,
             asking: Asking::new(Asker::Trusted(Heeded::Nobody)),
             request: None,
+            room: Room::default(),
         }
     }
 
@@ -61,12 +65,33 @@ impl<'shards, S: Shards> Access<'shards, S> {
             known: Arc::clone(&self.known),
             asking,
             request: self.request,
+            room: self.room.clone(),
         }
     }
 
     /// The same, asked by the request with the number `request`.
     pub(super) fn numbered(self, request: Option<RequestId>) -> Self {
         Self { request, ..self }
+    }
+
+    /// The same, each of whose queries and transactions takes its memory of what
+    /// `room` does.
+    pub(super) fn in_room(self, room: Room) -> Self {
+        Self { room, ..self }
+    }
+
+    /// The memory for one query or transaction.
+    pub(super) fn room(&self) -> Room {
+        self.room.another()
+    }
+
+    /// What `text` says, which takes its memory apart from what comes of it.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`].
+    pub(super) fn parsed(&self, text: &Text) -> Result<Parsed, Unfit> {
+        Parsed::in_room(text, &self.room())
     }
 
     /// The same, asked of the part of the graph that is in `part` alone.
@@ -356,7 +381,11 @@ impl<'shards, S: Shards> Access<'shards, S> {
             }
         };
         match answer {
-            Err(Unanswered::Broken(Broken::Fault(_))) if query.heeds() => Ok(None),
+            Err(Unanswered::Broken(Broken::Fault(fault)))
+                if query.heeds() && !matches!(fault, Fault::Crowded) =>
+            {
+                Ok(None)
+            }
             answer => answer,
         }
     }

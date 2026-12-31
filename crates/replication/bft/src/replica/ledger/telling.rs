@@ -6,10 +6,16 @@ use std::num::NonZeroUsize;
 
 use oleaph_feed::{Acts, Done};
 use oleaph_shard::{Applied, FieldedShard, Shard};
-use oleaph_storage::{Command, Deadline, Noted, Notes, PagedError, Tried, Version};
+use oleaph_storage::{
+    Command, Deadline, Noted, Notes, Outcome, PagedError, Prefix, Tried, Version,
+};
 use oleaph_watches::Watches;
 
 use super::{Ledger, moment};
+use crate::checkpoint::Height;
+use crate::replica::certified::Touched;
+use crate::replica::rules::apps::Apps;
+use crate::replica::rules::spaces::Spaces;
 
 /// Where a ledger stood before a height.
 #[derive(Debug)]
@@ -52,6 +58,59 @@ impl Stood {
         // None of them is of before the height.
         let since = moment(ledger.receipts.now());
         noting.settle(ledger.state.touched(self.version), since);
+    }
+}
+
+/// What in a ledger is told of all that a command changes.
+#[derive(Debug)]
+pub(super) struct Hearers<'ledger> {
+    /// At which height the command runs, and which tenant's keys it is on.
+    of: (Height, Option<&'ledger Prefix>),
+    apps: &'ledger mut Apps,
+    spaces: &'ledger mut Spaces,
+    touched: &'ledger mut Touched,
+    /// How much fuel it burned so far.
+    burned: u64,
+}
+
+impl<'ledger> Hearers<'ledger> {
+    pub(super) const fn new(
+        of: (Height, Option<&'ledger Prefix>),
+        (apps, spaces, touched): (&'ledger mut Apps, &'ledger mut Spaces, &'ledger mut Touched),
+    ) -> Self {
+        Self {
+            of,
+            apps,
+            spaces,
+            touched,
+            burned: 0,
+        }
+    }
+
+    /// Tells `change` to whom it is for.
+    pub(super) fn hear(&mut self, change: Noted<'_>) {
+        let (height, area) = self.of;
+        match change {
+            Noted::Burned(fuel) => self.burned = self.burned.saturating_add(fuel),
+            Noted::Published(app, published) => self.apps.publish(height, (area, app), published),
+            Noted::Logged(app, entry) => self.apps.log((area, app), entry),
+            Noted::Took(..) => self.spaces.note(change),
+            Noted::Key(..)
+            | Noted::Txn(_)
+            | Noted::Moment(_)
+            | Noted::Partition(_)
+            | Noted::Handed(_)
+            | _ => self.touched.note(change),
+        }
+    }
+
+    /// Tells what the command came to, once it told of all it changed.
+    pub(super) fn end(self, applied: &Applied) {
+        let (_, area) = self.of;
+        self.apps.burn(area, self.burned);
+        if let Applied::Data(Outcome::Called { reply, .. }) = applied {
+            self.apps.reply(area, reply.bytes().len());
+        }
     }
 }
 

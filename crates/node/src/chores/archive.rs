@@ -19,7 +19,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -31,6 +30,7 @@ use oleaph_storage::Command;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 
 use crate::charter::Committees;
+use crate::charter::lineage::Cradles;
 use crate::charter::restore::BODIES;
 use crate::charter::restore::unsound;
 use crate::chores::archive::bodies::{Bodies, Reach, Those, blocking, is_recent};
@@ -137,7 +137,7 @@ impl Archiving {
     /// Rounds that send to `archive`, which keeps the moments of the last
     /// `kept`, of a node that keeps its BFT replicas in `births`.
     #[must_use]
-    pub fn new(archive: Archive, kept: Duration, births: PathBuf) -> Self {
+    pub fn new(archive: Archive, kept: Duration, births: Cradles) -> Self {
         Self {
             lines: Lines::new(archive.clone(), kept, births),
             archive,
@@ -569,8 +569,8 @@ mod tests {
     use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
-        Archiving, Checks, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED, Tally,
-        Those, Trimming, Trims, checked, led_by,
+        Archiving, Checks, Cradles, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED,
+        Tally, Those, Trimming, Trims, checked, led_by,
     };
 
     #[tokio::test]
@@ -581,12 +581,15 @@ mod tests {
             going: tokio::spawn(async move {
                 ended.await.unwrap();
                 let archive = Archive::new(PathBuf::new());
-                let lines = Lines::new(archive, Duration::ZERO, PathBuf::new());
+                let lines = Lines::new(archive, Duration::ZERO, Cradles::default());
                 (lines, Ok(Sent::default()))
             }),
         };
-        let mut archiving =
-            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
+        let mut archiving = Archiving::new(
+            Archive::new(PathBuf::new()),
+            Duration::ZERO,
+            Cradles::default(),
+        );
         assert!(!archiving.is_busy(0), "the first is due at once");
         archiving.round = Some(round);
         tokio::task::yield_now().await;
@@ -624,8 +627,11 @@ mod tests {
 
     #[test]
     fn a_failure_is_told_once_and_so_is_its_end() {
-        let mut archiving =
-            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
+        let mut archiving = Archiving::new(
+            Archive::new(PathBuf::new()),
+            Duration::ZERO,
+            Cradles::default(),
+        );
         let began = SystemTime::UNIX_EPOCH + Duration::from_secs(5);
         let failed = || Ok(Err(Broken::Io(io::Error::other("full"))));
         assert_eq!(
@@ -770,8 +776,11 @@ mod tests {
 
     #[test]
     fn a_round_sends_every_body_once_a_day() {
-        let mut archiving =
-            Archiving::new(Archive::new(PathBuf::new()), Duration::ZERO, PathBuf::new());
+        let mut archiving = Archiving::new(
+            Archive::new(PathBuf::new()),
+            Duration::ZERO,
+            Cradles::default(),
+        );
         let now = SystemTime::UNIX_EPOCH;
         assert_eq!(archiving.reach(now), Reach::Whole, "the first");
         assert_eq!(archiving.reach(now), Reach::Fresh);

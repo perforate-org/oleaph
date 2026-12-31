@@ -2,6 +2,7 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several, in one thread or in several at once.
 
+pub(super) mod charges;
 mod lanes;
 mod reading;
 mod rewriting;
@@ -9,16 +10,18 @@ mod setup;
 mod trial;
 
 use std::borrow::Cow;
+use std::io::{self, Write};
 use std::mem;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use oleaph_codec::Order;
+use oleaph_codec::{DecodeError, Order, Reader};
 use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_graph::Touched;
 use oleaph_logs::Entry as LogEntry;
 
+use self::charges::Charges;
 pub use self::lanes::Notes;
 use self::rewriting::Turn;
 use self::setup::Mark;
@@ -201,6 +204,26 @@ impl<M: Keys> Holding for View<'_, M> {
 }
 
 impl<M> KvStateOn<M> {
+    /// Writes what follows from the keys but takes reading them to find: a
+    /// checkpoint holds it beside the head, for [`Self::remember`].
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails.
+    pub fn encode_found(&self, out: &mut impl Write) -> io::Result<()> {
+        self.charges.encode(out)
+    }
+
+    /// Reads what [`Self::encode_found`] wrote of a state that held the same.
+    ///
+    /// # Errors
+    ///
+    /// When it does not decode.
+    pub fn remember(&mut self, found: &mut Reader<'_>) -> Result<(), DecodeError> {
+        self.charges = Charges::decode(found)?;
+        Ok(())
+    }
+
     /// The locks of the parts prepared here that a read of the
     /// newest values of `sought` is to know of: one whose transaction
     /// committed already, which this shard has not been told, makes the
