@@ -21,6 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
+use crate::apart::Apart;
 use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
@@ -137,13 +138,16 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 }
 
 /// Removes the file at `path`. Its removal is durable once its directory
-/// is synced.
+/// is synced. It does not wait for the file system to free what was in it.
 ///
 /// # Errors
 ///
 /// When the file cannot be removed, or is not there.
 pub fn remove_file(path: &Path) -> io::Result<()> {
     note(Event::Removing(path))?;
+    // Its space is free once nobody has it open: this is the last to, if all
+    // others are done with it. Windows keeps the name of a file that is open.
+    let _last = cfg!(unix).then(|| File::open(path).map(Apart::new));
     fs::remove_file(path)
 }
 

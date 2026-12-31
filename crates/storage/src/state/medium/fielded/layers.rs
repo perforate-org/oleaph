@@ -205,7 +205,7 @@ impl Layers {
             return Ok(());
         }
         // A layer goes over none that the one before it took the place of.
-        let writing = self.started.iter().flat_map(|(_, fields)| fields.ids());
+        let writing = self.started.iter().flat_map(|(_, over)| over.ids());
         let kept = kept.iter().flat_map(|shelf| shelf.ids());
         let needed: BTreeSet<_> = kept.chain(writing).collect();
         let left = std::mem::take(&mut self.left);

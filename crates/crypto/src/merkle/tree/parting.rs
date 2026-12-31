@@ -5,11 +5,11 @@
 //! on both sides of where the tree parts, which are on one path.
 //!
 //! What a tree no longer holds then lies in its arenas still. It is taken out
-//! a little at a time ([`Tree::sweep`]), so that no write waits for it.
+//! a little at a time ([`Leavings::sweep`]), so that no write waits for it.
 
-use super::batch::ends;
-use super::{Fork, Place, Root, Tree};
-use crate::merkle::arena::{Arena, At, Nodes as _};
+use super::batch::{Batch, ends};
+use super::{Bed, Fork, Place, Root, hung};
+use crate::merkle::arena::{Arena, At, Generation, Nodes as _};
 
 /// How many nodes are taken out at a time: about as much work as a hundred
 /// writes.
@@ -50,6 +50,11 @@ impl Leavings {
         }
     }
 
+    /// Adds the node at `place`, and all below it.
+    fn add(&mut self, place: Place) {
+        self.subtrees.push(place);
+    }
+
     /// The next node to take out: those below it come later.
     fn next(&mut self, forks: &Arena<Fork>) -> Option<Place> {
         if let Some(node) = self.nodes.pop() {
@@ -64,54 +69,66 @@ impl Leavings {
         }
         Some(next)
     }
-}
 
-impl Tree {
-    /// Moves every key from `start` on to before `end`, if there is one, and
-    /// every plot whose smallest key is there, into a tree of their own.
-    ///
-    /// It takes no longer for a tree of many keys: the two share what neither
-    /// changes. No seal made before is of the new tree.
-    #[must_use]
-    pub fn split_off(&mut self, start: &[u8], end: Option<&[u8]>) -> Self {
-        let mut moved = self.shared();
-        moved.take_out(&[], Some(start));
-        if let Some(end) = end {
-            moved.take_out(end, None);
+    /// Takes some of them out of `beds` and `forks`, in `generation`.
+    pub(super) fn sweep(
+        &mut self,
+        (beds, forks): (&mut Arena<Bed>, &mut Arena<Fork>),
+        generation: Generation,
+    ) {
+        for _ in 0..SWEPT {
+            match self.next(forks) {
+                Some(Place::Bed(at)) => beds.free(at, generation),
+                Some(Place::Fork(at)) => forks.free(at, generation),
+                None => return,
+            }
         }
-        self.take_out(start, end);
-        moved
     }
 
-    /// A tree that holds the same, over the same nodes.
-    fn shared(&self) -> Self {
-        let (beds, gone) = self.beds.shared();
-        let mut left = self.left.clone();
-        left.nodes.extend(gone.into_iter().map(Place::Bed));
-        let (forks, gone) = self.forks.shared();
-        left.nodes.extend(gone.into_iter().map(Place::Fork));
+    /// Those, and `bare`, which hold nothing for a tree over the same nodes.
+    pub(super) fn and(&self, bare: impl IntoIterator<Item = Place>) -> Self {
+        let mut all = self.clone();
+        all.nodes.extend(bare);
+        all
+    }
+}
+
+/// The nodes of a tree, as what is to go is taken out of it.
+pub(super) struct Parting<'t> {
+    beds: &'t mut Arena<Bed>,
+    forks: &'t mut Arena<Fork>,
+    left: &'t mut Leavings,
+    generation: Generation,
+}
+
+impl<'t> Parting<'t> {
+    /// That of `beds` and `forks` in `generation`: what goes is among `left`
+    /// after.
+    pub(super) const fn new(
+        (beds, forks): (&'t mut Arena<Bed>, &'t mut Arena<Fork>),
+        left: &'t mut Leavings,
+        generation: Generation,
+    ) -> Self {
         Self {
             beds,
             forks,
-            root: self.root,
             left,
-            generation: self.generation,
-            kept: self.generation,
+            generation,
         }
     }
 
     /// Takes every key from `start` on to before `end`, if there is one, and
-    /// every plot whose smallest key is there, out: subtrees of nothing else
-    /// whole.
-    fn take_out(&mut self, start: &[u8], end: Option<&[u8]>) {
-        let mut steps = vec![Step::Part(self.root)];
+    /// every plot whose smallest key is there, out of the tree below `root`,
+    /// subtrees of nothing else whole, and gives the root of what is left.
+    pub(super) fn take_out(self, root: Root, start: &[u8], end: Option<&[u8]>) -> Root {
+        let mut steps = vec![Step::Part(root)];
         let mut done: Vec<Root> = Vec::new();
         while let Some(step) = steps.pop() {
             let left = match step {
                 Step::Part(None) => None,
                 Step::Part(Some((place, hash))) => match (self.lies(place, start, end), place) {
                     (Lies::Within, _) => {
-                        self.left.subtrees.push(place);
+                        self.left.add(place);
                         None
                     }
                     (Lies::Across, Place::Fork(at)) => {
@@ -124,14 +141,15 @@ impl Tree {
                 Step::Join(at) => {
                     let right = done.pop().flatten();
                     let left = done.pop().flatten();
-                    self.hung(at, (left, right))
+                    hung((&mut *self.forks, self.generation), at, (left, right))
                 }
             };
             done.push(left);
         }
-        self.root = done.pop().flatten();
+        let mut whole = done.pop().flatten();
         // Those left are in the bunches that hold others too.
-        self.batch().clear(start, end);
+        Batch::over((self.beds, self.forks), &mut whole, self.generation).clear(start, end);
+        whole
     }
 
     /// What is on the sides of the branch at `at`: the right first.
@@ -146,7 +164,7 @@ impl Tree {
     /// Where the keys below `place` lie, as to those from `start` on to before
     /// `end`, if there is one.
     fn lies(&self, place: Place, start: &[u8], end: Option<&[u8]>) -> Lies {
-        let Some((first, last)) = ends((&self.beds, &self.forks), place) else {
+        let Some((first, last)) = ends((&*self.beds, &*self.forks), place) else {
             return Lies::Across;
         };
         let is_before = |key: &[u8]| end.is_none_or(|end| key < end);
@@ -158,18 +176,6 @@ impl Tree {
             Lies::Across
         }
     }
-
-    /// Takes some of the nodes out that it no longer holds.
-    pub(super) fn sweep(&mut self) {
-        let now = self.generation;
-        for _ in 0..SWEPT {
-            match self.left.next(&self.forks) {
-                Some(Place::Bed(at)) => self.beds.free(at, now),
-                Some(Place::Fork(at)) => self.forks.free(at, now),
-                None => return,
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -179,8 +185,8 @@ mod tests {
 
     use proptest::prelude::*;
 
-    use super::{SWEPT, Tree};
-    use crate::merkle::{Digest, Plot, Stand};
+    use super::SWEPT;
+    use crate::merkle::{Digest, Plot, Stand, Tree};
 
     type Model = BTreeMap<Vec<u8>, Digest>;
 
@@ -300,7 +306,7 @@ mod tests {
             assert!(tree.batch().plant(plot(keys)));
         }
         let right = tree.split_off(&[0x40], Some(&[0x81]));
-        let place = |tree: &Tree, key| tree.plot(&[key]).map(Plot::place);
+        let place = |of: &Tree, key| of.plot(&[key]).map(Plot::place);
         assert_eq!(
             [0, 0x40, 0x80].map(|key| place(&tree, key)),
             [Some(0), None, None]

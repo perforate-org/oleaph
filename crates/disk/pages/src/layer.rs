@@ -25,7 +25,7 @@ use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader};
-use oleaph_wal::At as _;
+use oleaph_wal::{Apart, At as _};
 
 use crate::page::{Bytes, PAGE, ZEROS, checksum};
 use crate::{PageId, PagesError};
@@ -60,7 +60,7 @@ fn whole_pages(len: u64) -> io::Result<u64> {
 /// A base file: every page below its count.
 #[derive(Debug)]
 pub(crate) struct Base {
-    file: File,
+    file: Apart<File>,
     path: PathBuf,
     count: u64,
 }
@@ -92,7 +92,7 @@ impl Base {
             });
         }
         Ok(Self {
-            file,
+            file: Apart::new(file),
             path: path.to_path_buf(),
             count,
         })
@@ -110,13 +110,14 @@ impl Base {
         }
         let mut page = [0; PAGE];
         self.file
+            .get()?
             .read_exact_at(&mut page, pages(id.get().saturating_add(1))?)?;
         let mut crc = [0; 4];
         let sums = pages(self.count.saturating_add(1))?;
         let sum_at = sums
             .checked_add(id.get().checked_mul(4).ok_or_else(too_large)?)
             .ok_or_else(too_large)?;
-        self.file.read_exact_at(&mut crc, sum_at)?;
+        self.file.get()?.read_exact_at(&mut crc, sum_at)?;
         if checksum(&page) != u32::from_le_bytes(crc) {
             return Err(PagesError::Damaged {
                 path: self.path.clone(),
@@ -169,6 +170,7 @@ impl Base {
         let len = self.count.checked_mul(4).ok_or_else(too_large)?;
         let mut sums = vec![0; usize::try_from(len).map_err(|_| too_large())?];
         self.file
+            .get()?
             .read_exact_at(&mut sums, pages(self.count.saturating_add(1))?)?;
         Ok(sums)
     }
@@ -194,7 +196,7 @@ impl Folding<'_> {
         }
         let held = self.base.map_or(from, |base| base.count.clamp(from, to));
         if let Some(base) = self.base.filter(|_| held > from) {
-            let mut source = &base.file;
+            let mut source = base.file.get()?;
             let _at: u64 = source.seek(SeekFrom::Start(pages(from.saturating_add(1))?))?;
             let len = pages(held.saturating_sub(from))?;
             let copied = io::copy(&mut source.take(len), self.out)?;
@@ -219,7 +221,7 @@ impl Folding<'_> {
 /// An overlay file: the pages one checkpoint changed.
 #[derive(Debug)]
 pub(crate) struct Overlay {
-    file: File,
+    file: Apart<File>,
     path: PathBuf,
     /// Where its pages start.
     start: u64,
@@ -249,7 +251,7 @@ impl Overlay {
         let reader = OVERLAY.read(&framed).map_err(header)?;
         let index = read_index(reader).map_err(header)?;
         Ok(Self {
-            file,
+            file: Apart::new(file),
             path: path.to_path_buf(),
             start: whole_pages(u64::try_from(framed_len).map_err(|_| too_large())?)?,
             index,
@@ -275,7 +277,7 @@ impl Overlay {
             .start
             .checked_add(pages(u64::try_from(position).map_err(|_| too_large())?)?)
             .ok_or_else(too_large)?;
-        self.file.read_exact_at(&mut page, at)?;
+        self.file.get()?.read_exact_at(&mut page, at)?;
         if checksum(&page) != crc {
             return Err(PagesError::Damaged {
                 path: self.path.clone(),

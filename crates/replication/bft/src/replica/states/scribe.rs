@@ -43,7 +43,7 @@ struct Thread {
     jobs: Option<Sender<Job>>,
     /// Never locked: it is only taken from by who has all of this.
     done: Mutex<Receiver<io::Result<Done>>>,
-    thread: Option<JoinHandle<()>>,
+    works: Option<JoinHandle<()>>,
 }
 
 impl Thread {
@@ -52,25 +52,22 @@ impl Thread {
         let (does, done) = channel();
         let work = move || {
             let mut lasts = lasts;
-            for job in told {
+            // What comes after one that failed goes by it: that is not done.
+            let _ended = told.into_iter().try_for_each(|job| {
                 let did = run(&states, job, &mut lasts);
-                let failed = did.is_err();
-                // What comes after one that failed goes by it.
-                if does.send(did).is_err() || failed {
-                    return;
-                }
-            }
+                let is_done = did.is_ok();
+                let is_told = does.send(did).is_ok();
+                (is_done && is_told).then_some(())
+            });
         };
         let thread = thread::Builder::new().name("oleaph-bft-states".to_owned());
         Ok(Self {
             jobs: Some(jobs),
             done: Mutex::new(done),
-            thread: Some(thread.spawn(work)?),
+            works: Some(thread.spawn(work)?),
         })
     }
-}
 
-impl Thread {
     /// What it did next, if that is done.
     fn did(&mut self) -> io::Result<Option<Done>> {
         match self.done.get_mut().try_recv() {
@@ -90,7 +87,7 @@ impl Drop for Thread {
     /// Waits until it did all it was told to.
     fn drop(&mut self) {
         self.jobs = None;
-        if let Some(thread) = self.thread.take() {
+        if let Some(thread) = self.works.take() {
             let _ended = thread.join();
         }
     }
@@ -130,7 +127,7 @@ pub(super) struct Scribe {
 
 impl Scribe {
     /// One that writes into `states`, after the state that `lasts` is of.
-    pub(super) fn new(states: States, lasts: Lasts) -> Self {
+    pub(super) const fn new(states: States, lasts: Lasts) -> Self {
         Self {
             states,
             lasts,

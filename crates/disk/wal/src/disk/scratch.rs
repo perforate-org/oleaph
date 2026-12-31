@@ -4,8 +4,8 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread;
 
+use crate::apart::Apart;
 use crate::at::At as _;
 
 /// A file without a name that is only added to, and is gone once dropped or
@@ -27,7 +27,7 @@ impl Scratch {
     /// When it cannot be made.
     pub fn within(dir: &Path) -> io::Result<Self> {
         Ok(Self {
-            file: Apart(Some(tempfile::tempfile_in(dir)?)),
+            file: Apart::new(tempfile::tempfile_in(dir)?),
             end: AtomicU64::new(0),
         })
     }
@@ -56,34 +56,9 @@ impl Scratch {
     }
 }
 
-/// What is dropped on a thread of its own, as that may take long: closing a
-/// file without a name frees all its space, which takes seconds for a large
-/// one. It is there until then.
-#[derive(Debug)]
-struct Apart<T: Send + 'static>(Option<T>);
-
-impl<T: Send + 'static> Apart<T> {
-    fn get(&self) -> io::Result<&T> {
-        let gone = || io::ErrorKind::NotFound.into();
-        self.0.as_ref().ok_or_else(gone)
-    }
-}
-
-impl<T: Send + 'static> Drop for Apart<T> {
-    fn drop(&mut self) {
-        let held = self.0.take();
-        let thread = thread::Builder::new().name("oleaph-scratch".to_owned());
-        // Were the thread not to start, it would be dropped here.
-        let _drops = thread.spawn(move || drop(held));
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{Sender, channel};
-    use std::thread::{self, ThreadId};
-
-    use super::{Apart, Scratch};
+    use super::Scratch;
 
     #[test]
     fn it_gives_back_what_was_added() {
@@ -97,21 +72,5 @@ mod tests {
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
         let left = dir.path().read_dir().unwrap();
         assert_eq!(left.count(), 0, "it has no name");
-    }
-
-    /// Says on which thread it is dropped.
-    struct Tells(Sender<ThreadId>);
-
-    impl Drop for Tells {
-        fn drop(&mut self) {
-            self.0.send(thread::current().id()).unwrap();
-        }
-    }
-
-    #[test]
-    fn what_is_apart_is_dropped_on_another_thread() {
-        let (tells, told) = channel();
-        drop(Apart(Some(Tells(tells))));
-        assert_ne!(told.recv().unwrap(), thread::current().id());
     }
 }

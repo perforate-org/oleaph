@@ -49,7 +49,7 @@ use crate::merkle::arena::{Arena, At, Generation, Node, Nodes};
 use crate::merkle::bits::{Position, Side, side};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::tree::aside::Grown;
-use crate::merkle::tree::parting::Leavings;
+use crate::merkle::tree::parting::{Leavings, Parting};
 use crate::merkle::tree::reading::Reading;
 use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Witness};
@@ -213,7 +213,8 @@ impl Tree {
     /// It also takes out some of what it no longer holds since it was
     /// [parted](Tree::split_off).
     pub fn seal(&mut self) -> Sealed {
-        self.sweep();
+        let nodes = (&mut self.beds, &mut self.forks);
+        self.left.sweep(nodes, self.generation);
         let sealed = self.now();
         self.generation = self.generation.saturating_add(1);
         sealed
@@ -281,11 +282,51 @@ impl Tree {
             .ok()
     }
 
+    /// Moves every key from `start` on to before `end`, if there is one, and
+    /// every plot whose smallest key is there, into a tree of their own.
+    ///
+    /// It takes no longer for a tree of many keys: the two share what neither
+    /// changes. No seal made before is of the new tree.
+    #[must_use]
+    pub fn split_off(&mut self, start: &[u8], end: Option<&[u8]>) -> Self {
+        let mut moved = self.shared();
+        moved.take_out(&[], Some(start));
+        if let Some(end) = end {
+            moved.take_out(end, None);
+        }
+        self.take_out(start, end);
+        moved
+    }
+
+    /// A tree that holds the same, over the same nodes.
+    fn shared(&self) -> Self {
+        let (beds, bare_beds) = self.beds.shared();
+        let (forks, bare_forks) = self.forks.shared();
+        let bare_beds = bare_beds.into_iter().map(Place::Bed);
+        let bare = bare_beds.chain(bare_forks.into_iter().map(Place::Fork));
+        Self {
+            beds,
+            forks,
+            root: self.root,
+            left: self.left.and(bare),
+            generation: self.generation,
+            kept: self.generation,
+        }
+    }
+
+    /// Takes every key from `start` on to before `end`, if there is one, and
+    /// every plot whose smallest key is there, out.
+    fn take_out(&mut self, start: &[u8], end: Option<&[u8]>) {
+        let nodes = (&mut self.beds, &mut self.forks);
+        let parting = Parting::new(nodes, &mut self.left, self.generation);
+        self.root = parting.take_out(self.root, start, end);
+    }
+
     /// How many keys it holds.
     #[cfg(test)]
     fn len(&self) -> usize {
         let mut pending: Vec<_> = self.root.iter().map(|(root, _)| *root).collect();
-        let mut len = 0;
+        let mut len = 0_usize;
         while let Some(place) = pending.pop() {
             match place {
                 Place::Fork(at) => {
@@ -293,10 +334,11 @@ impl Tree {
                     pending.extend([fork.left.node.place(), fork.right.node.place()]);
                 }
                 Place::Bed(at) => {
-                    len += match self.beds.get(at).unwrap() {
+                    let held = match self.beds.get(at).unwrap() {
                         Bed::Bunch(bunch) => bunch.names().count(),
                         Bed::Plot(plot) => plot.stand().leaves(),
                     };
+                    len = held.saturating_add(len);
                 }
             }
         }
@@ -455,27 +497,32 @@ impl Tree {
     /// takes the branch's place, also at the top.
     fn joined(&mut self, node: At, sides: (Root, Root)) -> Root {
         let is_top = matches!(self.root, Some((Place::Fork(top), _)) if top == node);
-        let joined = self.hung(node, sides);
+        let joined = hung((&mut self.forks, self.generation), node, sides);
         if is_top {
             self.root = joined;
         }
         joined
     }
+}
 
-    /// As [`Tree::joined`], wherever the branch is.
-    fn hung(&mut self, node: At, (left, right): (Root, Root)) -> Root {
-        let (Some(left), Some(right)) = (left, right) else {
-            self.forks.free(node, self.generation);
-            return left.or(right);
-        };
-        for (went, hung) in [(Side::Left, left), (Side::Right, right)] {
-            let child = Child::of(&self.forks, went, hung)?;
-            if *self.forks.get(node)?.child(went) != child {
-                let _was = self.forks.change(node, self.generation, (went, child));
-            }
+/// Has the branch at `node` of `forks` hold its two sides, or the one left
+/// take its place, in `generation`: what is there then.
+fn hung(
+    (forks, generation): (&mut Arena<Fork>, Generation),
+    node: At,
+    (left, right): (Root, Root),
+) -> Root {
+    let (Some(left), Some(right)) = (left, right) else {
+        forks.free(node, generation);
+        return left.or(right);
+    };
+    for (went, under) in [(Side::Left, left), (Side::Right, right)] {
+        let child = Child::of(forks, went, under)?;
+        if *forks.get(node)?.child(went) != child {
+            let _was = forks.change(node, generation, (went, child));
         }
-        Some((Place::Fork(node), self.forks.get(node)?.hash()))
     }
+    Some((Place::Fork(node), forks.get(node)?.hash()))
 }
 
 #[cfg(test)]

@@ -49,12 +49,8 @@ impl Word {
 
     fn wait(&self) -> Fate {
         let mut fate = self.fate.lock();
-        loop {
-            if let Some(fate) = *fate {
-                return fate;
-            }
-            self.told.wait(&mut fate);
-        }
+        self.told.wait_while(&mut fate, |fate| fate.is_none());
+        fate.unwrap_or(Fate::Lost)
     }
 }
 
@@ -80,8 +76,11 @@ impl Birthmark {
         let hold = Hold::default();
         let word = Arc::clone(&hold.0);
         let hold = Arc::new(hold);
-        let held = Arc::downgrade(&hold);
-        (Self(Some(hold)), Birth { word, held })
+        let birth = Birth {
+            word,
+            held: Arc::downgrade(&hold),
+        };
+        (Self(Some(hold)), birth)
     }
 
     /// Tells the replica that handed the shard on what became of it.

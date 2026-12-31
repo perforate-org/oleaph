@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
-use oleaph_wal::{At as _, disk};
+use oleaph_wal::disk;
+use oleaph_wal::{Apart, At as _};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -188,7 +189,7 @@ impl Index {
 /// A file of the plots of a range of keys, written once.
 #[derive(Debug)]
 pub struct Field {
-    file: File,
+    file: Apart<File>,
     path: PathBuf,
     id: FieldId,
     index: Index,
@@ -287,7 +288,7 @@ impl Field {
     ///
     /// As [`Field::open`].
     pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
-        let read = Index::read(&framed(&self.file, &self.path)?, self.id);
+        let read = Index::read(&framed(self.file.get()?, &self.path)?, self.id);
         let (_, _, plots) = read.map_err(|error| FieldError::Damaged {
             path: self.path.clone(),
             error,
@@ -302,10 +303,17 @@ impl Field {
     ///
     /// When the file cannot be read or is damaged there.
     pub fn dated(&self) -> Result<Vec<Dated>, FieldError> {
-        let len = self.file.metadata()?.len().checked_sub(self.index.end);
+        let len = self
+            .file
+            .get()?
+            .metadata()?
+            .len()
+            .checked_sub(self.index.end);
         let len = len.ok_or_else(|| self.damaged(DecodeError::Truncated))?;
         let mut framed = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        self.file.read_exact_at(&mut framed, self.index.end)?;
+        self.file
+            .get()?
+            .read_exact_at(&mut framed, self.index.end)?;
         dates::decode(&framed).map_err(|error| self.damaged(error))
     }
 
@@ -314,9 +322,9 @@ impl Field {
     pub(crate) fn link(&self, from: &Path, path: &Path) -> Result<Self, FieldError> {
         match disk::link(from, path) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let len = usize::try_from(self.file.metadata()?.len());
+                let len = usize::try_from(self.file.get()?.metadata()?.len());
                 let mut whole = vec![0; len.map_err(io::Error::other)?];
-                self.file.read_exact_at(&mut whole, 0)?;
+                self.file.get()?.read_exact_at(&mut whole, 0)?;
                 let _copy = disk::create(path, |copy| copy.write_all(&whole))?;
             }
             linked => linked?,
@@ -335,7 +343,7 @@ impl Field {
         match Index::read(framed, id) {
             Ok((index, bounds, plots)) => Ok((
                 Self {
-                    file,
+                    file: Apart::new(file),
                     path,
                     id,
                     index,
@@ -363,7 +371,7 @@ impl Field {
         let aside = || page.leaves().filter_map(|(_, held)| held.long());
         let from = aside().map(|long| long.at()).min().unwrap_or_default();
         let mut contents = vec![0; aside().map(|long| long.size()).sum()];
-        self.file.read_exact_at(&mut contents, from)?;
+        self.file.get()?.read_exact_at(&mut contents, from)?;
         let content = |held: Held<'_>| {
             let long = match held {
                 Held::Short(content) => return Ok(content.to_vec()),
@@ -481,7 +489,7 @@ impl Field {
         let plot = usize::try_from(place & u64::from(u32::MAX)).map_err(io::Error::other)?;
         let spot = self.index.spot(plot).ok_or_else(missing)?;
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
-        self.file.read_exact_at(&mut page, spot.at)?;
+        self.file.get()?.read_exact_at(&mut page, spot.at)?;
         let after = spot.at.saturating_add(u64::from(spot.len));
         Ok((page, after))
     }
@@ -497,7 +505,7 @@ impl Field {
             Held::Long(long) => long,
         };
         let mut content = vec![0; long.size()];
-        self.file.read_exact_at(&mut content, long.at())?;
+        self.file.get()?.read_exact_at(&mut content, long.at())?;
         if !self.is_named(&long, &content) {
             return Err(self.damaged(DecodeError::Checksum));
         }
