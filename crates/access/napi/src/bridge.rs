@@ -105,6 +105,13 @@ pub fn new_key(env: Env) -> napi::Result<NewKey> {
     Ok(NewKey { key, public_key })
 }
 
+/// The principal of the user whom the program knows as `id`.
+#[napi]
+#[must_use]
+pub fn principal_of(id: String) -> String {
+    oleaph_driver::principal_of(&id)
+}
+
 /// A cluster joined.
 #[napi]
 #[derive(Debug)]
@@ -189,24 +196,14 @@ impl Space {
         self.answers.answer(id, self.here.write(writes));
     }
 
-    /// What the statement of the frame `asked` comes to.
+    /// The space's graph, all of it.
     #[napi]
-    pub fn query(&self, id: u32, asked: &[u8]) {
-        let stop = self.answers.stop_of(id);
-        self.answers.answer(id, self.here.query(asked, stop));
-    }
-
-    /// The graph as it is now, for reads that agree with each other.
-    #[napi]
-    pub fn snapshot(&self, env: Env) -> napi::Result<Snapshot> {
-        let then = self
-            .here
-            .snapshot()
-            .map_err(|failure| thrown(&failure, env))?;
-        Ok(Snapshot {
-            then,
+    #[must_use]
+    pub fn graph(&self) -> Graph {
+        Graph {
+            graph: oleaph_driver::Graph::new(self.here.clone()),
             answers: self.answers.clone(),
-        })
+        }
     }
 
     /// A transaction of the space.
@@ -263,6 +260,45 @@ impl Transaction {
     #[napi]
     pub fn verify(&self, id: u32) {
         self.answers.answer(id, self.begun.verify());
+    }
+}
+
+/// The graph of a space: each call is as `oleaph_driver::Graph` says.
+#[napi]
+#[derive(Debug)]
+pub struct Graph {
+    graph: oleaph_driver::Graph,
+    answers: Answers,
+}
+
+#[napi]
+impl Graph {
+    /// The same, as the user whose principal is `user` sees and changes it, or
+    /// one who did not sign in.
+    #[napi]
+    pub fn for_user(&self, env: Env, user: Option<String>) -> napi::Result<Self> {
+        let graph = self.graph.for_user(user.as_deref());
+        Ok(Self {
+            graph: graph.map_err(|failure| thrown(&failure, env))?,
+            answers: self.answers.clone(),
+        })
+    }
+
+    /// What the statement of the frame `asked` comes to.
+    #[napi]
+    pub fn query(&self, id: u32, asked: &[u8]) {
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.graph.query(asked, stop));
+    }
+
+    /// The graph as it is now, for reads that agree with each other.
+    #[napi]
+    pub fn snapshot(&self, env: Env) -> napi::Result<Snapshot> {
+        let then = self.graph.snapshot();
+        Ok(Snapshot {
+            then: then.map_err(|failure| thrown(&failure, env))?,
+            answers: self.answers.clone(),
+        })
     }
 }
 

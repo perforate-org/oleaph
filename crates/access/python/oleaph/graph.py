@@ -137,7 +137,7 @@ class Graph(GraphReads):
 
     __slots__ = ("_inner", "_within")
 
-    def __init__(self, native: "_native.Space", within: bytes = b"") -> None:
+    def __init__(self, native: "_native.Graph", within: bytes = b"") -> None:
         self._inner = native
         self._within = within
 
@@ -287,6 +287,58 @@ class SubGraph(Graph):
     async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
         """What it answers ``query``, as ``Space.sql`` does."""
         return await self._result(_ask.sql(query, parameters))
+
+
+class SpaceView:
+    """What a space shows of its graph.
+
+    That is all of it to the program, and to a user of the program what they
+    were granted (``Space.for_user``).
+    """
+
+    __slots__ = ("_shown",)
+
+    def __init__(self, graph: "_native.Graph") -> None:
+        self._shown = graph
+
+    @property
+    def graph(self) -> Graph:
+        """The space's graph."""
+        return Graph(self._shown)
+
+    async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
+        """What the space's graph answers ``query``, in GQL (ISO/IEC 39075).
+
+        The query's parameters ``$name`` are the values of ``parameters``::
+
+            query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name"
+            result = await db.gql(query, age=30)
+            result.rows  # [{"name": "Alice"}, ...]
+
+        It sees the graph as of one moment, whichever shards hold it. One that
+        changes the graph makes all its changes at one moment, or none. Give
+        what comes from outside as a parameter, never as a part of ``query``. A
+        query that is not valid or not supported fails as
+        ``InvalidArgumentError``, and one that fails over the values it finds as
+        ``QueryFailedError``.
+        """
+        return await self._query(_ask.gql(query, parameters))
+
+    async def sql(self, query: str, /, *parameters: QueryParameter) -> QueryResult:
+        """What the space's graph answers ``query``, in SQL.
+
+        The query's parameters ``$1``, ``$2``, … are ``parameters`` in order::
+
+            result = await db.sql("SELECT name FROM person WHERE age > $1", 30)
+
+        Each label is a table: one of nodes has their properties as its
+        columns, and one of edges has ``id``, ``src`` and ``dst`` too. It
+        answers, changes the graph and fails as :meth:`gql` does.
+        """
+        return await self._query(_ask.sql(query, parameters))
+
+    async def _query(self, asked: bytes) -> QueryResult:
+        return decode_result(Reader(await self._shown.query(asked)))
 
 
 class Snapshot(GraphReads):

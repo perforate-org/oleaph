@@ -14,10 +14,11 @@ from .client import (
     Space,
     connect,
     generate_key,
+    principal_of,
     public_key,
 )
 from .errors import DecodeError, OleaphError
-from .graph import Direction, Graph, Snapshot, Step, SubGraph
+from .graph import Direction, Graph, Snapshot, SpaceView, Step, SubGraph
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
@@ -43,6 +44,7 @@ __all__ = [
     "RangeOptions",
     "Snapshot",
     "Space",
+    "SpaceView",
     "Step",
     "SubGraph",
     "Transaction",
@@ -50,6 +52,7 @@ __all__ = [
     "errors",
     "generate_key",
     "nodes",
+    "principal_of",
     "public_key",
     "t",
     "temporal",

@@ -110,15 +110,15 @@ export abstract class GraphReads {
  * there, and changes to it fail as `"node-not-found"`.
  */
 export class Graph extends GraphReads {
-  readonly #native: native.Space;
+  readonly #native: native.Graph;
   readonly #calls: Calls;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(space: native.Space, calls: Calls, within: Within = asks.all) {
+  constructor(graph: native.Graph, calls: Calls, within: Within = asks.all) {
     super();
-    this.#native = space;
+    this.#native = graph;
     this.#calls = calls;
     this.#within = within;
   }
@@ -267,6 +267,74 @@ export class SubGraph extends Graph {
     options: CallOptions = {},
   ): Promise<QueryResult> {
     return this.ask(asks.sql(query, parameters), options);
+  }
+}
+
+/**
+ * What a space shows of its graph: all of it to the program, and to a user of
+ * the program what they were granted ({@link Space.forUser}).
+ */
+export class SpaceView {
+  readonly #native: native.Graph;
+  readonly #calls: Calls;
+
+  /** @internal */
+  constructor(graph: native.Graph, calls: Calls) {
+    this.#native = graph;
+    this.#calls = calls;
+  }
+
+  /** The space's graph. */
+  get graph(): Graph {
+    return new Graph(this.#native, this.#calls);
+  }
+
+  /**
+   * What the space's graph answers `query`, in GQL (ISO/IEC 39075),
+   * whose parameters `$name` are the values of `parameters`:
+   *
+   * ```ts
+   * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
+   * const { rows } = await db.gql(query, { age: 30 });
+   * rows; // [{ name: "Alice" }, ...]
+   * ```
+   *
+   * It sees the graph as of one moment, whichever shards hold it. One that
+   * changes the graph (`INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`) makes all
+   * its changes at one moment, or none. Give what comes from outside as a
+   * parameter, never as a part of `query`. A query that is not valid or not
+   * supported fails as `"invalid-argument"`, and one that fails over the
+   * values it finds as `"query-failed"`.
+   */
+  async gql(
+    query: string,
+    parameters: Readonly<Record<string, QueryParameter>> = {},
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.gql(query, parameters), options);
+  }
+
+  /**
+   * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+   *
+   * ```ts
+   * const result = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
+   * ```
+   *
+   * Each label is a table: one of nodes has their properties as its columns,
+   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
+   * graph and fails as {@link Space.gql} does.
+   */
+  async sql(
+    query: string,
+    parameters: readonly QueryParameter[] = [],
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.sql(query, parameters), options);
+  }
+
+  async #ask<T>({ frame, read }: Ask<T>, options: CallOptions): Promise<T> {
+    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
   }
 }
 

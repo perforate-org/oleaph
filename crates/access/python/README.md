@@ -231,6 +231,42 @@ await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
 older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 ```
 
+### As one of your users
+
+A client owns the space, so its queries see and change everything. What
+`for_user` returns sees and changes only what `GRANT` gave one user:
+
+```python
+from oleaph import principal_of
+
+# Once: everyone sees the posts that are theirs, and the titles of those.
+await db.gql("""
+    GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Post
+    FOR (p:Post) WHERE p.owner = MSG_CALLER() TO PUBLIC
+""")
+await db.gql("GRANT READ ON GRAPH CURRENT_GRAPH NODES Post {title} TO PUBLIC")
+
+# For each request:
+owner = principal_of(session.user_id)
+await db.gql(
+    "INSERT (:Post {title: $title, owner: $owner})", title="Hello", owner=owner
+)
+result = await db.for_user(owner).gql("MATCH (p:Post) RETURN p.title AS title")
+```
+
+- `principal_of` makes a principal of your own id of a user, the same one each
+  time, and `MSG_CALLER()` is that text. A user who signs requests with
+  `@oleaph/signer` has a principal already.
+- `for_user(None)` is someone who did not sign in.
+- It has `gql`, `sql` and `graph`. Maps know no permissions.
+- What a user may not see is not there. A change that was not granted raises an
+  `errors.RejectedError`, and so does every change to a Byzantine fault tolerant
+  space.
+- Until the space grants anything, users see all of the graph and change nothing.
+
+[Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
+says what can be granted.
+
 ## Good to know
 
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers
