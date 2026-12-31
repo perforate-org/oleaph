@@ -9,10 +9,15 @@
 //! 1998). A bound that did not depend on what is left would be too small for
 //! one alone, or soon used up by a few.
 
+mod room;
+
 use std::collections::BTreeMap;
+use std::fmt::Debug;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
+
+pub use self::room::{Lease, Room};
 
 /// How much each of those that something is shared among took of it.
 #[derive(Debug)]
@@ -102,7 +107,7 @@ struct Stored<K> {
 }
 
 /// The store has no room for more of whom it was for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Full;
 
@@ -203,6 +208,30 @@ impl<K: Ord + Copy> Load<K> {
 impl<K: Ord + Copy> Drop for Load<K> {
     fn drop(&mut self) {
         let _less = self.hold(0);
+    }
+}
+
+/// Holds something for one of those that share it, whoever they are, until it
+/// is dropped.
+pub trait Hold: Debug + Send {
+    /// Holds `many` from now on, instead of what it held.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for that: it holds what it held.
+    fn reserve(&mut self, many: usize) -> Result<(), Full>;
+
+    /// Nothing yet, for the same one, of what the same share.
+    fn beside(&self) -> Box<dyn Hold>;
+}
+
+impl<K: Ord + Copy + Debug + Send + 'static> Hold for Load<K> {
+    fn reserve(&mut self, many: usize) -> Result<(), Full> {
+        self.hold(many)
+    }
+
+    fn beside(&self) -> Box<dyn Hold> {
+        Box::new(self.another())
     }
 }
 

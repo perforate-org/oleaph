@@ -83,7 +83,8 @@ impl Alone {
         let (births, _none) = mpsc::unbounded_channel();
         let quic = endpoint.transport();
         let caller = secret.signing_key(KeyPurpose::Caller);
-        let wiring = Wiring::new(quic.clone(), SHARD, caller, Tidings::new(births)).unwrap();
+        let wiring =
+            Wiring::new(quic.clone(), SHARD, caller, Tidings::new(Arc::new(births))).unwrap();
         let replica = wiring.start(member, charter.first().peers().clone(), pace);
         Self {
             dir,
@@ -99,7 +100,7 @@ impl Alone {
     }
 
     fn lines(&self) -> Lines {
-        Lines::new(self.archive(), KEPT, self.dir.path().to_owned())
+        Lines::new(self.archive(), KEPT, self.dir.path().to_owned().into())
     }
 
     /// The record of the shard, which there is by now.
@@ -290,7 +291,11 @@ async fn a_state_is_due_once_there_is_as_much_to_play() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_lets_go_of_moments_it_need_not_keep() {
     let alone = Alone::start(64 * MIB);
-    let mut lines = Lines::new(alone.archive(), Duration::ZERO, alone.dir.path().to_owned());
+    let mut lines = Lines::new(
+        alone.archive(),
+        Duration::ZERO,
+        alone.dir.path().to_owned().into(),
+    );
     let _put = alone.put(b"1".to_vec()).await;
     let state = alone.keep(Height::ZERO).await;
     let now = alone.replica.now();

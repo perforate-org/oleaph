@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger, Tenant};
-use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
+use oleaph_consensus::{
+    Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction, Watched,
+};
 use oleaph_shard::{Reading, Shard, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Barred, Command, Deadline, Digest, Fielded, Install, Interpreted,
@@ -53,6 +55,8 @@ impl Transaction for Nothing {
 }
 
 impl FastPath for Member {}
+
+impl Watched for Member {}
 
 impl Replicated for Member {
     type Medium = Fielded;
@@ -144,7 +148,7 @@ fn counter() -> AppName {
     "counter".parse().unwrap()
 }
 
-type Caller = Client<Roads, Noon>;
+pub(super) type Caller = Client<Roads, Noon>;
 
 /// Has `client` install `body` as the counter of `space`.
 fn installs(client: &Caller, space: SpaceId, body: &[u8]) -> Result<(), Error> {

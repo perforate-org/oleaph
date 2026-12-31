@@ -24,9 +24,10 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
+    Abort, AnyMedium, Command, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
 };
 use oleaph_wal::disk;
+use oleaph_watches::{Noting, Watches};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -108,10 +109,7 @@ impl Held {
     /// As the first state of a shard that a split made of one whose leaders
     /// may answer as `pledge` says.
     fn split_off(self, pledge: Pledge) -> Self {
-        Self {
-            pledge: pledge.inherited(),
-            ..self
-        }
+        Self { pledge, ..self }
     }
 
     /// How far the state holds the log, the writes on the fast path it
@@ -189,6 +187,8 @@ struct Inner {
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
     feeds: Feeds,
+    /// What it watches for the nodes that keep answers up to date.
+    watches: Arc<Watches>,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -414,6 +414,7 @@ impl ShardMachine {
             nursery,
             snapshots,
             feeds: Feeds::default(),
+            watches: Arc::default(),
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
@@ -424,6 +425,11 @@ impl ShardMachine {
     /// Where its splits keep the first states of the shards they make.
     pub(crate) fn nursery(&self) -> Nursery {
         self.0.read().nursery.clone()
+    }
+
+    /// What it watches for the nodes that keep answers up to date.
+    pub(crate) fn watches(&self) -> Arc<Watches> {
+        Arc::clone(&self.0.read().watches)
     }
 
     /// Its shard, and where that shard's splits keep the first states of the
@@ -749,17 +755,10 @@ impl Inner {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
-            Logged::Command(moment, command) => {
-                let moment = self.held.pledge.applies_at(moment);
-                let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
-                self.state
-                    .apply_noting(Version::new(index.get()), moment, command, |noted| {
-                        feeds.noted(noted);
-                        announcing.noted(noted);
-                    })
-                    .map_err(Error::Medium)?
+            Logged::Command(moment, command) => self.command(index, moment, command)?,
+            Logged::Split(moment, split, members) => {
+                self.split((index, moment), &split, members)?
             }
-            Logged::Split(split, members) => self.split(index, &split, members)?,
             Logged::Meet(id, peer) => {
                 let _former = self.held.peers.insert(id, peer);
                 unchanged
@@ -772,15 +771,67 @@ impl Inner {
         Ok(applied)
     }
 
-    /// Splits the shard at `index` and sows the right half: its state as
+    /// Applies `command` at `index`, which was logged at `moment`.
+    fn command(&mut self, index: Index, moment: Deadline, command: Command) -> Result<Applied> {
+        let (version, before) = (Version::new(index.get()), self.state.kv().version());
+        let moment = self.held.pledge.applies_at(moment);
+        let watches = Arc::clone(&self.watches);
+        self.noted(
+            (version, moment),
+            command,
+            (watches.noting(version), before),
+        )
+    }
+
+    /// Applies `command` as `version` at `moment`, after `before`: `noting`
+    /// notes what it changes, if any of it is watched.
+    fn noted(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        command: Command,
+        (mut noting, before): (Option<Noting<'_>>, Version),
+    ) -> Result<Applied> {
+        let is_install = matches!(command, Command::Install(_));
+        let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
+        let applied = self
+            .state
+            .apply_noting(version, moment, command, |noted| {
+                feeds.noted(noted);
+                announcing.noted(noted);
+                if let Some(noting) = &mut noting {
+                    noting.noted(noted);
+                }
+            })
+            .map_err(Error::Medium)?;
+        if let Some(noting) = noting {
+            // What an app answers changes with the app, and nothing noted tells.
+            let touched = self.state.touched(before).filter(|_| !is_install);
+            noting.settle(touched, self.state.kv().made_at());
+        }
+        Ok(applied)
+    }
+
+    /// Has whoever follows the changes start over: the state is replaced.
+    fn lose(&mut self) {
+        self.feeds.lose();
+        self.watches.lose();
+    }
+
+    /// Splits the shard at `index`, an entry its leader stamped with
+    /// `moment`, and sows the right half: its state as
     /// of that entry, whose log starts there with `members`, reached at
     /// this shard's peers. A right half in memory waits in the nursery
     /// too, for its replica to take as it is.
-    fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
+    fn split(
+        &mut self,
+        (index, moment): (Index, Deadline),
+        split: &Split,
+        members: Members,
+    ) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
-        self.feeds.lose();
-        let seed =
-            Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
+        self.lose();
+        let seed = Held::founding(index, members, self.held.peers.clone())
+            .split_off(self.held.pledge.parted(moment));
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let paged = self.state.has_pages();
@@ -823,7 +874,7 @@ impl Inner {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
         let shard = self.state.shard().id();
-        self.feeds.lose();
+        self.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         self.lies = Lies::AtHome;
@@ -849,7 +900,7 @@ impl Inner {
     /// Takes `state` in place of the applied one, on the medium the
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
-        self.feeds.lose();
+        self.lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,

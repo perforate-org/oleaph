@@ -182,9 +182,10 @@ The folder is `dist/oleaph`, or the one that `--from` names. Another framework c
 | `files/<sha256><extension>` | the files, each named by the SHA-256 of its content in lowercase hexadecimal, and an extension such as `.js` |
 | `app.json` | `{"format": 1, "bucket": "site", "families": {"/page.*.js": ["<file>"]}}` |
 
-`bucket` is the one that the app [answers from](#files-from-oleaph-storage). `families` is optional:
-it says which files take each other's place from one version to the next. Every file is checked
-against its name before anything is sent, and links are not followed.
+`bucket` is the one that the app [answers from](#files-from-oleaph-storage). An app without files
+needs neither it nor `files`. `families` is optional: it says which files take each other's place
+from one version to the next. Every file is checked against its name before anything is sent, and
+links are not followed.
 
 ## Let a CI service publish an app
 
@@ -212,7 +213,8 @@ owner, the workflow's file, and what its jobs may do:
 not change when a repository is renamed, and nobody gets them by taking a name that has become free:
 `gh api repos/<owner>/<repository> --jq '.id, .owner.id'` prints both.
 
-Uninstalling an app removes its publishers.
+Uninstalling an app removes its publishers. For a space that shares its shard with others, see [what
+differs](shared-shards.md#run-apps).
 
 Any node of the cluster that runs with `--http` then takes versions of the app from those jobs. The
 address has to be reachable from where the jobs run, over HTTPS, and the node has to reach the
@@ -815,6 +817,8 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
 - `--http-apps <origin>` serves each app at an origin of its own, `<app>.<space>.<base>`, so
   that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
   own. See [HTTPS](https.md) and [`oleaph-http`](../crates/access/http/src/lib.rs).
+
+A page can [follow an answer](live.md) of an app, and is sent it again whenever it changes.
 
 ### Kept pages
 

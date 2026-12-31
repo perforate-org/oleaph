@@ -56,6 +56,8 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # Where it cannot be seen whether a file has a name, each open one has.
+    "disk/wal/src/apart.rs.* is_named -> io::Result<bool> with Ok\\(false\\)",
     # In place of a page's place in a file where there are no files: of a type
     # that has no value, so nothing calls it.
     "disk/graph/src/partitions/memory/nowhere.rs",
@@ -98,6 +100,12 @@ exclude_re = [
     # When the index merges its segments changes what it costs, not what
     # it finds: merging at the limit or one past it finds the same.
     "replace > with (==|>=) in Lexical::push",
+    # What a spot of the graph is made of are bits of its own each, so or-ing
+    # and xor-ing them are the same.
+    "replace \\| with \\^ in Spot::(of|listed)",
+    # No question to a leader has two answers, so none of another reign has the
+    # number of the one that told of this.
+    "replace < with <= in State::hear",
     # The fraction's bits stop twelve short of the exponent's, so or-ing
     # them in and xor-ing them in are the same.
     "replace \\| with \\^ in fraction",
@@ -398,6 +406,8 @@ exclude_re = [
     "replace > with >= in Tally::add_(all|rows)",
     # An empty list finds its room as it grows.
     "replace Fans::of -> Self with Default::default",
+    # A file holds nothing back to flush: its own flush does nothing.
+    "replace <impl Write for Sheet<'_>>::flush",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

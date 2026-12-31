@@ -464,6 +464,7 @@ mod tests {
                 | Call::Face(_)
                 | Call::Editions(_)
                 | Call::Rollout(_)
+                | Call::Live(_)
                 | Call::Readiness(_)
                 | Call::Parting(_)
                 | Call::Publish(_)
@@ -481,7 +482,7 @@ mod tests {
                 | Call::Deliver(..)
                 | Call::Grounded(..)
                 | Call::Listed(..)
-                | Call::Mails(..)
+                | Call::Mails(_)
                 | Call::Parcel { .. }
                 | Call::Digests(_)
                 | Call::Accept { .. }

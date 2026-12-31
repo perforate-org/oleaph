@@ -108,6 +108,13 @@ impl Clock {
             .map_or(Deadline::ZERO, |&(_, moment)| moment)
     }
 
+    /// The moment that `version`, the newest, committed at: before the clock's,
+    /// for one that came late.
+    pub(super) fn made_at(&self, version: Version) -> Deadline {
+        let late = self.late.last().filter(|(made, _)| *made == version);
+        late.map_or(self.now, |&(_, at)| at)
+    }
+
     /// Notes that `version`, the newest, applies writes that committed at
     /// `at`: the clock moves up to it, or, being past it already, notes
     /// the version as late.
@@ -356,6 +363,16 @@ mod tests {
         assert_eq!(settled(&clock), [false; 3], "not marked yet");
         let _made = make(&mut clock, 1, 5, 0);
         assert_eq!(settled(&clock), [true, true, false]);
+    }
+
+    #[test]
+    fn the_newest_version_was_made_when_it_committed() {
+        let mut clock = Clock::default();
+        clock.commit(Version::new(1), Deadline::from_millis(10));
+        assert_eq!(clock.made_at(Version::new(1)).millis(), 10);
+        clock.commit(Version::new(2), Deadline::from_millis(7));
+        assert_eq!(clock.made_at(Version::new(2)).millis(), 7, "late");
+        assert_eq!(clock.made_at(Version::new(3)).millis(), 10, "after that");
     }
 
     #[test]

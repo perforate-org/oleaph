@@ -29,7 +29,7 @@ use crate::id::{Tract, Vgp};
 #[cfg(feature = "replica")]
 use crate::partitions::memory::Swap;
 use crate::partitions::memory::{PAGE, SharedMemory};
-use crate::partitions::sheet::{Layer, Layers, Sheet};
+use crate::partitions::sheet::{Checking, Layer, Layers, Sheet};
 use crate::partitions::tract::TractGraph;
 use crate::partitions::tracts::Tracts;
 use crate::partitions::{Error, Partitions};
@@ -103,7 +103,7 @@ impl Mark {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Keeping {
-    /// It holds it: the graph is opened, checked whole.
+    /// It holds it: the graph is opened.
     Held,
     /// It is on its way in from another shard, see
     /// [`Partitions::stage`]: pages, and no graph yet.
@@ -203,8 +203,8 @@ impl Partitions<SharedMemory> {
 
     /// Puts the chunk `chunk` in, as [`Partitions::chunk_after`] cut it,
     /// after the chunks put in before it: a tract is in once its last
-    /// page is, kept as `keeping` says, if it lets it be. Hands back its
-    /// mark.
+    /// page is, kept as `keeping` says, if it lets it be, and checked as
+    /// `checking` says if it is held. Hands back its mark.
     ///
     /// # Errors
     ///
@@ -214,10 +214,11 @@ impl Partitions<SharedMemory> {
     pub fn take_chunk(
         &mut self,
         chunk: &[u8],
+        checking: Checking,
         keeping: impl FnOnce(Tract) -> Option<Keeping>,
     ) -> Result<Mark, DecodeError> {
         let taken = self.incoming.take(chunk).and_then(|(mark, whole)| {
-            whole.map_or(Ok(()), |whole| self.gather(whole, keeping))?;
+            whole.map_or(Ok(()), |whole| self.gather(whole, checking, keeping))?;
             Ok(mark)
         });
         if taken.is_err() {
@@ -231,6 +232,7 @@ impl Partitions<SharedMemory> {
     fn gather(
         &mut self,
         (sheet, memory): (Sheet, SharedMemory),
+        checking: Checking,
         keeping: impl FnOnce(Tract) -> Option<Keeping>,
     ) -> Result<(), DecodeError> {
         match keeping(sheet.tract()).filter(|_| !self.meets(sheet.tract())) {
@@ -241,7 +243,7 @@ impl Partitions<SharedMemory> {
                 }
                 Layers::of(std::mem::take(&mut self.gathered))
                     .into_iter()
-                    .try_for_each(|(whole, layers)| self.open(whole, layers))
+                    .try_for_each(|(whole, layers)| self.open(whole, layers, checking))
                     .map_err(|_| DecodeError::Invalid)
             }
             Some(Keeping::Arriving) => self
@@ -344,7 +346,7 @@ impl Partitions<SharedMemory> {
         let staged = Layers::of(self.arriving.0.clone());
         let mut opened = staged.into_iter();
         opened.all(|(tract, layers)| {
-            let graph = TractGraph::open(tract, layers).ok();
+            let graph = TractGraph::open(tract, layers, Checking::Whole).ok();
             !self.meets(tract) && graph.is_some_and(|graph| landed.insert(graph).is_ok())
         })
     }
@@ -354,11 +356,12 @@ impl Partitions<SharedMemory> {
         for (tract, layers) in Layers::of(std::mem::take(&mut self.arriving).0) {
             // One that does not open is left out, on every replica alike:
             // `can_land` said that there is none.
-            self.open(tract, layers).unwrap_or_default();
+            self.open(tract, layers, Checking::Whole)
+                .unwrap_or_default();
         }
     }
 
-    /// Holds `tract`, as `layers` keep it.
+    /// Holds `tract`, as `layers` keep it, checked as `checking` says.
     ///
     /// # Errors
     ///
@@ -367,8 +370,9 @@ impl Partitions<SharedMemory> {
         &mut self,
         tract: Tract,
         layers: Layers<SharedMemory>,
+        checking: Checking,
     ) -> Result<(), OpenError> {
-        let graph = TractGraph::open(tract, layers)?;
+        let graph = TractGraph::open(tract, layers, checking)?;
         self.held.insert(graph).map_err(|_| OpenError::Corrupt)
     }
 

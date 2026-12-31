@@ -1,6 +1,7 @@
 //! A state whose keys are in fields, but for those changed since, against
 //! one in memory.
 
+use std::collections::{BTreeSet, VecDeque};
 use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
@@ -284,11 +285,12 @@ proptest! {
 
     /// A state in fields decides, reads, forgets and splits as one in
     /// memory does, whenever what changed is taken into fields and
-    /// whatever changes meanwhile, and so does the tree over it.
+    /// whatever changes meanwhile, and so does the tree over it. What it keeps
+    /// may be written late, after more was started.
     #[test]
     fn a_state_in_fields_matches_one_in_memory(
         kept in 1..5_u64,
-        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>(), shelves()), 24),
+        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>(), (shelves(), 0..3_usize)), 24),
         at in any::<u8>(),
         home in prop_oneof![1 => Just(Home::Memory), 2 => Just(Home::Layers), 4 => Just(Home::Fields)],
         taking in prop_oneof![Just(None), (1..400_u64).prop_map(Some)],
@@ -301,7 +303,8 @@ proptest! {
         }
         let mut version = 0_u64;
         let mut last = None;
-        for (gap, step, gathers, shelves) in steps {
+        let mut waiting = VecDeque::new();
+        for (gap, step, gathers, (shelves, behind)) in steps {
             version = version.checked_add(gap).unwrap();
             let gathering = (gathers && home == Home::Fields).then(|| pair.fielded.keys.gathering()).flatten();
             let shelving = shelves
@@ -316,13 +319,14 @@ proptest! {
             };
             pair.apply(version, command);
             let gathered = gathering.map(|gathering| pair.install(gathering));
-            if let Some((when, shelving, then)) = shelving
-                && when == Shelves::Written
-            {
+            waiting.extend(shelving.filter(|(when, ..)| *when == Shelves::Written));
+            let due = waiting.len().saturating_sub(behind);
+            for (_, shelving, then) in waiting.drain(..due) {
                 let shelf = pair.shelve(shelving);
                 assert_kept(dir.path(), &shelf, &then);
                 last = Some((shelf, then));
-            } else if let Some((shelf, then)) = last.as_ref().filter(|_| gathered.is_some()) {
+            }
+            if let Some((shelf, then)) = last.as_ref().filter(|_| gathered.is_some()) {
                 assert_kept(dir.path(), shelf, then);
             }
             pair.check();
@@ -468,7 +472,7 @@ fn a_refilled_state_holds_the_new_keys_alone() {
     // What was kept of those before does not count.
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
-    assert_eq!(layers(&shelf), [10]);
+    assert_eq!(layers(&shelf), [0; 0], "all in the ground");
     assert_kept(dir.path(), &shelf, &other);
 
     let taken = Fielded::from(other.keys.clone());
@@ -583,18 +587,18 @@ fn many_small_layers_become_few() {
         }
         layers(&shelf)
     };
-    assert_eq!(shelve(2, 0..1), [1_000], "all there are");
+    assert_eq!(shelve(2, 0..1), [0; 0], "all in the ground");
     let mut seen = Vec::new();
     for key in 0..64 {
         seen = shelve(u64::from(key).saturating_add(3), key..key.saturating_add(1));
         match key {
-            6 => assert_eq!(seen, [1_000, 1, 1, 1, 1, 1, 1, 1]),
-            7 => assert_eq!(seen, [1_000, 8], "eight in one"),
-            8 => assert_eq!(seen, [1_000, 8, 1]),
-            _ => assert!(seen.len() <= 15, "{seen:?}"),
+            6 => assert_eq!(seen, [1; 7]),
+            7 => assert_eq!(seen, [8], "eight in one"),
+            8 => assert_eq!(seen, [8, 1]),
+            _ => assert!(seen.len() <= 14, "{seen:?}"),
         }
     }
-    assert_eq!(seen, [1_000, 64], "eight times eight");
+    assert_eq!(seen, [64], "eight times eight");
     let files = std::fs::read_dir(dir.path()).unwrap().count();
     assert_eq!(files, 2, "the others went");
 }
@@ -612,7 +616,7 @@ fn an_opened_state_goes_on_from_its_layers() {
     pair.apply(2, put(0..3, 2));
     let shelving = pair.fielded.shelving().unwrap();
     let shelf = pair.shelve(shelving);
-    assert_eq!(layers(&shelf), [100, 3], "what changed since alone");
+    assert_eq!(layers(&shelf), [3], "what changed since alone");
     assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
@@ -873,11 +877,11 @@ fn layers(shelf: &Shelf) -> Vec<u64> {
     shelf.layers().collect()
 }
 
-/// A layer holds what changed since the last alone, until the layers
-/// together hold too many keys twice: then one holds all in their place,
+/// A layer holds what changed since the last alone, until they hold so many
+/// keys that a state would take long to read them: the ground takes those in,
 /// and their files go.
 #[test]
-fn layers_give_way_to_one_of_every_key() {
+fn the_ground_takes_in_what_changed() {
     let dir = tempfile::tempdir().unwrap();
     let files = || std::fs::read_dir(dir.path()).unwrap().count();
     // Nothing is forgotten meanwhile, which would change keys too.
@@ -889,32 +893,203 @@ fn layers_give_way_to_one_of_every_key() {
         assert_kept(dir.path(), &shelf, &pair.memory);
         layers(&shelf)
     };
-    assert_eq!(shelve(&mut pair), [100], "all there are");
-    assert_eq!(shelve(&mut pair), [100, 0], "nothing changed");
-    pair.apply(2, put(0..60, 2));
-    assert_eq!(shelve(&mut pair), [100, 0, 60], "those that changed");
-    pair.apply(3, put(60..100, 3));
-    assert_eq!(shelve(&mut pair), [100, 0, 60, 40], "twice as many");
+    assert_eq!(shelve(&mut pair), [0; 0], "all in the ground");
+    assert_eq!(shelve(&mut pair), [0], "nothing changed");
+    pair.apply(2, put(0..12, 2));
+    assert_eq!(shelve(&mut pair), [0, 12], "those that changed");
+    pair.apply(3, put(12..13, 3));
+    assert_eq!(shelve(&mut pair), [0, 12, 1], "an eighth of all");
     assert_eq!(files(), 4, "one for each");
-    pair.apply(4, put(0..1, 4));
-    assert_eq!(shelve(&mut pair), [100], "one more");
+    pair.apply(4, put(13..14, 4));
+    assert_eq!(shelve(&mut pair), [0; 0], "one more is written in place");
     assert_eq!(files(), 1, "the others went");
+    pair.apply(5, put(40..41, 5));
+    assert_eq!(shelve(&mut pair), [1], "over the ground again");
+    assert_eq!(files(), 2, "the ground and one over it");
 
     // What fields hold is in no layer after.
     let gathering = pair.fielded.keys.gathering().unwrap();
     pair.install(gathering);
-    pair.apply(5, put(0..1, 5));
+    assert_eq!(files(), 3, "the fields too");
+    assert_eq!(shelve(&mut pair), [0; 0], "they are the ground");
+    assert_eq!(files(), 1, "the fields");
+    pair.apply(6, put(0..1, 6));
     assert_eq!(shelve(&mut pair), [1], "beside the fields");
     assert_eq!(files(), 2, "the fields and it");
 
-    // One that comes late is not gone by.
+    // One started before another is written goes over that.
     let late = pair.fielded.shelving().unwrap();
-    pair.apply(6, put(1..2, 6));
+    pair.apply(7, put(1..2, 7));
     let next = pair.fielded.shelving().unwrap();
-    pair.apply(7, put(2..3, 7));
+    pair.apply(8, put(2..3, 8));
     let late = late.write().unwrap();
     pair.fielded.shelved(&late);
     let _shelf = pair.shelve(next);
-    assert_eq!(shelve(&mut pair), [2, 1], "what changed since the second");
-    assert_eq!(files(), 3, "none of the late one");
+    assert_eq!(
+        shelve(&mut pair),
+        [1, 0, 1, 1],
+        "what changed since the one before"
+    );
+    assert_eq!(files(), 5, "the fields and each of them");
+
+    // Once one is not written, the next holds every key in memory.
+    pair.apply(9, put(3..4, 9));
+    drop(pair.fielded.shelving());
+    pair.apply(10, put(4..5, 10));
+    assert_eq!(
+        shelve(&mut pair),
+        [0; 0],
+        "every key in memory, in the ground"
+    );
+    assert_eq!(files(), 2, "the others went, though one was not written");
+}
+
+/// Where little changed of a field of the ground, and much of another, that
+/// one alone is written again.
+#[test]
+fn the_ground_is_written_again_where_much_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 100);
+    pair.apply(1, put(0..50_000, 1));
+    let files = || {
+        let files = std::fs::read_dir(dir.path()).unwrap();
+        files
+            .map(|file| file.unwrap().file_name())
+            .collect::<BTreeSet<_>>()
+    };
+    let shelving = pair.fielded.shelving().unwrap();
+    let _shelf = pair.shelve(shelving);
+    let ground = files();
+    pair.apply(2, put(0..15_000, 2));
+    pair.apply(3, put(49_990..50_000, 3));
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_kept(dir.path(), &shelf, &pair.memory);
+    assert_eq!(layers(&shelf), [10], "little changed there");
+    let kept = files().intersection(&ground).count();
+    assert_eq!((ground.len(), kept), (24, 16), "in a third, much");
+
+    // What little changed is not among the next that become one, and is read
+    // again only once more goes into the ground.
+    let mut shelve = |version: u64, keys| {
+        pair.apply(version, put(keys, 4));
+        let shelving = pair.fielded.shelving().unwrap();
+        (layers(&pair.shelve(shelving)), pair.memory.clone())
+    };
+    let (mut version, mut seen) = (3_u64, Vec::new());
+    for key in 20_000..20_008 {
+        version = version.saturating_add(1);
+        (seen, _) = shelve(version, key..key.saturating_add(1));
+    }
+    assert_eq!(seen, [10, 8], "beside it");
+    let (seen, memory) = shelve(version.saturating_add(1), 0..15_000);
+    assert_eq!(seen, [18], "both in one");
+    let shelving = pair.fielded.shelving().unwrap();
+    let shelf = pair.shelve(shelving);
+    assert_kept(dir.path(), &shelf, &memory);
+}
+
+/// Files go once nothing needs them, though a layer is always being written.
+#[test]
+fn files_go_while_the_next_layer_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let mut behind = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+    for version in 2..60_u8 {
+        let one = u32::from(version);
+        pair.apply(u64::from(version), put(one..one.saturating_add(9), version));
+        if version.is_multiple_of(7) {
+            let gathering = pair.fielded.keys.gathering().unwrap();
+            pair.install(gathering);
+        }
+        let next = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+        let (shelving, then) = std::mem::replace(&mut behind, next);
+        let shelf = pair.shelve(shelving);
+        assert_kept(dir.path(), &shelf, &then);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert!(files <= 24, "{files} at {version}");
+    }
+}
+
+/// Those that fields were in before go though no later layer was started, and
+/// though the first of all is being written.
+#[test]
+fn files_go_whatever_was_started_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    let gather = |pair: &mut Pair, version: u8| {
+        pair.apply(u64::from(version), put(0..10, version));
+        let gathering = pair.fielded.keys.gathering().unwrap();
+        pair.install(gathering);
+    };
+    gather(&mut pair, 1);
+    gather(&mut pair, 2);
+    assert_eq!(files(), 2, "the fields before are there");
+    let first = pair.fielded.shelving().unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 1, "the first layer needs none of those");
+
+    let _shelf = pair.shelve(first);
+    gather(&mut pair, 3);
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "the new fields, and the layer");
+}
+
+/// The layers being written as the keys split go over one another still: their
+/// files go once the last is written.
+#[test]
+fn what_a_layer_goes_over_stays_until_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let first = pair.fielded.shelving().unwrap();
+    pair.apply(2, put(0..1, 2));
+    let second = pair.fielded.shelving().unwrap();
+    pair.fielded.shelved(&first.write().unwrap());
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 1, "the second goes over it");
+    pair.apply(3, put(1..2, 3));
+    let (third, then) = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+
+    let beyond = [u8::MAX; 4];
+    let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    pair.fielded.shelved(&second.write().unwrap());
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "the third goes over both");
+    let next = pair.fielded.shelving().unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "whatever was started since");
+
+    let third = third.write().unwrap();
+    pair.fielded.shelved(&third);
+    assert!(pair.fielded.keys.stock().is_none(), "none since they split");
+    pair.fielded.tidy(&[third.shelf()]).unwrap();
+    assert_kept(dir.path(), third.shelf(), &then);
+    let _shelf = pair.shelve(next);
+    assert!(pair.fielded.keys.stock().is_some(), "the next");
+    assert_eq!(files(), 1, "the one of all keys");
+    let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    let _next = pair.fielded.shelving().unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 0, "the next is to hold them all");
+}
+
+/// What is being written is as large as what it was set apart from was.
+#[test]
+fn a_layer_to_write_says_how_large_its_keys_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.apply(2, put(50..60, 2));
+    let [first, last] = [0_u32, 99].map(|key| Fielded::label(&key.to_be_bytes()));
+    let extent = pair.fielded.keys.extent(&first, &last);
+    assert!(extent > 50_000, "{extent}");
+    let shelving = pair.fielded.shelving().unwrap();
+    pair.apply(3, put(60..70, 3));
+    assert_eq!(shelving.extent(&first, &last), extent);
 }

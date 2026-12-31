@@ -3,12 +3,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
+use oleaph_hands::{most, split};
 
 use self::gathering::{Freed, freed};
 pub use self::gathering::{Gathered, Gathering, Gathers};
@@ -20,12 +22,12 @@ pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
 use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
-use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::read;
 use super::sweeping::sweep_in_batches;
+use super::tallies::{self, Crowded, Cutting, Tallies, Tally};
 use super::{
     Areas, DueKey, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
-    areas_of_all, first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
+    first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
 };
 use crate::command::txn::is_ordered;
 use crate::state::medium::leaf::named;
@@ -38,7 +40,12 @@ mod layers;
 mod mending;
 mod range;
 mod stock;
-mod tallies;
+#[cfg(test)]
+mod stretches;
+
+/// How many changed keys one thread hashes at a time: too few of them are not
+/// worth handing over.
+const HASHED: usize = 1 << 10;
 
 /// Keys kept in [`Fields`], a tree over the state among them: each key's
 /// [`Versions`] as [`Versions::encode`] writes them, under its
@@ -197,6 +204,13 @@ impl Fielded {
         self.gathered().map(|kept| &kept.fields)
     }
 
+    /// The keys as they were opened, or as they were last kept, unless they are
+    /// not kept, or were split since.
+    #[must_use]
+    pub fn stock(&self) -> Option<Stock> {
+        self.kept.as_ref()?.layers.files().map(Stock::new)
+    }
+
     /// The directory, once some keys were gathered in it.
     fn gathered(&self) -> Option<&Kept> {
         self.kept.as_ref().filter(|kept| !kept.fields.is_empty())
@@ -218,9 +232,12 @@ impl Fielded {
     pub fn written(&self, within: &Bounds) -> Vec<Written> {
         let (start, end) = keys(within);
         let written = self.changed.0.range(start, end);
-        written
-            .map(|(key, versions)| (label(key), digest(&versions.into())))
-            .collect()
+        let written = written.map(|(key, versions)| (key, History::from(versions)));
+        let written: Vec<_> = written.collect();
+        let some = written.chunks(HASHED).collect();
+        let named = split(some, most(), |some| Ok::<_, Infallible>(hashed(some)));
+        let named = named.unwrap_or_else(|never| match never {});
+        named.into_iter().flatten().collect()
     }
 
     /// The labels from `first` to `last` of the keys, in order, each with the
@@ -288,7 +305,11 @@ impl Fielded {
     /// The tallies of its keys, all in memory.
     fn tallied(&self) -> Tallies {
         let held = self.changed.0.range(Bound::Unbounded, Bound::Unbounded);
-        Tallies::of(held.map(|(key, versions)| (key, versions.whole())))
+        Tallies::of(
+            held.map(|(key, versions)| Ok((key, Tally::of(key, &versions.whole())))),
+            tallies::MOST,
+        )
+        .sure()
     }
 
     /// Makes two of a stretch of its keys that weighs too much, unless it is of
@@ -328,7 +349,10 @@ impl Fielded {
         cutting: &Cutting<'_>,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<(), PagedError> {
-        let cut = cutting.of(self.range(start, end, Depth::whole(Version::new(u64::MAX))))?;
+        let cut = cutting.of(
+            self.range(start, end, Depth::whole(Version::new(u64::MAX))),
+            |key, history| Tally::of(key, &history.into_versions()),
+        )?;
         if let Some((kept, cut)) = self.kept.as_mut().zip(cut) {
             kept.tallies.cut(cut);
         }
@@ -378,12 +402,7 @@ impl Housing for Fielded {
     }
 
     fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        let (from, to) = (key_of(first), key_of(last));
-        let from = from.map_or(Bound::Unbounded, Bound::Included);
-        let to = to.map_or(Bound::Unbounded, Bound::Included);
-        let changed = self.changed.0.weigh(from, to).bytes();
-        let fields = self.fields();
-        changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
+        layers::extent(self.fields(), &self.changed.0, (first, last))
     }
 
     fn shelving(&mut self) -> Option<Shelving> {
@@ -518,6 +537,12 @@ fn left(key: &[u8], versions: &Versions, swept: Swept) -> Tally {
     }
 }
 
+/// Each key of `some` by its label, with the digest of what it holds.
+fn hashed(some: &[(&[u8], History<'_>)]) -> Vec<Written> {
+    let named = |(key, versions): &(&[u8], History<'_>)| (label(key), digest(versions));
+    some.iter().map(named).collect()
+}
+
 /// The digest of the leaf of a key that holds `versions`, if it holds any.
 fn digest(versions: &History<'_>) -> Option<Digest> {
     (versions.count() > 0).then(|| versions.digest())
@@ -624,11 +649,8 @@ impl Keys for Fielded {
         reaching_from(self, (from, before), bytes, newest)
     }
 
-    fn areas(&self, newest: Version) -> Result<Areas, PagedError> {
-        let Some(kept) = &self.kept else {
-            return areas_of_all(self, newest);
-        };
-        Ok(kept.tallies.areas())
+    fn areas(&self) -> Option<Areas> {
+        Some(self.kept.as_ref()?.tallies.areas())
     }
 }
 

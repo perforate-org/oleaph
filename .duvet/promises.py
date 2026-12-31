@@ -174,7 +174,9 @@ def row(promise: Promise, backed: list[Backing], reason: str | None) -> str:
     order = list(Strength)
     backed = sorted(backed, key=lambda by: (order.index(by.strength), by.path, by.name))
     shown = [f"{by.strength.value}: [`{by.name}`](../{by.path})" for by in backed]
-    return f"| {cell(promise)} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
+    # A promise may be the row of a table itself.
+    promised = cell(promise).replace("|", r"\|")
+    return f"| {promised} | {'; '.join(shown) or f'**Nothing yet.** {reason}'} |"
 
 
 def title(page: str) -> str:

@@ -17,8 +17,9 @@ use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
+use crate::parsed::indexing::Dependents;
 use crate::parsed::{Parsed, Unfit};
-use crate::plan::change::Drawing;
+use crate::plan::change::{Drawing, Leaving};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::change::reckon::Reckoner;
@@ -30,6 +31,7 @@ use crate::run::facts::claims::Claimed;
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
 use crate::run::{Broken, Run};
+use oleaph_shares::{Lease, Room};
 
 /// A query that may change the graph and can run.
 ///
@@ -166,6 +168,14 @@ impl<'q, G: Graph> Draft<'q, G> {
         }
     }
 
+    /// The same, which takes its memory of `room`.
+    #[must_use]
+    pub fn in_room(self, room: &Room) -> Self {
+        Self {
+            run: self.run.in_room(room),
+        }
+    }
+
     /// The graph as `run` left it.
     pub(crate) const fn from_run(run: Run<'q, G>) -> Self {
         Self { run }
@@ -254,7 +264,9 @@ impl<'q, G: Graph> Draft<'q, G> {
     }
 
     /// Has everything go that has a label of one of `tables`, each with where that
-    /// may be: all of those whose rows are in need of others among them.
+    /// may be: all of those whose rows are in need of others among them. An edge of
+    /// no table goes with a row that it leaves or comes to as `beside` says, and is
+    /// in the way otherwise.
     ///
     /// # Errors
     ///
@@ -262,8 +274,13 @@ impl<'q, G: Graph> Draft<'q, G> {
     pub async fn empty(
         &mut self,
         tables: &BTreeMap<Rows, Whereabouts>,
+        beside: Dependents,
     ) -> Result<(), Broken<G::Error>> {
-        within::emptied(self.run.known(), tables).await
+        let leaving = match beside {
+            Dependents::Go => Leaving::WithEdges,
+            Dependents::Hold => Leaving::Bare,
+        };
+        within::emptied(self.run.known(), tables, leaving).await
     }
 
     /// Has rows be held against what they name as `timed` says from here on, as far
@@ -274,6 +291,14 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// [`Broken`]: with [`Fault::Breach`] when some name what is not there.
     pub async fn heed(&mut self, timed: &Timed) -> Result<(), Broken<G::Error>> {
         refer::heed(self.run.known(), timed).await
+    }
+
+    /// The memory that it takes, which stays taken until that is dropped: hold it
+    /// while what it [comes to](Self::conclude) is being changed.
+    pub fn staying(&mut self) -> Staying {
+        Staying {
+            _lease: self.run.known().facts_mut().staying(),
+        }
     }
 
     /// What is to be changed by all the edits, which are over: rows name others
@@ -292,10 +317,17 @@ impl<'q, G: Graph> Draft<'q, G> {
     /// What the edits so far read and would change, to go on from later.
     #[must_use]
     pub fn into_written(self) -> Written {
-        Written {
-            facts: self.run.into_facts(),
-        }
+        let mut facts = self.run.into_facts();
+        facts.forget();
+        Written { facts }
     }
+}
+
+/// The memory that edits took.
+#[derive(Debug)]
+#[must_use]
+pub struct Staying {
+    _lease: Lease,
 }
 
 /// What edits read of a graph and would change of it, apart from the graph:

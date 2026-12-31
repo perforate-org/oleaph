@@ -37,6 +37,7 @@
 mod channels;
 mod events;
 mod grip;
+pub(crate) mod live;
 mod speaker;
 
 use std::sync::Arc;
@@ -113,6 +114,42 @@ fn of_events(kind: &[u8]) -> bool {
         .is_some_and(|kind| kind.trim_ascii().eq_ignore_ascii_case(EVENTS.as_bytes()))
 }
 
+/// A request to open a WebSocket.
+#[derive(Debug)]
+struct Upgrading {
+    /// What the client is answered with, the hash of its key.
+    accept: HeaderValue,
+}
+
+impl Upgrading {
+    /// That of `method` with `headers`, if it is a `GET` that asks for one of
+    /// the version this speaks.
+    fn of(method: &Method, headers: &HeaderMap) -> Option<Self> {
+        let is_wanted = method == Method::GET
+            && says(headers, UPGRADE, "websocket")
+            && says(headers, CONNECTION, "upgrade")
+            && headers
+                .get(SEC_WEBSOCKET_VERSION)
+                .is_some_and(|version| version == "13");
+        let key = headers.get(SEC_WEBSOCKET_KEY).filter(|_| is_wanted)?;
+        let mut hashed = sha1_smol::Sha1::new();
+        hashed.update(key.as_bytes());
+        hashed.update(GUID.as_bytes());
+        let accept = base64::engine::general_purpose::STANDARD.encode(hashed.digest().bytes());
+        let accept = HeaderValue::from_str(&accept).ok()?;
+        Some(Self { accept })
+    }
+
+    fn into_accept(self) -> HeaderValue {
+        self.accept
+    }
+}
+
+/// Whether the header `name` of `headers` lists `word`.
+fn says(headers: &HeaderMap, name: HeaderName, word: &str) -> bool {
+    headers.get_all(name).iter().any(|value| lists(value, word))
+}
+
 /// A request to open a WebSocket to an app's handler.
 #[derive(Debug)]
 pub(crate) struct Opening {
@@ -149,20 +186,7 @@ impl Opening {
         (space, visit): (SpaceId, &Visit),
         (upgrade, whom, tab): (OnUpgrade, Asker, Tab),
     ) -> Option<Self> {
-        let says = |name: HeaderName, word: &str| {
-            headers.get_all(name).iter().any(|value| lists(value, word))
-        };
-        let wanted = method == Method::GET
-            && says(UPGRADE, "websocket")
-            && says(CONNECTION, "upgrade")
-            && headers
-                .get(SEC_WEBSOCKET_VERSION)
-                .is_some_and(|version| version == "13");
-        let key = headers.get(SEC_WEBSOCKET_KEY).filter(|_| wanted)?;
-        let mut hashed = sha1_smol::Sha1::new();
-        hashed.update(key.as_bytes());
-        hashed.update(GUID.as_bytes());
-        let accept = base64::engine::general_purpose::STANDARD.encode(hashed.digest().bytes());
+        let accept = Upgrading::of(method, headers)?.into_accept();
         let mut asked = headers.clone();
         for upgrading in [
             CONNECTION,
@@ -177,13 +201,13 @@ impl Opening {
         }
         let _untyped = asked.insert(CONTENT_TYPE, HeaderValue::from_static(EVENTS));
         let _unnamed = asked.insert(HeaderName::from_static(ID), named());
-        let signed = says(SEC_WEBSOCKET_PROTOCOL, SIGNED).then(|| {
+        let signed = says(headers, SEC_WEBSOCKET_PROTOCOL, SIGNED).then(|| {
             let host = oleaph_edge::host(uri, headers).unwrap_or_default();
             (host.into(), target_of(uri).into())
         });
         Some(Self {
             signed,
-            accept: HeaderValue::from_str(&accept).ok()?,
+            accept,
             asking: Asking {
                 space,
                 visit: visit.clone(),

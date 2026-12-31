@@ -1,5 +1,6 @@
 //! Encoding the parts every message shares: node ids and signatures.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
@@ -61,3 +62,22 @@ pub(crate) fn read_count(reader: &mut Reader<'_>) -> Result<u32, DecodeError> {
 #[derive(Debug, thiserror::Error)]
 #[error("{0} items are too many to encode")]
 struct TooMany(usize);
+
+/// Reads a count and as many entries, each past the one before.
+pub(crate) fn read_ordered<K: Ord, V>(
+    reader: &mut Reader<'_>,
+    mut entry: impl FnMut(&mut Reader<'_>) -> Result<(K, V), DecodeError>,
+) -> Result<BTreeMap<K, V>, DecodeError> {
+    let mut entries = BTreeMap::new();
+    for _ in 0..read_count(reader)? {
+        let (key, value) = entry(reader)?;
+        if entries
+            .last_key_value()
+            .is_some_and(|(last, _)| *last >= key)
+        {
+            return Err(DecodeError::Invalid);
+        }
+        let _none = entries.insert(key, value);
+    }
+    Ok(entries)
+}

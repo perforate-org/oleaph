@@ -33,6 +33,7 @@ use crate::command::{Command, OfKeys};
 use crate::group::APPS;
 use crate::outcome::Outcome;
 use crate::span::{End, Span};
+use crate::state::holding::charges::Charges;
 use crate::state::medium::{Due, Lanes};
 use crate::state::{KvStateOn, Noted};
 use crate::version::Version;
@@ -297,6 +298,7 @@ impl<M: Lanes> KvStateOn<M> {
                 transit: self.transit.aside(),
                 held: self.held,
                 due: Due::none(),
+                charges: Charges::Apart,
             })
             .collect()
     }

@@ -10,9 +10,10 @@ use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
 use oleaph_logs::RequestId;
-use oleaph_query::{Broken, Fault, Unanswered};
+use oleaph_query::{Broken, Fault, Unanswered, Unfit};
 use oleaph_storage::{
     Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Deadline, Header, Interpreted, KEPT_WHILE,
+    Unsettled,
 };
 use oleaph_web::Unasked;
 
@@ -428,6 +429,21 @@ impl Answer {
         )
     }
 
+    /// The answer to a request to follow what cannot be, for `why`.
+    pub(crate) fn unfollowed(why: &str) -> Self {
+        Self::why(StatusCode::BAD_REQUEST, why.to_owned())
+    }
+
+    /// Whether it is one of an app's handler that points to an object
+    /// ([`POINTER`]).
+    pub(crate) fn points(&self) -> bool {
+        let Body::Visited(headers, _) = &self.body else {
+            return false;
+        };
+        let mut names = headers.iter().map(|(name, _)| name);
+        names.any(|name| name.eq_ignore_ascii_case(POINTER))
+    }
+
     /// The answer to a request that names no space there is, `name`.
     pub(crate) fn unnamed(name: &str) -> Self {
         Self::why(StatusCode::NOT_FOUND, format!("there is no space {name}"))
@@ -573,7 +589,10 @@ const fn status(error: &Error) -> StatusCode {
         Error::Scattered => StatusCode::BAD_REQUEST,
         Error::Contended => StatusCode::CONFLICT,
         Error::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        Error::Unanswered => StatusCode::SERVICE_UNAVAILABLE,
+        // A shard that begins to lead settles what committed in a moment.
+        Error::Unanswered | Error::Unsettled(Unsettled::Open { .. }) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Uncertain => StatusCode::GATEWAY_TIMEOUT,
         Error::Unmixed(_) | Error::Misrouted(_) | Error::Failed(_) | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -589,6 +608,9 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         | Unanswered::Broken(Broken::Unread(error)) => status(error),
         Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
             StatusCode::FORBIDDEN
+        }
+        Unanswered::Broken(Broken::Fault(Fault::Crowded)) | Unanswered::Unfit(Unfit::Crowded) => {
+            StatusCode::SERVICE_UNAVAILABLE
         }
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany)
         | Unanswered::Breach { .. }
@@ -632,8 +654,9 @@ mod tests {
     use hyper::StatusCode;
     use hyper::header::{CONTENT_TYPE, RETRY_AFTER};
     use oleaph_client::{Answered, Error, Hit};
+    use oleaph_query::{Broken, Fault, Unfit};
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{Abort, Barred, Deadline, Interpreted};
+    use oleaph_storage::{Abort, Barred, Deadline, Interpreted, Unsettled};
 
     use super::{Answer, Body};
 
@@ -746,6 +769,16 @@ mod tests {
             (Error::Contended, StatusCode::CONFLICT),
             (Error::TooLarge, StatusCode::PAYLOAD_TOO_LARGE),
             (Error::Unanswered, StatusCode::SERVICE_UNAVAILABLE),
+            (
+                Error::Unsettled(Unsettled::Open {
+                    closed: Deadline::ZERO,
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Error::Unsettled(Unsettled::Forgotten),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
             (Error::Uncertain, StatusCode::GATEWAY_TIMEOUT),
             (
                 Error::Failed("broke".to_owned()),
@@ -756,6 +789,20 @@ mod tests {
             let answer = Answer::of((None, Err(error)));
             assert_eq!(answer.status, status, "{why}");
             assert_eq!(answer.body, Body::Why(why));
+        }
+    }
+
+    #[test]
+    fn a_query_that_finds_no_room_may_be_asked_again() {
+        for (why, status) in [
+            (Unfit::Crowded.into(), StatusCode::SERVICE_UNAVAILABLE),
+            (
+                Broken::Fault(Fault::Crowded).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (Unfit::Indexing(Vec::new()).into(), StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(Answer::queried(Err(why)).status, status);
         }
     }
 

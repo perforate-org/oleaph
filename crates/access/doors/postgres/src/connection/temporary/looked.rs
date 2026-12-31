@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use leaph_gql::ast::Enumeration;
 use leaph_sql::catalog::Namespace;
 use leaph_sql::{Fed, Naming, OnCommit, Parsed, Place, Placed, View, Views};
-use oleaph_query::{Catalog, Name, TEMPORARY, Text};
+use oleaph_query::{Catalog, Name, Room, TEMPORARY, Text, Unfit};
 
 use crate::refusal::{Refusal, State};
 
@@ -97,12 +97,27 @@ pub(in crate::connection) struct Looked {
 impl Looked {
     /// What `text` says over a connection whose own tables are in `catalog`, if it has any;
     /// `None` when it has nothing to do with them, or means nothing.
-    pub(in crate::connection) fn of(text: &Text, catalog: Option<&Catalog>) -> Option<Self> {
+    ///
+    /// # Errors
+    ///
+    /// When there is no room to read it, of what `room` takes its own of.
+    pub(in crate::connection) fn of(
+        text: &Text,
+        catalog: Option<&Catalog>,
+        room: &Room,
+    ) -> Result<Option<Self>, Unfit> {
         let words = text.as_str();
         if catalog.is_none() && !words.to_ascii_lowercase().contains("temp") {
-            return None;
+            return Ok(None);
         }
-        let parsed = Parsed::with_views(words, &Mine(catalog)).ok()?;
+        let room = room.another();
+        let _lease = room.take(text.weight())?;
+        let parsed = Parsed::with_views(words, &Mine(catalog)).ok();
+        Ok(parsed.as_ref().and_then(Self::aiming))
+    }
+
+    /// The same of what is `parsed` already.
+    fn aiming(parsed: &Parsed) -> Option<Self> {
         let aims = parsed.aims();
         let changed: BTreeSet<_> = aims.names().map(Named::of).collect();
         let tables = parsed.mentions().tables().map(Named::of);
@@ -228,13 +243,13 @@ impl Views for Mine<'_> {
 #[cfg(test)]
 mod tests {
     use leaph_sql::OnCommit;
-    use oleaph_query::{Catalog, Text};
+    use oleaph_query::{Catalog, Room, Text};
 
     use super::{Looked, Named, Side};
 
     /// What `sql` has to do with tables of a connection that has made none.
     fn looked(sql: &str) -> Option<Looked> {
-        Looked::of(&Text::sql(sql), Some(&Catalog::default()))
+        Looked::of(&Text::sql(sql), Some(&Catalog::default()), &Room::default()).unwrap()
     }
 
     fn spelt<'a>(named: impl Iterator<Item = &'a Named>) -> Vec<String> {
@@ -297,7 +312,7 @@ mod tests {
 
     #[test]
     fn nothing_is_looked_up_before_a_table_is_made() {
-        let of = |sql: &str| Looked::of(&Text::sql(sql), None);
+        let of = |sql: &str| Looked::of(&Text::sql(sql), None, &Room::default()).unwrap();
         assert!(of("SELECT * FROM t").is_none());
         let made = of("CREATE TEMP TABLE t (a INT, m mood) ON COMMIT DROP").unwrap();
         assert_eq!(made.side(), Side::Own);

@@ -217,16 +217,20 @@ pub(super) fn install_within(install: Install) -> Result<Install, Disallowed> {
         | Install::Leaving { .. }
         | Install::Switch { .. }
         | Install::Format { .. }
+        | Install::Steer { .. }
         | Install::Removal(_)
         | Install::Erasure(_)
         | Install::Config { .. }
         | Install::Pause { .. }
         | Install::Bodies(_)
         | Install::Destinations(_)
+        | Install::Daemons(_)
         | Install::Reads { .. }
         | Install::Part(_)
         | Install::Assembly { .. }
-        | Install::Preparation(_) => return Ok(install),
+        | Install::Preparation(_)
+        | Install::Enrolment { .. }
+        | Install::Dismissal(_) => return Ok(install),
         Install::Fuel(fuel) if *fuel <= Installed::FUEL => return Ok(install),
         Install::ReadFuel(fuel) if *fuel <= most.read_fuel() => return Ok(install),
         Install::Heap(heap) if *heap <= most.heap() => return Ok(install),
@@ -249,13 +253,16 @@ pub(super) fn mailed(
 ) -> Result<Command, Disallowed> {
     let (_, mail) = kv
         .posted(mailed.id())
-        .ok_or_else(|| Disallowed::unawaited("no app awaits what came of the mail"))?;
+        .ok_or_else(|| Disallowed::unawaited(UNAWAITED))?;
     if kv.addressee(mail) == Some(sender) {
         Ok(Command::Mailed(mailed))
     } else {
         Err(Disallowed::new(NOT_LET_IN))
     }
 }
+
+/// Why what came of a mail is refused that no app awaits.
+pub(super) const UNAWAITED: &str = "no app awaits what came of the mail";
 
 /// Why what one says as a daemon is refused.
 pub(super) const NOT_LET_IN: &str =

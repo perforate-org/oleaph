@@ -35,6 +35,7 @@ there, then read the `.qnt` file: its opening comment describes the model in ful
 | [`collect`](collect/README.md) | When can shards forget how a transaction was decided? |
 | [`glance`](glance/README.md) | Does a plain read return the newest value while transactions are finishing? |
 | [`snapshot`](snapshot/README.md) | Does a read of a past moment see one consistent state across shards? |
+| [`live`](live/README.md) | Is an answer that a page keeps on showing still the one that a read would give? |
 
 ### Graphs, tables, locks and permissions
 

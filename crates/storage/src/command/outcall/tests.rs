@@ -219,7 +219,7 @@ fn an_answer_reaches_its_handler_as_arguments() {
     let headers = vec![("etag".into(), b"1".to_vec())];
     let answered = Outcalled::new(id, Ok(Response::new(0x0102, headers, b"body".to_vec())));
     assert_eq!(answered.id(), id);
-    let call = Call::answering(&answered, sent.clone());
+    let call = Call::answering(&answered, &sent);
     assert_eq!(call.procedure_name(), Some(&b"took"[..]));
     assert_eq!(call.target(), &Target::App("shop".parse().unwrap()));
     assert_eq!(
@@ -232,7 +232,7 @@ fn an_answer_reaches_its_handler_as_arguments() {
             b"1".to_vec()
         ]
     );
-    let none = Call::answering(&Outcalled::new(id, Err(Unanswered::Forbidden)), sent);
+    let none = Call::answering(&Outcalled::new(id, Err(Unanswered::Forbidden)), &sent);
     assert_eq!(none.args(), [b"ctx".to_vec(), vec![2]]);
 }
 
@@ -290,7 +290,7 @@ fn a_reply_reaches_its_handler_as_arguments() {
     let sent = || Sent::new("shop".parse().unwrap(), outcall.clone());
     let id = OutcallId::new(Version::new(3), 0);
     let args = |replied| {
-        Call::answering(&Outcalled::replied(id, replied), sent())
+        Call::answering(&Outcalled::replied(id, replied), &sent())
             .args()
             .to_vec()
     };
@@ -326,7 +326,7 @@ fn a_timer_reaches_its_handler_with_its_context() {
     let id = OutcallId::new(Version::new(4), 1);
     let call = Call::answering(
         &Outcalled::fired(id),
-        Sent::new("shop".parse().unwrap(), outcall),
+        &Sent::new("shop".parse().unwrap(), outcall),
     );
     assert_eq!(call.procedure_name(), Some(&b"rang"[..]));
     assert_eq!(call.args(), [b"ctx".to_vec(), vec![9]]);

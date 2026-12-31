@@ -14,6 +14,7 @@ use super::{
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, vouchers};
 use crate::order::Order;
+use crate::replica::rules::apps::housed as rolls;
 use crate::replica::rules::fixture::seated;
 use crate::replica::rules::shared::{Errand, timetable};
 use crate::replica::{Question, Settled, Turn, given, statement};
@@ -268,6 +269,6 @@ fn a_space_says_where_its_apps_call_out_to() {
 fn a_height_writes_nothing_for_spaces_that_are_listed_as_they_are() {
     let ledger = asking();
     let both = [SHOP, GAME].into();
-    let batch = timetable::list(ledger.kv(), &both, WriteBatch::new()).unwrap();
+    let batch = timetable::list((ledger.kv(), rolls::are_open), &both, WriteBatch::new()).unwrap();
     assert_eq!(batch, WriteBatch::new());
 }

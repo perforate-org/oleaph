@@ -398,7 +398,7 @@ below are covered so far.
 | the app is told that the daemon gave up | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 | Any response of the program, also a `500`, is an answer. | Test: [`an_app_learns_whether_the_program_answered_or_was_given_up_on`](../crates/access/lenticel/tests/plot/courier.rs) |
 | the same promises hold | Test: [`a_runner_goes_on_wherever_one_stopped`](../crates/access/lenticel/tests/plot/fetcher.rs) |
-| No single node of the `bft` space is believed: a request counts only with its committee's proof. | Test: [`mails_are_shown_by_one_member_whatever_another_says`](../crates/access/client/src/client/tests/mails.rs) |
+| No single node of the `bft` space is believed: a request counts only with its committee's proof. | Test: [`a_daemon_is_shown_what_the_apps_of_a_space_ask_of_it_and_answers`](../crates/access/client/src/client/tenant/tests/mails.rs); Test: [`mails_are_shown_by_one_member_whatever_another_says`](../crates/access/client/src/client/tests/mails.rs) |
 
 ## [HTTPS](https.md)
 
@@ -425,6 +425,23 @@ below are covered so far.
 | Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
+
+## [Live answers](live.md)
+
+| Promise | Backed by |
+| --- | --- |
+| **No change is missed.** | Model: [`noneMissed`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| The leaders of the shards that hold them tell the node of the first change to any of it, and the node makes the answer anew. | Test: [`a_change_is_told_once_until_it_is_heard`](../crates/shard/watches/src/watches/tests.rs) |
+| All answers of a connection are of the same moment, as if they had been read at once. | Model: [`shownIsTrue`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| One that would be the same as before is not sent. | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
+| so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
+| A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
+| A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
+| A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
+| When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
+| \| answers that one connection follows \| 100 \| the next is refused \| | Test: [`a_client_follows_a_hundred_at_most`](../crates/access/http/src/socket/live/tests.rs) |
+| \| the size of an answer \| 1 MiB \| `413` \| | Test: [`an_answer_that_is_too_long_says_so`](../crates/access/http/src/socket/live/tests.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
 
@@ -468,7 +485,15 @@ below are covered so far.
 | **Replies count until they are sent.** Commands sent together that read more than there is room for are answered a few at a time. | Test: [`many_large_replies_are_sent_a_few_at_a_time`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
 | One command that reads more than there is room for is refused with `OOM` | Test: [`a_command_that_reads_too_much_is_refused_and_the_next_is_not`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
 | A statement of PostgreSQL that finds more rows than there is room for fails with `53200`, unless it has changed something for good. | Test: [`a_change_that_is_made_is_told_of_however_little_room_there_is`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`a_client_has_as_many_rows_waiting_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
-| **So does what a connection keeps between its requests** | Test: [`a_client_keeps_as_many_statements_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_a_connection_keeps_counts`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
+| **So does what a connection keeps between its requests** | Test: [`a_client_keeps_as_many_statements_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_temporary_tables_hold_finds_room_or_is_not_added`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_a_connection_keeps_counts`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
+| **What a query holds while it runs counts too**: its rows, what it read, and what its transaction changed so far. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One query holds at most 512 MiB, and so does one transaction. | Test: [`one_takes_half_a_gibibyte_at_most`](../crates/host/shares/src/room.rs) |
+| One that finds no room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| What a node works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half of it. | Test: [`one_space_takes_half_of_what_there_is_for_all_of_them`](../crates/access/client/src/remote/answering/as_of.rs) |
+| **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One that finds no room for that is refused in the same way, before it is read. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One in SQL has at most 1,664 columns, and joins at most 256 tables. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs); Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | Between requests a Redis or PostgreSQL client may say nothing for as long as it likes. | Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |
@@ -648,12 +673,25 @@ below are covered so far.
 | The app is told `TimedOut` after a minute. | Test: [`an_app_of_a_space_waits_a_minute_for_the_web`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
 | Each answer that a member gets costs 5 units, and 1 more for each KiB of it. | Test: [`each_answer_of_a_member_costs_the_space`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
 | A request carries the same `Idempotency-Key` wherever its space moves. | Test: [`a_space_takes_what_it_asked_the_web_along`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| [Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them in. | Test: [`a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard`](../crates/node/tests/console/daemon.rs) |
+| The replies to the message that a daemon works on count as stored, and may take 1 MiB, not the 16 MiB of elsewhere. | Test: [`a_turn_that_keeps_as_much_as_it_may_makes_no_more_calls`](../crates/storage/src/command/kept/area/turns.rs) |
+| An app may [ask something of a daemon](daemons.md#requests-from-a-bft-space) of another space, once the owner lets that in, and is told its response as elsewhere. | Test: [`a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard`](../crates/node/tests/console/daemon.rs) |
+| A request counts as stored until it is answered, and waits for that like a timer. | Test: [`an_app_of_a_space_is_told_what_its_daemon_answered`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A request that waits goes along when the space moves, and is answered once all the same. | Test: [`a_mail_goes_where_its_space_goes_and_the_next_is_numbered_after_it`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A daemon that the owner lets in no more gets none of them. The app is told `unknown` at once. | Test: [`only_a_daemon_that_the_space_lets_in_is_asked`](../crates/replication/bft/src/replica/rules/shared/housed/mails.rs) |
+| A publisher puts versions of one app of the space in place without the owner's key. | Test: [`a_machine_puts_an_app_in_a_space_that_shares_a_shard_wherever_that_is`](../crates/node/tests/console/apps/deploying.rs); Test: [`a_machine_puts_versions_of_an_app_of_a_space_in_place`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
+| jobs of GitHub Actions on github.com or GitLab CI on gitlab.com | Test: [`a_ci_job_publishes_once_the_members_saw_its_service_s_key`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
+| A step that a CI job takes costs the space what the owner's own would. | Test: [`a_step_that_the_shard_took_counts_once`](../crates/replication/bft/src/replica/rules/shared/housed/publishing.rs) |
 | The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
 | A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
+| When the space moves, what its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows that too. | Test: [`the_owner_reads_what_an_app_logged_before_its_space_moved`](../crates/node/tests/console/tenants.rs) |
 | sends the logs of such a space on too. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
 | [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
 | The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
+| its shard has it go on or back by itself, as in a shard of its own. | Test: [`a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard`](../crates/node/tests/console/apps/rollout.rs); Test: [`a_version_goes_on_by_itself_in_its_space_alone`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs) |
+| How far it is moves with the space, and counts as stored. | Test: [`a_version_goes_on_where_its_space_moves`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs); Test: [`what_is_kept_of_a_version_counts_for_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/rollouts.rs) |
+| of its apps itself, the last 32 changes of each. | Test: [`a_space_tells_who_gave_its_apps_which_versions`](../crates/replication/bft/src/replica/rules/shared/housed/history.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |
@@ -721,7 +759,7 @@ below are covered so far.
 | End the declaration with `STRICT` to refuse them. | Test: [`a_strict_table_has_nothing_but_its_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | If one cannot be, the declaration is undone and no value changes. | Test: [`what_was_there_is_made_to_keep_to_a_table_or_there_is_none`](../crates/access/gql/tests/queries/declared.rs) |
 | `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value leaves it unknown passes. | Test: [`a_row_for_which_a_condition_is_false_does_not_come_to_be`](../crates/access/gql/tests/queries/declared/conditions.rs) |
-| `DROP TABLE` needs an empty table. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_once_nothing_is_in_it`](../crates/access/gql/tests/queries/declared.rs) |
+| `DROP TABLE` removes the rows with the table, in one transaction. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_with_its_rows`](../crates/access/gql/tests/queries/declared.rs) |
 | `DROP COLUMN` removes the declaration, and the values stay as properties. | Test: [`a_table_gets_and_loses_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | `DROP TABLE team, person` drops all of them or none, whatever they need of each other. | Test: [`all_of_it_goes_whatever_it_needs_of_each_other`](../crates/access/gql/tests/queries/declared/gone.rs); Test: [`none_of_it_goes_where_one_of_it_is_needed_or_is_not_there`](../crates/access/gql/tests/queries/declared/gone.rs) |
 | Rows with a NULL among those columns may repeat. | Test: [`a_row_shares_no_key_of_several_and_a_null_with_none`](../crates/access/gql/tests/queries/declared.rs) |

@@ -157,6 +157,7 @@ impl Shards for Two {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
+            | Call::Live(_)
             | Call::Readiness(_)
             | Call::Parting(_)
             | Call::Publish(_)
@@ -175,7 +176,7 @@ impl Shards for Two {
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Listed(..)
-            | Call::Mails(..)
+            | Call::Mails(_)
             | Call::Parcel { .. }
             | Call::Digests(_)
             | Call::Accept { .. }
@@ -771,6 +772,7 @@ impl Shards for Spaces {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
+            | Call::Live(_)
             | Call::Readiness(_)
             | Call::Parting(_)
             | Call::Publish(_)
@@ -790,7 +792,7 @@ impl Shards for Spaces {
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Listed(..)
-            | Call::Mails(..)
+            | Call::Mails(_)
             | Call::Parcel { .. }
             | Call::Digests(_)
             | Call::Accept { .. }

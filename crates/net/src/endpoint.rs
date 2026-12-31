@@ -15,7 +15,7 @@ use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Call, Meta};
+use oleaph_meta::{Answer, Call, Meta, Placement};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
 use quinn::crypto::rustls::QuicServerConfig;
@@ -86,7 +86,7 @@ const FIRST_WINDOW: u64 = 1_048_576;
 /// How much of one stream may be under way before its reader took any of it:
 /// 16 MiB, the longest burst of blocks a member sends another. QUIC's usual,
 /// 1.25 MB, is what a path of 100 ms there and back carries at 100 Mbit/s: a
-/// member sends its blocks, of up to 1 MiB each, to another on one stream,
+/// member sends its blocks, of up to 4 MiB each, to another on one stream,
 /// and members on two continents would wait for each other's word with the
 /// path all but empty.
 const STREAM_WINDOW: quinn::VarInt = quinn::VarInt::from_u32(16 << 20);
@@ -895,6 +895,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 if let oleaph_client::Call::Await { keys, within } = call {
                     awaited(&replica, keys, within).await
                 } else {
+                    if let oleaph_client::Call::Live(asked) = &call
+                        && let Some(within) = asked.within()
+                    {
+                        let stirred = asked.stirred(&replica);
+                        let within = within.min(MOST_AWAIT);
+                        let _stirred = tokio::time::timeout(within, stirred).await;
+                    }
                     let searching = serving.searching.get();
                     let index = searching.map(|searching| searching.index(shard));
                     oleaph_client::answer_indexed(&replica, index.unwrap_or_default(), call).await
@@ -1042,16 +1049,28 @@ async fn awaited(replica: &crate::Replica, keys: Vec<Vec<u8>>, within: Duration)
 const MOST_AWAIT: Duration = Duration::from_secs(10);
 
 /// The registry, from the meta shard's leader wherever it is, and the
-/// nodes this node knows of.
+/// nodes this node knows of. A shard here that split is told of by its halves
+/// though the meta shard does not record them yet: who asks since the shard
+/// no longer holds a key need not wait until it does.
 async fn map(serving: &Serving) -> Reply {
     let Some(replica) = serving.inbox.replica(ShardId::META) else {
         return Reply::NoReplica;
     };
     match Meta::new(&replica, &serving.quic).registry().await {
         Ok(registry) => Reply::Map {
-            registry: Box::new(registry),
+            registry: Box::new(registry.knowing(placements(serving))),
             peers: serving.inbox.memberships().nodes(),
         },
         Err(error) => Reply::Failed(error.to_string()),
     }
+}
+
+/// Where the shards are that this node keeps a replica of, but for the meta
+/// shard.
+fn placements(serving: &Serving) -> Vec<Placement> {
+    let replicas = serving.inbox.replicas().into_iter();
+    replicas
+        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
+        .map(|replica| Placement::of(&*replica))
+        .collect()
 }

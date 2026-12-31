@@ -1506,7 +1506,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             }
         }
         if let Some(commit) = commit {
+            let since = self.clock.now();
             self.apply(commit)?;
+            self.backlog.spent(since, self.clock.now());
             let settled = self.core.settle();
             self.carry(settled)?;
             self.compact_if_due()?;

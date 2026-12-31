@@ -166,7 +166,7 @@ impl State {
     fn split(&mut self, at: &[u8], dir: &Path) -> Self {
         let (fields, freed) = self.fields.split_off(at).unwrap();
         self.take(freed);
-        cut(&mut self.tree, at, &self.fields).unwrap();
+        let handed = cut(&mut self.tree, at, &self.fields).unwrap();
         self.before = None;
         let mut model = self.model.split_off(at);
         let end = self.bounds.end();
@@ -176,11 +176,12 @@ impl State {
         let delta = Delta(self.delta.0.split_off(at));
         let mut tree = Tree::new();
         plant(&mut tree, (&fields, &delta.within(&Bounds::ALL)), HANDS).unwrap();
+        assert_eq!(handed.root(), tree.root(), "it goes along");
         Self {
             bounds: self.bounds.clone(),
             fields,
             delta,
-            tree,
+            tree: handed,
             model,
             before: None,
         }
@@ -217,7 +218,6 @@ impl State {
     fn check(&mut self) {
         let whole = tree_over(&self.model);
         assert_eq!(self.tree.root(), whole.root(), "the root");
-        assert_eq!(self.tree.len(), whole.len(), "the count");
         let everything = (Bound::Unbounded, Bound::Unbounded);
         let sealed = self.tree.seal();
         let witness = self

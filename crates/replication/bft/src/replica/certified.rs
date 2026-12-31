@@ -70,7 +70,9 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+pub(crate) use self::cuts::Cuts;
 pub(crate) use self::near::{Between, Near};
+pub(crate) use self::offshoot::{Offshoot, Sapling};
 use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
@@ -85,7 +87,10 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod cuts;
+mod known;
 mod near;
+mod offshoot;
 mod olders;
 mod outgoing;
 mod tree;
@@ -1298,6 +1303,16 @@ impl Certified {
         let root = self.certificate.applied().root();
         let mails = self.proof.mails(root, daemon, after);
         mails.is_ok_and(|mails| !mails.is_empty())
+    }
+
+    /// Whether it says the shard holds any of what `window` asks for at its
+    /// newest version, before anything checked its certificate.
+    #[must_use]
+    pub fn claims_any(&self, window: &Window) -> bool {
+        let root = self.certificate.applied().root();
+        let at = self.proof.state(root).map(|summary| summary.version);
+        let held = at.and_then(|at| self.proof.keys(root, at, window));
+        matches!(held, Ok(Keys::Read(held)) if !held.is_empty())
     }
 
     /// Writes the proof, then the certificate.

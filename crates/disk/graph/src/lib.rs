@@ -59,6 +59,7 @@ pub use ask::{
 pub use change::intents::EdgeIntents;
 pub use change::place::{Opening, Place};
 pub use change::seen::Sightings;
+pub use change::spot::{Spot, Spots};
 pub use change::{Change, TooManyLabels};
 pub use found::{Fans, Finding, Found, TooMany};
 pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Tract, Vgp, is_named};
@@ -72,7 +73,7 @@ pub use partitions::draft::{Draft, Drafted, Touched};
 #[cfg(feature = "replica")]
 pub use partitions::memory::Swap;
 pub use partitions::memory::{PAGE, SharedMemory};
-pub use partitions::sheet::{Layer, Sheet};
+pub use partitions::sheet::{Checking, Layer, Sheet};
 #[cfg(feature = "replica")]
 pub use partitions::stored::{
     Checkpointed, Freezing, REGION_PAGES, Staged, Staging, Stored, StoredError, Written,

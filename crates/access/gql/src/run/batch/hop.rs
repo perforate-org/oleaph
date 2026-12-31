@@ -10,9 +10,10 @@ use super::sides::{Sides, degrees};
 use super::values::or_apart;
 use crate::plan::{Along, Hop, Landing, Slot, Taken};
 use crate::row::element::Edge;
+use crate::run::Run;
+use crate::run::facts::gathered::is_within_bounds;
 use crate::run::graph::Graph;
 use crate::run::lookup::walk::look_for_another;
-use crate::run::{Run, is_within_bounds};
 
 /// Where rows lead: the row, the vertex there, and the edge if it is wanted.
 #[derive(Default)]
@@ -68,6 +69,9 @@ pub(super) async fn hop<G: Graph>(
         return Ok(None);
     };
     if led.rows.is_empty() && !is_looked_for(run, hop, from).await? {
+        return Ok(None);
+    }
+    if run.take(kept.weight_at(&led.rows)).is_err() {
         return Ok(None);
     }
     Ok(Some(led.into_batch(kept, hop.to.filled(), edge)))

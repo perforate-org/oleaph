@@ -8,8 +8,8 @@ use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_gql::{
     Allowed, Apart, Beginning, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page,
-    Paged, Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Tallied,
-    Told, Uuid, Uuids, View, Viewed,
+    Paged, Parsed, Parted, Posed, Query, Question, RecordOf, Room, Scored, Scoring, Stretch,
+    Tallied, Told, Uuid, Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, Bounds, GlobalVertexId, Refusal};
 
@@ -76,13 +76,21 @@ pub(crate) struct Gathered<'h> {
     held: &'h Held,
     /// How many questions took more than a little effort.
     strained: AtomicUsize,
+    /// The memory that it answers each question with.
+    room: Room,
 }
 
 impl<'h> Gathered<'h> {
-    pub(crate) const fn new(held: &'h Held) -> Self {
+    pub(crate) fn new(held: &'h Held) -> Self {
+        Self::within(held, Room::default())
+    }
+
+    /// One that answers with as much memory as `room` has.
+    pub(crate) const fn within(held: &'h Held, room: Room) -> Self {
         Self {
             held,
             strained: AtomicUsize::new(0),
+            room,
         }
     }
 
@@ -149,6 +157,7 @@ impl Parted for Gathered<'_> {
         let shown = format!("{question:?}").to_lowercase();
         assert!(!shown.contains("text_score("), "no part tells: {shown}");
         let posed = Posed::new(received(&question)).unwrap();
+        let posed = posed.in_room(self.room.another());
         let mut told = posed.answer(&All(self.held), Effort::rows(FEW)).await;
         if matches!(told, Ok(Told::TooMuch)) {
             let _before = self.strained.fetch_add(1, Ordering::Relaxed);

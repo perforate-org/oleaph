@@ -52,6 +52,8 @@ pub(super) struct Staying {
     asks: BTreeMap<NodeId, (Epoch, Nonce)>,
     /// Whom it answered since its last beat: each once.
     answered: BTreeSet<NodeId>,
+    /// Whom it asked again since its last beat, as they asked: each once.
+    returned: BTreeSet<NodeId>,
 }
 
 impl Staying {
@@ -88,6 +90,19 @@ impl Staying {
         silent
             .map(|other| (*other, Message::Asks(epoch, nonce)))
             .collect()
+    }
+
+    /// What to send `from`, which just asked of `epoch`, when it has not
+    /// answered: one that asks may have started since it was asked, and lost
+    /// that. Members that start one after the other, as those of the half a
+    /// shard gave up do, know of each other as soon as the last of a quorum
+    /// started, not a beat later.
+    pub(super) fn returning(&mut self, epoch: Epoch, from: NodeId) -> Vec<(NodeId, Message)> {
+        let asks = self.asking(epoch, &[from]);
+        if asks.is_empty() || !self.returned.insert(from) {
+            return Vec::new();
+        }
+        asks
     }
 
     /// Learns that `from` said `stay`, of the committee of `config`.
@@ -139,9 +154,10 @@ impl Staying {
         let _before = self.asks.insert(from, (epoch, nonce));
     }
 
-    /// Lets the members it answered ask again.
+    /// Lets the members it answered ask again, and asks those that do.
     pub(super) fn beat(&mut self) {
         self.answered.clear();
+        self.returned.clear();
     }
 
     /// The answers of the member of `config` to those that asked of its
@@ -287,13 +303,30 @@ mod tests {
     }
 
     #[test]
+    fn it_asks_one_that_asks_and_did_not_answer_again_once_a_beat() {
+        let own = config(1);
+        let mut staying = Staying::default();
+        let [two, three] = [2, 3].map(NodeId::new);
+        assert!(staying.returning(Epoch::FIRST, two).is_empty());
+        staying.ask(&own, FIRST, Time::new(1));
+        let again = Message::Asks(Epoch::FIRST, FIRST);
+        assert_eq!(staying.returning(Epoch::FIRST, two), [(two, again)]);
+        assert!(staying.returning(Epoch::FIRST, two).is_empty(), "once");
+        staying.beat();
+        assert_eq!(whom(&staying.returning(Epoch::FIRST, two)), [2]);
+        staying.hear(&own, three, &stay(3, FIRST));
+        assert!(staying.returning(Epoch::FIRST, three).is_empty());
+    }
+
+    #[test]
     fn it_holds_back_so_much_of_each_and_nothing_long() {
         let mut staying = Staying::default();
         let command = Command::new(vec![1; 9]).unwrap();
         let section = Batch::fill(&mut [command].into()).sections()[0].clone();
         let [two, three] = [2, 3].map(NodeId::new);
         let piece = Supply::Section(section);
-        let parcel = Supply::Parcel(Parcel::new(&vec![1; Batch::LIMIT.saturating_add(1)]).unwrap());
+        let parcel =
+            Supply::Parcel(Parcel::new(&vec![1; (Batch::LIMIT >> 2).saturating_add(1)]).unwrap());
         staying.hold(vec![(two, parcel), (three, piece.clone())]);
         staying.hold(vec![(two, piece); HELD.saturating_add(1)]);
         let held = staying.release();

@@ -32,7 +32,7 @@ use crate::fixture::{
 };
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Claim, KeysIn, Ledger, Parted, Settled, Slack};
+use crate::replica::{Claim, Fate, KeysIn, Ledger, Parted, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Digest;
@@ -120,7 +120,7 @@ fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -
     let config = shape(config);
     let voter = Voter::new(config, keyring(dir.path(), node));
     let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
-    member.unwrap().trailing(TRAIL)
+    member.unwrap().trailing(TRAIL).waiting()
 }
 
 impl Member {
@@ -459,7 +459,7 @@ fn the_members_apply_the_commands_they_are_given_to_the_same_state() {
 #[test]
 fn commands_too_long_for_a_block_run_as_one() {
     let mut table = Table::new();
-    let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
+    let long = vec![7; (crate::vertex::Batch::LIMIT >> 2) + 1_000];
     let parcel = Parcel::new(&put(1, "long", &long)).unwrap();
     table.tell(1, Told::given(parcel));
     table.submit(1, put(2, "a", b"1"));
@@ -536,7 +536,9 @@ fn a_member_that_was_cut_off_is_sent_what_it_missed_when_it_says_what_it_holds()
 struct Slow(Arc<Mutex<()>>);
 
 impl Audience for Slow {
-    fn part(&self, _parted: &Parted) {}
+    fn part(&self, parted: &Parted) {
+        parted.tell(Fate::Kept);
+    }
 
     fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
         Box::new(|_holding| drop(self.0.lock()))
@@ -814,7 +816,7 @@ fn commands_go_to_each_member_once_and_before_the_block_that_names_them() {
 fn a_block_goes_before_the_commands_of_the_blocks_after_it() {
     let mut table = Table::new();
     let value = vec![7; 60_000];
-    for nonce in 1..=60 {
+    for nonce in 1..=240 {
         table.submit(0, put(nonce, "a", &value));
     }
     let mut ahead: BTreeSet<Digest> = BTreeSet::new();

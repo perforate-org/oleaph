@@ -77,6 +77,7 @@ pub use leaph_gql_eval::store::{NotStored, store};
 pub use leaph_sql::Heeded as CheckedAt;
 pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
+pub use oleaph_shares::{Lease, Room};
 pub use parsed::defining::derived::Derived;
 pub use parsed::defining::likened::Likened;
 pub use parsed::defining::refreshed::Refill;
@@ -98,7 +99,7 @@ pub use plan::lower::Refused;
 pub use query::aftermath::Aftermath;
 pub use query::answer::{Answer, Answered, Unplaced};
 pub use query::cause::Cause;
-pub use query::edit::{Draft, Edit, Edited, Written};
+pub use query::edit::{Draft, Edit, Edited, Staying, Written};
 pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
@@ -108,7 +109,6 @@ pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;
 pub use query::writer::{Ran, Writer};
 pub use query::{Found, Query};
-pub use run::Broken;
 pub use run::batch::Effort;
 pub use run::change::adapt::{Adapted, Part, adapt, ends_from};
 pub use run::change::fill::{fill, fill_edges, numbered_edges, places};
@@ -117,11 +117,13 @@ pub use run::change::settled::{Carrying, Held, Indexed, Newcomers, Numbers, Sett
 pub use run::change::within::Whereabouts;
 pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten, Shift, Unlinked};
 pub use run::facts::claims::Claimed;
+pub use run::facts::gathered::weight::weight;
 pub use run::fault::Fault;
 pub use run::graph::{
     Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
     RecordOf, Scored, Scoring, Untellable,
 };
+pub use run::{Broken, apart};
 pub use spread::Parted;
 pub use spread::apart::Apart;
 pub use spread::carried::Carried;

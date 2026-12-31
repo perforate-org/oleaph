@@ -1,6 +1,7 @@
 //! Graphs held in memory.
 
 pub(crate) mod asked;
+mod crowded;
 mod defined;
 mod edited;
 mod gathered;
@@ -427,11 +428,6 @@ impl Held {
     /// be: what each query answers. When one fails, the graph is as it was.
     pub(crate) fn within(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {
         within::within(self, texts)
-    }
-
-    /// How many nodes carry `label`.
-    fn nodes_of(&self, label: NodeLabel) -> usize {
-        self.with_label(label).len()
     }
 
     /// The nodes that carry `label`.

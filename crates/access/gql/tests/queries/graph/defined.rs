@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use oleaph_gql::{
     Alteration, Binds, By, Carriers, Catalog, Changes, Column, Condition, Definition, Dependents,
-    Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name, Occasion,
-    Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling, Renaming, Rows, Table,
-    TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted, adapt, adopted, ends_from,
-    fill, fill_edges, numbered_edges, unenumerated,
+    Draft, Finds, IndexChange, IndexExtent, IndexId, IndexPart, Key, Labeled, Mark, More, Name,
+    Occasion, Otherwise, Parsed, Part, Phase, Recounting, Reference, Relabelling, Renaming, Rows,
+    Table, TableChange, Text, Undeclared, Unfit, Unindexed, Value, Wanted, Whereabouts, adapt,
+    adopted, ends_from, fill, fill_edges, numbered_edges, unenumerated,
 };
 
 use super::edited::{changed, edit, learn, now};
@@ -144,7 +144,9 @@ fn once(held: &mut Held, change: &TableChange) -> Result<(), Failed> {
             (bind(held, *rows, key, Some(index)), Otherwise::Fails)
         }
         TableChange::Unbind(rows, name, _, otherwise) => (unbind(held, *rows, name), *otherwise),
-        TableChange::Drop(rows, _, otherwise) => (drop_table(held, *rows), *otherwise),
+        TableChange::Drop(rows, dependents, otherwise) => {
+            (drop_table(held, *rows, *dependents), *otherwise)
+        }
         TableChange::Index(IndexChange::Make {
             name,
             of,
@@ -438,15 +440,12 @@ fn narrow(held: &mut Held, rows: Rows, column: &Column) -> Result<(), Failed> {
     serve(held)
 }
 
-fn drop_table(held: &mut Held, rows: Rows) -> Result<(), Failed> {
+fn drop_table(held: &mut Held, rows: Rows, dependents: Dependents) -> Result<(), Failed> {
     held.catalog = held.catalog.leave(rows)?;
-    let is_occupied = match rows {
-        Rows::Nodes(label) => held.nodes_of(label) > 0,
-        Rows::Edges(label) => !now(ends_from(&*held, label, &held.nodes))?.is_empty(),
-    };
-    if is_occupied {
-        return Err(Undeclared::Occupied(held.catalog.called(rows)).into());
-    }
+    let mut draft = Draft::of(&*held, &held.catalog);
+    now(draft.empty(&BTreeMap::from([(rows, Whereabouts::Graph)]), dependents))?;
+    let changes = now(draft.conclude())?;
+    make_true(held, &changes)?;
     held.catalog = held.catalog.undeclare(rows, since(&held.catalog, rows))?;
     unindex(held, &held.catalog.leaving(rows));
     serve(held)

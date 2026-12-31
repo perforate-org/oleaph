@@ -20,8 +20,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit, Value,
-    Verb, numbered,
+    Permitting, Query, Room, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Undeclared,
+    Unfit, Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -36,6 +36,7 @@ pub use self::known::{Known, Locking};
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
+use crate::catalogs;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
 use crate::sent::{Ran, Report};
@@ -63,9 +64,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Those of the spaces on `shards`, some of whose catalogs are
     /// `known` from earlier ones.
     #[must_use]
-    pub const fn knowing(shards: &'shards S, known: Arc<Known>) -> Self {
+    pub fn knowing(shards: &'shards S, known: Arc<Known>) -> Self {
         Self {
             access: Access::new(shards, known),
+        }
+    }
+
+    /// They, each of which takes its memory of what `room` does, and so does each
+    /// transaction. Without, each may take as much as [one may](Room::default).
+    #[must_use]
+    pub fn in_room(self, room: Room) -> Self {
+        Self {
+            access: self.access.in_room(room),
         }
     }
 
@@ -254,11 +264,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         // than the compiler looks into for some who spawn this.
         let counted = self.access.begin(space, (&text, parameters));
         let text = text.typed_by(parameters);
-        let answer = match Parsed::of(&text) {
+        let answer = match self.access.parsed(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
-            Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
+            Err(Unfit::Indexing(changes)) => apart(|| self.index(space, changes)).await,
             Err(Unfit::Defining(defining))
                 if defining.derived().is_some()
                     || defining.likened().is_some()
@@ -266,10 +276,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             {
                 // The transaction that it is counts it.
                 counted.forget();
-                return Box::pin(self.fill(space, &text, parameters)).await;
+                return apart(|| self.fill(space, &text, parameters)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let made = Box::pin(self.define(space, (&defining, parameters))).await;
+                let made = apart(|| self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.access.catalog(space).await;
                 match (made, newer) {
@@ -279,11 +289,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 }
             }
             Err(Unfit::Granting(permitting)) => {
-                let granted = Box::pin(self.grant(space, &permitting)).await;
+                let granted = apart(|| self.grant(space, &permitting)).await;
                 granted.map(|()| Answer::default())
             }
             Err(Unfit::Explaining(explaining)) => {
-                Box::pin(explain(&self.access, space, (&explaining, parameters))).await
+                apart(|| explain(&self.access, space, (&explaining, parameters))).await
             }
             Err(unfit) => Err(unfit.into()),
             Ok(parsed) => {
@@ -295,7 +305,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                         Box::pin(editor.edit(space, &edits, slice::from_ref(&counted))).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                    apart(|| self.look(space, (&parsed, parameters), (When::Now, &counted))).await
                 }
             }
         };
@@ -328,7 +338,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let counted: Vec<_> = counted.collect();
         let now = self.access.now();
         let parsed = queries.iter().map(|(text, parameters)| {
-            let one = Parsed::of(text)?;
+            let one = self.access.parsed(text)?;
             let given = one.timed(parameters, || now);
             Ok((one, given))
         });
@@ -401,7 +411,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let counted = self.access.begin(space, (&text, parameters));
-        let answer = match Parsed::of(&text) {
+        let answer = match self.access.parsed(&text) {
             Ok(parsed) => {
                 let parameters = &*parsed.timed(parameters, || self.access.now());
                 Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
@@ -430,7 +440,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
         let counted = self.access.begin(space, (&text, parameters));
-        let answer = match Parsed::of(&text) {
+        let answer = match self.access.parsed(&text) {
             Ok(parsed) => {
                 let now = || Duration::from_nanos(moment.nanos());
                 let parameters = &*parsed.timed(parameters, now);
@@ -470,7 +480,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: &Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Explained, Unanswered> {
-        let parsed = Parsed::of(text)?;
+        let parsed = self.access.parsed(text)?;
         self.access.explain(space, (&parsed, parameters)).await
     }
 
@@ -525,7 +535,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
-            return Box::pin(tabling.change(&definition)).await;
+            match Box::pin(tabling.change(&definition)).await {
+                // The rows of a table go with it, for which it takes one moment.
+                Err(Unanswered::Catalog(catalogs::Error::Undeclared(Undeclared::Occupied(_)))) => {}
+                made => return made,
+            }
         }
         let mut tries = Tries::default();
         loop {
@@ -550,7 +564,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let basis = self.access.basis(space);
         let own = Own::of(&basis).await?;
         let mut tabling = Tabling::new(
-            Within::begun(self.access.numbering(&basis), own),
+            Within::begun(self.access.numbering(&basis), own, &self.access.room()),
             occasion.clone(),
         );
         let definition = tabling.definition(defining).await?;
@@ -599,6 +613,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             // The system tells what is declared now.
             let asks_beside = !matches!(given, Ok(Cow::Borrowed(_)));
             let query = given.and_then(|given| Query::new(parsed, sight.names(), &given));
+            let query = query.map(|query| query.in_room(self.access.room()));
             // One that is refused may be right by what was declared since. A
             // name that is unknown may be the field of a record or one that
             // nothing has, and then the answer stands.

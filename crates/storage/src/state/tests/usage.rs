@@ -3,12 +3,16 @@
 
 use std::collections::BTreeMap;
 
+use oleaph_codec::Reader;
 use proptest::prelude::*;
 
+use super::walked::Walked;
 use super::{KvState, Sure as _, roundtrip};
 use crate::command::Command;
 use crate::command::txn::WriteBatch;
-use crate::state::medium::{Keys as _, Memory};
+use crate::state::Versions;
+use crate::state::holding::charges::Charges;
+use crate::state::medium::{Areas, Medium as _, Memory};
 use crate::version::Version;
 
 /// The bytes each app's area holds, as the shard counts them.
@@ -21,8 +25,14 @@ fn stored(state: &KvState) -> BTreeMap<String, u64> {
 
 /// The same, counted afresh from every key.
 fn recounted(state: &KvState) -> BTreeMap<String, u64> {
-    let areas = state.keys.areas(state.version()).sure();
-    areas
+    let afresh = Charges::of(&state.keys, state.version()).sure();
+    let afresh = afresh.areas().unwrap();
+    assert_eq!(
+        state.charges.areas().as_ref(),
+        Some(&afresh),
+        "stretch by stretch"
+    );
+    afresh
         .into_iter()
         .map(|(app, stored)| (app.as_str().to_owned(), stored))
         .collect()
@@ -71,6 +81,116 @@ fn an_apps_area_counts_each_key_and_its_newest_value() {
         roundtrip(&state).map(|state| stored(&state)),
         Some(stored(&state))
     );
+}
+
+/// The keys of `apps`, a hundred of each, and what they count.
+fn many(apps: &[&str]) -> (Walked, Charges) {
+    let mut keys = Memory::default();
+    for app in apps {
+        for key in 0..100_u8 {
+            let key = format!("app/{app}/{key:03}");
+            let put =
+                |kept: &mut Versions| kept.write(Version::new(1), Some(b"v".as_slice().into()));
+            keys.write(key.as_bytes(), Version::new(1), put).sure();
+        }
+    }
+    let charges = Charges::of(&keys, Version::new(1)).sure();
+    (Walked::from(keys), charges)
+}
+
+#[test]
+fn a_split_reads_the_keys_of_one_stretch() {
+    let (keys, mut left) = many(&["cart", "shop"]);
+    let (right, areas) = left
+        .split_off(b"app/shop/050", &keys, Version::new(1))
+        .sure()
+        .unwrap();
+    assert!(keys.steps() <= 4, "of two hundred");
+    let bytes = |areas: Areas| areas.into_values().collect::<Vec<_>>();
+    assert_eq!(bytes(areas), [50 * 13]);
+    assert_eq!(right.areas().map(bytes), Some(vec![50 * 13]));
+    assert_eq!(left.areas().map(bytes), Some(vec![100 * 13, 50 * 13]));
+}
+
+#[test]
+fn a_split_reads_none_of_the_keys_that_count_nothing() {
+    let mut keys = Memory::default();
+    let version = Version::new(1);
+    let mut put = |key: &str| {
+        let value = |kept: &mut Versions| kept.write(version, Some(b"v".as_slice().into()));
+        keys.write(key.as_bytes(), version, value).sure();
+    };
+    for key in 0..100_u8 {
+        for beside in ["aa/", "key/", "z/"] {
+            put(&format!("{beside}{key:03}"));
+        }
+    }
+    put("app/shop/k");
+    let keys = Walked::from(keys);
+    for at in ["aa/050", "key/050", "z/050"] {
+        let mut left = Charges::of(&keys, version).sure();
+        assert_eq!(keys.steps(), 1, "the shop's key");
+        let (right, _) = left
+            .split_off(at.as_bytes(), &keys, version)
+            .sure()
+            .unwrap();
+        assert!(keys.steps() <= 1, "of those before {at}");
+        let has = |charges: &Charges| charges.areas().map(|areas| areas.len());
+        let halves = if at < "app/" { [0, 1] } else { [1, 0] };
+        assert_eq!([has(&left), has(&right)], halves.map(Some), "at {at}");
+    }
+}
+
+#[test]
+fn charges_are_as_they_were_written_down() {
+    let (keys, charges) = many(&["cart"]);
+    let through = |charges: &Charges| {
+        let mut out = Vec::new();
+        charges.encode(&mut out).unwrap();
+        let mut reader = Reader::new(&out);
+        let read = Charges::decode(&mut reader).unwrap();
+        reader.finish().unwrap();
+        read
+    };
+    let mut read = through(&charges);
+    assert_eq!(read.areas(), charges.areas());
+    let _halves = read
+        .split_off(b"app/cart/050", &keys, Version::new(1))
+        .sure();
+    assert!(keys.steps() <= 4, "it still knows each stretch");
+    assert!(matches!(through(&Charges::Unknown), Charges::Unknown));
+    assert!(matches!(through(&Charges::Apart), Charges::Apart));
+    assert!(Charges::decode(&mut Reader::new(&[3])).is_err());
+}
+
+#[test]
+fn a_checkpoint_tells_the_charges_of_a_state_that_is_opened_again() {
+    let mut state = KvState::default();
+    let put = WriteBatch::new().put("app/shop/k", "v");
+    let _applied = state.apply(Version::new(1), Command::Kv(put)).sure();
+    let mut found = Vec::new();
+    state.encode_found(&mut found).unwrap();
+    let known = state.charges.areas();
+    state.charges = Charges::Unknown;
+    state.remember(&mut Reader::new(&found)).unwrap();
+    assert!(known.is_some(), "the shop's area");
+    assert_eq!(state.charges.areas(), known);
+}
+
+#[test]
+fn charges_not_known_are_found_at_a_split() {
+    let (keys, charges) = many(&["cart"]);
+    let mut unknown = Charges::Unknown;
+    let (_, areas) = unknown
+        .split_off(b"app/cart/050", &keys, Version::new(1))
+        .sure()
+        .unwrap();
+    assert_eq!(areas.into_values().collect::<Vec<_>>(), [50 * 13]);
+    let mut known = charges;
+    let _right = known
+        .split_off(b"app/cart/050", &keys, Version::new(1))
+        .sure();
+    assert_eq!(unknown.areas(), known.areas());
 }
 
 fn two_less_shop(two: &BTreeMap<String, u64>) -> BTreeMap<String, u64> {

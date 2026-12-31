@@ -18,6 +18,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(super) mod live;
 pub(super) mod mails;
 pub(super) mod parting;
 pub(crate) mod publishing;
@@ -62,7 +63,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
-        Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked)).await,
+        Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked, None)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
         Call::Fate(lock) => fate(replica, &lock).await,
         Call::Locked(spans) => locked::answer(replica, &spans).await,
@@ -73,6 +74,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => Box::pin(asked.answer(replica, searched, replica.moment())).await,
+        Call::Live(asked) => Box::pin(asked.answer(replica, searched)).await,
         Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
         Call::Face(app) => query::face(replica, None, &app).await,
         Call::Editions(app) => query::editions(replica, None, app).await,
@@ -134,7 +136,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
@@ -371,7 +373,7 @@ pub(super) fn unwritten_call<M: Medium>(
                             && (sketch.touched().is_read_only()
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
-                        kv.answered(call, &reply, moment.max(kv.now()));
+                        kv.answered((call, &kept), &reply, moment.max(kv.now()));
                         logs(state, call, logged);
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),
