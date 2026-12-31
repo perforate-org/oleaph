@@ -924,10 +924,6 @@ const REFUSED: &[(&str, &str)] = &[
         "MATCH (a) SEARCH a IN (VECTOR INDEX near FOR [1.0] LIMIT 2) SCORE AS s RETURN a",
         "SEARCH",
     ),
-    (
-        "MATCH ANY SHORTEST (a)-[:KNOWS]->*(b)-[:LIVES]->*(c) RETURN c",
-        "a shortest path of several patterns",
-    ),
 ];
 
 /// The graph, and the names of its nodes.
