@@ -143,6 +143,9 @@ if runs mutants; then
   check_mutants "$spec" n3 m4 n2 n4 n5
 fi
 
+# A run of the simulations takes over half an hour on a CI runner's four
+# cores: CI splits them into this many jobs (specs/parts.sh).
+simulate_shards=4
 if runs simulate; then
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
@@ -187,28 +190,37 @@ if runs simulate; then
       reaches "$name" "$seed" "$((samples * 3))" "${options[@]}" --step progress "$spec"
     fi
   }
-  # Each instance's runs for `safety` in a share per core, side by side
-  # with the witnesses, the longest first: one simulation of m4 alone took
+  # Each instance's runs for `safety` in a share per core of each job, side by
+  # side with the witnesses, the longest first: one simulation of m4 alone took
   # longer than CI waits for the whole job.
   cores="$(getconf _NPROCESSORS_ONLN 2> /dev/null || echo 2)"
-  share="$(((samples + cores - 1) / cores))"
+  shares="$((cores * simulate_shards))"
+  share="$(((samples + shares - 1) / shares))"
   simulations=()
   for instance in n3 m4 left; do
-    for ((index = 0; index < cores; index++)); do
+    for ((index = 0; index < shares; index++)); do
       simulations+=("safety $instance")
     done
   done
-  side_by_side simulation "${simulations[@]}" \
-    "witness installedSnapshot n3long 0x97e9d81d31b9f" \
-    "witness refilledADisk n3long 0x1e54538927c4e2" \
-    "witness committedInALaterTerm m4long 0x11236d6685aa8c" \
-    "witness heldLease n3 0x8c331ffb2970b" \
-    "witness committedSomething n3 0x987" \
-    "witness changedVoters m4 0x1e405749ce2e3d" \
-    "witness ledByHandover m4 0xf0295b914235e" \
-    "witness tookBackAVoter m4 0xbf0e1eddbd996" \
-    "witness droppedAndCameBack left 0xcf7f480b85703" \
+  simulations+=(
+    "witness installedSnapshot n3long 0x97e9d81d31b9f"
+    "witness refilledADisk n3long 0x1e54538927c4e2"
+    "witness committedInALaterTerm m4long 0x11236d6685aa8c"
+    "witness heldLease n3 0x8c331ffb2970b"
+    "witness committedSomething n3 0x987"
+    "witness changedVoters m4 0x1e405749ce2e3d"
+    "witness ledByHandover m4 0xf0295b914235e"
+    "witness tookBackAVoter m4 0xbf0e1eddbd996"
+    "witness droppedAndCameBack left 0xcf7f480b85703"
     "witness cameBackUntold left 0x190621772c1cf9"
+  )
+  kept=()
+  for position in "${!simulations[@]}"; do
+    if mine "$position"; then
+      kept+=("${simulations[position]}")
+    fi
+  done
+  side_by_side simulation "${kept[@]}"
 fi
 
 if runs replay; then
