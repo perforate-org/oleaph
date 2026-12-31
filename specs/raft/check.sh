@@ -145,9 +145,10 @@ if runs mutants; then
   check_mutants "$spec" n3 m4 n2 n4 n5
 fi
 
-# A run of the simulations takes over half an hour on a CI runner's four
-# cores: CI splits them into this many jobs (specs/parts.sh).
-simulate_shards=4
+# A run of the simulations takes over an hour on a CI runner's four cores, and
+# half as long again on a slow one: CI splits them into this many jobs
+# (specs/parts.sh), each of which has half an hour.
+simulate_shards=8
 if runs simulate; then
   # Random runs of `step` seldom commit anything (see `progress`), so the
   # simulations take `progress`, whose runs are runs of `step`.
