@@ -1,10 +1,10 @@
 use std::path::Path;
 
-use oleaph_graph::{Change, Vgp};
+use oleaph_graph::{Deed, GlobalVertexId};
 use oleaph_storage::{Deadline, Lifetime, Version};
 use proptest::prelude::*;
 
-use super::{Act, Entry, FILES, Feed, Read};
+use super::{Act, Entry, FILES, Feed, Forgotten};
 
 fn moment(nanos: u64) -> Deadline {
     Deadline::from_nanos(nanos)
@@ -15,50 +15,46 @@ fn entry(version: u64, at: u64) -> Entry {
     Entry::new(Version::new(version), moment(at), vec![act])
 }
 
-fn open(dir: &Path, version: u64, clock: u64) -> Feed {
-    let state = (Version::new(version), moment(clock));
-    Feed::open_in(dir.to_owned(), state, 200).unwrap()
+fn open(dir: &Path, version: u64, since: u64) -> Feed {
+    open_in(dir, (version, since), 200)
+}
+
+fn open_in(dir: &Path, (version, since): (u64, u64), size: u64) -> Feed {
+    let state = (Version::new(version), moment(since));
+    Feed::open_in(dir.to_owned(), state, size).unwrap()
 }
 
 /// The versions read after `after` up to `until`, and the moment to go on
 /// after; or since when it knows any.
 fn read(feed: &Feed, after: u64, until: u64, most: usize) -> Result<(Vec<u64>, u64), u64> {
-    match feed.read(moment(after), moment(until), most).unwrap() {
-        Read::Changes { entries, until } => {
-            let versions = entries.iter().map(|entry| entry.version.get());
-            Ok((versions.collect(), until.nanos()))
-        }
-        Read::Forgotten(since) => Err(since.nanos()),
-    }
+    let look = feed.look(moment(after), moment(until));
+    let changes = look.map_err(|Forgotten(since)| since.nanos())?;
+    let changes = changes.read(most).unwrap();
+    let versions = changes.entries.iter().map(|entry| entry.version.get());
+    Ok((versions.collect(), changes.until.nanos()))
 }
 
 #[test]
 fn a_change_is_read_as_it_was_noted() {
     let dir = tempfile::tempdir().unwrap();
     let mut feed = open(dir.path(), 0, 0);
-    let vgp = Vgp::new(3);
     let put = |lifetime| Act::Put {
         key: b"key".to_vec(),
         value: b"value".to_vec(),
         lifetime,
     };
-    let node = Change::AddNode {
-        vgp,
-        labels: Vec::new(),
-    };
+    let vertex = GlobalVertexId::from_bits(3).unwrap();
     let acts = vec![
         put(Lifetime::Lasting),
         put(Lifetime::Until(moment(9))),
         Act::Removed(b"other".to_vec()),
-        Act::Graph(node),
+        Act::Graph(Deed::Added(vertex)),
     ];
     let noted = Entry::new(Version::new(1), moment(5), acts);
     feed.note(noted.clone(), moment(5)).unwrap();
-    let expected = Read::Changes {
-        entries: vec![noted],
-        until: moment(7),
-    };
-    assert_eq!(feed.read(moment(0), moment(7), 99).unwrap(), expected);
+    let look = feed.look(moment(0), moment(7)).unwrap();
+    let changes = look.read(99).unwrap();
+    assert_eq!((changes.entries, changes.until), (vec![noted], moment(7)));
 }
 
 #[test]
@@ -103,6 +99,22 @@ fn no_more_files_are_kept_than_there_is_room_for() {
     assert_eq!(versions, (since + 1..400).collect::<Vec<_>>());
 }
 
+#[test]
+fn what_is_forgotten_while_it_is_read_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut feed = open(dir.path(), 0, 0);
+    for version in 1..20 {
+        feed.note(entry(version, version), moment(version)).unwrap();
+    }
+    let look = feed.look(moment(0), moment(19)).unwrap();
+    feed.forget(moment(15)).unwrap();
+    assert!(look.read(usize::MAX).unwrap_err().is_gone());
+    assert!(
+        read(&feed, 0, 19, 1).is_err(),
+        "as it says when asked again"
+    );
+}
+
 /// Something that happens to a replica and what it keeps.
 #[derive(Debug, Clone)]
 enum Step {
@@ -133,9 +145,10 @@ proptest! {
     fn nothing_is_missed(
         steps in proptest::collection::vec(step(), 1..60),
         asks in proptest::collection::vec((0_u64..120, 0_u64..120, 1_usize..300), 1..8),
+        size in prop_oneof![Just(200_u64), Just(20_000)],
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let mut feed = open(dir.path(), 0, 0);
+        let mut feed = open_in(dir.path(), (0, 0), size);
         // The clock at each version, and when it committed.
         let mut all: Vec<(u64, u64)> = Vec::new();
         let mut stored = (0_u64, 0_u64);
@@ -156,7 +169,7 @@ proptest! {
                 }
                 Step::Crash => {
                     drop(feed);
-                    feed = open(dir.path(), stored.0, stored.1);
+                    feed = open_in(dir.path(), stored, size);
                     for (version, (clock, at)) in (1..).zip(&all).skip(stored.0.try_into().unwrap()) {
                         feed.note(entry(version, *at), moment(*clock)).unwrap();
                     }

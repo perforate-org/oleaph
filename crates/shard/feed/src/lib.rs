@@ -12,7 +12,7 @@
 //! when it splits. A shard that hears late of such a transaction notes it
 //! after versions that committed later. Until its state is closed up to a
 //! moment, there may be more to come of what committed by then, and
-//! [`Feed::read`] is not to be asked for it.
+//! [`Feed::look`] is not to be asked for it.
 //!
 //! What is older than a moment is forgotten, and whoever asks for it is told
 //! that it is, and starts over from a copy of all data.
@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Deadline, Version};
-use oleaph_wal::{Lsn, Options, Start, Wal};
+use oleaph_wal::{Lsn, Options, Start, View, Wal};
 
 pub use entry::{Act, Entry};
 
@@ -50,21 +50,16 @@ pub enum Error {
     Damaged(#[from] DecodeError),
 }
 
-/// What [`Feed::read`] found.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Read {
-    /// All that committed after the moment asked for, up to `until`, in the
-    /// order it committed, and by version where that is the same.
-    Changes {
-        /// The changes.
-        entries: Vec<Entry>,
-        /// The moment to go on after.
-        until: Deadline,
-    },
-    /// Some of it was forgotten, or was never noted: it goes back to this
-    /// moment.
-    Forgotten(Deadline),
+impl Error {
+    /// Whether what was looked at was forgotten since: whoever asks again is
+    /// told so.
+    #[must_use]
+    pub fn is_gone(&self) -> bool {
+        let Self::Files(oleaph_wal::Error::Io(error)) = self else {
+            return false;
+        };
+        error.kind() == io::ErrorKind::NotFound
+    }
 }
 
 /// The changes of a shard, as one of its replicas keeps them.
@@ -75,66 +70,73 @@ pub struct Feed {
     since: Deadline,
     /// The version up to which it knows what each changed.
     through: Version,
-    /// Those that committed before the clock they were noted at, by place.
-    late: Vec<(Lsn, Deadline)>,
+    /// Of all it holds, in order.
+    stretches: Vec<Stretch>,
+    /// About how many bytes one of them is.
+    length: u64,
 }
 
 impl Feed {
-    /// The one kept in `dir`, of a shard whose state is at `version`, with its
-    /// clock at `clock`. It begins there if there is none, or if that does not
-    /// know what the versions up to there changed.
+    /// The one kept in `dir`, of a shard whose state is at `version`. It begins
+    /// there if there is none, or if that does not know what the versions up to
+    /// there changed: it holds what committed after `since` then.
     ///
     /// # Errors
     ///
     /// When the files cannot be read or written, or are damaged.
-    pub fn open(dir: impl Into<PathBuf>, state: (Version, Deadline)) -> Result<Self, Error> {
-        Self::open_in(dir.into(), state, FILE)
+    pub fn open(dir: impl Into<PathBuf>, version: Version, since: Deadline) -> Result<Self, Error> {
+        Self::open_in(dir.into(), (version, since), FILE)
     }
 
     /// As [`Self::open`], in files that grow to about `size` bytes.
     fn open_in(
         dir: PathBuf,
-        (version, clock): (Version, Deadline),
+        (version, from): (Version, Deadline),
         size: u64,
     ) -> Result<Self, Error> {
         let mut options = Options::default();
         options.segment_size = size;
-        let (mut since, mut through, mut late) = (None, Version::ZERO, Vec::new());
+        let length = size.div_euclid(64);
+        let (mut since, mut through, mut stretches) = (None, Version::ZERO, Vec::new());
         let (files, _) = Wal::open(dir, options, Start::Oldest, |lsn, bytes| {
             let record = Record::decode(bytes)?;
             if let Noted::From(_) = record.noted {
                 since = None;
-                late.clear();
+                stretches.clear();
             }
             let _since = since.get_or_insert(record.clock);
             through = record.noted.version();
-            late.extend(record.lateness().map(|moment| (lsn, moment)));
+            Stretch::take_in(&mut stretches, length, (lsn, &record, bytes.len()));
             Ok::<_, DecodeError>(())
         })?;
         let mut feed = Self {
             files,
-            since: since.unwrap_or(clock),
+            since: since.unwrap_or(from),
             through,
-            late,
+            stretches,
+            length,
         };
         if since.is_none() || through < version {
-            feed.begin(version, clock)?;
+            feed.begin(version, from)?;
         }
         Ok(feed)
     }
 
-    /// Begins anew at `version`, whose clock stands at `clock`: what the ones
-    /// before it changed is not known.
+    /// Begins anew at `version`, and holds what committed after `since`: what
+    /// the versions before it changed is not known.
     ///
     /// # Errors
     ///
     /// When it cannot be written.
-    pub fn begin(&mut self, version: Version, clock: Deadline) -> Result<(), Error> {
+    pub fn begin(&mut self, version: Version, since: Deadline) -> Result<(), Error> {
+        self.stretches.clear();
         let noted = Noted::From(version);
-        let _place = self.write(&Record { clock, noted })?;
-        self.since = clock;
+        self.write(&Record {
+            clock: since,
+            noted,
+        })?;
+        self.since = since;
         self.through = version;
-        self.late.clear();
         Ok(())
     }
 
@@ -150,11 +152,7 @@ impl Feed {
         }
         self.through = entry.version;
         let noted = Noted::Changed(entry);
-        let record = Record { clock, noted };
-        let place = self.write(&record)?;
-        let late = record.lateness().map(|moment| (place, moment));
-        self.late.extend(late);
-        Ok(())
+        self.write(&Record { clock, noted })
     }
 
     /// Puts all of it on the disk, and that it knows what each version up to
@@ -167,50 +165,30 @@ impl Feed {
         if version > self.through {
             self.through = version;
             let noted = Noted::Through(version);
-            let _place = self.write(&Record { clock, noted })?;
+            self.write(&Record { clock, noted })?;
         }
         Ok(self.files.sync()?)
     }
 
-    /// What committed after `after`, up to `until`: about `most` bytes of it,
-    /// and all of the last moment. The state has to be closed up to `until`.
+    /// What committed after `after`, up to `until`, to read apart from it: the
+    /// feed goes on meanwhile. The state has to be closed up to `until`.
     ///
     /// # Errors
     ///
-    /// When it cannot be read.
-    pub fn read(&self, after: Deadline, until: Deadline, most: usize) -> Result<Read, Error> {
+    /// When some of it was forgotten, or was never noted.
+    pub fn look(&self, after: Deadline, until: Deadline) -> Result<Look, Forgotten> {
         if after < self.since {
-            return Ok(Read::Forgotten(self.since));
+            return Err(Forgotten(self.since));
         }
-        let (mut entries, mut size, mut until) = (Vec::new(), 0_usize, until);
-        let mut place = self.first_past(after)?;
-        while let Some((record, length)) = self.record(place)? {
-            if record.clock > until {
-                break;
-            }
-            let is_late = record.lateness().is_some();
-            if let Noted::Changed(entry) = record.noted
-                && !is_late
-            {
-                entries.push(entry);
-                size = size.saturating_add(length);
-                if size >= most {
-                    // Others may have committed at this very moment.
-                    until = record.clock;
-                }
-            }
-            place = place.next();
-        }
-        let committed = |moment: Deadline| moment > after && moment <= until;
-        for (place, _) in self.late.iter().filter(|(_, moment)| committed(*moment)) {
-            if let Some((record, _)) = self.record(*place)?
-                && let Noted::Changed(entry) = record.noted
-            {
-                entries.push(entry);
-            }
-        }
-        entries.sort_by_key(|entry| (entry.moment, entry.version));
-        Ok(Read::Changes { entries, until })
+        // The last of those that began by then may have gone on past it.
+        let later = self.stretches.partition_point(|of| of.clock <= after);
+        let stretches = self.stretches.get(later.saturating_sub(1)..);
+        Ok(Look {
+            files: self.files.view(),
+            stretches: stretches.unwrap_or_default().to_vec(),
+            after,
+            until,
+        })
     }
 
     /// Forgets what committed before `before`, and the oldest of what is more
@@ -224,54 +202,146 @@ impl Feed {
         let excess = starts.len().saturating_sub(FILES);
         let mut kept = None;
         for (count, start) in starts.into_iter().enumerate().skip(1) {
-            let Some((record, _)) = self.record(start)? else {
+            let Some(bytes) = self.files.read(start)? else {
                 break;
             };
-            if count > excess && record.clock >= before {
+            let clock = Record::decode(&bytes)?.clock;
+            if count > excess && clock >= before {
                 break;
             }
-            kept = Some((start, record.clock));
+            kept = Some((start, clock));
         }
         if let Some((start, clock)) = kept {
             let last = Lsn::new(start.get().saturating_sub(1));
             let _files = self.files.purge_through(last)?;
             self.since = self.since.max(clock);
-            self.late.retain(|(place, _)| *place >= start);
+            let later = self.stretches.partition_point(|of| of.start <= start);
+            drop(self.stretches.drain(..later.saturating_sub(1)));
         }
         Ok(())
     }
 
-    /// The first place whose clock stood past `moment`, or the end.
-    fn first_past(&self, moment: Deadline) -> Result<Lsn, Error> {
-        let mut from = self.files.starts().next().unwrap_or(Lsn::ZERO).get();
-        let mut to = self.files.next_lsn().get();
-        while let Some(half) = to.checked_sub(from).map(|count| count.div_euclid(2))
-            && from != to
-        {
-            let middle = from.saturating_add(half);
-            let is_past =
-                { self.record(Lsn::new(middle))? }.is_none_or(|(record, _)| record.clock > moment);
-            if is_past {
-                to = middle;
-            } else {
-                from = middle.saturating_add(1);
+    fn write(&mut self, record: &Record) -> Result<(), Error> {
+        let place = self.files.next_lsn();
+        let bytes = record.encode()?;
+        let taken = (place, record, bytes.len());
+        Stretch::take_in(&mut self.stretches, self.length, taken);
+        let _written = self.files.write_batch([bytes])?;
+        Ok(())
+    }
+}
+
+/// What a feed was asked for that it does not hold: it holds what committed
+/// after this moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("what a shard changed by {} is not kept any more", .0.nanos())]
+pub struct Forgotten(pub Deadline);
+
+/// Some records next to each other, to find one without reading all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Stretch {
+    /// The first of them, and where the clock stood there.
+    start: Lsn,
+    clock: Deadline,
+    /// The first moment that one of them committed at which came late.
+    earliest: Option<Deadline>,
+    /// How many bytes they are.
+    size: u64,
+}
+
+impl Stretch {
+    /// Adds `record`, the newest, at `start` and of `length` bytes, to the last
+    /// of `all`, unless that has `most` bytes.
+    fn take_in(all: &mut Vec<Self>, most: u64, (start, record, length): (Lsn, &Record, usize)) {
+        let last = all.pop_if(|last| last.size < most);
+        let mut last = last.unwrap_or(Self {
+            start,
+            clock: record.clock,
+            earliest: None,
+            size: 0,
+        });
+        let length = u64::try_from(length).unwrap_or(u64::MAX);
+        last.size = last.size.saturating_add(length);
+        last.earliest = [last.earliest, record.lateness()]
+            .into_iter()
+            .flatten()
+            .min();
+        all.push(last);
+    }
+}
+
+/// The changes of some time, as [`Feed::look`] finds them.
+#[derive(Debug)]
+pub struct Look {
+    files: View,
+    /// From the one on in which that time begins.
+    stretches: Vec<Stretch>,
+    after: Deadline,
+    until: Deadline,
+}
+
+/// Some changes of a shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Changes {
+    /// In the order they committed, and by version where that is the same.
+    pub entries: Vec<Entry>,
+    /// The moment up to which these are all: where to go on.
+    pub until: Deadline,
+}
+
+impl Look {
+    /// The first of them: about `most` bytes, and all of the last moment.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be read, as when they were forgotten since
+    /// ([`Error::is_gone`]).
+    pub fn read(self, most: usize) -> Result<Changes, Error> {
+        let Some(first) = self.stretches.first() else {
+            return Ok(Changes {
+                entries: Vec::new(),
+                until: self.until,
+            });
+        };
+        let (mut entries, mut size, mut until) = (Vec::new(), 0_usize, self.until);
+        let mut end = late_through(&self.stretches, until);
+        for record in self.files.records(first.start) {
+            let (place, bytes) = record?;
+            let Record { clock, noted } = Record::decode(&bytes)?;
+            if clock > until && place >= end {
+                break;
+            }
+            let Noted::Changed(entry) = noted else {
+                continue;
+            };
+            if entry.moment <= self.after || entry.moment > until {
+                continue;
+            }
+            size = size.saturating_add(bytes.len());
+            entries.push(entry);
+            if size >= most && clock < until {
+                // Others may have committed at this very moment, or before it
+                // and come late.
+                until = clock;
+                end = late_through(&self.stretches, until);
             }
         }
-        Ok(Lsn::new(from))
+        entries.retain(|entry| entry.moment <= until);
+        entries.sort_by_key(|entry| (entry.moment, entry.version));
+        Ok(Changes { entries, until })
     }
+}
 
-    fn record(&self, place: Lsn) -> Result<Option<(Record, usize)>, Error> {
-        let Some(bytes) = self.files.read(place)? else {
-            return Ok(None);
-        };
-        Ok(Some((Record::decode(&bytes)?, bytes.len())))
-    }
-
-    fn write(&mut self, record: &Record) -> Result<Lsn, Error> {
-        let place = self.files.next_lsn();
-        let _written = self.files.write_batch([record.encode()?])?;
-        Ok(place)
-    }
+/// The place in `stretches` from which on nothing committed by `until`, however
+/// late it came.
+fn late_through(stretches: &[Stretch], until: Deadline) -> Lsn {
+    let mut last = stretches.iter().enumerate().rev();
+    let last = last.find(|(_, of)| of.earliest.is_some_and(|moment| moment <= until));
+    last.map_or(Lsn::ZERO, |(index, _)| {
+        let next = stretches.get(index.saturating_add(1));
+        next.map_or(Lsn::new(u64::MAX), |next| next.start)
+    })
 }
 
 /// One record: where the shard's clock stood, and what was noted there.

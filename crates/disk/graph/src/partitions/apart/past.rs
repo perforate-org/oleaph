@@ -24,6 +24,7 @@ pub(in crate::partitions) use self::done::Done;
 use self::kept::Kept;
 use crate::ask::Ask as _;
 use crate::change::Change;
+use crate::change::deed::Deed;
 use crate::change::spot::{Spot, Spots};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -118,6 +119,28 @@ impl Past {
         let kept = self.reaches(version).then_some(&self.kept)?;
         let done = kept.newest_past(version);
         Some(done.flat_map(|(vertex, _, done)| spots(graph, vertex, &done)))
+    }
+
+    /// What the changes past `version` did to `graph`, as it is now, in an
+    /// order to do it in elsewhere: `None` when it does not hold all of them.
+    #[must_use]
+    pub fn deeds(&self, graph: &Partitions, version: u64) -> Option<Vec<Deed>> {
+        let kept = self.reaches(version).then_some(&self.kept)?;
+        let done: Vec<_> = kept.latest(version).collect();
+        let done = done.into_iter().rev();
+        let deeds = done.flat_map(|(vertex, _, done)| deeds(graph, vertex, &done));
+        let mut deeds: Vec<Deed> = deeds.collect();
+        // Those of one vertex are in order, but an edge wants both its ends.
+        deeds.sort_by_key(|deed| match deed {
+            Deed::Added(_) => Turn::First,
+            Deed::Gone(_) => Turn::Last,
+            Deed::Labeled(..)
+            | Deed::Unlabeled(..)
+            | Deed::Valued(..)
+            | Deed::Linked(..)
+            | Deed::Unlinked(..) => Turn::Between,
+        });
+        Some(deeds)
     }
 
     /// Notes at `version`, the newest, what went with the vertex that a
@@ -484,6 +507,42 @@ fn spots(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Spots> 
             vec![Spot::at_labels(vertex), Spot::at_list(Some(*label), vertex)]
         }
         Done::Gone => vec![Spot::at_list(None, vertex), Spot::at_all(vertex)],
+    }
+}
+
+/// When a deed is done, among all those of a version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Turn {
+    First,
+    Between,
+    Last,
+}
+
+/// What it did to `graph` that `vertex` was `done`: a vertex added has the
+/// labels it has now, and a value given is the one there is now. Whatever was
+/// done to them since is told after.
+fn deeds(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Deed> {
+    match done {
+        Done::Vertex => {
+            let labels = graph.node_labels(vertex).unwrap_or_default();
+            let labels = labels.into_iter().map(|label| Deed::Labeled(vertex, label));
+            [Deed::Added(vertex)].into_iter().chain(labels).collect()
+        }
+        Done::Added(side) if side.leaves() => {
+            vec![Deed::Linked(side.ends(vertex), side.value())]
+        }
+        Done::Removed(side) if side.leaves() => {
+            vec![Deed::Unlinked(side.ends(vertex), side.value())]
+        }
+        // The other end tells of it.
+        Done::Added(_) | Done::Removed(_) => Vec::new(),
+        Done::Valued { property, .. } => {
+            let value = graph.property(vertex, AnyProperty::new(*property));
+            vec![Deed::Valued(vertex, *property, value.ok().flatten())]
+        }
+        Done::Labeled(label) => vec![Deed::Labeled(vertex, *label)],
+        Done::Unlabeled(label) => vec![Deed::Unlabeled(vertex, *label)],
+        Done::Gone => vec![Deed::Gone(vertex)],
     }
 }
 

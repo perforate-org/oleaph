@@ -68,6 +68,7 @@ mod lsn;
 mod marks;
 mod seal;
 mod segment;
+mod view;
 
 pub use at::At;
 pub use disk::sync_dir;
@@ -78,3 +79,4 @@ pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{
     BadProtection, Digest, Integrity, Keyring, Protection, SealDamage, Sealing, Signer,
 };
+pub use view::{Records, View};

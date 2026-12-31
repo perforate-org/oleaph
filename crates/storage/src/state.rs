@@ -861,6 +861,7 @@ impl<M: Keys> KvStateOn<M> {
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, wrote);
                 tell(Noted::took(&key, held, wrote));
+                tell(Noted::Put(&key, wrote.and_then(Stored::read)));
             };
             let row @ (_, wrote) = (version, value.as_deref());
             if let Laid::Over(at) = self

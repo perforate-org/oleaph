@@ -3,7 +3,7 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_graph::{Change, GlobalVertexId};
+use oleaph_graph::Deed;
 use oleaph_storage::{Deadline, Lifetime, Stored, Version};
 
 /// One change of a version, in the order it made them.
@@ -22,9 +22,7 @@ pub enum Act {
     /// The key holds nothing from then on.
     Removed(Vec<u8>),
     /// The graph changed so.
-    Graph(Change),
-    /// The graph changed so, which added this vertex.
-    Added(Change, GlobalVertexId),
+    Graph(Deed),
 }
 
 /// The changes of one version of a shard: all that one transaction did there.
@@ -84,7 +82,6 @@ impl Entry {
 const PUT: u8 = 0;
 const REMOVED: u8 = 1;
 const GRAPH: u8 = 2;
-const ADDED: u8 = 3;
 
 impl Act {
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
@@ -102,14 +99,10 @@ impl Act {
                 out.push(REMOVED);
                 put_bytes(out, key)
             }
-            Self::Graph(change) => {
+            Self::Graph(deed) => {
                 out.push(GRAPH);
-                change.encode(out).map_err(io::Error::other)
-            }
-            Self::Added(change, vertex) => {
-                out.push(ADDED);
-                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
-                change.encode(out).map_err(io::Error::other)
+                deed.encode(out);
+                Ok(())
             }
         }
     }
@@ -126,11 +119,7 @@ impl Act {
                 })
             }
             REMOVED => Ok(Self::Removed(reader.bytes()?.to_vec())),
-            GRAPH => Ok(Self::Graph(Change::decode(reader)?)),
-            ADDED => {
-                let vertex = GlobalVertexId::decode(reader)?;
-                Ok(Self::Added(Change::decode(reader)?, vertex))
-            }
+            GRAPH => Ok(Self::Graph(Deed::decode(reader)?)),
             other => Err(DecodeError::Tag(other)),
         }
     }

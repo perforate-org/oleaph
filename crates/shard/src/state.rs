@@ -997,6 +997,13 @@ impl<M: Keys> ShardStateOn<M> {
         self.past.spots(&self.graph, version.get())
     }
 
+    /// What the versions past `version` did to the graph, in an order to do it
+    /// in elsewhere; `None` when this replica does not know all of it.
+    #[must_use]
+    pub fn deeds(&self, version: Version) -> Option<Vec<Deed>> {
+        self.past.deeds(&self.graph, version.get())
+    }
+
     /// Takes in what a call made of the graph, at `version`.
     fn adopt(&mut self, version: Version, drafted: Drafted) {
         for (change, effect) in drafted.adopt_into(&mut self.graph) {

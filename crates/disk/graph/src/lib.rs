@@ -56,6 +56,7 @@ pub use ask::{
     AnyRead, Ask, Degree, EdgesBetween, EdgesDirected, Incident, NodeLabels, PropertiesOf,
     PropertyOf,
 };
+pub use change::deed::Deed;
 pub use change::intents::EdgeIntents;
 pub use change::place::{Opening, Place};
 pub use change::seen::Sightings;

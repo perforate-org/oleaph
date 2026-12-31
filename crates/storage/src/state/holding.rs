@@ -34,7 +34,8 @@ use crate::command::body::{Digest, Release};
 use crate::command::call::{Call, Duty};
 use crate::command::install::{Allowance, Config, Grants, Reads, Writers};
 use crate::command::install::{
-    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Revision, Searchable,
+    Curb, DaemonName, Daemons, Destinations, Editions, Install, Pauses, Recording, Revision,
+    Searchable,
 };
 use crate::command::kept::area::asks::Asks;
 use crate::command::kept::area::receipts::Receipts;
@@ -488,6 +489,12 @@ impl<M> KvStateOn<M> {
     #[must_use]
     pub const fn searchable(&self) -> Searchable {
         self.procedures.searchable()
+    }
+
+    /// Whether replicas keep what each write here changed.
+    #[must_use]
+    pub const fn recording(&self) -> Recording {
+        self.procedures.recording()
     }
 
     /// Who may write the keys here.

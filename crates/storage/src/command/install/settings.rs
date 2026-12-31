@@ -8,16 +8,18 @@ use crate::error::Result;
 mod allowance;
 mod bodies;
 mod destinations;
+mod recording;
 mod searchable;
 
 pub use allowance::{Allowance, BadHeap, Heap};
 pub use bodies::{BadBodies, Bodies};
 pub use destinations::{BadDestination, Destination, Destinations};
+pub use recording::{BadRecording, Recording};
 pub use searchable::{BadSearchable, Searchable};
 
 /// Who may write a shard's keys, what a call may use, where its apps
-/// may call out to, which daemons may call them and whether its replicas index
-/// its values: each the last [`Install`] that set it says, or its default.
+/// may call out to, which daemons may call them, whether its replicas index
+/// its values and whether they keep what changed: each the last [`Install`] that set it says, or its default.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Settings {
     writers: Writers,
@@ -25,6 +27,7 @@ pub(crate) struct Settings {
     destinations: Destinations,
     daemons: Daemons,
     searchable: Searchable,
+    recording: Recording,
 }
 
 impl Settings {
@@ -53,6 +56,11 @@ impl Settings {
         self.searchable
     }
 
+    /// Whether the shard's replicas keep what each write changed.
+    pub(crate) const fn recording(&self) -> Recording {
+        self.recording
+    }
+
     /// Takes the setting `install` makes; one that installs or removes
     /// an app sets nothing here.
     pub(crate) fn set(&mut self, install: Install) {
@@ -65,6 +73,7 @@ impl Settings {
             Install::Destinations(destinations) => self.destinations = destinations,
             Install::Daemons(daemons) => self.daemons = daemons,
             Install::Searchable(searchable) => self.searchable = searchable,
+            Install::Recording(recording) => self.recording = recording,
             Install::App { .. }
             | Install::Removal(_)
             | Install::Erasure(_)
@@ -104,6 +113,7 @@ impl Settings {
         self.destinations.encode(out)?;
         self.daemons.encode(out)?;
         self.searchable.encode(out);
+        self.recording.encode(out);
         Ok(())
     }
 
@@ -115,6 +125,7 @@ impl Settings {
             destinations: Destinations::decode(reader)?,
             daemons: Daemons::decode(reader)?,
             searchable: Searchable::decode(reader)?,
+            recording: Recording::decode(reader)?,
         })
     }
 }

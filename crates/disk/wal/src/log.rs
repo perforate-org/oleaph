@@ -19,6 +19,7 @@ use crate::seal::{
     Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
 };
 use crate::segment::{self, Format, Header, Purged, Segment, Shrunk, Spare};
+use crate::view::View;
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +719,12 @@ impl Wal {
             .partition_point(|segment| segment.first() <= lsn);
         let holds = later.checked_sub(1).and_then(|at| self.segments.get(at));
         holds.map(|segment| segment.read(lsn)).transpose()
+    }
+
+    /// The records it holds now, to read apart from it.
+    #[must_use]
+    pub fn view(&self) -> View {
+        View::new(self.segments.clone(), self.next)
     }
 
     /// Takes every segment whose records are all at or before `lsn` out of

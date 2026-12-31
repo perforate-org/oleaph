@@ -13,7 +13,7 @@ use oleaph_consensus::Transaction;
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{
     Allowance, AppName, Config, Curb, Destinations, Editions, Grants, KvStateOn, Limits, Medium,
-    Pauses, Revision, Searchable, Spent, WriteBatch, Writers,
+    Pauses, Recording, Revision, Searchable, Spent, WriteBatch, Writers,
 };
 use oleaph_wal::{Protection, Signer};
 
@@ -450,6 +450,12 @@ impl Registry {
     #[must_use]
     pub fn searchable(&self, space: SpaceId) -> Searchable {
         self.apps.searchable(space)
+    }
+
+    /// Whether the replicas of `space` keep what each write changed.
+    #[must_use]
+    pub fn recording(&self, space: SpaceId) -> Recording {
+        self.apps.recording(space)
     }
 
     /// What each app of `space` granted any keys outside its area
@@ -1343,11 +1349,11 @@ mod tests {
         }
         // No pairs mix, every space syncs, none signs, none has apps,
         // anyone writes each, every call may use the default allowance, no
-        // app calls out, none is searchable, no app is granted keys outside its
+        // app calls out, none is searchable or keeps changes, no app is granted keys outside its
         // area or spent anything or stands in for another, no app ever changed,
         // no node serves Redis clients, none runs a judge, none keeps pieces,
         // nor ever did, and none is away.
-        out.extend_from_slice(&[0; 106]);
+        out.extend_from_slice(&[0; 110]);
         out
     }
 

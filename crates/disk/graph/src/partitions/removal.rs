@@ -70,6 +70,11 @@ impl Side {
         self.other != vertex || self.direction != Direction::Incoming
     }
 
+    /// Whether it leaves this end.
+    pub(super) fn leaves(&self) -> bool {
+        self.direction != Direction::Incoming
+    }
+
     /// The edge, whose one end is `vertex`.
     pub(crate) const fn ends(&self, vertex: GlobalVertexId) -> Ends {
         match self.direction {

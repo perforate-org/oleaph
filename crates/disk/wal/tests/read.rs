@@ -49,6 +49,13 @@ fn held(wal: &Wal, lsns: impl IntoIterator<Item = u64>) -> Vec<Option<Vec<u8>>> 
     lsns.into_iter().map(read).collect()
 }
 
+/// The records of `wal` from `lsn` on, read in a row.
+fn from(wal: &Wal, lsn: u64) -> Vec<(u64, Vec<u8>)> {
+    let records = wal.view().records(Lsn::new(lsn));
+    let records = records.map(Result::unwrap);
+    records.map(|(lsn, payload)| (lsn.get(), payload)).collect()
+}
+
 /// Writes records 1 to 200, five a batch, and checks that each reads
 /// back, from the log that wrote them and from one opened after.
 fn each_reads_back(integrity: &Integrity) {
@@ -62,6 +69,11 @@ fn each_reads_back(integrity: &Integrity) {
     let all: Vec<_> = (1..=200).map(|lsn| Some(payload(lsn))).collect();
     assert_eq!(held(&wal, 1..=200), all, "before they are synced");
     assert_eq!(held(&wal, [0, 201]), [None, None], "none such");
+    let after = |first| -> Vec<_> { (first..=200).map(|lsn| (lsn, payload(lsn))).collect() };
+    for first in [0, 1, 2, 77, 120, 200, 201] {
+        assert_eq!(from(&wal, first), after(first.max(1)), "in a row");
+    }
+    let view = wal.view();
     wal.sync().unwrap();
     drop(wal);
 
@@ -69,10 +81,17 @@ fn each_reads_back(integrity: &Integrity) {
     assert_eq!(held(&again, 1..=200), all, "opened again");
     let _written = again.append_batch([payload(201)]).unwrap();
     assert_eq!(held(&again, [201]), [Some(payload(201))], "written since");
+    assert_eq!(view.clone().records(Lsn::new(199)).count(), 2, "not there");
     assert!(again.purge_through(Lsn::new(100)).unwrap() > 0, "purges");
     let first = (1..=201).find(|lsn| again.read(Lsn::new(*lsn)).unwrap().is_some());
     let first = first.unwrap();
     assert!(first > 1 && first <= 101, "keeps what it was told to");
+    let gone = view.records(Lsn::ZERO).next();
+    assert!(
+        matches!(gone, Some(Err(Error::Io(_)))),
+        "gone with the log's"
+    );
+    assert_eq!(from(&again, 0).len(), usize::try_from(202 - first).unwrap());
     assert_eq!(
         held(&again, [first, 150]),
         [first, 150].map(|lsn| Some(payload(lsn))),
