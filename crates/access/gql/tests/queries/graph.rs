@@ -20,11 +20,11 @@ use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::Order;
 use oleaph_data::{Record, Value as _};
 use oleaph_gql::{
-    Allowed, Answer, Answered, Apart, BadName, Bond, Broken, By, Carried, Carriers, Catalog,
-    Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing, Mark, Name,
-    Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf, Scored, Scoring,
-    Seen, Sequence, Sharing, Sorted, Stretch, Tallied, Text, Undeclared, Unfit, Unindexed, Unkept,
-    Uuids, Value, View, Viewed, places,
+    Allowed, Answer, Answered, Apart, BadName, Beginning, Bond, Broken, By, Carried, Carriers,
+    Catalog, Changes, Counted, Distance, End, Fault, Fragment, Going, Graph, IndexId, Listing,
+    Mark, Name, Named, Numbered, Outline, Page, Paged, Parsed, Parted, Phase, Query, RecordOf,
+    Scored, Scoring, Seen, Sequence, Sharing, Sorted, Stretch, Tallied, Text, Undeclared, Unfit,
+    Unindexed, Unkept, Uuids, Value, View, Viewed, places,
 };
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Bounds, Change, EdgesDirected, Ends, Found, GlobalVertexId,
@@ -952,11 +952,20 @@ impl Graph for Held {
     }
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Infallible> {
-        let _before = self.looks.fetch_add(stretches.len(), Ordering::Relaxed);
-        let entries = stretches.iter().map(|stretch| {
-            let held = self
-                .entries
-                .range(stretch.start.clone()..stretch.end.clone());
+        let whole = stretches.iter().cloned();
+        let whole = whole.map(|stretch| Beginning {
+            stretch,
+            most: u32::MAX,
+        });
+        self.beginnings(&whole.collect::<Vec<_>>()).await
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Infallible> {
+        let _before = self.looks.fetch_add(beginnings.len(), Ordering::Relaxed);
+        let entries = beginnings.iter().map(|one| {
+            let Stretch { start, end, .. } = one.stretch.clone();
+            let held = self.entries.range(start..end);
+            let held = held.take(usize::try_from(one.most).unwrap());
             held.map(|(key, value)| (key.clone(), value.clone()))
                 .collect::<Vec<_>>()
         });

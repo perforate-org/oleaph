@@ -56,7 +56,7 @@ mod tests {
     use oleaph_codec::Order;
     use oleaph_meta::Assurance;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{Deadline, End, KeyValue, Limit, Span, TxnId, Version, Window};
+    use oleaph_storage::{Deadline, End, KeyValue, Limit, Quota, Span, TxnId, Version, Window};
     use parking_lot::Mutex;
 
     use crate::across::Coordinator;
@@ -78,6 +78,8 @@ mod tests {
         knows: Knows,
         /// The shard and the start of each scan.
         scans: Mutex<Vec<(u64, Vec<u8>)>>,
+        /// Every other call.
+        calls: Mutex<Vec<(u64, Call)>>,
     }
 
     fn span(start: &str, end: &str) -> Span {
@@ -93,6 +95,7 @@ mod tests {
             Self {
                 knows,
                 scans: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
             }
         }
 
@@ -104,6 +107,20 @@ mod tests {
                 _ => Span::new("m", End::Unbounded).unwrap(),
             };
             Shard::new(SpaceId::DEFAULT, id, held, Epoch::new(1))
+        }
+
+        /// How `id` answers a `call` that is no scan: each key holds itself.
+        fn other(&self, id: ShardId, call: Call) -> Option<Reply> {
+            self.calls.lock().push((id.get(), call.clone()));
+            let (shard, at) = (Self::shard(id), Version::new(1));
+            if let Call::Latest(keys, _) = call {
+                let values = keys.into_iter().map(Some).collect();
+                Some(Reply::Values(at, values))
+            } else if let Call::Get { key, .. } = call {
+                Some(Reply::Value(Some(key)))
+            } else {
+                (call == Call::Begin).then_some(Reply::Begun { shard, at })
+            }
         }
     }
 
@@ -131,12 +148,8 @@ mod tests {
 
         async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
             let held = Self::shard(shard);
-            if matches!(call, Call::Begin) {
-                let at = Version::new(1);
-                return Some(Reply::Begun { shard: held, at });
-            }
             let Call::Scan { window, .. } = call else {
-                return None;
+                return self.other(shard, call);
             };
             let asked = window.span();
             let start = asked.start().to_vec();
@@ -233,5 +246,70 @@ mod tests {
         let told: Result<_, Error> = reading.now_or_never().unwrap();
         let new = (b"cc".to_vec(), b"new".to_vec());
         assert_eq!(told, Ok(vec![(span("c", "e"), vec![entry(b'c'), new])]));
+    }
+
+    #[test]
+    fn a_window_across_shards_is_read_in_its_order_up_to_its_limit() {
+        for knows in [Knows::Keys, Knows::Holder] {
+            for (order, most, wanted) in [
+                (Order::Ascending, 7, b"cefghij".as_slice()),
+                (Order::Ascending, u64::MAX, b"cefghijkl"),
+                (Order::Descending, 7, b"lkjihgf"),
+                (Order::Descending, u64::MAX, b"lkjihgfec"),
+            ] {
+                let shards = Strip::new(knows);
+                let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+                let deleted = txn.delete(b"d").now_or_never();
+                assert_eq!(deleted, Some(Ok(())));
+                let window = Window::new(span("c", "z"), order, Limit::entries(most));
+                let read = txn.window_in(SpaceId::DEFAULT, &window).now_or_never();
+                let wanted: Vec<_> = wanted.iter().copied().map(entry).collect();
+                assert_eq!(read, Some(Ok(wanted)), "{window:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_read_of_a_shard_is_one_round_trip() {
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+        let shards = Strip::new(Knows::Keys);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        let reading = async {
+            txn.put(b"a", "new").await?;
+            shards.calls.lock().clear();
+            txn.get_many_in(SpaceId::DEFAULT, keys(&["j", "a", "f", "b", "e"]))
+                .await
+        };
+        let read: Result<_, Error> = reading.now_or_never().unwrap();
+        let wanted = ["j", "new", "f", "b", "e"].map(|value| Some(value.as_bytes().to_vec()));
+        assert_eq!(read, Ok(wanted.to_vec()));
+        let at = Version::new(1);
+        let calls = [
+            (2, Call::Latest(keys(&["f", "e"]), Quota::MOST)),
+            (3, Call::Latest(keys(&["j"]), Quota::MOST)),
+            (
+                1,
+                Call::Get {
+                    at,
+                    key: b"b".to_vec(),
+                },
+            ),
+        ];
+        assert_eq!(*shards.calls.lock(), calls);
+    }
+
+    #[test]
+    fn a_shard_whose_keys_are_not_known_is_begun_first() {
+        let shards = Strip::new(Knows::Holder);
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        let reading = txn.get_many_in(SpaceId::DEFAULT, vec![b"b".to_vec()]);
+        let read = reading.now_or_never().unwrap();
+        assert_eq!(read, Ok(vec![Some(b"b".to_vec())]));
+        let at = Version::new(1);
+        let get = Call::Get {
+            at,
+            key: b"b".to_vec(),
+        };
+        assert_eq!(*shards.calls.lock(), [(1, Call::Begin), (1, get)]);
     }
 }

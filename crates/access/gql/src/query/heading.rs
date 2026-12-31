@@ -4,6 +4,7 @@ use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
 use crate::plan::Step;
+use crate::plan::looking::Alike;
 use crate::row::Row;
 use crate::run::eval::function;
 use crate::run::eval::known::told;
@@ -14,11 +15,25 @@ pub(crate) fn heading(steps: &[Step]) -> Option<GlobalVertexId> {
     ahead(steps, &mut Row::default())
 }
 
+/// The first of `alike` after steps that made `row`, if they say that.
+fn first(alike: &Alike, row: &Row) -> Option<Value> {
+    match alike {
+        Alike::This(one) => told(one, row),
+        Alike::Any(all) => told(all.first()?, row),
+        Alike::In(list) => {
+            let Some(Value::List(entries)) = told(list, row) else {
+                return None;
+            };
+            entries.into_iter().next()
+        }
+    }
+}
+
 /// As [`heading`], after steps that made `row`. What it lacks is NULL there.
 fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
     for step in steps {
         let found = match step {
-            Step::Seek(_, id) => told(id, row).and_then(|id| function::vertex(&id).ok()?),
+            Step::Seek(_, ids) => first(ids, row).and_then(|id| function::vertex(&id).ok()?),
             Step::Let(slot, expr) => {
                 row.put(*slot, told(expr, row).unwrap_or(Value::Null));
                 None

@@ -56,9 +56,9 @@ pub async fn fill<G: Graph>(
             .labels(*vertex)
             .zip(facts.record(Owner::Node(*vertex)));
         let seen = seen.map(|(labels, record)| Seen::Node(labels, record));
-        let place = seen.map(|seen| building.place(seen, &reckoner));
-        let place = place.transpose()?.flatten();
-        gained.extend(place.map(|place| (*vertex, place)));
+        let places = seen.map(|seen| building.places(seen, &reckoner));
+        let places = places.transpose()?.into_iter().flatten();
+        gained.extend(places.map(|place| (*vertex, place)));
     }
     Ok(Changes::filling(building.mark(), gained)?)
 }
@@ -97,9 +97,9 @@ pub async fn fill_edges<G: Graph>(
         }
         let seen = facts.record(Owner::Edge(known));
         let seen = seen.map(|record| Seen::Edge(known.label(), record));
-        let place = seen.map(|seen| building.place(seen, &reckoner));
-        let place = place.transpose()?.flatten();
-        entered.extend(place.map(|place| (*edge, place)));
+        let places = seen.map(|seen| building.places(seen, &reckoner));
+        let places = places.transpose()?.into_iter().flatten();
+        entered.extend(places.map(|place| (*edge, place)));
     }
     Ok(Changes::entering(building.mark(), entered)?)
 }

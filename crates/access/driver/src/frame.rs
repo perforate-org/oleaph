@@ -6,7 +6,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_sdk::{Batch, Guarded, Map, Raw};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Bounds, KeyValue, Window};
+use oleaph_storage::{Bounds, KeyValue, Window, WriteBatch};
 
 use crate::failure::Failure;
 
@@ -110,6 +110,19 @@ pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError
         Act::Insert { .. } | Act::Add { .. } => None,
     });
     Ok(plain.map_or_else(|| Writes::Guarded(together(space, &acts)), Writes::Plain))
+}
+
+/// The writes `frame` holds, each a put or a delete.
+///
+/// # Errors
+///
+/// When the frame does not read, or holds another write.
+pub(crate) fn plain(frame: &[u8]) -> Result<WriteBatch, DecodeError> {
+    acts(frame).try_fold(WriteBatch::new(), |batch, act| match act? {
+        Act::Put { key, value } => Ok(batch.put(key.as_bytes(), value)),
+        Act::Delete { key } => Ok(batch.delete(key.as_bytes())),
+        Act::Insert { .. } | Act::Add { .. } => Err(DecodeError::Invalid),
+    })
 }
 
 /// The writes `frame` holds, on `space`, for one shard to apply
@@ -239,14 +252,14 @@ mod tests {
     use oleaph_codec::{DecodeError, put_bytes};
     use oleaph_sdk::{Batch, Guarded, Map, Raw};
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{Bounds, Span, Window};
+    use oleaph_storage::{Bounds, Span, Window, WriteBatch};
     use proptest::collection::vec;
     use proptest::prelude::{Strategy, any, prop_oneof, proptest};
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Writes, acts, entries, guarded, keys, page, put_answer, sums, values, whole, window,
-        writes,
+        Act, Writes, acts, entries, guarded, keys, page, plain, put_answer, sums, values, whole,
+        window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -396,6 +409,11 @@ mod tests {
         let unknown = guarded(HERE, &[9, 0, 0, 0, 0]).unwrap_err();
         assert_eq!(unknown, DecodeError::Tag(9), "no such write");
         assert!(writes(HERE, &[0, 1]).is_err(), "cut short");
+        let mut frame = [put(b"a", b"1").1, delete(b"b").1].concat();
+        let written = WriteBatch::new().put("a", "1").delete("b");
+        assert_eq!(plain(&frame), Ok(written), "a transaction's writes");
+        frame.extend(insert(b"c", b"2").1);
+        assert_eq!(plain(&frame), Err(DecodeError::Invalid), "it reads first");
     }
 
     #[test]

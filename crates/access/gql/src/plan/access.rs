@@ -3,6 +3,7 @@
 pub(crate) mod implied;
 pub(super) mod seek;
 mod start;
+mod told;
 pub(super) mod toward;
 
 use std::cmp::Reverse;
@@ -14,21 +15,23 @@ use leaph_gql::ast::CmpOp;
 use oleaph_data::PropertyId;
 
 use self::implied::is_implied;
+use self::told::{Told, either};
 use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
-use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
+use super::looking::{Alike, Holding, Lookup, Way};
+use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
-use crate::catalog::index::Sharing;
+use crate::catalog::index::contents::Test;
 use crate::catalog::index::part::Part;
 use crate::catalog::index::readable::Readable;
-use crate::catalog::index::{Carriers, End, Sought};
+use crate::catalog::index::{Carriers, Contents, End, Finds, Sharing, Sought};
 use crate::catalog::source::Clause;
 
 /// A way to find vertices.
 #[derive(Debug, Clone)]
 pub(super) enum Access {
-    /// The one of an id.
-    Id(Expr),
+    /// Those of some ids.
+    Id(Alike),
     /// Those that an index tells of.
     Lookup(NodeLabel, Lookup),
     /// Those whose text has some of the words of a score.
@@ -47,8 +50,14 @@ pub(super) enum Extent {
     Id,
     /// The one that has a value which only one may.
     One,
+    /// Those that have one of some such values.
+    Few,
     /// Those that have a value.
     Alike,
+    /// Those that have one of some values.
+    Among,
+    /// Those that have something in one.
+    Holding,
     /// Those whose text has some words.
     Worded,
     /// Those between two values.
@@ -65,7 +74,8 @@ impl Access {
     /// How many it may find.
     pub(super) fn extent(&self) -> Extent {
         match self {
-            Self::Id(_) => Extent::Id,
+            Self::Id(Alike::This(_)) => Extent::Id,
+            Self::Id(Alike::Any(_) | Alike::In(_)) => Extent::Few,
             Self::Lookup(_, lookup) => extent(lookup),
             Self::Worded(_) => Extent::Worded,
             Self::Listed(Listed::Every) => Extent::Every,
@@ -77,12 +87,45 @@ impl Access {
 
 /// How many `lookup` may find.
 pub(super) fn extent(lookup: &Lookup) -> Extent {
-    let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
-    let is_whole = lookup.alike.len() >= lookup.index.by().sorted().len();
-    if is_whole && lookup.index.sharing() != Sharing::Many {
-        Extent::One
-    } else if !lookup.alike.is_empty() {
-        Extent::Alike
+    let each = lookup.ways.iter().map(|way| found_by(&lookup.index, way));
+    let most = each.max().unwrap_or(Extent::Nothing);
+    match most {
+        Extent::One if lookup.ways.len() > 1 => Extent::Few,
+        Extent::Alike if lookup.ways.len() > 1 => Extent::Among,
+        Extent::Nothing
+        | Extent::Id
+        | Extent::One
+        | Extent::Few
+        | Extent::Alike
+        | Extent::Among
+        | Extent::Holding
+        | Extent::Worded
+        | Extent::Between
+        | Extent::Beyond
+        | Extent::Labeled
+        | Extent::Every => most,
+    }
+}
+
+/// How many a look into `index` in one `way` may find.
+fn found_by(index: &Readable, way: &Way) -> Extent {
+    let is = |wanted: &[CmpOp]| way.by.iter().any(|(op, _)| wanted.contains(op));
+    if !way.holding.is_empty() {
+        return Extent::Holding;
+    }
+    let is_whole = way.alike.len() >= index.by().sorted().len();
+    if is_whole && index.sharing() != Sharing::Many {
+        if way.alike.iter().all(|one| one.this().is_some()) {
+            Extent::One
+        } else {
+            Extent::Few
+        }
+    } else if let Some(first) = way.alike.first() {
+        if first.this().is_some() {
+            Extent::Alike
+        } else {
+            Extent::Among
+        }
     } else if is(&[CmpOp::Lt, CmpOp::Le]) && is(&[CmpOp::Gt, CmpOp::Ge]) {
         Extent::Between
     } else {
@@ -113,17 +156,19 @@ impl Clues<'_> {
             return Access::Listed(listed);
         }
         if let Some(id) = self.id(slot) {
-            return Access::Id(id);
+            return Access::Id(Alike::This(id));
         }
         let labels = self.labels(slot);
         let own = listed.label();
-        let all = own.into_iter().chain(labels.iter().copied());
-        let lookups = all.clone().filter_map(|label| {
+        let carried = own.into_iter().chain(labels.iter().copied());
+        let lookups = carried.clone().filter_map(|label| {
             let lookup = self.lookup(slot, label.into())?;
             Some(Access::Lookup(label, lookup))
         });
-        let worded = self.worded(slot, all).map(Access::Worded);
-        if let Some(access) = lookups.chain(worded).min_by_key(Access::extent) {
+        let worded = self.worded(slot, carried).map(Access::Worded);
+        let ids = self.ids(slot).map(Access::Id).into_iter();
+        let all = ids.chain(lookups).chain(worded);
+        if let Some(access) = all.min_by_key(Access::extent) {
             return access;
         }
         let label = own.or_else(|| labels.first().copied());
@@ -150,6 +195,13 @@ impl Clues<'_> {
         ids.find_map(|((), op, id)| (op == CmpOp::Eq).then_some(id))
     }
 
+    /// The ids of which the vertex in `slot` has one, if these are known by then.
+    fn ids(&self, slot: Slot) -> Option<Alike> {
+        let told = self.told(&self.facts());
+        let mut among = told.among.into_iter();
+        among.find_map(|(of, any)| is_id_of(&of, slot).then_some(any))
+    }
+
     /// The labels that the vertex in `slot` has.
     fn labels(&self, slot: Slot) -> Vec<NodeLabel> {
         let mut labels = Vec::new();
@@ -165,19 +217,42 @@ impl Clues<'_> {
 
     /// The best look into an index of `carriers` for what is in `slot`.
     pub(super) fn lookup(&self, slot: Slot, carriers: Carriers) -> Option<Lookup> {
-        let compared = self.compared(|expr| Some(expr.clone()));
+        let facts = self.facts();
+        let whole = self.told(&facts);
+        let several = facts.iter().filter_map(|fact| either(fact));
+        let several = several.map(|each| {
+            let each = each.into_iter().map(|one| self.told(&apart([one])));
+            each.collect::<Vec<_>>()
+        });
+        let several: Vec<_> = several.collect();
         let (catalog, _) = self.indexes;
-        let indexes = catalog.readable(carriers);
+        let indexes = catalog.readable(carriers).chain(catalog.opened(carriers));
         let indexes = indexes.filter(|index| {
             let is_known = index.among(|only| self.is_true(only, slot));
             is_known.unwrap_or(true)
         });
-        let lookups =
-            indexes.filter_map(|index| look(index, |part| self.said(part, slot, &compared)));
+        let lookups = indexes.flat_map(|index| {
+            let way = |more: Option<&Told>| {
+                let known = more.into_iter().chain([&whole]);
+                way(&index, |part| self.said(part, slot, known.clone()))
+            };
+            let all = |each: &Vec<Told>| each.iter().map(|one| way(Some(one))).collect();
+            let of = |ways: Vec<Way>| Lookup {
+                index: index.clone(),
+                ways,
+            };
+            let one = way(None).map(|way| of(vec![way]));
+            let each = several.iter().filter_map(all).map(of);
+            one.into_iter().chain(each).collect::<Vec<_>>()
+        });
         lookups.min_by_key(|lookup| {
-            let told = lookup.alike.len().saturating_add(lookup.by.len().min(1));
+            let told = |way: &Way| {
+                let alike = way.alike.len().saturating_add(way.holding.len());
+                alike.saturating_add(way.by.len().min(1))
+            };
+            let told = lookup.ways.iter().map(told).min();
             let all = lookup.index.by().sorted().len();
-            (extent(lookup), Reverse(told), all)
+            (extent(lookup), Reverse(told), all, lookup.ways.len())
         })
     }
 
@@ -196,13 +271,13 @@ impl Clues<'_> {
         Some(says)
     }
 
-    /// Those of what is `compared` that are of `part` of what is in `slot`.
-    fn said(
+    /// What is `told` of `part` of what is in `slot`.
+    fn said<'t>(
         &self,
         part: &Part,
         slot: Slot,
-        compared: &[(Expr, CmpOp, Expr)],
-    ) -> Vec<(CmpOp, Expr)> {
+        told: impl Iterator<Item = &'t Told> + Clone,
+    ) -> Said {
         let computed = match part {
             Part::Property(_) => None,
             Part::Computed(clause) => self.of(clause, slot),
@@ -213,8 +288,20 @@ impl Clues<'_> {
                 |property| property_of(expr, slot) == Some(property),
             )
         };
-        let said = compared.iter().filter(|(of, ..)| is_it(of));
-        said.map(|(_, op, value)| (*op, value.clone())).collect()
+        let compared = told.clone().flat_map(|told| &told.compared);
+        let compared = compared.filter(|(of, ..)| is_it(of));
+        let compared = compared.map(|(_, op, value)| (*op, value.clone()));
+        let mut among = told.clone().flat_map(|told| &told.among);
+        let among = among.find(|(of, _)| is_it(of));
+        let holding = told.flat_map(|told| &told.holding);
+        let holding = holding.filter(|(of, ..)| is_it(of));
+        Said {
+            compared: compared.collect(),
+            among: among.map(|(_, any)| any.clone()),
+            holding: holding
+                .map(|(_, test, with)| (*test, with.clone()))
+                .collect(),
+        }
     }
 
     /// The best look into what an index has of the edges of each vertex, for
@@ -228,11 +315,16 @@ impl Clues<'_> {
     /// what is known by then.
     fn compared<T>(&self, wanted: impl Fn(&Expr) -> Option<T>) -> Vec<(T, CmpOp, Expr)> {
         let facts = self.facts().into_iter();
-        let compared = facts.flat_map(sides).filter_map(|(of, op, with)| {
+        let compared = facts.flat_map(told::sides).filter_map(|(of, op, with)| {
             let of = wanted(of).filter(|_| self.is_held(with))?;
             Some((of, op, with.clone()))
         });
         compared.collect()
+    }
+
+    /// What `facts` say of what there is, compared with what is known by then.
+    fn told(&self, facts: &[&Expr]) -> Told {
+        Told::by(facts, |expr| self.is_held(expr))
     }
 
     /// Whether `expr` is made of what a row has by then.
@@ -244,23 +336,23 @@ impl Clues<'_> {
 
     /// All that is true, each by itself.
     fn facts(&self) -> Vec<&Expr> {
-        facts(self.met.iter().copied())
+        apart(self.met.iter().copied())
     }
 }
 
-/// All that is true where each of `met` is, each by itself.
-fn facts<'e>(met: impl Iterator<Item = &'e Expr>) -> Vec<&'e Expr> {
-    let mut facts = Vec::new();
-    let mut ahead: Vec<_> = met.collect();
+/// `facts`, each by itself.
+fn apart<'f>(facts: impl IntoIterator<Item = &'f Expr>) -> Vec<&'f Expr> {
+    let mut each = Vec::new();
+    let mut ahead: Vec<_> = facts.into_iter().collect();
     ahead.reverse();
     while let Some(fact) = ahead.pop() {
         if let Expr::And(both) = fact {
             ahead.extend(both.iter().rev());
         } else {
-            facts.push(fact);
+            each.push(fact);
         }
     }
-    facts
+    each
 }
 
 /// How the properties of what is in `slot` compare with what is the same for
@@ -269,7 +361,7 @@ pub(crate) fn compared_with_fixed<'e>(
     met: impl Iterator<Item = &'e Expr>,
     slot: Slot,
 ) -> impl Iterator<Item = (PropertyId, CmpOp, &'e Expr)> {
-    let compared = facts(met).into_iter().flat_map(sides);
+    let compared = apart(met).into_iter().flat_map(told::sides);
     compared.filter_map(move |(of, op, with)| {
         let property = property_of(of, slot)?;
         let mut read = BTreeSet::new();
@@ -324,26 +416,64 @@ fn put(expr: &mut Expr, reads: &[(PropertyId, Slot)], slot: Slot) {
     }
 }
 
-/// The look into `index` for what compares as `said` says of each part of what it
-/// goes by; `None` when that is nothing of the first.
-fn look(index: Readable, said: impl Fn(&Part) -> Vec<(CmpOp, Expr)>) -> Option<Lookup> {
+/// What is known of a value.
+struct Said {
+    /// How it compares, and with what.
+    compared: Vec<(CmpOp, Expr)>,
+    /// What it is one of.
+    among: Option<Alike>,
+    /// What it has in it.
+    holding: Vec<(Test, Expr)>,
+}
+
+/// The way to look into `index`, which has such `contents`, for what is in the values
+/// under any part of what it goes by, as `said` says of each.
+fn open(index: &Readable, contents: Contents, said: impl Fn(&Part) -> Said) -> Option<Way> {
+    let parts = (0..).zip(index.by().parts());
+    let holding = parts.flat_map(|(part, of)| {
+        let holding = said(of).holding.into_iter();
+        holding.map(move |(test, with)| Holding { part, test, with })
+    });
+    let holding = holding.filter(|holding| holding.test.is_told_by(contents));
+    let holding: Vec<_> = holding.collect();
+    (!holding.is_empty()).then_some(Way {
+        alike: Vec::new(),
+        by: Vec::new(),
+        holding,
+    })
+}
+
+/// The way to look into `index` for what compares, or is one of others, as `said`
+/// says of each part of what it goes by; `None` when that is nothing of the first.
+fn way(index: &Readable, said: impl Fn(&Part) -> Said) -> Option<Way> {
+    if let Finds::Contents(contents) = index.finds() {
+        return open(index, contents, said);
+    }
     let mut alike = Vec::new();
     let mut by = Vec::new();
     for part in index.by().parts() {
-        by = said(part);
+        let Said {
+            compared, among, ..
+        } = said(part);
+        by = compared;
         by.retain(|(op, _)| *op != CmpOp::Ne);
-        let Some(at) = by.iter().position(|(op, _)| *op == CmpOp::Eq) else {
+        let same = by.iter().position(|(op, _)| *op == CmpOp::Eq);
+        let same = same.map(|at| Alike::This(by.swap_remove(at).1));
+        let Some(one) = same.or(among) else {
             break;
         };
-        let (_, value) = by.swap_remove(at);
         by.clear();
-        alike.push(value);
+        alike.push(one);
     }
     let is_help = match index.sought() {
         Sought::Any | Sought::Seen => !alike.is_empty() || !by.is_empty(),
         Sought::One => alike.len() == index.by().sorted().len(),
     };
-    is_help.then_some(Lookup { index, alike, by })
+    is_help.then_some(Way {
+        alike,
+        by,
+        holding: Vec::new(),
+    })
 }
 
 /// The place that `hop` puts the edge in, and what an index of the edges of the
@@ -383,29 +513,6 @@ fn carried(wanted: &Labels, labels: &mut Vec<NodeLabel>) {
     }
 }
 
-/// The two sides of `fact`, if it compares something, either first.
-fn sides(fact: &Expr) -> Vec<(&Expr, CmpOp, &Expr)> {
-    if let Expr::Apply(Function::Compare(op), sides) = fact
-        && let [one, other] = sides.as_slice()
-    {
-        vec![(one, *op, other), (other, flipped(*op), one)]
-    } else {
-        Vec::new()
-    }
-}
-
-/// `op` with its sides the other way round.
-const fn flipped(op: CmpOp) -> CmpOp {
-    match op {
-        CmpOp::Eq => CmpOp::Eq,
-        CmpOp::Ne => CmpOp::Ne,
-        CmpOp::Lt => CmpOp::Gt,
-        CmpOp::Gt => CmpOp::Lt,
-        CmpOp::Le => CmpOp::Ge,
-        CmpOp::Ge => CmpOp::Le,
-    }
-}
-
 /// Whether `expr` is the id of the vertex in `slot`.
 fn is_id_of(expr: &Expr, slot: Slot) -> bool {
     matches!(expr, Expr::Apply(Function::ElementId, of) if *of == [Expr::Bound(slot)])
@@ -423,7 +530,7 @@ pub(super) fn property_of(expr: &Expr, slot: Slot) -> Option<PropertyId> {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use leaph_gql::Value;
     use leaph_gql::ast::CmpOp;
     use oleaph_data::PropertyId;
@@ -432,8 +539,8 @@ pub(super) mod tests {
     use crate::catalog::by::{By, Sorted};
     use crate::catalog::index::{Phase, Sharing};
     use crate::catalog::{Catalog, Named};
-    use crate::plan::Lookup;
     use crate::plan::expr::Expr;
+    use crate::plan::looking::{Alike, Lookup, Way};
 
     /// The look into an index of `properties`, for what has the numbers `alike`
     /// under the first of them.
@@ -452,8 +559,11 @@ pub(super) mod tests {
             .map(|value| Expr::Constant(Value::Int64(*value)));
         Lookup {
             index: ready.readable(label).next().unwrap(),
-            alike: alike.collect(),
-            by: Vec::new(),
+            ways: vec![Way {
+                alike: alike.map(Alike::This).collect(),
+                by: Vec::new(),
+                holding: Vec::new(),
+            }],
         }
     }
 
@@ -463,10 +573,34 @@ pub(super) mod tests {
         assert_eq!(of(Sharing::One, &[5, 5]), Extent::One);
         assert_eq!(of(Sharing::One, &[5]), Extent::Alike);
         assert_eq!(of(Sharing::Many, &[5, 5]), Extent::Alike);
+        let five = || Expr::Constant(Value::Int64(5));
+        let several = |sharing, alike: Vec<Vec<Alike>>| {
+            let mut lookup = look(&[1, 2], sharing, &[]);
+            let way = |each| Way {
+                alike: each,
+                by: Vec::new(),
+                holding: Vec::new(),
+            };
+            lookup.ways = alike.into_iter().map(way).collect();
+            extent(&lookup)
+        };
+        let this = || Alike::This(five());
+        let any = || Alike::of(vec![five(), five()]);
+        for sharing in [Sharing::One, Sharing::Many] {
+            let is_one = sharing == Sharing::One;
+            let few = if is_one { Extent::Few } else { Extent::Alike };
+            assert_eq!(several(sharing, vec![vec![this(), any()]]), few);
+            assert_eq!(several(sharing, vec![vec![any()]]), Extent::Among);
+            assert_eq!(several(sharing, vec![vec![this()]; 2]), Extent::Among);
+            let some = if is_one { Extent::Few } else { Extent::Among };
+            assert_eq!(several(sharing, vec![vec![this(), this()]; 2]), some);
+            assert_eq!(several(sharing, vec![vec![any(), any()]]), some);
+        }
         let by = |ops: &[CmpOp]| {
             let mut lookup = look(&[1, 2], Sharing::One, &[]);
-            let five = || Expr::Constant(Value::Int64(5));
-            lookup.by = ops.iter().map(|op| (*op, five())).collect();
+            for way in &mut lookup.ways {
+                way.by = ops.iter().map(|op| (*op, five())).collect();
+            }
             extent(&lookup)
         };
         assert_eq!(by(&[CmpOp::Gt, CmpOp::Le]), Extent::Between);

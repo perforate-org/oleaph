@@ -65,6 +65,13 @@ impl Weigh for Held {
     }
 }
 
+impl Weigh for (Vec<u8>, Vec<u8>) {
+    fn weight(&self) -> usize {
+        let held = self.0.len().saturating_add(self.1.len());
+        held.saturating_add(size_of::<Self>())
+    }
+}
+
 impl Weigh for Walk {
     fn weight(&self) -> usize {
         let hop = size_of::<(Edge, GlobalVertexId)>();

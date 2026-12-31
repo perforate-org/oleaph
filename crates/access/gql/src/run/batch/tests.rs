@@ -17,7 +17,7 @@ use super::{Batch, Effort, Inner, Once, Taking, batched};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
-use crate::catalog::table::tests::done;
+use crate::catalog::table::alteration::tests::done;
 use crate::catalog::{Catalog, Named};
 use crate::parsed::Parsed;
 use crate::plan::lower::{Ending, Lowered, Purpose};

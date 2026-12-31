@@ -302,6 +302,24 @@ fn an_address_lies_as_in_postgresql() {
     }
 }
 
+#[test]
+fn what_is_searched_lies_as_in_postgresql() {
+    for (scalar, spelt, wanted) in [
+        (
+            Scalar::TsVector,
+            "'a' 'b':3",
+            &b"\0\0\0\x02a\0\0\0b\0\0\x01\0\x03"[..],
+        ),
+        (Scalar::TsQuery, "'a'", b"\0\0\0\x01\x01\0\0a\0"),
+    ] {
+        let kind = Kind::One(scalar);
+        let value = read((kind, None), Format::Text, spelt.as_bytes(), None).unwrap();
+        let mut bytes = Vec::new();
+        assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
+        assert_eq!(bytes, wanted, "{spelt}");
+    }
+}
+
 /// The numbers of the types that are no arrays.
 const ONES: [u32; 21] = [
     16, 17, 20, 21, 23, 25, 114, 650, 700, 701, 869, 1043, 1082, 1083, 1114, 1184, 1186, 1266,

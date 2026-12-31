@@ -163,9 +163,9 @@ mod tests {
         let held = [1, 2].map(|number| {
             let value = Value::Int64(number).to_binary_bytes().unwrap();
             let record = Record::of([(property, value)]).unwrap();
-            let place = building.place(Seen::Node(&[label], &record), &Reckoner::default());
+            let places = building.places(Seen::Node(&[label], &record), &Reckoner::default());
             let vertex = GlobalVertexId::from_bits(number.unsigned_abs()).unwrap();
-            (place.unwrap().unwrap(), Owner::Node(vertex))
+            (places.unwrap().remove(0), Owner::Node(vertex))
         });
         let [(_, gone), (_, stays)] = held;
         let mut claims = Claims {

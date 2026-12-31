@@ -78,7 +78,7 @@ d47dbb51c2b56ad9 crates/access/doors/search/src/tests.rs web_pages_are_turned_aw
 56a5aa7fbd06db39 crates/access/doors/search/src/tests/keys.rs a_key_is_told_once_and_holds_until_it_is_removed
 ee60cf944ef64e2d crates/access/doors/search/src/tests/keys.rs a_narrowed_key_finds_what_its_filters_let_it
 fc33d266a2b6328d crates/access/doors/search/src/tests/keys.rs nobody_is_answered_without_a_key_that_holds
-ba21664dfccb5000 crates/access/driver/src/failure.rs a_node_that_a_client_cannot_talk_to_is_named
+8dd8970bbc3c145d crates/access/driver/src/failure.rs what_joining_says_names_its_kind
 3fa72027759156e3 crates/access/gql/grants/src/lib.rs once_all_is_taken_back_nobody_sees_anything
 ce944690e0e1e28c crates/access/gql/grants/src/lib.rs what_nobody_was_given_is_not_taken_back
 a7f6fe2a6e7152e2 crates/access/gql/src/parsed/permitting/tests.rs all_tables_are_those_that_there_are
@@ -93,6 +93,9 @@ de70d0d4a96bf9b8 crates/access/gql/tests/queries/declared.rs an_index_has_no_pla
 205343e5831ce92a crates/access/gql/tests/queries/declared.rs edges_go_between_the_rows_they_are_declared_to
 f830d30eaa549895 crates/access/gql/tests/queries/declared.rs what_was_there_is_made_to_keep_to_a_table_or_there_is_none
 25d6a363a1e5dfdf crates/access/gql/tests/queries/declared.rs whoever_writes_keeps_to_a_table_in_either_language
+90f94c2bf41ef4ee crates/access/gql/tests/queries/declared/columns/domains.rs a_column_has_only_what_its_domain_allows
+0bbf6d189c5888ae crates/access/gql/tests/queries/declared/columns/domains.rs a_domain_comes_to_hold_back_only_what_no_row_has
+98271029d424d649 crates/access/gql/tests/queries/declared/columns/inline.rs what_does_not_fit_is_kept_apart
 e9bec32059c1afa5 crates/access/gql/tests/queries/declared/comments.rs views_and_types_are_told_to_whoever_sees_what_they_are_of
 ef6b84cb640f5b19 crates/access/gql/tests/queries/declared/conditions.rs a_row_for_which_a_condition_is_false_does_not_come_to_be
 1fbfb2d0ba7e1b66 crates/access/gql/tests/queries/declared/enums.rs a_label_may_be_another
@@ -104,7 +107,6 @@ cf30478658168a09 crates/access/gql/tests/queries/declared/enums.rs a_type_stays_
 08200a048b228f55 crates/access/gql/tests/queries/declared/enums.rs labels_are_in_the_order_that_their_type_says
 0493f48bde2b8528 crates/access/gql/tests/queries/declared/gone.rs all_of_it_goes_whatever_it_needs_of_each_other
 d654f97ee82091c8 crates/access/gql/tests/queries/declared/gone.rs none_of_it_goes_where_one_of_it_is_needed_or_is_not_there
-98271029d424d649 crates/access/gql/tests/queries/declared/inline.rs what_does_not_fit_is_kept_apart
 a70ecb379295588e crates/access/gql/tests/queries/declared/keys.rs the_edges_of_a_node_have_an_index_of_their_own
 76f8c160891679f2 crates/access/gql/tests/queries/declared/references.rs a_row_names_only_what_is_there
 54a3287d0df6c9cb crates/access/gql/tests/queries/declared/references.rs a_statement_is_looked_at_as_a_whole
@@ -443,7 +445,7 @@ aaeee2b5b309d1d9 crates/node/src/shown/noticing.rs what_passes_by_itself_is_not_
 d94dfba57fc724e3 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
 bfa25d0f12c9d84c crates/node/tests/console.rs a_charter_makes_a_bft_space_clients_are_routed_to
 ca006020a882f9e5 crates/node/tests/console.rs a_node_refuses_the_data_of_another_release
-1bfce36c13ab402d crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
+fac1491fd588e2f6 crates/node/tests/console.rs a_trusted_client_runs_a_transaction_across_shards
 299e56c6d341044d crates/node/tests/console.rs key_prints_the_same_key_every_time
 5d6b8dd69288b647 crates/node/tests/console/apps.rs a_controller_installs_the_apps_of_a_cft_space_from_afar
 e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of_a_space_it_is_told_to

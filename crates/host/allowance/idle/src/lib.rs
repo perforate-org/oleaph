@@ -5,14 +5,30 @@
 //! or collects. A thread that takes messages in and hands them to others does
 //! so seldom: with a graph of a million edges, the threads of a node kept some
 //! 36 MB in pages with nothing left in them.
+//!
+//! Only a program knows its allocator, so the program says how one is asked to
+//! collect ([`collecting_by`]). Until it does, as in the clients of other
+//! languages, nothing here lets go of anything. This crate links no allocator
+//! itself: musl refuses to load a library that holds mimalloc, as its
+//! thread-local storage has to be there when the program starts.
 
 use std::cell::Cell;
+use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvError, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 /// How long a thread keeps what others let go of at most, if it goes on
 /// waking up. To look through a thousand pages takes some 5 µs.
 const KEPT: Duration = Duration::from_millis(100);
+
+/// How the program's allocator is asked to look through the pages of a thread.
+static COLLECT: OnceLock<fn()> = OnceLock::new();
+
+/// Has `collect` let go of the memory that the thread which calls it holds and
+/// nothing uses, from now on; what was said first stays.
+pub fn collecting_by(collect: fn()) {
+    let _first = COLLECT.get_or_init(|| collect);
+}
 
 thread_local! {
     /// When this thread last looked for what to let go of.
@@ -56,13 +72,11 @@ fn is_due(since: Option<Duration>) -> bool {
     since.is_none_or(|since| since >= KEPT)
 }
 
-/// Has the allocator look through the pages of this thread.
+/// Has the allocator look through the pages of this thread, if the program said
+/// how.
 fn collect() {
-    #[expect(unsafe_code, reason = "the allocator is written in C")]
-    // SAFETY: it takes no pointer, and may be called from any thread, also
-    // where the allocator is not that of the program: it then has no pages.
-    unsafe {
-        libmimalloc_sys::mi_collect(false);
+    if let Some(collect) = COLLECT.get() {
+        collect();
     }
 }
 
@@ -98,6 +112,9 @@ mod tests {
         let taken: Vec<Vec<u8>> = sizes.iter().map(|size| vec![1; *size]).collect();
         thread::spawn(move || drop(taken)).join().unwrap();
         let before = pages();
+        #[expect(unsafe_code, reason = "the allocator is written in C")]
+        // SAFETY: it takes no pointer, and may be called from any thread.
+        collecting_by(|| unsafe { libmimalloc_sys::mi_collect(false) });
         tidy();
         let after = pages();
         assert!(after + 3 < before, "{before} pages, then {after}");

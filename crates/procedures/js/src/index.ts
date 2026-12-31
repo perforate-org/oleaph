@@ -21,7 +21,7 @@ export {
   wholeMap,
   ZonedTime,
 } from "@oleaph/data";
-export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, ValueType } from "@oleaph/data";
+export type { Bounds, DataType, KeyPartType, KeyType, RangeOptions, StandardSchema, ValueType } from "@oleaph/data";
 export type {
   Comparison,
   Conditions,

@@ -217,6 +217,11 @@ impl Draft {
         drop(self.writes.insert(key.into(), None));
     }
 
+    /// Writes nothing after all, as if it had only read.
+    pub fn forget_writes(&mut self) {
+        self.writes.clear();
+    }
+
     /// The first key it writes, in key order, if it writes any.
     #[must_use]
     pub fn first_write(&self) -> Option<&[u8]> {

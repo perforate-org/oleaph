@@ -45,7 +45,8 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use futures_util::future::{join, join_all, try_join_all};
+use futures_util::TryFutureExt as _;
+use futures_util::future::{Either, join, join_all, ready, try_join_all};
 use oleaph_codec::Order;
 use oleaph_graph::{
     EdgeIntent, EdgeIntents, Finding, GlobalVertexId, GraphRead, Refusal, Removal, Roster, Vgp,
@@ -56,8 +57,8 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
     Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Outcome, Outline, Part as Piece,
-    PartDigest, Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch,
-    run_apart,
+    PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version, Whole, Window,
+    WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -66,7 +67,7 @@ use self::listing::listed_at;
 use self::pieces::{Entries, Valued, entries_at, value_at};
 use self::resolve::{clear, decide, decision, grounded, proving};
 use self::telling::{Telling, caught_up, caught_up_on};
-use crate::remote::{Call, Progress, Reply, bounds};
+use crate::remote::{Call, MOST_LATEST, Progress, Reply, bounds};
 use crate::shards::untold::Changed;
 use crate::shards::{Error, Shards};
 
@@ -438,6 +439,15 @@ enum Waits {
     ForNone,
 }
 
+impl Waits {
+    /// Waits so for `shard`.
+    async fn on(self, shards: &impl Shards, shard: ShardId) {
+        if self == Self::ForAll {
+            caught_up_on(shards, shard, |_| true).await;
+        }
+    }
+}
+
 /// The app, at the version that it ran, whose call ran ahead in a
 /// transaction: each shard checks the parts against the app's area and
 /// grants, and the version it has installed.
@@ -582,6 +592,66 @@ impl<S: Shards> Across<'_, S> {
         Ok(value)
     }
 
+    /// The values of `keys` of `space`, in their order, as
+    /// [`Across::get_in`] reads each: one round trip, or two where one of
+    /// them is the first read of a shard with a committee.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`].
+    pub async fn get_many_in(
+        &mut self,
+        space: SpaceId,
+        keys: Vec<Vec<u8>>,
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let opened = self.open(space, &keys).await?;
+        let shards = self.coordinator.shards;
+        let mut values = Vec::with_capacity(keys.len());
+        for key in keys {
+            let part = self.part(space, &key).await?;
+            if let Some(written) = part.draft.written(&key) {
+                values.push(Either::Left(ready(Ok(written.map(<[u8]>::to_vec)))));
+                continue;
+            }
+            part.draft.note_read(&key);
+            values.push(if let Some(value) = opened.get(&key) {
+                Either::Left(ready(Ok(value.clone())))
+            } else {
+                let from = (part.shard.id(), part.draft.read_at());
+                Either::Right(value_at(shards, from, key).map_ok(|(_, value)| value))
+            });
+        }
+        try_join_all(values).await
+    }
+
+    /// Starts the parts of the shards that hold `keys` of `space`, all at
+    /// once: the values of those keys that it read as it did.
+    async fn open(
+        &mut self,
+        space: SpaceId,
+        keys: &[Vec<u8>],
+    ) -> Result<BTreeMap<Vec<u8>, Option<Vec<u8>>>, Error> {
+        let shards = self.coordinator.shards;
+        let mut new: BTreeMap<ShardId, Vec<Vec<u8>>> = BTreeMap::new();
+        for key in keys {
+            if let Some(shard) = shards.locate(space, key)
+                && !self.parts.contains_key(&shard)
+            {
+                new.entry(shard).or_default().push(key.clone());
+            }
+        }
+        let waits = self.waits;
+        let opened = new
+            .into_iter()
+            .map(|(shard, wanted)| opened(shards, (space, shard), wanted, waits));
+        let mut values = BTreeMap::new();
+        for (shard, read_at, read) in try_join_all(opened).await? {
+            self.start(shard, read_at)?;
+            values.extend(read);
+        }
+        Ok(values)
+    }
+
     /// Sets `key` of `space` to `value` when the transaction commits.
     ///
     /// # Errors
@@ -640,6 +710,57 @@ impl<S: Shards> Across<'_, S> {
             .into_iter()
             .flat_map(|(_, entries)| entries)
             .collect())
+    }
+
+    /// The entries `window` of `space` asks for, in its order, with the
+    /// transaction's own writes applied. Any write to what was read before the
+    /// transaction commits, even of a key no one held, aborts it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`].
+    pub async fn window_in(
+        &mut self,
+        space: SpaceId,
+        window: &Window,
+    ) -> Result<Vec<KeyValue>, Error> {
+        let order = window.order();
+        if window.limit() == Limit::NONE {
+            self.touch(space, window.span()).await?;
+        }
+        let mut entries: Vec<KeyValue> = Vec::new();
+        let mut rest = Some(window.span().clone());
+        while let Some(left) = rest {
+            let limit = entries.iter().fold(window.limit(), |limit, (key, value)| {
+                limit.after(key, value)
+            });
+            let asked = Window::new(left.clone(), order, limit);
+            let read = in_order(self.scan_each(space, vec![asked]).await?, order);
+            rest = read
+                .last()
+                .and_then(|(piece, _)| piece.beyond(&left, order));
+            entries.extend(read.into_iter().flat_map(|(_, found)| found));
+            // It may have written more of them than were read.
+            if let Some(full) = window.full(&entries) {
+                entries.truncate(full);
+                return Ok(entries);
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Starts the parts of the shards that hold the keys of `span` in `space`,
+    /// all at once.
+    async fn touch(&mut self, space: SpaceId, span: &Span) -> Result<(), Error> {
+        let shards = self.coordinator.shards;
+        let mut held = shards.parts(space, span);
+        held.retain(|(_, shard)| !self.parts.contains_key(shard));
+        let waits = self.waits;
+        let begun = held.iter().map(|(_, shard)| begun(shards, *shard, waits));
+        for (shard, read_at) in try_join_all(begun).await? {
+            self.start(shard, read_at)?;
+        }
+        Ok(())
     }
 
     /// What each of `windows` of `space` finds, with what the transaction
@@ -873,7 +994,11 @@ impl<S: Shards> Across<'_, S> {
     }
 
     /// Makes `writes` to `space` the transaction's own.
-    async fn write_in(&mut self, space: SpaceId, writes: &WriteBatch) -> Result<(), Error> {
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::get_in`].
+    pub async fn write_in(&mut self, space: SpaceId, writes: &WriteBatch) -> Result<(), Error> {
         for op in writes.ops() {
             if let KvOp::Put {
                 key,
@@ -963,6 +1088,32 @@ impl<S: Shards> Across<'_, S> {
     async fn holder(&mut self, space: SpaceId, vgp: Vgp) -> Result<ShardId, Error> {
         let start = partition_start(vgp)?;
         Ok(self.part(space, &start).await?.shard.id())
+    }
+
+    /// Whether all that the transaction read stood at one moment, without
+    /// writing anything: `Committed` if so. Each shard is read at a moment of
+    /// its own, so what was read from several may not fit together until this
+    /// says so; what one holds always does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Across::try_commit`].
+    pub async fn try_verify(mut self) -> Result<Transacted, Error> {
+        let mut parts = self.parts.values_mut();
+        if let (Some(only), None) = (parts.next(), parts.next()) {
+            return Ok(Transacted::Committed(only.draft.read_at()));
+        }
+        for part in self.parts.values_mut() {
+            part.draft.forget_writes();
+        }
+        self.try_commit().await
+    }
+
+    /// Whether it writes any key so far.
+    #[must_use]
+    pub fn writes(&self) -> bool {
+        let mut parts = self.parts.values();
+        parts.any(|part| part.draft.first_write().is_some())
     }
 
     /// Commits the transaction in two phases, with this client as its
@@ -1116,18 +1267,12 @@ impl<S: Shards> Across<'_, S> {
         let part = match self.parts.entry(shard) {
             Entry::Occupied(part) => part.into_mut(),
             Entry::Vacant(vacant) => {
-                if self.waits == Waits::ForAll {
-                    caught_up_on(shards, shard, |_| true).await;
-                }
-                let (held, read_at) = match shards.call(shard, Call::Begin).await {
-                    Some(Reply::Begun { shard, at }) => (shard, at),
-                    Some(other) => return Err(Error::of(other)),
-                    None => return Err(Error::Unanswered),
-                };
+                let (held, read_at) = begun(shards, shard, self.waits).await?;
                 vacant.insert(Part::new(held, assurance, read_at))
             }
         };
         if part.shard.space() != space || !part.shard.keys().contains(key) {
+            let _shards = shards.refresh_of(space).await;
             return Err(Error::Misrouted(Box::new(part.shard.clone())));
         }
         Ok(part)
@@ -1143,6 +1288,60 @@ impl<S: Shards> Across<'_, S> {
             (mixes && !self.mixes.contains(&mix)).then_some(mix)
         });
         unmixed.map_or(Ok(()), |mix| Err(Error::Unmixed(mix)))
+    }
+}
+
+/// A shard, the version a transaction reads it at, and what some keys held.
+type Opened = (Shard, Version, Vec<(Vec<u8>, Option<Vec<u8>>)>);
+
+/// `shard` of `space` as a transaction that wants `keys` of it begins to read
+/// it, as [`begun`]. The leader of a crash fault tolerant one reads the keys as
+/// it does.
+async fn opened(
+    shards: &impl Shards,
+    (space, shard): (SpaceId, ShardId),
+    keys: Vec<Vec<u8>>,
+    waits: Waits,
+) -> Result<Opened, Error> {
+    let known = keys.first().and_then(|key| shards.located(space, key));
+    let led = shards.assurance(space) == Some(Assurance::Cft) && keys.len() <= MOST_LATEST;
+    let Some(known) = known.filter(|known| led && known.id() == shard) else {
+        let (held, read_at) = begun(shards, shard, waits).await?;
+        return Ok((held, read_at, Vec::new()));
+    };
+    waits.on(shards, shard).await;
+    let latest = Call::Latest(keys.clone(), Quota::MOST);
+    let reply = glance(shards, shard, latest).await?;
+    let Reply::Values(at, values) = reply else {
+        return Err(Error::of(reply));
+    };
+    Ok((known, at, keys.into_iter().zip(values).collect()))
+}
+
+/// `read`, whose pieces and their entries come in ascending order, in `order`.
+fn in_order(read: Vec<Entries>, order: Order) -> Vec<Entries> {
+    match order {
+        Order::Ascending => read,
+        Order::Descending => {
+            let back = read.into_iter().rev();
+            back.map(|(piece, found)| (piece, found.into_iter().rev().collect()))
+                .collect()
+        }
+    }
+}
+
+/// What `shard` holds, and the version a transaction that begins to read it
+/// does so at, which `waits` for what this client committed before.
+async fn begun(
+    shards: &impl Shards,
+    shard: ShardId,
+    waits: Waits,
+) -> Result<(Shard, Version), Error> {
+    waits.on(shards, shard).await;
+    match shards.call(shard, Call::Begin).await {
+        Some(Reply::Begun { shard, at }) => Ok((shard, at)),
+        Some(other) => Err(Error::of(other)),
+        None => Err(Error::Unanswered),
     }
 }
 
