@@ -116,6 +116,9 @@ fn an_archive_restores_as_a_new_cluster_as_of_a_moment() {
     let stray = format!("{:016x}-{}", 0, "5".repeat(64));
     std::fs::create_dir_all(archive.join("held")).unwrap();
     std::fs::write(archive.join("held").join(&stray), "stray").unwrap();
+    let release = archive.join("release");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(release.join(env!("CARGO_PKG_VERSION")), "").unwrap();
     let mut first = Console::start(&[&start[..], &["--found"]].concat(), old.path());
     drop(ask_for(&mut first, "put apple red", 1, "ok at"));
     drop(ask_for(&mut first, "split m", 1, "ok"));

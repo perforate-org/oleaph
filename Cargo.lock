@@ -3863,6 +3863,7 @@ dependencies = [
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
+ "oleaph-release",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
@@ -3939,6 +3940,7 @@ dependencies = [
  "oleaph-publish",
  "oleaph-query",
  "oleaph-raft",
+ "oleaph-release",
  "oleaph-resp",
  "oleaph-rollout",
  "oleaph-route",
@@ -4186,6 +4188,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-graph",
  "oleaph-metrics",
+ "oleaph-release",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-turns",
@@ -4206,6 +4209,15 @@ name = "oleaph-rates"
 version = "0.0.1"
 dependencies = [
  "proptest",
+]
+
+[[package]]
+name = "oleaph-release"
+version = "0.0.1"
+dependencies = [
+ "oleaph-vault",
+ "tempfile",
+ "thiserror",
 ]
 
 [[package]]
