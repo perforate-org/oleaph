@@ -25,6 +25,7 @@ oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-edge.workspace = true
 oleaph-fetch.workspace = true
+oleaph-live.workspace = true
 oleaph-logs.workspace = true
 oleaph-objects.workspace = true
 oleaph-rates.workspace = true

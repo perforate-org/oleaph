@@ -132,6 +132,7 @@ impl Tally {
             | Reply::Face(..)
             | Reply::Editions(..)
             | Reply::Rollout(_)
+            | Reply::Told(_)
             | Reply::Readiness(_)
             | Reply::Rehearsed(_)
             | Reply::Statuses(_)) => self.vote(other),

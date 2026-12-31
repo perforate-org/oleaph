@@ -35,6 +35,7 @@ futures-util.workspace = true
 lara-graph.workspace = true
 oleaph-graph.workspace = true
 oleaph-history.workspace = true
+oleaph-live.workspace = true
 oleaph-resp.workspace = true
 
 [lints]

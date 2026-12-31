@@ -162,7 +162,7 @@ async fn asked_at(addr: std::net::SocketAddr, request: &str) -> (String, TcpStre
 
 /// The next message on `socket`, which must be text and come within ten
 /// seconds.
-pub(super) async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
+pub(crate) async fn text(socket: &mut WebSocketStream<TcpStream>) -> String {
     let next = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next());
     match next.await.expect("no message in time").unwrap().unwrap() {
         Message::Text(text) => text.as_str().to_owned(),
@@ -434,7 +434,7 @@ async fn relayed(apps: &Arc<Echo>, relay: Arc<Toward>) -> (std::net::SocketAddr,
     drop(tokio::spawn(serve_with(
         Entrance::plain(listener),
         Arc::clone(apps),
-        (Arc::clone(&channels), Keeping::default()),
+        (Arc::clone(&channels), Keeping::default(), None),
     )));
     (addr, channels)
 }
