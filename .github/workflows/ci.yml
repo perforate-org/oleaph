@@ -202,7 +202,9 @@ jobs:
           ./build.sh
           ./bind.sh --check
           test -z "$(gofmt -l . ../wasm/tests/go-guest)"
-          go vet ./...
+          # The generated bindings make pointers of the addresses the host gives.
+          go list ./... | grep -v /internal/db/ | xargs go vet
+          go vet -unsafeptr=false ./internal/db/...
           go test ./...
       - name: The piece in Rust
         working-directory: crates/procedures/go/piece
