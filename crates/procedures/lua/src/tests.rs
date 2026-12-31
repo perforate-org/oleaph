@@ -218,17 +218,14 @@ fn a_script_reads_no_clock_file_or_process() {
 /// What a script replies, or its function, whose library is `body`, when
 /// `version` runs it at one moment, on a state of its own.
 fn drawn(version: u64, body: &str, function: Option<&str>) -> Interpreted {
-    let made = call(body, &[], &[]);
-    let made = match function {
-        None => made,
-        Some(name) => Call::function(
-            Digest::of(body.as_bytes()),
-            name.into(),
-            Vec::new(),
-            Vec::new(),
-        )
-        .with_body(body.as_bytes().to_vec()),
-    };
+    let made = function.map_or_else(
+        || call(body, &[], &[]),
+        |name| {
+            let library = Digest::of(body.as_bytes());
+            Call::function(library, name.into(), Vec::new(), Vec::new())
+                .with_body(body.as_bytes().to_vec())
+        },
+    );
     let Outcome::Called { reply, .. } = apply(&mut KvState::default(), version, made) else {
         panic!("{body} replies");
     };
@@ -268,9 +265,12 @@ fn a_script_that_sets_the_seed_draws_what_it_does_on_redis() {
 #[test]
 fn a_seed_that_a_script_sets_ends_with_it() {
     let mut state = KvState::default();
-    let mut next = |version, body: &str| match apply(&mut state, version, call(body, &[], &[])) {
-        Outcome::Called { reply, .. } => reply,
-        other => panic!("{other:?}"),
+    let mut next = |version, body: &str| {
+        let outcome = apply(&mut state, version, call(body, &[], &[]));
+        let Outcome::Called { reply, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        reply
     };
     let draw = "return math.random(1000000)";
     let before = drawn(2, draw, None);

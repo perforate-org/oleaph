@@ -370,7 +370,7 @@ impl Call {
     /// The call, made for the request of the number `request`: what is kept of
     /// the call of an app for people to read names it.
     #[must_use]
-    pub fn numbered(mut self, request: RequestId) -> Self {
+    pub const fn numbered(mut self, request: RequestId) -> Self {
         self.request = Some(request);
         self
     }

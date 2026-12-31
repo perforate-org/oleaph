@@ -4,33 +4,38 @@ use oleaph_storage::{Call, Digest};
 
 use super::{draw, fraction, seed, started, step};
 
+/// A draw within `bounds`, as Lua writes it.
+fn told(state: &Cell<u64>, bounds: &[f64]) -> String {
+    draw(state, bounds).unwrap().to_string()
+}
+
 #[test]
 fn draws_from_a_seed_are_those_of_redis() {
     // What Redis 7.0.15 replies to
     // `math.randomseed(42) return {math.random(1000000), math.random(5, 7),
     // tostring(math.random())}`.
     let state = Cell::new(started(42));
-    assert_eq!(draw(&state, &[1_000_000.0]).unwrap(), 744_526.0);
-    assert_eq!(draw(&state, &[5.0, 7.0]).unwrap(), 6.0);
+    assert_eq!(told(&state, &[1_000_000.0]), "744526");
+    assert_eq!(told(&state, &[5.0, 7.0]), "6");
     let last = draw(&state, &[]).unwrap();
     assert!((last - 0.111_085_282_224_74).abs() < 1e-14, "{last}");
     // And to one draw up to a million from each of these.
     for (seed, drawn) in [
-        (7, 266_445.0),
-        (-1, 300_026.0),
-        (0, 170_829.0),
-        (4_294_967_297, 41_631.0),
-        (2_147_483_648, 670_829.0),
+        (7, "266445"),
+        (-1, "300026"),
+        (0, "170829"),
+        (4_294_967_297, "41631"),
+        (2_147_483_648, "670829"),
     ] {
-        let state = Cell::new(started(seed));
-        assert_eq!(draw(&state, &[1_000_000.0]).unwrap(), drawn, "{seed}");
+        let from = Cell::new(started(seed));
+        assert_eq!(told(&from, &[1_000_000.0]), drawn, "{seed}");
     }
 }
 
 #[test]
 fn a_fraction_is_from_zero_to_less_than_one() {
-    assert_eq!(fraction(0), 0.0);
-    assert_eq!(fraction((1 << 31) - 1), 0.0, "around");
+    assert_eq!(fraction(0).to_string(), "0");
+    assert_eq!(fraction((1 << 31) - 1).to_string(), "0", "around");
     let top = fraction((1 << 31) - 2);
     assert!(top < 1.0 && top > 0.999_999, "{top}");
 }
@@ -48,7 +53,7 @@ fn draws_fall_within_their_bounds_and_reach_each() {
     seen.sort_by(f64::total_cmp);
     assert_eq!(seen, [5.0, 6.0, 7.0]);
     assert!((0.0..1.0).contains(&draw(&state, &[]).unwrap()));
-    assert_eq!(draw(&state, &[1.0]).unwrap(), 1.0, "only one");
+    assert_eq!(told(&state, &[1.0]), "1", "only one");
     for wrong in [&[3.0, 2.0][..], &[0.0], &[f64::NAN], &[1.0, 2.0, 3.0]] {
         assert!(draw(&state, wrong).is_err(), "{wrong:?}");
     }
