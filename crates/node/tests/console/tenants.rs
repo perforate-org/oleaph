@@ -1,10 +1,14 @@
 //! Spaces that share a shard, opened and erased from the console.
 
+use std::net::TcpStream;
 use std::path::Path;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
+use std::time::Duration;
 
-use super::apps::{GUEST, WEB_GUEST, http, http_signed};
+use super::apps::{
+    GUEST, WEB_GUEST, edition_of, heard, http, http_signed, unchanged, waits_of, websocket,
+};
 use super::archive::{rewind, shard_past, tells};
 use super::{
     Console, alone, apart, awaited, client, key_of, once, own_addr, principal_of, redis, renewal,
@@ -444,6 +448,136 @@ fn installs(who: &Path, charters: &[String], (name, app, file): (&str, &str, &st
     assert!(done && told.starts_with(&installed), "{told}");
 }
 
+//= docs/shared-shards.md#run-apps
+//# [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces.
+#[test]
+fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let old = unchanged(node.path());
+    installs(ann.path(), &charters, ("shop", "till", &old));
+    let key = waits_of("ann");
+    let post = |target: &str, body: &str| http(&addr, "POST", target, body);
+    let put = post(&format!("/shop/till/set-get?key={key}"), "3");
+    assert!(put.ends_with("\r\n\r\n3"), "{put}");
+
+    // The next keeps milliseconds in place of seconds.
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let apps = |words: &[&str]| {
+        let args = [&["--space", "shop"], words].concat();
+        let args = joins(ann.path(), &charters, &args);
+        let args: Vec<_> = args.iter().map(String::as_str).collect();
+        once("apps", &args)
+    };
+    let mut told = String::new();
+    let is_done = console.rounds_within("errand", BRINGS, |_| {
+        told = apps(&["migrations", "till"]).1;
+        told.contains("s91 done")
+    });
+    assert!(is_done, "{told}");
+    let twice = post("/shop/till/wait-twice?arg=ann", "");
+    assert!(twice.ends_with("\r\n\r\n3000 6000"), "{twice}");
+
+    let first = edition_of(&old).to_string();
+    let (done, said) = apps(&["switch", "till", &first]);
+    assert!(done, "{said}");
+    let sum = post(&format!("/shop/till/add?key={key}&arg=0&arg="), "");
+    assert!(sum.ends_with("\r\n\r\n6"), "{sum}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
+//# The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
+//# spaces, and nobody else does but the operator of a node, at its console.
+#[test]
+fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
+    let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    for (who, name) in [(&ann, "shop"), (&bob, "bank")] {
+        assert!(lodge(who.path(), &charters, &["open", name]).0, "opened");
+        installs(who.path(), &charters, (name, "till", GUEST));
+        let target = format!("/{name}/till/say?arg={name}-visitor");
+        let said = http(&addr, "POST", &target, "");
+        assert!(said.starts_with("HTTP/1.1 200 "), "{said}");
+    }
+    let looks = |who: &Path, name: &str| {
+        let args = joins(who, &charters, &["--space", name]);
+        let args = args.iter().map(String::as_str);
+        once(
+            "logs",
+            &std::iter::once("till").chain(args).collect::<Vec<_>>(),
+        )
+    };
+    let (looked, shown) = looks(ann.path(), "shop");
+    assert!(looked && shown.contains("shop-visitor"), "{shown}");
+    assert!(shown.contains(" shard 91 "), "{shown}");
+    assert!(!shown.contains("bank-visitor"), "another's: {shown}");
+    for name in ["bank", "none"] {
+        let (heard, barred) = looks(ann.path(), name);
+        assert!(!heard, "{barred}");
+        assert!(!barred.contains("bank-visitor"), "{barred}");
+    }
+    let told = console.ask("logs bank till", 6);
+    assert!(told.contains("bank-visitor"), "{told}");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
+//# An address inside a private network is refused even if you list it
+#[test]
+fn an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network() {
+    let [node, ann] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = free.local_addr().unwrap().to_string();
+    drop(free);
+    let more = ["--http", addr.as_str()];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    installs(ann.path(), &charters, ("shop", "till", GUEST));
+    let inside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    inside.set_nonblocking(true).unwrap();
+    let place = inside.local_addr().unwrap().to_string();
+    let args = joins(
+        ann.path(),
+        &charters,
+        &["--space", "shop", "outcalls", &place],
+    );
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let (done, told) = once("apps", &args);
+    assert!(done && told.starts_with("ok"), "{told}");
+
+    let post = |target: &str| http(&addr, "POST", target, "");
+    let asked = post(&format!("/shop/till/fetch?key=k&arg=http://{place}/"));
+    assert!(asked.ends_with("\r\n\r\nasked"), "{asked}");
+    let mut taken = String::new();
+    let is_told = console.rounds_within("send", BRINGS, |_| {
+        taken = post("/shop/till/take?key=k");
+        taken.ends_with("\r\n\r\nctx Forbidden")
+    });
+    assert!(is_told, "{taken}");
+    let called = inside.accept().map_err(|error| error.kind());
+    assert!(
+        matches!(called, Err(std::io::ErrorKind::WouldBlock)),
+        "nobody called"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
 /// Has the till of the shop, at `addr`, set a timer that is long due, and waits
 /// until it left what it says at `key`.
 fn rings(console: &mut Console, addr: &str, key: &str) {
@@ -514,6 +648,113 @@ fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     says(&http(&addr, "POST", "/shop/web/count", ""), "3");
     says(&get("/shop/till/echo?arg=a"), "a");
     rings(&mut console, &addr, "z");
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// A free place of this host to listen at over TCP.
+fn free_door() -> String {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    free.local_addr().unwrap().to_string()
+}
+
+/// Has the site of the shop say `text` at `door` until `room` hears it, and
+/// checks that it hears nothing of the others.
+fn reaches(console: &mut Console, (door, text): (&str, &str), room: &mut TcpStream) {
+    let briefly = Duration::from_millis(500);
+    room.set_read_timeout(Some(briefly)).unwrap();
+    let is_there = console.rounds_within("errand", BRINGS, |_| {
+        let said = http(door, "POST", "/shop/site/say", text);
+        assert!(said.ends_with("\r\n\r\nsaid"), "{said}");
+        room.peek(&mut [0]).is_ok()
+    });
+    assert!(is_there, "{text}");
+    while room.peek(&mut [0]).is_ok() {
+        assert_eq!(heard(room), text, "of its own space alone");
+    }
+}
+
+//= docs/shared-shards.md#run-apps
+//# What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes
+//# on to after the space moved.
+#[test]
+fn what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone() {
+    let [node, gate_dir, ann, bob] = [(); 4].map(|()| tempfile::tempdir().unwrap());
+    let doors = [(); 2].map(|()| free_door());
+    let [near, far] = doors.each_ref().map(String::as_str);
+    let lines = ("steward OWN", "100 1000");
+    let more = ["--http", near, "--found"];
+    let (mut console, charters, args) = hosting(node.path(), &[], lines, &more);
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    for (who, name) in [(&ann, "shop"), (&bob, "game")] {
+        assert!(lodge(who.path(), &charters, &["open", name]).0, "{name}");
+        installs(who.path(), &charters, (name, "site", WEB_GUEST));
+    }
+
+    let listen = args.iter().skip_while(|arg| *arg != "--listen").nth(1);
+    let peer = format!("1={},{}", listen.unwrap(), key_of(node.path()));
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let gate_listen = socket.local_addr().unwrap().to_string();
+    drop(socket);
+    let known = ["--id", "2", "--listen", &gate_listen, "--peer", &peer];
+    let known = [&known[..], &["--charter", &charters[0], "--http", far]].concat();
+    let mut gate = Console::start(&known, gate_dir.path());
+    assert!(gate.read(1).starts_with("calling apps over HTTP"));
+    let added = format!("add 2 {gate_listen} {}", key_of(gate_dir.path()));
+    let mut told = String::new();
+    let is_added = console.rounds_until("send", |console| {
+        told = console.ask(&added, 1);
+        told.starts_with("ok")
+    });
+    assert!(is_added, "{told}");
+
+    // The gateway learns of the game first, and so knows neither space by the
+    // number that the other node does.
+    let mut strange = Vec::new();
+    for name in ["game", "shop"] {
+        let is_served = gate.rounds_until("send", |_| {
+            http(far, "GET", &format!("/{name}/site/"), "").starts_with("HTTP/1.1 200 ")
+        });
+        assert!(is_served, "{name}");
+    }
+    for door in [near, far] {
+        strange.push(websocket(door, "/game/site/room"));
+    }
+    let mut rooms = [near, far].map(|door| websocket(door, "/shop/site/room"));
+    for room in &mut rooms {
+        reaches(&mut console, (near, "here"), room);
+    }
+
+    let home = console.ask("tenants 90", 2);
+    let to = if home.contains("shop s91") { 92 } else { 91 };
+    let of_shop = home.lines().find(|line| line.contains(" shop ")).unwrap();
+    let number = of_shop.split_whitespace().next().unwrap();
+    let moves = format!("tenant 90 move {} {to}", number.trim_start_matches('t'));
+    assert_eq!(console.ask(&moves, 1), "ok");
+    let is_moved = console.rounds_within("errand", BRINGS, |console| {
+        let shown = console.ask("tenants 90", 2);
+        shown.contains(&format!("shop s{to} open"))
+    });
+    assert!(is_moved);
+    for room in &mut rooms {
+        // What it heard for the other's sake.
+        room.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        while room.peek(&mut [0]).is_ok() {
+            assert_eq!(heard(room), "here");
+        }
+    }
+    for room in &mut rooms {
+        reaches(&mut console, (far, "there"), room);
+    }
+    for room in &mut strange {
+        room.set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        assert!(room.peek(&mut [0]).is_err(), "another space's");
+    }
+    assert!(gate.quit().is_empty(), "nothing more");
     assert!(console.quit().is_empty(), "nothing more");
 }
 

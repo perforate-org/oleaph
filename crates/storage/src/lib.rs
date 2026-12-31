@@ -69,14 +69,15 @@ pub use command::install::{
     Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
-pub use command::kept::area::timers::Timer;
+pub use command::kept::area::requests::Inquiry;
+pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
     Held as HeldModules, Modules, body as module, fetch_modules_with, keep as keep_module,
 };
 pub use command::kept::rewriting::{Rewriting, Snag, Stopped};
 pub use command::kept::running::keeping::{CDN_CACHE_CONTROL, DRAWN_BY, KEPT_WHILE, drawn_by};
 pub use command::kept::running::leaving::Leaving;
-pub use command::kept::running::log::{Scribe, log, log_with};
+pub use command::kept::running::log::{Scribe, log, log_with, place_of};
 pub use command::kept::running::{
     Awaited, Body, Calling, Face, Interpret, Kept, Readiness, Unadmitted, Uncatalogued,
     Unregistered, admit, catalog, face, formats, interpret_with, limits, prepare, readiness,
@@ -117,7 +118,7 @@ pub use draft::{Draft, Finished, KeyValue};
 pub use error::{Error, Result, SnapshotDamage};
 pub use oleaph_codec::DecodeError;
 pub use oleaph_cohort::{BadShare, Cohort, Failed, Failing, Person, Share};
-pub use oleaph_logs::{Entry as LogEntry, Level, Lines};
+pub use oleaph_logs::{Entry as LogEntry, Level, Lines, Place};
 pub use oleaph_pages::{Checkpoint, Pages, PagesError};
 pub use oleaph_rates::Asked as Requests;
 pub use oleaph_tree::{Tree, TreeError};

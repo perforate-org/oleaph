@@ -5,4 +5,4 @@ mod inside;
 mod outcall;
 
 pub use self::inside::{Inside, inside_host};
-pub use self::outcall::{Sender, Unmade, is_public};
+pub use self::outcall::{Allowed, Sender, Unmade, is_public};

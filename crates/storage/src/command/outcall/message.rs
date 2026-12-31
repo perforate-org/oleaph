@@ -61,13 +61,18 @@ impl Message {
     /// call's parts: the app, the procedure, the prefixes it declares and
     /// the arguments.
     pub(super) fn delivering(&self) -> Option<(Delivery, Handing)> {
-        let parts = (
+        Some((self.delivery?, self.parts()))
+    }
+
+    /// Its call's parts: the app, the procedure, the prefixes it declares and
+    /// the arguments.
+    pub(super) fn parts(&self) -> Handing {
+        (
             self.app.clone(),
             self.procedure.to_vec(),
             self.prefixes.clone(),
             self.args.clone(),
-        );
-        Some((self.delivery?, parts))
+        )
     }
 
     /// It stamped as the call that sent it applies: by the call whose

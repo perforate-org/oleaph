@@ -38,7 +38,7 @@ pub use across::resolve::{resolve, resolve_expired};
 pub use across::{Across, BFT_LOCK_TTL, Coordinator, LOCK_TTL, Mixed, Transacted};
 pub use client::Client;
 #[cfg(feature = "bft")]
-pub use client::{Carriage, Carried, Lodging, Uncarried, Unopened, Unresolved};
+pub use client::{Carriage, Carried, Lodging, Occupants, Uncarried, Unopened, Unresolved};
 pub use direct::installs::Controller;
 #[cfg(feature = "bft")]
 pub use direct::installs::bearer::{Bearer, Brought, Cargo};
@@ -74,6 +74,7 @@ mod fixture {
     use std::sync::Arc;
 
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
+    use oleaph_data::{BadFormats, Formats};
     use oleaph_graph::{
         Answer, Applied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors, Vgp,
     };
@@ -201,6 +202,15 @@ mod fixture {
             (digest != Digest::component(UNTOLD)).then_some(Readiness::Ready)
         }
 
+        fn formats(&self, body: Body<'_>) -> Result<Formats, String> {
+            let says = if body.bytes() == ANEW {
+                "map 6d 1 2!"
+            } else {
+                ""
+            };
+            says.parse().map_err(|bad: BadFormats| bad.to_string())
+        }
+
         fn face(&self, body: Body<'_>) -> Face {
             if body.bytes() == b"handler" {
                 Face::Handler
@@ -217,6 +227,9 @@ mod fixture {
 
     /// A body this process was not told to prepare.
     pub(crate) const UNTOLD: &[u8] = b"untold";
+
+    /// The body of an app whose data changed its format, with no way back.
+    pub(crate) const ANEW: &[u8] = b"procedures anew";
 
     /// The key that `call` counts at.
     fn counted(call: &Call) -> Vec<u8> {

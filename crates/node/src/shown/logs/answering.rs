@@ -3,20 +3,22 @@
 //! the spaces.
 
 use std::future::Future;
-use std::io;
+use std::io::{self, ErrorKind};
 use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use oleaph_bft::{Residence, Tenant};
 use oleaph_consensus::Replicated as _;
 use oleaph_crypto::{Chain, Principal, Trust, VerifyingKey};
-use oleaph_logs::{Found, Logs, Query};
+use oleaph_logs::{Found, Logs, Place, Query};
 use oleaph_meta::{Controlling, Outside, SpaceName};
 use oleaph_net::{Asker, Inbox, Logging, Quic, Replicas};
-use oleaph_shard::SpaceId;
+use oleaph_shard::{ShardId, SpaceId};
 use oleaph_statements::{Statement, Statements, Summary};
 use oleaph_storage::Deadline;
 
+use super::tenant_in;
 use crate::args::looking::Source;
 use crate::client::watch::question::{Counting, Inquiry, Of, Question, Revealing, Told};
 
@@ -69,24 +71,31 @@ impl Answering {
 
     /// What `asker` is told of the logs that `question` asks for.
     async fn logged(&self, asker: Asker, question: Question) -> Told<(Source, Found)> {
-        let (space, of, query) = question.into_parts();
+        let (place, of, query) = question.into_parts();
         let name = match &of {
             // Whoever controls a space has no say over the nodes that keep it.
             Of::Named(_, Source::Node) | Of::Any(_) => None,
             Of::Named(name, _) => Some(name),
         };
-        if let Err(refused) = self.lets(asker, (space, name)).await {
+        if let Err(refused) = self.lets(asker, (&place, name)).await {
             return refused;
         }
         let logs = self.logs.upgrade();
         let query = query.at_most(MOST);
-        look(logs, move |logs| find(logs, (space, of), &query)).await
+        // Dropped when no one waits for the answer any more.
+        let waits = Arc::new(());
+        let waiting = Arc::downgrade(&waits);
+        let finding = move |kept: &Logs| find(kept, (place, of), &query, || awaited(&waiting));
+        let told = look(logs, finding).await;
+        drop(waits);
+        told
     }
 
     /// What `asker` is told of the statements that `counting` asks for.
     async fn counted(&self, asker: Asker, counting: Counting) -> Told<(Statement, Summary)> {
         let (space, name, since) = counting.into_parts();
-        if let Err(refused) = self.lets(asker, (space, name.as_ref())).await {
+        let place = Place::Space(space.get().into());
+        if let Err(refused) = self.lets(asker, (&place, name.as_ref())).await {
             return refused;
         }
         let since = UNIX_EPOCH.checked_add(Duration::from_millis(since.millis()));
@@ -107,7 +116,10 @@ impl Answering {
         } else {
             "an operator".to_owned()
         };
-        if let Err(refused) = self.lets(asker, (space, name.as_ref())).await {
+        if let Err(refused) = self
+            .lets(asker, (&Place::Space(space.get().into()), name.as_ref()))
+            .await
+        {
             return refused;
         }
         look(self.statements.upgrade(), move |statements| {
@@ -117,26 +129,49 @@ impl Answering {
         .await
     }
 
-    /// Lets `asker` see what is kept of `space`, which it calls `name`, or
-    /// tells it that it may not.
+    /// Lets `asker` see what is kept of the space in `place`, which it calls
+    /// `name`, or tells it that it may not.
     async fn lets<P>(
         &self,
         asker: Asker,
-        (space, name): (SpaceId, Option<&SpaceName>),
+        (place, name): (&Place, Option<&SpaceName>),
     ) -> Result<(), Told<P>> {
         let (key, chain) = match asker {
             Asker::Node => return Ok(()),
+            // The node itself, which may be of no cluster.
+            Asker::Client(key, _) if self.quic.holds(&key) => return Ok(()),
             Asker::Client(key, chain) => (key, chain),
             _ => return Err(Told::Barred),
         };
         let name = name.ok_or(Told::Barred)?;
-        let standing = match self.chartered(space, chain.as_deref()) {
-            Some(standing) => Ok(standing),
-            None => self.recorded(&key, (space, name)).await,
-        };
-        match standing.map_err(Told::Failed)? {
+        let standing = self.standing((place, name), (&key, chain.as_deref()));
+        match standing.await.map_err(Told::Failed)? {
             Standing::Controller => Ok(()),
             Standing::Stranger => Err(Told::Barred),
+        }
+    }
+
+    /// What the holder of `key`, or whoever `chain` speaks for, is to the space
+    /// in `place`, which it calls `name`.
+    async fn standing(
+        &self,
+        (place, name): (&Place, &SpaceName),
+        (key, chain): (&VerifyingKey, Option<&Chain>),
+    ) -> Result<Standing, String> {
+        let space = match place {
+            Place::Space(id) => u32::try_from(*id).map(SpaceId::new),
+            Place::Area { shard, .. } => {
+                let housed = (ShardId::new(*shard), tenant_in(place));
+                return Ok(self.housed(housed, chain).await);
+            }
+            _ => return Ok(Standing::Stranger),
+        };
+        let Ok(space) = space else {
+            return Ok(Standing::Stranger);
+        };
+        match self.chartered(space, chain) {
+            Some(standing) => Ok(standing),
+            None => self.recorded(key, (space, name)).await,
         }
     }
 
@@ -152,12 +187,29 @@ impl Answering {
         let Some(sender) = chain.and_then(speaking) else {
             return Some(Standing::Stranger);
         };
-        let controls = held.any(|replica| replica.terms().controls(sender));
-        Some(if controls {
-            Standing::Controller
-        } else {
-            Standing::Stranger
-        })
+        let controls = held.find(|replica| replica.terms().controls(sender));
+        Some(Standing::of(controls))
+    }
+
+    /// What whoever `chain` speaks for is to the space `tenant` of `shard`, as
+    /// the node's replica of the shard keeps it: one that gave the space away
+    /// knows whose it was until it erases it.
+    async fn housed(
+        &self,
+        (shard, tenant): (ShardId, Option<Tenant>),
+        chain: Option<&Chain>,
+    ) -> Standing {
+        let sender = chain.and_then(speaking);
+        let held = self.committees.all().remove(&shard);
+        let (Some(tenant), Some(sender), Some(replica)) = (tenant, sender, held) else {
+            return Standing::Stranger;
+        };
+        let read = replica.read(move |state| {
+            let residence = Residence::of(state.kv(), tenant).ok()??;
+            residence.whose()?.admits(sender).then_some(())
+        });
+        // A replica that stopped lets no one see.
+        Standing::of(read.await.ok().flatten())
     }
 
     /// What the holder of `key` is to the CFT space with this id and name, as
@@ -181,6 +233,12 @@ impl Answering {
     }
 }
 
+/// Fails once no one is `waiting` any more.
+fn awaited(waiting: &Weak<()>) -> io::Result<()> {
+    let _waits = waiting.upgrade().ok_or(ErrorKind::Interrupted)?;
+    Ok(())
+}
+
 /// What `find` finds in `kept`, which are gone as the node stops.
 async fn look<K: Send + Sync + 'static, P: Send + 'static>(
     kept: Option<Arc<K>>,
@@ -196,17 +254,17 @@ async fn look<K: Send + Sync + 'static, P: Send + 'static>(
     }
 }
 
-/// What `logs` has of what `query` asks for of the logs `of` `space`.
+/// What `logs` has of what `query` asks for of the logs `of` what logs in
+/// `place`. It goes on for as long as `asked` does not fail.
 fn find(
     logs: &Logs,
-    (space, of): (SpaceId, Of),
+    (place, of): (Place, Of),
     query: &Query,
+    asked: impl Fn() -> io::Result<()>,
 ) -> io::Result<Vec<(Source, Found)>> {
     let logged = || -> io::Result<Vec<Source>> {
         let owners = logs.owners()?;
-        let here = owners
-            .iter()
-            .filter(|owner| owner.space() == Some(space.get().into()));
+        let here = owners.iter().filter(|owner| owner.place() == Some(&place));
         Ok(here.filter_map(Source::of).collect())
     };
     let (wanted, others) = match of {
@@ -217,15 +275,15 @@ fn find(
     };
     let each = u64::try_from(wanted.len()).ok();
     let each = each.and_then(|count| MOST_BYTES.checked_div(count));
+    let query = query.clone().within(each.unwrap_or(MOST_BYTES));
     let nothing = |source| (source, Found::default());
     let mut all: Vec<_> = others.into_iter().map(nothing).collect();
     for source in wanted {
         // No app has a name that names no folder.
-        let Some(owner) = source.owner(space) else {
+        let Some(owner) = source.owner(place.clone()) else {
             continue;
         };
-        let found = logs.find(&owner, query)?;
-        all.push((source, found.within(each.unwrap_or(MOST_BYTES))));
+        all.push((source, logs.find_while(&owner, &query, &asked)?));
     }
     Ok(all)
 }
@@ -246,6 +304,13 @@ enum Standing {
     Stranger,
 }
 
+impl Standing {
+    /// That of one whom something here says to control the space, if `found`.
+    fn of<T>(found: Option<T>) -> Self {
+        found.map_or(Self::Stranger, |_| Self::Controller)
+    }
+}
+
 impl Logging for Answering {
     fn answer(
         self: Arc<Self>,
@@ -254,5 +319,23 @@ impl Logging for Answering {
     ) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         // One that is too long to tell is as good as none.
         Box::pin(async move { self.tell(asker, &question).await.unwrap_or_default() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::ErrorKind;
+    use std::sync::Arc;
+
+    use super::awaited;
+
+    #[test]
+    fn a_search_ends_when_no_one_waits_for_it() {
+        let waits = Arc::new(());
+        let waiting = Arc::downgrade(&waits);
+        assert!(awaited(&waiting).is_ok());
+        drop(waits);
+        let ended = awaited(&waiting).unwrap_err();
+        assert_eq!(ended.kind(), ErrorKind::Interrupted);
     }
 }

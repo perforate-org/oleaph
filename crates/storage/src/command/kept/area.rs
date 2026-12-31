@@ -8,20 +8,23 @@
 //! its name within the area, whatever apps others have.
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
-//! in place of the shard's, and one that takes a message, or sets a timer, says
-//! so in a key ([`Receipts`](receipts::Receipts),
-//! [`Timers`](timers::Timers)). It may not ask for anything else a shard
-//! keeps until it is answered: HTTP requests, messages.
+//! in place of the shard's, and one that takes a message, sets a timer, sends
+//! a message to another of them or a request to the web says so in a key
+//! ([`Receipts`](receipts::Receipts), [`Asks`](asks::Asks)). It may not ask for mails to daemons, which
+//! a shard keeps until they are answered.
 
+pub(crate) mod asks;
 pub(crate) mod receipts;
+pub(crate) mod requests;
 pub(crate) mod timers;
 
 use oleaph_codec::Reader;
 
 use super::Procedures;
+use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Editions, Fuel, Install, Pauses, Reads};
+use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install, Pauses, Reads};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -68,6 +71,12 @@ impl Installed {
         self.0.apps()
     }
 
+    /// The values that `app` has in a format of before, as far as is known.
+    #[must_use]
+    pub fn rewriting(&self, app: &AppName) -> Option<&Rewriting> {
+        self.0.rewriting(app)
+    }
+
     /// The digest of the body of each version kept.
     pub fn versions(&self) -> impl Iterator<Item = Digest> {
         self.apps().flat_map(|(_, kept)| kept.all())
@@ -77,6 +86,12 @@ impl Installed {
     #[must_use]
     pub const fn allowance(&self) -> Allowance {
         self.0.allowance()
+    }
+
+    /// Where they may call out to.
+    #[must_use]
+    pub const fn destinations(&self) -> &Destinations {
+        self.0.destinations()
     }
 
     /// How the calls of `app` that only read are answered.
