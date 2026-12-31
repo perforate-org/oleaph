@@ -34,6 +34,8 @@ theorem State.Regains.imp {v : V} {t k : Nat} {P P' : Mark → Prop} (r : s.Rega
 
 structure Firm (s : State V C) : Prop where
   blank : ∀ t, s.Led t → ⟨t, .blank⟩ ∈ s.led t
+  trunk : ∀ e ∈ s.elections, e.req.log ++ e.back <+: s.led e.req.term ∧
+    ∀ x ∈ e.back, ∃ c, x.payload = .command c
   sealed : ∀ v, Sealed (s.rep v).log ∧ Sealed (s.rep v).disk
   reqs : ∀ q ∈ s.reqs, Sealed q.log
   apps : ∀ m ∈ s.apps, Sealed ((s.led m.term).take (m.prev + m.entries.length))
@@ -62,6 +64,7 @@ variable [DecidableEq C]
 
 theorem Firm.start (known : V → Bool) : Firm (State.start initial known : State V C) where
   blank t := by rintro ⟨e, he, -⟩; simp [State.start] at he
+  trunk := by simp [State.start]
   sealed _ := ⟨.nil, .nil⟩
   reqs := by simp [State.start]
   apps := by simp [State.start]
@@ -92,6 +95,25 @@ theorem step_blank : ∀ t, s'.Led t → ⟨t, .blank⟩ ∈ s'.led t := by
     · simp only at ht; subst ht
       simp [State.leads]
     · exact old t ⟨e, he, ht⟩
+  all_goals exact old
+
+theorem step_trunk : ∀ e ∈ s'.elections, e.req.log ++ e.back <+: s'.led e.req.term ∧
+    ∀ x ∈ e.back, ∃ c, x.payload = .command c := by
+  have g := st.since h
+  have old : ∀ e ∈ s.elections, e.req.log ++ e.back <+: s'.led e.req.term ∧
+      ∀ x ∈ e.back, ∃ c, x.payload = .command c := fun e he =>
+    ⟨(f.trunk e he).1.trans (g.led _), (f.trunk e he).2⟩
+  cases st
+  case elect v r bs back writes sent who role term inc cast won =>
+    intro e he
+    rcases List.mem_cons.1 he with rfl | he
+    · refine ⟨?_, fun x hx => (writes x hx).2⟩
+      obtain ⟨q, hq, h1, h2, h3, h4⟩ := (h.each v).stood role
+      have : q = r := h.key q hq r sent (h1.trans who.symm) (h2.trans term) (h3.trans inc)
+      subst this
+      simp only [State.leads, ite_true]
+      rw [h4, ← List.append_assoc]; exact List.prefix_append _ _
+    · exact old e he
   all_goals exact old
 
 theorem step_sealed : ∀ v, Sealed (s'.rep v).log ∧ Sealed (s'.rep v).disk := by
@@ -440,6 +462,7 @@ theorem step_whole : ∀ v, (s'.rep v).memory = .whole → ∀ a ∈ s'.acks, a.
 
 theorem step : Firm s' where
   blank := f.step_blank h h' st
+  trunk := f.step_trunk h h' st
   sealed := f.step_sealed h h' st
   reqs := f.step_reqs h h' st
   apps := f.step_apps h h' st

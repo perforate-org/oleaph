@@ -11,4 +11,5 @@ import Raft.Lead
 import Raft.Kept
 import Raft.Since
 import Raft.Firm
+import Raft.Fast
 import Raft.Sim

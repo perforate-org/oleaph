@@ -44,6 +44,7 @@ structure Since (s s' : State V C) : Prop where
   ack : ∀ a ∈ s'.acks, a ∈ s.acks ∨
     (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length ∧
       s'.rep = s.rep)
+  app : ∀ m ∈ s'.apps, m ∈ s.apps ∨ m.prev + m.entries.length = (s.led m.term).length
 
 namespace Since
 
@@ -88,7 +89,8 @@ theorem put {v : V} {r : Replica V C} (rep : s'.rep = (s.put v r).rep)
     past := all (P := fun x y => y.loss = x.loss → ∀ m, x.Past m → y.Past m)
       (fun _ _ _ => id) past
     vote := by rw [votes]; exact fun _ => .inl
-    ack := by rw [acks]; exact fun _ => .inl }
+    ack := by rw [acks]; exact fun _ => .inl
+    app := by rw [apps]; exact fun _ => .inl }
 
 /-- A step that sends something alone. -/
 theorem talk (rep : s'.rep = s.rep) (led : s'.led = s.led) (reqs : s'.reqs = s.reqs)
@@ -96,7 +98,8 @@ theorem talk (rep : s'.rep = s.rep) (led : s'.led = s.led) (reqs : s'.reqs = s.r
     (acks : ∀ a ∈ s.acks, a ∈ s'.acks) (certs : ∀ c ∈ s.certs, c ∈ s'.certs)
     (count : s.certs.length ≤ s'.certs.length) (elections : s'.elections = s.elections)
     (ack : ∀ a ∈ s'.acks, a ∈ s.acks ∨
-      (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length)) :
+      (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length))
+    (app : ∀ m ∈ s'.apps, m ∈ s.apps ∨ m.prev + m.entries.length = (s.led m.term).length) :
     Since s s' where
   led t := by rw [led]; exact List.prefix_refl _
   reqs := by rw [reqs]; exact fun _ => id
@@ -113,6 +116,7 @@ theorem talk (rep : s'.rep = s.rep) (led : s'.led = s.led) (reqs : s'.reqs = s.r
   past v _ m := by rw [rep]; exact id
   vote := by rw [votes]; exact fun _ => .inl
   ack a ha := (ack a ha).imp id fun h => ⟨h.1, h.2.1, h.2.2, rep⟩
+  app := app
 
 end Since
 
@@ -143,6 +147,22 @@ theorem Replica.Past.of {r r' : Replica V C} {m : Mark} (p : r.Past m)
       · exact .inr h4
     · exact .inr h3
   · exact .inr (ended h1)
+
+/-- A term has no leader as one is elected in it. -/
+theorem Step.unled (h : Inv initial s) (st : Step initial s s') {e : Election V C}
+    (new : s'.elections = e :: s.elections) : ¬ s.Led e.req.term := by
+  have h' := h.step st
+  cases st
+  case elect v r bs back writes sent who role term inc cast won =>
+    simp only [List.cons.injEq, and_true] at new
+    subst new
+    rintro ⟨x, hx, h3⟩
+    have := h'.one x (List.mem_cons_of_mem _ hx) _ List.mem_cons_self h3
+    subst this
+    exact (h.won _ hx).over ⟨who ▸ role, who ▸ term, who ▸ inc⟩
+  all_goals
+    have := congrArg List.length new
+    simp [State.put, State.leads] at this
 
 theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := by
   have refl : ∀ t, s.led t <+: s.led t := fun _ => List.prefix_refl _
@@ -184,6 +204,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       led := refl, reqs := fun _ => List.mem_cons_of_mem _
       votes := fun _ => List.mem_cons_of_mem _, apps := fun _ => id, acks := fun _ => id
       certs := fun _ => id, count := Nat.le_refl _, elections := fun _ => id, ack := fun _ => .inl
+      app := fun _ => .inl
       dead := ?_, inc := ?_, loss := ?_, term := ?_, past := ?_, vote := ?_ }
     · rintro q hq ⟨h1, h2⟩
       refine ⟨fun h3 => h1 ?_, h2⟩
@@ -231,7 +252,8 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (Nat.le_refl _) rfl (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl)
       (fun _ => Nat.le_refl _) (fun _ _ => id)
     refine { p with
-      votes := fun _ => List.mem_cons_of_mem _, vote := ?_, ack := fun _ => .inl, dead := p.dead }
+      votes := fun _ => List.mem_cons_of_mem _, vote := ?_, ack := fun _ => .inl, dead := p.dead
+      app := fun _ => .inl }
     intro b hb
     rcases List.mem_cons.1 hb with rfl | hb
     · refine .inr ⟨rfl, ?_, rfl, ?_, ?_, ?_, fun h1 => ?_, fun m p => ?_⟩
@@ -255,7 +277,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (fun _ => Nat.le_refl _) (fun _ m p => p.of (fun h1 => .inl ?_) (fun _ => .inl) id)
     · refine { p with
         elections := fun _ => List.mem_cons_of_mem _, dead := ?_, vote := fun _ => .inl
-        ack := fun _ => .inl }
+        ack := fun _ => .inl, app := fun _ => .inl }
       intro q hq hd
       refine ⟨(p.dead q hq hd).1, fun e he h1 => ?_⟩
       rcases List.mem_cons.1 he with rfl | he
@@ -274,8 +296,11 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
     have h2 := (h.each v).logTerm
     simp only [Mark.le_def, ending_term, ending_index, lastTerm_concat, List.length_append]; omega
   | send v m role founded term prev prevTerm entries commit name =>
-    exact Since.talk rfl rfl rfl rfl (fun _ => List.mem_cons_of_mem _) (fun _ => id) (fun _ => id)
-      (Nat.le_refl _) rfl fun _ => .inl
+    refine Since.talk rfl rfl rfl rfl (fun _ => List.mem_cons_of_mem _) (fun _ => id) (fun _ => id)
+      (Nat.le_refl _) rfl (fun _ => .inl) fun x hx => ?_
+    rcases List.mem_cons.1 hx with rfl | hx
+    · right; rw [term, ← (h.leads v role).1, entries, List.length_drop]; omega
+    · exact .inl hx
   | take v m sent to term prev prevTerm keeps =>
     have h1 := graft_grows h.toWorld (h.each v).toShape (h.sent m sent) term prev prevTerm
     refine Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
@@ -306,7 +331,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
   | ack v j heard founded has long held =>
     refine Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => List.mem_cons_of_mem _) (fun _ => id)
-      (Nat.le_refl _) rfl fun a ha => ?_
+      (Nat.le_refl _) rfl (fun a ha => ?_) fun _ => .inl
     rcases List.mem_cons.1 ha with rfl | ha
     · exact .inr ⟨rfl, rfl, rfl⟩
     · exact .inl ha
@@ -316,10 +341,10 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (fun _ => Nat.le_refl _) fun _ _ => id
   | vouch v u k n B role founded own long _ since blocks acked =>
     exact Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => id) (fun _ => List.mem_cons_of_mem _)
-      (by simp) rfl fun _ => .inl
+      (by simp) rfl (fun _ => .inl) fun _ => .inl
   | snap v m role founded term n some known _ state =>
     exact Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => id) (fun _ => id) (Nat.le_refl _) rfl
-      fun _ => .inl
+      (fun _ => .inl) fun _ => .inl
   | install v m sent _ term =>
     refine Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (by simp [Replica.installs]) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _)
@@ -366,6 +391,6 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (by simp) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
   | ask v =>
     exact Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => id) (fun _ => id) (Nat.le_refl _) rfl
-      fun _ => .inl
+      (fun _ => .inl) fun _ => .inl
 
 end Raft
