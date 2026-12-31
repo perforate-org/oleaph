@@ -1332,3 +1332,64 @@ fn a_condition_that_binds_what_is_written_comes_to_bind_all() {
     let missing = holds.prove(Rows::Nodes(NodeLabel::new(0x8009)), &dear, Binds::All);
     assert!(matches!(missing, Err(Undeclared::Missing(_))));
 }
+
+/// `catalog` with the domain that `sql` declares, as `earlier` had what that names.
+fn confined(catalog: &Catalog, earlier: &Catalog, sql: &str) -> Catalog {
+    let (change, _) = defined(earlier, sql);
+    let TableChange::Confine(called, domain) = change else {
+        panic!("{sql} declares no domain");
+    };
+    catalog.confine(&called, &domain).unwrap()
+}
+
+#[test]
+fn a_column_goes_by_its_domain_wherever_it_moves_and_shows_none_of_it_unseen() {
+    let catalog = Catalog::default();
+    let sql = "CREATE DOMAIN size AS INTEGER DEFAULT 7 CHECK (VALUE > 0)";
+    let catalog = confined(&catalog, &catalog, sql);
+    let (catalog, rows) = done(&catalog, "CREATE TABLE pet (id INTEGER, long size)");
+    let column = catalog.table(rows).unwrap().columns().last().unwrap();
+
+    let rules = column.rules().unwrap();
+    let elsewhere = PropertyId::new(99);
+    let moved = column.moved(elsewhere, catalog.mark());
+    assert_ne!(rules, &rules.moved(elsewhere));
+    assert_eq!(moved.rules(), Some(&rules.moved(elsewhere)));
+
+    assert!(column.filling().is_some());
+    let unseen = column.unseen();
+    assert_eq!(unseen.domain(), column.domain());
+    assert!(unseen.filling().is_none(), "{unseen:?}");
+}
+
+#[test]
+fn a_domain_has_the_labels_that_its_type_has_by_now() {
+    let labelled = |labels: &[&str]| {
+        let labels: Vec<_> = labels.iter().map(ToString::to_string).collect();
+        Catalog::default().enumerate(&name("mood"), &labels)
+    };
+    let [earlier, now] = [labelled(&["ok"]), labelled(&["ok", "sad"])].map(Result::unwrap);
+    let sql = "CREATE DOMAIN calm AS mood";
+    let of = |catalog: &Catalog| {
+        let (_, domain) = catalog.domains().get(&name("calm")).unwrap();
+        domain.kind().clone()
+    };
+    let known = of(&confined(&now, &now, sql));
+    assert_ne!(of(&confined(&earlier, &earlier, sql)), known);
+    assert_eq!(of(&confined(&now, &earlier, sql)), known);
+}
+
+#[test]
+fn an_alteration_says_what_rows_come_to_have_if_not_the_same() {
+    let (catalog, _) = done(&Catalog::default(), PERSON);
+    let altered = |using: &str| {
+        let sql = format!("ALTER TABLE person ALTER COLUMN age TYPE INTEGER {using}");
+        let (change, _) = defined(&catalog, &sql);
+        let TableChange::Alter(_, alteration) = change else {
+            panic!("{sql} alters nothing");
+        };
+        alteration.is_worked()
+    };
+    assert!(altered("USING age + 1"));
+    assert!(!altered(""));
+}
