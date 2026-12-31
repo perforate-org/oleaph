@@ -16,6 +16,7 @@ use std::time::Duration;
 use futures_util::future::join_all;
 use oleaph_client::Client;
 use oleaph_join::resolve;
+use oleaph_logs::Place;
 use oleaph_meta::SpaceName;
 use oleaph_net::{Quic, Wall};
 use oleaph_otlp::Call;
@@ -26,9 +27,10 @@ use tokio::time::Instant;
 
 use self::following::{Following, Shelf, keep};
 use self::sending::{Batch, Trouble};
-use super::asking::{Asking, Silence, Untold};
-use super::logs::place;
+use super::asking::{Silence, Untold};
+use super::logs::now;
 use super::question::{Inquiry, News, Tailing};
+use super::whereabouts::Whereabouts;
 use crate::NodeError;
 use crate::args::keeping::forwarding::{Destination, Forwarding, Lasting, Outlet};
 use crate::args::looking::Source;
@@ -93,23 +95,31 @@ struct Cluster {
 }
 
 impl Cluster {
-    /// What each node logged after what `following` has.
-    async fn news(&self, following: &Following) -> Vec<(Shelf, Told)> {
+    /// Where the space logs, and did lately.
+    async fn whereabouts(&self) -> Whereabouts {
         // Nodes come and go. Those it knows are asked if none tells it more.
         let _learned = self.client.learn().await;
         let (space, name) = &self.space;
-        let asking = Asking::of(self.quic.clone(), &self.client, *space);
-        // The space may have moved since they were asked last.
-        let place = place(&self.client, *space);
-        let inquiry = |node| {
+        Whereabouts::find(&self.quic, &self.client, (*space, name), now()).await
+    }
+
+    /// What each node of `whereabouts` logged after what `following` has.
+    async fn news(&self, whereabouts: &Whereabouts, following: &Following) -> Vec<(Shelf, Told)> {
+        let inquiry = |node, place: &Place| {
             let positions = following.positions(&(node, place.clone()));
-            let of = (place.clone(), Some(name.clone()));
+            let of = (place.clone(), Some(self.space.1.clone()));
             Inquiry::Tail(Tailing::new(of, self.sources.clone(), positions))
         };
-        let told = asking.ask_each(inquiry).await.into_iter();
-        told.map(|(node, told)| ((node, place.clone()), told))
-            .collect()
+        whereabouts.ask(inquiry).await
     }
+}
+
+/// Where it is not known yet that there is nothing more.
+fn unread(told: &[(Shelf, Told)]) -> BTreeSet<&Place> {
+    let more = told
+        .iter()
+        .filter(|(_, told)| !told.as_ref().is_ok_and(Vec::is_empty));
+    more.map(|((_, place), _)| place).collect()
 }
 
 /// What a node told.
@@ -162,6 +172,8 @@ struct Forwarder {
     to: Destination,
     space: String,
     following: Following,
+    /// Where it asks for more, once it knows.
+    whereabouts: Option<Whereabouts>,
     /// Where it keeps how far it is.
     kept: (PathBuf, PathBuf),
     /// What was read, but not sent.
@@ -180,6 +192,7 @@ impl Forwarder {
         Ok(Self {
             following: Following::from(space.to_string(), &path)?,
             to,
+            whereabouts: None,
             space: space.to_string(),
             kept: (dir.to_owned(), path),
             waiting: Vec::new(),
@@ -245,8 +258,19 @@ impl Forwarder {
 
     /// Asks the nodes for what is new.
     async fn read(&mut self, from: &Cluster) -> Result<Read, NodeError> {
-        let told = from.news(&self.following).await;
-        let (read, amiss) = self.hear(told).ok_or_else(|| {
+        let known = self.whereabouts.take();
+        let known = known.filter(|known| !known.is_old(Instant::now()));
+        let mut whereabouts = match known {
+            Some(known) => known,
+            None => from.whereabouts().await,
+        };
+        let told = from.news(&whereabouts, &self.following).await;
+        // What a space left has nothing more once it was read: it is asked
+        // again when the space is looked for again, for calls that ran on.
+        whereabouts.only(&unread(&told));
+        let unknown = whereabouts.unknown().map(str::to_owned);
+        self.whereabouts = Some(whereabouts);
+        let (read, amiss) = self.hear(told, unknown).ok_or_else(|| {
             let (_, name) = &from.space;
             Unrecorded::Uncontrolled(name.clone())
         })?;
@@ -258,8 +282,12 @@ impl Forwarder {
 
     /// Takes in what each node told, `all` of it, and says what is amiss that
     /// was not before. If each says that this client does not control the
-    /// space, there is nothing.
-    fn hear(&mut self, all: Vec<(Shelf, Told)>) -> Option<(Read, Vec<String>)> {
+    /// space, there is nothing. What is `unknown` is amiss too.
+    fn hear(
+        &mut self,
+        all: Vec<(Shelf, Told)>,
+        unknown: Option<String>,
+    ) -> Option<(Read, Vec<String>)> {
         let (mut silence, mut news) = (Silence::default(), Vec::new());
         for (there, told) in all {
             match told {
@@ -270,7 +298,7 @@ impl Forwarder {
         if news.is_empty() && silence.is_barred() {
             return None;
         }
-        let amiss: BTreeSet<String> = silence.lines().collect();
+        let amiss: BTreeSet<String> = silence.lines().chain(unknown).collect();
         let mut lines: Vec<String> = amiss.difference(&self.amiss).cloned().collect();
         self.amiss = amiss;
         news.retain(|(_, told)| !told.is_empty());
@@ -340,10 +368,12 @@ mod tests {
     use std::path::Path;
     use std::time::Duration;
 
+    use oleaph_consensus::NodeId;
+    use oleaph_logs::Place;
     use tokio::time::Instant;
 
     use super::following::tests::{news, shelf};
-    use super::{Ended, Forwarder, MUCH, Read, Untold};
+    use super::{Ended, Forwarder, MUCH, Read, Untold, unread};
     use crate::args::keeping::forwarding::tests::opened;
 
     /// What sends logs to `address`, and keeps what it knows in `dir`.
@@ -384,30 +414,51 @@ mod tests {
         let said = || vec!["n1 did not answer: timed out".to_owned()];
         let none = Some((Read::None, Vec::new()));
         assert_eq!(
-            forwarder.hear(vec![(one(), barred()), (two(), barred())]),
+            forwarder.hear(vec![(one(), barred()), (two(), barred())], None),
             None
         );
         assert_eq!(
-            forwarder.hear(vec![(one(), silent())]),
+            forwarder.hear(vec![(one(), silent())], None),
             Some((Read::None, said()))
         );
-        assert_eq!(forwarder.hear(vec![(one(), silent())]), none);
-        assert_eq!(forwarder.hear(vec![(one(), Ok(Vec::new()))]), none);
+        assert_eq!(forwarder.hear(vec![(one(), silent())], None), none);
+        assert_eq!(forwarder.hear(vec![(one(), Ok(Vec::new()))], None), none);
         assert!(forwarder.since.is_none(), "there was nothing");
         // One that knows better is enough.
         let new = Ok(news("shop", &[1, 2], (1, 0)));
         let some = |line: &str| Some((Read::Some, vec![line.to_owned()]));
         assert_eq!(
-            forwarder.hear(vec![(one(), barred()), (two(), new)]),
+            forwarder.hear(vec![(one(), barred()), (two(), new)], None),
             some("n1 tells this client nothing of the space")
         );
         assert_eq!(forwarder.waiting.len(), 2);
         assert!(forwarder.since.is_some());
         let lost = Ok(news("shop", &[], (2, 3)));
         assert_eq!(
-            forwarder.hear(vec![(one(), lost)]),
+            forwarder.hear(vec![(one(), lost)], None),
             some("n1 kept no logs of 3 calls")
         );
+        let gone = || Some("where games was is not known".to_owned());
+        assert_eq!(
+            forwarder.hear(Vec::new(), gone()),
+            Some((Read::None, gone().into_iter().collect()))
+        );
+        assert_eq!(forwarder.hear(Vec::new(), gone()), none);
+    }
+
+    #[test]
+    fn a_place_is_read_once_each_node_there_tells_nothing_new() {
+        let there = |space| Place::Space(space);
+        let at = |space, node| (NodeId::new(node), there(space));
+        let new = Ok(news("shop", &[1], (1, 0)));
+        let silent = Err(Untold::Silent("timed out".to_owned()));
+        let told = [
+            (at(1, 1), Ok(Vec::new())),
+            (at(2, 1), Ok(Vec::new())),
+            (at(2, 2), new),
+            (at(3, 1), silent),
+        ];
+        assert_eq!(unread(&told), [&there(2), &there(3)].into());
     }
 
     //= docs/apps.md#send-the-logs-elsewhere
@@ -419,7 +470,7 @@ mod tests {
         let later = |seconds| began + Duration::from_secs(seconds);
         let hears = |forwarder: &mut Forwarder, millis: &[u64]| {
             let new = Ok(news("shop", millis, (1, 0)));
-            assert!(forwarder.hear(vec![(shelf(1), new)]).is_some());
+            assert!(forwarder.hear(vec![(shelf(1), new)], None).is_some());
         };
         let mut service = forwarder(dir.path(), "otlp+http://host/v1/logs");
         assert!(!service.is_due(later(999)), "there is nothing");

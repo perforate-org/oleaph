@@ -661,6 +661,7 @@ below are covered so far.
 | A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
 | When the space moves, what its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows that too. | Test: [`the_owner_reads_what_an_app_logged_before_its_space_moved`](../crates/node/tests/console/tenants.rs) |
 | sends the logs of such a space on too. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
+| It goes on when the space moves, and sends what was logged before that and not sent by then. | Test: [`what_an_app_logged_is_sent_on_when_its_space_moves`](../crates/node/tests/console/tenants.rs) |
 | [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
 | The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |

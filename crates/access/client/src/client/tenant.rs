@@ -1181,7 +1181,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     /// The shards that the space named `name`, which shares one, left within a
     /// week before `second`, and who keeps each, of those that the directory
     /// still tells where they stand. None, unless whoever asks may read the
-    /// space.
+    /// space. From now on this client routes the space to where it is.
     ///
     /// # Errors
     ///
@@ -1194,6 +1194,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let directory = self.client.directory().ok_or(Unopened::Unanchored)?;
         let (tenant, listed) = self.placed(name).await?;
         let record = self.resides(listed.shard(), tenant, None).await?;
+        let home = Home::new(tenant, listed.shard());
+        let _routed = self.client.house(listed.name(), home);
         let tenancy = record.as_ref().and_then(Residence::whose);
         let trace = tenancy.map(|tenancy| tenancy.trace().lately(second));
         let at = self.client.begun(directory, None).await?;

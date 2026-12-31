@@ -139,6 +139,10 @@ quote = "sends the logs of such a space on too."
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "It goes on when the space moves, and sends what was logged before that and not sent by then."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "[Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces."
 
 [[spec]]
