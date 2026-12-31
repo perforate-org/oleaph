@@ -235,11 +235,12 @@ impl Stamp {
     }
 }
 
-/// The moments a transaction across shards may commit at: past the one each
-/// of its parts was prepared at, so that no shard answered a read as of the
-/// commit before (`specs/snapshot/snapshot.qnt`), and before any value it
-/// read alive expires, so that whoever finds the value gone comes after it
-/// (`specs/txn/txn.qnt`, `expiry`).
+/// The moments a transaction across shards may commit at.
+///
+/// They are past the one each of its parts was prepared at, so that no shard
+/// answered a read as of the commit before (`specs/snapshot/snapshot.qnt`),
+/// and before any value it read alive expires, so that whoever finds the
+/// value gone comes after it (`specs/txn/txn.qnt`, `expiry`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Moments {
     first: Deadline,

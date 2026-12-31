@@ -299,11 +299,11 @@ d8495d17dde4ebca crates/host/edge/src/tests/clients.rs a_request_is_told_alike_i
 b783a63c6174adcd crates/host/edge/src/tests/clients.rs a_request_that_a_proxy_passes_on_is_of_whom_it_says
 8db1ef678945ad56 crates/host/edge/src/tests/clients.rs each_request_goes_on_record_and_says_whom_it_comes_from
 162198e28da65166 crates/host/edge/src/tests/clients.rs whoever_comes_without_tls_is_sent_to_the_edge
-3958c941607ca1c7 crates/host/telemetry/otlp/src/record.rs a_line_and_what_its_call_came_to_are_records_of_the_app
 ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_app_of_its_own_and_removes_it
 bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_file_that_is_not_what_it_says
 617cdd42d46046fa crates/host/shares/src/lib.rs one_may_hold_as_much_as_it_leaves
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
+3958c941607ca1c7 crates/host/telemetry/otlp/src/record.rs a_line_and_what_its_call_came_to_are_records_of_the_app
 4dd0b666c6d8bffb crates/host/turns/src/line/tests.rs a_crowd_at_one_does_not_keep_another_waiting
 70ffda270806edff crates/host/turns/src/line/tests.rs a_crowd_from_one_place_does_not_keep_those_from_others_waiting
 5fd79068de342798 crates/host/turns/src/line/tests.rs turns_are_shared_by_how_long_they_took
@@ -602,7 +602,7 @@ d10a2fc4473a08ef crates/replication/bft/src/replica/rules/apps/versions/rollouts
 5286a7d362574b27 crates/replication/bft/src/replica/rules/calls/tests.rs a_call_is_whose_signed_request_it_carries_whoever_hands_it_over
 37cd3a251c6f4847 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_call_burn_more_than_a_height
 764ad144e42733d9 crates/replication/bft/src/replica/rules/calls/tests.rs a_controller_lets_no_request_be_larger_than_an_order_holds
-ff0f1c3e83bf3346 crates/replication/bft/src/replica/rules/calls/tests.rs a_daemon_calls_once_where_its_principal_is_let_in
+297f3fc7a302565f crates/replication/bft/src/replica/rules/calls/tests.rs a_daemon_calls_once_where_its_principal_is_let_in
 4b399bcd12da1b0f crates/replication/bft/src/replica/rules/calls/tests.rs a_height_runs_calls_until_they_burned_its_fuel
 f0212b4da01b73b8 crates/replication/bft/src/replica/rules/calls/tests.rs no_one_else_calls_as_a_daemon
 5803456ff32a998b crates/replication/bft/src/replica/rules/shared.rs a_guest_reads_the_spaces_it_writes_to_alone
@@ -700,7 +700,7 @@ de94477dc2deab7f crates/storage/src/command/kept/running/tests/rewriting.rs a_ch
 b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_appears_in_a_range_it_scanned
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
 5c61044e826c5ad1 crates/storage/tests/logged.rs a_request_leaves_its_path_without_its_query
-aedf2690b4a2234b crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
+6f003e9215d197a2 crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
 dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete
 b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
