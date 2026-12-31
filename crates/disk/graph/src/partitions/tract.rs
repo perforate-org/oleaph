@@ -12,6 +12,7 @@ pub(crate) mod afresh;
 pub(in crate::partitions) mod contents;
 mod dense;
 pub(in crate::partitions) mod edges;
+mod ghosts;
 mod named;
 pub(crate) mod names;
 mod own;
@@ -23,7 +24,7 @@ use crate::intent::{Act, EdgeIntent};
 #[cfg(feature = "replica")]
 use crate::partitions::memory::{SharedMemory, Swap};
 use crate::partitions::removal::Lost;
-use crate::partitions::sheet::{Layer, Layers};
+use crate::partitions::sheet::{Checking, Layer, Layers};
 use crate::partitions::tract::afresh::{Afresh, Writing};
 use crate::partitions::tract::contents::Own;
 use crate::partitions::tract::named::Named;
@@ -102,14 +103,25 @@ impl<M: Memory> TractGraph<M> {
         Ok(Self { now, afresh: None })
     }
 
-    /// `tract`, from the memories it was kept as, each checked whole.
+    /// `tract`, from the memories it was kept as, each checked as `checking`
+    /// says.
     ///
     /// # Errors
     ///
     /// Why one does not open, and [`OpenError::Corrupt`] when they are not
     /// those of one tract.
-    pub(super) fn open(tract: Tract, mut layers: Layers<M>) -> Result<Self, OpenError> {
-        let graph = |memory: Option<M>| Graph::open_checked(memory.ok_or(OpenError::Corrupt)?);
+    pub(super) fn open(
+        tract: Tract,
+        mut layers: Layers<M>,
+        checking: Checking,
+    ) -> Result<Self, OpenError> {
+        let graph = |memory: Option<M>| {
+            let memory = memory.ok_or(OpenError::Corrupt)?;
+            match checking {
+                Checking::Whole => Graph::open_checked(memory),
+                Checking::Header => Graph::open(memory),
+            }
+        };
         let corrupt = |_: Error| OpenError::Corrupt;
         let own = Self::new(tract, graph(layers.take(Layer::Own))?).map_err(corrupt)?;
         let (whole, reached) = (layers.take(Layer::Whole), layers.take(Layer::Reached));
