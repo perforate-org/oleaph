@@ -694,7 +694,14 @@ async fn stream(
             logged(logging, question, |_| Asker::Node).await
         }
         (Some((Channel::Logs, question)), Caller::Client | Caller::Member(_)) => {
-            let client = |word: &[u8]| Asker::Client(Arc::clone(&key), spoken_for(word, &key));
+            let client = |word: &[u8]| {
+                #[cfg(feature = "bft")]
+                let chain = spoken_for(word, &key);
+                // Without it, no one speaks for another.
+                #[cfg(not(feature = "bft"))]
+                let (_word, chain) = (word, None);
+                Asker::Client(Arc::clone(&key), chain)
+            };
             logged(serving.logging.get().cloned(), question, client).await
         }
         (Some((Channel::Meta, call)), Caller::Client | Caller::Member(_)) => {
@@ -832,13 +839,6 @@ async fn steered(bytes: &[u8], serving: &Serving) -> Vec<u8> {
         Err(error) => Steered::Failed(format!("the steer does not decode: {error}")),
     };
     steered.encode().unwrap_or_default()
-}
-
-/// The chain that `word`, an introduction of the holder of `key`, shows, if it
-/// is one: none without `bft`, where no one speaks for another.
-#[cfg(not(feature = "bft"))]
-const fn spoken_for(_word: &[u8], _key: &VerifyingKey) -> Option<Box<oleaph_crypto::Chain>> {
-    None
 }
 
 /// Answers the client request `bytes` from this node's replicas, and
