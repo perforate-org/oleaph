@@ -8,7 +8,7 @@ use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Outcome, Version};
 use parking_lot::Mutex;
 
-use super::agree::{self, Asks};
+use super::agree::{self, Asks, Chance};
 use super::anchor::Anchor;
 use super::tenant::{Home, Lodges, Lodging, Sight};
 use crate::remote::{Call, Findings, Live, Reply, Request, Sight as Seen, Told, What};
@@ -51,14 +51,6 @@ pub(super) trait Seats: Asks + Lodges + Sync {
     /// The shard `own` as a space is routed by it that shares its shard, and
     /// where that is; `None` when it is no such shard.
     fn lodged(&self, own: ShardId) -> Option<(Shard, Home, Sight)>;
-}
-
-/// Which chance a read of a committee has: the first, or, once another
-/// committee took over, the last.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chance {
-    First,
-    Last,
 }
 
 /// What `read` makes of the members that keep `shard`, as `client` knows it, for
