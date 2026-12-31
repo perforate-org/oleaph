@@ -290,9 +290,6 @@ fn drive<T: Send + 'static>(
         match running.as_mut().poll(&mut context) {
             Poll::Ready(Ok(Ok(reply))) => return Ran::Replied(reply),
             Poll::Ready(Ok(Err(reason))) => return Ran::Failed(reason),
-            Poll::Ready(Err(error)) if error.is::<web::Waited>() => {
-                return Ran::Refused(Refused::Waited);
-            }
             Poll::Ready(Err(error)) => return Ran::Trapped(error),
             Poll::Pending => {}
         }
@@ -458,9 +455,6 @@ enum Refused {
     /// The call's argument is no HTTP request, or one the handler cannot
     /// be given.
     Unasked,
-    /// The handler waited on the clock, which stands still while a call
-    /// runs.
-    Waited,
     /// The handler ended without a response, or with one it could not
     /// finish.
     Unanswered,
@@ -485,7 +479,6 @@ impl Refused {
             Self::NoProcedures => "ERR the component exports no procedures",
             Self::NoHandler => "ERR the component exports no HTTP handler",
             Self::Unasked => "ERR the call holds no HTTP request the handler can take",
-            Self::Waited => "ERR the handler waited on the clock, which stands still in a call",
             Self::Unanswered => "ERR the handler gave no whole response",
             Self::TooLarge => "ERR the handler's response is too large",
             Self::Within => "ERR too many results are worked out within each other",
@@ -522,6 +515,9 @@ fn trapped(error: &wasmtime::Error) -> String {
         Some(_) if is_too_deep(error) => "ERR the procedure called too deep".to_owned(),
         Some(Trap::OutOfFuel) => "ERR the procedure ran out of fuel".to_owned(),
         Some(trap) => format!("ERR the procedure trapped: {trap}"),
+        None if error.is::<web::Waited>() => {
+            "ERR the handler waited on the clock, which stands still in a call".to_owned()
+        }
         None => "ERR the procedure could not be instantiated".to_owned(),
     }
 }

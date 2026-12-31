@@ -370,9 +370,6 @@ pub(crate) fn serve(
     loop {
         if !ended {
             match handling.as_mut().poll(&mut context) {
-                Poll::Ready(Err(error)) if error.is::<Waited>() => {
-                    return Err(Ran::Refused(Refused::Waited));
-                }
                 Poll::Ready(Err(error)) => return Err(Ran::Trapped(error)),
                 Poll::Ready(Ok(())) => ended = true,
                 Poll::Pending => {}
@@ -468,4 +465,33 @@ async fn read(set: &Set, bodies: Bodies) -> Result<Response, Ran> {
         .map(|(name, value)| (name.as_str().into(), value.as_bytes().to_vec()))
         .collect();
     Ok(Response::new(parts.status.as_u16(), headers, read))
+}
+
+#[cfg(test)]
+mod tests {
+    use rand::rngs::StdRng;
+    use rand::{SeedableRng as _, TryRng};
+
+    use super::Drawn;
+    use crate::host::standing::{Own, Standing, Stands};
+
+    #[test]
+    fn what_is_drawn_is_noted_and_as_its_source_gives_it() {
+        /// What `draw` gives of a source, and how what asked for it stands.
+        fn drawn<T: PartialEq + std::fmt::Debug>(
+            draw: impl Fn(&mut dyn TryRng<Error = std::convert::Infallible>) -> T,
+        ) {
+            let source = || StdRng::from_seed([7; 32]);
+            let standing = Standing::default();
+            let mut noted = Drawn(source(), standing.clone());
+            assert_eq!(draw(&mut noted), draw(&mut source()));
+            assert_eq!(standing.now(), Stands::Asked(Own::Chance));
+        }
+        drawn(|from| from.try_next_u32());
+        drawn(|from| from.try_next_u64());
+        drawn(|from| {
+            let mut bytes = [0; 9];
+            from.try_fill_bytes(&mut bytes).map(|()| bytes)
+        });
+    }
 }

@@ -6,8 +6,8 @@ use wasmtime::{Engine, Store};
 use super::Procedural;
 use crate::host::results::{Answered, App, Work, Working};
 use crate::host::{Host, Hosting, ProceduresPre};
-use crate::web::{Visitor, Waited};
-use crate::{Refused, own, trapped};
+use crate::web::Visitor;
+use crate::{own, trapped};
 
 impl App<Host> for Procedural {
     fn work<'a>(
@@ -46,7 +46,6 @@ async fn run<T: Hosting>(
     };
     let answered = match running.await {
         Ok(answered) => answered,
-        Err(error) if error.is::<Waited>() => Err(Refused::Waited.says().into()),
         Err(error) => Err(trapped(&error).into_bytes()),
     };
     let burned = fuel.saturating_sub(store.get_fuel()?);
