@@ -96,7 +96,7 @@ In a `bft` space the charter says which callers are taken, not the last two opti
 
 | Option | What it does |
 | --- | --- |
-| `--split-above <bytes>` | the size at which a shard splits (128 MiB) |
+| `--split-above <bytes>` | the size at which a shard splits (512 MiB) |
 | `--split-above-in-pages <bytes>` | the same for a shard with keys that were [moved to pages](#move-keys) (8 GiB) |
 | `--split-busier <writes>,<reads>` | the requests a second above which a shard splits (5000 and 20000) |
 | `--lost-after <seconds>` | how long a node may be silent before [others take its replicas over](cluster.md#where-replicas-are) (1800) |
