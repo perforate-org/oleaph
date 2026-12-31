@@ -1,14 +1,16 @@
 //! The log: opening with replay and tail repair, appending, purging.
 
 use std::collections::VecDeque;
-use std::fs;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
 use crate::bytes::len_u64;
 use crate::error::{Corruption, Error, InvalidFrame, Result};
-use crate::frame::{self, Decoded, Payload};
+use crate::frame::{self, Decoded, Payload, Salt, SyncMark};
 use crate::lsn::{Lsn, LsnRange};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
@@ -35,6 +37,24 @@ pub struct Options {
     /// blocks a file has is cheaper than one that grows the file. Each
     /// spare takes the disk space of a segment.
     pub spares: usize,
+    /// What [`Wal::open`] does about damage that a crash cannot explain.
+    pub on_damage: OnDamage,
+}
+
+/// What [`Wal::open`] does about damage that a crash cannot explain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OnDamage {
+    /// It fails with [`Error::Corrupt`], and changes nothing.
+    Refuse,
+    /// It opens the log as it is before the damage, says so in
+    /// [`RecoveryReport::damage`], and keeps the damaged segment and those
+    /// after it as `<first lsn as 20 digits>.damaged`, which nothing reads
+    /// again. It refuses a log that lost nothing, but was written with
+    /// another key, setting or build ([`Corruption::is_loss`]). For a caller
+    /// that can get the records lost elsewhere, and
+    /// noted durably that it has to before it opened the log so.
+    SetAside,
 }
 
 impl Default for Options {
@@ -44,6 +64,7 @@ impl Default for Options {
             segment_size: 64 * 1024 * 1024,
             integrity: Integrity::Checksum,
             spares: 1,
+            on_damage: OnDamage::Refuse,
         }
     }
 }
@@ -69,6 +90,28 @@ pub struct RecoveryReport {
     pub replayed: u64,
     /// The damaged tail that was cut off, if there was one.
     pub truncated_tail: Option<TruncatedTail>,
+    /// The damage it opened the log before, if [`OnDamage::SetAside`] let
+    /// it: every record from there on is lost.
+    pub damage: Option<Damage>,
+}
+
+/// Damage that a crash cannot explain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Damage {
+    /// The segment.
+    pub segment: PathBuf,
+    /// Where in it the damage was found.
+    pub offset: u64,
+    /// What is wrong.
+    pub reason: Corruption,
+}
+
+impl fmt::Display for Damage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (segment, offset) = (self.segment.display(), self.offset);
+        write!(f, "{segment} is corrupt at byte {offset}: {}", self.reason)
+    }
 }
 
 /// A damaged tail that [`Wal::open`] cut off the newest segment.
@@ -419,12 +462,7 @@ struct Spares {
 impl Spares {
     /// Starts the segment for `first` in `dir`: written over the newest
     /// spare, or made anew when there is none.
-    fn start(
-        &mut self,
-        dir: &Path,
-        first: Lsn,
-        format: Format,
-    ) -> std::io::Result<(Segment, Appender)> {
+    fn start(&mut self, dir: &Path, first: Lsn, format: Format) -> io::Result<(Segment, Appender)> {
         self.kept.pop().map_or_else(
             || Segment::create(dir, first, format),
             |spare| Segment::recycle(dir, spare, first, format),
@@ -450,6 +488,11 @@ pub struct Wal {
     chain: Chain,
     buffer: Vec<u8>,
     health: Health,
+    /// The disk holds every record before this one.
+    synced: Lsn,
+    /// The active segment says so of every record before this one: with a
+    /// [`SyncMark`], or for it starts there.
+    told: Lsn,
     /// How long each `fdatasync` took.
     syncs: Arc<Histogram>,
 }
@@ -468,10 +511,32 @@ struct Scan {
     next: Lsn,
     /// Bytes up to the end of the last valid record.
     valid_len: usize,
+    /// Bytes up to the last sync mark that every record before it is synced.
+    synced_len: usize,
+    /// What the segment's sync marks are salted with.
+    salt: Salt,
     /// Where some of the records are.
     marks: Marks,
     replayed: u64,
     damage: Option<TailDamage>,
+    /// Damage a crash cannot explain, and where.
+    fault: Option<(u64, Corruption)>,
+}
+
+impl Scan {
+    /// Nothing read yet of a segment that goes on at `next`.
+    fn at(next: Lsn) -> Self {
+        Self {
+            next,
+            valid_len: 0,
+            synced_len: 0,
+            salt: Salt::default(),
+            marks: Marks::default(),
+            replayed: 0,
+            damage: None,
+            fault: None,
+        }
+    }
 }
 
 /// The records of a batch read so far, before the signed record that
@@ -483,6 +548,9 @@ struct Batch<'a> {
     next: Lsn,
     /// Bytes up to the end of the last record read.
     len: usize,
+    /// Bytes up to the last sync mark that the disk held every record
+    /// before it.
+    synced_len: usize,
 }
 
 /// What reading on from a batch found.
@@ -510,6 +578,13 @@ fn replay_all(
 }
 
 impl<'a> Batch<'a> {
+    /// Notes that it read up to the end of `mark`.
+    fn synced(&mut self, mark: SyncMark) {
+        if mark.before() == self.next {
+            self.synced_len = self.len;
+        }
+    }
+
     /// Adds the record `lsn`; returns the whole batch once a signed record
     /// closes it.
     fn add(&mut self, lsn: Lsn, opened: Opened<'a>) -> Option<Vec<(Lsn, &'a [u8])>> {
@@ -529,9 +604,32 @@ impl<'a> Batch<'a> {
 /// One segment's bytes and where it sits, while it is read.
 struct Reading<'a> {
     segment: &'a Segment,
+    /// What its file holds, as far as the disk gives it back.
     data: &'a [u8],
+    readable: Readable,
     place: Place,
     after: Lsn,
+}
+
+/// How much of a file the disk gave back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Readable {
+    Whole,
+    /// Up to a part it holds no more.
+    Part,
+}
+
+/// Reads all that `file` gives back.
+fn read_through(mut file: impl Read) -> io::Result<(Vec<u8>, Readable)> {
+    // What the system calls EIO, or Windows a CRC error: the disk lost
+    // what it held there.
+    const LOST: i32 = if cfg!(windows) { 23 } else { 5 };
+    let mut data = Vec::new();
+    match file.read_to_end(&mut data) {
+        Ok(_) => Ok((data, Readable::Whole)),
+        Err(error) if error.raw_os_error() == Some(LOST) => Ok((data, Readable::Part)),
+        Err(error) => Err(error),
+    }
 }
 
 impl Wal {
@@ -539,12 +637,14 @@ impl Wal {
     /// every record and passes those that `start` asks for to `replay`, in
     /// order.
     ///
-    /// A damaged tail is cut off and returned in the report.
+    /// A damaged tail is cut off and returned in the report. Damage to
+    /// records that were synced is no tail, be it in the newest segment.
     ///
     /// # Errors
     ///
     /// [`Error::Corrupt`] for damage that a crash cannot explain, including
-    /// a signed record that does not check out, [`Error::Gap`] or
+    /// a signed record that does not check out, unless
+    /// [`OnDamage::SetAside`] says otherwise, [`Error::Gap`] or
     /// [`Error::Behind`] when the log does not continue right after
     /// [`Start::After`], [`Error::Replay`] when `replay` fails, and
     /// [`Error::Io`].
@@ -580,8 +680,15 @@ impl Wal {
         let Recovered {
             next,
             mut active_len,
+            unsure,
             report,
-        } = recover(&mut segments, &mut check, after, &mut replay)?;
+        } = recover(
+            (&dir, options.on_damage),
+            &mut segments,
+            &mut check,
+            after,
+            &mut replay,
+        )?;
         if next <= after {
             return Err(Error::Behind { after, end: next });
         }
@@ -600,7 +707,16 @@ impl Wal {
                 drop(segments.pop());
                 None
             }
-            Some(segment) => Some(segment.reopen(active_len)?),
+            Some(segment) => {
+                let file = segment.reopen(active_len)?;
+                // A process that died may have left records it had not
+                // synced, which the caller now takes for durable. If a sync
+                // of them failed, the system may read them back from memory
+                // and sync them no more, unless they are written again.
+                file.write_again(&unsure)?;
+                file.sync_data()?;
+                Some(file)
+            }
             None => None,
         };
         let active = if let Some(file) = reopened {
@@ -614,6 +730,7 @@ impl Wal {
             active_len = len_u64(format.header_len());
             file
         };
+        let told = segments.last().map_or(next, Segment::first);
         let wal = Self {
             dir,
             segment_size: options.segment_size,
@@ -626,6 +743,8 @@ impl Wal {
             chain,
             buffer: Vec::new(),
             health: Health::Ready,
+            synced: next,
+            told,
             syncs: Arc::default(),
         };
         Ok((wal, report))
@@ -666,10 +785,22 @@ impl Wal {
         if matches!(self.health, Health::Poisoned) {
             return Err(Error::Poisoned);
         }
+        let mut payloads = payloads.into_iter().peekable();
+        if payloads.peek().is_none() {
+            return Ok(None);
+        }
+        if self.active_len >= self.segment_size {
+            let rolled = self.roll();
+            self.wrote(rolled)?;
+        }
         self.buffer.clear();
+        let mark = self.unsaid();
+        if let Some(mark) = mark {
+            self.buffer.extend_from_slice(&mark.encode(self.salt()));
+        }
+        let at = self.active_len.saturating_add(len_u64(self.buffer.len()));
         let mut chain = self.chain.clone();
         let mut end = self.next;
-        let mut payloads = payloads.into_iter().peekable();
         while let Some(payload) = payloads.next() {
             let place = if payloads.peek().is_some() {
                 InBatch::Inside
@@ -683,15 +814,10 @@ impl Wal {
         let Some(range) = LsnRange::until(self.next, end) else {
             return Ok(None);
         };
-        let written = self.write_buffer();
-        if written.is_err() {
-            self.health = Health::Poisoned;
-        }
-        written?;
+        self.write_buffer(mark)?;
         if let Some(active) = self.segments.last_mut() {
-            active.mark(self.next, self.active_len);
+            active.mark(self.next, at);
         }
-        self.active_len = self.active_len.saturating_add(len_u64(self.buffer.len()));
         self.next = end;
         self.chain = chain;
         Ok(Some(range))
@@ -831,10 +957,7 @@ impl Wal {
         }
         self.chain = chain;
         let rolled = self.roll();
-        if rolled.is_err() {
-            self.health = Health::Poisoned;
-        }
-        Ok(rolled?)
+        self.wrote(rolled)
     }
 
     /// The directory of the log.
@@ -849,17 +972,43 @@ impl Wal {
         Arc::clone(&self.syncs)
     }
 
-    fn write_buffer(&mut self) -> std::io::Result<()> {
-        if self.active_len >= self.segment_size {
-            self.roll()?;
+    /// Writes the buffer, which `mark` starts if the segment is to say
+    /// what is synced.
+    fn write_buffer(&mut self, mark: Option<SyncMark>) -> Result<()> {
+        let written = self.active.write_marked(&mut self.buffer, &frame::END);
+        self.wrote(written)?;
+        self.active_len = self.active_len.saturating_add(len_u64(self.buffer.len()));
+        if let Some(mark) = mark {
+            self.told = mark.before();
         }
-        self.active.write_marked(&mut self.buffer, &frame::END)
+        Ok(())
+    }
+
+    /// Takes no more writes if `written` failed.
+    fn wrote(&mut self, written: io::Result<()>) -> Result<()> {
+        if written.is_err() {
+            self.health = Health::Poisoned;
+        }
+        Ok(written?)
+    }
+
+    /// The mark the active segment lacks, if it holds synced records it
+    /// says nothing of.
+    fn unsaid(&self) -> Option<SyncMark> {
+        (self.synced > self.told).then_some(SyncMark::new(self.synced))
+    }
+
+    /// What the active segment's sync marks are salted with.
+    fn salt(&self) -> Salt {
+        self.segments
+            .last()
+            .map_or_else(Salt::default, Segment::salt)
     }
 
     /// Goes on in a new segment, in the chain's format, written over a
     /// spare when there is one. One that holds no record yet is written
     /// over instead, since the new one takes its name.
-    fn roll(&mut self) -> std::io::Result<()> {
+    fn roll(&mut self) -> io::Result<()> {
         let empty = match self.segments.pop() {
             Some(active) if active.first() == self.next => active.spare()?,
             kept => {
@@ -879,6 +1028,8 @@ impl Wal {
         self.segments.push(segment);
         self.active = file;
         self.active_len = len_u64(format.header_len());
+        self.synced = self.next;
+        self.told = self.next;
         Ok(())
     }
 
@@ -895,10 +1046,31 @@ impl Wal {
         let started = Instant::now();
         let synced = self.active.sync_data();
         self.syncs.record(started.elapsed());
-        if synced.is_err() {
-            self.health = Health::Poisoned;
+        self.wrote(synced)?;
+        self.synced = self.next;
+        Ok(())
+    }
+
+    /// Notes in the log that the disk holds what was synced last, unless it
+    /// says so already, for [`Wal::open`] to tell damage to those records
+    /// from a torn write. The next batch notes it by itself: this is for a
+    /// log that has nothing else to do. The note need not be durable, and
+    /// is not synced.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`] when the write fails, after which every call returns
+    /// [`Error::Poisoned`].
+    pub fn settle(&mut self) -> Result<()> {
+        if matches!(self.health, Health::Poisoned) {
+            return Err(Error::Poisoned);
         }
-        Ok(synced?)
+        let Some(mark) = self.unsaid() else {
+            return Ok(());
+        };
+        self.buffer.clear();
+        self.buffer.extend_from_slice(&mark.encode(self.salt()));
+        self.write_buffer(Some(mark))
     }
 }
 
@@ -908,13 +1080,17 @@ struct Recovered {
     next: Lsn,
     /// Bytes up to the end of the last valid record in the newest segment.
     active_len: u64,
+    /// The end of the newest segment, valid, that no mark says was synced.
+    unsure: Vec<u8>,
     report: RecoveryReport,
 }
 
-/// Reads `segments` in order, checking that each one continues the one
-/// before it, and replays the records after `after`.
+/// Reads `segments`, which lie in `dir`, in order, checking that each one
+/// continues the one before it, and replays the records after `after`. At
+/// damage it does as `on_damage` says.
 fn recover<F, E>(
-    segments: &mut [Segment],
+    (dir, on_damage): (&Path, OnDamage),
+    segments: &mut Vec<Segment>,
     check: &mut Check,
     after: Lsn,
     replay: &mut F,
@@ -926,12 +1102,15 @@ where
     let mut recovered = Recovered {
         next: after.next(),
         active_len: 0,
+        unsure: Vec::new(),
         report: RecoveryReport {
             replayed: 0,
             truncated_tail: None,
+            damage: None,
         },
     };
     let count = segments.len();
+    let mut damaged = None;
     for (index, segment) in segments.iter_mut().enumerate() {
         let next = recovered.next;
         if index == 0 && segment.first() > next {
@@ -940,28 +1119,24 @@ where
                 first: segment.first(),
             });
         }
-        if index > 0 && segment.first() != next {
-            return Err(segment.corrupt(
-                0,
-                Corruption::LsnMismatch {
-                    expected: next,
-                    found: segment.first(),
-                },
-            ));
-        }
         let place = if index.saturating_add(1) == count {
             Place::Newest
         } else {
             Place::Older
         };
-        let data = fs::read(segment.path())?;
+        let (data, readable) = read_through(File::open(segment.path())?)?;
         let reading = Reading {
             segment,
             data: &data,
+            readable,
             place,
             after,
         };
-        let scan = reading.scan(check, replay)?;
+        let scan = if index > 0 && segment.first() != next {
+            reading.missing(next)
+        } else {
+            reading.scan(check, replay)?
+        };
         let report = &mut recovered.report;
         report.replayed = report.replayed.saturating_add(scan.replayed);
         report.truncated_tail = scan.damage.map(|damage| TruncatedTail {
@@ -971,28 +1146,98 @@ where
             damage,
         });
         recovered.next = scan.next;
+        segment.index(scan.salt, scan.marks);
+        if let Some((offset, reason)) = scan.fault {
+            if on_damage == OnDamage::Refuse || !reason.is_loss() {
+                return Err(segment.corrupt(offset, reason));
+            }
+            report.damage = Some(Damage {
+                segment: segment.path().to_path_buf(),
+                offset,
+                reason,
+            });
+            let valid = data.get(..scan.valid_len).unwrap_or_default();
+            damaged = Some((index, valid.to_vec()));
+            break;
+        }
         recovered.active_len = len_u64(scan.valid_len);
-        segment.index(scan.marks);
+        recovered.unsure.clear();
+        let unsure = data.get(scan.synced_len..scan.valid_len);
+        if place == Place::Newest {
+            recovered
+                .unsure
+                .extend_from_slice(unsure.unwrap_or_default());
+        }
+    }
+    if let Some((index, valid)) = damaged {
+        let aside = segments.split_off(index);
+        // The newest first: a crash meanwhile leaves no gap.
+        for segment in aside.iter().rev() {
+            segment.set_aside()?;
+        }
+        sync_dir(dir)?;
+        if let (Some(segment), false) = (aside.into_iter().next(), valid.is_empty()) {
+            segment.restore(dir, &valid)?;
+            recovered.active_len = len_u64(valid.len());
+            segments.push(segment);
+        }
     }
     Ok(recovered)
 }
 
 impl Reading<'_> {
+    /// What a segment that does not go on at `next`, where the one before
+    /// it ends, holds of the log: nothing.
+    fn missing(&self, next: Lsn) -> Scan {
+        let found = self.segment.first();
+        let gap = Corruption::LsnMismatch {
+            expected: next,
+            found,
+        };
+        Scan {
+            fault: Some((0, gap)),
+            ..Scan::at(next)
+        }
+    }
+
     /// Reads the frames of the segment, checking each one and replaying
-    /// those after `after`.
-    fn scan<F, E>(self, check: &mut Check, replay: &mut F) -> Result<Scan>
+    /// those after `after`, up to where the log ends or a fault.
+    fn scan<F, E>(&self, check: &mut Check, replay: &mut F) -> Result<Scan>
+    where
+        F: FnMut(Lsn, &[u8]) -> Result<(), E>,
+        E: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let mut scan = Scan::at(self.segment.first());
+        match self.read(check, replay, &mut scan) {
+            Ok(()) => {}
+            Err(Error::Corrupt { offset, reason, .. }) => {
+                check.rewind();
+                scan.fault = Some((offset, reason));
+                return Ok(scan);
+            }
+            Err(error) => return Err(error),
+        }
+        let rest = self.data.get(scan.valid_len..).unwrap_or_default();
+        let vouched = SyncMark::vouching(rest, scan.salt, scan.next).is_some();
+        // What a crash tore, no sync mark vouches for.
+        if vouched || self.readable == Readable::Part {
+            check.rewind();
+            scan.damage = None;
+            let lost = Corruption::Lost { lsn: scan.next };
+            scan.fault = Some((len_u64(scan.valid_len), lost));
+        }
+        Ok(scan)
+    }
+
+    /// Reads the segment into `scan`, as [`Reading::scan`] says.
+    fn read<F, E>(&self, check: &mut Check, replay: &mut F, scan: &mut Scan) -> Result<()>
     where
         F: FnMut(Lsn, &[u8]) -> Result<(), E>,
         E: Into<Box<dyn std::error::Error + Send + Sync>>,
     {
         let Some(header) = self.header(check)? else {
-            return Ok(Scan {
-                next: self.segment.first(),
-                valid_len: 0,
-                marks: Marks::default(),
-                replayed: 0,
-                damage: Some(TailDamage::Header),
-            });
+            scan.damage = Some(TailDamage::Header);
+            return Ok(());
         };
         let after = self.after;
         let mut deliver = |lsn: Lsn, payload: &[u8]| -> Result<u64> {
@@ -1005,30 +1250,27 @@ impl Reading<'_> {
             })?;
             Ok(1)
         };
-        let mut scan = Scan {
-            next: header.first(),
-            valid_len: header.format().header_len(),
-            marks: Marks::default(),
-            replayed: 0,
-            damage: None,
-        };
+        scan.salt = header.salt();
+        scan.valid_len = header.format().header_len();
         // Linked records read since the last signed one; they count once
         // a signed record closes their batch.
         let mut batch = Batch {
             records: Vec::new(),
             next: scan.next,
             len: scan.valid_len,
+            synced_len: 0,
         };
         loop {
-            match self.next_batch(check, &mut batch)? {
+            match self.next_batch(check, header.salt(), &mut batch)? {
                 Step::Closed(records) => {
                     let replayed = replay_all(&mut deliver, records)?;
                     scan.replayed = scan.replayed.saturating_add(replayed);
                     scan.marks.note(scan.next, len_u64(scan.valid_len));
                     scan.next = batch.next;
                     scan.valid_len = batch.len;
+                    scan.synced_len = batch.synced_len;
                 }
-                Step::End => return Ok(scan),
+                Step::End => return Ok(()),
                 Step::Unsigned => return self.unsigned(scan, check),
                 Step::Invalid(invalid) => {
                     check.rewind();
@@ -1039,22 +1281,36 @@ impl Reading<'_> {
     }
 
     /// Reads records into `batch` until one closes it.
-    fn next_batch<'a>(&self, check: &mut Check, batch: &mut Batch<'a>) -> Result<Step<'a>>
+    fn next_batch<'a>(
+        &self,
+        check: &mut Check,
+        salt: Salt,
+        batch: &mut Batch<'a>,
+    ) -> Result<Step<'a>>
     where
         Self: 'a,
     {
         loop {
-            let (lsn, record, len) =
-                match frame::decode(self.data.get(batch.len..).unwrap_or_default()) {
-                    Decoded::End if batch.records.is_empty() => return Ok(Step::End),
-                    Decoded::End => return Ok(Step::Unsigned),
-                    Decoded::Invalid(invalid) => return Ok(Step::Invalid(invalid)),
-                    Decoded::Record { lsn, .. } if self.stale(lsn) && batch.records.is_empty() => {
-                        return Ok(Step::End);
-                    }
-                    Decoded::Record { lsn, .. } if self.stale(lsn) => return Ok(Step::Unsigned),
-                    Decoded::Record { lsn, payload, len } => (lsn, payload, len),
-                };
+            let rest = self.data.get(batch.len..).unwrap_or_default();
+            if let Some(mark) = SyncMark::decode(rest, salt)
+                && batch.records.is_empty()
+                && mark.before() <= batch.next
+            {
+                // Reading goes on after it as after a batch.
+                batch.len = batch.len.saturating_add(SyncMark::LEN);
+                batch.synced(mark);
+                return Ok(Step::Closed(Vec::new()));
+            }
+            let (lsn, record, len) = match frame::decode(rest) {
+                Decoded::End if batch.records.is_empty() => return Ok(Step::End),
+                Decoded::End => return Ok(Step::Unsigned),
+                Decoded::Invalid(invalid) => return Ok(Step::Invalid(invalid)),
+                Decoded::Record { lsn, .. } if self.stale(lsn) && batch.records.is_empty() => {
+                    return Ok(Step::End);
+                }
+                Decoded::Record { lsn, .. } if self.stale(lsn) => return Ok(Step::Unsigned),
+                Decoded::Record { lsn, payload, len } => (lsn, payload, len),
+            };
             let opened = self.open_record(check, batch, lsn, record)?;
             // Every frame moves the batch on, so reading always ends.
             batch.next = lsn.next();
@@ -1079,7 +1335,7 @@ impl Reading<'_> {
             if self.place == Place::Newest && self.data.len() < check.header_len() {
                 return Ok(None);
             }
-            return Err(self.corrupt(0, Corruption::BadHeader));
+            return Err(self.corrupt(0, segment::unread_header(self.data)));
         };
         if header.first() != self.segment.first() {
             return Err(self.corrupt(
@@ -1122,7 +1378,7 @@ impl Reading<'_> {
     /// Ends the scan at the end of a segment whose last batch is not
     /// signed: a batch the crash kept from being synced in the newest
     /// segment, corruption anywhere else.
-    fn unsigned(&self, mut scan: Scan, check: &mut Check) -> Result<Scan> {
+    fn unsigned(&self, scan: &mut Scan, check: &mut Check) -> Result<()> {
         if self.place == Place::Older {
             return Err(self.corrupt(
                 scan.valid_len,
@@ -1134,17 +1390,17 @@ impl Reading<'_> {
         }
         check.rewind();
         scan.damage = Some(TailDamage::Unsigned);
-        Ok(scan)
+        Ok(())
     }
 
     /// Ends the scan at an invalid frame: the torn tail of the newest
     /// segment, or corruption anywhere else.
-    fn cut(&self, mut scan: Scan, invalid: InvalidFrame) -> Result<Scan> {
+    fn cut(&self, scan: &mut Scan, invalid: InvalidFrame) -> Result<()> {
         if self.place == Place::Older {
             return Err(self.corrupt(scan.valid_len, Corruption::Frame(invalid)));
         }
         scan.damage = Some(TailDamage::Frame(invalid));
-        Ok(scan)
+        Ok(())
     }
 
     fn corrupt(&self, offset: usize, reason: Corruption) -> Error {

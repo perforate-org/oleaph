@@ -1,10 +1,14 @@
 //! How a client reaches the nodes, and what it learns when none answers.
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::io;
+use std::pin::pin;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
+use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::Registry;
 
@@ -15,6 +19,9 @@ use crate::shards::time::Time;
 /// answers: those of a cluster that just started have no leader to ask for a
 /// moment.
 const AGAIN: u32 = 20;
+
+/// How long a node is silent before the next is asked where the shards are.
+const SOON: Duration = Duration::from_millis(100);
 
 /// How long until they are asked again.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -93,7 +100,8 @@ impl Unheard {
 
 /// Asks one of `peers` after another where the shards are, each for
 /// `patience`, until one answers: with the registry, and where the nodes
-/// are.
+/// are. While one is silent for [`SOON`] the next is asked beside it, as one
+/// that is gone would have all wait for it.
 ///
 /// # Errors
 ///
@@ -104,9 +112,30 @@ pub(crate) async fn mapped(
     patience: Duration,
 ) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
     let mut unheard = Unheard::Silent;
-    for (id, peer) in peers {
-        let answer = time.within(patience, reach.reach(id, &peer, &Request::Map));
-        match answer.await {
+    let mut left = peers.into_iter();
+    let mut asked = FuturesUnordered::new();
+    loop {
+        if let Some((id, peer)) = left.next() {
+            asked.push(async move {
+                let answer = reach.reach(id, &peer, &Request::Map);
+                let answer = time.within(patience, answer).await;
+                (id, peer, answer)
+            });
+        } else if asked.is_empty() {
+            return Err(unheard);
+        }
+        let others = left.len();
+        let paused = pin!(async {
+            if others == 0 {
+                pending::<()>().await;
+            }
+            time.pause(SOON).await;
+        });
+        let Either::Left((Some((id, peer, answer)), _paused)) = select(asked.next(), paused).await
+        else {
+            continue;
+        };
+        match answer {
             Some(Ok(Reply::Map {
                 registry,
                 peers: all,
@@ -117,7 +146,6 @@ pub(crate) async fn mapped(
             Some(Ok(_) | Err(_)) | None => {}
         }
     }
-    Err(unheard)
 }
 
 /// As [`mapped`], asking up to [`AGAIN`] times more, [`PAUSE`] apart, while

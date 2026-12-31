@@ -48,6 +48,7 @@ use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::meets::Meets;
 use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::silent::Silent;
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
@@ -120,6 +121,8 @@ pub struct Client<R, T> {
     untold: Untold,
     /// When a call of this client was last outrun by another.
     meets: Meets,
+    /// Who leads the shards whose leader is silent.
+    silent: Silent,
     /// Which writes to Byzantine fault tolerant shards this client signs,
     /// and as whom.
     #[cfg(feature = "bft")]
@@ -232,6 +235,17 @@ impl Known {
             .collect()
     }
 
+    /// The nodes that may lead `shard` other than `id`: its replicas, where
+    /// the registry tells.
+    fn others(&self, shard: ShardId, id: NodeId) -> Vec<(NodeId, Peer)> {
+        let placed = self.placed.get(&shard);
+        let keeps =
+            |other: &NodeId| *other != id && placed.is_none_or(|replicas| replicas.contains(other));
+        let peers = self.keepers(shard).into_iter().flatten();
+        let others = peers.filter(|(other, _)| keeps(other));
+        others.map(|(other, peer)| (*other, peer.clone())).collect()
+    }
+
     /// Whether a region meta's word on `space`, named `name`, counts:
     /// not when a charter or the global meta shard named either.
     fn hears(&self, name: &SpaceName, space: SpaceId) -> bool {
@@ -260,6 +274,15 @@ impl Known {
         if self.leaders.get(&shard) == Some(&id) {
             let _forgotten = self.leaders.remove(&shard);
         }
+    }
+
+    /// Learns from `reply`, about `shard`, who leads it, if it names one: the
+    /// next call goes there at once.
+    fn heard(&mut self, shard: ShardId, reply: Reply) -> Reply {
+        if let Reply::Discarded(Some(leader)) = reply {
+            let _led = self.leaders.insert(shard, leader);
+        }
+        reply
     }
 
     /// Where `id` listens, as a region meta tells, or as a member of a
@@ -392,6 +415,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             judged: AtomicU64::new(0),
             untold: Untold::new(T::apart),
             meets: Meets::default(),
+            silent: Silent::default(),
             #[cfg(feature = "bft")]
             signs: Signs::Nothing,
             #[cfg(feature = "bft")]
@@ -1229,10 +1253,18 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .and_then(|id| self.keeper(shard, id))
                 .or_else(|| self.known.lock().guess(shard, &turns, self.beside));
             if let Some((id, peer)) = target {
-                match self.ask(shard, id, &peer, request).await {
-                    Ok(reply) => return Some(reply),
-                    Err(passed) => named = turns.pass(id, passed),
-                }
+                let others = || self.known.lock().others(shard, id);
+                let reached = (&self.reach, &self.time);
+                let asked = (request, self.ask(shard, id, &peer, request));
+                // In a place of its own: what makes several calls keeps room
+                // for each.
+                let answer = Box::pin(self.silent.outlast(reached, (shard, id), others, asked));
+                let passed = match answer.await {
+                    Ok(reply) => return Some(self.known.lock().heard(shard, reply)),
+                    Err(passed) => passed,
+                };
+                named = turns.pass(id, passed);
+                self.known.lock().forget_leader(shard, id);
             }
             if named.is_none() {
                 self.time.pause(ROUTE_BACKOFF).await;

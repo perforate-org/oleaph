@@ -32,7 +32,7 @@ use oleaph_consensus::NodeId;
 
 use crate::log::{Fast, FastId, Testimony};
 use crate::members::Members;
-use crate::message::MOST_UNHEARD;
+use crate::message::{Disk, MOST_UNHEARD};
 use crate::position::{Incarnation, Term, Time};
 
 #[cfg(test)]
@@ -204,8 +204,13 @@ pub(crate) struct Gathered {
 }
 
 impl Gathered {
-    /// Takes `records` from `voter`.
-    pub(crate) fn take(&mut self, voter: NodeId, records: Vec<Testimony>) {
+    /// Takes `records` from `voter`. One whose disk lost something may have
+    /// lost records with it, and others may lack in its place, so its records
+    /// say nothing of whether enough of the voters made them.
+    pub(crate) fn take(&mut self, (voter, disk): (NodeId, Disk), records: Vec<Testimony>) {
+        if disk == Disk::Lost {
+            return;
+        }
         let held = self.by.entry(voter).or_default();
         for record in records {
             let (fast, _term) = record.into_parts();

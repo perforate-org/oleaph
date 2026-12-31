@@ -187,11 +187,12 @@ fn a_waiting_follower_votes_for_the_replica_handed_the_lead_alone() {
             node(3),
             Event::Received {
                 from: node(2),
-                message: Message::RequestVote {
-                    term: Term::new(2),
+                message: Message::RequestVote(Ask::new(
+                    Term::new(2),
                     last,
                     plea,
-                },
+                    Incarnation::new(0),
+                )),
             },
         );
         let answered = cluster.flight.iter().any(|(_, to, message)| {
@@ -199,7 +200,7 @@ fn a_waiting_follower_votes_for_the_replica_handed_the_lead_alone() {
                 && matches!(
                     message,
                     Message::Vote {
-                        verdict: Verdict::Granted,
+                        verdict: Verdict::Granted(Disk::Kept),
                         ..
                     }
                 )

@@ -52,6 +52,20 @@ impl Sight {
         }
     }
 
+    /// The same, with what it saw `before` of the shards that it knows
+    /// nothing of now but that they do not run.
+    pub(super) fn after(self, before: &Self) -> Self {
+        let shards = self.shards.into_iter();
+        let shards = shards.map(|(shard, held)| match before.shards.get(&shard) {
+            Some(known) => (shard, held.after(known)),
+            None => (shard, held),
+        });
+        Self {
+            shards: shards.collect(),
+            ..self
+        }
+    }
+
     /// What is said of the shards that the node holds now, or held as it saw
     /// `before`.
     pub(super) fn since(&self, before: &Self) -> Vec<String> {

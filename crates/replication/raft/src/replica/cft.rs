@@ -20,9 +20,8 @@ use std::time::{Duration, Instant};
 
 use oleaph_aside::aside;
 use oleaph_cft::{
-    ChangeError, Edit, Fast, HandError, Handle, Index, Journal, Left, Node, NotLeader, Outcome,
-    Pace, Part, Patience, Payload, Record, Standing, Start, Status, Syncs, Term, Ticket, Time,
-    Trail, Trailed,
+    ChangeError, Edit, Fast, HandError, Handle, Index, Left, Node, NotLeader, Outcome, Pace, Part,
+    Patience, Standing, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
@@ -35,7 +34,7 @@ use oleaph_shard::{
 };
 use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
 use oleaph_turns::Whose;
-use oleaph_wal::{Integrity, Keyring, Protection};
+use oleaph_wal::Protection;
 
 use super::load::{Busy, Load};
 use openraft_rt::{AsyncRuntime as _, Instant as _};
@@ -51,12 +50,14 @@ use crate::replica::{COMMITS, FLUSH, Member, expose_shard, size};
 use crate::types::{Answers, Flush, NodeId, Peer, Progress, Recall};
 
 use self::machine::{Followed, Following, Footing, Ground, Looked, Picture, ShardMachine};
+use self::opening::Restored;
 use self::order::Order;
 use self::pledge::Answered;
 use self::post::{Directory, Post, Sender};
 use self::waiters::{Touched, Waiters};
 
 pub(crate) mod machine;
+mod opening;
 pub(crate) mod order;
 pub(crate) mod pledge;
 mod post;
@@ -123,6 +124,8 @@ pub struct Replica<C: Config> {
     trail: Option<Trail>,
     /// Whether the members had left it out as it opened.
     left: Left,
+    /// What its disk had lost as it opened, if something.
+    lost: Option<String>,
     config: std::marker::PhantomData<fn() -> C>,
 }
 
@@ -134,14 +137,20 @@ impl<C: Config> Replica<C> {
     /// Opens `member`'s replica of `shard` on `ground`, as `settings` time
     /// it, and starts it. It reaches the others as `reach` says.
     ///
+    /// One whose disk lost a part of its journal or its state opens with what
+    /// is left, and takes the rest from the others: it neither votes nor
+    /// counts as a holder of what it may have lost until then. If it starts a
+    /// shard that a split made, `first` tells whether this node applies that
+    /// split, of the shard and at the index named, for the first time.
+    ///
     /// # Errors
     ///
-    /// When its journal or state is damaged, or its state holds less than
-    /// its journal's snapshot.
+    /// When its journal or state cannot be read now, or its state is lost
+    /// and it is the shard's only member.
     pub(crate) fn open<T: Transport>(
         member: &Member,
         shard: ShardId,
-        ground: &Ground,
+        (ground, first): (&Ground, impl FnOnce(ShardId, Index) -> bool),
         settings: &Settings,
         reach: Reach<T>,
     ) -> Result<Self> {
@@ -151,32 +160,12 @@ impl<C: Config> Replica<C> {
             me,
         } = reach;
         let id = member.id();
-        // The journal first: opening it makes the home.
-        let mut options = oleaph_wal::Options::default();
-        // Checksummed until its space asks for signatures (see
-        // `Replica::protect`); a log signed before goes on signed till then.
-        options.integrity = Integrity::Keyed(Keyring::of(member.secret()));
-        let journal = Journal::open(ground.home().log(), options).map_err(journal_failed)?;
-        let left = journal.1.left();
-        if left == Left::Now {
-            // A crash may have come between its log and its state.
-            ground.home().clear()?;
-        }
-        ground.home().enter()?;
-        let machine = ShardMachine::open(ground.clone(), shard)?;
-        // It applies the end of its log only once it hears that others hold
-        // it too, whom it has to reach for that, and who may start again as
-        // it does: it reads there who they are.
-        let logged = journal.1.entries.iter().filter_map(|entry| {
-            let Payload::Command(order) = entry.payload() else {
-                return None;
-            };
-            Order::met(order)
-        });
-        for (peer_id, peer) in machine.peers().into_iter().chain(logged) {
+        let restored = Restored::open::<C>(member, shard, ground, first)?;
+        for (peer_id, peer) in restored.peers() {
             directory.learn(peer_id, &peer);
         }
-        let (opened, planted) = founded(journal, &machine)?;
+        let machine = restored.machine().clone();
+        let (left, lost) = (restored.left(), restored.lost());
         let election = settings.election();
         let patience = Patience::new(millis(election.start), millis(election.end));
         let config = oleaph_cft::Config::new(
@@ -194,17 +183,14 @@ impl<C: Config> Replica<C> {
             machine.clone(),
             deadline,
         );
-        let start = Start::new(config, opened, post, machine.clone())
+        let start = restored
+            .start(config, post, ground.sprout(shard))
             .compaction(settings.compaction())
             .waiting(settings.waiting());
         let trail = settings.trail().map(|bytes| Trail::new(bytes.get()));
         let start = match &trail {
             Some(trail) => start.trailing(trail.clone()),
             None => start,
-        };
-        let start = match planted {
-            Planted::Before => start,
-            Planted::Now => start.sprouting(ground.sprout(shard)),
         };
         let (node, pace) = match C::DRIVE {
             Drive::Threads => (Node::start(start).map_err(stopped)?, None),
@@ -237,6 +223,7 @@ impl<C: Config> Replica<C> {
             waiters: Waiters::default(),
             trail,
             left,
+            lost,
             config: std::marker::PhantomData,
         })
     }
@@ -667,12 +654,23 @@ impl<C: Config> Replica<C> {
         self.handle.compact();
     }
 
+    /// Whether it applies the entry at `index` for the first time, as far as
+    /// its disk tells (see [`Status::first_applies`]).
+    pub(crate) fn first_applies(&self, index: Index) -> bool {
+        self.core().is_ok_and(|status| status.first_applies(index))
+    }
+
     /// Whether this replica's log holds every entry it acknowledged.
     #[must_use]
     pub fn recall(&self) -> Recall {
         match self.core().map(|status| status.recall()) {
             Ok(oleaph_cft::Recall::Forgetful) => Recall::Forgetful,
-            Ok(oleaph_cft::Recall::Whole | _) | Err(_) => Recall::Whole,
+            Ok(
+                oleaph_cft::Recall::Damaged | oleaph_cft::Recall::Empty | oleaph_cft::Recall::Lost,
+            ) => Recall::Lost,
+            Ok(oleaph_cft::Recall::Whole | oleaph_cft::Recall::Founding | _) | Err(_) => {
+                Recall::Whole
+            }
         }
     }
 
@@ -687,6 +685,7 @@ impl<C: Config> Replica<C> {
                 last_log: None,
                 applied: None,
                 snapshot: None,
+                recall: self.recall(),
             };
         };
         let role = match core.standing() {
@@ -703,6 +702,7 @@ impl<C: Config> Replica<C> {
             last_log: Some(core.last().index().get()),
             applied: Some(core.applied().get()),
             snapshot: snapshotted,
+            recall: self.recall(),
         }
     }
 
@@ -941,7 +941,7 @@ impl<C: Config> Replica<C> {
 
     /// What broke it, if it stopped by itself: its disk failed, say, or
     /// its log holds what this release cannot read. It serves the shard
-    /// no more until its node starts again.
+    /// no more: its store opens another in its place.
     #[must_use]
     pub fn broke(&self) -> Option<String> {
         self.handle.broke()
@@ -950,6 +950,34 @@ impl<C: Config> Replica<C> {
     /// Whether the members had left it out as it opened.
     pub(crate) const fn left(&self) -> Left {
         self.left
+    }
+
+    /// What its disk had lost as it opened, if it had: the replica takes it
+    /// from the others.
+    pub(crate) fn lost(&self) -> Option<&str> {
+        self.lost.as_deref()
+    }
+
+    /// Whether it holds a state, and lacks nothing that its disk lost.
+    pub(crate) fn is_whole(&self) -> bool {
+        self.is_initialized() && self.recall() != Recall::Lost
+    }
+
+    /// The leader it knows of, itself included.
+    pub(crate) fn leader(&self) -> Option<NodeId> {
+        self.core().ok()?.leader()
+    }
+
+    /// Whether the others of its shard can go on without it and give it back
+    /// what its disk lost: one of them leads, or they follow it.
+    pub(crate) fn is_replaceable(&self) -> bool {
+        self.core()
+            .is_ok_and(|status| status.everyone().len() > 1 && status.leader().is_some())
+    }
+
+    /// Whether it still runs.
+    pub(crate) fn runs(&self) -> bool {
+        self.handle.runs()
     }
 
     /// Every voter and learner its log names, committed or not: none
@@ -1359,49 +1387,6 @@ fn progress(status: &Status, id: NodeId) -> Progress {
     }
 }
 
-/// The journal `opened`, which starts after the base `machine`'s first
-/// state names, when it holds no log yet: that base is synced into it
-/// first. The replica is [`Planted::Now`] if it held nothing at all. One
-/// that mail opened before the seed was in place may hold a term and a
-/// vote, which it keeps: without the base it would have the state and not
-/// know who its members are.
-fn founded(
-    (mut journal, mut recovered): (Journal, oleaph_cft::Recovered),
-    machine: &ShardMachine,
-) -> Result<((Journal, oleaph_cft::Recovered), Planted)> {
-    let planted = if recovered == oleaph_cft::Recovered::default() {
-        Planted::Now
-    } else {
-        Planted::Before
-    };
-    let logs_nothing =
-        recovered.base == oleaph_cft::Base::default() && recovered.entries.is_empty();
-    let Some(base) = machine.founding().filter(|_| logs_nothing) else {
-        return Ok(((journal, recovered), Planted::Before));
-    };
-    journal
-        .write([Record::Restart {
-            hard: recovered.hard,
-            base: &base,
-            entries: &[],
-            testimony: &recovered.testimony,
-        }])
-        .and_then(|()| journal.sync())
-        .map_err(journal_failed)?;
-    recovered.base = base;
-    Ok(((journal, recovered), planted))
-}
-
-/// Whether a replica opens on its seed for the first time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Planted {
-    /// It ran before, or opens empty: it may have echoed a leader.
-    Before,
-    /// It opens on the seed its log starts after, and nothing more: no
-    /// leader of the shard heard from it.
-    Now,
-}
-
 /// `duration` in whole milliseconds.
 fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
@@ -1441,10 +1426,6 @@ impl<C: Config> oleaph_cft::Clock for Ticks<C> {
 
 fn stopped(stopped: oleaph_cft::Stopped) -> Error {
     Error::Stopped(Box::new(stopped))
-}
-
-fn journal_failed(failed: oleaph_cft::JournalError) -> Error {
-    Error::Stopped(Box::new(failed))
 }
 
 #[cfg(test)]

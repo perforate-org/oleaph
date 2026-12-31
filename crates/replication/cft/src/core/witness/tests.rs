@@ -6,6 +6,7 @@ use oleaph_consensus::NodeId;
 
 use super::{Fast, FastId, Gathered, Pool, Testimony, Witnesses};
 use crate::members::Members;
+use crate::message::Disk;
 use crate::position::{Incarnation, Term, Time};
 
 fn write(seq: u64, keys: &[&[u8]]) -> Fast {
@@ -86,13 +87,25 @@ fn a_leader_takes_back_what_enough_of_its_voters_hold() {
             .map(|seq| Testimony::new(write(*seq, &[b"k"]), Term::new(1)))
             .collect()
     };
-    gathered.take(NodeId::new(1), held(&[1, 2]));
-    gathered.take(NodeId::new(2), held(&[1]));
-    gathered.take(NodeId::new(3), held(&[3]));
+    gathered.take((NodeId::new(1), Disk::Kept), held(&[1, 2]));
+    gathered.take((NodeId::new(2), Disk::Kept), held(&[1]));
+    gathered.take((NodeId::new(3), Disk::Kept), held(&[3]));
     // Write 1 is held by two of the three, which is ⌈f/2⌉ + 1 for f = 2;
     // writes 2 and 3 by one each.
     let back: Vec<FastId> = gathered.recovered(&voters).iter().map(Fast::id).collect();
     assert_eq!(back, [FastId::new(7, 1)]);
+}
+
+#[test]
+fn what_a_voter_noted_that_lost_something_counts_for_nothing() {
+    let voters = Members::new(nodes(&[1, 2, 3]), BTreeSet::new());
+    let once = || vec![Testimony::new(write(1, &[b"k"]), Term::new(1))];
+    for (disk, back) in [(Disk::Lost, 0), (Disk::Kept, 1)] {
+        let mut gathered = Gathered::default();
+        gathered.take((NodeId::new(1), Disk::Kept), once());
+        gathered.take((NodeId::new(2), disk), once());
+        assert_eq!(gathered.recovered(&voters).len(), back, "{disk:?}");
+    }
 }
 
 #[test]
@@ -101,9 +114,9 @@ fn under_a_joint_change_either_group_gives_a_write_back() {
     let joint = old.towards(nodes(&[3, 4, 5]), BTreeSet::new());
     let mut gathered = Gathered::default();
     let once = |seq| vec![Testimony::new(write(seq, &[b"k"]), Term::new(1))];
-    gathered.take(NodeId::new(4), once(1));
-    gathered.take(NodeId::new(5), once(1));
-    gathered.take(NodeId::new(1), once(2));
+    gathered.take((NodeId::new(4), Disk::Kept), once(1));
+    gathered.take((NodeId::new(5), Disk::Kept), once(1));
+    gathered.take((NodeId::new(1), Disk::Kept), once(2));
     let back: Vec<FastId> = gathered
         .clone()
         .recovered(&joint)

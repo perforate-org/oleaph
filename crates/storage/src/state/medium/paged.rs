@@ -152,6 +152,19 @@ pub enum PagedError {
     Unpaired,
 }
 
+impl PagedError {
+    /// Whether the disk lost what was written to it, as far as this tells.
+    #[must_use]
+    pub fn is_loss(&self) -> bool {
+        match self {
+            Self::Tree(error) => error.is_loss(),
+            Self::Fields(error) => error.is_loss(),
+            Self::Graph(error) => matches!(error, StoredError::Pages(error) if error.is_loss()),
+            Self::Damaged(_) | Self::Encode(_) | Self::Unpaired => false,
+        }
+    }
+}
+
 /// `versions` as [`Versions::encode`] writes them.
 pub(super) fn encode(versions: &Versions) -> Result<Vec<u8>, PagedError> {
     let mut bytes = Vec::new();

@@ -8,6 +8,7 @@
 
 mod disk;
 mod held;
+mod mending;
 mod sight;
 mod trouble;
 
@@ -17,6 +18,7 @@ use std::time::Duration;
 
 use oleaph_consensus::Replicated as _;
 use oleaph_logs::{Journal, Level};
+use oleaph_net::Inbox;
 use oleaph_shard::ShardId;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -34,11 +36,18 @@ const EVERY: Duration = Duration::from_secs(1);
 /// Something to note, and how much it matters.
 type Note = (Level, String);
 
-/// Has what `witness` sees and `others` answer noted in `journal`, until what
-/// this gives is dropped.
+/// Has what `witness` sees and `others` answer noted in `journal`, and the
+/// replicas of `inbox`'s store that failed opened again, until what this gives
+/// is dropped.
 #[must_use]
-pub fn notice(witness: Arc<Witness>, others: Arc<Others>, journal: Journal) -> JoinSet<()> {
+pub fn notice(
+    witness: Arc<Witness>,
+    others: Arc<Others>,
+    inbox: Inbox,
+    journal: Journal,
+) -> JoinSet<()> {
     let mut task = JoinSet::new();
+    mending::mend(&mut task, inbox.clone(), journal.clone());
     let _started = task.spawn(async move {
         let probing = Probing::of(witness.dir());
         let mut noticed = Noticed::default();
@@ -47,7 +56,7 @@ pub fn notice(witness: Arc<Witness>, others: Arc<Others>, journal: Journal) -> J
         looks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             let now = looks.tick().await;
-            let sight = Sight::new(held(&witness), others.reached());
+            let sight = Sight::new(held(&witness, &inbox), others.reached());
             let sight = sight.on_disk(free(witness.dir()), probing.took());
             for (level, what) in noticed.look(now.saturating_duration_since(start), sight) {
                 journal.note(level, &what);
@@ -57,8 +66,14 @@ pub fn notice(witness: Arc<Witness>, others: Arc<Others>, journal: Journal) -> J
     task
 }
 
-/// The shards that `witness` sees the node hold a replica of.
-fn held(witness: &Witness) -> BTreeMap<ShardId, Held> {
+/// The shards that `witness` sees the node hold a replica of, and those whose
+/// replicas failed in the store of `inbox`.
+fn held(witness: &Witness, inbox: &Inbox) -> BTreeMap<ShardId, Held> {
+    let down = || {
+        let down = inbox.down().into_iter();
+        down.map(|(shard, why)| (shard, Held::down(why)))
+    };
+    let before = down();
     let (cft, bft) = witness.replicas();
     let cft = cft
         .iter()
@@ -66,7 +81,12 @@ fn held(witness: &Witness) -> BTreeMap<ShardId, Held> {
     let bft = bft
         .iter()
         .map(|replica| (replica.shard().id(), Held::of_bft(replica)));
-    cft.chain(bft).collect()
+    let mut held: BTreeMap<_, _> = before.chain(cft).chain(bft).collect();
+    for (shard, failed) in down() {
+        // It ran as the first were counted, and no more as the others were.
+        let _held = held.entry(shard).or_insert(failed);
+    }
+    held
 }
 
 /// What was noticed so far.
@@ -97,6 +117,10 @@ impl Noticed {
     /// What is to be noted of `sight`, which the node sees so long after
     /// it started: `now`.
     fn look(&mut self, now: Duration, sight: Sight) -> Vec<Note> {
+        let sight = match &self.last {
+            Some(last) => sight.after(last),
+            None => sight,
+        };
         let changed = self.last.as_ref().map(|last| sight.since(last));
         let changed = changed.into_iter().flatten();
         let mut notes: Vec<Note> = changed.map(|what| (Level::Info, what)).collect();
@@ -302,6 +326,21 @@ mod tests {
         ));
         let again = info("the replica of s3 runs again, after 2.0s");
         assert_eq!(told, [Vec::new(), broke, Vec::new(), again]);
+    }
+
+    #[test]
+    fn a_shard_whose_replica_does_not_run_is_still_held() {
+        let down = || holding(Held::down("the disk failed".to_owned()));
+        let runs = || holding(held(Part::Follows(Some(NodeId::new(2))), &[1, 2, 3]));
+        let told = noted([down(), runs(), down(), down(), runs()]);
+        let stopped = || {
+            let what = "the replica of s3 stopped: the disk failed";
+            vec![(Level::Error, what.to_owned())]
+        };
+        let mut first = info("holds a replica of s3 from now on, with n1, n2, n3");
+        first.extend(info("the replica of s3 runs again, after 1.0s"));
+        let again = info("the replica of s3 runs again, after 2.0s");
+        assert_eq!(told, [stopped(), first, stopped(), Vec::new(), again]);
     }
 
     //= docs/cluster.md#what-happened-to-the-nodes

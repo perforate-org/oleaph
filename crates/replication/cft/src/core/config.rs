@@ -22,14 +22,16 @@ impl Patience {
         }
     }
 
-    /// The least milliseconds it waits.
-    pub(super) const fn least(self) -> u64 {
-        self.min
-    }
-
     /// The most milliseconds it waits.
     pub(super) const fn most(self) -> u64 {
         self.max
+    }
+
+    /// How long it waits, as `draw`, any number, says.
+    pub(super) fn drawn(self, draw: u64) -> u64 {
+        let spread = self.max.saturating_sub(self.min).saturating_add(1);
+        self.min
+            .saturating_add(draw.checked_rem(spread).unwrap_or(0))
     }
 }
 
@@ -72,6 +74,16 @@ impl Config {
     /// The milliseconds between a leader's heartbeats.
     pub(super) const fn heartbeat(&self) -> u64 {
         self.heartbeat
+    }
+
+    /// How long a candidate that cannot win waits before it asks again. A
+    /// heartbeat gives a winner the time to be heard from, and the draw
+    /// keeps those that split the votes from doing so again.
+    pub(super) const fn again(&self) -> Patience {
+        Patience {
+            min: self.heartbeat,
+            max: self.heartbeat.saturating_mul(2),
+        }
     }
 
     /// What draws its waits.

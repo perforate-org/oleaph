@@ -5,11 +5,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_consensus::NodeId;
 
-use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliver, node};
+use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliver, losing, node};
 use crate::core::{Core, Event, ReadError, Standing, Time, Witnessed, Witnesses};
 use crate::log::Payload;
 use crate::log::{Fast, FastId, Testimony};
-use crate::message::{Answer, Message};
+use crate::message::{Answer, Message, Voice};
 use crate::position::{Incarnation, Index, Term};
 
 fn write(seq: u64, key: &[u8]) -> Fast {
@@ -59,7 +59,7 @@ fn n2_takes_over(cluster: &mut Cluster) {
         cluster.flight.retain(|(from, to, message)| {
             *from != node(1)
                 && *to != node(1)
-                && !(*from == node(3) && matches!(message, Message::PreVote { .. }))
+                && !(*from == node(3) && matches!(message, Message::PreVote(_)))
         });
         deliver(cluster);
     }
@@ -346,6 +346,8 @@ struct Writers {
     asks: Vec<(NodeId, Fast)>,
     /// The writes done, in the order they were done.
     done: Vec<FastId>,
+    /// How many of them were done before they committed.
+    early: usize,
     /// How many writes were done when each was sent.
     after: BTreeMap<FastId, usize>,
 }
@@ -431,6 +433,7 @@ impl Writers {
         });
         if records >= witnesses.needed() && !self.done.contains(&id) {
             self.done.push(id);
+            self.early = self.early.saturating_add(1);
         }
     }
 
@@ -465,22 +468,29 @@ impl Writers {
             if core.standing() != Standing::Leader {
                 continue;
             }
-            let held: Vec<FastId> = (core.base().last().index().get()..=core.last().index().get())
-                .filter_map(|at| match core.entry(Index::new(at))?.payload() {
-                    Payload::Fast(fast) => Some(fast.id()),
-                    Payload::Blank
-                    | Payload::Command(_)
-                    | Payload::Change(_)
-                    | Payload::Drop(_) => None,
+            let held: Vec<(FastId, Term)> = (core.base().last().index().get()
+                ..=core.last().index().get())
+                .filter_map(|at| {
+                    let entry = core.entry(Index::new(at))?;
+                    match entry.payload() {
+                        Payload::Fast(fast) => Some((fast.id(), entry.term())),
+                        Payload::Blank
+                        | Payload::Command(_)
+                        | Payload::Change(_)
+                        | Payload::Drop(_) => None,
+                    }
                 })
                 .collect();
-            let mut once = held.clone();
-            once.sort_unstable();
-            once.dedup();
-            assert_eq!(once.len(), held.len(), "{leader} took back a write it held");
+            // An earlier leader may have, whose snapshot held the write.
+            for (nth, (id, term)) in held.iter().enumerate() {
+                assert!(
+                    *term != core.term() || held[..nth].iter().all(|(other, _)| other != id),
+                    "{leader} took back a write it held: {id:?}"
+                );
+            }
             for id in &self.done {
                 assert!(
-                    held.contains(id) || ids.binary_search(id).is_ok(),
+                    held.iter().any(|(other, _)| other == id) || ids.binary_search(id).is_ok(),
                     "{leader} leads in {:?} without the done write {id:?}",
                     core.term()
                 );
@@ -524,20 +534,54 @@ fn run_fast_handing(voters: u64, seed: u64, (crashes, handovers): (Crashes, Hand
     let mut cluster = Cluster::new(voters, seed);
     cluster.handovers = handovers;
     cluster.memory = Memory::of(seed);
+    let draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+    let _done = run_writers((cluster, draws), crashes, |_, _| {});
+}
+
+/// Runs writers in `cluster`, with `mishap` after each step. How many writes
+/// were done before they committed.
+fn run_writers(
+    (mut cluster, mut draws): (Cluster, Draws),
+    crashes: Crashes,
+    mut mishap: impl FnMut(&mut Cluster, &mut Draws),
+) -> usize {
     let mut writers = Writers::default();
-    let mut draws = Draws(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..3000 {
         match draws.below(10) {
             0 => writers.send(&mut cluster, &mut draws),
             1 | 2 => writers.ask(&mut cluster, &mut draws),
             _ => cluster.step(&mut draws, crashes),
         }
+        mishap(&mut cluster, &mut draws);
         writers.answer(&cluster);
         writers.check(&cluster);
     }
     cluster.settle();
     writers.check(&cluster);
     writers.check_order(&cluster);
+    writers.early
+}
+
+//= docs/cluster.md#when-a-disk-loses-data
+//# no write that `sync` or `fast` answered is lost as long as the disks of a
+//# majority hold what they held.
+#[test]
+fn random_runs_with_fast_writes_in_which_disks_lose_what_they_held_keep_what_is_done() {
+    let (mut early, mut times) = (0_usize, 0_usize);
+    for seed in 0..60 {
+        for voters in [3, 4, 5] {
+            let done = run_writers(
+                losing::begun(voters, seed),
+                Crashes::Some,
+                |cluster, draws| {
+                    times = times.saturating_add(losing::mishap(cluster, draws));
+                },
+            );
+            early = early.saturating_add(done);
+        }
+    }
+    assert!(times > 200, "only {times} disks lost something");
+    assert!(early > 100, "only {early} writes were done early");
 }
 
 #[test]
@@ -605,6 +649,7 @@ fn acknowledge(cluster: &mut Cluster, from: u64, incarnation: u64) {
         answer: Answer::Holds(core.last().index()),
         stamp: None,
         incarnation: Incarnation::new(incarnation),
+        voice: Voice::Counts,
     };
     cluster.handle(
         node(1),

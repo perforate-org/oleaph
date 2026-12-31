@@ -8,7 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_cft::{Hard, Journal, Record, Term};
+use oleaph_cft::{Ballot, Hard, Incarnation, Journal, Record, Term};
 use oleaph_consensus::{Replicated as _, Role, Route};
 use oleaph_crypto::NodeSecret;
 use oleaph_graph::{Change, Partitions, Vgp};
@@ -20,6 +20,7 @@ use parking_lot::Mutex;
 
 mod archive;
 mod leaving;
+mod mending;
 mod pledge;
 
 use super::{Inbox, Memberships, Replica, Store};
@@ -177,7 +178,8 @@ fn gauge(metrics: &str, name: &str, shard: ShardId) -> Option<u64> {
 /// Waits until `store` holds a state of `shard`.
 async fn holds(store: &Store<Test, Posts>, shard: ShardId) {
     for _ in 0..500 {
-        if store.inbox().replica(shard).is_some() {
+        let held = store.inbox().replica(shard);
+        if held.is_some_and(|replica| replica.recall() != Recall::Lost) {
             return;
         }
         SimRuntime::sleep(Duration::from_millis(10)).await;
@@ -453,7 +455,7 @@ fn a_replica_that_crashes_while_it_syncs_every_so_often_comes_back_forgetful() {
         store
             .found_shard(shard.clone(), [(id(1), peer(1))])
             .unwrap();
-        let replica = store.replica(shard.id()).unwrap().unwrap();
+        let replica = leader(std::slice::from_ref(&store), shard.id()).await;
         replica.set_flush(Flush::Every(Duration::from_secs(3600)));
         SimRuntime::sleep(Duration::from_millis(100)).await;
         assert_eq!(replica.recall(), Recall::Whole, "it forgot nothing yet");
@@ -581,7 +583,7 @@ fn a_replica_that_voted_before_its_seed_was_planted_knows_its_members() {
             let log = stores[0].shared.layout.home(right).log();
             let options = oleaph_wal::Options::default();
             let (mut journal, _) = Journal::open(log, options).unwrap();
-            let voted = Hard::new(Term::new(3), Some(id(2)));
+            let voted = Hard::new(Term::new(3), Some(Ballot::new(id(2), Incarnation::new(0))));
             journal.write([Record::Hard(voted)]).unwrap();
             journal.sync().unwrap();
         }

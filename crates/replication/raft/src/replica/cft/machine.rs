@@ -58,8 +58,8 @@ mod nursery;
 /// a shard, where its log starts.
 ///
 /// ```text
-/// held = applied u64 | count u32 (node u64 | peer)* | 0 | gates
-///      | applied u64 | count u32 (node u64 | peer)* | 1 | base | gates
+/// held   = applied u64 | count u32 (node u64 | peer)* | origin | gates
+/// origin = 0 | 1 base | 2 base shard u64     (none, founded, split of a shard)
 /// ```
 ///
 /// `gates` are the writes on the fast path it applied ([`Gates`]).
@@ -70,15 +70,26 @@ pub(crate) struct Held {
     /// The first state of a shard, which a split or a founding sowed,
     /// starts its log after this base, which names its first members. A
     /// replica with an empty journal starts from it.
-    founding: Option<Base>,
+    founding: Option<(Base, Origin)>,
     /// The writes on the fast path it applied, by gateway.
     gates: Gates,
     /// How far its leaders may answer past the shard's clock.
     pledge: Pledge,
 }
 
+/// How a shard began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// One replica started it, and brings it to the others.
+    Founded,
+    /// This shard split, and each of its replicas starts one of the new
+    /// shard.
+    Split(ShardId),
+}
+
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
+const SPLIT: u8 = 2;
 
 /// How many slots, and how many keys, one look for [`Following::Words`] goes
 /// through: no command applies meanwhile.
@@ -96,16 +107,17 @@ impl Held {
         Self {
             applied: index,
             peers,
-            founding: Some(Base::new(last, Some((index, members)))),
+            founding: Some((Base::new(last, Some((index, members))), Origin::Founded)),
             gates: Gates::new(),
             pledge: Pledge::new(),
         }
     }
 
-    /// As the first state of a shard that a split made of one whose leaders
-    /// may answer as `pledge` says.
-    fn split_off(self, pledge: Pledge) -> Self {
+    /// As the first state of a shard that a split made of `parent`, whose
+    /// leaders may answer as `pledge` says.
+    fn split_off(self, parent: ShardId, pledge: Pledge) -> Self {
         Self {
+            founding: self.founding.map(|(base, _)| (base, Origin::Split(parent))),
             pledge: pledge.inherited(),
             ..self
         }
@@ -129,11 +141,17 @@ impl Meta for Held {
         }
         match &self.founding {
             None => out.push(UNFOUNDED),
-            Some(base) => {
-                out.push(FOUNDED);
+            Some((base, origin)) => {
+                out.push(match origin {
+                    Origin::Founded => FOUNDED,
+                    Origin::Split(_) => SPLIT,
+                });
                 // A base names at most the members a log holds, which an
                 // entry held before.
                 let _encoded = base.encode(out);
+                if let Origin::Split(parent) = origin {
+                    out.extend_from_slice(&parent.get().to_le_bytes());
+                }
             }
         }
         self.gates.put(out);
@@ -151,7 +169,11 @@ impl Meta for Held {
         }
         let founding = match reader.read::<u8>()? {
             UNFOUNDED => None,
-            FOUNDED => Some(Base::decode(reader)?),
+            FOUNDED => Some((Base::decode(reader)?, Origin::Founded)),
+            SPLIT => Some((
+                Base::decode(reader)?,
+                Origin::Split(ShardId::new(reader.read()?)),
+            )),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
@@ -418,9 +440,9 @@ impl ShardMachine {
         self.0.read().held.peers.clone()
     }
 
-    /// Where the log of a shard whose first state it holds starts, until
-    /// it applies an entry.
-    pub(crate) fn founding(&self) -> Option<Base> {
+    /// Where the log of a shard whose first state it holds starts, and how
+    /// the shard began, until it applies an entry.
+    pub(crate) fn founding(&self) -> Option<(Base, Origin)> {
         self.0.read().held.founding.clone()
     }
 
@@ -565,8 +587,8 @@ impl Inner {
     fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
         self.feeds.lose();
-        let seed =
-            Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
+        let seed = Held::founding(index, members, self.held.peers.clone())
+            .split_off(self.state.shard().id(), self.held.pledge);
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let scratch = self

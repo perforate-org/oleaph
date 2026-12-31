@@ -4489,6 +4489,9 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "crc32c",
+ "getrandom 0.4.3",
+ "memchr",
+ "oleaph-codec",
  "oleaph-crypto",
  "oleaph-metrics",
  "proptest",

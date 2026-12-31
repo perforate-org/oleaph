@@ -4,7 +4,7 @@ use oleaph_wal::{Lsn, Options, Start, Tidy, Wal};
 use std::collections::BTreeSet;
 
 use super::{Journal, JournalError, Left, Record, Recovered};
-use crate::core::{Hard, Keeping, Recall, Write, WriteId};
+use crate::core::{Ballot, Hard, Keeping, Recall, Write, WriteId};
 use crate::log::{Base, Entry, Fast, FastId, Payload, Testimony};
 use crate::members::Members;
 use crate::position::{Incarnation, Index, Position, Term};
@@ -30,7 +30,10 @@ fn a_journal_gives_back_the_last_hard_state_and_the_log_with_its_cuts() {
     let first = write(0, vec![blank.clone(), command(1, 1), command(1, 2)]);
     journal
         .write([
-            Record::Hard(Hard::new(Term::new(1), Some(NodeId::new(2)))),
+            Record::Hard(Hard::new(
+                Term::new(1),
+                Some(Ballot::new(NodeId::new(2), Incarnation::new(0))),
+            )),
             Record::Write(&first),
         ])
         .unwrap();
@@ -98,7 +101,10 @@ fn records_no_journal_writes_are_refused() {
 fn a_vote_survives_without_a_log() {
     let dir = tempfile::tempdir().unwrap();
     let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
-    let hard = Hard::new(Term::new(5), Some(NodeId::new(3)));
+    let hard = Hard::new(
+        Term::new(5),
+        Some(Ballot::new(NodeId::new(3), Incarnation::new(0))),
+    );
     journal.write([Record::Hard(hard)]).unwrap();
     journal.sync().unwrap();
     drop(journal);
@@ -122,9 +128,12 @@ fn a_replica_left_out_keeps_where_its_log_ended() {
     let first = write(0, vec![command(1, 1), command(1, 2)]);
     let before = write_one(Record::Write(&first));
     assert_eq!(before.left(), Left::Never);
-    let hard = Hard::new(Term::new(3), Some(NodeId::new(2)))
-        .incarnated(Incarnation::new(4))
-        .dropped(Position::new(Index::new(2), Term::new(1)), Index::new(7));
+    let hard = Hard::new(
+        Term::new(3),
+        Some(Ballot::new(NodeId::new(2), Incarnation::new(0))),
+    )
+    .incarnated(Incarnation::new(4))
+    .dropped(Position::new(Index::new(2), Term::new(1)), Index::new(7));
     let dropped = write_one(Record::Restart {
         hard,
         base: &Base::default(),
@@ -184,7 +193,10 @@ fn a_restart_record_is_all_that_counts_with_the_writes_after_it() {
             Record::Write(&first),
         ])
         .unwrap();
-    let hard = Hard::new(Term::new(2), Some(NodeId::new(1)));
+    let hard = Hard::new(
+        Term::new(2),
+        Some(Ballot::new(NodeId::new(1), Incarnation::new(0))),
+    );
     let snapshot = base(2);
     let after = write(3, vec![command(2, 4)]);
     journal
@@ -312,7 +324,10 @@ fn a_journal_is_read_from_its_restart_when_the_records_before_it_are_cut_anywher
         let (mut journal, _) = Journal::open(dir.path(), options.clone()).unwrap();
         for byte in 0..written {
             let more = write(u64::from(byte), vec![command(1, byte)]);
-            let voted = Hard::new(Term::new(1), Some(NodeId::new(9)));
+            let voted = Hard::new(
+                Term::new(1),
+                Some(Ballot::new(NodeId::new(9), Incarnation::new(0))),
+            );
             journal
                 .write([Record::Hard(voted), Record::Write(&more)])
                 .unwrap();
