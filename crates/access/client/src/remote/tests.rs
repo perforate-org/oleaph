@@ -22,7 +22,7 @@ use super::Chunk;
 use super::Search;
 #[cfg(feature = "bft")]
 use super::Sought;
-use super::{AsOf, Look, Sight};
+use super::{AsOf, Look, Mind, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
 };
@@ -650,6 +650,29 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
         Reply::Misrouted(left()),
         "nor the vertex"
     );
+}
+
+#[test]
+fn who_minds_keys_is_told_the_version_and_reads_none() {
+    let replica = Fake::whole(Route::Here);
+    replica.tick(10);
+    let _put = replica.apply(Command::Kv(WriteBatch::new().put("k", "v")));
+    let at = applied(&replica);
+    replica.tick(20);
+    let _later = replica.apply(Command::Kv(WriteBatch::new().put("k", "w")));
+    let mind = |from: &str, past: &str| {
+        let span = Span::new(from, End::Before(past.into())).unwrap();
+        let look = Look::Mind(Mind::new(span, vec!["k".into()]));
+        Call::AsOf(AsOf::new(Deadline::from_millis(15), vec![look]))
+    };
+    let minded = Reply::AsOf(vec![Sight::Minded(at)]);
+    assert_eq!(ask(&replica, mind("k", "l")), minded);
+    let half = Fake::new(Route::Here);
+    half.tick(20);
+    let apart = [mind("a", "zz"), mind("y", "z")];
+    for unheld in apart {
+        assert_eq!(ask(&half, unheld), Reply::Misrouted(left()), "not its all");
+    }
 }
 
 #[test]

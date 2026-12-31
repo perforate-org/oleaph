@@ -2,8 +2,8 @@
 
 A page or a program can follow an answer: it asks once, and is sent the answer again whenever the
 data behind it changes. For pages, it works for the pages and JSON of [Oleaph Apps](apps.md), and
-for queries in [GQL and SQL](queries.md), of `cft` spaces. The app needs no code for it, and says
-nowhere what changed.
+for queries in [GQL and SQL](queries.md), on `cft` and `bft` spaces. The app needs no code for it,
+and says nowhere what changed.
 
 ## In a web page
 
@@ -62,7 +62,22 @@ anew only when the data changes, and once a minute for an app's.
 - `POST` to `/<space>/_gql` and `/<space>/_sql`, on spaces that `--http-gql` names. A statement that
   writes is refused.
 
-Searches, files of [Oleaph Storage](storage.md) and `bft` spaces cannot be followed yet.
+Searches and files of [Oleaph Storage](storage.md) cannot be followed yet.
+
+## On `bft` spaces
+
+No leader is believed there, as any member of a shard may lie. A node reads from as many members as
+one honest one takes, `f + 1`, and each of them tells it of changes. When one of them says that
+something changed, the node makes the answer anew, from what `f + 1` members say alike. So **a member
+that lies cannot keep a change from you**, nor show you a value that nobody wrote. It can have a node
+read more often than it needs to, but is asked last once it was alone with that three times in a
+minute.
+
+For an app whose [reads one node answers](apps.md#let-one-node-answer-reads), the node that you are
+connected to tells of the changes alone.
+
+A signed request goes to the members with its signature, so they do not take a node's word for who
+asks. Other than that you trust the node that you are connected to, as with any request over HTTP.
 
 ## Who asks
 

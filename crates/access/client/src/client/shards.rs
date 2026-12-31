@@ -17,13 +17,16 @@ use oleaph_storage::{
 
 use super::Client;
 #[cfg(feature = "bft")]
+use super::attending;
+#[cfg(feature = "bft")]
 use super::tenant::Home;
 #[cfg(feature = "bft")]
 use crate::proved;
-use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
+use crate::remote::{Call, JUDGE_PATIENCE, Judging, Live, Placed, Reply, Request};
 use crate::shards::reach::Reach;
 use crate::shards::time::Time;
 use crate::shards::untold::Untold;
+use crate::shards::voices::{Attended, Trusting, Voice};
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::moment;
@@ -98,6 +101,20 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
             return Box::pin(self.lodging().call((own, home, sight), call, ask)).await;
         }
         self.call_held(shard, call).await
+    }
+
+    /// Of a Byzantine fault tolerant shard, as many members as must agree find
+    /// the same, and watch it.
+    async fn attend(&self, shard: ShardId, live: Live, trusting: Trusting<'_>) -> Option<Attended> {
+        #[cfg(feature = "bft")]
+        if self.committee(shard).is_some() || self.housed(shard).is_some() {
+            return Box::pin(attending::attend(self, (shard, live), trusting)).await;
+        }
+        if !matches!(trusting, Trusting::Shard(_)) {
+            return None;
+        }
+        let reply = self.call(shard, Call::Live(Box::new(live))).await?;
+        Some(Attended::of(Voice::Leader, reply))
     }
 
     fn now(&self) -> Deadline {

@@ -19,6 +19,7 @@ use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, Packed, Prefix, Request, Span,
 };
+use oleaph_watches::Watches;
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -32,7 +33,8 @@ use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
     Arrival, Claim, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Owed, Parted, Proof,
-    Question, Report, Roster, Sitting, Tenant, Terms, Turn, Unbrought, Unlisted, moment, timetable,
+    Question, Report, Roster, Sitting, Stood, Tenant, Terms, Turn, Unbrought, Unlisted, moment,
+    timetable,
 };
 use crate::view::Time;
 
@@ -43,6 +45,8 @@ pub struct Holding {
     runner: Arc<RwLock<Runner>>,
     /// How those who read it wait for whoever changes it.
     patience: Patience,
+    /// What it watches for the nodes that keep answers up to date.
+    watches: Arc<Watches>,
 }
 
 impl Holding {
@@ -51,12 +55,18 @@ impl Holding {
         Self {
             runner: Arc::new(RwLock::new(runner)),
             patience: Patience::default(),
+            watches: Arc::default(),
         }
     }
 
     /// The same, whose readers wait with `patience`.
     pub(super) fn with(self, patience: Patience) -> Self {
         Self { patience, ..self }
+    }
+
+    /// What it watches for the nodes that keep answers up to date.
+    pub(super) fn watches(&self) -> Arc<Watches> {
+        Arc::clone(&self.watches)
     }
 
     fn applied(&self) -> RwLockReadGuard<'_, Runner> {
@@ -79,11 +89,13 @@ impl Holding {
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
+        let stood = Stood::of(runner.ledger());
         let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
             Some(settled) => (By::Copy, settled),
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
+        stood.announce(runner.ledger(), &self.watches);
         let executed = runner.finish(due, came, part)?;
         drop(runner);
         Ok(executed)
@@ -104,6 +116,9 @@ impl Holding {
     pub(super) fn leap(&self, taken: &Taken) -> io::Result<(Leap, Reached)> {
         let mut runner = self.runner.write();
         let leap = runner.leap(taken)?;
+        if leap == Leap::Moved {
+            self.watches.lose();
+        }
         let reached = Reached::by(runner.ledger());
         drop(runner);
         Ok((leap, reached))

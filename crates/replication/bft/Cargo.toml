@@ -35,6 +35,7 @@ oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
 oleaph-wal.workspace = true
+oleaph-watches.workspace = true
 oleaph-web.workspace = true
 parking_lot.workspace = true
 thiserror.workspace = true

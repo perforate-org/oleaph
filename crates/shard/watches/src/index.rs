@@ -5,8 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::reads::{Look, Looked};
 use crate::stretch::{Place, Stretch};
 
+use self::apart::{Apart, Kept};
 use self::stretches::Stretches;
 
+mod apart;
 mod stretches;
 
 /// One watch, of those a registry has.
@@ -51,6 +53,13 @@ impl Ids {
         if is_empty { Left::Nothing } else { Left::Some }
     }
 
+    fn has(&self, id: WatchId) -> bool {
+        match self {
+            Self::One(one) => *one == id,
+            Self::Many(many) => many.contains(&id),
+        }
+    }
+
     fn each(&self) -> impl Iterator<Item = WatchId> {
         let (one, many) = match self {
             Self::One(one) => (Some(*one), None),
@@ -65,6 +74,9 @@ impl Ids {
 pub(crate) struct Index<P> {
     /// By the places looked at one by one, which most are.
     places: BTreeMap<P, Ids>,
+    /// Stretches that met none of these when they came.
+    apart: Apart<P>,
+    /// The others.
     stretches: Stretches<P>,
 }
 
@@ -72,6 +84,7 @@ impl<P: Place> Default for Index<P> {
     fn default() -> Self {
         Self {
             places: BTreeMap::new(),
+            apart: Apart::default(),
             stretches: Stretches::default(),
         }
     }
@@ -83,7 +96,7 @@ impl<P: Place> Index<P> {
         for look in looked.looks() {
             match look {
                 Look::At(place) => self.add_at(place, id),
-                Look::Along(stretch) => self.stretches.add(stretch, id),
+                Look::Along(stretch) => self.add_along(stretch, id),
             }
         }
     }
@@ -96,12 +109,18 @@ impl<P: Place> Index<P> {
         }
     }
 
+    fn add_along(&mut self, stretch: Stretch<P>, id: WatchId) {
+        if let Kept::Meets(stretch) = self.apart.add(stretch, id) {
+            self.stretches.add(stretch, id);
+        }
+    }
+
     /// Removes it, which looked at `looked`.
     pub(crate) fn remove(&mut self, id: WatchId, looked: &Looked<P>) {
         for look in looked.looks() {
             match look {
                 Look::At(place) => self.remove_at(place, id),
-                Look::Along(stretch) => self.stretches.remove(&stretch, id),
+                Look::Along(stretch) => self.remove_along(&stretch, id),
             }
         }
     }
@@ -113,11 +132,20 @@ impl<P: Place> Index<P> {
         }
     }
 
+    fn remove_along(&mut self, stretch: &Stretch<P>, id: WatchId) {
+        if self.apart.has(stretch, id) {
+            self.apart.remove(stretch, id);
+        } else {
+            self.stretches.remove(stretch, id);
+        }
+    }
+
     /// Adds to `found` those that look at `place`.
     pub(crate) fn at(&self, place: &P, found: &mut Vec<WatchId>) {
         if let Some(ids) = self.places.get(place) {
             found.extend(ids.each());
         }
+        self.apart.at(place, found);
         self.stretches.at(place, found);
     }
 
@@ -127,6 +155,7 @@ impl<P: Place> Index<P> {
         let places = self.places.range(stretch.start()..);
         let places = places.take_while(|(place, _)| stretch.has(place));
         found.extend(places.flat_map(|(_, ids)| ids.each()));
+        self.apart.within(stretch, found);
         self.stretches.within(stretch, found);
     }
 }
