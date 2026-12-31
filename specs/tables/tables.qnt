@@ -28,6 +28,9 @@
 /// by any more may be given again, when there is no other: who knows it as that
 /// of the first is told so by the mark.
 ///
+/// A table that is emptied goes and comes again in one step, `empty`, by another
+/// number: what it had is left like that of one that went.
+///
 /// The columns that a table keeps with its vertices outlast it: a value lies
 /// in the column of its property from the first table that keeps one there, on
 /// whatever vertex it is written, and in the vertex's record before. What was
@@ -397,6 +400,27 @@ module tables {
     }
   }
 
+  /// `c` commits a transaction that has the table have no row. It is another one
+  /// from then on, of another number, and everyone hears of that at once.
+  action empty(c: str): bool = {
+    val coming = catalog + 2
+    all {
+      coming <= Most,
+      phase == Settled,
+      // The first of the two is there for nobody.
+      catalogs' = catalogs.append(Absent).append(Settled),
+      known' = known.set(c, coming),
+      marks' = Partitions.mapBy(p => if (open.contains(p)) coming else marks.get(p)),
+      open' = open,
+      is' = Vertices.mapBy(_ => Other),
+      gotBy' = gotBy,
+      rests' = left,
+      clear' = clear,
+      lies' = lies,
+      tasks' = tasks.set(c, Idle),
+    }
+  }
+
   /// `c` takes away what is left of a table that is gone by the catalog it knows.
   action takeAway(c: str, v: str, gone: int): bool = {
     val p = PartitionOf.get(v)
@@ -489,6 +513,7 @@ module tables {
       adapt(c, v),
       advance(c, said),
       once(c, said),
+      empty(c),
       takeAway(c, v, gone),
       finish(c, gone),
       join(c),
@@ -512,8 +537,8 @@ module tables {
     is.get(v) != Other implies number(gotBy.get(v)) == number(catalog))
 
   //= docs/tables.md#what-a-table-checks
-  //# The rows of a large table that was dropped give their room back little by
-  //# little, while others read and write.
+  //# The rows of a large table that was dropped or emptied give their room back
+  //# little by little, while others read and write.
   /// Nothing goes by a number that the catalog says no more of.
   val noneIsLeft = Vertices.forall(v => rests.get(v).intersect(clear) == Set())
 
@@ -744,6 +769,18 @@ module many {
   run aTableGoesAtOnceWithItsRowsTest = settled(Some)
     .then(once("A", Absent))
     .expect(safety and not(isGone) and Vertices.forall(v => is.get(v) == Other))
+    .then(write("B", "v", Kept))
+    .fail()
+  /// What it had is left, by a number that is gone, and nobody adds to that.
+  run aTableIsEmptiedTest = settled(Some)
+    .then(empty("A"))
+    .expect(safety and phase == Settled and Vertices.forall(v => is.get(v) == Other))
+    .expect(rests.get("u") == Set(0) and number(catalog) == 1)
+    .then(write("A", "v", Kept))
+    .then(takeAway("A", "u", 0))
+    .expect(safety and is.get("v") == Kept and number(gotBy.get("v")) == 1)
+  run whoKnowsATableAsItWasAddsNothingToItTest = settled(None)
+    .then(empty("A"))
     .then(write("B", "v", Kept))
     .fail()
   /// Whoever declares it step by step begins anew once another did it at once.

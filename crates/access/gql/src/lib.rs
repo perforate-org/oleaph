@@ -52,6 +52,7 @@ pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::source::Clause;
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::recounting::Recounting;
+pub use catalog::table::alteration::remaking::remade;
 pub use catalog::table::alteration::renaming::{adopted, recalls, unenumerated};
 pub use catalog::table::alteration::{Alteration, Moving};
 pub use catalog::table::comment::Subject;

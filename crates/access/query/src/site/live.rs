@@ -5,10 +5,10 @@
 //! left half made or half dropped goes on with it.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
-use lara_graph::NodeLabel;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
@@ -125,9 +125,10 @@ impl<S: Shards> Site for Live<'_, S> {
     }
 
     async fn vacate(&mut self, rows: Rows, beside: Dependents) -> Result<Left, Unanswered> {
-        if let (Rows::Nodes(label), Dependents::Hold) = (rows, beside) {
+        if beside == Dependents::Hold {
             let catalog = self.read().await?;
-            self.part_with((&catalog, label), None).await?;
+            self.part_with((&catalog, &BTreeSet::from([rows])), None)
+                .await?;
         }
         Ok(Left::Rows)
     }
@@ -344,14 +345,15 @@ impl<'shards, S: Shards> Live<'shards, S> {
         }
     }
 
-    /// Nothing, unless something with `label`, whose table is on its way out in
-    /// `catalog`, has an edge that is in the way, also after what was `written`.
+    /// Nothing, unless some of the rows that go, as the catalog beside them says,
+    /// have an edge that is in the way, also after what was `written`.
     pub(crate) async fn part_with(
         &self,
-        of: (&Catalog, NodeLabel),
+        of: (&Catalog, &BTreeSet<Rows>),
         written: Option<&Written>,
     ) -> Result<(), Unanswered> {
-        let mut left = vec![Snapshot::<S>::roster(Some(of.1))];
+        let nodes = of.1.iter().filter(|rows| matches!(rows, Rows::Nodes(_)));
+        let mut left: Vec<_> = nodes.map(|rows| roster::<S>(*rows)).collect();
         while !left.is_empty() {
             let (pages, rest) = self.page(&left).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();

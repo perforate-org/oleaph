@@ -100,6 +100,11 @@ impl Reference {
         }
     }
 
+    /// It, naming rows that have the label `to`.
+    pub(super) fn naming(&self, to: NodeLabel) -> Self {
+        Self { to, ..self.clone() }
+    }
+
     /// It, of the columns `by`, held against those of `key`.
     pub(super) fn over(&self, by: By, key: By) -> Self {
         Self {

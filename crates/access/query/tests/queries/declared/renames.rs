@@ -3,10 +3,10 @@
 use std::collections::BTreeMap;
 
 use oleaph_crypto::Principal;
-use oleaph_query::{Queries, Text, Value};
+use oleaph_query::{Catalogs, Queries, Text, Value};
 
 use super::together::Within;
-use super::{Asked, over, told};
+use super::{Asked, held, over, text, told};
 use crate::graph::HERE;
 
 const INDEXES: &str = "SELECT indexdef FROM pg_indexes ORDER BY indexname";
@@ -652,8 +652,111 @@ fn a_table_is_emptied_with_what_needs_its_rows() {
     });
 }
 
+//= docs/tables.md#what-a-table-checks
+//# `TRUNCATE task` empties a table at one moment, however many rows it has, and
+//# `RESTART IDENTITY` has its numbers begin anew.
 #[test]
-fn what_has_a_label_besides_that_is_emptied_is_still_needed() {
+fn a_large_table_that_is_emptied_is_as_it_was_but_for_its_rows() {
+    over(799, async |cluster| {
+        let asked = Asked(cluster);
+        for statement in [
+            "CREATE TABLE person (id SERIAL PRIMARY KEY, name TEXT UNIQUE, \
+             boss INT CONSTRAINT led REFERENCES person)",
+            "CREATE EDGE TABLE knows (FROM person TO person, since INT STORAGE INLINE)",
+            "CREATE TABLE beside (id INT DEFAULT nextval('person_id_seq'))",
+            "CREATE INDEX boss_too ON person (boss, name)",
+            "CREATE VIEW seen AS SELECT count(*) AS n FROM person",
+            "COMMENT ON COLUMN person.name IS 'full'",
+            "COMMENT ON CONSTRAINT led ON person IS 'by whom'",
+            "COMMENT ON INDEX boss_too IS 'both'",
+        ] {
+            asked.does(statement).await;
+        }
+        for _ in 0..2 {
+            asked
+                .does(
+                    "INSERT INTO person (name) \
+                     SELECT gen_random_uuid()::text FROM generate_series(1, 4000)",
+                )
+                .await;
+        }
+        let knows = "INSERT INTO knows (src, dst, since) SELECT 1, id, 5 FROM person WHERE id < 4";
+        asked.does(knows).await;
+
+        // Nobody loses anything by a transaction that comes to nothing.
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        within.does(&["TRUNCATE person CASCADE"]).await;
+        assert_eq!(within.ask("SELECT id FROM person").await.unwrap().len(), 0);
+        drop(within);
+        let seen = "SELECT n FROM seen";
+        assert_eq!(asked.sql(seen).await, [[Value::Int64(8_000)]]);
+
+        asked.does("TRUNCATE person CASCADE").await;
+        let left = held(cluster).await;
+        assert!(left > 2_000, "some are left: {left}");
+        assert_eq!(asked.sql(seen).await, [[Value::Int64(0)]]);
+        assert!(asked.gql("MATCH (n) RETURN n.id").await.is_empty());
+        assert!(
+            asked
+                .gql("MATCH ()-[k:knows]->() RETURN k")
+                .await
+                .is_empty()
+        );
+
+        asked
+            .does("INSERT INTO person (name) VALUES ('Ann'), ('Bob')")
+            .await;
+        asked.does("INSERT INTO beside DEFAULT VALUES").await;
+        let both = "SELECT id FROM person UNION ALL SELECT id FROM beside ORDER BY id";
+        let ids = [
+            [Value::Int32(8_001)],
+            [Value::Int32(8_002)],
+            [Value::Int32(8_003)],
+        ];
+        assert_eq!(asked.sql(both).await, ids);
+        asked
+            .does("INSERT INTO knows (src, dst, since) VALUES (8001, 8002, 9)")
+            .await;
+        let since = "MATCH (a:person)-[k:knows]->(b) RETURN a.name, k.since, b.name";
+        let two = [[text("Ann"), Value::Int32(9), text("Bob")]];
+        assert_eq!(asked.gql(since).await, two);
+        for (statement, why) in [
+            ("INSERT INTO person (name) VALUES ('Ann')", "only one may"),
+            ("INSERT INTO person (name, boss) VALUES ('Cid', 1)", "led"),
+            ("DROP TABLE person", "knows"),
+        ] {
+            asked.sql_fails(statement, why).await;
+        }
+        assert_eq!(told(&asked, REMARKS).await, ["both", "by whom", "full"]);
+
+        queries.clear_away(HERE).await.unwrap();
+        assert_eq!(held(cluster).await, 3, "all of it is gone");
+        let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+        assert!(!catalog.has_left());
+        assert_eq!(asked.gql(since).await, two);
+
+        // Twice in a transaction, and with what that added before.
+        let mut again = Within::new(&queries);
+        again
+            .does(&[
+                "INSERT INTO person (name) VALUES ('Cid')",
+                "TRUNCATE person CASCADE",
+                "INSERT INTO person (name) VALUES ('Dan')",
+                "TRUNCATE person, knows RESTART IDENTITY",
+                "INSERT INTO person (name) VALUES ('Eve')",
+            ])
+            .await;
+        again.commit().await;
+        let all = "SELECT id, name FROM person";
+        assert_eq!(asked.sql(all).await, [[Value::Int32(1), text("Eve")]]);
+        queries.clear_away(HERE).await.unwrap();
+        assert_eq!(held(cluster).await, 2);
+    });
+}
+
+#[test]
+fn what_has_a_label_besides_that_of_a_table_that_is_emptied_stays_without() {
     over(772, async |cluster| {
         let asked = Asked(cluster);
         for statement in [
@@ -667,11 +770,15 @@ fn what_has_a_label_besides_that_is_emptied_is_still_needed() {
             .writes("INSERT (:apart&worker {id: 1, no: 7}), (:apart {id: 2})")
             .await;
         asked.does("INSERT INTO tool VALUES (1, 7)").await;
-        asked.sql_fails("TRUNCATE apart", "tool_held_fkey").await;
-        assert_eq!(asked.sql("SELECT id FROM apart").await.len(), 2);
-        asked.does("DELETE FROM tool").await;
         asked.does("TRUNCATE apart").await;
-        assert_eq!(asked.sql("SELECT no FROM worker").await.len(), 0);
+        assert_eq!(asked.sql("SELECT id FROM apart").await.len(), 0);
+        let worker = "SELECT w.no, t.id FROM worker w JOIN tool t ON t.held = w.no";
+        assert_eq!(
+            asked.sql(worker).await,
+            [[Value::Int32(7), Value::Int32(1)]]
+        );
+        let labels = "MATCH (n:apart|worker) RETURN n.no";
+        assert_eq!(asked.gql(labels).await, [[Value::Int32(7)]]);
     });
 }
 

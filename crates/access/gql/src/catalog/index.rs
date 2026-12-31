@@ -1160,6 +1160,37 @@ impl Indexes {
         leaving.unwrap_or_else(|_| self.clone())
     }
 
+    /// These, with one of what `now` says in the place of each that is of something
+    /// else then, which is gone but for its entries: nothing is left that has the
+    /// one, and nothing is there that has the other. Or what one is of that is only
+    /// being built.
+    ///
+    /// # Errors
+    ///
+    /// [`Unindexed::Full`].
+    pub(super) fn remade(
+        &self,
+        now: impl Fn(Carriers) -> Option<Carriers>,
+    ) -> Result<Result<Self, Carriers>, Unindexed> {
+        let mut next = self.clone();
+        for (id, index) in self.staying() {
+            let Some(of) = now(index.of) else {
+                continue;
+            };
+            if index.phase != Phase::Ready {
+                return Ok(Err(index.of));
+            }
+            let gone = next.leaving(id).advanced(id, Phase::Gone)?;
+            next = gone.given(id, index.name(), Purpose::Referring);
+            let other = IndexId::new(next.next);
+            next.next = next.next.checked_add(1).ok_or(Unindexed::Full)?;
+            let since = next.mark;
+            let index = index.clone();
+            let _none = next.held.insert(other, Index { of, since, ..index });
+        }
+        Ok(Ok(next))
+    }
+
     /// These without index `id`, which is gone and has no entry left.
     pub(crate) fn without(&self, id: IndexId) -> Result<Self, Unindexed> {
         let mut next = self.clone();
