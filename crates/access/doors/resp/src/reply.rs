@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
 use crate::refusal::Refusal;
 
@@ -231,15 +232,6 @@ impl Reply {
     }
 }
 
-/// How much of a reply is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Written {
-    /// As much as was asked for, and there may be more.
-    Enough,
-    /// All of it.
-    All,
-}
-
 /// A reply that is written a piece at a time, so that a long one is not held
 /// twice.
 pub(crate) struct Writing {
@@ -257,12 +249,12 @@ impl Writing {
         }
     }
 
-    /// Appends more of it to `out`, until that holds `enough` or all of the
-    /// reply is written.
-    pub(crate) fn write(&mut self, enough: usize, out: &mut Vec<u8>) -> Written {
+    /// Appends more of it to `out`, until that holds `enough`, or all of the
+    /// reply is written and it breaks off.
+    pub(crate) fn write(&mut self, enough: usize, out: &mut Vec<u8>) -> ControlFlow<()> {
         loop {
             let Some(innermost) = self.left.last_mut() else {
-                return Written::All;
+                return ControlFlow::Break(());
             };
             let Some(next) = innermost.next() else {
                 let _written = self.left.pop();
@@ -271,7 +263,7 @@ impl Writing {
             next.open(self.protocol, out);
             self.left.extend(next.into_held());
             if out.len() >= enough {
-                return Written::Enough;
+                return ControlFlow::Continue(());
             }
         }
     }
@@ -295,7 +287,7 @@ fn line(out: &mut Vec<u8>, tag: char, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Protocol, Reply, Writing, Written};
+    use super::{Protocol, Reply, Writing};
     use crate::refusal::Refusal;
 
     fn encoded(reply: &Reply, protocol: Protocol) -> String {
@@ -329,9 +321,9 @@ mod tests {
             for _ in 0..=whole.len() {
                 let written = writing.write(enough, &mut piece);
                 let is_enough = piece.len() >= enough;
-                proptest::prop_assert_eq!(is_enough, written == Written::Enough);
+                proptest::prop_assert_eq!(is_enough, written.is_continue());
                 told.append(&mut piece);
-                if written == Written::All {
+                if written.is_break() {
                     break;
                 }
             }
@@ -354,10 +346,10 @@ mod tests {
         let mut writing = Writing::new(reply, Protocol::Resp2);
         let mut out = Vec::new();
         for told in ["*2\r\n", "*2\r\n:1\r\n", "*2\r\n:1\r\n:2\r\n"] {
-            assert_eq!(writing.write(told.len(), &mut out), Written::Enough);
+            assert!(writing.write(told.len(), &mut out).is_continue());
             assert_eq!(out, told.as_bytes());
         }
-        assert_eq!(writing.write(1, &mut out), Written::All);
+        assert!(writing.write(1, &mut out).is_break());
     }
 
     #[test]
