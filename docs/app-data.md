@@ -335,8 +335,7 @@ In Rust, a `Cache` is a constant that the app names in `Procedures::caches`. See
 - The function only reads. What it returns may depend on its arguments and on data alone: it fails
   if it asks for the time, for who called or for something random. Give it those as arguments.
 - It runs in an instance of the app of its own, so it sees no variable that the call has set.
-- In a `bft` space, and in a call that reads several shards, nothing is kept yet: the function runs
-  each time.
+- In a call that reads several shards nothing is kept yet: the function runs each time.
 - Use one where the function reads much more than it returns, a hundred values or more, and is
   asked more often than they change. A single value is read as fast without.
 - How fast an answer comes tells whether somebody asked the same before. Do not give a secret as an

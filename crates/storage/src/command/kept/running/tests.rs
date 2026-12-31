@@ -34,7 +34,7 @@ use crate::command::script::{Holding as _, Lives, Op, Session, When};
 use crate::command::txn::{KeyRange, ReadSet, WriteBatch};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Answer, Interpreted, Outcome};
-use crate::span::{End, Limit, Span, Spans, Window};
+use crate::span::{End, Limit, Prefix, Span, Spans, Window};
 use crate::state::KvState;
 use crate::version::Version;
 
@@ -1153,6 +1153,8 @@ fn results_are_of_a_version_of_an_app_and_of_what_it_may_read() {
         owner(&of(1).reaching(Some(Access::Read)), &app(&[])),
         owner(&of(1), &app(&["ab", "c"])),
         owner(&of(1), &app(&["a", "bc"])),
+        owner(&of(1), &app(&[]).within(Prefix::new(b"1"))),
+        owner(&of(1), &app(&[]).within(Prefix::new(b"2"))),
     ];
     for (nth, other) in others.iter().enumerate() {
         assert_ne!(*other, own);

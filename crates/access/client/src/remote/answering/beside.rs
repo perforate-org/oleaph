@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use oleaph_consensus::{Reads, Replicated};
+use oleaph_consensus::Replicated;
 use oleaph_shard::{Reading, Source};
 use oleaph_storage::{Access, Call, Deadline, Kept, Searched, Version, Witness};
 use oleaph_watches::{Recorder, Shelf, Watches};
@@ -21,14 +21,12 @@ pub(in crate::remote) struct Beside {
 impl Beside {
     /// What there is of the shard of `replica`, whose index is `index`.
     ///
-    /// Results are kept where one replica answers. Those that answer together
-    /// have to answer alike, down to the fuel that a call burned, and each
-    /// would have kept others.
-    pub(super) fn of<R: Replicated>(replica: &R, index: Searched) -> Self {
-        let answers_alone = R::READS == Reads::Linearizable;
+    /// Members that answer together may each have kept other results, and still
+    /// answer alike: a call burns as much where one is kept as where it is not.
+    pub(super) fn of(replica: &impl Replicated, index: Searched) -> Self {
         Self {
             index,
-            watches: answers_alone.then(|| replica.watches()).flatten(),
+            watches: replica.watches(),
             recorder: None,
         }
     }

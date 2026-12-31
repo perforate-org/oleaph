@@ -159,7 +159,7 @@ fn a_member_takes_no_node_s_word_for_who_reads() {
 }
 
 #[test]
-fn members_that_answer_together_keep_no_results() {
+fn a_member_keeps_what_the_app_of_a_space_comes_to_for_that_space_alone() {
     let town = Town::new();
     let ann = guest(&town, 1);
     let shop = opens(&ann, "shop").unwrap();
@@ -179,6 +179,6 @@ fn members_that_answer_together_keep_no_results() {
         };
         replied(outcome)
     };
-    let nowhere = Interpreted::Replied(b"nowhere ".to_vec());
-    assert_eq!([(); 2].map(|()| has()), [nowhere.clone(), nowhere]);
+    let replied = |said: &str| Interpreted::Replied(said.into());
+    assert_eq!([(); 2].map(|()| has()), ["made ", "kept "].map(replied));
 }

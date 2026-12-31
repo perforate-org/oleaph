@@ -1,9 +1,10 @@
 //! Results that the node a call runs on keeps for the calls after it.
 //!
 //! They are each node's own, as its [index](super::seek) is, and two nodes may
-//! keep others. So only a call that one node runs for its caller alone, and
-//! that only reads, finds or leaves any: how much of its fuel is left, and so
-//! what it comes to, would depend on them otherwise.
+//! keep others. So only a call that nodes run for its caller alone, and that only
+//! reads, finds or leaves any. What it comes to, and the fuel that it burns, are
+//! the same where a result is kept as where it is not. Only one that has too
+//! little to spare to work a result out ends otherwise where it finds it.
 
 use std::fmt;
 use std::sync::Arc;
