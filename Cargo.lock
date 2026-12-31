@@ -3131,6 +3131,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-turns",
  "oleaph-wal",
+ "oleaph-watches",
  "oleaph-web",
  "parking_lot",
  "proptest",

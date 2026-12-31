@@ -36,7 +36,6 @@ pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 use self::runs::Received;
 pub use self::settled::Settled;
-pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -54,7 +53,7 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Keeps, KeysIn, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
@@ -73,7 +72,7 @@ mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
-mod slack;
+mod telling;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
@@ -1832,6 +1831,9 @@ impl Ledger {
         };
         let now = moment(self.receipts.now());
         let area = command.place().cloned();
+        if matches!(command, Command::Install(_)) {
+            self.touched.install(next);
+        }
         if let Brink::Ahead(to) = self.brink
             && self.state.now_after(now, &command) > to
         {

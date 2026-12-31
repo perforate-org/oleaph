@@ -79,9 +79,27 @@ pub(crate) struct Touched {
     taken: BTreeMap<MessageId, Option<Vec<u8>>>,
     /// The first key of those that went, all together, as the shard split.
     parted: Option<Vec<u8>>,
+    /// The last version that changed what is installed, which is in no leaf.
+    installed: Option<Version>,
 }
 
 impl Touched {
+    /// The keys that were written, some more than once.
+    pub(crate) fn written(&self) -> impl Iterator<Item = &[u8]> {
+        let all = self.before.iter().chain([&self.keys]);
+        all.flat_map(BTreeMap::keys).map(Vec::as_slice)
+    }
+
+    /// `version` changed what is installed.
+    pub(crate) const fn install(&mut self, version: Version) {
+        self.installed = Some(version);
+    }
+
+    /// Whether what is installed changed past `version`.
+    pub(crate) fn installed_past(&self, version: Version) -> bool {
+        self.installed.is_some_and(|last| last > version)
+    }
+
     /// `key`'s leaf, which holds `versions` now.
     pub(crate) fn key(&mut self, key: &[u8], versions: Option<&Versions>) {
         let now = Known::of(versions);
@@ -181,6 +199,7 @@ impl Notes for Touched {
         if let Some(at) = later.parted {
             self.parted(&at);
         }
+        self.installed = self.installed.max(later.installed);
     }
 }
 
@@ -807,6 +826,7 @@ impl StateTree {
             partitions,
             taken,
             parted,
+            installed: _,
         } = touched;
         let kv = state.kv();
         self.graph.update(state.graph(), partitions);

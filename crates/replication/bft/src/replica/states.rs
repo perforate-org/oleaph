@@ -54,6 +54,8 @@ use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Tips};
 use crate::order::callers::Callers;
 use crate::replica::Annals;
 use crate::wire::{put_count, read_count};
+
+pub use self::slack::{KeysIn, Slack};
 pub(crate) use graph::{Chunks, Drawn, Grown};
 use graph::{Lasts, Patches};
 
@@ -73,6 +75,7 @@ const KEYS: &str = "keys";
 const PATCHES: &str = ".patches";
 
 mod graph;
+mod slack;
 
 /// What a replica keeps of its state at a checkpoint: the shard's state,
 /// the receipts of its recent ingress, its open imports, what it

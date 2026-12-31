@@ -1,6 +1,7 @@
 //! What a shard changed lately, for a watch of what was read a moment ago.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 use oleaph_graph::Spot;
 use oleaph_storage::Version;
@@ -33,7 +34,7 @@ impl Touch {
     }
 
     fn size(&self) -> usize {
-        size_of::<(Version, Self)>().saturating_add(match self {
+        size_of::<(Versions, Self)>().saturating_add(match self {
             Self::Key(key) => key.size(),
             Self::Keys(keys) => keys.size(),
             Self::Spots(_) => 0,
@@ -41,10 +42,14 @@ impl Touch {
     }
 }
 
+/// The versions that one change is of: any one of them, when it is not known
+/// which.
+pub(crate) type Versions = RangeInclusive<Version>;
+
 /// The last changes, the oldest first.
 #[derive(Debug, Default)]
 pub(crate) struct Recent {
-    changes: VecDeque<(Version, Touch)>,
+    changes: VecDeque<(Versions, Touch)>,
     size: usize,
     /// The first version of which all are kept; `None` while nothing applied
     /// since they are.
@@ -52,28 +57,29 @@ pub(crate) struct Recent {
 }
 
 impl Recent {
-    /// Begins `version`, the newest.
-    pub(crate) fn begin(&mut self, version: Version) {
-        let _from = self.from.get_or_insert(version);
+    /// Begins `versions`, the newest.
+    pub(crate) fn begin(&mut self, versions: &Versions) {
+        let _from = self.from.get_or_insert(*versions.start());
     }
 
-    /// Keeps that `touch` is of `version`, the newest.
-    pub(crate) fn push(&mut self, version: Version, touch: Touch) {
+    /// Keeps that `touch` is of `versions`, the newest.
+    pub(crate) fn push(&mut self, versions: Versions, touch: Touch) {
         self.size = self.size.saturating_add(touch.size());
-        self.changes.push_back((version, touch));
+        self.changes.push_back((versions, touch));
         if self.changes.len() > MOST || self.size > MOST_BYTES {
             self.forget();
         }
     }
 
-    /// Forgets the oldest, and all else of its version.
+    /// Forgets the oldest, and all else of its versions.
     fn forget(&mut self) {
-        let Some(&(oldest, _)) = self.changes.front() else {
+        let Some((oldest, _)) = self.changes.front() else {
             return;
         };
+        let oldest = *oldest.end();
         let count = self
             .changes
-            .partition_point(|(version, _)| *version <= oldest);
+            .partition_point(|(versions, _)| *versions.end() <= oldest);
         for (_, touch) in self.changes.drain(..count) {
             self.size = self.size.saturating_sub(touch.size());
         }
@@ -93,9 +99,17 @@ impl Recent {
         at: Version,
         sees: impl Fn(Version) -> bool,
     ) -> bool {
-        let past = self.changes.partition_point(|(version, _)| *version <= at);
+        let past = self
+            .changes
+            .partition_point(|(versions, _)| *versions.end() <= at);
         let past = self.changes.range(past..);
-        { past }.any(|(version, touch)| !sees(*version) && touch.changes(reads))
+        let is_seen = |versions: &Versions| {
+            let (first, last) = (versions.start().get(), versions.end().get());
+            (first..=last)
+                .map(Version::new)
+                .all(|version| version <= at || sees(version))
+        };
+        { past }.any(|(versions, touch)| touch.changes(reads) && !is_seen(versions))
     }
 }
 
@@ -117,8 +131,8 @@ mod tests {
         let versions = (1..).map(Version::new).take(count);
         let newest = versions.clone().last().unwrap();
         for version in versions {
-            recent.begin(version);
-            recent.push(version, Touch::Key(vec![0; length].into()));
+            recent.begin(&(version..=version));
+            recent.push(version..=version, Touch::Key(vec![0; length].into()));
         }
         recent.has_past(Version::ZERO, newest)
     }
@@ -139,7 +153,7 @@ mod tests {
     fn what_is_forgotten_takes_no_room() {
         let mut recent = Recent::default();
         for version in (1..).map(Version::new).take(MOST + 9) {
-            recent.push(version, Touch::Key([1].into()));
+            recent.push(version..=version, Touch::Key([1].into()));
         }
         assert_eq!(recent.changes.len(), MOST);
         let sizes = recent.changes.iter().map(|(_, touch)| touch.size());

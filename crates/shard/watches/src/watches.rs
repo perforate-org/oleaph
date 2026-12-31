@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::hash::{BuildHasher as _, RandomState};
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,7 +13,7 @@ use tokio::sync::Notify;
 
 use crate::index::{Index, WatchId};
 use crate::reads::Reads;
-use crate::recent::{Recent, Touch};
+use crate::recent::{Recent, Touch, Versions};
 
 /// About how many bytes the watches of a shard take at most.
 const MOST_BYTES: usize = 67_108_864;
@@ -280,14 +281,21 @@ impl Watches {
     /// Begins to note what `version`, the newest, changes; `None` while there
     /// is no one to tell.
     pub fn noting(&self, version: Version) -> Option<Noting<'_>> {
+        self.noting_all(version..=version)
+    }
+
+    /// Begins to note what some versions change together, the newest, as
+    /// [`Self::noting`] does of one. Whoever read as of some of them only is
+    /// taken not to have seen what they changed.
+    pub fn noting_all(&self, versions: RangeInclusive<Version>) -> Option<Noting<'_>> {
         let mut inner = self.0.lock();
         if inner.is_unheard() {
             return None;
         }
-        inner.begin(version);
+        inner.recent.begin(&versions);
         Some(Noting {
             inner,
-            version,
+            versions,
             changed: Vec::new(),
         })
     }
@@ -406,20 +414,15 @@ impl Inner {
         self.holders.is_empty()
     }
 
-    /// Begins `version`, the newest.
-    fn begin(&mut self, version: Version) {
-        self.recent.begin(version);
-    }
-
-    /// Keeps that `version`, the newest, changed what `touch` tells, and adds
+    /// Keeps that `versions`, the newest, changed what `touch` tells, and adds
     /// the watches that look at some of that to `changed`.
-    fn touch(&mut self, version: Version, touch: Touch, changed: &mut Vec<WatchId>) {
+    fn touch(&mut self, versions: Versions, touch: Touch, changed: &mut Vec<WatchId>) {
         match &touch {
             Touch::Key(key) => self.keys.at(key, changed),
             Touch::Keys(keys) => self.keys.within(keys, changed),
             Touch::Spots(spots) => self.spots.within(spots, changed),
         }
-        self.recent.push(version, touch);
+        self.recent.push(versions, touch);
     }
 
     /// Takes the watch `id` out, but for what its holder knows of it.
@@ -460,11 +463,11 @@ impl<T: Watched + ?Sized> Watched for Arc<T> {
     }
 }
 
-/// Notes what one version changes. Nothing is watched while there is one.
+/// Notes what the newest versions change. Nothing is watched while there is one.
 #[derive(Debug)]
 pub struct Noting<'w> {
     inner: MutexGuard<'w, Inner>,
-    version: Version,
+    versions: Versions,
     /// The watches that look at what changed, each once or more.
     changed: Vec<WatchId>,
 }
@@ -487,7 +490,7 @@ impl Noting<'_> {
         }
     }
 
-    /// Notes that it wrote `key`.
+    /// Notes that they wrote `key`.
     pub fn key(&mut self, key: &[u8]) {
         self.touch(Touch::Key(key.into()));
     }
@@ -503,7 +506,8 @@ impl Noting<'_> {
     }
 
     fn touch(&mut self, touch: Touch) {
-        self.inner.touch(self.version, touch, &mut self.changed);
+        self.inner
+            .touch(self.versions.clone(), touch, &mut self.changed);
     }
 
     /// Notes that it changed the graph at the spots `touched`, and is

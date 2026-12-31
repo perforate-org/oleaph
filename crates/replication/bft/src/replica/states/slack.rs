@@ -1,6 +1,6 @@
 //! Where a ledger keeps its keys, and how many of them stay in memory.
 
-/// Where a [`Ledger`](super::Ledger) keeps its keys.
+/// Where a [`Ledger`](crate::replica::Ledger) keeps its keys.
 ///
 /// Both are kept through a restart alike. What is in files already is read
 /// from there with either.
@@ -41,7 +41,7 @@ impl Slack {
     }
 
     /// How many bytes may wait of a shard whose keys take `held`.
-    pub(super) fn of(self, held: u64) -> u64 {
+    pub(in crate::replica) fn of(self, held: u64) -> u64 {
         self.least.max(held.div_ceil(Self::PART))
     }
 }

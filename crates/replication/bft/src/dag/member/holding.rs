@@ -19,6 +19,7 @@ use oleaph_storage::{
     AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
     Request, Span,
 };
+use oleaph_watches::Watches;
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
 use super::Config;
@@ -43,6 +44,8 @@ pub struct Holding {
     runner: Arc<RwLock<Runner>>,
     /// How those who read it wait for whoever changes it.
     patience: Patience,
+    /// What it watches for the nodes that keep answers up to date.
+    watches: Arc<Watches>,
 }
 
 impl Holding {
@@ -51,12 +54,18 @@ impl Holding {
         Self {
             runner: Arc::new(RwLock::new(runner)),
             patience: Patience::default(),
+            watches: Arc::default(),
         }
     }
 
     /// The same, whose readers wait with `patience`.
     pub(super) fn with(self, patience: Patience) -> Self {
         Self { patience, ..self }
+    }
+
+    /// What it watches for the nodes that keep answers up to date.
+    pub(super) fn watches(&self) -> Arc<Watches> {
+        Arc::clone(&self.watches)
     }
 
     fn applied(&self) -> RwLockReadGuard<'_, Runner> {
@@ -79,11 +88,13 @@ impl Holding {
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
+        let stood = runner.ledger().stands();
         let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
             Some(settled) => (By::Copy, settled),
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
+        runner.ledger().announce(&self.watches, &stood);
         let executed = runner.finish(due, came)?;
         let each = executed.settling().ran().iter();
         each.flat_map(|one| one.settled().parted()).for_each(part);
@@ -106,6 +117,9 @@ impl Holding {
     pub(super) fn leap(&self, taken: &Taken) -> io::Result<(Leap, Reached)> {
         let mut runner = self.runner.write();
         let leap = runner.leap(taken)?;
+        if leap == Leap::Moved {
+            self.watches.lose();
+        }
         let reached = Reached::by(runner.ledger());
         drop(runner);
         Ok((leap, reached))
