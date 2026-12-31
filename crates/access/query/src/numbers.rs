@@ -591,9 +591,25 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 mod tests {
     use std::time::Duration;
 
+    use oleaph_shard::SpaceId;
     use oleaph_storage::Deadline;
 
-    use super::{Taken, WHILE};
+    use super::{Numbers, Taken, WHILE};
+
+    #[test]
+    fn numbers_are_apart_for_as_long_as_others_may_use_what_was_taken_before() {
+        let (numbers, now) = (Numbers::none(), Deadline::from_millis(1_000));
+        assert!(!numbers.is_apart(SpaceId::DEFAULT, now), "none was set");
+        let until = now.after(WHILE);
+        let before = numbers
+            .apart
+            .lock()
+            .unwrap()
+            .insert(SpaceId::DEFAULT, until);
+        assert_eq!(before, None);
+        assert!(numbers.is_apart(SpaceId::DEFAULT, now));
+        assert!(!numbers.is_apart(SpaceId::DEFAULT, until));
+    }
 
     #[test]
     fn what_was_taken_is_given_once_and_twice_as_much_is_taken_next() {
