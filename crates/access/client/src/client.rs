@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
+#[cfg(feature = "bft")]
+use std::pin::pin;
 use std::sync::Arc;
 #[cfg(feature = "bft")]
 use std::sync::atomic::AtomicUsize;
@@ -53,9 +55,9 @@ use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
 use crate::signed::easing::{Easing, SHORT};
 #[cfg(feature = "bft")]
-use crate::signed::{Signer, moment};
+use crate::signed::{STATUS_PAUSE, Signer, moment};
 #[cfg(feature = "bft")]
-use crate::terms::claim;
+use crate::terms::{claim, is_waited_for};
 #[cfg(feature = "bft")]
 use oleaph_bft::{
     Addressee, Certified, Listed, Onward, Succession, Vouched, Vouchers, dag::Weight,
@@ -1231,11 +1233,45 @@ impl<R: Reach, T: Time> Client<R, T> {
         if matches!(call, Call::Locked(_)) {
             return self.hint(committee, call, shard).await;
         }
-        if let Some(proved) = self.prove(committee, &call, shard).await {
-            return Some(proved);
+        let present = self.absent.present(committee, self.time.now());
+        let first = claim(&call).and_then(|_provable| {
+            let id = self.provers.lock().member(shard, &present, self.beside)?;
+            self.keeper(shard, id)
+        });
+        let agreed = async {
+            let floor = self.provers.lock().floor(shard);
+            agree::read(self, &self.time, committee, call.clone(), (shard, floor)).await
+        };
+        let Some((id, peer)) = first else {
+            return agreed.await;
+        };
+        let mut proving = pin!(self.prove((id, peer), &call, shard, &present));
+        let proved = if is_waited_for(&call) {
+            Some(proving.as_mut().await)
+        } else {
+            self.time.within(STATUS_PAUSE, proving.as_mut()).await
+        };
+        if proved.is_none() {
+            // The others need not wait for it as well, nor this call alone.
+            self.absent.missed(id, self.time.now());
+            self.pass(shard, &present, id);
+            return agree::either(proving, agreed).await;
         }
-        let floor = self.provers.lock().floor(shard);
-        agree::agree(self, &self.time, committee, call, (shard, floor)).await
+        match proved.flatten() {
+            Some(reply) => Some(reply),
+            None => agreed.await,
+        }
+    }
+
+    /// Has another member of `committee` than `id` asked for proofs next.
+    ///
+    /// What the node beside this client does not prove yet cost nothing to ask
+    /// for: it is asked first again.
+    #[cfg(feature = "bft")]
+    fn pass(&self, shard: ShardId, committee: &BTreeSet<NodeId>, id: NodeId) {
+        if self.beside != Some(id) {
+            self.provers.lock().pass(shard, committee, id);
+        }
     }
 
     /// What the member of `committee` this client asks for proofs answers to
@@ -1260,30 +1296,25 @@ impl<R: Reach, T: Time> Client<R, T> {
         reply.ok()
     }
 
-    /// The answer to `call` that one member of `committee` proves, if
-    /// the proof checks. The member asked next is another when it does
-    /// not.
+    /// The answer to `call` that the member `id`, reached at `peer`, proves,
+    /// if the proof checks. The member of `committee` asked next is another
+    /// when it does not.
     #[cfg(feature = "bft")]
     async fn prove(
         &self,
-        committee: &BTreeSet<NodeId>,
+        (id, peer): (NodeId, Peer),
         call: &Call,
         shard: ShardId,
+        committee: &BTreeSet<NodeId>,
     ) -> Option<Reply> {
-        let _provable = claim(call)?;
-        let present = self.absent.present(committee, self.time.now());
-        let id = self.provers.lock().member(shard, &present, self.beside)?;
-        let (id, peer) = self.keeper(shard, id)?;
         let request = Request::Shard(shard, Call::Certified(Box::new(call.clone())));
         let reply = self.ask_noting(id, peer, &request).await.ok();
         let answer = match reply.and_then(proved::shown) {
             Some(certified) => self.check(shard, call, &certified).await,
             None => None,
         };
-        // What the node beside this client does not prove yet cost nothing
-        // to ask for: it is asked first again.
-        if answer.is_none() && self.beside != Some(id) {
-            self.provers.lock().pass(shard, &present, id);
+        if answer.is_none() {
+            self.pass(shard, committee, id);
         }
         answer
     }

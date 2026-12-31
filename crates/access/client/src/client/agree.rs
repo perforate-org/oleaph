@@ -18,10 +18,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
+use std::pin::pin;
 
 use futures_util::StreamExt as _;
-use futures_util::future::join_all;
-use futures_util::stream::FuturesUnordered;
+use futures_util::future::{Either, join_all, select};
+use futures_util::stream::{self, FuturesUnordered};
 use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Digest, Unreadable, Version};
@@ -79,12 +80,13 @@ impl Tally {
     pub(crate) fn add(&mut self, reply: Reply) -> Option<Reply> {
         match reply {
             Reply::Begun { shard, at } => self.begin(shard, at),
-            Reply::Values(at, _) if at < self.floor => None,
             Reply::Noted(told) if told.is_of_all() => self.vote(Reply::Noted(told)),
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
             | Reply::Discarded(_)
             | Reply::NoReplica
+            // Each member's are of another version.
+            | Reply::Values(..)
             | Reply::Certified(_)
             | Reply::Listed(_)
             | Reply::Successions(_)
@@ -107,7 +109,6 @@ impl Tally {
             | Reply::Proof(_) => None,
             other @ (Reply::Map { .. }
             | Reply::Value(_)
-            | Reply::Values(..)
             | Reply::Entries(_)
             | Reply::Ranked(_)
             | Reply::Indexed(_)
@@ -138,9 +139,8 @@ impl Tally {
 
     /// Whether `reply` is that of a member which is behind, and may tell more
     /// in a moment.
-    fn behind(&self, reply: &Reply) -> bool {
-        let old = matches!(reply, Reply::Values(at, _) if *at < self.floor);
-        old || matches!(
+    const fn behind(reply: &Reply) -> bool {
+        matches!(
             reply,
             Reply::NoReplica | Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
         )
@@ -289,7 +289,7 @@ impl Canvass {
         let _waited = self.waiting.remove(&id);
         match answer {
             Ok(reply) => {
-                if self.tally.behind(&reply) {
+                if Tally::behind(&reply) {
                     self.behind.push_back((id, peer));
                 }
                 self.tally.add(reply)
@@ -346,7 +346,7 @@ const CATCHES_UP: u8 = SHORT.saturating_add(11);
 /// catch up. One that still runs what takes long is not silent while it says
 /// that it is there. Members that went away are asked now and then beside the
 /// others, and none waits for them. The shard is one this client saw at the version beside it.
-pub(super) async fn agree(
+async fn agree(
     through: &(impl Asks + Sync),
     time: &impl Time,
     committee: &BTreeSet<NodeId>,
@@ -417,6 +417,56 @@ pub(super) async fn agree(
     None
 }
 
+/// Reads what `call` asks of the shard that `committee` keeps, as [`agree`]
+/// does.
+///
+/// Members apply each version at a moment of their own, so while the shard is
+/// written to no two of them read the newest values at the same one: they first
+/// agree on a version that is as new as any this client saw, and then on what
+/// the keys held at that.
+pub(super) async fn read(
+    through: &(impl Asks + Sync),
+    time: &impl Time,
+    committee: &BTreeSet<NodeId>,
+    call: Call,
+    (shard, floor): (ShardId, Version),
+) -> Option<Reply> {
+    let asked = |one| agree(through, time, committee, one, (shard, floor));
+    let Call::Latest(keys) = call else {
+        return asked(call).await;
+    };
+    let begun = asked(Call::Begin).await?;
+    let Reply::Begun { at, .. } = begun else {
+        return Some(begun);
+    };
+    let reads = keys.into_iter().map(|key| asked(Call::Get { at, key }));
+    let mut reads = stream::iter(reads).buffered(KEYS_AT_ONCE);
+    let mut values = Vec::new();
+    while let Some(read) = reads.next().await {
+        let reply = read?;
+        let Reply::Value(value) = reply else {
+            return Some(reply);
+        };
+        values.push(value);
+    }
+    Some(Reply::Values(at, values))
+}
+
+/// How many keys a client asks a committee for at once.
+const KEYS_AT_ONCE: usize = 64;
+
+/// What the first of the two finds, or the other when that finds nothing.
+pub(super) async fn either<A>(
+    one: impl Future<Output = Option<A>>,
+    other: impl Future<Output = Option<A>>,
+) -> Option<A> {
+    match select(pin!(one), pin!(other)).await {
+        Either::Left((Some(found), _)) | Either::Right((Some(found), _)) => Some(found),
+        Either::Left((None, other)) => other.await,
+        Either::Right((None, one)) => one.await,
+    }
+}
+
 /// How often a member that gave no answer is asked again. One that stood still
 /// may be back within the time that the whole call has, which holds three waits
 /// for an answer; and it forgot the connection by then, which the next request
@@ -466,7 +516,7 @@ mod tests {
     use super::super::tests::{Stopped, node, peer};
     use super::{
         Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
-        agree,
+        agree, either, read,
     };
     use crate::remote::{Call, Noted, Query, Reply};
 
@@ -575,6 +625,97 @@ mod tests {
         );
     }
 
+    /// Members each of which applied another version: the first to the third
+    /// the versions 6 to 8, and one more the version 1 alone. What a key holds
+    /// is the version it is read at, and the key `moved` is not theirs.
+    #[derive(Debug)]
+    struct Apart;
+
+    impl Asks for Apart {
+        fn in_turn(&self, committee: &BTreeSet<NodeId>, _shard: ShardId) -> Vec<(NodeId, Peer)> {
+            committee.iter().map(|id| (*id, peer(1))).collect()
+        }
+
+        fn probed(&self, _members: &[(NodeId, Peer)]) -> BTreeSet<NodeId> {
+            BTreeSet::new()
+        }
+
+        async fn answer(
+            &self,
+            id: NodeId,
+            _peer: Peer,
+            request: &Request,
+        ) -> Result<Reply, Missed> {
+            let applied = if id == node(4) {
+                1
+            } else {
+                id.get().saturating_add(5)
+            };
+            let newest = Version::new(applied);
+            Ok(match request {
+                Request::Shard(_, Call::Begin) => begun(&Shard::first(), newest.get()),
+                Request::Shard(_, Call::Get { at, .. }) if *at > newest => {
+                    let ahead = Unreadable::Ahead { at: *at, newest };
+                    Reply::Refused(Abort::Unreadable(ahead))
+                }
+                Request::Shard(_, Call::Get { key, .. }) if key == b"moved" => {
+                    Reply::Misrouted(Shard::first())
+                }
+                Request::Shard(_, Call::Get { at, key }) => {
+                    let held = [key.as_slice(), &at.get().to_le_bytes()].concat();
+                    Reply::Value(Some(held))
+                }
+                Request::Map | Request::Shard(..) | _ => Reply::NoReplica,
+            })
+        }
+
+        fn missed(&self, _members: &BTreeSet<NodeId>) {}
+    }
+
+    #[test]
+    fn members_that_apply_versions_at_moments_of_their_own_agree_on_the_newest_values() {
+        let newest = |keys: &[&str], floor| {
+            let committee = (1..=4).map(node).collect();
+            let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+            let shard = (ShardId::FIRST, Version::new(floor));
+            let time = Stopped::default();
+            read(&Apart, &time, &committee, Call::Latest(keys), shard)
+                .now_or_never()
+                .unwrap()
+        };
+        let held = |keys: &[&str], at: u64| {
+            let held = |key: &&str| Some([key.as_bytes(), &at.to_le_bytes()].concat());
+            let values = keys.iter().map(held).collect();
+            Some(Reply::Values(Version::new(at), values))
+        };
+        let keys = ["b", "a", "b"];
+        assert_eq!(newest(&keys, 0), held(&keys, 7), "in the order asked");
+        assert_eq!(newest(&[], 0), held(&[], 7));
+        assert_eq!(newest(&["a"], 9), None, "none is as far as the client saw");
+        assert_eq!(
+            newest(&["a", "moved"], 0),
+            Some(Reply::Misrouted(Shard::first()))
+        );
+    }
+
+    #[test]
+    fn what_finds_nothing_leaves_it_to_the_other() {
+        let first = |one: Option<u8>, other: Option<u8>| {
+            let late = async {
+                look_again().await;
+                other
+            };
+            let early = either(async { one }, late);
+            futures_util::pin_mut!(early);
+            let mut polls = (0..3).filter_map(|_| early.as_mut().now_or_never());
+            polls.next().unwrap()
+        };
+        assert_eq!(first(Some(1), Some(2)), Some(1));
+        assert_eq!(first(None, Some(2)), Some(2));
+        assert_eq!(first(Some(1), None), Some(1));
+        assert_eq!(first(None, None), None);
+    }
+
     /// Members of which the first is down, which it takes [`REPEATS`] more asks to
     /// give up on, and the second behind until it was asked so many times.
     #[derive(Debug)]
@@ -657,16 +798,12 @@ mod tests {
 
     #[test]
     fn a_member_is_behind_that_tells_of_what_was() {
-        let tally = committee_of(4).above(Version::new(5));
         let ahead = Reply::Refused(Abort::Unreadable(Unreadable::Ahead {
             at: Version::new(9),
             newest: Version::new(3),
         }));
-        let latest = |at| Reply::Values(Version::new(at), vec![None]);
-        assert!(tally.behind(&ahead));
-        assert!(tally.behind(&latest(4)));
-        assert!(!tally.behind(&latest(5)), "as new as the client saw");
-        assert!(!tally.behind(&value(1)));
+        assert!(Tally::behind(&ahead));
+        assert!(!Tally::behind(&value(1)));
     }
 
     #[track_caller]
@@ -762,12 +899,6 @@ mod tests {
     fn a_reply_older_than_what_the_client_saw_is_not_taken() {
         let shard = Shard::first();
         let saw = || committee_of(4).above(Version::new(5));
-        let latest = |at| Reply::Values(Version::new(at), vec![None]);
-        let mut read = saw();
-        assert_eq!(read.add(latest(4)), None, "one behind");
-        assert_eq!(read.add(latest(4)), None, "and a liar with it");
-        assert_eq!(read.add(latest(5)), None, "one");
-        assert_eq!(read.add(latest(5)), Some(latest(5)), "two");
         let mut behind = saw();
         assert_eq!(behind.add(begun(&shard, 3)), None, "one");
         assert_eq!(behind.add(begun(&shard, 4)), None, "two");
@@ -792,8 +923,8 @@ mod tests {
     #[test]
     fn as_many_as_must_agree_are_asked_at_once_and_waited_for_until_they_answer() {
         let mut canvass = Canvass::new(4, Version::ZERO).unwrap();
-        let read = Call::Latest(vec![b"k".to_vec()]);
-        assert_eq!(canvass.wants(&read), 2);
+        let (at, key) = (Version::ZERO, b"k".to_vec());
+        assert_eq!(canvass.wants(&Call::Get { at, key }), 2);
         assert_eq!(canvass.wants(&Call::Begin), 3);
         let [one, two] = [1, 2].map(node);
         canvass.ask(one);

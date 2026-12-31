@@ -8,6 +8,12 @@ use oleaph_storage::{End, Span};
 
 use crate::remote::{Call, Status};
 
+/// Whether a member that proves the answer to `call` waits with it until there
+/// is one.
+pub(crate) const fn is_waited_for(call: &Call) -> bool {
+    matches!(call, Call::Txn(..) | Call::Deliver(..))
+}
+
 /// The claim whose proof answers `call`, if one does.
 pub(crate) fn claim(call: &Call) -> Option<Claim> {
     Some(match call {

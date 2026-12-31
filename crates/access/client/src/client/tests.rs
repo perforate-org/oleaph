@@ -1399,13 +1399,31 @@ fn what_a_node_showed_once_stands_for_as_long_as_it_would_do_again() {
 #[cfg(feature = "bft")]
 #[test]
 fn a_client_reads_nothing_older_than_it_saw() {
-    let latest = |at| Reply::Values(Version::new(at), vec![None]);
-    let newest = || Call::Latest(vec![b"k".to_vec()]);
-    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(latest(5)))).collect();
+    let begun = |at| Reply::Begun {
+        shard: ledger(),
+        at: Version::new(at),
+    };
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(begun(5)))).collect();
     let client = committee(&nodes);
-    assert_eq!(agreed(&client, newest()), Some(latest(5)));
-    client.provers.lock().saw(ledger().id(), &latest(6));
-    assert_eq!(agreed(&client, newest()), None, "all behind");
+    assert_eq!(agreed(&client, Call::Begin), Some(begun(5)));
+    client.provers.lock().saw(ledger().id(), &begun(6));
+    assert_eq!(agreed(&client, Call::Begin), Some(begun(6)), "what it saw");
+    let newest = Call::Latest(vec![b"k".to_vec()]);
+    assert_eq!(agreed(&client, newest), Some(begun(6)), "and reads at that");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_member_that_keeps_its_proof_waiting_holds_nobody_up() {
+    let mut nodes = vec![(1, Node::Hangs)];
+    nodes.extend((2..=4).map(|id| (id, Node::says(value(1)))));
+    let client = committee(&nodes);
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    let asked = client.reach.calls();
+    assert_eq!(asked.first(), Some(&1), "for a proof");
+    client.reach.asked.lock().clear();
+    assert_eq!(agreed(&client, read()), Some(value(1)));
+    assert_eq!(client.reach.calls().first(), Some(&2), "for the next one");
 }
 
 //= docs/bft.md#the-registry
