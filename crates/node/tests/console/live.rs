@@ -199,6 +199,11 @@ fn a_statement_that_writes_is_not_followed() {
     let told = told(|| serde_json::from_str(&heard(&mut socket)).unwrap());
     assert_eq!(told[0]["status"], 400, "{told:?}");
     let count = "gql default MATCH (n:Note) RETURN count(*) AS n";
-    drop(ask_for(&mut console, count, 1, "0"));
+    drop(ask_for(
+        &mut console,
+        count,
+        1,
+        r#"ok: {"columns":["n"],"rows":[[0]]}"#,
+    ));
     drop(console.quit());
 }
