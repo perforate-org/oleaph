@@ -6,8 +6,8 @@ use std::net::TcpStream;
 use serde_json::{Value, json};
 
 use super::{
-    ANSWER_TIMEOUT, Console, WEB_GUEST, ask_for, committee_of_one, heard, http, http_signed,
-    http_until, on_ledger, signed_headers, took, websocket_with,
+    ANSWER_TIMEOUT, Console, WEB_GUEST, ask_for, committee_of_one, committee_with, heard, http,
+    http_signed, http_until, on_ledger, signed_headers, took, websocket_with,
 };
 
 /// A node that lets anyone ask its space `default` queries, and its address.
@@ -222,12 +222,31 @@ fn what_an_app_of_a_bft_space_answers_is_followed() {
         let signed = signed_headers(("GET", "/ledger/web/caller"), 1);
         let follow = json!({"follow": "me", "path": "/ledger/web/caller", "headers": signed});
         say(&mut socket, &follow);
-        let [Value::String(me)] = hear(&mut socket).try_into().unwrap() else {
-            panic!("no text");
-        };
+        let heard = hear(&mut socket);
+        let me = heard[0].as_str().unwrap();
         assert!(me.starts_with("Principal("), "{reads}: {me}");
     }
     assert!(console.quit().is_empty(), "nothing more");
+}
+
+#[test]
+fn a_query_of_a_bft_space_is_followed() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (mut console, addr, _) = committee_with(&["--http-gql", "ledger"], dir.path(), keys);
+    let mut socket = websocket_with(&addr, "/_live", "");
+    let query = json!({"query": "MATCH (n:Moss) RETURN count(n) AS n"}).to_string();
+    let follow = json!({
+        "follow": "a", "method": "POST", "path": "/ledger/_gql", "body": query
+    });
+    say(&mut socket, &follow);
+    for count in 0..3 {
+        let mut reader = socket.try_clone().unwrap();
+        let heard = bodies(|| serde_json::from_str(&heard(&mut reader)).unwrap());
+        let answer = json!({"columns": ["n"], "rows": [[count]]});
+        assert_eq!(heard, [json!(answer.to_string())]);
+        drop(ask_for(&mut console, "gql ledger INSERT (:Moss)", 1, "ok"));
+    }
 }
 
 //= docs/live.md#what-can-be-followed
