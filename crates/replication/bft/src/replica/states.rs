@@ -440,6 +440,7 @@ impl States {
         let newest = Version::new(u64::MAX);
         let keys = Fielded::open(&dir, &entry.shelf, &beside, newest);
         let keys = keys.map_err(io::Error::other)?;
+        let stock = keys.stock().ok_or_else(|| graph::lacking(&dir))?;
         let chunks = self.chunks_of(&entry.patches);
         let (graph, lasts) = chunks.graph(entry.manifest.pages())?;
         let stored = Stored {
@@ -449,19 +450,18 @@ impl States {
             keys,
             cuts: Cuts::after(&entry.twigs),
         };
-        Ok(Some((stored, self.whole(height, entry)?, lasts)))
+        Ok(Some((stored, self.whole(height, entry, stock), lasts)))
     }
 
-    /// The state of `entry`, kept at `height`.
-    fn whole(&self, height: Height, entry: Entry) -> io::Result<Whole> {
-        let stock = Stock::open(&self.keys(), &entry.shelf).map_err(io::Error::other)?;
-        Ok(Whole {
+    /// The state of `entry`, kept at `height`, whose keys are `stock`.
+    fn whole(&self, height: Height, entry: Entry, stock: Stock) -> Whole {
+        Whole {
             height,
             states: self.clone(),
             chunks: self.chunks_of(&entry.patches),
             larder: Larder::new(entry.twigs, stock),
             shelf: entry.shelf,
-        })
+        }
     }
 
     /// The newest state kept that something shows to others.
@@ -476,7 +476,8 @@ impl States {
             framed: self.framed(&path, &entry.manifest)?,
             shown: fs::read(self.shows(height))?,
         };
-        Ok(Some((self.whole(height, entry)?, exhibit)))
+        let stock = Stock::open(&self.keys(), &entry.shelf).map_err(io::Error::other)?;
+        Ok(Some((self.whole(height, entry, stock), exhibit)))
     }
 
     /// Writes `shown`, what shows the state at `height` to others, durably.

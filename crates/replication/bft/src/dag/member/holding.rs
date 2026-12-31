@@ -273,13 +273,16 @@ impl Holding {
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<(Vec<u8>, Shard)>, Fault> {
+    pub fn split_point(
+        &self,
+        (ceiling, graph): (Ceiling, Ceiling),
+    ) -> Result<Option<(Vec<u8>, Shard)>, Fault> {
         let ledger = self.ledger();
         let at = match ledger.asked() {
             Some(asked) => Some(asked.to_vec()),
             None => ceiling
                 .split_point(ledger.reading())?
-                .or_else(|| Ceiling::GRAPH.graph_split_point(ledger.reading())),
+                .or_else(|| graph.graph_split_point(ledger.reading())),
         };
         let split = at.map(|at| (at, ledger.shard().clone()));
         drop(ledger);
