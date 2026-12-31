@@ -12,4 +12,5 @@ import Raft.Kept
 import Raft.Since
 import Raft.Firm
 import Raft.Fast
+import Raft.Fair
 import Raft.Sim

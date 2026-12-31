@@ -40,11 +40,20 @@ structure Since (s s' : State V C) : Prop where
   loss : ∀ v, (s'.rep v).loss = (s.rep v).loss ∨ (s.rep v).inc < (s'.rep v).loss
   term : ∀ v, (s'.rep v).loss = (s.rep v).loss → (s.rep v).term ≤ (s'.rep v).term
   past : ∀ v, (s'.rep v).loss = (s.rep v).loss → ∀ m, (s.rep v).Past m → (s'.rep v).Past m
-  vote : ∀ b ∈ s'.votes, b ∈ s.votes ∨ Votes s s' b
+  cast : s'.votes = s.votes ∨ ∃ b, s'.votes = b :: s.votes ∧ Votes s s' b
   ack : ∀ a ∈ s'.acks, a ∈ s.acks ∨
     (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length ∧
       s'.rep = s.rep)
   app : ∀ m ∈ s'.apps, m ∈ s.apps ∨ m.prev + m.entries.length = (s.led m.term).length
+
+theorem Since.vote (g : Since s s') : ∀ b ∈ s'.votes, b ∈ s.votes ∨ Votes s s' b := by
+  intro b hb
+  rcases g.cast with h1 | ⟨x, h1, h2⟩
+  · exact .inl (h1 ▸ hb)
+  · rw [h1] at hb
+    rcases List.mem_cons.1 hb with rfl | hb
+    · exact .inr h2
+    · exact .inl hb
 
 namespace Since
 
@@ -88,7 +97,7 @@ theorem put {v : V} {r : Replica V C} (rep : s'.rep = (s.put v r).rep)
     term := all (P := fun x y => y.loss = x.loss → x.term ≤ y.term) (fun _ _ => Nat.le_refl _) term
     past := all (P := fun x y => y.loss = x.loss → ∀ m, x.Past m → y.Past m)
       (fun _ _ _ => id) past
-    vote := by rw [votes]; exact fun _ => .inl
+    cast := .inl votes
     ack := by rw [acks]; exact fun _ => .inl
     app := by rw [apps]; exact fun _ => .inl }
 
@@ -114,7 +123,7 @@ theorem talk (rep : s'.rep = s.rep) (led : s'.led = s.led) (reqs : s'.reqs = s.r
   loss v := by rw [rep]; exact .inl rfl
   term v _ := by rw [rep]; exact Nat.le_refl _
   past v _ m := by rw [rep]; exact id
-  vote := by rw [votes]; exact fun _ => .inl
+  cast := .inl votes
   ack a ha := (ack a ha).imp id fun h => ⟨h.1, h.2.1, h.2.2, rep⟩
   app := app
 
@@ -205,7 +214,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       votes := fun _ => List.mem_cons_of_mem _, apps := fun _ => id, acks := fun _ => id
       certs := fun _ => id, count := Nat.le_refl _, elections := fun _ => id, ack := fun _ => .inl
       app := fun _ => .inl
-      dead := ?_, inc := ?_, loss := ?_, term := ?_, past := ?_, vote := ?_ }
+      dead := ?_, inc := ?_, loss := ?_, term := ?_, past := ?_, cast := .inr ⟨_, rfl, ?_⟩ }
     · rintro q hq ⟨h1, h2⟩
       refine ⟨fun h3 => h1 ?_, h2⟩
       unfold State.Live at h3 ⊢
@@ -226,18 +235,15 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
     · intro u _; by_cases hu : u = v
       · subst hu; rw [show State.rep _ u = _ from on]; exact fun _ => id
       · rw [show State.rep _ u = _ from off _ hu]; exact fun _ => id
-    · intro b hb
-      rcases List.mem_cons.1 hb with rfl | hb
-      · refine .inr ⟨inc, ?_, rfl, ?_, ?_, ?_, fun h1 => .inl h1, fun m p => ?_⟩
-        · rw [show State.rep _ v = _ from on]
-        · rw [show State.rep _ v = _ from on]
-        · rw [show State.rep _ v = _ from on]
-        · simp only; omega
-        · simp only; rw [log]
-          rcases p with ⟨h1, -⟩ | h1
-          · exact h1
-          · exact Mark.trans h1 regained
-      · exact .inl hb
+    · refine ⟨inc, ?_, rfl, ?_, ?_, ?_, fun h1 => .inl h1, fun m p => ?_⟩
+      · rw [show State.rep _ v = _ from on]
+      · rw [show State.rep _ v = _ from on]
+      · rw [show State.rep _ v = _ from on]
+      · simp only; omega
+      · simp only; rw [log]
+        rcases p with ⟨h1, -⟩ | h1
+        · exact h1
+        · exact Mark.trans h1 regained
   | grant v r sent other term once current recent named invited invite may =>
     have on := s.put_same v { s.rep v with
         voted := some (r.who, r.inc)
@@ -252,22 +258,19 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (Nat.le_refl _) rfl (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl)
       (fun _ => Nat.le_refl _) (fun _ _ => id)
     refine { p with
-      votes := fun _ => List.mem_cons_of_mem _, vote := ?_, ack := fun _ => .inl, dead := p.dead
+      votes := fun _ => List.mem_cons_of_mem _, cast := .inr ⟨_, rfl, ?_⟩, ack := fun _ => .inl, dead := p.dead
       app := fun _ => .inl }
-    intro b hb
-    rcases List.mem_cons.1 hb with rfl | hb
-    · refine .inr ⟨rfl, ?_, rfl, ?_, ?_, ?_, fun h1 => ?_, fun m p => ?_⟩
-      · rw [show State.rep _ v = _ from on]
-      · rw [show State.rep _ v = _ from on]
-      · rw [show State.rep _ v = _ from on]; exact term.symm
-      · exact Nat.le_of_eq term
-      · cases hi : invited
-        · left; simpa [hi] using h1
-        · exact .inr ⟨sent, (invite hi).1, (invite hi).2.2⟩
-      · rcases p with ⟨h1, -⟩ | h1
-        · exact Mark.trans h1 current
-        · exact Mark.trans h1 recent
-    · exact .inl hb
+    refine ⟨rfl, ?_, rfl, ?_, ?_, ?_, fun h1 => ?_, fun m p => ?_⟩
+    · rw [show State.rep _ v = _ from on]
+    · rw [show State.rep _ v = _ from on]
+    · rw [show State.rep _ v = _ from on]; exact term.symm
+    · exact Nat.le_of_eq term
+    · cases hi : invited
+      · left; simpa [hi] using h1
+      · exact .inr ⟨sent, (invite hi).1, (invite hi).2.2⟩
+    · rcases p with ⟨h1, -⟩ | h1
+      · exact Mark.trans h1 current
+      · exact Mark.trans h1 recent
   | elect v r bs back writes sent who role term inc cast won =>
     have p := Since.put (s' := (s.put v { s.rep v with
         role := .leader, healing := 0
@@ -276,7 +279,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (fun _ => id) (Nat.le_refl _) rfl (by simp) (Nat.le_refl _) (.inl rfl)
       (fun _ => Nat.le_refl _) (fun _ m p => p.of (fun h1 => .inl ?_) (fun _ => .inl) id)
     · refine { p with
-        elections := fun _ => List.mem_cons_of_mem _, dead := ?_, vote := fun _ => .inl
+        elections := fun _ => List.mem_cons_of_mem _, dead := ?_, cast := .inl rfl
         ack := fun _ => .inl, app := fun _ => .inl }
       intro q hq hd
       refine ⟨(p.dead q hq hd).1, fun e he h1 => ?_⟩
