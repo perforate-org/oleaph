@@ -1,7 +1,9 @@
 //! What the rows of a table are declared to meet.
 
 use leaph_sql::Lowered;
-use leaph_sql::schema::{Constraint, Formula, Rule, SchemaChange, TableChange as Altered};
+use leaph_sql::schema::{
+    Constraint, DomainChange, Formula, Rule, SchemaChange, TableChange as Altered,
+};
 use oleaph_data::PropertyId;
 
 use super::free;
@@ -12,10 +14,11 @@ use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::source::Source;
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::column::Under;
 use crate::catalog::table::condition::Condition;
-use crate::catalog::table::key::Key;
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::{Column, More, Rows, Table};
+use crate::catalog::table::reference::key::Key;
+use crate::catalog::table::{Column, More, Need, Rows, Table};
 use crate::parsed::text::Text;
 use crate::parsed::views::{self, by, spelt};
 use crate::plan::lower::{self, Refused};
@@ -81,12 +84,23 @@ impl<'c> Requiring<'c> {
 
 /// What `formula` says of a row, by the names in `catalog`.
 pub(super) fn clause(formula: &Formula, catalog: &Catalog) -> Result<Clause, Refused> {
+    of_columns(formula, |column| {
+        let property = catalog.property(column);
+        property.ok_or_else(|| refused("a column whose name has no number"))
+    })
+}
+
+/// What `formula` says of a row, where each column that it names is for what `property`
+/// says.
+pub(super) fn of_columns(
+    formula: &Formula,
+    property: impl Fn(&Name) -> Result<PropertyId, Refused>,
+) -> Result<Clause, Refused> {
     let unread = || refused("an expression of columns that GQL has no words for");
     let says = Source::new(formula.value()).ok_or_else(unread)?;
     let reads = formula.columns().iter().map(|column| {
         let column = name(column)?;
-        let property = catalog.property(&column);
-        let property = property.ok_or_else(|| refused("a column whose name has no number"))?;
+        let property = property(&column)?;
         Ok((column, property))
     });
     let reads = reads.collect::<Result<_, Refused>>()?;
@@ -173,7 +187,7 @@ pub(super) fn again(catalog: &Catalog, rows: Rows, before: &Clause) -> Option<Cl
 }
 
 /// What `sql` changes, by what `catalog` has.
-fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
+pub(super) fn change(sql: &str, catalog: &Catalog) -> Option<SchemaChange> {
     let parsed = by(&Text::sql(sql), catalog).ok()?;
     let lowered = parsed.lower(&Schema::new(catalog)).ok()?;
     if let Lowered::Schema(change) = lowered {
@@ -200,4 +214,46 @@ fn checked(table: &Name, written: &str, catalog: &Catalog) -> Option<Formula> {
         return None;
     };
     Some(check.clone())
+}
+
+/// How the column for `property` goes by the domain called `name` in `catalog`.
+pub(super) fn under(
+    catalog: &Catalog,
+    name: &Name,
+    property: PropertyId,
+) -> Result<Under, Refused> {
+    let domains = catalog.domains();
+    let mut chain = domains.chain(name).into_iter();
+    let is_ruled = chain.any(|of| of.need() == Need::Required || !of.checks().is_empty());
+    let rules = is_ruled.then(|| {
+        let formula = kept(catalog, name);
+        let formula = formula.ok_or_else(|| refused("a rule of a domain that nothing reads"))?;
+        // It is of the value alone, whatever that is called.
+        of_columns(&formula, |_| Ok(property))
+    });
+    let said = domains.said(name).unwrap_or_default();
+    Ok(Under::new(
+        (name.clone(), said),
+        rules.transpose()?,
+        domains.preset(name),
+    ))
+}
+
+/// As [`under`], where what cannot be is of no matter.
+pub(super) fn confined(catalog: &Catalog, name: &Name, property: PropertyId) -> Option<Under> {
+    under(catalog, name, property).ok()
+}
+
+/// What is never false, and fails for a value that does not keep to the rules of the domain
+/// called `name` in `catalog`.
+fn kept(catalog: &Catalog, name: &Name) -> Option<Formula> {
+    let of = spelt(name, catalog);
+    let sql = format!("ALTER DOMAIN {of} ADD CHECK ((VALUE::{of} IS NULL) IS NOT NULL)");
+    let SchemaChange::AlterDomain(alter) = change(&sql, catalog)? else {
+        return None;
+    };
+    let DomainChange::AddCheck(check) = alter.change() else {
+        return None;
+    };
+    Some(check.holds().clone())
 }

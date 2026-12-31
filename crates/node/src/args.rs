@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! oleaph --version
-//! oleaph key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
+//! oleaph key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]
 //! oleaph pass <dir> <database> [--for <time>]
 //! oleaph console <dir> [--at <origin>]
 //! oleaph run --id <n> --dir <dir> --listen <addr> [--peer <n>=<addr>,<key>]... [--client <key>]... [--guests <n>] [--connections-each <n>] [--unanswered <MiB>] [--proxies <address>,...] [--founding <n>] [--bft <charter>]... [--charter <charter>]... [--split-above <bytes>] [--split-above-in-pages <bytes>] [--split-busier <writes>,<reads>] [--memory <MiB>] [--lost-after <seconds>] [--keep-free <percent>] [--metrics <addr>] [--console <addr>] [--redis <addr> [--redis-db <n>=<name>]... | --redis-cluster <addr>] [(--http <addr> | --https <addr> [--https-cert <pem> --https-key <pem>] [--https-acme <authority> [--https-acme-root <pem>] [--https-acme-in <space> --https-acme-seal <file>]] [--http <addr>]) [--http-callers classical [--http-ic-root-key <key>]] [--http-apps <origin> [--http-domains <addr>]] [--http-pages <MiB>,<MiB>] [--http-publish-ca <pem>] [--http-gql <space>]... [--http-search <space>]...] [--postgres <addr> (--postgres-anyone | [--postgres-writer <principal>]... [--postgres-open <space>]...) [--postgres-cert <pem> --postgres-key <pem>]] [--s3 <addr> --s3-keys <file>] [--room <GiB> [--place <region>/<data center>]] [--embedder <sha256>=<path>] [--reranker <sha256>=<path>] [--judge <sha256>=<gguf> [--judge-server <program>]] [--awake <µs>] [--archive <archive> [--archive-days <n>]] [--archive-keys <file>] [--archive-seal <file>] [--found | --restore <backup> | --restore <archive> --at <moment>]
@@ -207,7 +207,9 @@
 //! its requests would fall on both sides, once another node could take
 //! half of it.
 //!
-//! `oleaph key` prints the node's transport key, or with `--enrolment`
+//! `oleaph key` prints the node's transport key, or with `--secret` the text
+//! of its secret, which a client goes by as `OLEAPH_KEY`, or with `--url` the
+//! URL that clients connect to it at, or with `--enrolment`
 //! the key the registry of BFT shards records it under, or with `--vote
 //! <shard>` the one it votes with as a member of a new shard's first
 //! committee, for its charter, or with `--vote standby` the one it votes
@@ -439,7 +441,7 @@ use oleaph_bft::Credits;
 use oleaph_crypto::{KeyPurpose, Principal, VerifyingKey, from_hex};
 use oleaph_doors::Proxies;
 use oleaph_infer::ModelFile;
-use oleaph_join::{Entry, peer};
+use oleaph_join::{Entry, HostPort, peer};
 use oleaph_judge::Launch;
 use oleaph_lenticel::DaemonName;
 use oleaph_meta::SpaceName;
@@ -492,6 +494,12 @@ pub enum Invocation {
     /// the public key of one purpose: the transport's, the caller's or the
     /// one it is enrolled under.
     Key(PathBuf, KeyPurpose),
+    /// Print the secret in this directory, creating it if there is none: the
+    /// text that a client goes by in place of the directory.
+    Secret(PathBuf),
+    /// Print the URL that clients connect to the node of this directory at,
+    /// which is there.
+    Url(PathBuf, HostPort),
     /// Print the public key the node of a directory votes with in a seat
     /// it is to take, drawn if there is none yet.
     Vote(PathBuf, Seating),
@@ -1242,7 +1250,7 @@ impl Settings {
 pub enum UsageError {
     /// No command, or one this build does not know.
     #[error(
-        "expected `--version`, `key <dir> [--enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
+        "expected `--version`, `key <dir> [--secret | --url <host>:<port> | --enrolment | --vote <shard>|standby | --caller | --caller-key | --publisher]`, `pass <dir> <database> [--for <time>]`, `console <dir> [--at <origin>]`, `run --id <n> --dir <dir> --listen <addr> ...`, `search --dir <dir> [--listen <addr>] [--admin-key <file>] [--sources <file>]`, `client --dir <dir> --peer ... <op>...`, `apps --dir <dir> --charter ... <change>`, `space --dir <dir> --charter ... (open <name> | open-for <name> <principal> | move <name> <shard> | reserve <name> <shard> [like <shard>] | pay <name> <credits> | balance <name> | erase <name>)`, `redis --dir <dir> --peer ... [--listen <addr>]` or `daemon <daemon> --dir <dir> --peer ... (--discord-token <file> | --slack-tokens <file> | --telegram-token <file> | --twitch-credentials <file> | --serve) -- <program>`"
     )]
     Command,
     /// A client with nothing to do.
@@ -1287,6 +1295,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Invocation, Usage
             let dir = args.next().ok_or(UsageError::Missing("key"))?;
             let invocation = match args.next().as_deref() {
                 None => Invocation::Key(dir.into(), KeyPurpose::Transport),
+                Some("--secret") => Invocation::Secret(dir.into()),
+                Some("--url") => {
+                    let at = args.next().ok_or(UsageError::Missing("--url"))?;
+                    Invocation::Url(dir.into(), read("--url", &at, |s| s.parse().ok())?)
+                }
                 Some("--enrolment") => Invocation::Key(dir.into(), KeyPurpose::Enrolment),
                 Some("--vote") => {
                     let seating = args.next().ok_or(UsageError::Missing("--vote"))?;

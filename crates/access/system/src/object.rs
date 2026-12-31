@@ -48,7 +48,7 @@ impl Sort {
     }
 }
 
-/// What sequences that are there by themselves, views and enumerated types begin
+/// What sequences that are there by themselves, views and types begin
 /// with: `PostgreSQL` has none of these for its own.
 const SINCE: u32 = 1 << 27;
 
@@ -64,6 +64,9 @@ const INDEX: u32 = 3;
 
 /// What policies begin with.
 const POLICY: u32 = 9;
+
+/// What the rules of domains begin with.
+const RULE: u32 = 10;
 
 /// What the numbers of roles begin at, which are below those of all sorts and
 /// above those that `PostgreSQL` gives by itself.
@@ -132,6 +135,11 @@ impl Oid {
     /// many.
     pub(crate) fn of_policy(nth: usize) -> Option<Self> {
         Self::numbered(POLICY, u32::try_from(nth).ok()?)
+    }
+
+    /// That of the `nth` rule of all that domains have; `None` when that are too many.
+    pub(crate) fn of_rule(nth: usize) -> Option<Self> {
+        Self::numbered(RULE, u32::try_from(nth).ok()?)
     }
 
     /// That of what has `number` among all that begin with `tag`.
@@ -204,6 +212,7 @@ mod tests {
         assert_eq!(numbered(most), Some(Oid::new(0x3fff_ffff)));
         assert_eq!(numbered(most + 1), None);
         assert_eq!(Oid::of_policy(1), Some(Oid::new(0x9000_0001)));
+        assert_eq!(Oid::of_rule(1), Some(Oid::new(0xa000_0001)));
     }
 
     #[test]

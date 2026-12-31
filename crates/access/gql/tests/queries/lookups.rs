@@ -1,6 +1,9 @@
 //! Nodes that an index tells of.
 
 mod beside;
+mod contents;
+mod either;
+mod searched;
 pub(crate) mod sought;
 mod toward;
 
@@ -84,6 +87,17 @@ const ANSWERS: &[(&str, &str, [usize; 2])] = &[
         "Bob, Bob",
         [2, 0],
     ),
+    // One of several.
+    (
+        "MATCH (a:Person) WHERE a.name IN ('Bob', $bob, 'Cyd') RETURN a.name",
+        "Bob; Cyd",
+        [2, 0],
+    ),
+    (
+        "MATCH (a:Person) WHERE a.name = 'Cyd' OR a.name = $bob RETURN a.name",
+        "Bob; Cyd",
+        [2, 0],
+    ),
     // No index is of these.
     (
         "MATCH (a:Person) WHERE a.name <> 'Ada' AND a.age = 25 + 0 * a.age RETURN a.name",
@@ -129,6 +143,11 @@ const EDGES: &[(&str, &str, [usize; 2])] = &[
         "MATCH (a:Admin)-[e:KNOWS]->(b) WHERE e.age = 2 RETURN a.name, b.name",
         "Ada, Cyd",
         [1, 0],
+    ),
+    (
+        "MATCH (a)-[e:KNOWS]->(b) WHERE e.age IN (1, 3) RETURN a.name, b.name",
+        "Ada, Bob; Bob, Bob",
+        [2, 0],
     ),
     // It is in the middle of a pattern.
     (

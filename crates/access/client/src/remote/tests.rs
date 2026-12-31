@@ -1380,6 +1380,39 @@ fn a_replica_tells_which_versions_of_an_app_it_keeps() {
 }
 
 #[test]
+fn a_replica_tells_what_an_app_of_a_space_has_left_to_rewrite() {
+    use oleaph_meta::Left;
+    use oleaph_storage::Install;
+
+    // The process knows how to run apps from here on.
+    let _known = crate::fixture::call("get", &[]);
+    let area = oleaph_storage::Prefix::new("t/");
+    let app = crate::fixture::shop;
+    let within = |install| Command::Install(install).under(&area).unwrap();
+    let replica = Fake::whole(Route::Here);
+    let first = Install::App {
+        app: app(),
+        body: b"procedures".to_vec(),
+    };
+    let _installed = replica.apply(within(first));
+    let asked = || {
+        let told = super::answering::query::editions(&replica, Some(&area), app());
+        let Reply::Editions(_, left) = told.now_or_never().unwrap() else {
+            panic!("no versions");
+        };
+        left
+    };
+    assert_eq!(asked(), Left::Nothing);
+    let anew = Install::Leaving {
+        app: app(),
+        body: crate::fixture::ANEW.to_vec(),
+        format: oleaph_data::Format::FIRST,
+    };
+    let _anew = replica.apply(within(anew));
+    assert_eq!(asked(), Left::Some);
+}
+
+#[test]
 fn a_replica_tells_how_ready_its_process_is_to_run_a_body() {
     // The process knows how to run apps from here on.
     let _known = crate::fixture::call("get", &[]);

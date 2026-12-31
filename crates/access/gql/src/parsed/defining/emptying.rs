@@ -64,7 +64,7 @@ fn needing(emptied: &BTreeSet<Rows>, catalog: &Catalog) -> Option<(Rows, Undecla
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::table::tests::{KNOWS, PERSON, done};
+    use crate::catalog::table::alteration::tests::{KNOWS, PERSON, done};
     use crate::parsed::{Parsed, Unfit};
     use crate::{Definition, Text};
 

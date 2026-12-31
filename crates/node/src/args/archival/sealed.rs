@@ -265,6 +265,8 @@ impl Vault for Sealed {
 
     fn names(&self, folder: &str) -> io::Result<Vec<String>> {
         let hidden = self.files.vault().names(folder)?.into_iter();
+        // The copies of the keys are of the seal, not of what is sealed.
+        let hidden = hidden.filter(|name| at(folder, name) != COPIES);
         let mut names = hidden
             .map(|name| self.show(folder, name))
             .collect::<io::Result<Vec<_>>>()?;

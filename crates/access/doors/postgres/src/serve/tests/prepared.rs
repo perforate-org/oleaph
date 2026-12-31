@@ -208,6 +208,16 @@ fn a_dump_finds_what_columns_and_indexes_are_computed_by() {
             ),
             (indexes, one),
             ("DROP INDEX one", "DROP INDEX, idle"),
+            ("INSERT INTO item VALUES ('a', 2)", "INSERT 0 1, idle"),
+            ("COPY item (twice) TO STDOUT", "error 42P10, idle"),
+            (
+                "CREATE VIEW doubled AS SELECT twice FROM item",
+                "CREATE VIEW, idle",
+            ),
+            (
+                "COPY doubled (twice) TO STDOUT",
+                "out 0 [0], \"4\\n\", all, COPY 1, idle",
+            ),
             (
                 "CREATE UNIQUE INDEX one ON item (lower(name)) WHERE ((n > 1))",
                 "CREATE INDEX, idle",

@@ -44,9 +44,9 @@ fn formats_in(procedures: &Procedures, (digest, bytes): (Digest, &[u8])) -> Resu
 /// # Errors
 ///
 /// [`Abort::Outdated`] when that version does not read all that the app
-/// may keep here, or is of an area's app and does not write the format of now,
-/// [`Abort::Parting`] when it cannot write the format of now and `install` does
-/// not say that the app is to leave that, and why its formats cannot be told.
+/// may keep here, [`Abort::Parting`] when it cannot write the format of now and
+/// `install` does not say that the app is to leave that, and why its formats
+/// cannot be told.
 pub(super) fn turning(
     procedures: &Procedures,
     install: &Install,
@@ -73,10 +73,6 @@ pub(super) fn turning(
     reads_all(procedures, (app, &running), &next)?;
     if !debut.is_live() || next.writes(writing) {
         return Ok(None);
-    }
-    // No one has the apps of an area rewrite what they keep yet.
-    if procedures.are_of_area() {
-        return Err(Abort::Outdated(writing));
     }
     if !debut.leaves(writing) {
         return Err(Abort::Parting(writing));
@@ -134,10 +130,6 @@ pub(super) fn format_with(
     with: Digest,
 ) -> Result<Format, Abort> {
     let running = procedures.running(app).ok_or(Abort::Uninstalled)?;
-    if procedures.are_of_area() {
-        // No one would have it rewrite what it keeps: see [`turning`].
-        return Ok(running.writing());
-    }
     let runs = formats_of(procedures, running.digest())?;
     let shared = runs.shared_with(&formats_of(procedures, with)?);
     let outdated = || Abort::Outdated(running.writing());

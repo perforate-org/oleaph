@@ -4,6 +4,7 @@ mod column;
 mod comments;
 mod conditions;
 pub(crate) mod derived;
+mod domains;
 mod emptying;
 mod keys;
 pub(crate) mod likened;
@@ -40,8 +41,9 @@ use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
-use crate::catalog::table::key::Key;
+use crate::catalog::table::domain::Domain;
 use crate::catalog::table::reference::Reference;
+use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::view::{Instead, Virtual};
@@ -125,9 +127,12 @@ pub enum TableChange {
     Unshow(Name, Dependents, Otherwise),
     /// There is to be an enumerated type of this name, with these labels.
     Enumerate(Name, Vec<String>),
-    /// An enumerated type is to have other labels, or another name.
+    /// There is to be a domain of this name.
+    Confine(Name, Box<Domain>),
+    /// An enumerated type is to have other labels, or another name, or a domain to be
+    /// another.
     Relabel(Relabelling),
-    /// There is to be no enumerated type of this name any more.
+    /// There is to be no enumerated type and no domain of this name any more.
     Unenumerate(Name, Dependents, Otherwise),
     /// Something is to be called otherwise.
     Rename(Renaming),
@@ -182,7 +187,8 @@ impl TableChange {
     #[must_use]
     pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
         match (self, why) {
-            (Self::Unshow(gone, ..), Undeclared::Viewed(name)) => gone.is_same(name),
+            (Self::Unshow(gone, ..), Undeclared::Viewed(name))
+            | (Self::Unenumerate(gone, ..), Undeclared::Confined(name)) => gone.is_same(name),
             (Self::Drop(gone, ..), Undeclared::Needed(name) | Undeclared::Viewed(name)) => {
                 catalog.rows_called(name) == Some(*gone)
             }
@@ -216,6 +222,7 @@ impl TableChange {
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
+            | Self::Confine(..)
             | Self::Relabel(_)
             | Self::Rename(_)
             | Self::House(..)
@@ -331,7 +338,10 @@ impl Definition {
                 _ => return false,
             };
             let said = column.said();
-            matches!(said, ColumnChange::Type(_) | ColumnChange::Restart(_))
+            matches!(
+                said,
+                ColumnChange::Type(_) | ColumnChange::Domain { .. } | ColumnChange::Restart(_)
+            )
         };
         // A table that goes with it may have to lose its rows first.
         let is_alone = |needing| dependents(needing) == Dependents::Hold;
@@ -360,6 +370,9 @@ impl Definition {
             | SchemaChange::CreateType(_)
             | SchemaChange::AlterType(_)
             | SchemaChange::DropType(_)
+            | SchemaChange::CreateDomain(_)
+            | SchemaChange::AlterDomain(_)
+            | SchemaChange::DropDomain(_)
             | SchemaChange::CreateSchema(_)
             | SchemaChange::DropSchema(_)
             | SchemaChange::Rename(_)
@@ -380,6 +393,7 @@ impl Definition {
             | SchemaChange::DropView(drop)
             | SchemaChange::DropMaterializedView(drop)
             | SchemaChange::DropType(drop)
+            | SchemaChange::DropDomain(drop)
             | SchemaChange::DropSchema(drop) => drop.names().len(),
             _ => 1,
         };
@@ -510,6 +524,9 @@ impl Piece<'_> {
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter, catalog),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
+            SchemaChange::CreateDomain(create) => domains::made(create, catalog),
+            SchemaChange::AlterDomain(alter) => domains::altered(alter, catalog),
+            SchemaChange::DropDomain(drop) => domains::dropped(self.named(drop)?, drop, catalog),
             SchemaChange::CreateSchema(create) => {
                 let otherwise = existing(create.existing());
                 Ok(match house(create.name()) {
@@ -529,16 +546,18 @@ impl Piece<'_> {
                     missing(drop.missing()),
                 ))
             }
-            SchemaChange::Rename(rename) => renames::made(rename, catalog),
+            SchemaChange::Rename(rename) => {
+                if let Some(rule) = domains::renames(rename) {
+                    return domains::recalled(rename, rule, catalog);
+                }
+                renames::made(rename, catalog)
+            }
             SchemaChange::Truncate(truncate) => emptying::made(truncate, catalog),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             // They are of several statements.
             SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
                 Err(refused("a table like something else at once").into())
             }
-            SchemaChange::CreateDomain(_)
-            | SchemaChange::AlterDomain(_)
-            | SchemaChange::DropDomain(_) => Err(refused("a domain").into()),
             _ => Err(refused("this change of a table").into()),
         }
     }

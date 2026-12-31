@@ -9,9 +9,9 @@
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{Disallowed, Residence, Tenant};
 use oleaph_consensus::Replicated;
-use oleaph_storage::{Abort, AppName, Barred, Digest, Lacked, Packed, Prefix, Version};
+use oleaph_storage::{Abort, AppName, Barred, Command, Digest, Lacked, Packed, Prefix, Version};
 
-use crate::remote::{Call, Parted, Parting, Reply, answer, query};
+use crate::remote::{Call, Parted, Parting, Reply, answer, propose, query};
 
 /// The app a body is the next version of: of an area, or the shard's own.
 type Next<'app> = Option<(Option<&'app Prefix>, &'app AppName)>;
@@ -48,7 +48,7 @@ impl<H: Host> Houses for Replica<H> {
 }
 
 /// The answer of `replica` to `call`, a query of an app or a question about
-/// some.
+/// some, or to a call or a script to run, which may turn out to write nothing.
 pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
     match call {
         Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
@@ -59,6 +59,7 @@ pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
             Err(why) => Reply::Failed(why.to_string()),
         },
         Call::Within(area, asked) => within(replica, &area, *asked).await,
+        Call::Propose(command) => run(replica, command).await,
         Call::Parting(Parting::Lacking { app, parts }) => {
             let next = app.as_ref().map(|app| (None, app));
             Reply::Parted(Parted::Lacking(replica.lacked(next, &parts)))
@@ -66,6 +67,24 @@ pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
         Call::Parting(Parting::Held(digest)) => Reply::Parted(Parted::Held(replica.part(digest))),
         other @ (Call::Begin | _) => answer(replica, other).await,
     }
+}
+
+/// What `command`, a call or a script, comes to at `replica`.
+///
+/// A member answers one that writes nothing on its own. Of a space that is not
+/// there it has no more than what is left of it, so the shard says what it
+/// comes to: that the space is not there, unless this member is behind.
+async fn run<R: Houses>(replica: &R, command: Command) -> Reply {
+    if let Some(tenant) = Tenant::of(&command) {
+        let at = match answer(replica, Call::Begin).await {
+            Reply::Begun { at, .. } => at,
+            other @ (Reply::Map { .. } | _) => return other,
+        };
+        if housed(replica, Some(&tenant.prefix()), at).await.is_err() {
+            return propose(replica, command).await;
+        }
+    }
+    answer(replica, Call::Propose(command)).await
 }
 
 /// The answer of `replica` to `asked` of the apps of `area`, once it can tell

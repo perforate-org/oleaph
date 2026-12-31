@@ -70,6 +70,10 @@ pub enum Scalar {
     Type,
     /// `uuid`
     Uuid,
+    /// `tsvector`: what of a text is searched
+    TsVector,
+    /// `tsquery`: what a text is searched for
+    TsQuery,
     /// `jsonb`
     Jsonb,
     /// `regnamespace`: a schema, by its number
@@ -99,7 +103,7 @@ const BY_BYTE: Oid = Oid::new(950);
 const BY_DEFAULT: Oid = Oid::new(100);
 
 impl Scalar {
-    const ALL: [Facts; 31] = [
+    const ALL: [Facts; 33] = [
         Facts {
             scalar: Self::Bool,
             names: ("bool", "boolean"),
@@ -333,6 +337,22 @@ impl Scalar {
             input: ("uuid_in", 2_952),
         },
         Facts {
+            scalar: Self::TsVector,
+            names: ("tsvector", "tsvector"),
+            numbers: (3614, 3_643),
+            size: -1,
+            letters: ['i', 'x', 'U'],
+            input: ("tsvectorin", 3_610),
+        },
+        Facts {
+            scalar: Self::TsQuery,
+            names: ("tsquery", "tsquery"),
+            numbers: (3615, 3_645),
+            size: -1,
+            letters: ['i', 'p', 'U'],
+            input: ("tsqueryin", 3_612),
+        },
+        Facts {
             scalar: Self::Jsonb,
             names: ("jsonb", "jsonb"),
             numbers: (3802, 3_807),
@@ -459,6 +479,8 @@ impl Scalar {
             ValueType::Uuid => Self::Uuid,
             ValueType::Inet => Self::Inet,
             ValueType::Cidr => Self::Cidr,
+            ValueType::TsVector => Self::TsVector,
+            ValueType::TsQuery => Self::TsQuery,
             ValueType::Json => Self::Jsonb,
             ValueType::Date => Self::Date,
             ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
@@ -501,6 +523,8 @@ mod tests {
             ("DURATION(DAY TO SECOND)", Scalar::Interval),
             ("INET", Scalar::Inet),
             ("CIDR NOT NULL", Scalar::Cidr),
+            ("TSVECTOR", Scalar::TsVector),
+            ("TSQUERY", Scalar::TsQuery),
         ] {
             let parsed = parse_value_type(declared).unwrap();
             assert_eq!(Scalar::of_type(&parsed), scalar, "{declared}");

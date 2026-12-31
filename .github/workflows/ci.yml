@@ -712,6 +712,17 @@ jobs:
         run: cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi.txt
       - name: The client for Python
         run: cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python.txt
+      # Its thread-local storage has to be there when a program starts, so musl
+      # loads no library with it: the packages are tried there, but not on
+      # every pull request.
+      - name: The clients hold no allocator
+        run: |
+          for client in oleaph-napi oleaph-python; do
+            if cargo tree --locked -p "$client" -e normal --prefix none | grep mimalloc; then
+              echo "$client links an allocator: see crates/host/allowance/idle"
+              exit 1
+            fi
+          done
 
   verus:
     name: verus

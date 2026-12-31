@@ -5,7 +5,7 @@ use crate::home::Home;
 use crate::kind::Kind;
 use crate::object::Oid;
 use crate::scalar::Scalar;
-use oleaph_gql::{Sheet, Value};
+use oleaph_gql::{Contents, Finds, Sheet, Value};
 
 /// A class.
 #[derive(Debug, Clone, Copy)]
@@ -59,13 +59,50 @@ const CLASSES: [Class; 18] = [
 /// JSON documents have one, too, though JSON as a text has none.
 const OF_DOCUMENTS: Class = class(10088, "jsonb_ops", 4033, 3802);
 
+/// The ones of indexes of what is in arrays and documents. The first of those of documents is
+/// what goes without saying.
+const OF_ENTRIES: Class = class(10064, "array_ops", 2745, 2277);
+const OF_KEYS: Class = class(10090, "jsonb_ops", 4036, 3802);
+const OF_PATHS: Class = class(10091, "jsonb_path_ops", 4037, 3802);
+
+/// The ones of what of a text is searched: sorted, and by its words.
+const OF_VECTORS: Class = class(10071, "tsvector_ops", 3626, 3614);
+const OF_WORDS: Class = class(10073, "tsvector_ops", 3659, 3614);
+
+/// The class of an index of such `contents` of values of `kind`.
+fn holding(kind: Kind, contents: Contents) -> Class {
+    match (kind.scalar(), kind.element(), contents) {
+        (Scalar::Jsonb, None, Contents::Keyed) => OF_KEYS,
+        (Scalar::Jsonb, None, Contents::Valued) => OF_PATHS,
+        (Scalar::TsVector, None, _) => OF_WORDS,
+        (_, None | Some(_), Contents::Keyed | Contents::Valued) => OF_ENTRIES,
+    }
+}
+
+/// The class of an index that `finds` values of `kind`.
+pub(super) fn by(kind: Kind, finds: Finds) -> Oid {
+    if let Finds::Contents(contents) = finds {
+        holding(kind, contents).id
+    } else {
+        of(kind)
+    }
+}
+
+/// What a statement has to say after a column of `kind` for an index that `finds` it so.
+pub(super) fn said(kind: Kind, finds: Finds) -> Option<&'static str> {
+    (by(kind, finds) == OF_PATHS.id).then_some(OF_PATHS.name)
+}
+
 /// The class of an index of values of `kind`.
-pub(super) fn of(kind: Kind) -> Oid {
+fn of(kind: Kind) -> Oid {
     if kind.element().is_some() {
         return OF_ARRAYS.id;
     }
     if kind.scalar() == Scalar::Jsonb {
         return OF_DOCUMENTS.id;
+    }
+    if kind.scalar() == Scalar::TsVector {
+        return OF_VECTORS.id;
     }
     if matches!(kind.scalar(), Scalar::Inet | Scalar::Cidr) {
         return OF_ADDRESSES.id;
@@ -78,19 +115,28 @@ pub(super) fn of(kind: Kind) -> Oid {
 /// The rows of `pg_opclass`: each is what an index has that says nothing.
 pub(crate) fn rows(owner: Oid) -> Sheet {
     let classes = CLASSES.into_iter();
-    let classes = classes.chain([OF_ADDRESSES, OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS]);
-    let row = |class: Class| -> [(&'static str, Value); 9] {
+    let classes = classes.chain([OF_ADDRESSES, OF_ARRAYS, OF_TEXTS, OF_DOCUMENTS, OF_VECTORS]);
+    let sorted = classes.map(|class| (class, super::Method::Btree, Oid::NONE));
+    // What they keep: any element, a text, or the number that one is hashed to.
+    let opened = [
+        (OF_ENTRIES, 2283),
+        (OF_KEYS, 25),
+        (OF_PATHS, 23),
+        (OF_WORDS, 25),
+    ];
+    let opened = opened.map(|(class, keeps)| (class, super::Method::Gin, Oid::new(keeps)));
+    let row = |(class, method, keeps): (Class, super::Method, Oid)| -> [(&'static str, Value); 9] {
         [
             ("oid", class.id.cell()),
-            ("opcmethod", super::Method::Btree.oid().cell()),
+            ("opcmethod", method.oid().cell()),
             ("opcname", class.name.cell()),
             ("opcnamespace", Home::System.oid().cell()),
             ("opcowner", owner.cell()),
             ("opcfamily", class.of.0.cell()),
             ("opcintype", class.of.1.cell()),
-            ("opcdefault", true.cell()),
-            ("opckeytype", Oid::NONE.cell()),
+            ("opcdefault", (class.id != OF_PATHS.id).cell()),
+            ("opckeytype", keeps.cell()),
         ]
     };
-    classes.map(row).collect()
+    sorted.chain(opened).map(row).collect()
 }

@@ -5,7 +5,7 @@ use std::io;
 use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
-use oleaph_logs::{Found, Moment, Query};
+use oleaph_logs::{Found, Moment, Place, Query};
 use oleaph_meta::SpaceName;
 use oleaph_shard::SpaceId;
 use oleaph_statements::{Statement, Summary};
@@ -154,10 +154,10 @@ impl Revealing {
     }
 }
 
-/// Which logs of a space are asked for.
+/// Which of the logs kept in a place are asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Question {
-    space: SpaceId,
+    place: Place,
     of: Of,
     query: Query,
 }
@@ -179,10 +179,10 @@ const NAMED: u8 = 1;
 const ONE: u8 = 2;
 
 impl Question {
-    /// What `query` asks for of the logs `of` `space`.
+    /// What `query` asks for of the logs `of` what logs in `place`.
     #[must_use]
-    pub const fn new(space: SpaceId, of: Of, query: Query) -> Self {
-        Self { space, of, query }
+    pub const fn new(place: Place, of: Of, query: Query) -> Self {
+        Self { place, of, query }
     }
 
     /// The same of them, but what `query` asks for.
@@ -194,15 +194,16 @@ impl Question {
         }
     }
 
-    /// The space, whose logs they are, and what is asked for of them.
-    pub(crate) fn into_parts(self) -> (SpaceId, Of, Query) {
-        (self.space, self.of, self.query)
+    /// The place, whose logs they are, and what is asked for of them.
+    pub(crate) fn into_parts(self) -> (Place, Of, Query) {
+        (self.place, self.of, self.query)
     }
 
-    /// `space u32`, then `0`, `1 | bytes(name) | bytes(source)` or
+    /// `bytes(place)`, then `0`, `1 | bytes(name) | bytes(source)` or
     /// `2 | bytes(source)`, then the query.
     fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = self.space.get().to_le_bytes().to_vec();
+        let mut out = Vec::new();
+        put_bytes(&mut out, self.place.to_string().as_bytes())?;
         match &self.of {
             Of::Any(None) => out.push(ANY),
             Of::Any(Some(source)) => {
@@ -221,7 +222,7 @@ impl Question {
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            space: SpaceId::new(reader.read()?),
+            place: named(reader)?,
             of: match reader.read()? {
                 ANY => Of::Any(None),
                 ONE => Of::Any(Some(named(reader)?)),
@@ -333,7 +334,7 @@ impl<P: Part> Told<P> {
 mod tests {
     use std::time::Duration;
 
-    use oleaph_logs::{Found, Moment, Query};
+    use oleaph_logs::{Found, Moment, Place, Query};
     use oleaph_shard::SpaceId;
 
     use super::{Counting, Inquiry, Logged, Of, Question, Revealing, Source, Told};
@@ -342,14 +343,21 @@ mod tests {
         Of::Named("games".parse().unwrap(), "shop".parse().unwrap())
     }
 
+    fn games() -> Place {
+        Place::Area {
+            shard: 90,
+            prefix: [0, 0, 0, 0, 0, 0, 0, 7].into(),
+        }
+    }
+
     fn question(of: Of) -> Question {
-        Question::new(SpaceId::new(7), of, Query::last(3))
+        Question::new(games(), of, Query::last(3))
     }
 
     #[test]
     fn a_question_reads_as_it_was_written() {
         let more = question(shop()).asking(Query::last(4));
-        assert_eq!(more.into_parts(), (SpaceId::new(7), shop(), Query::last(4)));
+        assert_eq!(more.into_parts(), (games(), shop(), Query::last(4)));
         let counting = |name| {
             let space = (SpaceId::new(7), name);
             Inquiry::Statements(Counting::new(space, Moment::from_millis(5)))
@@ -375,9 +383,9 @@ mod tests {
             }
             assert!(Inquiry::decode(&[bytes, vec![0]].concat()).is_err());
         }
-        // The first tag is that of the inquiry, and the second follows the id
-        // of the space.
-        for tag in [0, 5] {
+        // The first tag is that of the inquiry, and the second follows the place
+        // and its length.
+        for tag in [0, games().to_string().len() + 5] {
             let asked = Inquiry::Logs(question(Of::Any(None)));
             let mut unknown = asked.encode().unwrap();
             unknown[tag] = 3;
