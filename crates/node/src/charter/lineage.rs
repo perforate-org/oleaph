@@ -862,7 +862,7 @@ mod tests {
             ),
             "a birth of a shard this node runs no replica of"
         );
-        let _kept = keep(&bft, &birth(8, "1")).unwrap();
+        keep(&bft, &birth(8, "1")).unwrap();
         lineage.restart(&replicas).unwrap();
         let told = lineage.told();
         assert!(

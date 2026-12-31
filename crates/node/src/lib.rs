@@ -1593,9 +1593,8 @@ async fn open(
         said.extend(started.said);
     }
     let anchors = Anchors::read(Some(settings.dir()), settings.trusted(), &kept)?;
-    let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(cradles, votes, seats);
+    let mut lineage = Lineage::new(cradles, credentials.votes().clone(), seats);
     lineage.restart(&replicas)?;
     note(lineage.told(), &journal).await?;
     let endpoint = endpoint.with_bft(replicas.clone());
