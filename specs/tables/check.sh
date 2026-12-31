@@ -31,7 +31,7 @@ if runs mutants; then
     "a table gone before all was looked at|s/        said == Absent,\n        isAt\(c\),\n        isAll\(tasks.get\(c\).found, tasks.get\(c\).seen\),/        said == Absent,\n        isAt\(c\),/"
     "a table made at once that marks nothing|s/if \(phase == Nameless\) marks\n.*/marks,/"
     "a table made at once of what is broken|s/          Vertices.forall\(v => is.get\(v\) != Broken\),\n//"
-    "a table gone at once with its rows|s/          Vertices.forall\(v => is.get\(v\) == Other\),\n//"
+    "a table gone at once and its rows left|s/if \(said == Absent\) Other\n        else if/if/"
     "a label given that has no name|s/    phase == Nameless implies turned == Other,\n    or \{\n      phase == Absent,/    or {\n      Set(Absent, Nameless).contains(phase),/"
     "what was seen of an earlier table counted|s/begun > 0 and isSince\(begun\)/begun > 0/"
     "a column that goes with its table|s/n <= version\n      and Set\(Declared/n == version\n      and Set(Declared/"

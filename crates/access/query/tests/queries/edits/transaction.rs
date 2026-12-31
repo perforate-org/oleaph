@@ -255,8 +255,12 @@ fn a_transaction_goes_by_newer_tables_than_one_that_failed_by_older_ones() {
         assert!(adds(&queries).await);
 
         // One that is not made leaves marks as well, but its asker knows.
-        let refused = asks(&queries, r#"DROP TABLE "Person""#).await;
-        assert!(refused.is_err(), "it is not empty: {refused:?}");
+        let refused = asks(
+            &queries,
+            r#"ALTER TABLE "Person" ADD CHECK (age IS NOT NULL)"#,
+        )
+        .await;
+        assert!(refused.is_err(), "one has none: {refused:?}");
         assert!(adds(&queries).await);
         let unique = "CREATE CONSTRAINT ages FOR (n:Person) REQUIRE n.age IS UNIQUE";
         change(&cluster, "INSERT (:Person {age: 1}), (:Person {age: 1})").await;

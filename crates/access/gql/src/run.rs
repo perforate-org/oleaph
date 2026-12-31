@@ -60,9 +60,11 @@ use crate::run::group::{Alike, Groups, Seen};
 /// The most rows for which a query within another is asked at once.
 const MOST_AROUND: usize = 4096;
 
-/// What `make` makes, in a place of its own: what it took to make it is off the
-/// stack before it runs. Futures lie within one another, and without
-/// optimisation each would keep there what it takes to make any of those within.
+/// What `make` makes, in a place of its own.
+///
+/// What it took to make it is off the stack before it runs. Futures lie within
+/// one another, and without optimisation each would keep there what it takes to
+/// make any of those within.
 pub fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
