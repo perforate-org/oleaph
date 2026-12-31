@@ -94,6 +94,7 @@ impl Changed {
             Call::Begin
             | Call::Get { .. }
             | Call::Moving(_)
+            | Call::History(_)
             | Call::Fate(_)
             | Call::Locked(_)
             | Call::Scan { .. }

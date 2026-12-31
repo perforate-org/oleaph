@@ -14,7 +14,7 @@ use lara_graph::NodeLabel;
 use super::entry::{Shelf, Stretch};
 use super::readable::Readable;
 use super::{Index, IndexId};
-use crate::catalog::by::{By, Sorted};
+use crate::catalog::index::by::{By, Sorted};
 use crate::catalog::mark::Mark;
 use crate::catalog::permit::condition::{Comparison, Kept};
 use crate::catalog::permit::rule::Rule;
@@ -199,7 +199,7 @@ mod tests {
     use oleaph_codec::Reader;
 
     use super::{Fence, Fences, Made};
-    use crate::catalog::by::{By, Sorted};
+    use crate::catalog::index::by::{By, Sorted};
     use crate::catalog::index::entry::{Shelf, Stretch};
     use crate::catalog::index::{Carriers, Indexes, Phase, Sharing};
     use crate::catalog::name::Name;

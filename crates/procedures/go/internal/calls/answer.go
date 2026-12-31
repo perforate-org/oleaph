@@ -1,4 +1,5 @@
-package oleaph
+// Package calls runs a handler as a call of an app is run.
+package calls
 
 import (
 	"bytes"
@@ -8,9 +9,9 @@ import (
 	"runtime/debug"
 )
 
-// answer is what a handler answers, held back until the call is over: a handler that panics halfway
+// Answer is what a handler answers, held back until the call is over: a handler that panics halfway
 // has answered nothing yet.
-type answer struct {
+type Answer struct {
 	header http.Header
 	// sent is the header as it was when the status was written: what changes later is not sent.
 	sent   http.Header
@@ -18,13 +19,13 @@ type answer struct {
 	body   bytes.Buffer
 }
 
-// answerOf runs handler.
-func answerOf(handler http.Handler, r *http.Request) (a *answer) {
-	a = &answer{header: http.Header{}}
+// Of runs handler.
+func Of(handler http.Handler, r *http.Request) (a *Answer) {
+	a = &Answer{header: http.Header{}}
 	defer func() {
 		if why := recover(); why != nil {
 			log.Printf("%s %s: %v\n%s", r.Method, r.URL.Path, why, debug.Stack())
-			a = &answer{header: http.Header{}}
+			a = &Answer{header: http.Header{}}
 			http.Error(a, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		}
 	}()
@@ -33,11 +34,11 @@ func answerOf(handler http.Handler, r *http.Request) (a *answer) {
 	return a
 }
 
-// failed says whether none of the call's writes apply.
-func (a *answer) failed() bool { return a.status >= http.StatusInternalServerError }
+// Failed says whether none of the call's writes apply.
+func (a *Answer) Failed() bool { return a.status >= http.StatusInternalServerError }
 
-// to sends it.
-func (a *answer) to(w http.ResponseWriter) {
+// To sends it.
+func (a *Answer) To(w http.ResponseWriter) {
 	for name, values := range a.sent {
 		w.Header()[name] = values
 	}
@@ -45,16 +46,16 @@ func (a *answer) to(w http.ResponseWriter) {
 	_, _ = io.Copy(w, &a.body)
 }
 
-func (a *answer) Header() http.Header { return a.header }
+func (a *Answer) Header() http.Header { return a.header }
 
 // WriteHeader takes the first final status: the ones before it, such as 103, go unsent.
-func (a *answer) WriteHeader(status int) {
+func (a *Answer) WriteHeader(status int) {
 	if a.status == 0 && status >= http.StatusOK {
 		a.status, a.sent = status, a.header.Clone()
 	}
 }
 
-func (a *answer) Write(b []byte) (int, error) {
+func (a *Answer) Write(b []byte) (int, error) {
 	a.WriteHeader(http.StatusOK)
 	if a.body.Len() == 0 && a.sent.Get("Content-Type") == "" && a.sent.Get("Content-Encoding") == "" && len(b) > 0 {
 		a.sent.Set("Content-Type", http.DetectContentType(b))
@@ -63,4 +64,4 @@ func (a *answer) Write(b []byte) (int, error) {
 }
 
 // Flush does nothing: an answer is sent whole. Handlers that stream ask for it.
-func (a *answer) Flush() {}
+func (a *Answer) Flush() {}

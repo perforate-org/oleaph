@@ -12,13 +12,14 @@ use std::sync::Arc;
 
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
+use oleaph_feed::Done;
 use oleaph_jobs::Issuer;
 
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    MessageId, Noted, Notes as _, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span,
-    Tried, Version, WriteBatch,
+    MessageId, Noted, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span, Tried, Version,
+    WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -75,7 +76,8 @@ mod reunion;
 mod runs;
 mod settled;
 mod telling;
-pub(crate) use self::telling::Stood;
+use self::telling::Hearers;
+pub(crate) use self::telling::{Stood, take_done};
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -127,6 +129,9 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// What the commands since it was last told did, while its space has that
+    /// kept.
+    done: Vec<Done>,
     /// By how much what the spaces that share the shard hold grew in the
     /// height it is applying: empty between heights.
     spaces: Spaces,
@@ -197,6 +202,7 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
+            done: Vec::new(),
             spaces: Spaces::default(),
             group: Group::default(),
             tries: Tries::default(),
@@ -1792,9 +1798,8 @@ impl Ledger {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
         let mut notes = (mem::take(&mut self.touched), Grown::default());
-        let applied = self
-            .state
-            .apply_apart(now, commands, self.hands, &mut notes);
+        let on = (&mut self.state, self.hands, &mut self.done);
+        let applied = telling::apply_apart(on, (now, commands), &mut notes);
         let grown;
         (self.touched, grown) = notes;
         self.spaces.grew(grown);
@@ -1882,29 +1887,15 @@ impl Ledger {
             spaces,
             apps,
             height,
+            done,
+            state,
             ..
         } = self;
-        let mut burned = 0_u64;
-        let applied =
-            self.state
-                .apply_tried((next, now), (command, tried), |change| match change {
-                    Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                    Noted::Published(app, published) => {
-                        apps.publish(*height, (area.as_ref(), app), published);
-                    }
-                    Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
-                    Noted::Took(..) => spaces.note(change),
-                    Noted::Key(..)
-                    | Noted::Txn(_)
-                    | Noted::Moment(_)
-                    | Noted::Partition(_)
-                    | Noted::Handed(_)
-                    | _ => touched.note(change),
-                })?;
-        self.apps.burn(area.as_ref(), burned);
-        if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
-            self.apps.reply(area.as_ref(), reply.bytes().len());
-        }
+        let mut hearers = Hearers::new((*height, area.as_ref()), (apps, spaces, touched));
+        let (stamp, command) = ((next, now), (command, tried));
+        let hear = |change: Noted<'_>| hearers.hear(change);
+        let applied = telling::apply_tried((state, done), stamp, command, hear)?;
+        hearers.end(&applied);
         Ok(Some(applied))
     }
 

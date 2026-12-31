@@ -11,7 +11,7 @@ use super::column::{has_contents, has_documents, is_text};
 use super::conditions::clause;
 use super::{Unmade, beside, free, name, refused};
 use crate::catalog::Catalog;
-use crate::catalog::by::{By, Direction, Nulls, Sorted};
+use crate::catalog::index::by::{By, Direction, Nulls, Sorted};
 use crate::catalog::index::{Contents, End, Finds, Index, Phase, Sharing};
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;

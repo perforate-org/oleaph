@@ -52,6 +52,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
+use oleaph_feed::History;
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
@@ -74,6 +75,8 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::history::Since;
+use self::answering::history::{put_history, read_history};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -162,6 +165,7 @@ const WITHIN: u8 = 45;
 const PUBLISH: u8 = 46;
 const MAILS: u8 = 47;
 const LIVE: u8 = 48;
+const HISTORY: u8 = 49;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -214,6 +218,7 @@ const WORDED: u8 = 49;
 const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
 const TOLD: u8 = 52;
+const TRACED: u8 = 53;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -480,6 +485,9 @@ pub enum Call {
     /// crash fault tolerant shard: a [`Reply::Told`], or for a read that finds
     /// nothing out what it alone is answered.
     Live(Box<Live>),
+    /// What the shard changed in some time, which any of its replicas tells as
+    /// far as it kept it: a [`Reply::History`].
+    History(Since),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -635,6 +643,8 @@ pub enum Reply {
     Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Live`].
     Told(Box<Told>),
+    /// The answer to [`Call::History`].
+    History(Box<History>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -678,17 +688,16 @@ pub enum Reply {
     Digests(Vec<ParcelDigest>),
     /// The answer to [`Call::Accept`] while the write is not applied yet:
     /// the leader holds it durably at `index` of its log, in `term`, and
-    /// these are its voters, at most 256, `needed` of whom, the leader
-    /// among them, must record it.
+    /// `needed` of these `witnesses`, at most 256, must record it.
     Appended {
         /// The leader's term.
         term: u64,
         /// Where it went.
         index: u64,
-        /// The leader's voters.
-        voters: BTreeSet<NodeId>,
-        /// How many records make it done: at least one, at most every
-        /// voter's.
+        /// The other voters whose records count, each in its incarnation.
+        witnesses: BTreeMap<NodeId, u64>,
+        /// How many of their records make it done: every one's at most, and
+        /// none where the leader votes alone.
         needed: usize,
     },
     /// The answer to [`Call::Witness`].
@@ -696,6 +705,12 @@ pub enum Reply {
 }
 
 impl Request {
+    /// Whether it is not to be made again when it is not known whether it
+    /// was carried out.
+    pub(crate) const fn is_once(&self) -> bool {
+        matches!(self, Self::Shard(_, call) if !call.is_repeatable())
+    }
+
     /// Encodes the request.
     ///
     /// # Errors
@@ -816,6 +831,7 @@ impl Call {
             Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::History(_)
             | Self::Fate(_)
             | Self::Locked(_)
             | Self::Begin
@@ -915,6 +931,7 @@ impl Call {
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
             Self::Live(asked) => asked.encode(out)?,
+            Self::History(asked) => asked.encode(out),
             Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
@@ -989,6 +1006,7 @@ impl Call {
             | Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::History(_)
             | Self::Fate(_)
             | Self::Locked(_)
             | Self::Await { .. }
@@ -1087,6 +1105,7 @@ impl Call {
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            HISTORY => Ok(Self::History(Since::decode(reader)?)),
             LIVE => Ok(Self::Live(Box::new(Live::decode(reader)?))),
             ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
@@ -1175,6 +1194,7 @@ impl Reply {
             | Self::Graph(_)
             | Self::AsOf(_)
             | Self::Moved(_)
+            | Self::History(_)
             | Self::Beside(..)
             | Self::Fate(_)
             | Self::Locked(_)
@@ -1300,6 +1320,7 @@ impl Reply {
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
             Self::Told(told) => told.encode(&mut out)?,
+            Self::History(history) => put_history(&mut out, history)?,
             Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, face)?,
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
@@ -1326,9 +1347,9 @@ impl Reply {
             Self::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
-            } => put_appended(&mut out, (*term, *index), voters, *needed)?,
+            } => put_appended(&mut out, (*term, *index), witnesses, *needed)?,
             Self::Witnessed(witnessed) => put_witnessed(&mut out, *witnessed),
         }
         Ok(out)
@@ -1403,6 +1424,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
+            TRACED => Self::History(Box::new(read_history(&mut reader)?)),
             TOLD => Self::Told(Box::new(Told::decode(&mut reader)?)),
             ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
@@ -1429,11 +1451,7 @@ impl Reply {
             }),
             DIGESTED => Self::Digests(read_digests(&mut reader)?),
             APPENDED => read_appended(&mut reader)?,
-            WITNESSED => Self::Witnessed(match reader.read::<u8>()? {
-                NONE => Witnessed::Declined,
-                SOME => Witnessed::Recorded(reader.read()?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            WITNESSED => Self::Witnessed(read_witnessed(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -1654,25 +1672,27 @@ fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeErro
 }
 
 /// Writes an answer that the leader appended a write at `index` in
-/// `term`, with `voters`: a tag, `term u64 index u64 count u32 voter u64*`.
+/// `term`, with whose records of it count: a tag, `term u64 index u64
+/// count u32 (voter u64 incarnation u64)* needed u32`.
 fn put_appended(
     out: &mut Vec<u8>,
     (term, index): (u64, u64),
-    voters: &BTreeSet<NodeId>,
+    witnesses: &BTreeMap<NodeId, u64>,
     needed: usize,
 ) -> io::Result<()> {
     out.push(APPENDED);
     out.extend_from_slice(&term.to_le_bytes());
     out.extend_from_slice(&index.to_le_bytes());
-    put_count(out, voters.len())?;
-    for voter in voters {
+    put_count(out, witnesses.len())?;
+    for (voter, incarnation) in witnesses {
         out.extend_from_slice(&voter.get().to_le_bytes());
+        out.extend_from_slice(&incarnation.to_le_bytes());
     }
     put_count(out, needed)
 }
 
 /// Reads what [`put_appended`] wrote after its tag: each voter once, at
-/// most [`MOST_VOTERS`], and from one to every voter's records needed.
+/// most [`MOST_VOTERS`], and no more records needed than there are voters.
 fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     let term = reader.read()?;
     let index = reader.read()?;
@@ -1680,20 +1700,21 @@ fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     if usize::try_from(count).map_or(true, |count| count > MOST_VOTERS) {
         return Err(DecodeError::Invalid);
     }
-    let mut voters = BTreeSet::new();
+    let mut witnesses = BTreeMap::new();
     for _ in 0..count {
-        if !voters.insert(NodeId::new(reader.read()?)) {
+        let voter = NodeId::new(reader.read()?);
+        if witnesses.insert(voter, reader.read()?).is_some() {
             return Err(DecodeError::Invalid);
         }
     }
     let needed = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
-    if needed == 0 || needed > voters.len() {
+    if needed > witnesses.len() {
         return Err(DecodeError::Invalid);
     }
     Ok(Reply::Appended {
         term,
         index,
-        voters,
+        witnesses,
         needed,
     })
 }
@@ -1712,15 +1733,28 @@ fn put_parcel(out: &mut Vec<u8>, parcel: Option<&Parcel>) -> io::Result<()> {
 }
 
 /// Writes `witnessed`: a tag, none or some, then the term it was
-/// recorded in.
+/// recorded in and the witness's incarnation.
 fn put_witnessed(out: &mut Vec<u8>, witnessed: Witnessed) {
     out.push(WITNESSED);
     match witnessed {
-        Witnessed::Recorded(term) => {
+        Witnessed::Recorded { term, incarnation } => {
             out.push(SOME);
             out.extend_from_slice(&term.to_le_bytes());
+            out.extend_from_slice(&incarnation.to_le_bytes());
         }
         Witnessed::Declined | _ => out.push(NONE),
+    }
+}
+
+/// Reads what [`put_witnessed`] wrote after its tag.
+fn read_witnessed(reader: &mut Reader<'_>) -> Result<Witnessed, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(Witnessed::Declined),
+        SOME => Ok(Witnessed::Recorded {
+            term: reader.read()?,
+            incarnation: reader.read()?,
+        }),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 

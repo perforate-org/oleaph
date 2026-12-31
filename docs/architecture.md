@@ -90,6 +90,7 @@ Not guaranteed:
 | Models in Quint ([`specs`](../specs)) | consensus, transactions across shards, membership and more, by simulation and model checking; some traces are replayed against the code |
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
 | Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee; and that they go on deciding, and complete each change of the committee, once the network delivers in time |
+| Proof in Lean ([`lean/Raft`](../lean/Raft/README.md)) | that a `cft` shard whose durability is `sync` or `fast` never loses a write that it answered, for any number of replicas, also while its members change and disks fail |
 | The lists of [what works](README.md#look-up-what-works) | every example in them is run, and has to work or be refused as the list says |
 | Property tests and mutation tests | codecs and the database against a model; every change is tested with mutated code, once it is merged |
 

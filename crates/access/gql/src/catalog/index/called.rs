@@ -5,7 +5,7 @@ use oleaph_data::PropertyId;
 
 use super::IndexId;
 use super::part::Part;
-use crate::catalog::by::By;
+use crate::catalog::index::by::By;
 use crate::catalog::name::Name;
 
 /// A name that someone asked for an index by, and what goes with it.

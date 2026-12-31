@@ -92,6 +92,7 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   - The app is told `TimedOut` after a minute.
   - Each answer that a member gets costs 5 units, and 1 more for each KiB of it.
   - A request carries the same `Idempotency-Key` wherever its space moves.
+- What the space [changes](changes.md) is not kept, and `oleaph changes` cannot follow it yet.
 - [Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them
   in. The replies to the message that a daemon works on count as stored, and may take 1 MiB, not the
   16 MiB of elsewhere.

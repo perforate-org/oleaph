@@ -27,6 +27,9 @@ pub enum Error {
     /// The Raft log failed.
     #[error(transparent)]
     Wal(#[from] oleaph_wal::Error),
+    /// What the shard changes could not be kept or read.
+    #[error(transparent)]
+    Feed(#[from] oleaph_feed::Error),
     /// The command could not be encoded, or a transaction could not read
     /// or commit.
     #[error(transparent)]
@@ -210,6 +213,7 @@ impl From<Error> for oleaph_consensus::Error {
             | Error::Unlost { .. }
             | Error::Mending { .. }
             | Error::Wal(_)
+            | Error::Feed(_)
             | Error::Record { .. }
             | Error::Snapshot { .. }
             | Error::NotCaughtUp { .. }

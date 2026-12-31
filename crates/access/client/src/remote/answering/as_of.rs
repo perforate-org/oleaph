@@ -206,6 +206,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
             Ok(Sight::Count(part.count_listed(roster)?))
         }
         Look::Value(key) if part.holds_key(key) => Ok(Sight::Value(part.value(key)?)),
+        Look::Lifetime(key) if part.holds_key(key) => Ok(Sight::Lifetime(part.lifetime(key)?)),
         Look::Start(key) if part.holds_key(key) => Ok(Sight::Start {
             shard: part.shard().clone(),
             at: part.version()?,
@@ -223,6 +224,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         | Look::Count(_)
         | Look::Tied(_)
         | Look::Value(_)
+        | Look::Lifetime(_)
         | Look::Rows(_)
         | Look::Start(_)
         | Look::Walk(_)

@@ -43,16 +43,22 @@ go mod tidy
 
 ## Data
 
-`NewMap[K, V](name)` declares a map, in a variable of the package. The build fails if the app cannot
-keep its keys or values.
+[What an app keeps](../../../docs/app-data.md) has an example of each type in Go: `Map`, `Set`,
+`Cell`, `Counter`, `Journal`, `Queue`, `Limit`, `Volume`, and types of your own. Declare each in a
+variable of the package. The build fails if the app cannot keep its keys or values.
+
+A map has these methods:
 
 | Method | What it does |
 | --- | --- |
 | `m.Get(key)` | the value, and whether there is one |
-| `m.Put(key, value)` | sets it |
+| `m.Put(key, value)` | sets it, with `oleaph.ExpiresIn(time.Hour)` for so long |
 | `m.Delete(key)` | removes it, and says whether it was there |
-| `m.All()` | every entry in the order of the keys, for `range` |
+| `m.All()`, `m.Backward()` | every entry in the order of the keys, or against it, for `range` |
+| `m.From(key)`, `m.Before(key)` | those from a key on, or those before it, the last first |
 | `m.Under(first)` | the entries whose key, a struct, begins with this field |
+| `m.Clear()`, `m.ClearUnder(first)` | removes all, or those, and returns how many there were |
+| `m.InPlot(plot)` | the map in a plot: all that lies in one plot lies on one shard |
 | `oleaph.Add(m, key, by)` | adds to an integer, from zero, and returns the sum |
 
 A key is a string, an integer, a bool, a `[]byte` or a struct of those. A value is any of them, or
@@ -62,6 +68,9 @@ JavaScript and a client read each other's maps.
 
 Reads and writes return no `error`. The database is in the process that runs the call, so what can
 go wrong is a mistake of the app, such as a write in a `GET`: that panics with an `*oleaph.Refused`.
+
+In a test, `oleaphtest.Empty(t)` begins with an empty database in memory, and
+`oleaphtest.Handler(mux)` answers as `mux` does in a space.
 
 ## Calls
 
@@ -76,8 +85,7 @@ go wrong is a mistake of the app, such as a write in a `GET`: that panics with a
   so the build fails if the app draws from `crypto/rand` there, and warns if a package does.
 - No goroutine outlives its call.
 
-Not there yet: the other types that [JavaScript](../../../docs/app-data.md) has, procedures, timers,
-calls to other hosts, WebSocket, GQL and SQL.
+Not there yet: procedures, timers, calls to other hosts, WebSocket, GQL and SQL.
 
 ## Building
 

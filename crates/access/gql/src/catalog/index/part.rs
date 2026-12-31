@@ -6,7 +6,7 @@ use leaph_gql::Value;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 
-use crate::catalog::by::{By, Parted, Sorted};
+use crate::catalog::index::by::{By, Parted, Sorted};
 use crate::catalog::source::Clause;
 
 /// Why a value cannot be told of by an index: it is not finite, or is of a
@@ -175,7 +175,7 @@ pub(crate) mod tests {
     use oleaph_data::{PropertyId, Record};
 
     use super::{Part, Reckons, Unordered};
-    use crate::catalog::by::By;
+    use crate::catalog::index::by::By;
     use crate::catalog::source::Clause;
 
     #[test]
