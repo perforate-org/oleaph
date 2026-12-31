@@ -320,10 +320,12 @@ async fn a_record_that_lost_heights_goes_on_from_a_state() {
     for byte in 0..6 {
         let _large = alone.put(vec![byte; MIB]).await;
     }
-    let next = alone.keep(state).await;
+    // States are written behind: one of between those heights would have lost
+    // those after it.
+    let next = alone.keep(alone.replica.height()).await;
     lines.record(&alone.committees, now).unwrap();
     let last = alone.put(b"2".to_vec()).await;
-    let _shown = alone.keep(next).await;
+    let _shown = alone.keep(alone.replica.height()).await;
     lines.record(&alone.committees, now).unwrap();
     let chronicle = alone.chronicle();
     // The first one it kept past those lost may have lost some after it too.
