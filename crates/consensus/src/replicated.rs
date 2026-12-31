@@ -8,6 +8,7 @@ use std::ops::Bound;
 
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
+use oleaph_turns::Whose;
 
 use crate::error::Result;
 use crate::fast::FastPath;
@@ -193,13 +194,15 @@ pub trait Replicated: FastPath + Send + Sync {
     /// As [`Replicated::read`], for a read that may take long, such as a call
     /// of an app: where it can, the replica has it read a copy of the state
     /// ([`Reading::source`]), on another thread, so that neither the shard's
-    /// writes nor what else the node answers wait for it.
+    /// writes nor what else the node answers wait for it. Where more ask than
+    /// it reads for at once, they take turns, by whose each read is.
     ///
     /// # Errors
     ///
     /// As [`Replicated::read`].
     fn read_apart<R: Send + 'static>(
         &self,
+        _whose: Whose,
         read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
     ) -> impl Future<Output = Result<R>> + Send {
         self.read(read)
@@ -316,9 +319,10 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
     fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, Self::Medium>) -> R + Send + 'static,
     ) -> impl Future<Output = Result<R>> + Send {
-        T::read_apart(self, read)
+        T::read_apart(self, whose, read)
     }
 
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {

@@ -35,6 +35,7 @@ use oleaph_consensus::{Error, NodeId, Peer};
 use oleaph_crypto::{Chain, SigningKey, VerifyingKey};
 use oleaph_raft::Transport as _;
 use oleaph_shard::{ShardId, SpaceId};
+use oleaph_turns::Whose;
 use parking_lot::{Mutex, RwLock};
 use tokio::runtime::{Handle, RuntimeFlavor};
 use tokio::sync::mpsc;
@@ -309,9 +310,10 @@ impl Host for Wire {
 
     async fn aside<T: Send + 'static>(
         &self,
+        whose: Whose,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, Error> {
-        oleaph_aside::aside(work)
+        oleaph_aside::aside(whose, work)
             .await
             .map_err(|stopped| Error::Failed(stopped.into()))
     }

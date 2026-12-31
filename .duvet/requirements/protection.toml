@@ -18,6 +18,26 @@ target = "docs/protection.md#behind-a-proxy"
 quote = "The number of connections from one address is not limited for a proxy on the list."
 
 [[spec]]
+target = "docs/protection.md#calls-of-apps"
+quote = "**Apps take turns.** However many wait at one app, a call of another comes next as soon as there is room."
+
+[[spec]]
+target = "docs/protection.md#calls-of-apps"
+quote = "**So do those who ask one app, by where they come from**"
+
+[[spec]]
+target = "docs/protection.md#calls-of-apps"
+quote = "**What counts is how long the calls took, not how many they were.**"
+
+[[spec]]
+target = "docs/protection.md#calls-of-apps"
+quote = "**Whoever has much under way leaves room to others.** The calls of one app take two thirds of the room at most, and those of them that come from one address or network three fifths."
+
+[[spec]]
+target = "docs/protection.md#calls-of-apps"
+quote = "**What is being written has a quarter of the room to itself.**"
+
+[[spec]]
 target = "docs/protection.md#connections"
 quote = "An IPv4 address, or an IPv6 network (`/64`), has at most an eighth of those connections: 32 at least and 1,024 at most."
 
