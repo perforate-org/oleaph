@@ -11,7 +11,7 @@ use crate::log::{Base, Fast, FastId, Testimony};
 use crate::node::Syncs;
 use crate::node::answer::channel;
 use crate::node::disk::{self, Disk, Restart, Until};
-use crate::position::Term;
+use crate::position::{Incarnation, Term};
 
 #[test]
 fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
@@ -91,7 +91,10 @@ fn a_sleeping_disk_wakes_for_a_witness_record() {
         assert!(
             disk.witness(
                 Testimony::new(fast, Term::new(1)),
-                Witnessed::Recorded(Term::new(1)),
+                Witnessed::Recorded {
+                    term: Term::new(1),
+                    incarnation: Incarnation::new(0),
+                },
                 answer,
             )
             .is_ok()

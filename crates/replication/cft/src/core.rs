@@ -21,11 +21,11 @@ use self::disk::Disk;
 pub use self::disk::WriteId;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
 pub use self::step::{Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Write};
-pub use self::witness::Witnessed;
 use self::witness::{Gathered, Pool};
+pub use self::witness::{Witnessed, Witnesses};
 use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::log::{Fast, FastId, Testimony};
-use crate::members::Members;
+use crate::members::{Members, superquorum};
 use crate::message::{Answer, Append, Message, Plea, Verdict};
 pub use crate::position::Time;
 use crate::position::{Incarnation, Index, Position, Term};
@@ -222,6 +222,10 @@ enum Role {
         /// The incarnation it named to each replica it dismissed that has
         /// not joined since.
         dismissed: BTreeMap<NodeId, Incarnation>,
+        /// The latest incarnation it heard from of each replica that left
+        /// since it leads. An acknowledgement of an earlier one may still
+        /// come once the replica joins again.
+        left: BTreeMap<NodeId, Incarnation>,
     },
 }
 
@@ -714,7 +718,38 @@ impl Core {
         if !self.members.votes(self.config.me()) {
             return Witnessed::Outside;
         }
-        self.pool.witness(fast, self.hard.term(), self.now)
+        match self.pool.witness(fast, self.hard.term(), self.now) {
+            Ok(term) => Witnessed::Recorded {
+                term,
+                incarnation: self.hard.incarnation(),
+            },
+            Err(other) => Witnessed::Clashes(other),
+        }
+    }
+
+    /// As the leader, whose records make a write on the fast path that its
+    /// disk holds done. `None` when it cannot tell, and the write is done
+    /// only once it commits: while a change of the members is under way or
+    /// no entry of its term is committed, when it hands its lead over or
+    /// votes no more itself, and when it heard from too few of the others in
+    /// its term.
+    #[must_use]
+    pub fn witnesses(&self) -> Option<Witnesses> {
+        let me = self.config.me();
+        let Role::Leader { peers, left, .. } = &self.role else {
+            return None;
+        };
+        if !self.settled() || self.members.is_joint() || !self.members.votes(me) {
+            return None;
+        }
+        let heard = peers
+            .iter()
+            .filter(|(peer, progress)| self.members.votes(**peer) && progress.matched > Index::ZERO)
+            .filter_map(|(peer, progress)| Some((*peer, progress.incarnation?)))
+            .filter(|(peer, heard)| left.get(peer).is_none_or(|last| last <= heard))
+            .collect();
+        let needed = superquorum(self.members.voters().count()).saturating_sub(1);
+        Witnesses::of(heard, needed)
     }
 
     /// Takes back the records of writes on the fast path its disk held,
@@ -1015,7 +1050,7 @@ impl Core {
         };
         self.role = Role::follower(None, wait);
         self.commit = Index::ZERO;
-        self.pool = Pool::default();
+        // It keeps its records: it lost nothing, and says so with its votes.
         self.log.reset(Base::default());
         self.disk.reset(Index::ZERO);
         self.rebase();
@@ -1240,12 +1275,22 @@ impl Core {
         let next = self.log.last_index().max(Index::new(1));
         let everyone = self.members.everyone();
         let Role::Leader {
-            peers, dismissed, ..
+            peers,
+            dismissed,
+            left,
+            ..
         } = &mut self.role
         else {
             return;
         };
-        peers.retain(|peer, _| everyone.contains(peer));
+        peers.retain(|peer, progress| {
+            let stays = everyone.contains(peer);
+            if let Some(heard) = progress.incarnation.filter(|_| !stays) {
+                let last = left.entry(*peer).or_default();
+                *last = (*last).max(heard);
+            }
+            stays
+        });
         for peer in everyone {
             if peer != me {
                 let _progress = peers.entry(peer).or_insert_with(|| Progress {
@@ -1472,6 +1517,7 @@ impl Core {
                 taken: first,
                 handing: None,
                 dismissed: BTreeMap::new(),
+                left: BTreeMap::new(),
             },
         );
         let back = match role {

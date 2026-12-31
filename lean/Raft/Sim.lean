@@ -147,14 +147,14 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
       some ⟨_, .stand v r rfl rfl rfl rfl rfl rfl h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2⟩
     else none
   | .grant v r invited =>
-    if h : (r ∈ s.reqs ∧ v ≠ r.who ∧ (s.rep v).term = r.term) ∧
+    if h : (r ∈ s.reqs ∧ (s.rep v).term = r.term) ∧
         ((s.rep v).voted = none ∨ (s.rep v).voted = some (r.who, r.inc)) ∧
         (ending (s.rep v).log ≤ ending r.log ∧ (s.rep v).ended ≤ ending r.log) ∧
         (r.revive = true → r.named v = (s.rep v).inc) ∧
         (invited = true → r.founding = true ∧ (s.rep v).memory = .empty ∧
           r.named v = (s.rep v).inc) ∧
         ((s.rep v).memory = .whole ∨ r.revive = true ∨ invited = true) then
-      some ⟨_, .grant v r h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2.1.1 h.2.2.1.2 h.2.2.2.1 invited
+      some ⟨_, .grant v r h.1.1 h.1.2 h.2.1 h.2.2.1.1 h.2.2.1.2 h.2.2.2.1 invited
         h.2.2.2.2.1 h.2.2.2.2.2⟩
     else none
   | .elect v r bs back =>
@@ -190,9 +190,9 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
   | .affirm v upto =>
     if h : (s.rep v).role = .leader ∧
         lastTerm ((s.rep v).log.take upto) = (s.rep v).term ∧ upto ≤ (s.rep v).log.length ∧
-        Sealed ((s.rep v).log.take upto) ∧ ((s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
+        ((s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
           c.finding = .vouch v (s.rep v).inc ∧ c.upto = upto) then
-      some ⟨_, .affirm v upto h.1 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2⟩
+      some ⟨_, .affirm v upto h.1 h.2.1 h.2.2.1 h.2.2.2⟩
     else none
   | .heal v =>
     if h : 0 < (s.rep v).healing ∧ (s.rep v).healing ≤ (s.rep v).log.length ∧
@@ -200,8 +200,8 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
       some ⟨_, .heal v h.1 h.2.1 h.2.2⟩
     else none
   | .settle v =>
-    if h : (s.rep v).memory = .founding ∧ 0 < lastTerm (s.rep v).disk then
-      some ⟨_, .settle v h.1 h.2⟩
+    if h : (s.rep v).memory = .founding then
+      some ⟨_, .settle v h⟩
     else none
   | .ack v index =>
     if h : (0 < (s.rep v).verified ∨ (s.rep v).role = .leader) ∧
@@ -212,20 +212,19 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
     else none
   | .commit v upto holders =>
     if h : ((s.rep v).role = .leader ∧ lastTerm ((s.rep v).log.take upto) = (s.rep v).term ∧
-        upto ≤ (s.rep v).log.length) ∧ Sealed ((s.rep v).log.take upto) ∧
-        (members (s.rep v).log).quorum holders ∧
+        upto ≤ (s.rep v).log.length) ∧ (members (s.rep v).log).quorum holders ∧
         ∀ u, holders u = true → ∃ a ∈ s.acks,
           a.who = u ∧ a.term = (s.rep v).term ∧ upto ≤ a.index ∧ a.empty = false then
-      some ⟨_, .commit v upto holders h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2.1 h.2.2.2⟩
+      some ⟨_, .commit v upto holders h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2⟩
     else none
   | .vouch v u inc upto holders =>
     if h : ((s.rep v).role = .leader ∧ (s.rep v).memory ≠ .founding ∧
         lastTerm ((s.rep v).log.take upto) = (s.rep v).term ∧ upto ≤ (s.rep v).log.length) ∧
-        Sealed ((s.rep v).log.take upto) ∧ inc ≤ s.born (s.rep v).term upto u ∧ (members (s.rep v).log).blocked holders ∧
+        inc ≤ s.born (s.rep v).term upto u ∧ (members (s.rep v).log).blocked holders ∧
         ∀ w, holders w = true → ∃ a ∈ s.acks,
           a.who = w ∧ a.term = (s.rep v).term ∧ upto ≤ a.index ∧ a.empty = false then
       some ⟨_, .vouch v u inc upto holders h.1.1 h.1.2.1 h.1.2.2.1 h.1.2.2.2 h.2.1 h.2.2.1
-        h.2.2.2.1 h.2.2.2.2⟩
+        h.2.2.2⟩
     else none
   | .snap v to upto =>
     let m : Snapshot (Fin n) C :=
@@ -235,14 +234,11 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
       some ⟨_, .snap v m h.1 h.2.1 rfl upto h.2.2.1 h.2.2.2.1 h.2.2.2.2 rfl⟩
     else none
   | .install v m =>
-    if h : (m ∈ s.snaps ∧ m.to = v ∧ m.term = (s.rep v).term) ∧ (s.rep v).role ≠ .leader ∧
-        (s.rep v).commit < m.state.length then
-      some ⟨_, .install v m h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2⟩
+    if h : m ∈ s.snaps ∧ m.term = (s.rep v).term then some ⟨_, .install v m h.1 h.2⟩
     else none
   | .learn v m =>
-    if h : (m ∈ s.snaps ∧ m.to = v ∧ m.term = (s.rep v).term) ∧ (s.rep v).role ≠ .leader ∧
-        m.state <+: (s.rep v).log then
-      some ⟨_, .learn v m h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2⟩
+    if h : m ∈ s.snaps ∧ m.term = (s.rep v).term ∧ m.state <+: (s.rep v).log then
+      some ⟨_, .learn v m h.1 h.2.1 h.2.2⟩
     else none
   | .crash v commit =>
     if h : commit ≤ (s.rep v).commit ∧ (s.rep v).log.take commit <+: (s.rep v).disk then

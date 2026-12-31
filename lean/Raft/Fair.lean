@@ -256,7 +256,7 @@ theorem elect {b : State V (Order W C)} {e : Election V (Order W C)} {bs : List 
   · intro t x hx w hw
     rcases blank t x hx with ⟨t', h1⟩ | h1 | h1
     · exact f.led t' x h1 w hw
-    · obtain ⟨w', h2, h3, -⟩ := takes.only x h1
+    · obtain ⟨w', h2, h3⟩ := takes.only x h1
       rw [hw] at h2; simp only [Payload.command.injEq, Order.write.injEq] at h2; subst h2
       have key : ∀ g : List V, recovers g.length ≤ g.countP (holds bs w) →
           ∃ d, (w, d) ∈ s.sent := by
@@ -581,7 +581,7 @@ theorem Fast.Inv.step {s s' : Fast V W C} (i : Fast.Inv initial clash s)
     (st : Fast.Step initial clash s s') : Fast.Inv initial clash s' := by
   obtain ⟨h, firm, f⟩ := i
   cases st with
-  | move b p step votes elections fewer same writes =>
+  | move b p step elections fewer same writes =>
     refine ⟨h.step step, firm.step h (h.step step) step,
       f.move h (step.since h) fewer same ?_ (by rw [elections]; exact f.won)⟩
     intro t e he w hw
@@ -594,16 +594,16 @@ theorem Fast.Inv.step {s s' : Fast V W C} (i : Fast.Inv initial clash s)
     rcases g.cast with h1 | ⟨y, h1, h2⟩
     · rw [votes] at h1; have := congrArg List.length h1; simp at this
     · rw [votes] at h1; simp only [List.cons.injEq, and_true] at h1; exact h1 ▸ h2
-  | elect b e bs step votes elections cast takes =>
+  | elect b e bs step elections cast takes =>
     have h' := h.step step
     exact ⟨h', firm.step h h' step, f.elect h (step.since h) elections (step.unled h elections)
       (h'.won e (by rw [elections]; exact List.mem_cons_self)).elects
       (step.appends h elections) cast takes⟩
   | send w new => exact ⟨h, firm, f.send h new⟩
-  | note v w sent role free => exact ⟨h, firm, f.note h sent free⟩
+  | note v w sent free => exact ⟨h, firm, f.note h sent free⟩
   | tell v n held => exact ⟨h, firm, f.tell h held⟩
   | record v w sent role k own held => exact ⟨h, firm, f.record h sent role own held⟩
-  | forget v n p k t known held led since term from_ settled fewer rest =>
+  | forget v n p k t held led since term from_ settled fewer rest =>
     exact ⟨h, firm, f.forget h held led since term from_ settled fewer rest⟩
   | offer o p role term entry undropped held known began old new calm names =>
     exact ⟨h, firm, f.offer_ h role term entry undropped held known began old new calm names⟩

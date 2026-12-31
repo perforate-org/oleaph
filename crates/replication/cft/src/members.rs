@@ -211,9 +211,9 @@ impl Members {
     }
 
     /// Whether a new leader takes back a write on the fast path that
-    /// `holders`, among the voters that elected it, recorded: ⌈f/2⌉ + 1 of
-    /// the old voters or of the new hold it, of 2f + 1 each. A write a
-    /// superquorum recorded is held by that many of any quorum.
+    /// `holders`, among the voters that elected it, recorded: enough of the
+    /// old voters or of the new hold it. Of a write that a superquorum
+    /// recorded, that many of any quorum do.
     pub(crate) fn takes_back(&self, holders: &BTreeSet<NodeId>) -> bool {
         [&self.old, &self.new].into_iter().any(|group| {
             !group.is_empty() && group.intersection(holders).count() >= recovers(group.len())
@@ -257,22 +257,26 @@ impl Members {
     }
 }
 
-/// Whether `holders` hold a majority of `group`; never for an empty one.
-/// How many of a quorum's records make a new leader take a write back, of
-/// `voters` = 2f + 1: ⌈f/2⌉ + 1.
+/// How many of its voters' records make a new leader take a write back, of
+/// `voters` in all: as many as recorded a write that is done, of the fewest
+/// that may elect a leader, half of them after a revival.
 const fn recovers(voters: usize) -> usize {
-    let faults = voters.saturating_sub(1) >> 1;
-    faults.div_ceil(2).saturating_add(1)
+    superquorum(voters).saturating_sub(voters >> 1)
 }
 
 /// How many records, the leader's among them, make a write done, of
-/// `voters` = 2f + 1: f + ⌈f/2⌉ + 1.
+/// `voters` in all.
+///
+/// Of any half of them, more hold it than there are voters that do not, so
+/// that no write that clashes with it is taken back in its place. It is
+/// f + ⌈f/2⌉ + 1 of 2f + 1. `lean/Raft/Fast.lean` has the same numbers, and
+/// `lean/Raft/Theorems.lean` the proof that they are enough.
 #[must_use]
 pub const fn superquorum(voters: usize) -> usize {
-    let faults = voters.saturating_sub(1) >> 1;
-    faults.saturating_add(faults.div_ceil(2)).saturating_add(1)
+    (voters.saturating_add(voters >> 1) >> 1).saturating_add(1)
 }
 
+/// Whether `holders` hold a majority of `group`; never for an empty one.
 fn majority(group: &BTreeSet<NodeId>, holders: &BTreeSet<NodeId>) -> bool {
     let held = group.intersection(holders).count();
     held.saturating_mul(2) > group.len()

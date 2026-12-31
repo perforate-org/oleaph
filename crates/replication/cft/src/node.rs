@@ -49,7 +49,7 @@ use oleaph_wal::Protection;
 
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed, Request,
-    Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
+    Snapshot, Sprout, Step, Time, Witnessed, Witnesses, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -139,7 +139,7 @@ impl From<Message> for Mail {
 
 /// What became of a proposed command or change of members, where a
 /// command's machine gives `O` for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome<O = ()> {
     /// The command committed at this index, and the machine applied it,
@@ -163,6 +163,10 @@ pub enum Outcome<O = ()> {
     /// The leader appended the command at this place in its log, in its
     /// term, in memory: see [`Handle::append`].
     Appended(Position),
+    /// The leader's disk holds the write on the fast path at this place in
+    /// its log, in its term, and the write is done once enough of these
+    /// recorded it: see [`Handle::accept`].
+    Held(Position, Witnesses),
     /// A read may go to the machine: when it was asked, this replica led
     /// and no other leader could have committed anything, and its machine
     /// has applied the log up to this index, which holds every write
@@ -274,12 +278,13 @@ impl<O> Handle<O> {
 
     /// As the leader, appends `fast`, a write on the fast path, which the
     /// caller found would apply to the machine as it applied the log up to
-    /// `checked`, and records it as a witness in its term: it answers as
-    /// [`Handle::append`] does, once its disk holds the entry and the
-    /// record, if no change of members is under way. The write is done once it answered
-    /// [`Outcome::Appended`] and a superquorum of replicas, this one among
-    /// them, witnessed it in the term it names (see [`Handle::witness`]);
-    /// otherwise once it applied.
+    /// `checked`, and records it as a witness in its term. Once its disk
+    /// holds the entry and the record it answers [`Outcome::Held`], if
+    /// nothing between `checked` and the entry could change what the write
+    /// does (see [`Handle::append`]) and it can tell whose records count
+    /// (see [`Core::witnesses`]): the write is done once enough of those
+    /// witnessed it in the term it names (see [`Handle::witness`]).
+    /// Otherwise it answers as [`Handle::propose`], once it applied it.
     pub fn accept(&self, fast: Fast, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
@@ -1395,7 +1400,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     fn witness(&mut self, fast: Fast, answer: Answer<Witnessed>) -> Result<(), Stopped> {
         let witnessed = self.core.witness(fast.clone());
         match witnessed {
-            Witnessed::Recorded(term) => {
+            Witnessed::Recorded { term, .. } => {
                 self.disk
                     .witness(Testimony::new(fast, term), witnessed, answer)
             }
@@ -1473,11 +1478,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     answer.send(Outcome::Appended(Position::new(index, term)));
                     continue;
                 }
-                // A change of members under way could leave too few of
-                // the voters the writer counts to take it back.
                 Awaits::Held(answer, checked)
-                    if self.settled(term, checked)
-                        && Status::of(&self.core, self.applied).settled() =>
+                    if self.settled(term, checked) && self.core.witnesses().is_some() =>
                 {
                     let _earlier = self.holding.insert(index, (term, answer));
                     continue;
@@ -1568,7 +1570,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Answers the writes on the fast path its disk now holds, with their
-    /// records, as appended.
+    /// records, and says whose records of them count, as it knows now. If it
+    /// cannot tell any more, their writers wait until it applied them.
     fn release(&mut self) {
         let durable = self.core.durable();
         while let Some(entry) = self.holding.first_entry() {
@@ -1577,8 +1580,15 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 return;
             }
             let (term, answer) = entry.remove();
-            self.reads.appended(term, at);
-            answer.send(Outcome::Appended(Position::new(at, term)));
+            let witnesses = self.core.witnesses().filter(|_| self.core.term() == term);
+            if let Some(witnesses) = witnesses {
+                self.reads.appended(term, at);
+                answer.send(Outcome::Held(Position::new(at, term), witnesses));
+            } else if at > self.applied {
+                let _earlier = self.waiting.insert(at, (term, answer));
+            } else {
+                answer.send(Outcome::Unknown);
+            }
         }
     }
 

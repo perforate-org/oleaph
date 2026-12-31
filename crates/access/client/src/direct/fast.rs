@@ -4,13 +4,14 @@
 //! The client sends a write to the leader of its shard and, at once, to
 //! every replica as a witness. It is done once the leader answers that it
 //! appended the write, durably, in a term, and enough of the voters the
-//! leader names, a superquorum with the leader among them, answer that
-//! they recorded it in that term: any quorum that elects a new leader
-//! then holds enough records for it to take the write back. With too few,
+//! leader names, a superquorum with the leader, answer that they recorded
+//! it in that term, in the incarnation the leader names, as one that lost
+//! its disk since lost the record: any quorum that elects a new leader then
+//! holds enough records for it to take the write back. With too few,
 //! the client asks the leader again, with the same id, to answer once it
 //! applied the write, which it applies once however often it comes.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use futures_util::StreamExt as _;
 use futures_util::future::Either;
@@ -90,20 +91,23 @@ impl<'a, S: Shards> Finishing<'a, S> {
             match one {
                 Heard::Leader(Some(Reply::Appended {
                     term,
-                    voters,
+                    witnesses,
                     needed,
                     ..
                 })) => {
                     count.appended = Some(Appended {
                         term,
-                        voters,
+                        witnesses,
                         needed,
                     });
                 }
                 Heard::Leader(Some(reply)) => return settled(reply),
                 Heard::Leader(None) => return Sent::Unsure,
-                Heard::Witness(node, Some(Reply::Witnessed(Witnessed::Recorded(term)))) => {
-                    let _earlier = count.records.insert(node, term);
+                Heard::Witness(
+                    node,
+                    Some(Reply::Witnessed(Witnessed::Recorded { term, incarnation })),
+                ) => {
+                    let _earlier = count.records.insert(node, Record { term, incarnation });
                 }
                 Heard::Witness(..) => {}
             }
@@ -152,10 +156,19 @@ enum Heard {
 struct Appended {
     /// Its term, which the records must be of.
     term: u64,
-    /// Its voters, whose records count.
-    voters: BTreeSet<NodeId>,
-    /// How many records, its own among them, make the write done.
+    /// The other voters whose records count, each in its incarnation.
+    witnesses: BTreeMap<NodeId, u64>,
+    /// How many of their records make the write done.
     needed: usize,
+}
+
+/// A witness's record of the write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Record {
+    /// The term it made it in.
+    term: u64,
+    /// The incarnation it holds it in.
+    incarnation: u64,
 }
 
 /// The answers counted so far.
@@ -163,24 +176,30 @@ struct Appended {
 struct Count {
     /// What the leader answered, once it appended the write.
     appended: Option<Appended>,
-    /// The term each witness recorded it in.
-    records: BTreeMap<NodeId, u64>,
+    /// What each witness recorded.
+    records: BTreeMap<NodeId, Record>,
 }
 
 impl Count {
-    /// Whether the write is done: the leader appended it, and with the
-    /// leader's own record as many of its voters as it needs, a
-    /// superquorum, recorded it in its term.
+    /// Whether the write is done: the leader appended it, and as many of
+    /// the voters it names as it needs, a superquorum with itself, hold a
+    /// record of its term in the incarnation it names.
     fn done(&self) -> bool {
         let Some(appended) = &self.appended else {
             return false;
         };
-        let recorded = self
-            .records
+        let recorded = appended
+            .witnesses
             .iter()
-            .filter(|&(node, term)| appended.voters.contains(node) && *term == appended.term)
+            .filter(|&(node, &incarnation)| {
+                let counts = Record {
+                    term: appended.term,
+                    incarnation,
+                };
+                self.records.get(node) == Some(&counts)
+            })
             .count();
-        recorded.saturating_add(1) >= appended.needed
+        recorded >= appended.needed
     }
 }
 

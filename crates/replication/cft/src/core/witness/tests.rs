@@ -4,9 +4,9 @@ use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
 
-use super::{Fast, FastId, Gathered, Pool, Testimony, Witnessed};
+use super::{Fast, FastId, Gathered, Pool, Testimony, Witnesses};
 use crate::members::Members;
-use crate::position::{Term, Time};
+use crate::position::{Incarnation, Term, Time};
 
 fn write(seq: u64, keys: &[&[u8]]) -> Fast {
     Fast::new(
@@ -26,26 +26,26 @@ fn a_witness_turns_down_a_write_of_a_key_it_holds_another_of() {
     let term = Term::new(3);
     assert_eq!(
         pool.witness(write(1, &[b"a", b"b"]), term, Time::default()),
-        Witnessed::Recorded(term)
+        Ok(term)
     );
     assert_eq!(
         pool.witness(write(2, &[b"b"]), Term::new(4), Time::default()),
-        Witnessed::Clashes(FastId::new(7, 1))
+        Err(FastId::new(7, 1))
     );
     assert_eq!(
         pool.witness(write(3, &[b"c"]), term, Time::default()),
-        Witnessed::Recorded(term)
+        Ok(term)
     );
     // Sent again, a write keeps the term it was recorded in.
     assert_eq!(
         pool.witness(write(1, &[b"a", b"b"]), Term::new(5), Time::default()),
-        Witnessed::Recorded(term)
+        Ok(term)
     );
     pool.forget(FastId::new(7, 1));
     assert!(!pool.holds(FastId::new(7, 1)));
     assert_eq!(
         pool.witness(write(2, &[b"b"]), Term::new(4), Time::default()),
-        Witnessed::Recorded(Term::new(4))
+        Ok(Term::new(4))
     );
 }
 
@@ -57,12 +57,12 @@ fn forgetting_one_write_keeps_the_keys_of_another() {
     pool.forget(FastId::new(7, 1));
     assert_eq!(
         pool.witness(write(3, &[b"a"]), Term::new(1), Time::default()),
-        Witnessed::Clashes(FastId::new(7, 2))
+        Err(FastId::new(7, 2))
     );
     pool.forget(FastId::new(7, 2));
     assert_eq!(
         pool.witness(write(3, &[b"a"]), Term::new(1), Time::default()),
-        Witnessed::Recorded(Term::new(1))
+        Ok(Term::new(1))
     );
 }
 
@@ -145,4 +145,17 @@ fn a_witness_tells_of_a_record_it_held_for_long_once_a_while() {
         crate::message::MOST_UNHEARD,
         "so many at once"
     );
+}
+
+#[test]
+fn a_leader_names_no_witnesses_when_it_needs_more_than_it_heard_from() {
+    let heard = |ids: &[u64]| {
+        ids.iter()
+            .map(|id| (NodeId::new(*id), Incarnation::new(7)))
+            .collect()
+    };
+    let named = Witnesses::of(heard(&[2, 3]), 2).expect("both are enough");
+    assert_eq!((named.voters(), named.needed()), (&heard(&[2, 3]), 2));
+    assert_eq!(Witnesses::of(heard(&[2]), 2), None);
+    assert!(Witnesses::of(heard(&[]), 0).is_some(), "it votes alone");
 }

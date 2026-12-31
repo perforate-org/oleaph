@@ -14,4 +14,6 @@ import Raft.Firm
 import Raft.Fast
 import Raft.Fair
 import Raft.Lasts
+import Raft.Theorems
 import Raft.Sim
+import Raft.Examples

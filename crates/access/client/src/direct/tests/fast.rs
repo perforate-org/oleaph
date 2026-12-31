@@ -19,14 +19,22 @@ fn fast(answers: [Witnessed; 2], replies: impl IntoIterator<Item = Reply>) -> Sc
     }
 }
 
-/// The leader's answer that it appended a write in term 3, among nodes 1
-/// to 3, all of whose records it needs.
+/// A witness's answer that it recorded a write in `term`.
+const fn recorded(term: u64) -> Witnessed {
+    Witnessed::Recorded {
+        term,
+        incarnation: 5,
+    }
+}
+
+/// The leader's answer that it appended a write in term 3, of which it needs
+/// the records of nodes 2 and 3.
 fn appended() -> Reply {
     Reply::Appended {
         term: 3,
         index: 8,
-        voters: [1, 2, 3].into_iter().map(NodeId::new).collect(),
-        needed: 3,
+        witnesses: [2, 3].map(|node| (NodeId::new(node), 5)).into(),
+        needed: 2,
     }
 }
 
@@ -51,8 +59,7 @@ fn store(shards: &Scripted, batch: WriteBatch) -> Result<(), Error> {
 //# the client has its answer after one round trip
 #[test]
 fn a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round() {
-    let recorded = Witnessed::Recorded(3);
-    let shards = fast([recorded; 2], [appended()]);
+    let shards = fast([recorded(3); 2], [appended()]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch.clone()), Ok(()));
     assert_eq!(
@@ -66,8 +73,8 @@ fn a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round() {
 #[test]
 fn a_write_too_few_recorded_waits_until_it_applied() {
     for witnessed in [
-        [Witnessed::Recorded(3), Witnessed::Declined],
-        [Witnessed::Recorded(3), Witnessed::Recorded(2)],
+        [recorded(3), Witnessed::Declined],
+        [recorded(3), recorded(2)],
     ] {
         let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
         let shards = fast(witnessed, [appended(), committed]);
@@ -88,7 +95,7 @@ fn a_write_too_few_recorded_waits_until_it_applied() {
 #[test]
 fn a_write_that_aborted_comes_again_with_the_same_id_after_a_pause() {
     let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
-    let shards = fast([Witnessed::Recorded(3); 2], [conflict(), committed]);
+    let shards = fast([recorded(3); 2], [conflict(), committed]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch.clone()), Ok(()));
     assert_eq!(
@@ -104,7 +111,7 @@ fn a_write_that_aborted_comes_again_with_the_same_id_after_a_pause() {
 #[test]
 fn a_write_that_did_not_fit_goes_as_any_write() {
     let committed = Reply::Applied(Outcome::Committed(Version::new(5)));
-    let shards = fast([Witnessed::Recorded(3); 2], [misrouted(), committed]);
+    let shards = fast([recorded(3); 2], [misrouted(), committed]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch.clone()), Ok(()));
     assert_eq!(
@@ -123,7 +130,7 @@ fn a_write_that_did_not_fit_goes_as_any_write() {
 
 #[test]
 fn a_write_no_leader_settles_is_uncertain_after_its_tries() {
-    let shards = fast([Witnessed::Recorded(3); 2], []);
+    let shards = fast([recorded(3); 2], []);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::Uncertain));
     assert_eq!(shards.calls.lock().len(), TRIES, "tried as often as any");
@@ -136,7 +143,7 @@ fn a_write_that_fails_otherwise_says_so() {
         Version::new(5),
         Deadline::ZERO,
     )));
-    let shards = fast([Witnessed::Recorded(3); 2], [ran.clone()]);
+    let shards = fast([recorded(3); 2], [ran.clone()]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::of(ran)));
     assert_eq!(*shards.finished.lock(), [Ended::Applied], "it applied so");
@@ -146,7 +153,7 @@ fn a_write_that_fails_otherwise_says_so() {
 fn a_write_whose_values_expire_or_that_the_space_keeps_otherwise_goes_as_any() {
     let committed = || Reply::Applied(Outcome::Committed(Version::new(5)));
     let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
-    let shards = fast([Witnessed::Recorded(3); 2], [committed()]);
+    let shards = fast([recorded(3); 2], [committed()]);
     assert_eq!(store(&shards, expiring.clone()), Ok(()));
     assert_eq!(*shards.calls.lock(), [Call::Propose(Command::Kv(expiring))]);
     let slow = Scripted::new([committed()]);
@@ -158,7 +165,7 @@ fn a_write_whose_values_expire_or_that_the_space_keeps_otherwise_goes_as_any() {
 #[test]
 fn a_write_withheld_never_applies_and_says_so() {
     let withheld = Reply::Applied(Outcome::Aborted(Abort::Withheld));
-    let shards = fast([Witnessed::Recorded(3); 2], [withheld]);
+    let shards = fast([recorded(3); 2], [withheld]);
     let batch = WriteBatch::new().put("a", "1");
     assert_eq!(store(&shards, batch), Err(Error::Refused(Abort::Withheld)));
     assert_eq!(shards.calls.lock().len(), 1, "asked once");
@@ -175,7 +182,7 @@ fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     let expiring = WriteBatch::new().put_for("a", "1", Lifetime::Until(Deadline::from_millis(9)));
     let shards = Scripted {
         given_up: std::iter::once(4).collect::<GivenUp>(),
-        ..fast([Witnessed::Recorded(3); 2], [committed(), committed()])
+        ..fast([recorded(3); 2], [committed(), committed()])
     };
     assert_eq!(store(&shards, expiring.clone()), Ok(()));
     let empty = Call::Accept {
@@ -191,7 +198,7 @@ fn a_write_off_the_fast_path_follows_one_that_names_the_writes_given_up_on() {
     assert_eq!(*shards.finished.lock(), [Ended::Applied], "they are held");
     let unsure = Scripted {
         given_up: std::iter::once(4).collect::<GivenUp>(),
-        ..fast([Witnessed::Recorded(3); 2], [])
+        ..fast([recorded(3); 2], [])
     };
     assert_eq!(store(&unsure, expiring), Err(Error::Unanswered));
     assert_eq!(*unsure.calls.lock(), [empty], "the write was not sent");

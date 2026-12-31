@@ -138,7 +138,7 @@ theorem step_sealed : ∀ v, Sealed (s'.rep v).log ∧ Sealed (s'.rep v).disk :=
     · exact (g v).1
     · rw [← term]; exact f.apps m sent
   | sync v => exact all ⟨(g v).1, (g v).1⟩
-  | install v m sent _ term => exact all ⟨f.snaps m sent, f.snaps m sent⟩
+  | install v m sent term => exact all ⟨f.snaps m sent, f.snaps m sent⟩
   | crash v c known held => exact all ⟨(g v).2, (g v).2⟩
   | damage v n j c fresh known held sealed => exact all ⟨sealed, sealed⟩
   | wipe v n j c t fresh known held sealed term => exact all ⟨sealed, sealed⟩
@@ -277,7 +277,7 @@ theorem step_heals : ∀ v, 0 < (s'.rep v).healing → ∀ a ∈ s'.acks, a.empt
     · have h3 : s'.rep u = s.rep u := by rw [h1, s.put_other _ hu]
       exact was (by rw [h3]) (by rw [h3]) (by rw [h3])
   cases st with
-  | grant v r sent other term once current recent named invited invite may =>
+  | grant v r sent term once current recent named invited invite may =>
     refine put rfl fun h1 => ?_
     by_cases h2 : invited = true
     · simp [h2] at h1
@@ -330,7 +330,7 @@ theorem step_heals : ∀ v, 0 < (s'.rep v).healing → ∀ a ∈ s'.acks, a.empt
         exact ⟨m, sent, to, ht.symm, ⟨_, h2, by omega⟩, rfl⟩
     · have h3 : (s.put v ((s.rep v).takes m)).rep u = s.rep u := s.put_other _ hu
       exact was (by rw [h3]) (by rw [h3]) (by rw [h3])
-  | affirm v n role own long sealed may =>
+  | affirm v n role own long may =>
     by_cases hu : u = v
     · subst hu
       have same : (s.put u { s.rep u with healing := n }).rep u = { s.rep u with healing := n } :=
@@ -394,7 +394,7 @@ theorem step_whole : ∀ v, (s'.rep v).memory = .whole → ∀ a ∈ s'.acks, a.
     rcases start with h1 | h1
     · exact (((h.each v).clean (.inr ⟨h1, once, empty⟩)).1 x hx hy hz).elim
     · rw [(h.nothing h1).2.2.2.1 x hx] at hy; simp at hy
-  | grant v r sent other term once current recent named invited invite may =>
+  | grant v r sent term once current recent named invited invite may =>
     by_cases h1 : invited = true
     · refine none (v := v) rfl rfl (.inr fun x hx hy hz => ?_)
       obtain ⟨h2, -, h4⟩ := invite h1
@@ -407,11 +407,11 @@ theorem step_whole : ∀ v, (s'.rep v).memory = .whole → ∀ a ∈ s'.acks, a.
     refine put rfl fun h1 => ⟨?_, rfl⟩
     simp only [Replica.takes] at h1
     cases h2 : (s.rep v).memory <;> simp [h2, Recall.following] at h1 ⊢
-  | install v m sent to term =>
+  | install v m sent term =>
     refine put rfl fun h1 => ⟨?_, rfl⟩
     simp only [Replica.installs] at h1
     cases h2 : (s.rep v).memory <;> simp [h2, Recall.following] at h1 ⊢
-  | learn v m sent to term role held =>
+  | learn v m sent term held =>
     refine put rfl fun h1 => ⟨?_, rfl⟩
     cases h2 : (s.rep v).memory <;> simp [h2, Recall.following] at h1 ⊢
   | heal v due long held =>
@@ -444,7 +444,7 @@ theorem step_whole : ∀ v, (s'.rep v).memory = .whole → ∀ a ∈ s'.acks, a.
     · refine was ?_ ?_
       · rwa [show State.rep _ u = _ from s.put_other _ hu] at hm
       · rw [show State.rep _ u = _ from s.put_other _ hu]
-  | settle v founding held => exact none (v := v) rfl rfl (.inl founding)
+  | settle v founding => exact none (v := v) rfl rfl (.inl founding)
   | relapse v was' lost whole =>
     refine put rfl fun h1 => ?_
     simp only at h1; rw [h1] at lost; simp [Recall.lost] at lost

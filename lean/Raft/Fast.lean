@@ -14,7 +14,8 @@ takes back every write that enough of its voters noted.
 The code is `crates/replication/cft/src/core/witness.rs` and what calls it, and
 the writer's part `crates/access/client/src/direct/fast.rs`. The rules are laid
 over those of the consensus (`Protocol.lean`): a step here is one of those, with
-what becomes of the notes, or one that touches notes and answers alone.
+what becomes of the notes, or one that touches notes and answers alone. Again a
+guard that these proofs do not need is left out.
 -/
 
 namespace Raft
@@ -110,18 +111,18 @@ structure TakesBack (e : Election V (Order W C)) (bs : List (Ballot V W C)) : Pr
   own : ∀ x ∈ bs, x.vote ∈ e.ballots
   back : ∀ w, Enough e.req bs w → Settles w e.req.log ∨
     ∃ x ∈ e.back, x.payload = .command (.write w)
-  only : ∀ x ∈ e.back, ∃ w, x.payload = .command (.write w) ∧ Enough e.req bs w ∧
-    ¬ Settles w e.req.log
+  only : ∀ x ∈ e.back, ∃ w, x.payload = .command (.write w) ∧ Enough e.req bs w
 
 variable [DecidableEq C]
 
 /-- A step of the shard. Two writes may `clash`: they do not commute. -/
 inductive Fast.Step (initial : List V) (clash : W → W → Prop) (s : Fast V W C) :
     Fast V W C → Prop
-  /-- The consensus takes a step, by which nobody votes or is elected. Who loses
-  something may lose notes too. The leader appends no write that nobody sent. -/
+  /-- The consensus takes a step, by which nobody is elected. A vote counts for
+  nothing here without a ballot. Who loses something may lose notes too. The
+  leader appends no write that nobody sent. -/
   | move (b : State V (Order W C)) (p : V → List (Note W)) (step : Raft.Step initial s.base b)
-      (votes : b.votes = s.base.votes) (elections : b.elections = s.base.elections)
+      (elections : b.elections = s.base.elections)
       (fewer : ∀ v, ∀ n ∈ p v, n ∈ s.pool v)
       (same : ∀ v, (b.rep v).loss = (s.base.rep v).loss → p v = s.pool v)
       (writes : ∀ t, ∀ e ∈ b.led t, e ∈ s.base.led t ∨
@@ -136,15 +137,14 @@ inductive Fast.Step (initial : List V) (clash : W → W → Prop) (s : Fast V W 
         base := b, ballots := ⟨x, (s.pool x.voter).map (·.write), late⟩ :: s.ballots }
   /-- The ballots `bs` elect a leader, which takes back what they tell of. -/
   | elect (b : State V (Order W C)) (e : Election V (Order W C)) (bs : List (Ballot V W C))
-      (step : Raft.Step initial s.base b) (votes : b.votes = s.base.votes)
-      (elections : b.elections = e :: s.base.elections)
+      (step : Raft.Step initial s.base b) (elections : b.elections = e :: s.base.elections)
       (cast : ∀ x ∈ bs, x ∈ s.ballots) (takes : TakesBack e bs) :
       Fast.Step initial clash s { s with base := b }
   /-- A writer sends a new write. -/
   | send (w : W) (new : ∀ d, (w, d) ∉ s.sent) :
       Fast.Step initial clash s { s with sent := (w, s.dones) :: s.sent }
   /-- A replica notes a write, on its disk, and tells the writer. -/
-  | note (v : V) (w : W) (sent : ∃ d, (w, d) ∈ s.sent) (role : (s.base.rep v).role ≠ .leader)
+  | note (v : V) (w : W) (sent : ∃ d, (w, d) ∈ s.sent)
       (free : ∀ n ∈ s.pool v, ¬ clash n.write w) :
       Fast.Step initial clash s { s with
         pool := fun u => if u = v then ⟨w, (s.base.rep v).term⟩ :: s.pool v else s.pool u
@@ -160,11 +160,10 @@ inductive Fast.Step (initial : List V) (clash : W → W → Prop) (s : Fast V W 
       (held : (s.base.rep v).log.take k <+: (s.base.rep v).disk) :
       Fast.Step initial clash s { s with
         pool := fun u => if u = v then ⟨w, (s.base.rep v).term⟩ :: s.pool v else s.pool u }
-  /-- A replica forgets a note once its disk holds, committed, what became of the
-  write, or the blank of a leader after the term of the note. It learned so from
-  the leader of `t`. -/
+  /-- A replica forgets a note once its disk holds, as the leader of `t` sent it,
+  what became of the write, or the blank of a leader after the term of the note.
+  The code waits until that is committed. -/
   | forget (v : V) (n : Note W) (p : List (Note W)) (k t : Nat)
-      (known : k ≤ (s.base.rep v).commit)
       (held : (s.base.rep v).log.take k <+: (s.base.rep v).disk)
       (led : s.base.Led t) (since : n.term ≤ t) (term : t ≤ (s.base.rep v).term)
       (from_ : (s.base.rep v).log.take k <+: s.base.led t)

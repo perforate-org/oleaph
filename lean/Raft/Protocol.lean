@@ -409,7 +409,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   /-- It votes for the candidate of `r`: once a term, for one at least as up to
   date as it is, and if it lost anything only in a revival. An empty one may
   vote for the one that founds the shard, and is whole then. -/
-  | grant (v : V) (r : Request V C) (sent : r ∈ s.reqs) (other : v ≠ r.who)
+  | grant (v : V) (r : Request V C) (sent : r ∈ s.reqs)
       (term : (s.rep v).term = r.term)
       (once : (s.rep v).voted = none ∨ (s.rep v).voted = some (r.who, r.inc))
       (current : ending (s.rep v).log ≤ ending r.log) (recent : (s.rep v).ended ≤ ending r.log)
@@ -475,7 +475,6 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   vouched for itself. -/
   | affirm (v : V) (n : Nat) (role : (s.rep v).role = .leader)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
-      (sealed : Sealed ((s.rep v).log.take n))
       (may : (s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
         c.finding = .vouch v (s.rep v).inc ∧ c.upto = n) :
       Step initial s (s.put v { s.rep v with healing := n })
@@ -483,9 +482,9 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   | heal (v : V) (due : 0 < (s.rep v).healing) (long : (s.rep v).healing ≤ (s.rep v).log.length)
       (held : (s.rep v).log.take (s.rep v).healing <+: (s.rep v).disk) :
       Step initial s (s.put v { s.rep v with memory := .whole, healing := 0, vetted := true })
-  /-- It led the shard that it founded, and its disk holds that. -/
-  | settle (v : V) (founding : (s.rep v).memory = .founding)
-      (held : 0 < lastTerm (s.rep v).disk) :
+  /-- It led the shard that it founded. The code waits until its disk holds
+  that. -/
+  | settle (v : V) (founding : (s.rep v).memory = .founding) :
       Step initial s (s.put v { s.rep v with memory := .whole, healing := 0, vetted := true })
   /-- It tells the leader of its term how much of that one's log its disk
   holds; the leader itself does so too. -/
@@ -499,7 +498,6 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   /-- The leader learns that a quorum holds an entry of its term. -/
   | commit (v : V) (n : Nat) (G : V → Bool) (role : (s.rep v).role = .leader)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
-      (sealed : Sealed ((s.rep v).log.take n))
       (quorum : (members (s.rep v).log).quorum G)
       (acked : ∀ u, G u = true → ∃ a ∈ s.acks,
         a.who = u ∧ a.term = (s.rep v).term ∧ n ≤ a.index ∧ a.empty = false) :
@@ -510,7 +508,6 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   | vouch (v u : V) (k n : Nat) (B : V → Bool) (role : (s.rep v).role = .leader)
       (founded : (s.rep v).memory ≠ .founding)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
-      (sealed : Sealed ((s.rep v).log.take n))
       (since : k ≤ s.born (s.rep v).term n u)
       (blocks : (members (s.rep v).log).blocked B)
       (acked : ∀ w, B w = true → ∃ a ∈ s.acks,
@@ -523,14 +520,12 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
       (some : 0 < n) (known : n ≤ (s.rep v).commit) (sealed : Sealed ((s.rep v).log.take n))
       (state : m.state = (s.rep v).log.take n) :
       Step initial s { s with snaps := m :: s.snaps }
-  /-- It takes the snapshot, on disk, unless it knows as much committed. -/
-  | install (v : V) (m : Snapshot V C) (sent : m ∈ s.snaps) (to : m.to = v)
-      (term : m.term = (s.rep v).term) (role : (s.rep v).role ≠ .leader)
-      (news : (s.rep v).commit < m.state.length) :
+  /-- It takes the snapshot, on disk. The code takes none of what it knows is
+  committed. -/
+  | install (v : V) (m : Snapshot V C) (sent : m ∈ s.snaps) (term : m.term = (s.rep v).term) :
       Step initial s (s.put v ((s.rep v).installs m.state))
   /-- It holds the snapshot, and learns that this much is committed. -/
-  | learn (v : V) (m : Snapshot V C) (sent : m ∈ s.snaps) (to : m.to = v)
-      (term : m.term = (s.rep v).term) (role : (s.rep v).role ≠ .leader)
+  | learn (v : V) (m : Snapshot V C) (sent : m ∈ s.snaps) (term : m.term = (s.rep v).term)
       (held : m.state <+: (s.rep v).log) :
       Step initial s (s.put v { s.rep v with
         role := .follower, memory := (s.rep v).memory.following

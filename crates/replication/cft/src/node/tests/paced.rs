@@ -522,9 +522,11 @@ fn a_paced_witness_answers_once_its_record_is_synced() {
     let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
     let term = paced.handle(2).status().unwrap().term();
     let ticket = paced.handle(2).witness(fast.clone());
-    assert_eq!(
-        ticket.try_take(),
-        Some(crate::core::Witnessed::Recorded(term)),
+    assert!(
+        matches!(
+            ticket.try_take(),
+            Some(crate::core::Witnessed::Recorded { term: of, .. }) if of == term
+        ),
         "its disk synced the record before it answered"
     );
     let clash = crate::log::Fast::new(crate::log::FastId::new(1, 2), [b"k".to_vec()], vec![2]);
@@ -556,8 +558,8 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
     paced.handle(1).keep(crate::node::Syncs::EachWrite);
     take(&paced);
     let term = paced.handle(1).status().unwrap().term();
-    let Some(Outcome::Appended(place)) = accepted.try_take() else {
-        panic!("not answered as appended once synced");
+    let Some(Outcome::Held(place, _)) = accepted.try_take() else {
+        panic!("not answered once synced");
     };
     assert_eq!(place.term(), term, "in its term");
     let (started, _) = paced.nodes.remove(&node(1)).unwrap();
@@ -584,7 +586,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_applied_while_its_members_chan
     take(&paced);
     assert!(
         accepted.try_take().is_none(),
-        "not answered as appended while the change is under way"
+        "not answered while the change is under way"
     );
     assert!(
         matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),

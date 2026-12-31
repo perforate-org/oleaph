@@ -4,7 +4,7 @@ import Raft.Fair
 # A write done on the fast path is never lost, nor overtaken
 
 `Fast.Inv.lasts` says so of every election after the one of the leader that
-appended the write; the theorems at the end say what follows for a client.
+appended the write; `Theorems.lean` says what follows for a client.
 -/
 
 set_option linter.unusedSectionVars false
@@ -290,7 +290,7 @@ theorem lasts (hd : d ∈ s.dones) : ∀ t, ∀ e ∈ s.base.elections, e.req.te
   intro z hz hbar
   rcases List.mem_append.1 hz with hz | hz
   · exact none z hz hbar
-  obtain ⟨w, h5, h6, -⟩ := takes.only z hz
+  obtain ⟨w, h5, h6⟩ := takes.only z hz
   rcases hbar with h7 | ⟨w', ds, h7, h8, h9, h10⟩
   · rw [h5] at h7; simp at h7
   rw [h5] at h10
@@ -321,68 +321,5 @@ theorem leads (hd : d ∈ s.dones) {t : Nat} (led : s.base.Led t) (later : d.off
     exact ⟨h2.of_prefix h4, (Behind.of_none (i.clean hd)).goes h2 h4⟩
 
 end Fast.Inv
-
-/-! ## What a client may rely on -/
-
-/-- **A write done on the fast path is never lost.** Every leader of the term it
-was done in or of a later one holds it, whichever replicas crashed, lost their
-disks, came or went; and never after an entry that drops it. -/
-theorem fast_never_lost (some : initial ≠ []) (r : Fast.Reachable initial clash s)
-    (hd : d ∈ s.dones) {u : V} (role : (s.base.rep u).role = .leader)
-    (term : d.offer.term ≤ (s.base.rep u).term) :
-    ∃ p e q, (s.base.rep u).log = p ++ e :: q ∧ e.payload = .command (.write d.offer.write) ∧
-      ∀ x ∈ p, x.payload ≠ .command (.drop d.offer.write) := by
-  have i := r.inv some
-  obtain ⟨h1, h2, -, -⟩ := i.inv.leads u role
-  rw [h1]
-  obtain ⟨h3, h4⟩ := i.leads hd h2 term
-  obtain ⟨p, e, q, h5, h6, h7⟩ := h3.first
-  refine ⟨p, e, q, h5, h6, fun x hx hdrop => h7 ?_⟩
-  obtain ⟨a, b, rfl⟩ := List.append_of_mem hx
-  exact (h4 a x (b ++ e :: q) (by rw [h5]; simp) (.inl hdrop)).of_prefix (List.prefix_append _ _)
-
-/-- **Nor is it overtaken.** Whatever a replica knows committed, a write that
-clashes with it, and was sent once it was done, comes after it. -/
-theorem fast_in_order (some : initial ≠ []) (r : Fast.Reachable initial clash s) {w : W}
-    {ds : List (Done V W)} (sent : (w, ds) ∈ s.sent) (hd : d ∈ ds)
-    (clashes : clash d.offer.write w) (v : V) {p q : Log V (Order W C)} {e : Entry V (Order W C)}
-    (known : (s.base.rep v).log.take (s.base.rep v).commit = p ++ e :: q)
-    (is : e.payload = .command (.write w)) :
-    ∃ x ∈ p, x.payload = .command (.write d.offer.write) := by
-  have i := r.inv some
-  have h := i.inv
-  have hd' := hd
-  have hd : d ∈ s.dones := (i.fair.before w ds sent d hd).1
-  have bars : Bars clash s d e := .inr ⟨w, ds, sent, hd', clashes, is⟩
-  have he : e ∈ (s.base.rep v).log.take (s.base.rep v).commit := by rw [known]; simp
-  have pos : 0 < (s.base.rep v).commit := by
-    apply Nat.pos_of_ne_zero; intro h1; rw [h1] at he; simp at he
-  refine Behind.of_prefix (l' := (s.base.rep v).log.take (s.base.rep v).commit) ?_
-    (List.prefix_refl _) p e q known bars
-  rcases (h.each v).commit pos with h1 | ⟨c, hc, h1, h2⟩
-  · have := h1.subset he
-    rw [h.zero] at this
-    simp only [List.mem_singleton] at this; subst this; simp [Raft.first] at is
-  have C := h.found c hc
-  rcases Nat.lt_or_ge c.term d.offer.term with h3 | h3
-  · -- An earlier leader committed it, so the one that answered began with it.
-    have O := i.fair.offered _ (i.fair.offer d hd)
-    obtain ⟨x, hx, h4, -⟩ := O.led
-    have h5 := h.safe c hc x hx (by omega)
-    unfold State.Safe at h5
-    rw [h1] at h5
-    obtain ⟨tail, h6, -⟩ := (h.won x hx).log
-    rw [h4] at h6
-    have h7 := h2.trans (h5.trans ⟨tail, h6.symm⟩)
-    refine (i.clean hd e ((prefix_of_le h7 (List.take_prefix _ _) ?_).subset he) bars).elim
-    apply Classical.byContradiction; intro h8
-    have h9 := (h.fits c.term).of_prefix (h2.trans (List.take_prefix _ _))
-    have h10 := h9.lastTerm_mono h.capped (prefix_of_le (List.take_prefix d.offer.index _) h7 (by omega))
-    obtain ⟨p', h11, -⟩ := O.entry
-    rw [h11, lastTerm_concat] at h10
-    obtain ⟨y, hy, h12⟩ := lastTerm_mem (List.ne_nil_of_mem he)
-    have := h.capped _ y ((h2.trans (List.take_prefix _ _)).subset hy)
-    simp only at h10; omega
-  · exact (i.leads hd C.led h3).2.of_prefix (h2.trans (List.take_prefix _ _))
 
 end Raft

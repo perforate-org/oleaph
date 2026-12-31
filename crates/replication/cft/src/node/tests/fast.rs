@@ -17,10 +17,11 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     let first = cluster.commit(b"first");
     let leader = cluster.leader();
     let handles = cluster.handles.lock().unwrap().clone();
-    let Some(Outcome::Appended(at)) = handles[&leader].accept(write(1, b"k"), first).settle()
+    let Some(Outcome::Held(at, named)) = handles[&leader].accept(write(1, b"k"), first).settle()
     else {
-        panic!("the leader appended it at once");
+        panic!("the leader answers before the others hold it");
     };
+    assert_eq!(named.needed(), 2, "both others, with itself");
     for (id, handle) in &handles {
         let witnessed = handle.witness(write(1, b"k")).settle();
         if *id == leader {
@@ -28,8 +29,11 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
         } else {
             assert_eq!(
                 witnessed,
-                Some(Witnessed::Recorded(at.term())),
-                "in the leader's term"
+                Some(Witnessed::Recorded {
+                    term: at.term(),
+                    incarnation: named.voters()[id],
+                }),
+                "in the leader's term, and the incarnation it names"
             );
         }
     }
@@ -45,7 +49,7 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     cluster.start(other);
     let handle = cluster.handles.lock().unwrap()[&other].clone();
     match handle.witness(write(2, b"k")).settle() {
-        Some(Witnessed::Recorded(_)) => return,
+        Some(Witnessed::Recorded { .. }) => return,
         Some(Witnessed::Clashes(id)) => {
             assert_eq!(id, FastId::new(1, 1), "only the first write's record");
         }
@@ -57,7 +61,7 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     assert!(
         matches!(
             handle.witness(write(2, b"k")).settle(),
-            Some(Witnessed::Recorded(_))
+            Some(Witnessed::Recorded { .. })
         ),
         "and forgot the first write's record"
     );
@@ -70,7 +74,7 @@ fn a_witness_keeps_its_record_across_a_restart() {
     let leader = cluster.leader();
     let other = (1..=3).map(node).find(|id| *id != leader).unwrap();
     let before = cluster.handles.lock().unwrap()[&other].clone();
-    let Some(Witnessed::Recorded(_)) = before.witness(write(1, b"k")).settle() else {
+    let Some(Witnessed::Recorded { .. }) = before.witness(write(1, b"k")).settle() else {
         panic!("recorded");
     };
     cluster.stop(other);

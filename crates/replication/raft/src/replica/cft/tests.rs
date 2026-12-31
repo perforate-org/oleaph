@@ -948,7 +948,7 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
         let Ok(Accepted::Appended {
             term: appended,
             index,
-            voters,
+            witnesses,
             needed,
         }) = FastPath::accept(
             &*leader,
@@ -962,14 +962,22 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             panic!("the leader appends it");
         };
         assert_eq!(appended, term, "in its term");
-        assert_eq!(voters, (1..=3).map(id).collect(), "among its voters");
-        assert_eq!(needed, 3, "all three of them");
         let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
+        assert_eq!(
+            witnesses.keys().copied().collect::<Vec<_>>(),
+            others.iter().map(|&node| id(node)).collect::<Vec<_>>(),
+            "among the others"
+        );
+        assert_eq!(needed, 2, "both of them");
         for &node in &others {
             let witnessed = FastPath::witness(&*cluster.replica(node), write, batch.clone()).await;
             assert!(
-                matches!(witnessed, Ok(Witnessed::Recorded(at)) if at == term),
-                "n{node} records it in the leader's term: {witnessed:?}"
+                matches!(
+                    witnessed,
+                    Ok(Witnessed::Recorded { term: at, incarnation })
+                        if at == term && witnesses.get(&id(node)) == Some(&incarnation)
+                ),
+                "n{node} records it in the leader's term, as the leader knows it: {witnessed:?}"
             );
         }
         let led = FastPath::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
@@ -1079,7 +1087,7 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let witness = cluster.replica(follower);
         let batch = WriteBatch::new().put("a", "1");
         let first = FastPath::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
-        assert!(matches!(first, Ok(Witnessed::Recorded(_))), "{first:?}");
+        assert!(matches!(first, Ok(Witnessed::Recorded { .. })), "{first:?}");
         let clash = FastPath::witness(&*witness, FastId::new(8, 1), batch).await;
         assert!(
             matches!(clash, Ok(Witnessed::Declined)),

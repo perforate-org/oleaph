@@ -218,8 +218,8 @@ impl Replicated for Fake {
 }
 
 impl FastPath for Fake {
-    /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
-    /// answer before it applied; applied otherwise.
+    /// Appended in term 1 at index 9, with nodes 2 and 3 as witnesses, if
+    /// it may answer before it applied; applied otherwise.
     async fn accept(
         &self,
         _id: FastId,
@@ -232,17 +232,28 @@ impl FastPath for Fake {
             return Ok(Accepted::Appended {
                 term: 1,
                 index: 9,
-                voters: (1..=3).map(NodeId::new).collect(),
-                needed: 3,
+                witnesses: witnesses(),
+                needed: 2,
             });
         }
         Ok(Accepted::Applied(self.propose(Command::Kv(batch)).await?))
     }
 
-    /// Recorded in the term of the write's gateway, by way of a test.
+    /// Recorded in the term of the write's gateway, in the incarnation of
+    /// its number, by way of a test.
     async fn witness(&self, id: FastId, _batch: WriteBatch) -> oleaph_consensus::Result<Witnessed> {
-        Ok(Witnessed::Recorded(id.gate()))
+        Ok(Witnessed::Recorded {
+            term: id.gate(),
+            incarnation: id.seq(),
+        })
     }
+}
+
+/// Nodes 2 and 3, in the incarnations 5 and 6.
+fn witnesses() -> BTreeMap<NodeId, u64> {
+    [(2, 5), (3, 6)]
+        .map(|(node, incarnation)| (NodeId::new(node), incarnation))
+        .into()
 }
 
 fn put(key: &str, value: &str) -> Call {
@@ -761,8 +772,8 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
         Reply::Appended {
             term: 1,
             index: 9,
-            voters: (1..=3).map(NodeId::new).collect(),
-            needed: 3,
+            witnesses: witnesses(),
+            needed: 2,
         },
         "appended"
     );
@@ -777,7 +788,10 @@ fn a_write_on_the_fast_path_is_appended_applied_or_witnessed() {
     };
     assert_eq!(
         ask(&replica, witness),
-        Reply::Witnessed(Witnessed::Recorded(4)),
+        Reply::Witnessed(Witnessed::Recorded {
+            term: 4,
+            incarnation: 1,
+        }),
         "witnessed"
     );
     let follower = Fake::new(Route::Leader(NodeId::new(2)));

@@ -469,5 +469,5 @@ def main (paths : List String) : IO UInt32 := do
     m.insert what (m.getD what 0 + 1)) {}
   for (what, times) in counts do IO.println s!"{times} times one {what}"
   IO.println s!"{all.runs} runs followed, {all.loose} of them until a replica kept its log loose: \
-    {all.steps} steps by {all.done.length} of the rules, {all.leaders} leaders, {all.commits} commits"
+    {all.steps} steps of the model by {all.done.length} of {counts.size} rules, {all.leaders} leaders, {all.commits} commits"
   return if failed then 1 else 0

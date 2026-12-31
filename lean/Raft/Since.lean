@@ -244,7 +244,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
         rcases p with ⟨h1, -⟩ | h1
         · exact h1
         · exact Mark.trans h1 regained
-  | grant v r sent other term once current recent named invited invite may =>
+  | grant v r sent term once current recent named invited invite may =>
     have on := s.put_same v { s.rep v with
         voted := some (r.who, r.inc)
         memory := if invited then .whole else (s.rep v).memory
@@ -319,7 +319,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
   | begin v some =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
-  | affirm v n role own long _ may =>
+  | affirm v n role own long may =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
   | sync v =>
@@ -329,7 +329,7 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
   | heal v due _ held =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
-  | settle v founding _ =>
+  | settle v founding =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
   | ack v j heard founded has long held =>
@@ -338,24 +338,24 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
     rcases List.mem_cons.1 ha with rfl | ha
     · exact .inr ⟨rfl, rfl, rfl⟩
     · exact .inl ha
-  | commit v n G role own long _ quorum acked =>
+  | commit v n G role own long quorum acked =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => List.mem_cons_of_mem _)
       (by simp) rfl (fun h1 => ⟨h1, rfl, rfl⟩) (Nat.le_refl _) (.inl rfl)
       (fun _ => Nat.le_refl _) fun _ _ => id
-  | vouch v u k n B role founded own long _ since blocks acked =>
+  | vouch v u k n B role founded own long since blocks acked =>
     exact Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => id) (fun _ => List.mem_cons_of_mem _)
       (by simp) rfl (fun _ => .inl) fun _ => .inl
   | snap v m role founded term n some known _ state =>
     exact Since.talk rfl rfl rfl rfl (fun _ => id) (fun _ => id) (fun _ => id) (Nat.le_refl _) rfl
       (fun _ => .inl) fun _ => .inl
-  | install v m sent _ term =>
+  | install v m sent term =>
     refine Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (by simp [Replica.installs]) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _)
       fun _ x p => .inr ?_
     rcases p with ⟨h1, -⟩ | h1
     · exact Mark.trans h1 (Mark.le_max_right _ _)
     · exact Mark.trans h1 (Mark.le_max_left _ _)
-  | learn v m sent _ term _ held =>
+  | learn v m sent term held =>
     exact Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       (by simp) (Nat.le_refl _) (.inl rfl) (fun _ => Nat.le_refl _) fun _ _ => id
   | crash v c known held =>

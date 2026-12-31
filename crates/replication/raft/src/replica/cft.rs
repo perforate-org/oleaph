@@ -459,11 +459,9 @@ impl<C: Config> Replica<C> {
 
     /// Appends what `fast` makes at the moment it is given, a write on the
     /// fast path that applies to the state as this replica applied it up to
-    /// `checked`: where it went once its
-    /// disk holds it, with no change of members under way then, and the
-    /// voters, if none is under way still. A change that completed since
-    /// committed the write first, so its voters are as good as those it
-    /// was appended among.
+    /// `checked`: where it went once its disk holds it, and whose records of
+    /// it count; or what it did, if this replica could not tell and waited
+    /// until it applied it.
     async fn appended(
         &self,
         fast: impl FnOnce(Deadline) -> Result<Fast>,
@@ -474,20 +472,20 @@ impl<C: Config> Replica<C> {
                 Ok(self.handle.accept(fast(moment)?, checked))
             })
             .ok()?;
-        let Some(Outcome::Appended(at)) = ticket.await else {
-            return None;
-        };
-        let now = self.core().ok().filter(Status::settled)?;
-        // The writer counts the leader's own record among the voters, so
-        // a leader that is not one of them, having removed itself, asks
-        // it to wait.
-        let voters = now.voters();
-        voters.contains(&self.id).then(|| Accepted::Appended {
-            term: at.term().get(),
-            index: at.index().get(),
-            needed: oleaph_cft::superquorum(voters.len()),
-            voters,
-        })
+        match ticket.await {
+            Some(Outcome::Held(at, witnesses)) => Some(Accepted::Appended {
+                term: at.term().get(),
+                index: at.index().get(),
+                needed: witnesses.needed(),
+                witnesses: witnesses
+                    .voters()
+                    .iter()
+                    .map(|(voter, incarnation)| (*voter, incarnation.get()))
+                    .collect(),
+            }),
+            Some(Outcome::Applied(_, applied)) => data(applied).ok().map(Accepted::Applied),
+            _ => None,
+        }
     }
 
     /// Splits the shard at `at` into the new shard `right`, whose replicas
@@ -1222,8 +1220,8 @@ impl<C: Config> Replicated for Replica<C> {
 impl<C: Config> FastPath for Replica<C> {
     /// Appends `batch` on the fast path. It answers once this replica,
     /// the leader, holds it durably, if `wait` lets it, its state as it
-    /// applied the log tells already that the batch applies, and its
-    /// voters stayed as they were, with no change under way; otherwise
+    /// applied the log tells already that the batch applies, and it can tell
+    /// whose records count, as it cannot while the voters change; otherwise
     /// once it applied it.
     async fn accept(
         &self,
@@ -1270,7 +1268,12 @@ impl<C: Config> FastPath for Replica<C> {
         }
         let ticket = self.handle.witness(fast(id, batch, C::now())?);
         match ticket.await {
-            Some(oleaph_cft::Witnessed::Recorded(term)) => Ok(Witnessed::Recorded(term.get())),
+            Some(oleaph_cft::Witnessed::Recorded { term, incarnation }) => {
+                Ok(Witnessed::Recorded {
+                    term: term.get(),
+                    incarnation: incarnation.get(),
+                })
+            }
             Some(
                 oleaph_cft::Witnessed::Clashes(_)
                 | oleaph_cft::Witnessed::Leads

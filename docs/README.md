@@ -63,5 +63,6 @@ Each list says yes or no with an example, and tests compare it with the code.
 | [Specifications](../specs/README.md) | models of the protocols, in Quint |
 | [Proofs](../verus/README.md) | what Verus proves |
 | [What backs the promises](promises.md) | which of these pages' promises are proved, checked or tested |
-| [Proof of the consensus](../lean/README.md) | what Lean proves of the `bft` consensus |
+| [Proof of the `bft` consensus](../lean/README.md) | what Lean proves of it |
+| [Proof of the `cft` consensus](../lean/Raft/README.md) | what Lean proves of it |
 | [Breaking real nodes](../outside/README.md) | tests from outside |
