@@ -209,15 +209,15 @@ if runs simulate; then
   done
   simulations+=(
     "witness installedSnapshot n3long 0x97e9d81d31b9f"
-    "witness refilledADisk n3long 0x1c53e0ec95f4ba"
-    "witness committedInALaterTerm m4long 0xece402ba7fa67"
-    "witness heldLease n3long 0xe08cebcaecf30"
+    "witness refilledADisk n3long 0x153f70fb9a17e"
+    "witness committedInALaterTerm m4long 0x1f94fee0b28ba0"
+    "witness heldLease n3long 0x557833647778e"
     "witness committedSomething n3 0x987"
-    "witness changedVoters m4 0x13ec65c9dc0aa9"
-    "witness ledByHandover m4 0x43b5bb43d9c65"
-    "witness tookBackAVoter m4 0xd809b27ca2d8b"
-    "witness droppedAndCameBack left 0xcf7f480b85703"
-    "witness cameBackUntold left 0xd92ac8a0c83d5"
+    "witness changedVoters m4 0x13f739713ea456"
+    "witness ledByHandover m4 0x11bf59a8d8d26e"
+    "witness tookBackAVoter m4 0x139573f0065b41"
+    "witness droppedAndCameBack left 0x14d6da0758b30e"
+    "witness cameBackUntold left 0x9901cc9ff5f31"
   )
   kept=()
   for position in "${!simulations[@]}"; do
