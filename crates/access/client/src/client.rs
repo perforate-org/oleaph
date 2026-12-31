@@ -27,7 +27,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::agree::Tally;
+use self::agree::{Chance, Tally};
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 #[cfg(feature = "bft")]
@@ -47,10 +47,10 @@ use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Placed, Reply, Request};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::silent::Silent;
 use crate::shards::time::Time;
-use crate::shards::turns::{Passed, Turns};
+use crate::shards::turns::{Leaders, Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
@@ -176,8 +176,7 @@ struct Known {
     /// What nobody may ask the apps there for a while.
     pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
-    /// The node that last answered for each shard.
-    leaders: BTreeMap<ShardId, NodeId>,
+    leaders: Leaders,
     /// The shards of the Byzantine fault tolerant spaces a region meta
     /// told of: where their keys may be, and nothing of who keeps them.
     claimed: BTreeSet<ShardId>,
@@ -267,26 +266,9 @@ impl Known {
         first: Option<NodeId>,
     ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
-        let last = self.leaders.get(&shard).copied();
+        let last = self.leaders.of(shard);
         let id = turns.next(peers.keys().copied(), last.or(first))?;
         Some((id, peers.get(&id)?.clone()))
-    }
-
-    /// Forgets that `id` answered for `shard` last, as it did not answer
-    /// now: the next call on the shard would wait for it first.
-    fn forget_leader(&mut self, shard: ShardId, id: NodeId) {
-        if self.leaders.get(&shard) == Some(&id) {
-            let _forgotten = self.leaders.remove(&shard);
-        }
-    }
-
-    /// Learns from `reply`, about `shard`, who leads it, if it names one: the
-    /// next call goes there at once.
-    fn heard(&mut self, shard: ShardId, reply: Reply) -> Reply {
-        if let Reply::Discarded(Some(leader)) = reply {
-            let _led = self.leaders.insert(shard, leader);
-        }
-        reply
     }
 
     /// Where `id` listens, as a region meta tells, or as a member of a
@@ -404,7 +386,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 apps: BTreeMap::new(),
                 pauses: BTreeMap::new(),
                 peers: entry,
-                leaders: BTreeMap::new(),
+                leaders: Leaders::default(),
                 claimed: BTreeSet::new(),
                 #[cfg(feature = "bft")]
                 anchors: BTreeMap::new(),
@@ -1292,11 +1274,11 @@ impl<R: Reach, T: Time> Client<R, T> {
                 // for each.
                 let answer = Box::pin(self.silent.outlast(reached, (shard, id), others, asked));
                 let passed = match answer.await {
-                    Ok(reply) => return Some(self.known.lock().heard(shard, reply)),
+                    Ok(reply) => return Some(self.known.lock().leaders.heard(shard, reply)),
                     Err(passed) => passed,
                 };
                 named = turns.pass(id, passed);
-                self.known.lock().forget_leader(shard, id);
+                self.known.lock().leaders.forget(shard, id);
             }
             if named.is_none() {
                 self.time.pause(ROUTE_BACKOFF).await;
@@ -1747,7 +1729,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {
-                self.known.lock().forget_leader(shard, id);
+                self.known.lock().leaders.forget(shard, id);
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
                 }
@@ -1760,18 +1742,9 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(leader) = reply.redirect() {
             return Err(Passed::On(leader));
         }
-        let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
+        self.known.lock().leaders.answered(shard, id);
         Ok(reply)
     }
-}
-
-/// Which chance a read of a committee has: the first, or, once another
-/// committee took over, the last.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chance {
-    First,
-    Last,
 }
 
 impl<R: Reach, T: Time> Shards for Client<R, T> {
@@ -2010,15 +1983,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         }
         None
     }
-}
-
-/// Why one member asked gave no reply.
-#[derive(Debug, Clone, Copy)]
-enum Missed {
-    /// It could not be reached, or its connection broke.
-    Unanswered,
-    /// It did not answer in time.
-    Late,
 }
 
 #[cfg(test)]
