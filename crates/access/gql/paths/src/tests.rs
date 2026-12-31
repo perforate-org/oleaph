@@ -6,6 +6,7 @@ use proptest::collection::vec;
 use proptest::prelude::{Just, Strategy, any, prop_oneof};
 use proptest::{prop_assert, prop_assert_eq, proptest};
 
+use super::reached::Reached;
 use super::{Kept, Ring, Route, Shortest, Side, Taking};
 
 /// An edge: its number, and the vertices it leads from and to.
@@ -252,4 +253,12 @@ fn a_ring_holds_what_it_came_to() {
     assert_eq!(ring.held(), 1, "where it begins");
     ring.found(&HashMap::from([(0, vec![((), 1), ((), 2)])]));
     assert_eq!(ring.held(), 3);
+}
+
+#[test]
+fn what_was_reached_is_not_reached_again() {
+    let mut reached = Reached::at(0);
+    assert_eq!(reached.grow(Kept::All, [('a', 0, 1), ('b', 0, 0)]), [1]);
+    assert!(reached.grow(Kept::All, [('c', 1, 0)]).is_empty());
+    assert_eq!(reached.len(), 2);
 }

@@ -133,6 +133,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `graph` | the graph of a shard, on [LARA](https://github.com/perforate-org/lara) |
 | `pieces` | the Reed–Solomon code of [Oleaph Storage](storage.md) |
 | `seal`, `vault`, `filecoin` | encrypted files, and places to keep whole files |
+| `release` | which releases go together, and the release that files are of |
 
 `crates/access`, the ways in:
 

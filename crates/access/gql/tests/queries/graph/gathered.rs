@@ -11,7 +11,7 @@ use oleaph_gql::{
     Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Tallied, Told,
     Uuid, Uuids, View, Viewed,
 };
-use oleaph_graph::{Ask, GlobalVertexId, Refusal};
+use oleaph_graph::{Ask, Bounds, GlobalVertexId, Refusal};
 
 use super::{Held, Link, Node, name, named};
 use crate::written::people;
@@ -54,6 +54,14 @@ impl Graph for All<'_> {
         Ok(sure(self.0.vertices(label)))
     }
 
+    async fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+    ) -> Result<Vec<GlobalVertexId>, Apart<Infallible>> {
+        Ok(self.0.left_by(label, bounds))
+    }
+
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Apart<Infallible>> {
         Ok(sure(self.0.listing(stretches)))
     }
@@ -76,6 +84,11 @@ impl<'h> Gathered<'h> {
             held,
             strained: AtomicUsize::new(0),
         }
+    }
+
+    /// How many questions took more than a little effort.
+    pub(super) fn strained(&self) -> usize {
+        self.strained.load(Ordering::Relaxed)
     }
 }
 
@@ -175,7 +188,7 @@ fn a_hop_makes_no_row_that_the_edge_which_closes_the_circle_would_drop() {
         let query = Query::new(&parsed, held.catalog(), &BTreeMap::new()).unwrap();
         let answered = async { query.spread(&all).await?.answer(held.catalog()).await };
         let answer = named(answered.now_or_never().unwrap().unwrap()).unwrap();
-        (answer.rows().len(), all.strained.load(Ordering::Relaxed))
+        (answer.rows().len(), all.strained())
     };
     for text in [
         "MATCH (a:First)-[:LED]->(b)-[:LED]->(c)-[:LED]->(a) RETURN c",
