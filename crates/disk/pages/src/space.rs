@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format, put_bytes};
 use oleaph_cow::Sharing;
-use oleaph_wal::disk;
+use oleaph_wal::{Apart, disk};
 
 use crate::cache::{Cache, DEFAULT_PAGES};
 use crate::layer::{Base, Overlay};
@@ -219,7 +219,7 @@ impl Pages {
         let checkpoint = Checkpoint { seq, meta };
         pages.list(pages.base.as_ref(), &pages.overlays, &checkpoint, None)?;
         pages.checkpoint = checkpoint;
-        disk::remove_file(&dir.join(overlay_name(last.number)))?;
+        Apart::remove(&dir.join(overlay_name(last.number)))?;
         disk::sync_dir(dir)?;
         Ok(pages)
     }
@@ -593,7 +593,7 @@ impl Pages {
             .into_iter()
             .chain(merged.folded.iter().map(|number| overlay_name(*number)));
         for name in old {
-            disk::remove_file(&self.dir.join(name))?;
+            Apart::remove(&self.dir.join(name))?;
         }
         disk::sync_dir(&self.dir)?;
         Ok(())
@@ -761,7 +761,7 @@ enum Made {
 fn write_file(
     dir: &Path,
     path: &Path,
-    fill: impl FnOnce(&mut fs::File) -> Result<(), PagesError>,
+    fill: impl FnOnce(&mut disk::Sheet<'_>) -> Result<(), PagesError>,
 ) -> Result<(), PagesError> {
     disk::replace(dir, path, TEMPORARY, |file| {
         fill(file).map_err(|error| match error {
@@ -872,7 +872,7 @@ fn remove_unlisted(dir: &Path, listed: &Listed) -> io::Result<()> {
         let name = entry.file_name();
         let named = kept.iter().any(|kept| name.as_os_str() == kept.as_str());
         if !named && !entry.file_type()?.is_dir() {
-            disk::remove_file(&entry.path())?;
+            Apart::remove(&entry.path())?;
             removed = true;
         }
     }

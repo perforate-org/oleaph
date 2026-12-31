@@ -1,6 +1,5 @@
 //! Files that hold for a while what does not fit in memory.
 
-use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +13,7 @@ use crate::at::At as _;
 /// Dropping it does not wait for the file system to free what was in it.
 #[derive(Debug)]
 pub struct Scratch {
-    file: Apart<File>,
+    file: Apart,
     /// Where the next bytes go.
     end: AtomicU64,
 }

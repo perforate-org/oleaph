@@ -189,7 +189,7 @@ impl Index {
 /// A file of the plots of a range of keys, written once.
 #[derive(Debug)]
 pub struct Field {
-    file: Apart<File>,
+    file: Apart,
     path: PathBuf,
     id: FieldId,
     index: Index,
@@ -261,7 +261,7 @@ impl Field {
             out.write_all(&dates)?;
             out.flush()
         })?;
-        let (field, _, named) = Self::with(file, (path, id), &index, naming)?;
+        let (field, _, named) = Self::with(Apart::new(file), (path, id), &index, naming)?;
         Ok((field, named))
     }
 
@@ -277,8 +277,8 @@ impl Field {
         id: FieldId,
         naming: Naming,
     ) -> Result<(Self, Bounds, Vec<Plot>), FieldError> {
-        let file = File::open(path)?;
-        let index = framed(&file, path)?;
+        let file = Apart::open(path)?;
+        let index = framed(file.get()?, path)?;
         Self::with(file, (path, id), &index, naming)
     }
 
@@ -334,7 +334,7 @@ impl Field {
 
     /// The field in `file`, whose index is `framed`.
     fn with(
-        file: File,
+        file: Apart,
         (path, id): (&Path, FieldId),
         framed: &[u8],
         naming: Naming,
@@ -343,7 +343,7 @@ impl Field {
         match Index::read(framed, id) {
             Ok((index, bounds, plots)) => Ok((
                 Self {
-                    file: Apart::new(file),
+                    file,
                     path,
                     id,
                     index,

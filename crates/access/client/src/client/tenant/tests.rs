@@ -108,9 +108,9 @@ impl Town {
         let sharing = || Arc::new(rules);
         let east = ledger(EAST, [DIRECTORY, WEST]).ruled(sharing());
         let west = ledger(WEST, [DIRECTORY, EAST]).ruled(sharing());
-        let ledgers = vec![(DIRECTORY, directory), (EAST, east), (WEST, west)];
+        let ledgers = [(DIRECTORY, directory), (EAST, east), (WEST, west)];
         let town = Self {
-            ledgers: Mutex::new(BTreeMap::from_iter(ledgers)),
+            ledgers: Mutex::new(BTreeMap::from(ledgers)),
             lost: AtomicU32::new(0),
             meanwhile: Mutex::new(None),
         };

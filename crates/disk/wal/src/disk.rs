@@ -21,14 +21,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::apart::Apart;
+use crate::apart::Closing;
 use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
 pub mod power_loss;
 mod scratch;
+mod sheet;
 
 pub use self::scratch::Scratch;
+pub use self::sheet::Sheet;
 
 /// What a store does to a file, recorded when the `power-loss` feature
 /// is on and a watched directory holds the file.
@@ -144,11 +146,25 @@ pub fn create_dir_all(dir: &Path) -> io::Result<()> {
 ///
 /// When the file cannot be removed, or is not there.
 pub fn remove_file(path: &Path) -> io::Result<()> {
+    let last = unlink(path, || File::open(path))?;
+    if let Some(last) = last {
+        Closing::Whole(last).hand_over();
+    }
+    Ok(())
+}
+
+/// Removes the file at `path`, which `open` opens, and gives that: its space
+/// is free once nobody has it open, and this is the last to, if all others
+/// are done with it.
+pub(crate) fn unlink<T>(
+    path: &Path,
+    open: impl FnOnce() -> io::Result<T>,
+) -> io::Result<Option<T>> {
     note(Event::Removing(path))?;
-    // Its space is free once nobody has it open: this is the last to, if all
-    // others are done with it. Windows keeps the name of a file that is open.
-    let _last = cfg!(unix).then(|| File::open(path).map(Apart::new));
-    fs::remove_file(path)
+    // Windows keeps the name of a file that is open.
+    let last = cfg!(unix).then(open).and_then(Result::ok);
+    fs::remove_file(path)?;
+    Ok(last)
 }
 
 /// Creates the file at `path`, which must not exist, with what `write`
@@ -161,7 +177,7 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
 /// fails.
 pub fn create<F>(path: &Path, write: F) -> io::Result<File>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     let mut file = OpenOptions::new()
         .read(true)
@@ -169,7 +185,7 @@ where
         .create_new(true)
         .open(path)?;
     note(Event::CreatedFile(path))?;
-    write(&mut file)?;
+    write(&mut Sheet::new(&mut file, path))?;
     sync(&file, path, Reach::All)?;
     note(Event::Synced(path, file.metadata()?.len()))?;
     Ok(file)
@@ -222,7 +238,7 @@ pub fn remove_dir_all(dir: &Path) -> io::Result<()> {
 /// As [`place`], and when `dir` cannot be synced.
 pub fn replace<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     place(dir, path, prefix, write)?;
     sync_dir(dir)
@@ -239,7 +255,7 @@ where
 /// As [`Draft::write`] and [`Draft::place`].
 pub fn place<F>(dir: &Path, path: &Path, prefix: &str, write: F) -> io::Result<()>
 where
-    F: FnOnce(&mut File) -> io::Result<()>,
+    F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
 {
     Draft::write(dir, prefix, write)?.place(path).map(drop)
 }
@@ -262,11 +278,12 @@ impl Draft {
     /// When the file cannot be written or synced, or when `write` fails.
     pub fn write<F>(dir: &Path, prefix: &str, write: F) -> io::Result<Self>
     where
-        F: FnOnce(&mut File) -> io::Result<()>,
+        F: FnOnce(&mut Sheet<'_>) -> io::Result<()>,
     {
         let mut temp = tempfile::Builder::new().prefix(prefix).tempfile_in(dir)?;
         note(Event::CreatedFile(temp.path()))?;
-        write(temp.as_file_mut())?;
+        let path = temp.path().to_path_buf();
+        write(&mut Sheet::new(temp.as_file_mut(), &path))?;
         let file = temp.as_file();
         sync(file, temp.path(), Reach::All)?;
         note(Event::Synced(temp.path(), file.metadata()?.len()))?;

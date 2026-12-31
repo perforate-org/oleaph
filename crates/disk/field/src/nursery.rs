@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use oleaph_crypto::merkle::Plot;
-use oleaph_wal::{disk, sync_dir};
+use oleaph_wal::{Apart, sync_dir};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -114,6 +114,6 @@ impl Nursery {
     /// Takes the files of the fields `gone` out of the directory.
     pub(crate) fn remove(&self, gone: &[FieldId]) -> io::Result<()> {
         gone.iter()
-            .try_for_each(|&id| disk::remove_file(&self.path(id)))
+            .try_for_each(|&id| Apart::remove(&self.path(id)))
     }
 }

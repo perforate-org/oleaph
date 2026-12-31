@@ -20,11 +20,11 @@
 //! checked against its checksum.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io::{self, BufWriter, Read as _, Seek as _, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader};
+use oleaph_wal::disk::Sheet;
 use oleaph_wal::{Apart, At as _};
 
 use crate::page::{Bytes, PAGE, ZEROS, checksum};
@@ -60,7 +60,7 @@ fn whole_pages(len: u64) -> io::Result<u64> {
 /// A base file: every page below its count.
 #[derive(Debug)]
 pub(crate) struct Base {
-    file: Apart<File>,
+    file: Apart,
     path: PathBuf,
     count: u64,
 }
@@ -68,9 +68,9 @@ pub(crate) struct Base {
 impl Base {
     /// Opens the base at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
-        let file = File::open(path)?;
+        let file = Apart::open(path)?;
         let mut header = vec![0; PAGE];
-        file.read_exact_at(&mut header, 0)?;
+        file.get()?.read_exact_at(&mut header, 0)?;
         let count = header_lead(&header, path)?;
         let framed_len = LEAD.saturating_add(TRAILER);
         let framed = header.get(..framed_len).ok_or_else(|| PagesError::Header {
@@ -92,7 +92,7 @@ impl Base {
             });
         }
         Ok(Self {
-            file: Apart::new(file),
+            file,
             path: path.to_path_buf(),
             count,
         })
@@ -133,7 +133,7 @@ impl Base {
     /// copied by the file system, which may share them rather than copy
     /// them; their checksums are carried over.
     pub(crate) fn fold(
-        out: &mut File,
+        out: &mut Sheet<'_>,
         count: u64,
         base: Option<&Self>,
         overlays: &[&Overlay],
@@ -177,8 +177,8 @@ impl Base {
 }
 
 /// A base being folded into a new one.
-struct Folding<'f> {
-    out: &'f mut File,
+struct Folding<'f, 's> {
+    out: &'f mut Sheet<'s>,
     base: Option<&'f Base>,
     /// The checksums of the base's pages.
     sums: Vec<u8>,
@@ -186,7 +186,7 @@ struct Folding<'f> {
     folded: Vec<u8>,
 }
 
-impl Folding<'_> {
+impl Folding<'_, '_> {
     /// Writes the pages from `from` up to `to` as the base holds them,
     /// copied by the file system, and zeros past its end, with their
     /// checksums.
@@ -199,10 +199,7 @@ impl Folding<'_> {
             let mut source = base.file.get()?;
             let _at: u64 = source.seek(SeekFrom::Start(pages(from.saturating_add(1))?))?;
             let len = pages(held.saturating_sub(from))?;
-            let copied = io::copy(&mut source.take(len), self.out)?;
-            if copied != len {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
-            }
+            self.out.copy(source, len)?;
             let start = usize::try_from(from.saturating_mul(4)).map_err(|_| too_large())?;
             let end = usize::try_from(held.saturating_mul(4)).map_err(|_| too_large())?;
             let sums = self.sums.get(start..end).ok_or(PagesError::Stale)?;
@@ -221,7 +218,7 @@ impl Folding<'_> {
 /// An overlay file: the pages one checkpoint changed.
 #[derive(Debug)]
 pub(crate) struct Overlay {
-    file: Apart<File>,
+    file: Apart,
     path: PathBuf,
     /// Where its pages start.
     start: u64,
@@ -232,9 +229,9 @@ pub(crate) struct Overlay {
 impl Overlay {
     /// Opens the overlay at `path`.
     pub(crate) fn open(path: &Path) -> Result<Self, PagesError> {
-        let file = File::open(path)?;
+        let file = Apart::open(path)?;
         let mut lead = [0; LEAD];
-        file.read_exact_at(&mut lead, 0)?;
+        file.get()?.read_exact_at(&mut lead, 0)?;
         let count = header_lead(&lead, path)?;
         let framed_len = usize::try_from(count)
             .ok()
@@ -243,7 +240,7 @@ impl Overlay {
             .and_then(|tail| tail.checked_add(LEAD))
             .ok_or_else(too_large)?;
         let mut framed = vec![0; framed_len];
-        file.read_exact_at(&mut framed, 0)?;
+        file.get()?.read_exact_at(&mut framed, 0)?;
         let header = |error| PagesError::Header {
             path: path.to_path_buf(),
             error,
@@ -251,7 +248,7 @@ impl Overlay {
         let reader = OVERLAY.read(&framed).map_err(header)?;
         let index = read_index(reader).map_err(header)?;
         Ok(Self {
-            file: Apart::new(file),
+            file,
             path: path.to_path_buf(),
             start: whole_pages(u64::try_from(framed_len).map_err(|_| too_large())?)?,
             index,
@@ -301,7 +298,7 @@ impl Overlay {
 
     /// Writes an overlay of `changed`, ascending, to `out`.
     pub(crate) fn write<'p>(
-        out: &mut File,
+        out: &mut Sheet<'_>,
         changed: impl ExactSizeIterator<Item = (PageId, &'p Bytes)> + Clone,
     ) -> Result<(), PagesError> {
         let index: Vec<(PageId, u32)> = changed
@@ -313,7 +310,7 @@ impl Overlay {
 
     /// Writes one overlay of `squashed`, oldest first, to `out`: each
     /// page as the newest of them that holds it holds it.
-    pub(crate) fn squash(out: &mut File, squashed: &[&Self]) -> Result<(), PagesError> {
+    pub(crate) fn squash(out: &mut Sheet<'_>, squashed: &[&Self]) -> Result<(), PagesError> {
         let newest = newest(squashed);
         let held = |&(layer, position): &(usize, usize)| {
             squashed
@@ -348,7 +345,7 @@ fn newest(overlays: &[&Overlay]) -> BTreeMap<PageId, (usize, usize)> {
 /// Writes an overlay to `out` of the pages `index` names, ascending, with
 /// their checksums, and then `pages`, in the same order.
 fn write_overlay(
-    out: &mut File,
+    out: &mut Sheet<'_>,
     index: &[(PageId, u32)],
     pages: impl Iterator<Item = Result<Bytes, PagesError>>,
 ) -> Result<(), PagesError> {

@@ -212,7 +212,7 @@ pub(crate) struct StateTree {
     recent: VecDeque<Kept>,
     /// The tree of what went as the shard split last, until the shards that
     /// made [take](StateTree::hand_on) it.
-    offshoot: Option<Offshoot>,
+    offshoot: Option<Box<Offshoot>>,
     /// Where the last checkpoint cut the tree over the keys.
     cuts: Cuts,
 }
@@ -331,7 +331,7 @@ impl StateTree {
         &mut self,
         take: impl FnOnce(&mut Offshoot) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.offshoot.take().as_mut().map_or(Ok(()), take)
+        self.offshoot.take().as_deref_mut().map_or(Ok(()), take)
     }
 
     /// `tree`, that of the keys of `state`, with everything else that
@@ -824,11 +824,11 @@ impl StateTree {
             // What went as the shard split is no longer there to change.
             let went = keys.split_off(keys.partition_point(|(key, _)| *key < at));
             let tree = self.part(&at, kv)?;
-            self.offshoot = Some(Offshoot::new(
+            self.offshoot = Some(Box::new(Offshoot::new(
                 ((tree, graph), self.cuts.apart()),
                 went,
                 partitions,
-            ));
+            )));
         }
         let mut written = Vec::new();
         for (key, known) in keys {
