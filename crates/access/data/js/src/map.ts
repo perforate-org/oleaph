@@ -5,7 +5,7 @@
 
 import { DecodeError } from "./decode-error.ts";
 import { Reader, Writer } from "./frame.ts";
-import { type KeyLayout, type KeyStart, putEscaped } from "./key.ts";
+import { type KeyLayout, type KeyStart, putEscaped, text } from "./key.ts";
 import { PLOT } from "./path.ts";
 import type { KeyType, ValueType } from "./type.ts";
 import type { ValueLayout } from "./value.ts";
@@ -83,6 +83,7 @@ export class TypedMap<K, V> {
   readonly #prefix: Uint8Array;
   readonly #name: Uint8Array;
   readonly #key: KeyLayout<K>;
+  #label: string | undefined;
   /** How its values lie as bytes. */
   readonly value: ValueLayout<V>;
 
@@ -113,6 +114,12 @@ export class TypedMap<K, V> {
    */
   get name(): Uint8Array {
     return this.#name.slice();
+  }
+
+  /** @internal The name it was defined by, or `undefined` for the map of every key. */
+  get label(): string | undefined {
+    this.#label ??= this.#name.length === 0 ? undefined : text.decode(this.#name);
+    return this.#label;
   }
 
   /** @internal The map of the same name that lies in no plot, and in a scope that nothing splits. */

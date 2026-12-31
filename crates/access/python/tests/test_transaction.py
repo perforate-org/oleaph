@@ -3,7 +3,7 @@ from datetime import timedelta
 
 import pytest
 
-from oleaph import Batch, Map, Transaction, t
+from oleaph import Batch, Map, NodeId, OleaphError, Transaction, t
 
 from .node import Node, opened, until
 
@@ -11,6 +11,7 @@ from .node import Node, opened, until
 accounts = Map("accounts", t.text, t.i64)
 bookings = Map("bookings", t.tuple(t.text, t.text), t.bool)
 vaults = Map("vaults", t.text, t.i64)
+orders = Map("orders", t.node_id, t.text)
 
 both = pytest.mark.parametrize("name", ["default", "ledger"])
 
@@ -207,3 +208,73 @@ async def test_what_takes_too_long_is_given_up(node: Node) -> None:
             with pytest.raises(asyncio.CancelledError):
                 await task
         assert await db.get(accounts, "late") is None, "the rest goes on"
+
+
+@both
+async def test_its_graph_and_its_keys_change_as_one(node: Node, name: str) -> None:
+    async with opened(node, name) as db:
+        made: list[NodeId] = []
+
+        async def order(tx: Transaction, by: str) -> None:
+            tx.put(accounts, "ivan", 1)
+            id = await tx.graph.add_node(["Order"], {"of": by})
+            made.append(id)
+            tx.put(orders, id, "tea")
+            found = await tx.gql(
+                "MATCH (o:Order {of: $of}) RETURN ELEMENT_ID(o) AS id", of=by
+            )
+            assert found.rows == [{"id": id}]
+            assert await tx.get(orders, id) == "tea"
+            assert await db.graph.get_node(id) is None, "not yet"
+
+        async def fail(tx: Transaction) -> None:
+            await order(tx, "judy")
+            raise RuntimeError
+
+        await db.transact(lambda tx: order(tx, "ivan"))
+        with pytest.raises(RuntimeError):
+            await db.transact(fail)
+        kept, gone = made
+        held = await db.graph.get_node(kept)
+        assert held is not None
+        assert held.properties == {"of": "ivan"}
+        assert await db.graph.get_node(gone) is None
+        assert await db.get_many(orders, [kept, gone]) == ["tea", None]
+
+
+@both
+async def test_a_query_that_fails_changes_nothing_and_others_go_on(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+
+        async def keep(tx: Transaction) -> None:
+            id = await tx.graph.add_node(["Kept"])
+            with pytest.raises(OleaphError):
+                await tx.gql("MATCH (k:Kept) SET k.n = 1 / 0")
+            counted = await tx.sql("SELECT COUNT(*) AS n FROM kept WHERE 1 = $1", 1)
+            assert counted.rows == [{"n": 1}]
+            await tx.graph.set_properties(id, {"n": 2})
+
+        await db.transact(keep)
+        result = await db.gql("MATCH (k:Kept) RETURN k.n AS n")
+        assert result.rows == [{"n": 2}]
+
+
+@both
+async def test_what_it_read_of_the_graph_is_what_it_writes_keys_by(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+
+        async def seat(tx: Transaction) -> object:
+            result = await tx.gql("MATCH (s:Seat) RETURN COUNT(*) AS n")
+            taken = result.rows[0]["n"]
+            assert isinstance(taken, int)
+            tx.put(accounts, "seats", taken + 1)
+            await tx.graph.add_node(["Seat"])
+            return taken
+
+        taken = await asyncio.gather(*[db.transact(seat) for _ in range(4)])
+        assert {*taken} == {0, 1, 2, 3}
+        assert await db.get(accounts, "seats") == 4

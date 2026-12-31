@@ -7,7 +7,7 @@ quote = "Everything a call writes applies together, or not at all when it fails.
 
 [[spec]]
 target = "docs/app-data.md#what-an-app-keeps"
-quote = "both lay it out in the same bytes"
+quote = "all lay it out in the same bytes"
 
 [[spec]]
 target = "docs/app-data.md#map"
@@ -76,9 +76,9 @@ quote = "A page of zeros takes no space."
 
 [[spec]]
 target = "docs/app-data.md#journal"
-quote = "`appendMany` (`extend` in Rust) is much faster than `append` for each."
+quote = "`appendMany` (`extend` in Rust, `Append` of them all in Go) is much faster than `append` for each."
 
 [[todo]]
 target = "docs/app-data.md#journal"
-quote = "`appendMany` (`extend` in Rust) is much faster than `append` for each."
+quote = "`appendMany` (`extend` in Rust, `Append` of them all in Go) is much faster than `append` for each."
 reason = "It was measured by hand, and no benchmark that runs again does."

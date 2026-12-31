@@ -2,13 +2,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use oleaph_client::Changes;
+use futures_util::future::join_all;
+use oleaph_client::{Applied, Changes, Voice};
 use oleaph_shard::ShardId;
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, Version};
 use oleaph_watches::{Heard, Number, Reign, Word};
+use parking_lot::Mutex;
 use tokio::sync::Notify;
 
-use super::{Bell, Ear, PATIENCE, Standing, Turn};
+use super::{Bell, Ear, MOST_LOOKS, PATIENCE, Question, Standing};
 
 const ONE: Reign = Reign::new(1);
 const TWO: Reign = Reign::new(2);
@@ -26,15 +28,23 @@ fn changes(words: &[(Number, u64)], heard: u64, quiet: u64) -> Changes {
 
 /// An ear that expects `FIRST`, read as of 10, and who is woken by it.
 fn ear() -> (Ear, Arc<Notify>) {
-    let ear = Ear::new(ShardId::FIRST, at(0));
+    let ear = Ear::new((ShardId::FIRST, Voice::Leader), at(0));
     let (bell, listener) = (Arc::new(Bell::default()), Arc::default());
     bell.add(&listener);
     ear.expect(FIRST, at(10), &bell);
     (ear, listener)
 }
 
-fn ask(ear: &Ear) -> Turn {
-    ear.ask(9).turn()
+fn ask(ear: &Ear) -> Question<'_> {
+    ear.ask(9)
+}
+
+/// What `ear` has the leader give up next, which it hears.
+fn left(ear: &Ear) -> Vec<Number> {
+    let question = ask(ear);
+    let left = question.left.clone();
+    question.answered(ONE, &changes(&[], 0, 0));
+    left
 }
 
 fn is_woken(listener: &Notify) -> bool {
@@ -43,7 +53,7 @@ fn is_woken(listener: &Notify) -> bool {
 
 /// The leader of `reign` answers the next question with `changes`.
 fn tell(ear: &Ear, reign: Reign, changes: &Changes) {
-    ear.hear(ask(ear), reign, changes);
+    ask(ear).answered(reign, changes);
 }
 
 #[test]
@@ -63,11 +73,12 @@ fn what_is_watched_stands_until_a_word_of_it() {
     assert_eq!(ear.end(FIRST), Some(at(25)));
     assert_eq!(ear.through(FIRST), at(25).before());
     assert!(is_woken(&listener));
-    let (heard, left) = ear.ask(9).into_parts();
-    assert_eq!((heard, left), ((ONE, Heard::new(1)), vec![]));
+    assert_eq!(ask(&ear).heard, (ONE, Heard::new(1)));
+    assert_eq!(left(&ear), []);
     ear.leave(FIRST);
-    assert_eq!(ear.ask(9).into_parts().1, [FIRST]);
-    assert_eq!(ear.ask(9).into_parts().1, [], "told once");
+    assert_eq!(ask(&ear).left, [FIRST], "it did not answer");
+    assert_eq!(left(&ear), [FIRST]);
+    assert_eq!(left(&ear), [], "told once");
 }
 
 #[test]
@@ -94,14 +105,14 @@ fn what_another_leader_watched_is_over() {
 fn what_a_newer_leader_watches_waits_for_its_word() {
     let (ear, _listener) = ear();
     let old = ask(&ear);
-    ear.hear(old, ONE, &changes(&[], 0, 20));
+    old.answered(ONE, &changes(&[], 0, 20));
     // Asked before the second leader said that it watches.
     let late = ask(&ear);
     ear.placed(FIRST, TWO);
-    ear.hear(late, ONE, &changes(&[], 0, 30));
+    late.answered(ONE, &changes(&[], 0, 30));
     assert_eq!(ear.standing(FIRST, at(30)), Standing::Unheard);
     let next = ask(&ear);
-    ear.hear(next, TWO, &changes(&[], 0, 40));
+    next.answered(TWO, &changes(&[], 0, 40));
     assert_eq!(ear.standing(FIRST, at(40)), Standing::Stands);
 }
 
@@ -122,8 +133,8 @@ fn a_late_answer_of_a_former_leader_is_nothing() {
     let first = ask(&ear);
     let second = ask(&ear);
     ear.placed(FIRST, TWO);
-    ear.hear(second, TWO, &changes(&[], 0, 20));
-    ear.hear(first, ONE, &changes(&[(FIRST, 12)], 1, 90));
+    second.answered(TWO, &changes(&[], 0, 20));
+    first.answered(ONE, &changes(&[(FIRST, 12)], 1, 90));
     assert_eq!(ear.quiet(), at(20));
     assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
 }
@@ -148,6 +159,8 @@ fn what_a_silent_leader_watched_is_over_in_the_end() {
 fn an_ear_is_idle_once_nothing_is_watched_for_long() {
     let (ear, _listener) = ear();
     let long = Duration::from_millis(50);
+    assert!(!ear.is_idle(long, at(500)), "it may be watched yet");
+    ear.placed(FIRST, ONE);
     assert!(!ear.is_idle(long, at(1000)));
     ear.leave(FIRST);
     assert!(!ear.is_idle(long, at(1049)));
@@ -167,4 +180,97 @@ fn a_bell_forgets_the_listeners_that_are_gone() {
     assert_eq!(bell.0.lock().len(), 2);
     bell.ring();
     assert!(is_woken(&two) && is_woken(&three));
+}
+
+/// Whether `FIRST` remains, as the leader answers with each of
+/// `answers` in turn, and then no more; and what it was asked with.
+fn remains(ear: &Ear, answers: &[(Reign, Changes)]) -> (bool, Vec<Option<Deadline>>) {
+    let asked = Mutex::new(Vec::new());
+    let asks = |past| {
+        let answer = answers.get(asked.lock().len());
+        asked.lock().push(past);
+        if let Some((reign, changes)) = answer {
+            tell(ear, *reign, changes);
+        }
+        std::future::ready(answer.is_some())
+    };
+    let remaining = ear.remains(FIRST, asks);
+    let remains = remaining.now_or_never().unwrap();
+    (remains, asked.into_inner())
+}
+
+/// That nothing changed, once so much `applied`.
+fn nothing(applied: Applied) -> (Reign, Changes) {
+    (ONE, changes(&[], 0, 0).once(applied))
+}
+
+const fn through(version: u64) -> Applied {
+    Applied::Through(Version::new(version))
+}
+
+#[test]
+fn it_remains_once_the_leader_says_so_when_asked() {
+    let (ear, _listener) = ear();
+    let (is_kept, asked) = remains(&ear, &[nothing(through(1))]);
+    assert_eq!(
+        (is_kept, asked),
+        (false, vec![]),
+        "nobody watches it so far"
+    );
+    ear.placed(FIRST, ONE);
+    // What it said before does not count.
+    tell(&ear, ONE, &nothing(through(9)).1);
+    assert_eq!(remains(&ear, &[]), (false, vec![None]));
+    assert_eq!(remains(&ear, &[nothing(through(7))]), (true, vec![None]));
+    let other = (TWO, changes(&[], 0, 0));
+    assert_eq!(remains(&ear, &[other]), (false, vec![None]));
+}
+
+#[test]
+fn it_does_not_remain_once_there_is_a_word_of_it() {
+    let (ear, _listener) = ear();
+    ear.placed(FIRST, ONE);
+    let word = (ONE, changes(&[(FIRST, 90)], 1, 0));
+    assert_eq!(remains(&ear, &[word]), (false, vec![None]));
+    assert_eq!(remains(&ear, &[]), (false, vec![]), "nobody is asked");
+}
+
+#[test]
+fn it_remains_once_what_began_before_ended() {
+    let (ear, _listener) = ear();
+    ear.placed(FIRST, ONE);
+    let open = || nothing(Applied::Open(at(5)));
+    let told = remains(&ear, &[open(), open(), nothing(through(1))]);
+    assert_eq!(told, (true, vec![None, Some(at(5)), Some(at(5))]));
+    let never = vec![open(); 2 * MOST_LOOKS];
+    let (is_kept, asked) = remains(&ear, &never);
+    assert_eq!((is_kept, asked.len()), (false, MOST_LOOKS));
+}
+
+#[test]
+fn those_who_ask_while_another_does_share_the_next_answer() {
+    let (ear, _listener) = ear();
+    ear.placed(FIRST, ONE);
+    let (asked, answers) = (Mutex::new(0), Notify::new());
+    let asks = |_past| {
+        let question = ask(&ear);
+        *asked.lock() += 1;
+        let answered = answers.notified();
+        async move {
+            answered.await;
+            question.answered(ONE, &nothing(through(1)).1);
+            true
+        }
+    };
+    let looks = (0..50).map(|_| ear.remains(FIRST, asks));
+    let mut all = std::pin::pin!(join_all(looks));
+    assert!(all.as_mut().now_or_never().is_none());
+    assert_eq!(*asked.lock(), 1);
+    // The others came once that was asked, so it does not do for them.
+    answers.notify_one();
+    assert!(all.as_mut().now_or_never().is_none());
+    assert_eq!(*asked.lock(), 2);
+    answers.notify_one();
+    assert_eq!(all.now_or_never(), Some(vec![true; 50]));
+    assert_eq!(*asked.lock(), 2);
 }

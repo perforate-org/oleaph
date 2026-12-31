@@ -1,6 +1,14 @@
 /**
- * Pages a node keeps and serves again, until what they show changes: tags,
- * as Next.js and Astro have them.
+ * Pages a node keeps and serves again, until what they show changes.
+ *
+ * ```js
+ * import { cached } from "@oleaph/app/cache";
+ * app.get("/items/:id", (c) => c.html(page(db.get(items, c.req.param("id"))), 200, cached()));
+ * ```
+ *
+ * The node has all that the call read watched, and serves the page again only
+ * while none of it changed. An app can name what a page shows by tags instead, as
+ * with Next.js and Astro, so that not every change has it drawn again:
  *
  * ```js
  * import { cached, invalidate } from "@oleaph/app/cache";
@@ -27,9 +35,14 @@ import * as db from "./db.ts";
 
 /** How long a page may be served again. */
 export type Caching = {
+  /**
+   * `"changed"`: until anything changes that was read to draw the page. The time
+   * and chance are not among that: give `maxAge` too if it shows them.
+   */
+  readonly until?: "changed";
   /** What the page shows: `invalidate` of any has the page drawn again. */
   readonly tags?: Iterable<string>;
-  /** The seconds for which the page is fresh: as long as its tags hold, unless given. */
+  /** The seconds for which the page is fresh: as long as `until` and its tags let it, unless given. */
   readonly maxAge?: number;
   /** The seconds after `maxAge` for which the page is still served, as another is drawn. */
   readonly swr?: number;
@@ -62,16 +75,19 @@ function held(tag: string): string {
 
 /**
  * The headers by which a node keeps a response and serves it again to all
- * who ask for the same address: none, if `caching` names neither tags nor an
- * age. Get them in the call that reads what the page shows.
+ * who ask for the same address: until anything it read changes, if nothing is
+ * given; none, if `caching` names no `until`, tags or age. Get them in the call that
+ * reads what the page shows.
  *
  * A node keeps what a `GET` with no cookies and no other header of the
  * visitor's draws, so that no visitor's page is served to another. It keeps
  * no response that sets a cookie or has more than 128 tags.
  */
-export function cached({ tags = [], maxAge, swr }: Caching): Record<string, string> {
+export function cached(caching: Caching = { until: "changed" }): Record<string, string> {
+  const { until, tags = [], maxAge, swr } = caching;
   const headers: Record<string, string> = {};
-  const holding = [...new Set(tags)].map(held);
+  // Whatever the tags stand for is among what is read.
+  const holding = until === "changed" ? ["*"] : [...new Set(tags)].map(held);
   if (holding.length > 0) {
     headers["oleaph-kept-while"] = holding.join(", ");
   }

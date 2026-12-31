@@ -31,6 +31,7 @@ use oleaph_storage::{
     Version, Window,
 };
 use oleaph_turns::Whose;
+use oleaph_watches::Watches;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
@@ -1792,8 +1793,13 @@ fn is_news(time: Time, now: Time) -> bool {
 /// their own.
 impl<H: Host> FastPath for Replica<H> {}
 
-/// The word of one member is not to be believed.
-impl<H: Host> Watched for Replica<H> {}
+/// The word of one member is not to be believed: whoever asks it asks as many
+/// more as one honest one takes.
+impl<H: Host> Watched for Replica<H> {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        Some(self.holding.watches())
+    }
+}
 
 impl<H: Host> Replicated for Replica<H> {
     type Medium = Fielded;

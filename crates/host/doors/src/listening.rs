@@ -185,6 +185,21 @@ impl<K: Eq + Hash, M: Message> Listeners<K, M> {
         })
     }
 
+    /// Hands `message` to each connection that listens at `place`, where none
+    /// does from then on: which did.
+    pub fn close<Q: Eq + Hash + ?Sized>(&mut self, place: &Q, message: &M) -> Vec<u64>
+    where
+        K: Borrow<Q>,
+        M: Clone,
+    {
+        let inboxes = self.places.remove(place).into_iter().flatten();
+        let handed = inboxes.map(|(id, inbox)| {
+            let _handed = inbox.hand(message.clone());
+            id
+        });
+        handed.collect()
+    }
+
     /// Forgets connection `id` everywhere.
     pub fn forget(&mut self, id: u64) {
         self.places.retain(|_, inboxes| {

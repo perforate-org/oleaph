@@ -9,9 +9,11 @@
 use oleaph_bft::dag::{Host, Replica};
 use oleaph_bft::{Disallowed, Residence, Tenant};
 use oleaph_consensus::Replicated;
-use oleaph_storage::{Abort, AppName, Barred, Command, Digest, Lacked, Packed, Prefix, Version};
+use oleaph_storage::{
+    Abort, AppName, Barred, Command, Digest, Lacked, Packed, Prefix, Searched, Version,
+};
 
-use crate::remote::{Call, Parted, Parting, Reply, answer, propose, query};
+use crate::remote::{Call, Ground, Live, Parted, Parting, Reply, answer, propose, query};
 
 /// The app a body is the next version of: of an area, or the shard's own.
 type Next<'app> = Option<(Option<&'app Prefix>, &'app AppName)>;
@@ -47,8 +49,9 @@ impl<H: Host> Houses for Replica<H> {
     }
 }
 
-/// The answer of `replica` to `call`, a query of an app or a question about
-/// some, or to a call or a script to run, which may turn out to write nothing.
+/// The answer of `replica` to `call`, a query of an app, a question about some,
+/// a read whose answer is to be kept up to date, or a call or a script to run,
+/// which may turn out to write nothing.
 pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
     match call {
         Call::Query(query) => match query.vouched(|asked| replica.vouches(asked)) {
@@ -57,6 +60,11 @@ pub(crate) async fn told_of<R: Houses>(replica: &R, call: Call) -> Reply {
                 Err(refused) => refused,
             },
             Err(why) => Reply::Failed(why.to_string()),
+        },
+        Call::Live(live) => match live.vouched(|asked| replica.vouches(asked)) {
+            Ok(()) => lived(replica, *live).await,
+            Err(Some(why)) => Reply::Failed(why.to_string()),
+            Err(None) => Reply::Failed("who calls has to have signed it".to_owned()),
         },
         Call::Within(area, asked) => within(replica, &area, *asked).await,
         Call::Propose(command) => run(replica, command).await,
@@ -131,13 +139,36 @@ async fn housed<R: Replicated>(
     let Some(area) = area else {
         return Ok(());
     };
-    let unallowed = || Reply::Refused(Abort::Barred(Barred::Unallowed));
     let key = Tenant::placed(area).ok_or_else(unallowed)?.record();
     let record = match answer(replica, Call::Get { at, key }).await {
         Reply::Value(record) => record,
         other @ (Reply::Map { .. } | _) => return Err(other),
     };
-    let residence = record.and_then(|record| Residence::from_bytes(&record).ok());
+    is_there(record.as_deref())
+}
+
+/// The answer of `replica` to `live`, which may be of the app of an area: that
+/// is there no more once the shard keeps no word of the space.
+async fn lived<R: Houses>(replica: &R, live: Live) -> Reply {
+    let ground = match live.place().map(Tenant::placed) {
+        None => None,
+        Some(None) => return unallowed(),
+        Some(Some(tenant)) => Some(Ground::new(tenant.record(), is_there)),
+    };
+    live.answer_on(replica, Searched::NONE, ground).await
+}
+
+const fn unallowed() -> Reply {
+    Reply::Refused(Abort::Barred(Barred::Unallowed))
+}
+
+/// Whether a space is there of which a shard keeps `record`.
+///
+/// # Errors
+///
+/// What whoever asks its apps is told instead.
+fn is_there(record: Option<&[u8]>) -> Result<(), Reply> {
+    let residence = record.and_then(|record| Residence::from_bytes(record).ok());
     let is_there = residence.is_some_and(|residence| residence.there().is_some());
     is_there.then_some(()).ok_or_else(unallowed)
 }
