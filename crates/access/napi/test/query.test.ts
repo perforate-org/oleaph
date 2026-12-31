@@ -25,7 +25,7 @@ let db: Space;
 
 before(async () => {
   node = await Node.start();
-  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   db = await cluster.space();
 });
 

@@ -17,7 +17,6 @@ use crate::object::Oid;
 use crate::rows::{self, UTF8};
 use crate::said::{Naming, quoted};
 use crate::schema::Schema;
-use crate::schema::enumerated::Enumerated;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::roles::{Roles, Standing};
 use crate::schema::sequence::Sequence;
@@ -176,9 +175,10 @@ impl Told {
     /// Whether what is known by `id` needs no schema with its name.
     fn is_visible(&self, id: Oid) -> bool {
         let searched = self.schema.searched();
-        let mut types = self.schema.enumerated().iter().flat_map(Enumerated::each);
-        if let Some(labels) = types.find(|labels| labels.oid() == id) {
-            return searched.homes().any(|home| home == labels.home());
+        let types = self.schema.types();
+        let mut types = types.flat_map(|(one, many)| std::iter::once(one).chain(many));
+        if let Some(typed) = types.find(|typed| typed.oid() == id) {
+            return searched.homes().any(|home| home == typed.home());
         }
         let relation = self.schema.relation(id);
         // What else there is, is all in `pg_catalog`.

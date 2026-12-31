@@ -3,6 +3,7 @@ use std::slice;
 use leaph_gql::ast::Keyword;
 use leaph_gql::value::json::Json;
 use leaph_gql::value::network::Network;
+use leaph_gql::value::search::{TsQuery, TsVector};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Catalog, Parsed, Text};
 
@@ -78,6 +79,8 @@ fn each_type_goes_by_its_number() {
             | Scalar::Uuid
             | Scalar::Inet
             | Scalar::Cidr
+            | Scalar::TsVector
+            | Scalar::TsQuery
             | Scalar::Jsonb) => Kind::One(itself),
         };
         let declared = declared(scalar);
@@ -164,6 +167,8 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::ZonedDateTime(1, 0, 0), Scalar::TimestampTz),
         (Value::Duration(1, 0), Scalar::Interval),
         (Value::Record(Vec::new()), Scalar::Json),
+        (Value::TsVector(TsVector::default()), Scalar::TsVector),
+        (Value::TsQuery(TsQuery::default()), Scalar::TsQuery),
         (Value::Inet(network), Scalar::Inet),
         (Value::Cidr(network), Scalar::Cidr),
     ] {

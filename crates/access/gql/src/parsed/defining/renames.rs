@@ -3,7 +3,7 @@
 use leaph_sql::schema::{Commented, Part, Relation, Rename};
 
 use super::comments::found;
-use super::conditions::again;
+use super::conditions::{again, confined};
 use super::{TableChange, Unmade, beside, house, missing, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
@@ -75,7 +75,7 @@ impl Renaming {
     pub fn done(&self, held: &Catalog) -> Result<Catalog, Undeclared> {
         let mut each = self.each(held)?.into_iter();
         each.try_fold(held.clone(), |held, (subject, now)| {
-            renaming::renamed(&held, (&subject, &now), again)
+            renaming::renamed(&held, (&subject, &now), again, confined)
         })
     }
 }
@@ -164,13 +164,14 @@ fn whole(rename: &Rename, catalog: &Catalog) -> Result<Commented, Unmade> {
         Relation::Sequence => Commented::Sequence(called),
         Relation::View => Commented::View(called),
         Relation::MaterializedView => Commented::MaterializedView(called),
+        Relation::Domain => Commented::Domain(called),
         _ => return Err(refused("another name for this").into()),
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::catalog::table::tests::{PERSON, done, indexed};
+    use crate::catalog::table::alteration::tests::{PERSON, done, indexed};
     use crate::catalog::{Catalog, Named};
     use crate::parsed::{Parsed, Unfit};
     use crate::{Definition, Name, Text};

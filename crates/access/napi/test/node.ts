@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout } from "node:timers/promises";
 
-import { clientKey } from "../ts/index.ts";
+import { publicKey } from "../ts/index.ts";
 
 const target = new URL("../../../../target/debug/oleaph", import.meta.url).pathname;
 
@@ -36,13 +36,18 @@ function key(...args: string[]): string {
   return stdout.trim();
 }
 
+/** The secret key that is kept in `dir`. */
+export function secretOf(dir: string): string {
+  return key(dir, "--secret");
+}
+
 /** A cluster of one node, with the space `ledger` Byzantine fault tolerant. */
 export class Node implements AsyncDisposable {
   readonly #dir: string;
   readonly #process: ChildProcessWithoutNullStreams;
   readonly #lines: AsyncIterator<string>;
-  /** The node, as `connect` takes it. */
-  readonly peer: string;
+  /** Where it is, as `connect` takes it. */
+  readonly url: string;
   /** The charter of `ledger`. */
   readonly charter: string;
   /** Where the client the node lets in keeps its secret. */
@@ -54,13 +59,13 @@ export class Node implements AsyncDisposable {
     this.charter = join(dir, "charter");
     const home = join(dir, "node");
     const transport = key(home);
-    this.peer = `1=${listen},${transport}`;
+    this.url = key(home, "--url", listen);
     writeFileSync(
       this.charter,
       `shard 40\nspace 7 ledger\nmember 1 ${listen} ${transport} ${key(home, "--vote", "40")} alice\n`,
     );
     const args = ["run", "--id", "1", "--dir", home, "--listen", listen];
-    args.push("--client", clientKey(this.client), "--bft", this.charter, "--found");
+    args.push("--client", publicKey({ keyDir: this.client }), "--bft", this.charter, "--found");
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();
@@ -69,7 +74,7 @@ export class Node implements AsyncDisposable {
   static async start(): Promise<Node> {
     const dir = mkdtempSync(join(tmpdir(), "oleaph-client-"));
     const node = new Node(dir, `127.0.0.1:${await port()}`);
-    await node.#hear("ready");
+    await node.#hear(`ready at ${node.url} `);
     // Written once its shard elected a leader.
     await node.ask("put started yes", "ok at");
     return node;

@@ -2,6 +2,7 @@
 //! asked.
 
 mod effort;
+mod record;
 mod said;
 mod told;
 
@@ -12,6 +13,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 pub use self::effort::Effort;
+pub use self::record::{Fact, Record, Records};
 use crate::lines::{self, Level, Lines};
 use crate::{Moment, RequestId};
 
@@ -441,6 +443,102 @@ impl Entry {
         &self.lines
     }
 
+    /// What there is to tell of it.
+    #[must_use]
+    pub fn records(&self) -> Records<'_> {
+        let version = self.work.version.map(|digest| {
+            let digits = digest.iter().map(|byte| format!("{byte:02x}"));
+            digits.collect()
+        });
+        let lines = self.lines.iter().map(|line| {
+            let mut facts = self.common();
+            facts.push(("oleaph.line", Fact::Count(line.number().into())));
+            Record {
+                name: line.number().to_string(),
+                event: None,
+                level: line.level(),
+                text: line.text().into(),
+                facts,
+            }
+        });
+        Records {
+            version,
+            all: lines.chain([self.came()]).collect(),
+        }
+    }
+
+    /// What is told with each of its records.
+    fn common(&self) -> Vec<(&'static str, Fact<'_>)> {
+        vec![
+            (
+                "oleaph.request",
+                Fact::Text(self.request.to_string().into()),
+            ),
+            ("oleaph.trigger", Fact::text(self.work.trigger.name())),
+        ]
+    }
+
+    /// What it came to.
+    fn came(&self) -> Record<'_> {
+        let mut facts = self.common();
+        let asked = match self.work.trigger {
+            Trigger::Http => "url.path",
+            Trigger::Sql | Trigger::Gql | Trigger::Redis => "db.query.text",
+            Trigger::Procedure
+            | Trigger::Answer
+            | Trigger::Message
+            | Trigger::Daemon
+            | Trigger::Setup
+            | Trigger::Migration
+            | Trigger::Login
+            | Trigger::Setting
+            | Trigger::Node => "oleaph.asked",
+        };
+        facts.push((asked, Fact::text(&self.work.asked)));
+        facts.extend(match &self.outcome {
+            Outcome::Answered(status) => {
+                Some(("http.response.status_code", Fact::Count((*status).into())))
+            }
+            Outcome::Rows(rows) => Some(("db.response.returned_rows", Fact::Count(*rows))),
+            Outcome::Failed(reason) => Some(("exception.message", Fact::text(reason))),
+            Outcome::Done | Outcome::Happened(_) => None,
+        });
+        let took = self.took();
+        facts.extend(took.map(|took| ("oleaph.duration", Fact::Seconds(took.as_secs_f64()))));
+        facts.push(("oleaph.times", Fact::Count(self.times)));
+        let event = if self.work.version.is_some() {
+            facts.extend([
+                ("oleaph.shard", Fact::Text(self.shard.to_string().into())),
+                ("oleaph.fuel", Fact::Count(self.fuel)),
+                ("oleaph.lines", Fact::Count(self.lines.count().into())),
+            ]);
+            "oleaph.call"
+        } else {
+            "oleaph.statement"
+        };
+        if let Some(effort) = &self.effort {
+            let names = effort.indexes().iter().map(String::as_str);
+            facts.extend([
+                ("oleaph.rows_read", Fact::Count(effort.read())),
+                (
+                    "oleaph.waited",
+                    Fact::Seconds(effort.waited().as_secs_f64()),
+                ),
+                ("oleaph.indexes", Fact::Names(names.collect())),
+            ]);
+        }
+        // The heading that `oleaph logs` shows.
+        let shown = self.to_string();
+        let heading = shown.lines().next().unwrap_or_default().to_owned();
+        Record {
+            name: "call".to_owned(),
+            event: Some(event),
+            level: self.level(),
+            text: heading.into(),
+            facts,
+        }
+    }
+
     /// Whether it printed a line that `wanted` wants.
     pub(crate) fn printed(&self, wanted: impl Fn(&lines::Line) -> bool) -> bool {
         self.lines.iter().any(wanted)
@@ -485,7 +583,8 @@ impl Entry {
     }
 
     /// About how many bytes it takes.
-    pub(crate) fn size(&self) -> u64 {
+    #[must_use]
+    pub fn size(&self) -> u64 {
         let texts = self.lines.iter().map(|line| line.text().len());
         let texts = texts.chain([
             size_of::<Self>(),
@@ -554,7 +653,7 @@ pub(crate) mod tests {
     use oleaph_codec::Reader;
     use proptest::prelude::*;
 
-    use super::{Effort, Entry, MOST_TEXT, Outcome, Trigger, Work};
+    use super::{Effort, Entry, Fact, MOST_TEXT, Outcome, Trigger, Work};
     use crate::{Level, Lines, Moment, RequestId};
 
     /// An entry of `at` whose call printed `said`.
@@ -677,6 +776,25 @@ pub(crate) mod tests {
                 "node"
             ]
         );
+    }
+
+    #[test]
+    fn each_record_of_an_entry_names_its_request() {
+        let entry = said(1, &[(Level::Warn, "low")]);
+        let told = entry.records();
+        assert_eq!(told.version, Some("07".repeat(32)));
+        let names: Vec<_> = told.all.iter().map(|record| &*record.name).collect();
+        assert_eq!(names, ["0", "call"]);
+        let common = [
+            (
+                "oleaph.request",
+                Fact::Text(entry.request().to_string().into()),
+            ),
+            ("oleaph.trigger", Fact::text("http")),
+        ];
+        for record in &told.all {
+            assert!(record.facts.starts_with(&common), "{record:?}");
+        }
     }
 
     #[test]

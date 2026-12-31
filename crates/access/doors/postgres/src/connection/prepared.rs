@@ -339,6 +339,7 @@ impl Prepared {
         tables: &Tables<'_, '_, S>,
         copy: CopyStatement,
     ) -> Result<Self, Refusal> {
+        let copy = Self::of_given(tables, copy).await?;
         let query = Self::data(tables, tables.read(copy.query()), &[]).await?;
         let Statement::Data(data) = query.statement else {
             return Ok(query);
@@ -360,6 +361,30 @@ impl Prepared {
         }
         let copying = Copying::new((copy, data), columns.into_iter(), &tables.path)?;
         Ok(Self::bare(Statement::Copy(Arc::new(copying))))
+    }
+
+    /// `copy`, which leaves out the columns of its table that are worked out from others.
+    async fn of_given<S: Shards>(
+        tables: &Tables<'_, '_, S>,
+        copy: CopyStatement,
+    ) -> Result<CopyStatement, Refusal> {
+        if copy.table().is_none() {
+            return Ok(copy);
+        }
+        let shape = tables.told(&tables.read(copy.query())).await?;
+        let names = shape.columns.into_iter().map(|column| column.name);
+        let (computed, given): (Vec<_>, Vec<_>) =
+            names.partition(|name| shape.computed.contains(name));
+        let Some(name) = computed.first() else {
+            return Ok(copy);
+        };
+        let of_given = copy.clone().of_columns(given);
+        if of_given == copy {
+            // It names its columns.
+            let said = format!("column \"{name}\" is a generated column");
+            return Err(Refusal::new(State::BadPosition, said));
+        }
+        Ok(of_given)
     }
 
     /// The statement about data that `text` is, as [`of`](Self::of).

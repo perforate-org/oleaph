@@ -4,3 +4,4 @@ now at level 2
 not enough coins: out-of-range
 bob: 300
 carol: 210
+alice has 20, bob 55

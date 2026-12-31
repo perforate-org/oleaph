@@ -10,7 +10,7 @@ use super::by::By;
 use super::index::{Finds, Phase, Sharing, Unindexed};
 use super::permit::{Allowed, Extent, Permit, Right, Selected};
 use super::table::Rows;
-use super::table::tests::{begun, done, indexed};
+use super::table::alteration::tests::{begun, done, indexed};
 use super::{Catalog, Name, Named, Undeclared, Unnamed};
 
 fn name(text: &str) -> Name {
@@ -129,7 +129,12 @@ fn a_stretch_of_an_index_that_is_not_seen_is_none() {
 }
 
 #[test]
-fn an_index_of_words_shows_only_what_may_be_read() {
+fn an_index_shows_only_what_may_be_read() {
+    shows_only_what_may_be_read(Finds::Words);
+    shows_only_what_may_be_read(Sharing::Many.into());
+}
+
+fn shows_only_what_may_be_read(finds: Finds) {
     let names = ["says", "owner", "rank"].map(|property| Named::Property(name(property)));
     let catalog = Catalog::default().learn(&names).unwrap();
     let catalog = catalog.learn([&Named::NodeLabel(name("note"))]).unwrap();
@@ -138,7 +143,7 @@ fn an_index_of_words_shows_only_what_may_be_read() {
         ["says", "owner", "rank"].map(|property| catalog.property(&name(property)).unwrap());
     let by: By = By::from(says).keeping([owner, rank]).unwrap();
     let indexed = |held: &Catalog, called: &str| {
-        let index = held.index(&name(called), (note, by.clone()), Finds::Words);
+        let index = held.index(&name(called), (note, by.clone()), finds);
         index.unwrap()
     };
     let (made, id) = indexed(&catalog, "i");
@@ -271,8 +276,8 @@ fn other_bytes_are_no_catalog() {
         }
         // No edge labels, no properties, no index was ever made, no
         // tables, no sequences, no layouts, no columns, no comments, no
-        // views, no enumerated types.
-        bytes.extend_from_slice(&[0; 60]);
+        // views, no enumerated types, no domains.
+        bytes.extend_from_slice(&[0; 64]);
         Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
     };
     assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -285,8 +290,8 @@ fn other_bytes_are_no_catalog() {
     ] {
         assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
     }
-    assert_eq!(Catalog::decode(&[0; 75]), Err(DecodeError::Trailing));
-    assert_eq!(Catalog::decode(&[0; 73]), Err(DecodeError::Truncated));
+    assert_eq!(Catalog::decode(&[0; 79]), Err(DecodeError::Trailing));
+    assert_eq!(Catalog::decode(&[0; 77]), Err(DecodeError::Truncated));
 }
 
 #[test]

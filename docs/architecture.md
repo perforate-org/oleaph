@@ -75,7 +75,8 @@ Not guaranteed:
 - **Real-time order.** A transaction that starts after another one committed may read a version
   from before it (that would be strict serializability).
 - **What an aborted transaction read.** Across shards, reads come from different versions and may
-  not fit together. The transaction then aborts when it tries to commit.
+  not fit together. The transaction then aborts when it tries to commit. `transact` of the
+  TypeScript and Python clients runs its function again, also when it failed over such values.
 - **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` space is only
   safe if the `cft` operator is honest.
 
@@ -159,5 +160,6 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 
 `crates/search` holds the [search](search.md) index, its models, and what follows a table of
 [PostgreSQL](search-engine.md#from-postgresql). `crates/host` holds what a process needs: threads,
-metrics, outgoing HTTP, [HTTPS](https.md) for clients, and the console that a node shows its
+metrics, outgoing HTTP, [HTTPS](https.md) for clients, the format that
+[logs are sent on](apps.md#send-the-logs-elsewhere) in, and the console that a node shows its
 operators in a browser.

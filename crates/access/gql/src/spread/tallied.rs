@@ -10,7 +10,8 @@ use crate::catalog::index::entry::Stretch;
 use crate::catalog::table::preset::Uuids;
 use crate::catalog::table::sequence::{Resume, Sequence};
 use crate::run::graph::{
-    Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Scored, Scoring,
+    Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, RecordOf, Scored,
+    Scoring,
 };
 
 /// A graph, and how many vertices and edges were read of it: those that it
@@ -143,6 +144,12 @@ impl<G: Graph> Graph for Tallied<'_, G> {
         Ok(listing)
     }
 
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, G::Error> {
+        let listing = self.graph.beginnings(beginnings).await?;
+        self.found(listing.entries.iter().map(Vec::len));
+        Ok(listing)
+    }
+
     async fn paged(&self, pages: &[Page]) -> Result<Vec<Paged>, G::Error> {
         let found = self.graph.paged(pages).await?;
         self.found(found.iter().map(|page| page.entries.len()));
@@ -206,12 +213,12 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::index::entry::Stretch;
     use crate::catalog::mark::Mark;
+    use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::preset::Uuids;
     use crate::catalog::table::sequence::{Resume, Sequence};
-    use crate::catalog::table::tests::done;
     use crate::run::graph::{
-        Among, Counted, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf, Scored,
-        Scoring,
+        Among, Beginning, Counted, Graph, Heeded, Listing, Notice, Page, Paged, Population,
+        RecordOf, Scored, Scoring,
     };
 
     /// Says of each thing what no graph does that was not asked, and of the
@@ -254,6 +261,13 @@ mod tests {
             Ok(Listing {
                 mark: Mark::default().next(),
                 entries: vec![vec![(vec![1], vec![2]); 3]; stretches.len()],
+            })
+        }
+
+        async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Infallible> {
+            Ok(Listing {
+                mark: Mark::default().next(),
+                entries: vec![vec![(vec![1], vec![2]); 2]; beginnings.len()],
             })
         }
 
@@ -319,6 +333,9 @@ mod tests {
         let stretches = [Stretch::default(), Stretch::default()];
         let listing = both!(graph => graph.listing(&stretches).now_or_never().unwrap());
         assert_eq!(listing, 6);
+        let beginnings = stretches.map(|stretch| Beginning { stretch, most: 2 });
+        let begun = both!(graph => graph.beginnings(&beginnings).now_or_never().unwrap());
+        assert_eq!(begun, 4);
         let page = Page {
             partition: Vgp::new(1),
             stretch: Stretch::default(),

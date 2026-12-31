@@ -7,7 +7,6 @@ const kept = new URL("../.cluster/", import.meta.url).pathname;
 
 /** Joins the cluster as the client its node lets in. */
 export function join(): Promise<Cluster> {
-  // Of each node: its number, its address, and the public key it is known by.
-  const peers = [readFileSync(`${kept}peer`, "utf8").trim()];
-  return connect({ keyDir: `${kept}client`, peers });
+  const url = readFileSync(`${kept}url`, "utf8").trim();
+  return connect(url, { keyDir: `${kept}client` });
 }

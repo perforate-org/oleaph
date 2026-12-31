@@ -62,7 +62,7 @@ mod tests {
 
     use super::Handed;
     use crate::catalog::Catalog;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
 
     #[test]
     fn what_is_handed_on_is_read_once() {

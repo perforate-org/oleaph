@@ -116,6 +116,7 @@ impl Index {
         match self.made.finds() {
             Finds::Values(_) => Method::Btree,
             Finds::Words => Method::Words,
+            Finds::Contents(_) => Method::Gin,
         }
     }
 
@@ -143,7 +144,12 @@ impl Index {
             Sharing::Alone => " NULLS NOT DISTINCT",
             Sharing::One | Sharing::Many => "",
         };
-        let columns: Vec<_> = self.columns.iter().map(Along::said).collect();
+        let columns = self.columns.iter().map(|along| {
+            let class = class::said(along.column.kind(), self.made.finds());
+            let class = class.map(|class| format!(" {class}"));
+            along.said() + &class.unwrap_or_default()
+        });
+        let columns: Vec<_> = columns.collect();
         let beside: Vec<_> = self.beside.iter().map(|one| quoted(one.name())).collect();
         let beside = if beside.is_empty() {
             String::new()
@@ -169,6 +175,8 @@ impl Index {
         let count = |all: usize| i16::try_from(all).unwrap_or(i16::MAX).cell();
         let numbers = self.each().map(|column| column.number().cell());
         let each = |of: fn(&Along) -> Value| Value::List(self.columns.iter().map(of).collect());
+        let classes = self.columns.iter();
+        let classes = classes.map(|along| class::by(along.column.kind(), self.made.finds()).cell());
         let computed = self
             .columns
             .iter()
@@ -196,10 +204,7 @@ impl Index {
             ("indisreplident", false.cell()),
             ("indkey", Value::List(numbers.collect())),
             ("indcollation", each(|along| along.column.collation().1)),
-            (
-                "indclass",
-                each(|along| class::of(along.column.kind()).cell()),
-            ),
+            ("indclass", Value::List(classes.collect())),
             (
                 "indoption",
                 each(|along| option(along.direction, along.nulls).cell()),

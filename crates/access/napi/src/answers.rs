@@ -7,6 +7,7 @@
 //! calls that ended close together in one frame. `ts/calls.ts` is the other
 //! side.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use std::sync::Arc;
 use napi::Status;
 use napi::bindgen_prelude::{Buffer, Function, spawn};
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
-use oleaph_driver::{Answer, put_answer};
+use oleaph_driver::{Answer, Stop, Stopper, put_answer};
 use parking_lot::Mutex;
 
 /// JavaScript's function that takes a frame of answers. It holds no
@@ -27,6 +28,9 @@ pub(crate) struct Answers {
     /// The frame of those that wait.
     waiting: Arc<Mutex<Vec<u8>>>,
     take: Arc<Take>,
+    /// The calls that JavaScript may stop, and what each goes by until it
+    /// begins.
+    stops: Arc<Mutex<HashMap<u32, (Stopper, Stop)>>>,
 }
 
 impl fmt::Debug for Answers {
@@ -53,7 +57,31 @@ impl Answers {
         Ok(Self {
             waiting,
             take: Arc::new(take),
+            stops: Arc::default(),
         })
+    }
+
+    /// Lets [`Answers::stop`] stop the call `id`, which is made next.
+    pub(crate) fn stoppable(&self, id: u32) {
+        let _none = self.stops.lock().insert(id, Stop::new());
+    }
+
+    /// What the call `id` is stopped by.
+    pub(crate) fn stop_of(&self, id: u32) -> Stop {
+        self.stops
+            .lock()
+            .get_mut(&id)
+            .map_or_else(Stop::never, |(_, stop)| {
+                std::mem::replace(stop, Stop::never())
+            })
+    }
+
+    /// Stops the call `id`, if it only reads and did not end yet.
+    pub(crate) fn stop(&self, id: u32) {
+        let stopped = self.stops.lock().remove(&id);
+        if let Some((stopper, _)) = stopped {
+            stopper.stop();
+        }
     }
 
     /// Answers the call `id` with what `work` ends with, done on Tokio's
@@ -64,6 +92,7 @@ impl Answers {
     }
 
     fn put(&self, id: u32, answer: Answer) {
+        drop(self.stops.lock().remove(&id));
         let mut waiting = self.waiting.lock();
         let first = waiting.is_empty();
         put_answer(&mut waiting, id, answer);

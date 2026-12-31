@@ -1,6 +1,6 @@
 //! What a query takes and gives, before it is asked.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::ast::ValueType;
 use leaph_gql::type_check::Type;
@@ -21,6 +21,9 @@ pub struct Shape {
     /// The version of the catalog since which each enumerated type that these are of is
     /// there, by its name.
     pub labelled: BTreeMap<String, u64>,
+    /// The columns of the tables that it names, and not a view, which are worked out from
+    /// others.
+    pub computed: BTreeSet<String>,
     /// What it may ask that neither the parameters nor the data say.
     pub asks: Asks,
 }
@@ -62,6 +65,7 @@ impl Shape {
             labelled: labelled.collect(),
             parameters: shape.parameters,
             columns: shape.columns,
+            computed: BTreeSet::new(),
             asks,
         }
     }

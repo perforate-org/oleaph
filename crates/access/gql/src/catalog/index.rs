@@ -14,6 +14,7 @@
 //! rules, and checks that an index is trusted only while it is whole.
 
 mod called;
+pub(crate) mod contents;
 pub(crate) mod entry;
 pub(crate) mod fence;
 mod id;
@@ -29,10 +30,12 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use self::called::Called;
+pub use self::contents::Contents;
+use self::contents::terms;
 use self::entry::{Layout, Place, Seen, Stretch, Upkeep};
 use self::fence::Fences;
 pub use self::id::IndexId;
-use self::part::{Extent, Part, Reckons};
+use self::part::{Extent, Part, Reckons, Unordered};
 use self::readable::Readable;
 use super::by::By;
 use super::mark::Mark;
@@ -55,13 +58,15 @@ pub enum Sharing {
 
 /// What an index finds what carries its label by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
+#[expect(clippy::exhaustive_enums, reason = "there is no other")]
 pub enum Finds {
     /// By their values, each of which so many may have.
     Values(Sharing),
     /// By the words of the text that they have under its property: these are
     /// vertices, and it is one property.
     Words,
+    /// By what is in the arrays and documents that they have.
+    Contents(Contents),
 }
 
 impl From<Sharing> for Finds {
@@ -336,7 +341,7 @@ impl Index {
     /// Whether what has the same under all of `by` lies together in it, and
     /// whatever has something there is.
     pub(super) fn leads(&self, by: &By) -> bool {
-        let is_whole = self.only.is_none() && self.finds != Finds::Words;
+        let is_whole = self.only.is_none() && matches!(self.finds, Finds::Values(_));
         is_whole && self.by().leads(&by.clone().into())
     }
 
@@ -349,9 +354,16 @@ impl Index {
     pub(crate) fn properties(&self) -> BTreeSet<PropertyId> {
         let by = self.by().parts().flat_map(Part::properties);
         let only = self.only.iter().flat_map(Clause::properties);
-        by.chain(only)
-            .chain(self.by().beside().iter().copied())
-            .collect()
+        let beside = match self.finds {
+            Finds::Values(_) | Finds::Contents(_) => &[],
+            Finds::Words => self.by().beside(),
+        };
+        by.chain(only).chain(beside.iter().copied()).collect()
+    }
+
+    /// Whether it was declared to say something of `property`.
+    pub(super) fn tells_of(&self, property: PropertyId) -> bool {
+        self.has(property) || self.by().beside().contains(&property)
     }
 
     /// What is computed for it.
@@ -384,7 +396,7 @@ impl Index {
     pub const fn sharing(&self) -> Sharing {
         match self.finds {
             Finds::Values(sharing) => sharing,
-            Finds::Words => Sharing::Many,
+            Finds::Words | Finds::Contents(_) => Sharing::Many,
         }
     }
 
@@ -397,7 +409,8 @@ impl Index {
     /// Whether it can find what it is of by what it says.
     fn is_sound(&self) -> bool {
         match self.finds {
-            Finds::Values(_) => self.by().beside().is_empty(),
+            Finds::Values(_) => true,
+            Finds::Contents(_) => !matches!(self.of, Carriers::EdgesAt(..)),
             Finds::Words => matches!(self.of, Carriers::Nodes(_)) && self.text().is_some(),
         }
     }
@@ -526,6 +539,8 @@ impl Index {
             (Finds::Values(_), Sought::Seen) => 4,
             (Finds::Values(Sharing::Alone), Sought::Any) => 5,
             (Finds::Values(Sharing::Alone), Sought::One) => 6,
+            (Finds::Contents(Contents::Keyed), _) => 7,
+            (Finds::Contents(Contents::Valued), _) => 8,
         }
     }
 
@@ -539,6 +554,8 @@ impl Index {
             4 => Some((Finds::Values(Sharing::Many), Sought::Seen)),
             5 => Some((Finds::Values(Sharing::Alone), Sought::Any)),
             6 => Some((Finds::Values(Sharing::Alone), Sought::One)),
+            7 => Some((Finds::Contents(Contents::Keyed), Sought::Any)),
+            8 => Some((Finds::Contents(Contents::Valued), Sought::Any)),
             _ => None,
         }
     }
@@ -552,16 +569,16 @@ impl Index {
         let Carriers::Nodes(label) = self.carriers() else {
             return None;
         };
+        let showing =
+            |called: &Called| called.showing(|property| visible.nodes_may_show(label, property));
+        let seen = || Self {
+            called: showing(&self.called),
+            others: self.others.iter().map(showing).collect(),
+            ..self.clone()
+        };
         if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
             let has_some = visible.has_nodes(label) && visible.nodes_may_show(label, text);
-            let showing = |called: &Called| {
-                called.showing(|property| visible.nodes_may_show(label, property))
-            };
-            return has_some.then(|| Self {
-                called: showing(&self.called),
-                others: self.others.iter().map(showing).collect(),
-                ..self.clone()
-            });
+            return has_some.then(seen);
         }
         let mut read = self.properties().into_iter();
         let is_read = read.all(|property| visible.nodes_show(label, property));
@@ -570,8 +587,7 @@ impl Index {
             Sharing::One | Sharing::Alone => Sought::One,
             Sharing::Many => return None,
         };
-        let seen = self.clone();
-        is_read.then_some(Self { sought, ..seen })
+        is_read.then(|| Self { sought, ..seen() })
     }
 
     /// How its entries lie.
@@ -616,14 +632,14 @@ impl Index {
         kept.collect::<Result<_, _>>().map(Some)
     }
 
-    /// Where it has what is `seen`, which is of its label, as number `id`; `None`
-    /// where it does not.
-    fn place<R: Reckons + ?Sized>(
+    /// Where it has what is `seen`, which is of its label, as number `id`, each place
+    /// once.
+    fn places<R: Reckons + ?Sized>(
         &self,
         id: IndexId,
         seen: Seen<'_>,
         reckons: &R,
-    ) -> Result<Option<Place>, R::Error> {
+    ) -> Result<Vec<Place>, R::Error> {
         let record = seen.record();
         if let (Finds::Words, Some(text)) = (self.finds, self.text()) {
             let beside = self.by().beside().iter();
@@ -633,12 +649,24 @@ impl Index {
                     .filter_map(|under| Some((*under, record.get(*under)?)))
                     .collect(),
             };
-            return Ok(Place::of_text(id, (text, record.get(text)), &beside));
+            let place = Place::of_text(id, (text, record.get(text)), &beside);
+            return Ok(place.into_iter().collect());
         }
         let Some(kept) = self.kept(record, reckons)? else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
-        Ok(Place::of(id, self.layout(), &kept)?)
+        if let Finds::Contents(contents) = self.finds {
+            let parts = (0..).zip(&kept);
+            let parts = parts.filter_map(|(part, it)| Some((part, it.as_ref()?)));
+            let mut places = Vec::new();
+            for (part, bytes) in parts {
+                let value = Value::from_binary_bytes(bytes).map_err(|_| Unordered)?;
+                let terms = terms(part, &value, contents)?.into_iter();
+                places.extend(terms.map(|term| Place::of_term(id, &term)));
+            }
+            return Ok(places);
+        }
+        Ok(Place::of(id, self.layout(), &kept)?.into_iter().collect())
     }
 
     /// Whether it has the same of each of these, as they say the same of all that
@@ -697,15 +725,15 @@ pub struct Building<'c> {
 }
 
 impl Building<'_> {
-    /// Where the index has what is `seen`; `None` where it does not.
-    pub(crate) fn place<R: Reckons + ?Sized>(
+    /// Where the index has what is `seen`, each place once.
+    pub(crate) fn places<R: Reckons + ?Sized>(
         self,
         seen: Seen<'_>,
         reckons: &R,
-    ) -> Result<Option<Place>, R::Error> {
+    ) -> Result<Vec<Place>, R::Error> {
         let carried = self.index.carried(seen);
-        let place = carried.map(|own| self.index.place(self.id, own, reckons));
-        Ok(place.transpose()?.flatten())
+        let places = carried.map(|own| self.index.places(self.id, own, reckons));
+        Ok(places.transpose()?.unwrap_or_default())
     }
 
     /// The mark of a partition that is changed by the index's catalog.
@@ -868,6 +896,7 @@ impl Indexes {
                     Part::Property(property) => Part::Property(under(*property)),
                     Part::Computed(clause) => Part::Computed(clause.clone()),
                 });
+                let by = by.besides(&under);
                 *called = Called::new(called.number(), called.name().clone(), by);
             }
         }
@@ -924,11 +953,22 @@ impl Indexes {
         given
     }
 
+    /// The indexes that tell what is in the arrays and documents of `carriers`, if
+    /// queries read them.
+    pub(crate) fn opened(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
+        let ready = self.iter().filter(move |(_, index)| {
+            let is_so = matches!(index.finds, Finds::Contents(_));
+            is_so && index.phase == Phase::Ready && index.of == carriers
+        });
+        ready.map(|(id, index)| Readable::new(id, index.clone(), self.mark))
+    }
+
     /// The indexes that tell which of `carriers` have which values, if queries
     /// read them. One that would tell of what is hidden, by how long a look into
     /// it takes, is none of them where another finds the same without.
     pub(crate) fn readable(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
-        let of_values = self.iter().filter(|(_, index)| index.finds != Finds::Words);
+        let of_values = self.iter();
+        let of_values = of_values.filter(|(_, index)| matches!(index.finds, Finds::Values(_)));
         let ready =
             of_values.filter(move |(_, index)| index.phase == Phase::Ready && index.of == carriers);
         let is_better = |(_, other): (IndexId, &Index), index: &Index| {
@@ -1006,18 +1046,19 @@ impl Indexes {
             if is_same {
                 continue;
             }
-            let place = |seen| index.place(id, seen, reckons);
+            let places = |seen| index.places(id, seen, reckons);
             // A value that no index can tell of has no entry to lose.
-            let was = was.and_then(|was| place(was).ok().flatten());
-            let is = is.map(place).transpose()?.flatten();
-            if index.finds == Finds::Words && was.is_some() && is.is_some() {
+            let was = was.and_then(|was| places(was).ok()).unwrap_or_default();
+            let is = is.map(places).transpose()?.unwrap_or_default();
+            if index.finds == Finds::Words && !was.is_empty() && !is.is_empty() {
                 // It has another text now, or something else besides: what reads
                 // the texts hears so by the entry, which is put again.
                 upkeep.gained.extend(is);
             } else if was != is {
                 // 1 and 1.0 are kept as different bytes, and are one value.
-                upkeep.lost.extend(was);
-                upkeep.gained.extend(is);
+                let [was, is] = [was, is].map(BTreeSet::from_iter);
+                upkeep.lost.extend(was.difference(&is).cloned());
+                upkeep.gained.extend(is.difference(&was).cloned());
             }
         }
         Ok(upkeep)
@@ -1192,6 +1233,7 @@ mod tests {
         Called, Carriers, Finds, Index, IndexId, Indexes, Name, Phase, Purpose, Seen, Sharing,
         Sought, Unindexed,
     };
+    use crate::Contents;
     use crate::catalog::by::{By, Direction, Sorted};
 
     const LABEL: NodeLabel = NodeLabel::new(0x8000);
@@ -1292,14 +1334,14 @@ mod tests {
                 .building(id)
                 .unwrap()
                 .unwrap()
-                .place(node, &Nothing)
+                .places(node, &Nothing)
         };
-        let there = place(seen).unwrap().unwrap();
+        let there = place(seen).unwrap();
         let upkeep = |by: &Indexes| by.upkeep([None, Some(seen)], &Nothing).unwrap();
-        assert_eq!(upkeep(&building).gained, [there]);
+        assert_eq!(upkeep(&building).gained, there);
         assert!(upkeep(&gone).is_empty());
         let elsewhere = place(Seen::Node(&[], &record));
-        assert_eq!(elsewhere.unwrap(), None, "without the label");
+        assert_eq!(elsewhere.unwrap(), [], "without the label");
         assert_eq!(last.building(id).unwrap_err(), Unindexed::Missing(id));
     }
 
@@ -1316,9 +1358,10 @@ mod tests {
                 .building(id)
                 .unwrap()
                 .unwrap()
-                .place(seen, &Nothing)
+                .places(seen, &Nothing)
                 .unwrap()
-                .is_some()
+                .len()
+                == 1
         };
         assert!(has(Seen::Edge(label, &record)));
         assert!(!has(Seen::Edge(EdgeLabel::new(0x8002), &record)));
@@ -1332,8 +1375,8 @@ mod tests {
                 .building(vertices)
                 .unwrap()
                 .unwrap()
-                .place(Seen::Edge(label, &record), &Nothing),
-            Ok(None)
+                .places(Seen::Edge(label, &record), &Nothing),
+            Ok(Vec::new())
         );
         assert_eq!(decoded(&encoded(&edges)), Ok(edges.clone()));
         let (both, _) = edges.with(asked(&name("j")), OF, Sharing::Many).unwrap();
@@ -1595,5 +1638,39 @@ mod tests {
         }
         let alone = (Finds::Values(Sharing::Alone), Sought::One);
         assert_eq!(Index::use_of(6), Some(alone));
+    }
+
+    #[test]
+    fn the_contents_of_rows_are_told_by_their_own_indexes_that_are_ready() {
+        let [one, other] = [0x8000, 0x8001].map(|label| Carriers::Nodes(NodeLabel::new(label)));
+        let contents = Finds::Contents(Contents::Valued);
+        let wanted = [
+            (one, 0x8001, Finds::Values(Sharing::Many)),
+            (one, 0x8002, contents),
+            (other, 0x8003, contents),
+        ];
+        let mut indexes = Indexes::default();
+        let mut ids = Vec::new();
+        for (of, by, finds) in wanted {
+            let name = Name::new(&format!("i{by}")).unwrap();
+            let by = PropertyId::new(by);
+            let made = indexes.with((&name, Purpose::Asked), (of, by), finds);
+            let (next, id) = made.unwrap();
+            indexes = next;
+            ids.push(id);
+        }
+        let is_opened = |held: &Indexes, of| {
+            let opened: Vec<_> = held.opened(of).collect();
+            ids.iter()
+                .map(|id| held.get(*id).unwrap().by())
+                .map(|by| opened.iter().any(|index| index.by() == by))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(is_opened(&indexes, one), [false; 3], "none is ready");
+        for id in &ids {
+            indexes = indexes.advanced(*id, Phase::Ready).unwrap();
+        }
+        assert_eq!(is_opened(&indexes, one), [false, true, false]);
+        assert_eq!(is_opened(&indexes, other), [false, false, true]);
     }
 }

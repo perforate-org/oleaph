@@ -232,6 +232,50 @@ fn reads_see_the_shard_and_then_the_writes() {
 }
 
 #[test]
+fn what_was_read_is_checked_without_the_writes() {
+    let shards = Two::new(None);
+    let verified = |keys: &[&str]| {
+        let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
+        let checking = async {
+            let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+            drop(txn.get_many_in(SpaceId::DEFAULT, keys).await?);
+            assert!(!txn.writes(), "nothing yet");
+            txn.put(b"b", "1").await?;
+            assert!(txn.writes(), "a key");
+            txn.try_verify().await
+        };
+        checking.now_or_never().unwrap()
+    };
+    let at = Version::new(1);
+    assert_eq!(verified(&["a"]), Ok(Transacted::Committed(at)));
+    assert_eq!(*shards.prepared.lock(), [], "one shard needs no check");
+    let checked = verified(&["a", "z"]);
+    assert!(
+        matches!(checked, Ok(Transacted::Committed(_))),
+        "{checked:?}"
+    );
+    let parts = [ShardId::FIRST, ShardId::new(2)].map(|id| (id, Vec::new()));
+    assert_eq!(*shards.prepared.lock(), parts, "reads alone");
+}
+
+#[test]
+fn what_was_read_and_changed_since_is_told() {
+    let at = Version::new(1);
+    let stale = Reply::Applied(Outcome::Aborted(Abort::Conflict {
+        key: b"z".to_vec(),
+        version: at,
+    }));
+    let shards = Two::new(Some((ShardId::new(2), stale)));
+    let checking = async {
+        let mut txn = Coordinator::new(&shards).begin(SpaceId::DEFAULT);
+        let keys = vec![b"a".to_vec(), b"z".to_vec()];
+        drop(txn.get_many_in(SpaceId::DEFAULT, keys).await?);
+        txn.try_verify().await
+    };
+    assert_eq!(checking.now_or_never().unwrap(), Ok(Transacted::Aborted));
+}
+
+#[test]
 fn a_call_of_an_app_run_ahead_names_the_app_in_every_part() {
     let shards = Two::new(None);
     let shop = crate::fixture::shop();

@@ -2,7 +2,7 @@
 
 import keyword
 from collections.abc import Callable, Mapping
-from dataclasses import fields, is_dataclass
+from dataclasses import MISSING, Field, fields, is_dataclass
 from decimal import Decimal
 from functools import lru_cache
 from ipaddress import IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
@@ -34,18 +34,18 @@ def row_reader[R](row: type[R]) -> Read[R]:
     """What reads a row, or a record, by the names of its fields as a ``row``."""
     if not is_dataclass(row):
         raise TypeError(f"{row!r} is no dataclass")
-    return _reader(row)
+    return _record(row)
 
 
 @lru_cache
-def _reader(kind: Any) -> Read[Any]:
+def reader(kind: Any) -> Read[Any]:
     """What reads a value as a ``kind``."""
     if kind is Any or kind is object:
         return lambda value: value
     if isinstance(kind, NewType):
-        return _reader(kind.__supertype__)
+        return reader(kind.__supertype__)
     if isinstance(kind, TypeAliasType):
-        return _reader(kind.__value__)
+        return reader(kind.__value__)
     generic = _GENERIC.get(get_origin(kind))
     if generic is not None:
         return generic(*get_args(kind))
@@ -56,8 +56,12 @@ def _reader(kind: Any) -> Read[Any]:
     if kind in _PLAIN or kind in _TEMPORAL:
         return _instance(kind)
     if isinstance(kind, type) and is_dataclass(kind):
-        return _record(kind)
-    raise TypeError(f"no value of a query is a {kind!r}")
+        # Not before it is needed: a tree is of trees.
+        def nested(value: Any) -> Any:
+            return _record(kind)(value)
+
+        return nested
+    raise TypeError(f"nothing is read as a {kind!r}")
 
 
 def _mistyped(value: Any, expected: str) -> DecodeError:
@@ -110,19 +114,19 @@ def _python_temporal(kind: type[Any]) -> Read[Any]:
 
 
 def _list(of: Any) -> Read[list[Any]]:
-    whole, each = _instance(list), _reader(of)
+    whole, each = _instance(list), reader(of)
     return lambda value: [each(one) for one in whole(value)]
 
 
 def _dict(name: Any, of: Any) -> Read[dict[str, Any]]:
     if name is not str:
         raise TypeError("the fields of a record are named by a str")
-    whole, each = _instance(dict), _reader(of)
+    whole, each = _instance(dict), reader(of)
     return lambda value: {name: each(one) for name, one in whole(value).items()}
 
 
 def _union(*kinds: Any) -> Read[Any]:
-    each = [_reader(kind) for kind in kinds]
+    each = [reader(kind) for kind in kinds]
 
     def read(value: Any) -> Any:
         failures: list[str] = []
@@ -146,10 +150,11 @@ _GENERIC: dict[Any, Callable[..., Read[Any]]] = {
 _NUMBERS: dict[Any, Read[Any]] = {int: integer, float: _float}
 
 
+@lru_cache
 def _record(kind: type[Any]) -> Read[Any]:
     hints = get_type_hints(kind)
     named = [
-        (each.name, _said(each.name), _reader(hints[each.name]))
+        (each, _said(each.name), reader(hints[each.name]))
         for each in fields(kind)
         if each.init
     ]
@@ -157,9 +162,30 @@ def _record(kind: type[Any]) -> Read[Any]:
 
     def read(value: Any) -> Any:
         record = whole(value)
-        return kind(**{name: _field(record, said, one) for name, said, one in named})
+        return kind(
+            **{
+                each.name: _field(record, said, one)
+                for each, said, one in named
+                if said in record or not _has_default(each)
+            }
+        )
 
     return read
+
+
+def said_fields(record: Any) -> dict[str, Any]:
+    """The fields of a dataclass, by the names that it is read by."""
+    if isinstance(record, type) or not is_dataclass(record):
+        raise TypeError(f"JSON cannot say a value of type {type(record).__name__}")
+    return {
+        _said(each.name): getattr(record, each.name)
+        for each in fields(record)
+        if each.init
+    }
+
+
+def _has_default(field: Field[Any]) -> bool:
+    return field.default is not MISSING or field.default_factory is not MISSING
 
 
 def _said(name: str) -> str:

@@ -6,9 +6,9 @@ use super::Alteration;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::table::condition::Condition;
-use crate::catalog::table::key::Key;
 use crate::catalog::table::preset::Occasion;
 use crate::catalog::table::reference::Reference;
+use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::{Column, Openness, Table};
 
 /// What is declared of a new column, or of several.

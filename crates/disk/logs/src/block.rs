@@ -172,11 +172,12 @@ impl Summary {
     }
 }
 
-/// A block of a file: its summary, and where its entries begin.
+/// A block of a file: its summary, and where its entries begin and end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Placed {
     summary: Summary,
     at: u64,
+    end: u64,
 }
 
 impl Placed {
@@ -187,6 +188,11 @@ impl Placed {
     /// Where its entries begin in its file.
     pub(crate) const fn at(&self) -> u64 {
         self.at
+    }
+
+    /// Where it ends in its file.
+    pub(crate) const fn end(&self) -> u64 {
+        self.end
     }
 
     /// Its entries, read from `file`: none of a block that was damaged.
@@ -213,8 +219,13 @@ impl Placed {
 
 /// The blocks of `file`, as far as they are whole.
 pub(crate) fn blocks(file: &mut (impl Read + Seek)) -> io::Result<Vec<Placed>> {
+    blocks_from(file, 0)
+}
+
+/// Those that begin at `from`, where a block ends, or behind it.
+pub(crate) fn blocks_from(file: &mut (impl Read + Seek), from: u64) -> io::Result<Vec<Placed>> {
     let end = file.seek(SeekFrom::End(0))?;
-    let mut at = file.seek(SeekFrom::Start(0))?;
+    let mut at = file.seek(SeekFrom::Start(from))?;
     let mut blocks = Vec::new();
     let mut bytes = [0; SUMMARY];
     loop {
@@ -233,6 +244,7 @@ pub(crate) fn blocks(file: &mut (impl Read + Seek)) -> io::Result<Vec<Placed>> {
         blocks.push(Placed {
             summary,
             at: begins,
+            end: at,
         });
         let _at = file.seek(SeekFrom::Start(at))?;
     }

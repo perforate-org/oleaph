@@ -23,7 +23,7 @@ const spaces: Partial<Record<"plain" | "ledger", Space>> = {};
 
 before(async () => {
   node = await Node.start();
-  cluster = await connect({ keyDir: node.client, peers: [node.peer], charters: [node.charter] });
+  cluster = await connect(node.url, { keyDir: node.client, charters: [node.charter] });
   [spaces.plain, spaces.ledger] = await Promise.all([
     cluster.space(),
     cluster.space("ledger"),
@@ -246,7 +246,7 @@ test("what a program keeps about a node is a map of them", async () => {
 });
 
 test("a graph cannot be read once the client left", async () => {
-  const brief = await connect({ keyDir: node.client, peers: [node.peer] });
+  const brief = await connect(node.url, { keyDir: node.client });
   const graph = (await brief.space()).graph;
   const then = graph.snapshot();
   brief.close();

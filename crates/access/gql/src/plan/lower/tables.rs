@@ -123,7 +123,7 @@ mod tests {
     use crate::catalog::name::Name;
     use crate::catalog::permit::{Permit, Right, Selected};
     use crate::catalog::table::Rows;
-    use crate::catalog::table::tests::{begun, done};
+    use crate::catalog::table::alteration::tests::{begun, done};
 
     fn name(text: &str) -> Name {
         Name::new(text).unwrap()

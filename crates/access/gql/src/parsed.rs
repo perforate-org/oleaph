@@ -159,9 +159,14 @@ impl Sql {
     /// What it takes and gives, as [`Self::planned`].
     fn shape(&self, text: &Text, catalog: &Catalog) -> Result<Shape, SqlError> {
         let opened = views::opened(text, &self.parsed, catalog)?;
-        let shape = tables::shape(opened.as_ref().unwrap_or(&self.parsed), catalog)?;
+        let parsed = opened.as_ref().unwrap_or(&self.parsed);
+        let shape = tables::shape(parsed, catalog)?;
         let asks = views::asks(text, &self.parsed, catalog);
-        Ok(Shape::new(shape, catalog, asks))
+        let mut shape = Shape::new(shape, catalog, asks);
+        if !views::has_views(text, &self.parsed, catalog) {
+            shape.computed = tables::computed(parsed, catalog);
+        }
+        Ok(shape)
     }
 }
 

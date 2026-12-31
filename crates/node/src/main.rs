@@ -22,7 +22,18 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 /// begun in a fraction of a millisecond.
 const LINGER: Duration = Duration::from_secs(1);
 
+/// Has the allocator look through the pages of this thread, and let go of those
+/// that nothing uses.
+fn collect() {
+    #[expect(unsafe_code, reason = "the allocator is written in C")]
+    // SAFETY: it takes no pointer, and may be called from any thread.
+    unsafe {
+        libmimalloc_sys::mi_collect(false);
+    }
+}
+
 fn main() -> ExitCode {
+    oleaph_idle::collecting_by(collect);
     let mut runtime = runtime::Builder::new_multi_thread();
     let outcome = match runtime
         .enable_all()
@@ -48,6 +59,8 @@ async fn asked() -> Result<Option<String>, String> {
 async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
     let shown = match invocation {
         Invocation::Key(dir, purpose) => oleaph_node::key(&dir, purpose)?.to_string(),
+        Invocation::Secret(dir) => oleaph_node::secret(&dir)?,
+        Invocation::Url(dir, at) => oleaph_node::url(&dir, at)?.to_string(),
         Invocation::Version => format!("oleaph {}", env!("CARGO_PKG_VERSION")),
         Invocation::Vote(dir, seating) => oleaph_node::vote(&dir, seating)?.to_string(),
         Invocation::Principal(dir, purpose) => oleaph_node::principal(&dir, purpose)?.to_string(),
@@ -88,6 +101,7 @@ async fn done(invocation: Invocation) -> Result<Option<String>, NodeError> {
             apart(|| client::watch::logs::show(&looking)).await?;
             return Ok(None);
         }
+        Invocation::Forward(told) => client::watch::forwarding::forward(&told).await?,
         Invocation::Statements(counting) => client::watch::statements::show(&counting).await?,
         Invocation::Space(lodger) => client::lodge(&lodger).await?,
         Invocation::Mcp(joining) => {

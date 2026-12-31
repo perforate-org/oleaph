@@ -10,7 +10,7 @@ use crate::kind::Kind;
 use crate::object::Oid;
 use crate::rows::functions;
 use crate::schema::Schema;
-use crate::schema::enumerated::{Enumerated, Labels};
+use crate::schema::typed::Typed;
 
 /// What kind of object is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +31,9 @@ fn own(place: Option<&Home>, name: &str, text: &str) -> Option<Kind> {
     }
 }
 
-/// The enumerated type of `schema` called `name`, which `text` names in whole,
+/// The type that `schema` declares called `name`, which `text` names in whole,
 /// or the type of its arrays, in the schema `place` if that is said.
-fn labels(place: Option<&Home>, (name, text): (&str, &str), schema: &Schema) -> Option<Oid> {
+fn declared(place: Option<&Home>, (name, text): (&str, &str), schema: &Schema) -> Option<Oid> {
     if let Some(of) = text.trim().strip_suffix("[]") {
         let parts = name_parts(of)?;
         let (within, called) = match parts.as_slice() {
@@ -41,24 +41,29 @@ fn labels(place: Option<&Home>, (name, text): (&str, &str), schema: &Schema) -> 
             [home, one] => (Some(schema.home(home)?), one),
             _ => return None,
         };
-        let is_it = |[one, _]: &[Labels; 2]| one.name() == called;
-        return found(within, schema, is_it).map(|[_, many]| many.oid());
+        let (_, many) = found(within, schema, |(one, _)| one.name() == called)?;
+        return many.map(|many| many.oid());
     }
-    let is_it = |each: &[Labels; 2]| each.iter().any(|one| one.name() == name);
-    let each = found(place, schema, is_it)?;
-    each.iter().find(|one| one.name() == name).map(Labels::oid)
+    let own = |(one, many): &Declared| {
+        let mut each = std::iter::once(one).chain(many);
+        each.find(|typed| typed.name() == name).map(Typed::oid)
+    };
+    found(place, schema, |each| own(each).is_some()).and_then(|each| own(&each))
 }
 
-/// The first type of labels for which `is_it`, and that of its arrays, in `place`
+/// A type that is declared, and that of its arrays.
+type Declared = (Typed, Option<Typed>);
+
+/// The first of them for which `is_it`, and that of its arrays, in `place`
 /// or where names are looked for that do not say.
 fn found(
     place: Option<&Home>,
     schema: &Schema,
-    is_it: impl Fn(&[Labels; 2]) -> bool,
-) -> Option<[Labels; 2]> {
+    is_it: impl Fn(&Declared) -> bool,
+) -> Option<Declared> {
     let find = |home: &Home| {
-        let mut types = schema.enumerated().iter().map(Enumerated::each);
-        types.find(|each| each.iter().all(|one| one.home() == home) && is_it(each))
+        let mut types = schema.types();
+        types.find(|each| each.0.home() == home && is_it(each))
     };
     place.map_or_else(|| schema.searched().homes().find_map(find), find)
 }
@@ -124,7 +129,7 @@ impl Asked {
             Self::Relation => schema.named(place, name).map(super::Relation::id),
             Self::Schema => schema.home(name).map(Home::oid),
             Self::Type => own(place, name, text).map(Kind::oid).or_else(|| {
-                if let Some(id) = labels(place, (name, text), schema) {
+                if let Some(id) = declared(place, (name, text), schema) {
                     return Some(id);
                 }
                 let (row, _) = schema.named(place, name)?.types()?;
@@ -164,12 +169,13 @@ impl Asked {
 /// The type known by `id`, whose values are as `modifier` says.
 pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<String> {
     let own = Kind::of_oid(id, modifier).map(Kind::full);
-    let labels = || {
-        let mut each = schema.enumerated().iter().flat_map(Enumerated::each);
+    let declared = || {
+        let types = schema.types();
+        let mut each = types.flat_map(|(one, many)| std::iter::once(one).chain(many));
         let found = each.find(|one| one.oid() == id);
         found.map(|one| one.spoken().to_owned())
     };
-    own.or_else(labels).or_else(|| {
+    own.or_else(declared).or_else(|| {
         schema
             .declared()
             .iter()
