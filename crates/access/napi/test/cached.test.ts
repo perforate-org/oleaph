@@ -51,6 +51,12 @@ async function copies(read: () => Promise<unknown>, count = 50): Promise<number>
   return quick;
 }
 
+/**
+ * Waits until there is a copy of what `read` reads. What was written just before may be read and
+ * not copied: its write may not have settled yet.
+ */
+const copied = (read: () => Promise<unknown>) => until(() => copies(read, 1), 1);
+
 for (const name of ["default", "ledger"]) {
   const both = async (): Promise<[Space, Space]> =>
     Promise.all([mine.space(name), other.space(name)]);
@@ -60,6 +66,7 @@ for (const name of ["default", "ledger"]) {
     await elsewhere.put(users, "alice", "a");
     assert.equal(await db.cached.get(users, "alice"), "a");
     assert.equal(await db.cached.get(users, "zoe"), undefined);
+    await copied(() => db.cached.get(users, "alice"));
     assert.equal(await copies(() => db.cached.get(users, "alice")), 50);
     assert.equal(await copies(() => db.cached.get(users, "zoe")), 50);
     await elsewhere.put(users, "alice", "b");

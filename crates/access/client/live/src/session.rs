@@ -28,6 +28,9 @@ pub struct Session<S, Q: Source<S>, K> {
     told: Deadline,
     /// When that was.
     at: Deadline,
+    /// Since when the listener asks for answers that it was not told of in time:
+    /// those of then or later are for it.
+    late: Option<Deadline>,
 }
 
 struct Followed<Q, A> {
@@ -77,6 +80,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             listener: Arc::default(),
             told: Deadline::ZERO,
             at: Deadline::ZERO,
+            late: None,
         }
     }
 
@@ -129,12 +133,18 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
     /// before it is done.
     pub async fn next(&mut self) -> News<K> {
         let begun = self.keeper.now();
-        // The first change that it was not told of may be long ago.
-        let mut late = self.end().filter(|end| *end <= begun).map(|_| begun);
+        // The first change that it was not told of may be long ago. Whoever gives
+        // up and asks again goes on to wait for the same moment: a later one each
+        // time might never be told of.
+        let is_late = self.end().is_some_and(|end| end <= begun);
+        self.late = self.late.or_else(|| is_late.then_some(begun));
         loop {
             let now = self.keeper.now();
-            let moment = late.take().unwrap_or_else(|| self.moment(now));
+            let moment = self
+                .late
+                .map_or_else(|| self.moment(now), |late| self.quiet(late).unwrap_or(late));
             let (moment, runs) = self.standing(self.told.max(moment)).await;
+            self.late = None;
             let runs = self.follows.values_mut().zip(runs);
             let changed =
                 runs.filter_map(|(followed, (name, run))| followed.tell(run).then_some(name));
@@ -176,11 +186,16 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             || through.map_or(now, |through| through.min(now)),
             // When a leader did not say since when, it may have been at any
             // moment until now.
-            |end| {
-                let quiet = runs.iter().map(|run| run.quiet()).max();
-                quiet.filter(|quiet| *quiet >= end).unwrap_or(now)
-            },
+            |end| self.quiet(end).unwrap_or(now),
         )
+    }
+
+    /// The last moment of which leaders told all, if it is not before `least`.
+    fn quiet(&self, least: Deadline) -> Option<Deadline> {
+        let runs = self.follows.values();
+        let runs = runs.filter_map(|followed| followed.told.as_ref());
+        let quiet = runs.map(|run| run.quiet()).max();
+        quiet.filter(|quiet| *quiet >= least)
     }
 
     /// An answer to each question, all of which stand at one moment, `moment`

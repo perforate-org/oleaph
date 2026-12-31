@@ -248,7 +248,7 @@ b4344cca8dc6c7df crates/checks/sim/tests/sim/layout/placement.rs a_replica_moves
 352233bc89a3b3b1 crates/checks/sim/tests/sim/layout/splits.rs a_node_that_missed_the_split_comes_to_hold_both_halves
 0c051f9516ba0a72 crates/checks/sim/tests/sim/layout/splits.rs both_halves_keep_their_keys_and_take_writes
 300a8b010817ab13 crates/checks/sim/tests/sim/live.rs a_listener_has_the_answers_as_of_the_moment_it_is_told_of
-580681a6d19a5a52 crates/checks/sim/tests/sim/live/lied.rs no_member_that_lies_shows_in_an_answer
+e6e479f8ad7c000f crates/checks/sim/tests/sim/live/lied.rs no_member_that_lies_shows_in_an_answer
 3358fb22e819e03a crates/checks/sim/tests/sim/locks.rs decisions_long_past_their_deadline_are_forgotten
 956ed71476703c51 crates/checks/sim/tests/sim/locks.rs whoever_runs_into_a_lock_past_its_deadline_resolves_it
 ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_write_survives_a_full_cluster_restart
