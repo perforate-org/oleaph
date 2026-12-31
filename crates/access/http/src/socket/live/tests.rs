@@ -492,8 +492,8 @@ fn what_opened_the_connection_is_not_of_what_is_asked() {
 #[tokio::test]
 async fn an_answer_that_is_too_long_says_so() {
     let answer = |length| Answer::object(StatusCode::OK, Vec::new(), vec![b'a'; length]);
-    let line = async |answer| -> Value {
-        let (told, _fate) = Told::of(answer).await.unwrap();
+    let line = async |given| -> Value {
+        let (told, _fate) = Told::of(given).await.unwrap();
         serde_json::from_str(&told.line("a")).unwrap()
     };
     assert_eq!(line(answer(1 << 20)).await["status"], 200);
