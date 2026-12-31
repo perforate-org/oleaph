@@ -215,16 +215,79 @@ fn a_script_reads_no_clock_file_or_process() {
     }
 }
 
+/// What a script replies, or its function, whose library is `body`, when
+/// `version` runs it at one moment, on a state of its own.
+fn drawn(version: u64, body: &str, function: Option<&str>) -> Interpreted {
+    let made = call(body, &[], &[]);
+    let made = match function {
+        None => made,
+        Some(name) => Call::function(
+            Digest::of(body.as_bytes()),
+            name.into(),
+            Vec::new(),
+            Vec::new(),
+        )
+        .with_body(body.as_bytes().to_vec()),
+    };
+    let Outcome::Called { reply, .. } = apply(&mut KvState::default(), version, made) else {
+        panic!("{body} replies");
+    };
+    reply
+}
+
+const LIBRARY: &str = "#!lua name=draws
+    redis.register_function('draw', function() return math.random(1000000) end)";
+
 #[test]
-fn draws_are_the_same_for_the_same_call_at_the_same_moment() {
-    let body = "math.randomseed(42) return {math.random(1000000), math.random(5, 7), math.floor(math.random() * 1000)}";
-    let first = run(body, &[], &["a"]);
-    assert_eq!(first, run(body, &[], &["a"]), "every replica draws alike");
-    assert_ne!(
-        first,
-        run(body, &[], &["b"]),
-        "another call draws otherwise"
-    );
+fn draws_are_the_same_on_every_replica_and_others_for_the_next_call() {
+    let script = "return math.random(1000000)";
+    for (body, function) in [(script, None), (LIBRARY, Some("draw"))] {
+        let first = drawn(1, body, function);
+        assert!(matches!(first, Interpreted::Replied(_)), "{first:?}");
+        assert_eq!(first, drawn(1, body, function), "every replica draws alike");
+        assert_ne!(first, drawn(2, body, function), "the same call again");
+    }
+}
+
+#[test]
+fn a_script_that_sets_the_seed_draws_what_it_does_on_redis() {
+    let seeded = "math.randomseed(42) return {math.random(1000000), math.random(5, 7)}";
+    let wanted = Reply::Array(vec![Reply::Integer(744_526), Reply::Integer(6)]);
+    assert_eq!(run(seeded, &[], &[]), replied(1, &wanted));
+    assert_eq!(drawn(1, seeded, None), drawn(2, seeded, None));
+    for alike in ["7", "7.9", "'7'"] {
+        let body = format!("math.randomseed({alike}) return math.random(1000000)");
+        assert_eq!(
+            run(&body, &[], &[]),
+            replied(1, &Reply::Integer(266_445)),
+            "{alike}"
+        );
+    }
+}
+
+#[test]
+fn a_seed_that_a_script_sets_ends_with_it() {
+    let mut state = KvState::default();
+    let mut next = |version, body: &str| match apply(&mut state, version, call(body, &[], &[])) {
+        Outcome::Called { reply, .. } => reply,
+        other => panic!("{other:?}"),
+    };
+    let draw = "return math.random(1000000)";
+    let before = drawn(2, draw, None);
+    let _seeded = next(1, "math.randomseed(42) return math.random(1000000)");
+    assert_eq!(next(2, draw), before, "as with no seed set before");
+}
+
+#[test]
+fn a_seed_is_a_number() {
+    for wrong in ["", "'x'", "{}"] {
+        let body = format!("math.randomseed({wrong}) return 1");
+        let refused = drawn(1, &body, None);
+        assert!(
+            matches!(refused, Interpreted::Failed(_)),
+            "{body}: {refused:?}"
+        );
+    }
 }
 
 #[test]

@@ -504,20 +504,19 @@ fn a_call_carries_the_number_of_its_request() {
         )
     };
     let number = RequestId::hashed([3; 16]);
-    let numbered = shop().numbered(number);
-    assert_eq!(numbered.request(), Some(number));
     let now = Deadline::from_millis(5);
-    assert_eq!(numbered.number(now), number);
-    let mut out = Vec::new();
-    numbered.encode(&mut out).unwrap();
-    assert_eq!(Call::decode(&mut Reader::new(&out)).unwrap(), numbered);
+    for numbered in [shop(), call(&["a"], None)].map(|call| call.numbered(number)) {
+        assert_eq!(numbered.request(), Some(number));
+        assert_eq!(numbered.number(now), number);
+        let mut out = Vec::new();
+        numbered.encode(&mut out).unwrap();
+        assert_eq!(Call::decode(&mut Reader::new(&out)).unwrap(), numbered);
+    }
 
     assert_eq!(shop().request(), None);
     let made = shop().number(now);
     assert_eq!(made, shop().number(now), "every replica makes the same");
     assert_ne!(made, shop().number(Deadline::from_millis(6)));
-    let by_digest = call(&["a"], None);
-    assert_eq!(by_digest.clone().numbered(number), by_digest);
 }
 
 fn bytes() -> impl Strategy<Value = Vec<u8>> {
