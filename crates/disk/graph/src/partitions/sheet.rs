@@ -111,3 +111,14 @@ impl<M> Layers<M> {
         self.0.remove(&layer)
     }
 }
+/// How much of a graph that comes from its pages is checked before it is held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Checking {
+    /// All of it, down to each edge at both of its ends: another may have
+    /// written it. It takes several times as long as reading it does.
+    Whole,
+    /// Its header alone: a graph wrote it here, and a checksum says that it is
+    /// as it was written.
+    Header,
+}

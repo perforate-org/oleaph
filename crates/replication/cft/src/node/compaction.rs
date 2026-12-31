@@ -1,5 +1,7 @@
 //! When a replica compacts its log.
 
+use std::time::Duration;
+
 use crate::core::Time;
 use crate::position::Index;
 
@@ -7,12 +9,20 @@ use crate::position::Index;
 /// taken to fetch it, in milliseconds: it asks again well before.
 pub(super) const FETCHES: u64 = 2_000;
 
+/// Of how many parts the bytes of the last image take the commands since must
+/// come to one, for the next to be taken because they took long to apply: a
+/// replica writes at most this many times what it is told.
+const PARTS: u64 = 8;
+
 /// A replica's [`Compaction`], and what came since its last image.
 #[derive(Debug)]
 pub(super) struct Backlog {
     compaction: Compaction,
     /// How many bytes the commands it applied since its last image take.
     logged: u64,
+    /// How long it took to apply them, in milliseconds: about as long as a
+    /// replica that starts again takes to come by its state.
+    spent: u64,
     /// Until when another replica is taken to fetch its image, which asked
     /// for chunks of it last.
     waits: Option<Time>,
@@ -23,6 +33,7 @@ impl Backlog {
         Self {
             compaction,
             logged: 0,
+            spent: 0,
             waits: None,
         }
     }
@@ -33,9 +44,15 @@ impl Backlog {
         self.logged = self.logged.saturating_add(length);
     }
 
+    /// It applied some from `since` until `now`.
+    pub(super) const fn spent(&mut self, since: Time, now: Time) {
+        self.spent = self.spent.saturating_add(now.since(since));
+    }
+
     /// It holds an image of every command it applied.
     pub(super) const fn imaged(&mut self) {
         self.logged = 0;
+        self.spent = 0;
     }
 
     /// Another replica asked for chunks of its image.
@@ -53,7 +70,8 @@ impl Backlog {
     /// Whether `applied` is far enough past `base`, whose image took `size`
     /// bytes, for the next.
     pub(super) const fn due(&self, base: Index, applied: Index, size: u64) -> bool {
-        self.compaction.due(base, applied, (self.logged, size))
+        self.compaction.overlong(self.spent, (self.logged, size))
+            || self.compaction.due(base, applied, (self.logged, size))
     }
 }
 
@@ -76,6 +94,9 @@ pub struct Compaction {
     /// The most bytes the commands applied past it take, however few they
     /// are, if they are bounded.
     limit: Option<u64>,
+    /// The longest it may have taken to apply them, in milliseconds, if
+    /// that is bounded.
+    longest: Option<u64>,
 }
 
 /// What else a [`Compaction`] waits for, past its entries.
@@ -97,6 +118,7 @@ impl Compaction {
             enough: None,
             growth: Growth::Entries,
             limit: None,
+            longest: None,
         }
     }
 
@@ -111,6 +133,7 @@ impl Compaction {
             enough: None,
             growth: Growth::State { most },
             limit: None,
+            longest: None,
         }
     }
 
@@ -132,6 +155,17 @@ impl Compaction {
         self
     }
 
+    /// The same, but also once it took `longest` to apply the commands past
+    /// the last snapshot: a replica that starts again applies them all before
+    /// it serves, and some take many times as long as others of as many
+    /// bytes. It still waits for an eighth of the bytes of the last image, so
+    /// that it does not write a large state again for a few commands.
+    #[must_use]
+    pub fn applied_in(mut self, longest: Duration) -> Self {
+        self.longest = Some(u64::try_from(longest.as_millis()).unwrap_or(u64::MAX));
+        self
+    }
+
     /// Never on its own, only when a follower needs one.
     #[must_use]
     pub const fn never() -> Self {
@@ -148,6 +182,15 @@ impl Compaction {
         match self.limit {
             Some(limit) if logged >= limit => false,
             Some(_) | None => logged < imaged,
+        }
+    }
+
+    /// Whether the commands applied since the last image, which took `imaged`
+    /// bytes, took too long: `spent` milliseconds for `logged` bytes.
+    const fn overlong(self, spent: u64, (logged, imaged): (u64, u64)) -> bool {
+        match self.longest {
+            Some(longest) => spent >= longest && logged.saturating_mul(PARTS) >= imaged,
+            None => false,
         }
     }
 

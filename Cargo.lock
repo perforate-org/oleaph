@@ -4253,6 +4253,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-metrics",
  "oleaph-release",
  "oleaph-shard",
