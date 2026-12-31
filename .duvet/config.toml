@@ -70,6 +70,12 @@ pattern = "crates/**/*.rs"
 type = "test"
 
 [[source]]
+pattern = "crates/procedures/go/*_test.go"
+type = "test"
+# As gofmt leaves them.
+comment-style = { meta = "// =", content = "// #" }
+
+[[source]]
 pattern = "specs/*/*.qnt"
 type = "test"
 
