@@ -3569,10 +3569,10 @@ dependencies = [
  "bytes",
  "crc32c",
  "criterion",
+ "hashbrown 0.17.2",
  "lara-graph",
  "leb128fmt",
  "oleaph-codec",
- "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
  "oleaph-wal",
@@ -3590,6 +3590,7 @@ version = "0.0.1"
 dependencies = [
  "parking_lot",
  "rayon",
+ "rustix",
 ]
 
 [[package]]
@@ -3996,6 +3997,7 @@ dependencies = [
  "oleaph-filecoin",
  "oleaph-follow",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-http",
  "oleaph-idle",
  "oleaph-index",
@@ -4279,6 +4281,7 @@ dependencies = [
  "oleaph-consensus",
  "oleaph-crypto",
  "oleaph-graph",
+ "oleaph-hands",
  "oleaph-metrics",
  "oleaph-release",
  "oleaph-shard",
@@ -4574,6 +4577,7 @@ dependencies = [
  "blake3",
  "crc32c",
  "oleaph-crypto",
+ "oleaph-hands",
  "oleaph-metrics",
  "proptest",
  "tempfile",

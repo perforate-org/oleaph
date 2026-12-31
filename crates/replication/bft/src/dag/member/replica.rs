@@ -97,6 +97,10 @@ pub trait Host: Send + Sync {
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::issue_of`].
     ///
+    /// The node [tells](crate::Parted::tell) once it has the shard on disk: until then
+    /// the replica keeps on disk what makes it again, and takes no state of
+    /// after the split for its own.
+    ///
     /// It learns of the shard before anyone sees by the replica that the
     /// height ran. Whatever applies the height calls it, so it must not
     /// keep the replica alive.

@@ -9,8 +9,8 @@
 use lara_graph::{Direction, EdgeLabel};
 use oleaph_codec::DecodeError;
 use oleaph_graph::{
-    Applied, Assembly, CHUNK_PAGES, Change, Ends, GlobalVertexId, Keeping, Partitions, Tract, Vgp,
-    Writing,
+    Applied, Assembly, CHUNK_PAGES, Change, Checking, Ends, GlobalVertexId, Keeping, Partitions,
+    Tract, Vgp, Writing,
 };
 
 const FOLLOWS: EdgeLabel = EdgeLabel::new(0);
@@ -56,7 +56,7 @@ fn chunks(partitions: &Partitions) -> Vec<Vec<u8>> {
 fn assembled(chunks: &[Vec<u8>]) -> Result<(Partitions, bool), DecodeError> {
     let mut partitions = Partitions::default();
     for chunk in chunks {
-        let _mark = partitions.take_chunk(chunk, |_| Some(Keeping::Held))?;
+        let _mark = partitions.take_chunk(chunk, Checking::Whole, |_| Some(Keeping::Held))?;
     }
     let whole = !partitions.is_assembling();
     Ok((partitions, whole))
@@ -129,7 +129,9 @@ fn partitions_come_back_from_their_chunks() {
         "a chunk with no page part way through a partition"
     );
     let mut into = Partitions::default();
-    let _: oleaph_graph::Mark = into.take_chunk(first, |_| Some(Keeping::Held)).unwrap();
+    let _: oleaph_graph::Mark = into
+        .take_chunk(first, Checking::Whole, |_| Some(Keeping::Held))
+        .unwrap();
     assert!(into.is_assembling(), "the partitions are taking one in");
     assert_eq!(
         partial.take(&astray).map(|(_, taken)| taken.is_some()),
@@ -172,7 +174,7 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     assert_eq!(chunks.len(), 2, "one chunk a small partition");
     let mut refusing = Partitions::default();
     assert_eq!(
-        refusing.take_chunk(chunks.first().unwrap(), |_| None),
+        refusing.take_chunk(chunks.first().unwrap(), Checking::Whole, |_| None),
         Err(DecodeError::Invalid),
         "a partition the shard does not hold"
     );
@@ -180,7 +182,9 @@ fn chunks_out_of_order_or_damaged_are_refused() {
     assert_eq!(refusing.held().count(), 0);
     let mut taking = Partitions::default();
     let _: oleaph_graph::Mark = taking
-        .take_chunk(chunks.first().unwrap(), |_| Some(Keeping::Held))
+        .take_chunk(chunks.first().unwrap(), Checking::Whole, |_| {
+            Some(Keeping::Held)
+        })
         .unwrap();
     assert!(
         !taking.is_assembling(),
@@ -316,12 +320,14 @@ fn a_partition_on_its_way_in_is_no_graph_until_it_lands() {
     };
     let mut copy = Partitions::default();
     for chunk in chunks(&taker) {
-        let _mark = copy.take_chunk(&chunk, kept).unwrap();
+        let _mark = copy.take_chunk(&chunk, Checking::Whole, kept).unwrap();
     }
     assert!(copy == taker, "a copy has the same on its way in");
     assert_eq!(taker.footprints().count(), 3);
     let twice = chunks(&taker);
-    let twice = twice.iter().map(|chunk| copy.take_chunk(chunk, kept));
+    let twice = twice
+        .iter()
+        .map(|chunk| copy.take_chunk(chunk, Checking::Whole, kept));
     assert_eq!(
         twice.filter(Result::is_err).count(),
         3,

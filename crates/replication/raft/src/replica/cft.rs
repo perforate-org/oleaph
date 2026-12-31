@@ -132,27 +132,25 @@ pub struct Replica<C: Config> {
 #[derive(Debug, Clone, Copy)]
 struct Committed;
 
-impl<C: Config> Replica<C> {
-    /// Opens `member`'s replica of `shard` on `ground`, as `settings` time
-    /// it, and starts it. It reaches the others as `reach` says.
+/// A replica read from its home, that nothing runs yet: reading it takes as
+/// long as its state is large, and any thread may.
+#[derive(Debug)]
+pub(crate) struct Loaded {
+    ground: Ground,
+    shard: ShardId,
+    journal: (Journal, oleaph_cft::Recovered),
+    machine: ShardMachine,
+    /// Whether the members had left it out.
+    left: Left,
+}
+
+impl Loaded {
+    /// Reads `member`'s replica of `shard` on `ground`.
     ///
     /// # Errors
     ///
-    /// When its journal or state is damaged, or its state holds less than
-    /// its journal's snapshot.
-    pub(crate) fn open<T: Transport>(
-        member: &Member,
-        shard: ShardId,
-        ground: &Ground,
-        settings: &Settings,
-        reach: Reach<T>,
-    ) -> Result<Self> {
-        let Reach {
-            transport,
-            directory,
-            me,
-        } = reach;
-        let id = member.id();
+    /// When its journal or state is damaged.
+    pub(crate) fn read(member: &Member, shard: ShardId, ground: Ground) -> Result<Self> {
         // The journal first: opening it makes the home.
         let mut options = oleaph_wal::Options::default();
         // Checksummed until its space asks for signatures (see
@@ -166,6 +164,47 @@ impl<C: Config> Replica<C> {
         }
         ground.home().enter()?;
         let machine = ShardMachine::open(ground.clone(), shard)?;
+        Ok(Self {
+            ground,
+            shard,
+            journal,
+            machine,
+            left,
+        })
+    }
+
+    /// Which shard it is of.
+    pub(crate) const fn shard(&self) -> ShardId {
+        self.shard
+    }
+}
+
+impl<C: Config> Replica<C> {
+    /// Starts the replica of `member` that was `loaded`, as `settings` time
+    /// it. It reaches the others as `reach` says.
+    ///
+    /// # Errors
+    ///
+    /// When its state holds less than its journal's snapshot.
+    pub(crate) fn start<T: Transport>(
+        member: &Member,
+        loaded: Loaded,
+        settings: &Settings,
+        reach: Reach<T>,
+    ) -> Result<Self> {
+        let Loaded {
+            ground,
+            shard,
+            journal,
+            machine,
+            left,
+        } = loaded;
+        let Reach {
+            transport,
+            directory,
+            me,
+        } = reach;
+        let id = member.id();
         // It applies the end of its log only once it hears that others hold
         // it too, whom it has to reach for that, and who may start again as
         // it does: it reads there who they are.

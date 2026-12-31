@@ -73,7 +73,7 @@ pub use partitions::draft::{Draft, Drafted, Touched};
 #[cfg(feature = "replica")]
 pub use partitions::memory::Swap;
 pub use partitions::memory::{PAGE, SharedMemory};
-pub use partitions::sheet::{Layer, Sheet};
+pub use partitions::sheet::{Checking, Layer, Sheet};
 #[cfg(feature = "replica")]
 pub use partitions::stored::{
     Checkpointed, Freezing, REGION_PAGES, Staged, Staging, Stored, StoredError, Written,

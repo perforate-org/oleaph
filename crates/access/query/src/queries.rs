@@ -21,7 +21,7 @@ use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
     Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Undeclared,
-    Unfit, Value, Verb, numbered,
+    Unfit, Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -259,7 +259,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
-            Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
+            Err(Unfit::Indexing(changes)) => apart(|| self.index(space, changes)).await,
             Err(Unfit::Defining(defining))
                 if defining.derived().is_some()
                     || defining.likened().is_some()
@@ -267,10 +267,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             {
                 // The transaction that it is counts it.
                 counted.forget();
-                return Box::pin(self.fill(space, &text, parameters)).await;
+                return apart(|| self.fill(space, &text, parameters)).await;
             }
             Err(Unfit::Defining(defining)) => {
-                let made = Box::pin(self.define(space, (&defining, parameters))).await;
+                let made = apart(|| self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
                 let newer = self.access.catalog(space).await;
                 match (made, newer) {
@@ -280,11 +280,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 }
             }
             Err(Unfit::Granting(permitting)) => {
-                let granted = Box::pin(self.grant(space, &permitting)).await;
+                let granted = apart(|| self.grant(space, &permitting)).await;
                 granted.map(|()| Answer::default())
             }
             Err(Unfit::Explaining(explaining)) => {
-                Box::pin(explain(&self.access, space, (&explaining, parameters))).await
+                apart(|| explain(&self.access, space, (&explaining, parameters))).await
             }
             Err(unfit) => Err(unfit.into()),
             Ok(parsed) => {
@@ -296,7 +296,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                         Box::pin(editor.edit(space, &edits, slice::from_ref(&counted))).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                    apart(|| self.look(space, (&parsed, parameters), (When::Now, &counted))).await
                 }
             }
         };
