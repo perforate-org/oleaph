@@ -8,7 +8,7 @@ use std::hint::black_box;
 use std::num::NonZeroUsize;
 use std::ops::Bound;
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use oleaph_crypto::merkle::{Digest, Sealed, Tree, Written, write};
 use {
     aws_lc_rs as _, blake3 as _, ed25519_dalek as _, getrandom as _, k256 as _, ml_dsa as _,
@@ -172,6 +172,18 @@ fn trees(c: &mut Criterion) {
                 });
             },
         );
+        let half = key(0x8000_0000);
+        let _: &mut _ =
+            group.bench_with_input(BenchmarkId::new("split in two", keys), &held, |bench, held| {
+                bench.iter_batched(
+                    || held.clone(),
+                    |mut held| {
+                        let right = held.split_off(&half, None);
+                        (held, right)
+                    },
+                    BatchSize::LargeInput,
+                );
+            });
         let one = key(keys >> 1);
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("witness", keys), &held, |bench, held| {

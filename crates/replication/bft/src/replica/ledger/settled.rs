@@ -111,4 +111,13 @@ impl Settled {
             &[]
         }
     }
+
+    /// The same, to change.
+    pub(super) fn parted_mut(&mut self) -> &mut [Parted] {
+        if let Self::Listed(_, parted) = self {
+            parted
+        } else {
+            &mut []
+        }
+    }
 }

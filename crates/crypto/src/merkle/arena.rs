@@ -6,9 +6,14 @@
 //! what a node holds now to what it held then. What was replaced lies in
 //! the order it was, so keeping it and letting it go touch no node but the
 //! one that changes.
+//!
+//! The places are in pages, which arenas may [share](Arena::shared): a write
+//! copies the page it changes first, if another arena has it too.
 
+use std::array;
 use std::collections::VecDeque;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 
 /// Where a node is in its arena, counted from 1. An arena holds fewer than
 /// 2^32 nodes: their bytes alone would be hundreds of GB.
@@ -108,11 +113,16 @@ impl<W> Past<W> {
         self.kept.get(usize::try_from(kept).ok()?)
     }
 
+    /// How many turns there were.
+    fn turns(&self) -> u64 {
+        let kept = u64::try_from(self.kept.len()).unwrap_or(u64::MAX);
+        self.forgotten.saturating_add(kept)
+    }
+
     /// Takes a turn in generation `now`: that at which a node that held
     /// `held` since `since` holds something else.
     fn keep(&mut self, now: Generation, since: Option<Turn>, held: Option<W>) -> Option<Turn> {
-        let kept = u64::try_from(self.kept.len()).ok()?;
-        let turn = Turn::MIN.checked_add(self.forgotten.checked_add(kept)?)?;
+        let turn = Turn::MIN.checked_add(self.turns())?;
         self.kept.push_back(Was {
             since: since.unwrap_or(turn),
             replaced: now,
@@ -147,10 +157,19 @@ impl<W> Past<W> {
     }
 }
 
+/// How many places a page has: a write to one that is shared copies as many
+/// nodes.
+const PAGE: usize = 32;
+
+/// Places side by side, each with the node it holds, if it holds one.
+type Page<N> = [Option<Slot<N>>; PAGE];
+
 /// Nodes of one kind.
 #[derive(Debug, Clone)]
 pub(super) struct Arena<N: Node> {
-    nodes: Vec<Option<Slot<N>>>,
+    pages: Vec<Arc<Page<N>>>,
+    /// How many places were ever used: the first ones.
+    used: usize,
     vacant: Vec<At>,
     /// Nodes a seal names that writes took out since, with the
     /// generation that took each out: the seals before it name them.
@@ -164,22 +183,53 @@ impl<N: Node> Default for Arena<N> {
     }
 }
 
+/// The place `at` in `pages`, to change: its page is copied first if another
+/// arena has it too.
+fn place_in<N: Node>(pages: &mut [Arc<Page<N>>], at: At) -> Option<&mut Option<Slot<N>>> {
+    let index = at.index()?;
+    let page = pages.get_mut(index.div_euclid(PAGE))?;
+    Arc::make_mut(page).get_mut(index.rem_euclid(PAGE))
+}
+
 impl<N: Node> Arena<N> {
     pub(super) const fn new() -> Self {
         Self {
-            nodes: Vec::new(),
+            pages: Vec::new(),
+            used: 0,
             vacant: Vec::new(),
             retired: VecDeque::new(),
             past: Past::new(),
         }
     }
 
+    /// An arena of the same nodes, each at the same place, that shares them
+    /// with this one until either changes them. No seal names any of them
+    /// there, and nothing that writes took out here is there.
+    pub(super) fn shared(&self) -> (Self, Vec<At>) {
+        let past = Past {
+            kept: VecDeque::new(),
+            forgotten: self.past.turns(),
+            made: None,
+        };
+        let shared = Self {
+            pages: self.pages.clone(),
+            used: self.used,
+            vacant: self.vacant.clone(),
+            retired: VecDeque::new(),
+            past,
+        };
+        let retired = self.retired.iter().map(|(_, at)| *at);
+        (shared, retired.collect())
+    }
+
     fn slot(&self, at: At) -> Option<&Slot<N>> {
-        self.nodes.get(at.index()?)?.as_ref()
+        let index = at.index()?;
+        let page = self.pages.get(index.div_euclid(PAGE))?;
+        page.get(index.rem_euclid(PAGE))?.as_ref()
     }
 
     fn slot_mut(&mut self, at: At) -> Option<&mut Option<Slot<N>>> {
-        self.nodes.get_mut(at.index()?)
+        place_in(&mut self.pages, at)
     }
 
     /// The node at `at` as the seal of generation `then`, not released
@@ -227,13 +277,14 @@ impl<N: Node> Arena<N> {
 
     /// How many places it has, vacant or not.
     pub(super) const fn len(&self) -> usize {
-        self.nodes.len()
+        self.used
     }
 
     /// How many places it has, and how many of them hold a node.
     #[cfg(test)]
     pub(super) fn places(&self) -> (usize, usize) {
-        (self.nodes.len(), self.nodes.iter().flatten().count())
+        let slots = self.pages.iter().flat_map(|page| page.iter());
+        (self.used, slots.flatten().count())
     }
 }
 
@@ -249,7 +300,7 @@ impl<N: Node> Nodes<N> for Arena<N> {
     /// seal names the node.
     fn change(&mut self, at: At, now: Generation, part: N::Part) -> Option<N::Part> {
         let new = self.is_new(at, now);
-        let slot = self.nodes.get_mut(at.index()?)?.as_mut()?;
+        let slot = place_in(&mut self.pages, at)?.as_mut()?;
         let was = slot.node.swap(part)?;
         if !new {
             slot.since = self.past.keep(now, Some(slot.since), Some(was.clone()))?;
@@ -265,8 +316,12 @@ impl<N: Node> Nodes<N> for Arena<N> {
             *self.slot_mut(at)? = made;
             return Some(at);
         }
-        let at = At::new(self.nodes.len())?;
-        self.nodes.push(made);
+        let at = At::new(self.used)?;
+        if self.used.is_multiple_of(PAGE) {
+            self.pages.push(Arc::new(array::from_fn(|_| None)));
+        }
+        *self.slot_mut(at)? = made;
+        self.used = self.used.saturating_add(1);
         Some(at)
     }
 

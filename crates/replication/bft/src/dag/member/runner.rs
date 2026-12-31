@@ -452,6 +452,7 @@ impl Runner {
         } else {
             (None, Vec::new())
         };
+        self.ledger.hand_on(&mut settled)?;
         let names = due.naming != Naming::Unnamed;
         if names || ended.is_some() {
             self.ledger.name()?;

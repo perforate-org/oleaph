@@ -16,6 +16,7 @@ use oleaph_storage::{
     Noted, Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
+use super::offshoot::{Offshoot, Sapling};
 use super::olders::{Lost, Olders};
 use super::{
     Clock, Outline, Proof, Reading, Roots, Shown, Shows, Summary, clock_span, cut, import_label,
@@ -236,6 +237,9 @@ pub(crate) struct StateTree {
     olders: Olders,
     /// The trees of the last heights, oldest first.
     recent: VecDeque<Kept>,
+    /// The tree of what went as the shard split last, until the shards that
+    /// made [take](StateTree::offshoot) it.
+    offshoot: Option<Offshoot>,
 }
 
 /// The tree of a height before, with all it takes to show what it held.
@@ -261,6 +265,20 @@ impl Kept {
             graph: self.graph,
         }
     }
+}
+
+/// Brings the leaves of `tree` that `written` names, in order, up to date:
+/// `fields` are those of the keys it is the tree of.
+pub(super) fn write_in(
+    tree: &mut Tree,
+    written: &[Written],
+    fields: Option<&Fields>,
+) -> Result<(), PagedError> {
+    match fields {
+        Some(fields) => tend(tree, written, fields, oleaph_hands::most())?,
+        None => write(tree, written, oleaph_hands::most()),
+    }
+    Ok(())
 }
 
 impl PartialEq for StateTree {
@@ -321,6 +339,30 @@ impl StateTree {
         Ok(Self::over(tree, (state, graph), held, taken))
     }
 
+    /// The same tree, of a state that `sapling`, if there is one, is the tree
+    /// of the keys and the graph of: it reads neither then.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub(crate) fn grown(
+        state: &FieldedShard,
+        sapling: Sapling,
+        held: (&Receipts, &Imports),
+        taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
+    ) -> Result<Self, PagedError> {
+        match sapling.into_trees() {
+            Some((tree, graph)) => Ok(Self::over(tree, (state, graph), held, taken)),
+            None => Self::planted((state, GraphRoots::default()), held, taken),
+        }
+    }
+
+    /// The tree of what went as the shard split, if it did since this was
+    /// asked last.
+    pub(crate) const fn offshoot(&mut self) -> Option<Offshoot> {
+        self.offshoot.take()
+    }
+
     /// `tree`, that of the keys of `state`, with everything else that
     /// [`StateTree::of`] says.
     fn over<M: Medium>(
@@ -359,6 +401,7 @@ impl StateTree {
             sent,
             olders: Olders::default(),
             recent: VecDeque::new(),
+            offshoot: None,
         }
     }
 
@@ -790,21 +833,22 @@ impl StateTree {
             parted,
         } = touched;
         let kv = state.kv();
-        self.graph.update(state.graph(), partitions);
+        let whole = parted.as_ref().map(|_| self.graph.clone());
+        self.graph.update(state.graph(), partitions.iter().copied());
         if let Some(last) = self.recent.back_mut() {
             last.lost.extend(forgot);
         }
-        if let Some(at) = &parted {
-            self.part(at, kv)?;
+        let mut keys = latest(before, keys);
+        if let Some((at, graph)) = parted.zip(whole) {
+            // What went as the shard split is no longer there to change.
+            let went = keys.split_off(keys.partition_point(|(key, _)| *key < at));
+            let tree = self.part(&at, kv)?;
+            self.offshoot = Some(Offshoot::new((tree, graph), went, partitions));
         }
-        // What went as the shard split is no longer there to change.
-        let stays = |key: &[u8]| parted.as_deref().is_none_or(|at| key < at);
         let mut written = Vec::new();
-        for (key, known) in latest(before, keys) {
-            if stays(&key) {
-                let digest = self.digest(kv, &key, known)?;
-                written.push((key_label(&key), digest));
-            }
+        for (key, known) in keys {
+            let digest = self.digest(kv, &key, known)?;
+            written.push((key_label(&key), digest));
         }
         let mut set = |label: Vec<u8>, content: Option<Vec<u8>>| {
             written.push((label, content.map(|content| Digest::of(&content))));
@@ -853,27 +897,23 @@ impl StateTree {
         written: &[Written],
         fields: Option<&Fields>,
     ) -> Result<(), PagedError> {
-        match fields {
-            Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
-            None => write(&mut self.tree, written, oleaph_hands::most()),
-        }
-        Ok(())
+        write_in(&mut self.tree, written, fields)
     }
 
     /// Takes the leaves of the keys from `at` on out, which went as the shard
-    /// split: `kv` is what is left. It reads a page at most.
+    /// split, and gives the tree of them: `kv` is what is left. It reads a page
+    /// at most.
     ///
     /// # Errors
     ///
     /// When that cannot be read.
-    fn part(&mut self, at: &[u8], kv: &FieldedState) -> Result<(), PagedError> {
+    fn part(&mut self, at: &[u8], kv: &FieldedState) -> Result<Tree, PagedError> {
         self.olders.part(at);
         let (first, all) = (key_label(at), Fielded::labels());
-        match kv.fields() {
+        Ok(match kv.fields() {
             Some(fields) => cut_tree(&mut self.tree, &first, fields)?,
-            None => self.tree.batch().clear(&first, all.end()),
-        }
-        Ok(())
+            None => self.tree.split_off(&first, all.end()),
+        })
     }
 
     /// The digest of the leaf of `key`, which holds what `kv` says and

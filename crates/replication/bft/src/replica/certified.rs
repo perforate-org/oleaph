@@ -66,6 +66,7 @@ use oleaph_storage::{
 };
 
 pub(crate) use self::near::{Between, Near};
+pub(crate) use self::offshoot::{Offshoot, Sapling};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
 use super::terms::Terms;
@@ -80,6 +81,7 @@ use crate::view::Time;
 use crate::wire::read_count;
 
 mod near;
+mod offshoot;
 mod olders;
 mod tree;
 

@@ -219,9 +219,9 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn born(parted: Parted) -> Result<Self, Fault> {
-        let (state, apps, terms) = parted.into_parts();
+        let ((state, sapling), apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::planted((&state, Roots::default()), nothing, apps.all_came_to())?;
+        let tree = StateTree::grown(&state, sapling, nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -422,7 +422,8 @@ impl Ledger {
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
-        let settled = self.pass(time, commands, vouchers)?;
+        let mut settled = self.pass(time, commands, vouchers)?;
+        self.hand_on(&mut settled)?;
         self.name()?;
         Ok(settled)
     }
@@ -561,6 +562,26 @@ impl Ledger {
         self.grow()?;
         let summary = self.summary();
         self.tree.seal(self.height, summary, self.state.kv());
+        Ok(())
+    }
+
+    /// Has the tree of what went with each shard that `settled`, the commands
+    /// of the height it is at, split off go along with it.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn hand_on(&mut self, settled: &mut [Settled]) -> Result<(), Fault> {
+        let mut parted: Vec<_> = settled.iter_mut().flat_map(Settled::parted_mut).collect();
+        if parted.is_empty() {
+            return Ok(());
+        }
+        self.grow()?;
+        if let Some(mut offshoot) = self.tree.offshoot() {
+            for one in &mut parted {
+                one.grow(&mut offshoot)?;
+            }
+        }
         Ok(())
     }
 

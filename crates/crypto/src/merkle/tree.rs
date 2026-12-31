@@ -30,9 +30,13 @@
 //! key it met. The next key starts where it leaves that path, and a bed
 //! or a branch is hashed as the path leaves it, once for all the writes
 //! below it when they come in the order of their keys.
+//!
+//! A tree [splits](Tree::split_off) into two in place: both share the nodes,
+//! and each copies those it changes.
 
 mod aside;
 mod batch;
+mod parting;
 mod reading;
 mod tending;
 
@@ -45,6 +49,7 @@ use crate::merkle::arena::{Arena, At, Generation, Node, Nodes};
 use crate::merkle::bits::{Position, Side, side};
 use crate::merkle::plot::{Bed, Plot};
 use crate::merkle::tree::aside::Grown;
+use crate::merkle::tree::parting::Leavings;
 use crate::merkle::tree::reading::Reading;
 use crate::merkle::twig::Twig;
 use crate::merkle::witness::{Item, Witness};
@@ -162,7 +167,8 @@ pub struct Tree {
     forks: Arena<Fork>,
     /// The root and its hash.
     root: Root,
-    len: usize,
+    /// What it held that is still to be taken out.
+    left: Leavings,
     /// The generation writes change nodes in now: as many as there were
     /// seals.
     generation: Generation,
@@ -195,7 +201,7 @@ impl Tree {
             beds: Arena::new(),
             forks: Arena::new(),
             root: None,
-            len: 0,
+            left: Leavings::new(),
             generation: 0,
             kept: 0,
         }
@@ -203,7 +209,11 @@ impl Tree {
 
     /// Keeps what it holds now readable, however it changes after: until
     /// [`Tree::release`] lets this seal go.
+    ///
+    /// It also takes out some of what it no longer holds since it was
+    /// [parted](Tree::split_off).
     pub fn seal(&mut self) -> Sealed {
+        self.sweep();
         let sealed = self.now();
         self.generation = self.generation.saturating_add(1);
         sealed
@@ -272,15 +282,31 @@ impl Tree {
     }
 
     /// How many keys it holds.
-    #[must_use]
-    pub const fn len(&self) -> usize {
-        self.len
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        let mut pending: Vec<_> = self.root.iter().map(|(root, _)| *root).collect();
+        let mut len = 0;
+        while let Some(place) = pending.pop() {
+            match place {
+                Place::Fork(at) => {
+                    let fork = self.forks.get(at).unwrap();
+                    pending.extend([fork.left.node.place(), fork.right.node.place()]);
+                }
+                Place::Bed(at) => {
+                    len += match self.beds.get(at).unwrap() {
+                        Bed::Bunch(bunch) => bunch.names().count(),
+                        Bed::Plot(plot) => plot.stand().leaves(),
+                    };
+                }
+            }
+        }
+        len
     }
 
     /// Whether it holds no key.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.len == 0
+        self.root.is_none()
     }
 
     /// The hash that names every key it holds and their digests.
@@ -335,7 +361,7 @@ impl Tree {
     pub fn batch(&mut self) -> Batch<'_> {
         Batch::over(
             (&mut self.beds, &mut self.forks),
-            (&mut self.root, &mut self.len),
+            &mut self.root,
             self.generation,
         )
     }
@@ -421,7 +447,7 @@ impl Tree {
     /// to be [told](Self::joined).
     fn graft(&mut self, grown: Grown) -> Root {
         let nodes = (&mut self.beds, &mut self.forks);
-        grown.put_in(nodes, &mut self.len, self.generation)
+        grown.put_in(nodes, self.generation)
     }
 
     /// Hangs `left` and `right`, or nothing, on the sides of the branch at

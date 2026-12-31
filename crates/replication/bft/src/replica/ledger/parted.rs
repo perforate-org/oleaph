@@ -10,8 +10,8 @@ use oleaph_wal::disk;
 
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
-use crate::rejection::{Faulty as _, Undone};
-use crate::replica::certified::Touched;
+use crate::rejection::{Fault, Faulty as _, Undone};
+use crate::replica::certified::{Offshoot, Sapling, Touched};
 use crate::replica::imports::Imports;
 use crate::replica::listing::{Issue, Unlisted};
 use crate::replica::pieces::Piece;
@@ -33,6 +33,8 @@ pub struct Parted {
     state: FieldedShard,
     apps: Apps,
     terms: Terms,
+    /// The trees over its keys and its graph, if they came along.
+    sapling: Sapling,
 }
 
 impl Parted {
@@ -44,6 +46,7 @@ impl Parted {
             state,
             apps: Apps::new(),
             terms,
+            sapling: Sapling::default(),
         }
     }
 
@@ -68,6 +71,17 @@ impl Parted {
             terms,
             ..self
         })
+    }
+
+    /// Has the trees over its keys and its graph go along, a part of those
+    /// `offshoot` has: so that it starts without going through all of them.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(super) fn grow(&mut self, offshoot: &mut Offshoot) -> Result<(), Fault> {
+        self.sapling = offshoot.sapling(&self.state)?;
+        Ok(())
     }
 
     /// The new shard's id.
@@ -182,9 +196,9 @@ impl Parted {
         Ok((own, apps.collect()))
     }
 
-    /// The keys, what it keeps for its apps, and its terms.
-    pub(in crate::replica) fn into_parts(self) -> (FieldedShard, Apps, Terms) {
-        (self.state, self.apps, self.terms)
+    /// The keys with their trees, what it keeps for its apps, and its terms.
+    pub(in crate::replica) fn into_parts(self) -> ((FieldedShard, Sapling), Apps, Terms) {
+        ((self.state, self.sapling), self.apps, self.terms)
     }
 }
 

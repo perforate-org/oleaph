@@ -37,8 +37,6 @@ pub struct Batch<'tree> {
     forks: &'tree mut (dyn Nodes<Fork> + Send),
     /// The root and its hash.
     root: &'tree mut Root,
-    /// How many keys there are.
-    len: &'tree mut usize,
     /// The generation it changes nodes in.
     generation: Generation,
     /// The branches from the root to `bed`.
@@ -51,6 +49,26 @@ pub struct Batch<'tree> {
     bed: Option<At>,
 }
 
+/// The smallest and the largest key below `place`, among the nodes `beds` and
+/// `forks`.
+pub(super) fn ends<'n>(
+    (beds, forks): (
+        &'n (impl Nodes<Bed> + ?Sized),
+        &'n (impl Nodes<Fork> + ?Sized),
+    ),
+    place: Place,
+) -> Option<(&'n [u8], &'n [u8])> {
+    let (first, last) = match place {
+        Place::Bed(bed) => (bed, bed),
+        Place::Fork(at) => {
+            let fork = forks.get(at)?;
+            (fork.left.node.edge(), fork.right.node.edge())
+        }
+    };
+    let first = beds.get(first)?.outermost(Side::Left)?;
+    Some((first, beds.get(last)?.outermost(Side::Right)?))
+}
+
 impl<'tree> Batch<'tree> {
     /// Changes to `root`, over `beds` and `forks`, in `generation`.
     pub(super) fn over(
@@ -58,14 +76,13 @@ impl<'tree> Batch<'tree> {
             &'tree mut (dyn Nodes<Bed> + Send),
             &'tree mut (dyn Nodes<Fork> + Send),
         ),
-        (root, len): (&'tree mut Root, &'tree mut usize),
+        root: &'tree mut Root,
         generation: Generation,
     ) -> Self {
         Self {
             beds,
             forks,
             root,
-            len,
             generation,
             path: Vec::new(),
             changed: 0,
@@ -94,7 +111,6 @@ impl<'tree> Batch<'tree> {
             }
             Sought::Empty => self.hold(Bed::Bunch(Bunch::one(key, digest)))?,
         }
-        *self.len = self.len.saturating_add(1);
         self.touch();
         None
     }
@@ -111,10 +127,8 @@ impl<'tree> Batch<'tree> {
     /// says whether that was so: a tree that holds one is left as it is.
     #[must_use]
     pub fn plant(&mut self, plot: Plot) -> bool {
-        let leaves = plot.stand().leaves();
         let planted = self.place(plot).is_some();
         if planted {
-            *self.len = self.len.saturating_add(leaves);
             self.touch();
         }
         planted
@@ -143,10 +157,8 @@ impl<'tree> Batch<'tree> {
     /// it had but for changes to keys in it, and gives the one it was.
     pub fn turn(&mut self, key: &[u8], plot: Plot) -> Option<Plot> {
         let was = self.plot(key)?.clone();
-        let (now, then) = (plot.stand().leaves(), was.stand().leaves());
         self.beds.free(self.bed?, self.generation);
         self.hold(Bed::Plot(Box::new(plot)))?;
-        *self.len = self.len.saturating_sub(then).saturating_add(now);
         self.touch();
         Some(was)
     }
@@ -155,7 +167,6 @@ impl<'tree> Batch<'tree> {
     pub fn uproot(&mut self, key: &[u8]) -> Option<Plot> {
         let was = self.plot(key)?.clone();
         self.beds.free(self.bed?, self.generation);
-        *self.len = self.len.saturating_sub(was.stand().leaves());
         self.bed = None;
         self.lift(key);
         self.join();
@@ -181,7 +192,7 @@ impl<'tree> Batch<'tree> {
         let mut pending: Vec<_> = self.root.iter().map(|(root, _)| *root).collect();
         while let Some(place) = pending.pop() {
             // One before or after them all holds none of them.
-            let ends = self.ends(place);
+            let ends = ends((&*self.beds, &*self.forks), place);
             let ends = ends.filter(|(_, last)| *last >= start);
             if ends.is_none_or(|(first, _)| end.is_some_and(|end| first >= end)) {
                 continue;
@@ -203,19 +214,6 @@ impl<'tree> Batch<'tree> {
             }
         }
         names
-    }
-
-    /// The smallest and the largest key below `place`.
-    fn ends(&self, place: Place) -> Option<(&[u8], &[u8])> {
-        let (first, last) = match place {
-            Place::Bed(bed) => (bed, bed),
-            Place::Fork(at) => {
-                let fork = self.forks.get(at)?;
-                (fork.left.node.edge(), fork.right.node.edge())
-            }
-        };
-        let first = self.beds.get(first)?.outermost(Side::Left)?;
-        Some((first, self.beds.get(last)?.outermost(Side::Right)?))
     }
 
     /// Puts `bed`, which holds `key`, below a new branch at `at`, where
@@ -288,7 +286,6 @@ impl<'tree> Batch<'tree> {
         let leaf = held.find(key).ok()?;
         let (removed, left) = (held.digest(leaf)?, held.without(leaf));
         self.beds.free(at, self.generation);
-        *self.len = self.len.saturating_sub(1);
         self.bed = None;
         if let Some(left) = left {
             self.hold(Bed::Bunch(left))?;
