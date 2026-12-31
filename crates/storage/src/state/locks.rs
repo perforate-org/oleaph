@@ -659,6 +659,19 @@ mod tests {
     }
 
     #[test]
+    fn a_read_is_clear_of_locks_where_nothing_is_prepared_or_held_still() {
+        let clear = |prepared: &[u128]| decode(&encode(0, prepared, &[(2, None)])).unwrap();
+        assert!(clear(&[]).is_clear());
+        assert!(!clear(&[1]).is_clear(), "one is not decided");
+        let mut still = clear(&[]);
+        let primary = Primary::new(SpaceId::DEFAULT, "a");
+        let span = Span::new("b", End::Unbounded).unwrap();
+        let passage = Passage::new(TxnId::new(1), primary, Deadline::from_millis(5), span);
+        still.hold_still(passage).unwrap();
+        assert!(!still.is_clear(), "a span is held still");
+    }
+
+    #[test]
     fn a_lane_goes_by_the_span_held_still() {
         let mut locks = decode(&encode(0, &[], &[])).unwrap();
         let primary = Primary::new(SpaceId::DEFAULT, "a");

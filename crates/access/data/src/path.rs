@@ -372,6 +372,8 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Located, Path, ScopePart, Standard};
+    use crate::error::Malformed;
+    use crate::key::Key as _;
     use crate::map::Map;
 
     proptest! {
@@ -404,6 +406,20 @@ mod tests {
             prop_assert_eq!(located.key(), laid.as_slice());
             prop_assert!(located.parts().is_empty());
         }
+    }
+
+    #[test]
+    fn a_path_is_a_key_itself() {
+        let game = Path::named("game").of("lobby");
+        for path in [game.clone(), game.in_plot(&7_u8).name("scores")] {
+            let mut laid = Vec::new();
+            path.encode(&mut laid);
+            assert!(!laid.is_empty());
+            assert_eq!(Path::decode(&laid), Ok(path));
+        }
+        let mut elsewhere = Vec::new();
+        b"elsewhere".to_vec().encode(&mut elsewhere);
+        assert_eq!(Path::decode(&elsewhere), Err(Malformed::Outside));
     }
 
     #[test]

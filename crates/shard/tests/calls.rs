@@ -7,6 +7,7 @@
 )]
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
@@ -15,7 +16,7 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_codec as _;
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, Common, EdgeIntent, EdgeIntents, Ends, Finding, Found,
-    GlobalVertexId, GraphRead, Neighbors, Place, Step, Vgp,
+    GlobalVertexId, GraphRead, Neighbors, Place, Spot, Spots, Step, Vgp,
 };
 use oleaph_shard::{Applied, Glance, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::beside;
@@ -23,7 +24,7 @@ use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft, Duty,
     Graphing as _, Hand, Install, Interpret, Interpreted, KvState, Language, Library, Memory,
     Noted, Outcome, Passage, Prepare, Primary, Span, Spans, Stamp, Sure as _, TxnId, Unread,
-    Unreadable, Version, WriteBatch, interpret_with,
+    Unreadable, Version, Witness, WriteBatch, interpret_with,
 };
 use proptest as _;
 use tempfile as _;
@@ -623,6 +624,38 @@ fn a_call_puts_its_vertices_together_and_near_their_neighbors() {
         [9000, quarter, 2 * quarter, 3 * quarter],
         "few while they are small: the shard's three of the first four, and the neighbor's"
     );
+}
+
+/// The spots of the graph that a read looked at.
+#[derive(Debug, Default)]
+struct Looked(Mutex<Vec<Spots>>);
+
+impl Witness for Looked {
+    fn key(&self, _key: &[u8]) {}
+
+    fn keys(&self, _start: Bound<&[u8]>, _end: Bound<&[u8]>) {}
+
+    fn spots(&self, spots: Spots) {
+        self.0.lock().unwrap().push(spots);
+    }
+
+    fn expires(&self, _deadline: Deadline) {}
+}
+
+#[test]
+fn a_witness_is_told_what_of_the_graph_a_look_looks_at() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let _linked = side.call(linking(a, b));
+    let looked = Looked::default();
+    let mut look = { Reading::from(&side.state).witnessed(Some(&looked)) }.look(Version::new(3));
+    let of = |read: &GraphRead| Spot::read_by(read).unwrap();
+    let _found = look.read(&leaving(a)).unwrap();
+    let _found = look.read_each(&[leaving(b), leaving(a)]).unwrap();
+    let told = looked.0.lock().unwrap().split_off(0);
+    assert_eq!(told, [of(&leaving(a)), of(&leaving(b)), of(&leaving(a))]);
+    assert_eq!(look.list(None), Ok(Some(vec![a, b])));
+    assert!(!looked.0.lock().unwrap().is_empty(), "a list");
 }
 
 /// A call that only reads as of a version sees the graph of it, if the

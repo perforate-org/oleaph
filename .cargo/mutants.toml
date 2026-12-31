@@ -34,7 +34,7 @@ exclude_re = [
     # Wasm component has: natively they are unreachable stubs. The guest
     # of oleaph-wasm's tests runs them, built ahead into tests/guest.wasm,
     # so a mutant of their source never reaches it.
-    "procedures/guest/src/call.rs.*(Query|Update|ForCaller)<'_>::",
+    "procedures/guest/src/call.rs.*(Query|Update|Cached|ForCaller)<'_>::",
     # That what it says goes to the node, its tests see the same way.
     "procedures/guest/src/call/logger.* install( |$)",
     # So too for its reads and changes of the graph.
