@@ -18,9 +18,9 @@ A member takes in blocks only while a quorum of its committee says that it is st
 ([`tenure`](../tenure/README.md)). A member that ended the epoch and waits for others to do so says
 yes too. Otherwise the others could not get the last blocks they need to end it.
 
-A split leaves a new shard, which can hold a lot. A member starts to serve it right away and writes it
-to disk in the meantime. Until that is done, the member keeps no state of after the split on disk. If it
-stops, it starts again from before the split and makes the new shard once more.
+A split leaves a new shard, which can hold a lot. A member starts to serve it right away and writes
+it to disk in the meantime. Until that is done, the member keeps no state of after the split on
+disk. If it stops, it starts again from before the split and makes the new shard once more.
 
 The code is `dag::Member`, `Depot` and `Transfer` in `crates/replication/bft`. The model is
 [`settle.qnt`](settle.qnt).
@@ -43,4 +43,5 @@ The code is `dag::Member`, `Depot` and `Transfer` in `crates/replication/bft`. T
   signed for the new shard's first state.
 
 Four seats, three epochs and six heights. In `n4c1` one member lies. In `n4c0` nobody of the old
-committee sits in the next one. In `n4s1` a height splits the shard. Runs are not replayed against the code.
+committee sits in the next one. In `n4s1` a height splits the shard. Runs are not replayed against
+the code.
