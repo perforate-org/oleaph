@@ -17,6 +17,7 @@
 //! [`Partitions::numbers`]: crate::Partitions::numbers
 
 pub(crate) mod answer;
+pub(crate) mod gathered;
 pub(crate) mod past;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,8 +32,8 @@ use crate::change::own::What;
 use crate::found::{Finding, Found, TooMany};
 use crate::id::{Ends, GlobalVertexId, Vgp};
 use crate::intent::{Carried, EdgeIntent, Pick};
+use crate::partitions::apart::gathered::Gathered;
 use crate::partitions::apart::past::{Done, undone};
-use crate::partitions::gathered::Gathered;
 use crate::partitions::removal::Side;
 use crate::partitions::tract::contents::kept_as;
 use crate::partitions::{Applied, GHOST, Labeled, Removed};
@@ -537,8 +538,8 @@ mod tests {
     use crate::found::{Finding, Found};
     use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
     use crate::partitions::apart::answer::Answer;
+    use crate::partitions::apart::gathered::Gathered;
     use crate::partitions::draft::Draft;
-    use crate::partitions::gathered::Gathered;
     use crate::partitions::{Applied, Partitions, Removed};
     use crate::read::{GraphRead, Neighbors, Roster};
     use crate::refusal::{Failure, Refusal};

@@ -77,6 +77,8 @@ use crate::shown::overview::{Desk, Doors, Protocol, View};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::secret::SecretFile;
 use oleaph_join::{Anchors, ClusterUrl, HostPort};
+use oleaph_release as release;
+use oleaph_vault::Directory;
 use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
@@ -178,6 +180,9 @@ pub enum NodeError {
     /// A BFT shard could not be taken back to a moment.
     #[error(transparent)]
     Unwound(#[from] charter::rewind::Unwound),
+    /// The node's directory is another release's.
+    #[error("{0}: start on another directory, or with that release")]
+    Release(#[from] release::Foreign),
     /// The archive could not be read.
     #[error(transparent)]
     Archive(#[from] oleaph_raft::Broken),
@@ -334,7 +339,7 @@ fn url_of(me: &Peer) -> ClusterUrl {
     let host = match addr.ip() {
         IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
         IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
-        ip => ip,
+        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
     };
     let at = SocketAddr::new(host, addr.port());
     ClusterUrl::of_node(Principal::of(me.key()), at.into())
@@ -559,6 +564,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
+    claim(settings.dir())?;
     let (secret, _) = SecretFile::of_node(settings.dir()).load_or_create()?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
@@ -864,6 +870,17 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// Has the directory `dir` be this release's, before the node keeps anything
+/// there but the keys that `oleaph key` and `oleaph vote` made.
+fn claim(dir: &Path) -> Result<(), NodeError> {
+    let files = Directory::new(dir.to_owned());
+    let holds = || {
+        let planted = Backup::is_planted(dir).map_err(io::Error::other)?;
+        Ok(planted || dir.join(REPLICAS).exists())
+    };
+    Ok(release::claim(&files, holds)?)
 }
 
 /// What is noted of a node that starts, listens at `addr` and was given `args`:
@@ -1713,7 +1730,7 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
     let (lost, from) = match settings.start() {
         Start::Restore(from) => (restore::backup(from, dir, node, me).await?, "backup"),
         Start::Rewind(from, at) => {
-            let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
+            let lost = restore::rewound(&from.read()?, *at, dir, node, me).await?;
             (lost, "archive")
         }
         Start::Wait | Start::Found => return Ok(Vec::new()),

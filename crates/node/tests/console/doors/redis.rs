@@ -4,7 +4,7 @@
 use std::io::Write as _;
 use std::time::Duration;
 
-use super::{ANSWER_TIMEOUT, Console, ask_for, key_of};
+use super::{ANSWER_TIMEOUT, Console, ask_for, key_of, own_addr};
 
 /// Sends `asked` to the Redis server at `addr`, and checks that it answers
 /// `expected`.
@@ -171,15 +171,6 @@ fn a_node_serves_redis_clients_as_a_node_of_a_redis_cluster() {
     assert!(console.quit().is_empty(), "nothing more");
 }
 
-/// A port no one listens on over UDP, for a node's QUIC endpoint.
-pub(super) fn free_port() -> u16 {
-    std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 /// Where the node `console` started serves Redis clients.
 fn serving(console: &Console) -> String {
     let serving = console.read(1);
@@ -212,7 +203,7 @@ pub(super) fn cluster<const N: usize>(
 ) -> [Console; N] {
     let mut ids = 1_u64..;
     let nodes = dirs.each_ref().map(|dir| {
-        let listen = format!("127.0.0.1:{}", free_port());
+        let listen = own_addr();
         (ids.next().unwrap(), listen, key_of(dir.path()), dir)
     });
     let start = |(id, listen, _, dir): &(u64, String, String, &tempfile::TempDir)| {

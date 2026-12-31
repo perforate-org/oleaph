@@ -36,6 +36,8 @@ mod ledger;
 mod nodes;
 #[path = "console/objects.rs"]
 mod objects;
+#[path = "console/doors/ports.rs"]
+mod ports;
 #[path = "console/doors/postgres.rs"]
 mod postgres;
 #[path = "console/quorum.rs"]
@@ -48,6 +50,7 @@ mod search;
 mod tenants;
 
 use ledger::{hand_ledger_over, renew_ledger, split_ledger};
+use ports::own_addr;
 use redis::talk;
 
 const OLEAPH: &str = env!("CARGO_BIN_EXE_oleaph");
@@ -815,6 +818,40 @@ fn ask_for(console: &mut Console, line: &str, lines: usize, expected: &str) -> S
     answer
 }
 
+//= docs/install.md#which-versions-go-together
+//# A node refuses a directory, a backup or an archive that another version
+//# wrote, unless the two go together in this way.
+#[test]
+fn a_node_refuses_the_data_of_another_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let mut console = Console::start(&start, dir.path());
+    drop(ask_for(&mut console, "put apple red", 1, "ok at"));
+    assert!(console.quit().is_empty(), "nothing more");
+    let refused = || {
+        let mut node = Command::new(OLEAPH);
+        let output = node.arg("run").args(start).arg("--dir").arg(dir.path());
+        let output = output.stdin(Stdio::null()).output().unwrap();
+        assert!(!output.status.success(), "it does not start");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let release = dir.path().join("release");
+    let own = release.join(env!("CARGO_PKG_VERSION"));
+    std::fs::rename(&own, release.join("7.7.0-alpha.1")).unwrap();
+    let of_another = refused();
+    let named = of_another.contains("is of Oleaph 7.7.0-alpha.1");
+    assert!(named, "{of_another}");
+    std::fs::remove_dir_all(&release).unwrap();
+    let of_none = refused();
+    let unnamed = of_none.contains("does not say which release");
+    assert!(unnamed, "{of_none}");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(&own, "").unwrap();
+    let mut again = Console::start(&start, dir.path());
+    assert_eq!(ask_for(&mut again, "get apple", 1, "red"), "red");
+    assert!(again.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_backup_restores_as_a_new_cluster() {
     let (old, new, backups) = (
@@ -1457,11 +1494,7 @@ fn the_registry_records_the_shards_its_committee_vouches_for() {
     let transport = key_of(dir.path());
     // Where the node listens, as the charters say, so that a client
     // that starts from the registry's charter reaches it.
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let vote = vote_key_of(dir.path(), 40);
     let member = alone(dir.path(), 40, &listen);
     let seat = alone(dir.path(), 90, &listen);
@@ -1599,11 +1632,7 @@ fn a_client_finds_a_bft_space_by_name_in_the_registry() {
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charters say: a client that starts
     // from the registry's charter reaches it there.
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let member = alone(dir.path(), 40, &listen);
     let seat = alone(dir.path(), 90, &listen);
     let (registry, ledger) = (dir.path().join("registry"), dir.path().join("ledger"));
@@ -1702,9 +1731,7 @@ fn enter(console: &mut Console, file: &str, charter: &str) {
 /// a shard alone, under a charter of the lines given. Each knows of the
 /// other's by its charter, and lets that node in as a client.
 fn apart(one: (&Path, u64, &str), two: (&Path, u64, &str)) -> [Console; 2] {
-    // Held until both are known, so that they are not the same.
-    let sockets = [(); 2].map(|()| std::net::UdpSocket::bind("127.0.0.1:0").unwrap());
-    let [first, second] = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+    let [first, second] = [(); 2].map(|()| own_addr());
     let charter = |(dir, shard, lines): (&Path, u64, &str), listen: &str, id| {
         let member = member_line(dir, shard, listen, (id, "alice"));
         let file = dir.join("charter");
@@ -1741,11 +1768,7 @@ fn a_charter_makes_a_bft_space_clients_are_routed_to() {
     let client_key = key_of(client_dir.path());
     // Where the node listens, as the charter says: no client asks a region
     // meta where a member does.
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let charter = dir.path().join("charter");
     std::fs::write(
         &charter,

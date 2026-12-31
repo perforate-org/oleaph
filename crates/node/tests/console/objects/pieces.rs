@@ -1,11 +1,10 @@
 //! Large objects that lie in pieces, one with each node that offers room.
 
 use std::collections::BTreeSet;
-use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 
 use super::{SECRET, answering, keeping, s3, seated};
-use crate::{Console, ask_for, http_get, key_of, member_line, metrics_at};
+use crate::{Console, ask_for, http_get, key_of, member_line, metrics_at, own_addr};
 
 /// The files under `dir`.
 fn files(dir: &Path) -> Vec<PathBuf> {
@@ -36,12 +35,6 @@ fn spread(dirs: &[PathBuf]) -> Option<Vec<usize>> {
     (pieces.len() == dirs.len()).then(|| found.iter().map(Vec::len).collect())
 }
 
-/// Where a node may listen.
-fn free() -> String {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    socket.local_addr().unwrap().to_string()
-}
-
 //= docs/storage.md#where-chunks-are-stored-in-a-cft-space
 //# The leader picks a code by the number of such nodes
 #[test]
@@ -50,13 +43,13 @@ fn a_large_object_outlives_two_of_the_six_nodes_that_keep_its_pieces() {
     let node = |id: usize| -> PathBuf { root.path().join(format!("n{id}")) };
     std::fs::create_dir_all(node(1)).unwrap();
     let first_dir = node(1).join("node");
-    let listen = free();
+    let listen = own_addr();
     let peer = format!("1={listen},{}", key_of(&first_dir));
     let archive = root.path().join("archive");
     let offer = ["--room", "1", "--listen", &listen];
     let archived = ["--archive", archive.to_str().unwrap()];
     let (mut first, mut addr) = keeping(&node(1), &[&offer[..], &archived].concat());
-    let addrs: Vec<String> = (2..=6).map(|_| free()).collect();
+    let addrs: Vec<String> = (2..=6).map(|_| own_addr()).collect();
     let other = |id: usize| {
         let (own, at) = (id.to_string(), addrs[id - 2].as_str());
         let args = ["--id", &own, "--listen", at, "--peer", &peer, "--room", "1"];
@@ -151,7 +144,7 @@ fn parts(dir: &Path) -> Vec<String> {
 fn the_members_of_a_committee_keep_a_piece_each_of_a_large_object() {
     let root = tempfile::tempdir().unwrap();
     let node = |id: usize| -> PathBuf { root.path().join(format!("n{id}")) };
-    let addrs: Vec<String> = (1..=4).map(|_| free()).collect();
+    let addrs: Vec<String> = (1..=4).map(|_| own_addr()).collect();
     let mut lines = "shard 40\nspace 7 ledger\n".to_owned();
     for ((id, at), operator) in (1..).zip(&addrs).zip(["alice", "bob", "carol", "dave"]) {
         let dir = node(id);
