@@ -719,6 +719,16 @@ fn a_leader_names_no_witnesses_while_its_members_change_or_before_an_entry_of_it
         None,
         "changing"
     );
+    let before = cluster.replicas[&node(1)].core.commit();
+    for _ in 0..4 {
+        deliver(&mut cluster);
+        for id in 1..=3 {
+            cluster.sync(node(id));
+        }
+    }
+    let core = &cluster.replicas[&node(1)].core;
+    assert!(core.commit() > before, "the old voters and the new hold it");
+    assert_eq!(core.witnesses(), None, "yet to leave the old behind");
     n2_takes_over(&mut cluster);
     assert_eq!(cluster.replicas[&node(2)].core.witnesses(), None, "too new");
 }
