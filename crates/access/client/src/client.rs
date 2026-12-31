@@ -51,7 +51,9 @@ use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
 use crate::shards::{Ended, Shards, Witnesses};
 #[cfg(feature = "bft")]
-use crate::signed::{STATUS_PAUSE, Signer, moment};
+use crate::signed::easing::{Easing, SHORT};
+#[cfg(feature = "bft")]
+use crate::signed::{Signer, moment};
 #[cfg(feature = "bft")]
 use crate::terms::claim;
 #[cfg(feature = "bft")]
@@ -94,9 +96,10 @@ const ROUTE_TRIES: usize = 30;
 const ROUTE_BACKOFF: Duration = Duration::from_millis(50);
 
 /// How many times a client asks a committee whether it sits still before
-/// it gives up on a call, [`STATUS_PAUSE`] apart.
+/// it gives up on a call, after the pauses of an [`Easing`]: for some two
+/// and a half seconds.
 #[cfg(feature = "bft")]
-const CHECK_TRIES: usize = 10;
+const CHECK_TRIES: u8 = SHORT.saturating_add(9);
 
 /// A client of a cluster, reached through `R` on the runtime `T`.
 #[derive(Debug)]
@@ -909,11 +912,12 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(anchor) = self.anchor(shard)?.checked(moment(self.time.now())) {
             return Some(anchor);
         }
+        let mut easing = Easing::default();
         for _ in 0..CHECK_TRIES {
             if let Some(anchor) = self.follow(shard).await {
                 return Some(anchor);
             }
-            self.time.pause(STATUS_PAUSE).await;
+            self.time.pause(easing.next()).await;
         }
         None
     }

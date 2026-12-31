@@ -29,6 +29,7 @@ use oleaph_storage::{Abort, Digest, Unreadable, Version};
 use super::{Missed, Time};
 use crate::remote::{Call, Reply, Request, Takes};
 use crate::signed::STATUS_PAUSE;
+use crate::signed::easing::{Easing, SHORT};
 
 /// The replies of a committee's members to one call, until enough agree.
 #[derive(Debug)]
@@ -263,8 +264,7 @@ impl Canvass {
         self.lost.again()
     }
 
-    /// A member that was behind, to ask again a [`STATUS_PAUSE`] after the
-    /// last: with another down the rest are just as many as must agree, and
+    /// A member that was behind, to ask again after a pause: with another down the rest are just as many as must agree, and
     /// each of them falls behind for a moment at times. Where no member tells
     /// of the state, the committee may keep the shard no more, and none is
     /// waited for.
@@ -333,9 +333,9 @@ impl Canvass {
 /// member that runs it answers in time, and one that lies may never.
 const LULLS: u8 = 12;
 
-/// How many times members that are behind are asked again, one
-/// [`STATUS_PAUSE`] after another: for some three seconds.
-const CATCHES_UP: u8 = 12;
+/// How many times members that are behind are asked again, after the
+/// pauses of an [`Easing`]: for some three seconds.
+const CATCHES_UP: u8 = SHORT.saturating_add(11);
 
 /// Makes `call` on the members of `committee`, a Byzantine fault
 /// tolerant shard's: the reply enough of them give alike, or `None`
@@ -357,6 +357,7 @@ pub(super) async fn agree(
     let wanted = canvass.wants(&call);
     let takes = call.takes();
     let mut lulls = 0..LULLS;
+    let mut easing = Easing::default();
     let request = Request::Shard(shard, call);
     let mut members = through.in_turn(committee, shard);
     let rest = members.split_off(wanted.min(members.len()));
@@ -407,7 +408,7 @@ pub(super) async fn agree(
         {
             // What was silent took a pause already.
             if !silent {
-                time.pause(STATUS_PAUSE).await;
+                time.pause(easing.next()).await;
             }
             canvass.ask(member.0);
             asked.push(ask(member));
