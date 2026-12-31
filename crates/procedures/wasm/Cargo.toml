@@ -16,6 +16,7 @@ futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
+indexmap.workspace = true
 lara-graph.workspace = true
 oleaph-client.workspace = true
 oleaph-codec.workspace = true

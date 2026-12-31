@@ -5,7 +5,7 @@ use wasm_encoder::{
     RawSection,
 };
 use wasmparser::{
-    BinaryReader, DataKind, ExternalKind, FuncType, Operator, Parser, Payload, TypeRef,
+    BinaryReader, DataKind, ExternalKind, FuncType, Operator, Parser, Payload, TypeRef, ValType,
 };
 
 use super::super::depth;
@@ -106,26 +106,61 @@ impl<'a> Main<'a> {
         shared(self.memory)
     }
 
-    pub(super) fn types(&self) -> &[FuncType] {
-        &self.types
+    /// How many functions it takes from the host, if it takes nothing else and
+    /// none of its types names another, by a number that would not hold in a
+    /// module of other types.
+    pub(super) fn hosts(&self) -> Option<u32> {
+        let functions = |import: &wasmparser::Import<'_>| matches!(import.ty, TypeRef::Func(_));
+        let plain = |ty: &FuncType| {
+            let mut types = ty.params().iter().chain(ty.results());
+            types.all(|of| !matches!(of, ValType::Ref(to) if to.type_index().is_some()))
+        };
+        let only = self.imports.iter().all(functions) && self.types.iter().all(plain);
+        only.then(|| u32::try_from(self.imports.len()).ok())?
     }
 
-    /// What it imports.
-    pub(super) fn imported(&self) -> &[wasmparser::Import<'a>] {
-        &self.imports
+    /// The function `number` of the host: the module and the name that it is
+    /// imported by.
+    pub(super) fn host(&self, number: u32) -> Option<(&'a str, &'a str)> {
+        let import = self.imports.get(usize::try_from(number).ok()?)?;
+        Some((import.module, import.name))
     }
 
-    /// The type of each function that it defines.
-    pub(super) fn functions(&self) -> &[u32] {
-        &self.functions
+    /// The type of `function`.
+    pub(super) fn type_of(&self, function: u32) -> Option<u32> {
+        let EntityType::Function(ty) = self.exported(ExternalKind::Func, function)? else {
+            return None;
+        };
+        Some(ty)
     }
 
-    pub(super) fn globals(&self) -> &[wasmparser::GlobalType] {
-        &self.globals
+    /// The type of a function that takes and returns nothing.
+    pub(super) fn nothing(&self) -> Option<u32> {
+        let nothing = |ty: &FuncType| ty.params().is_empty() && ty.results().is_empty();
+        u32::try_from(self.types.iter().position(nothing)?).ok()
     }
 
-    pub(super) fn exports(&self) -> &[wasmparser::Export<'a>] {
-        &self.exports
+    /// What a function of the type `ty` takes and returns.
+    pub(super) fn signature(&self, ty: u32) -> Option<Signature> {
+        signature(self.types.get(usize::try_from(ty).ok()?)?)
+    }
+
+    /// The type of a module that has its types.
+    pub(super) fn typed(&self) -> Option<ModuleType> {
+        let mut typed = ModuleType::new();
+        for function in &self.types {
+            let (params, results) = signature(function)?;
+            typed.ty().function(params, results);
+        }
+        Some(typed)
+    }
+
+    /// The functions that it exports.
+    pub(super) fn shown(&self) -> impl Iterator<Item = u32> {
+        self.exports
+            .iter()
+            .filter(|export| export.kind == ExternalKind::Func)
+            .map(|export| export.index)
     }
 
     /// Its section `id`, to be read.
@@ -174,23 +209,7 @@ impl<'a> Main<'a> {
 
     /// The code's type, as the component imports it.
     pub(super) fn ty(&self) -> Option<ModuleType> {
-        let mut ty = ModuleType::new();
-        for function in &self.types {
-            ty.ty().function(
-                function
-                    .params()
-                    .iter()
-                    .copied()
-                    .map(val_type)
-                    .collect::<Option<Vec<_>>>()?,
-                function
-                    .results()
-                    .iter()
-                    .copied()
-                    .map(val_type)
-                    .collect::<Option<Vec<_>>>()?,
-            );
-        }
+        let mut ty = self.typed()?;
         for import in &self.imports {
             let _imported = ty.import(import.module, import.name, entity(import.ty)?);
         }
@@ -374,8 +393,15 @@ fn entity(ty: TypeRef) -> Option<EntityType> {
     })
 }
 
-pub(super) fn val_type(ty: wasmparser::ValType) -> Option<wasm_encoder::ValType> {
-    wasm_encoder::ValType::try_from(ty).ok()
+/// What a function takes and returns.
+type Signature = (Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>);
+
+fn signature(ty: &FuncType) -> Option<Signature> {
+    let of = |types: &[ValType]| {
+        let encoded = types.iter().copied().map(wasm_encoder::ValType::try_from);
+        encoded.collect::<Result<_, _>>().ok()
+    };
+    Some((of(ty.params())?, of(ty.results())?))
 }
 
 fn table(ty: wasmparser::TableType) -> Option<wasm_encoder::TableType> {

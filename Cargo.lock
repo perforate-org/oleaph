@@ -4565,6 +4565,7 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
+ "indexmap",
  "lara-graph",
  "oleaph-client",
  "oleaph-codec",

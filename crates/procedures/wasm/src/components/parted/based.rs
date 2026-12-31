@@ -16,21 +16,21 @@
 //! has the same base, and this one runs as it would have all the same.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
 
+use indexmap::IndexSet;
 use wasm_encoder::reencode::{self, Reencode, RoundtripReencoder};
 use wasm_encoder::{
     CodeSection, ConstExpr, ElementSection, Elements, EntityType, ExportKind, ExportSection,
     Function, FunctionSection, GlobalSection, ImportSection, Instruction, Module, ModuleType,
-    StartSection, TableSection, TableType, TypeSection,
+    StartSection, TableSection, TableType, TypeSection, ValType,
 };
 use wasmparser::{
-    CodeSectionReader, ElementItems, ElementKind, ElementSectionReader, FuncType, FunctionBody,
-    GlobalSectionReader, Operator, RefType, TableInit, TableSectionReader, TypeRef, ValType,
+    CodeSectionReader, ElementItems, ElementKind, ElementSectionReader, ExportSectionReader,
+    FunctionBody, GlobalSectionReader, Operator, RefType, TableInit, TableSectionReader,
 };
 
 use super::super::depth;
-use super::main::{Main, core, global, val_type};
+use super::main::{Main, core};
 use super::{IMAGE, MEMORY};
 use crate::limits::TABLE_ROOM;
 
@@ -58,14 +58,12 @@ impl Based {
     /// so.
     pub(super) fn of(main: &Main<'_>, shared: u32) -> Option<Self> {
         let parting = Parting::read(main, shared)?;
-        let mut base = Base::new(&parting)?;
+        let mut base = Base::new(&parting);
         let code = base.code()?;
-        let mut app = App::new(&parting)?;
-        let own = app.module(&base.away)?;
         Some(Self {
-            ty: base.ty(&app.used)?,
+            ty: base.ty()?,
             base: base.module(&code)?,
-            app: own,
+            app: App(&parting).module()?,
         })
     }
 
@@ -85,13 +83,22 @@ struct Parting<'m, 'a> {
     /// Its own functions: those of the base, and the app's.
     base: Vec<FunctionBody<'a>>,
     app: Vec<FunctionBody<'a>>,
-    /// What each global begins with.
-    begins: Vec<Operator<'a>>,
+    /// Its globals: the type of each, and what it begins with.
+    globals: Vec<(wasm_encoder::GlobalType, Operator<'a>)>,
     /// Where its functions are in the table: from which slot on, those of the
     /// base and then others.
     slot: u32,
     based: Vec<u32>,
     others: Vec<u32>,
+    /// The host's functions that those of the base call, each once, in the order
+    /// in which they first do.
+    asked: IndexSet<u32>,
+    /// The app's functions that those of the base call, in that order too: each is
+    /// in the slot of the table that is as far past the first.
+    away: IndexSet<u32>,
+    /// The base's functions that the app uses, by their numbers in the base, in
+    /// order.
+    used: IndexSet<u32>,
 }
 
 impl<'m, 'a> Parting<'m, 'a> {
@@ -111,11 +118,8 @@ impl<'m, 'a> Parting<'m, 'a> {
                     | core::CODE
             )
         };
-        let functions = |import: &wasmparser::Import<'_>| matches!(import.ty, TypeRef::Func(_));
-        let parts = main.ids().all(known)
-            && main.imported().iter().all(functions)
-            && main.types().iter().all(is_plain);
-        if !parts || !has_one_table(main)? {
+        let hosts = main.hosts()?;
+        if !main.ids().all(known) || !has_one_table(main)? {
             return None;
         }
         let mut base = Vec::new();
@@ -132,7 +136,6 @@ impl<'m, 'a> Parting<'m, 'a> {
             return None;
         }
         let app = base.split_off(split);
-        let hosts = u32::try_from(main.imported().len()).ok()?;
         let (slot, mut based) = elements(main)?;
         let of_base = |function: &u32| function.checked_sub(hosts).is_some_and(|own| own < shared);
         let run = based
@@ -140,17 +143,48 @@ impl<'m, 'a> Parting<'m, 'a> {
             .take_while(|function| of_base(function))
             .count();
         let others = based.split_off(run);
-        Some(Self {
+        let mut parting = Self {
             main,
             hosts,
             shared,
             base,
             app,
-            begins: begins(main)?,
+            globals: globals(main)?,
             slot,
             based,
             others,
-        })
+            asked: IndexSet::new(),
+            away: IndexSet::new(),
+            used: IndexSet::new(),
+        };
+        parting.cross()?;
+        Some(parting)
+    }
+
+    /// Finds what of each other the base and the app use, and what of the host the
+    /// base does.
+    fn cross(&mut self) -> Option<()> {
+        for body in &self.base {
+            for function in called(body)? {
+                let _new = match self.whose(function) {
+                    Whose::Host => self.asked.insert(function),
+                    Whose::App(_) => self.away.insert(function),
+                    Whose::Base(_) => false,
+                };
+            }
+        }
+        let mut by_app = self.others.clone();
+        by_app.extend(self.main.shown());
+        for body in &self.app {
+            by_app.extend(called(body)?);
+        }
+        let of_base = |function| match self.whose(function) {
+            Whose::Base(own) => Some(own),
+            Whose::Host | Whose::App(_) => None,
+        };
+        self.used = by_app.into_iter().filter_map(of_base).collect();
+        self.used.sort_unstable();
+        Some(())
     }
 
     /// The slot after those of the base's functions.
@@ -158,16 +192,24 @@ impl<'m, 'a> Parting<'m, 'a> {
         self.slot.checked_add(u32::try_from(self.based.len()).ok()?)
     }
 
-    /// The type of `function`.
-    fn ty(&self, function: u32) -> Option<u32> {
-        if let Some(own) = function.checked_sub(self.hosts) {
-            return get(self.main.functions(), own);
+    /// The type of the `own`th function of the base.
+    fn type_of_base(&self, own: u32) -> Option<u32> {
+        self.main.type_of(self.hosts.checked_add(own)?)
+    }
+
+    /// What the app takes from the base: the functions that it uses, the table and
+    /// the globals.
+    fn handed(&self) -> Option<Vec<(String, EntityType)>> {
+        let mut handed = Vec::with_capacity(self.used.len());
+        for &own in &self.used {
+            let ty = self.type_of_base(own)?;
+            handed.push((function_name(own), EntityType::Function(ty)));
         }
-        let import = get(self.main.imported(), function)?;
-        let TypeRef::Func(ty) = import.ty else {
-            return None;
-        };
-        Some(ty)
+        handed.push((TABLE.to_owned(), EntityType::Table(table())));
+        for (number, (ty, _)) in (0..).zip(&self.globals) {
+            handed.push((global_name(number), EntityType::Global(*ty)));
+        }
+        Some(handed)
     }
 
     /// Whose `function` is.
@@ -187,46 +229,35 @@ enum Whose {
     App(u32),
 }
 
-/// What is numbered in the order in which it is first used.
-#[derive(Default)]
-struct Numbered {
-    was: Vec<u32>,
-    is: HashMap<u32, u32>,
+/// The number of `one` among `all`, which come in the order of their numbers.
+fn number(all: &IndexSet<u32>, one: u32) -> u32 {
+    // Everything that is asked for was found by `cross`.
+    let found = all.get_index_of(&one).map(u32::try_from);
+    found.and_then(Result::ok).unwrap_or(u32::MAX)
 }
 
-impl Numbered {
-    /// The number of what was `was`.
-    fn of(&mut self, was: u32) -> u32 {
-        // As many as a module can have.
-        let next = u32::try_from(self.was.len()).unwrap_or(u32::MAX);
-        let is = *self.is.entry(was).or_insert(next);
-        if is == next {
-            self.was.push(was);
-        }
-        is
-    }
+/// How many `all` are: as many as a module can have.
+fn count(all: &IndexSet<u32>) -> u32 {
+    u32::try_from(all.len()).unwrap_or(u32::MAX)
 }
 
 /// The base being written.
 struct Base<'p, 'm, 'a> {
     parting: &'p Parting<'m, 'a>,
-    types: Numbered,
-    /// The host's functions that it calls.
-    hosts: Numbered,
-    /// The app's functions that it calls, by the slot that each is in.
-    away: Numbered,
+    /// The types that it uses, in the order in which it first does.
+    types: IndexSet<u32>,
 }
 
 impl Reencode for Base<'_, '_, '_> {
     type Error = std::convert::Infallible;
 
     fn type_index(&mut self, ty: u32) -> Result<u32, reencode::Error<Self::Error>> {
-        Ok(self.types.of(ty))
+        Ok(self.typed(ty))
     }
 
     fn function_index(&mut self, func: u32) -> Result<u32, reencode::Error<Self::Error>> {
         Ok(match self.parting.whose(func) {
-            Whose::Host => self.hosts.of(func),
+            Whose::Host => number(&self.parting.asked, func),
             // One of the app's is called by its slot, never by its number.
             Whose::Base(own) | Whose::App(own) => self.own(own),
         })
@@ -234,29 +265,22 @@ impl Reencode for Base<'_, '_, '_> {
 }
 
 impl<'p, 'm, 'a> Base<'p, 'm, 'a> {
-    /// That of `parting`, the host's functions that it calls numbered: they come
-    /// ahead of its own.
-    fn new(parting: &'p Parting<'m, 'a>) -> Option<Self> {
-        let mut base = Self {
+    fn new(parting: &'p Parting<'m, 'a>) -> Self {
+        Self {
             parting,
-            types: Numbered::default(),
-            hosts: Numbered::default(),
-            away: Numbered::default(),
-        };
-        for body in &parting.base {
-            let mut called = called(body)?;
-            called.retain(|function| matches!(parting.whose(*function), Whose::Host));
-            for function in called {
-                let _number = base.hosts.of(function);
-            }
+            types: IndexSet::new(),
         }
-        Some(base)
     }
 
-    /// The number of the `own`th of its own functions.
+    /// Its number of the type that was `ty`.
+    fn typed(&mut self, ty: u32) -> u32 {
+        let _new = self.types.insert(ty);
+        number(&self.types, ty)
+    }
+
+    /// The number of the `own`th of its own functions: the host's come first.
     fn own(&self, own: u32) -> u32 {
-        let hosts = u32::try_from(self.hosts.was.len()).unwrap_or(u32::MAX);
-        hosts.saturating_add(own)
+        count(&self.parting.asked).saturating_add(own)
     }
 
     /// Its functions.
@@ -281,9 +305,9 @@ impl<'p, 'm, 'a> Base<'p, 'm, 'a> {
             let _same = function.instruction(&self.instruction(operator).ok()?);
             return Some(());
         };
-        let slot = self.away.of(away).checked_add(FIRST_SLOT)?;
+        let slot = number(&self.parting.away, away).checked_add(FIRST_SLOT)?;
         let _pushed = function.instruction(&Instruction::I32Const(i32::try_from(slot).ok()?));
-        let type_index = self.types.of(self.parting.ty(away)?);
+        let type_index = self.typed(self.parting.main.type_of(away)?);
         let _called = function.instruction(&if matches!(operator, Operator::ReturnCall { .. }) {
             Instruction::ReturnCallIndirect {
                 type_index,
@@ -305,12 +329,12 @@ impl<'p, 'm, 'a> Base<'p, 'm, 'a> {
         let mut exports = ExportSection::new();
         let _table = exports.export(TABLE, ExportKind::Table, 0);
         let mut globals = GlobalSection::new();
-        for (number, ty) in (0..).zip(parting.main.globals()) {
-            let _zeroed = globals.global(global(*ty)?, &zero(ty.content_type)?);
+        for (number, (ty, _)) in (0..).zip(&parting.globals) {
+            let _zeroed = globals.global(*ty, &zero(ty.val_type)?);
             let _settable = exports.export(&global_name(number), ExportKind::Global, number);
         }
         for own in 0..parting.shared {
-            let _defined = functions.function(self.types.of(get(parting.main.functions(), own)?));
+            let _defined = functions.function(self.typed(parting.type_of_base(own)?));
             let _exported = exports.export(&function_name(own), ExportKind::Func, self.own(own));
         }
         let imports = self.imports()?;
@@ -325,8 +349,8 @@ impl<'p, 'm, 'a> Base<'p, 'm, 'a> {
             Elements::Functions(Cow::Owned(slotted.collect::<Option<Vec<_>>>()?)),
         );
         let mut types = TypeSection::new();
-        for ty in &self.types.was {
-            let (params, results) = signature(&get(parting.main.types(), *ty)?)?;
+        for ty in &self.types {
+            let (params, results) = parting.main.signature(*ty)?;
             types.ty().function(params, results);
         }
         let mut module = Module::new();
@@ -344,133 +368,74 @@ impl<'p, 'm, 'a> Base<'p, 'm, 'a> {
 
     /// What it imports: the host's functions, and the memory.
     fn imports(&mut self) -> Option<ImportSection> {
+        let parting = self.parting;
+        let main = parting.main;
         let mut imports = ImportSection::new();
-        for function in self.hosts.was.clone() {
-            let import = get(self.parting.main.imported(), function)?;
-            let ty = self.types.of(self.parting.ty(function)?);
-            let _imported = imports.import(import.module, import.name, EntityType::Function(ty));
+        for function in &parting.asked {
+            let (module, name) = main.host(*function)?;
+            let ty = EntityType::Function(self.typed(main.type_of(*function)?));
+            let _imported = imports.import(module, name, ty);
         }
-        let memory = self.parting.main.shared_memory();
-        let _imported = imports.import(IMAGE, MEMORY, memory);
+        let _imported = imports.import(IMAGE, MEMORY, main.shared_memory());
         Some(imports)
     }
 
-    /// Its type, as the component imports it: of its functions, those `used`.
-    fn ty(&self, used: &BTreeMap<u32, u32>) -> Option<ModuleType> {
+    /// Its type, as the component imports it: of its functions, those that the app
+    /// uses.
+    fn ty(&self) -> Option<ModuleType> {
         let main = self.parting.main;
-        let mut ty = ModuleType::new();
-        for function in main.types() {
-            let (params, results) = signature(function)?;
-            ty.ty().function(params, results);
+        let mut ty = main.typed()?;
+        for function in &self.parting.asked {
+            let (module, name) = main.host(*function)?;
+            let of = EntityType::Function(main.type_of(*function)?);
+            let _imported = ty.import(module, name, of);
         }
-        for &function in &self.hosts.was {
-            let import = get(main.imported(), function)?;
-            let of = EntityType::Function(self.parting.ty(function)?);
-            let _imported = ty.import(import.module, import.name, of);
-        }
-        let memory = main.shared_memory();
-        let _imported = ty.import(IMAGE, MEMORY, EntityType::Memory(memory));
-        for (name, of) in exported(self.parting, used)? {
+        let _imported = ty.import(IMAGE, MEMORY, EntityType::Memory(main.shared_memory()));
+        for (name, of) in self.parting.handed()? {
             let _exported = ty.export(&name, of);
         }
         Some(ty)
     }
 }
 
-/// What the app takes from the base: the functions `used`, the table and the
-/// globals.
-fn exported(
-    parting: &Parting<'_, '_>,
-    used: &BTreeMap<u32, u32>,
-) -> Option<Vec<(String, EntityType)>> {
-    let mut exported = Vec::with_capacity(used.len());
-    for &own in used.keys() {
-        let ty = get(parting.main.functions(), own)?;
-        exported.push((function_name(own), EntityType::Function(ty)));
-    }
-    exported.push((TABLE.to_owned(), EntityType::Table(table())));
-    for (number, ty) in (0..).zip(parting.main.globals()) {
-        exported.push((global_name(number), EntityType::Global(global(*ty)?)));
-    }
-    Some(exported)
-}
-
 /// The app being written.
-struct App<'p, 'm, 'a> {
-    parting: &'p Parting<'m, 'a>,
-    /// The functions of the base that it uses, each by its number there, and
-    /// which of those used it is.
-    used: BTreeMap<u32, u32>,
-}
+struct App<'p, 'm, 'a>(&'p Parting<'m, 'a>);
 
 impl Reencode for App<'_, '_, '_> {
     type Error = std::convert::Infallible;
 
     fn function_index(&mut self, func: u32) -> Result<u32, reencode::Error<Self::Error>> {
-        let ahead = self.parting.hosts;
-        let used = u32::try_from(self.used.len()).unwrap_or(u32::MAX);
-        Ok(match self.parting.whose(func) {
+        let Self(parting) = self;
+        let behind = |own| parting.hosts.saturating_add(own);
+        Ok(match parting.whose(func) {
             Whose::Host => func,
-            Whose::Base(own) => {
-                let which = self.used.get(&own).copied().unwrap_or(u32::MAX);
-                ahead.saturating_add(which)
-            }
-            Whose::App(own) => ahead.saturating_add(used).saturating_add(own),
+            Whose::Base(own) => behind(number(&parting.used, own)),
+            Whose::App(own) => behind(count(&parting.used)).saturating_add(own),
         })
     }
 }
 
-impl<'p, 'm, 'a> App<'p, 'm, 'a> {
-    /// That of `parting`, the functions of the base that it uses numbered.
-    fn new(parting: &'p Parting<'m, 'a>) -> Option<Self> {
-        let mut wanted = parting.others.clone();
-        for body in &parting.app {
-            wanted.extend(called(body)?);
-        }
-        for export in parting.main.exports() {
-            if matches!(export.kind, wasmparser::ExternalKind::Func) {
-                wanted.push(export.index);
-            }
-        }
-        let mut of_base = BTreeMap::new();
-        for function in wanted {
-            if let Whose::Base(own) = parting.whose(function) {
-                let _new = of_base.insert(own, 0);
-            }
-        }
-        for (number, used) in (0..).zip(of_base.values_mut()) {
-            *used = number;
-        }
-        Some(Self {
-            parting,
-            used: of_base,
-        })
-    }
-
-    /// The module: `away` are its functions that the base calls.
-    fn module(&mut self, away: &Numbered) -> Option<Module> {
-        let parting = self.parting;
+impl App<'_, '_, '_> {
+    fn module(&mut self) -> Option<Module> {
+        let Self(parting) = *self;
         let main = parting.main;
         let mut functions = FunctionSection::new();
-        let split = usize::try_from(parting.shared).ok()?;
-        for ty in main.functions().get(split..)? {
-            let _defined = functions.function(*ty);
+        let first = parting.hosts.checked_add(parting.shared)?;
+        let start = first.checked_add(u32::try_from(parting.app.len()).ok()?)?;
+        for function in first..start {
+            let _defined = functions.function(main.type_of(function)?);
         }
         // Behind them, what sets the globals as it starts.
-        let _defined = functions.function(nothing(main)?);
-        let last = u32::try_from(main.functions().len()).ok()?;
-        let last = parting.hosts.checked_add(last)?;
-        let start = self.function_index(last).ok()?;
+        let _starts = functions.function(main.nothing()?);
         let mut code = CodeSection::new();
         for body in &parting.app {
             self.parse_function_body(&mut code, body.clone()).ok()?;
         }
         let _coded = code.function(&self.starting()?);
         let mut exports = ExportSection::new();
-        for export in main.exports() {
-            self.parse_export(&mut exports, *export).ok()?;
-        }
-        let too_deep = self.function_index(last.checked_sub(1)?).ok()?;
+        let shown = ExportSectionReader::new(main.section(core::EXPORT)?).ok()?;
+        self.parse_export_section(&mut exports, shown).ok()?;
+        let too_deep = self.function_index(start.checked_sub(1)?).ok()?;
         let mut module = Module::new();
         let _added = module
             .section(&main.raw(core::TYPE)?)
@@ -478,9 +443,9 @@ impl<'p, 'm, 'a> App<'p, 'm, 'a> {
             .section(&functions)
             .section(&exports)
             .section(&StartSection {
-                function_index: start,
+                function_index: self.function_index(start).ok()?,
             })
-            .section(&self.elements(away)?)
+            .section(&self.elements()?)
             .section(&code)
             .section(&depth::named(too_deep));
         Some(module)
@@ -488,36 +453,34 @@ impl<'p, 'm, 'a> App<'p, 'm, 'a> {
 
     /// What it imports: all that the module did, and what it uses of the base.
     fn imports(&self) -> Option<ImportSection> {
-        let main = self.parting.main;
+        let Self(parting) = self;
+        let main = parting.main;
         let mut imports = ImportSection::new();
-        for (number, import) in (0..).zip(main.imported()) {
-            let ty = EntityType::Function(self.parting.ty(number)?);
-            let _imported = imports.import(import.module, import.name, ty);
+        for function in 0..parting.hosts {
+            let (module, name) = main.host(function)?;
+            let ty = EntityType::Function(main.type_of(function)?);
+            let _imported = imports.import(module, name, ty);
         }
-        for (name, ty) in exported(self.parting, &self.used)? {
+        for (name, ty) in parting.handed()? {
             let _imported = imports.import(BASE, &name, ty);
         }
         let _imported = imports.import(IMAGE, MEMORY, main.shared_memory());
         Some(imports)
     }
 
-    /// What it puts in the table of the base: the functions `away`, and those
-    /// that come behind the base's.
-    fn elements(&mut self, away: &Numbered) -> Option<ElementSection> {
-        let mut elements = ElementSection::new();
-        let parting = self.parting;
-        let slots = [
-            (FIRST_SLOT, &away.was),
-            (parting.behind_the_base()?, &parting.others),
-        ];
-        let free = u32::try_from(away.was.len()).ok()?;
-        if FIRST_SLOT.checked_add(free)? > parting.slot {
+    /// What it puts in the table of the base: its functions that the base calls,
+    /// and those that come behind the base's.
+    fn elements(&mut self) -> Option<ElementSection> {
+        let Self(parting) = *self;
+        if FIRST_SLOT.checked_add(count(&parting.away))? > parting.slot {
             return None;
         }
-        for (slot, functions) in slots {
-            let mut slotted = Vec::with_capacity(functions.len());
-            for function in functions {
-                slotted.push(self.function_index(*function).ok()?);
+        let mut elements = ElementSection::new();
+        let away = parting.away.iter().copied().collect();
+        let behind = parting.others.clone();
+        for (slot, mut slotted) in [(FIRST_SLOT, away), (parting.behind_the_base()?, behind)] {
+            for function in &mut slotted {
+                *function = self.function_index(*function).ok()?;
             }
             let slotted = Elements::Functions(Cow::Owned(slotted));
             let _filled = elements.active(None, &offset(slot)?, slotted);
@@ -529,7 +492,7 @@ impl<'p, 'm, 'a> App<'p, 'm, 'a> {
     /// begins with.
     fn starting(&self) -> Option<Function> {
         let mut function = Function::new([]);
-        for (number, begins) in (0..).zip(&self.parting.begins) {
+        for (number, (_, begins)) in (0..).zip(&self.0.globals) {
             let begins = RoundtripReencoder.instruction(begins.clone()).ok()?;
             let _set = function
                 .instruction(&begins)
@@ -603,18 +566,19 @@ fn elements(main: &Main<'_>) -> Option<(u32, Vec<u32>)> {
     (end <= TABLE_ROOM).then_some((slot, functions))
 }
 
-/// What each global of `main` begins with, if it changes them all: the base would
-/// have to know that of one which stays.
-fn begins<'a>(main: &Main<'a>) -> Option<Vec<Operator<'a>>> {
-    let mut begins = Vec::new();
+/// The type of each global of `main` and what it begins with, if it changes them
+/// all: the base would have to know that of one which stays.
+fn globals<'a>(main: &Main<'a>) -> Option<Vec<(wasm_encoder::GlobalType, Operator<'a>)>> {
+    let mut globals = Vec::new();
     for global in GlobalSectionReader::new(main.section(core::GLOBAL)?).ok()? {
         let global = global.ok()?;
         if !global.ty.mutable {
             return None;
         }
-        begins.push(constant(&global.init_expr)?);
+        let ty = wasm_encoder::GlobalType::try_from(global.ty).ok()?;
+        globals.push((ty, constant(&global.init_expr)?));
     }
-    Some(begins)
+    Some(globals)
 }
 
 /// The number that `expression` is.
@@ -646,28 +610,6 @@ fn zero(ty: ValType) -> Option<ConstExpr> {
 /// The offset of what begins at `slot`.
 fn offset(slot: u32) -> Option<ConstExpr> {
     i32::try_from(slot).ok().map(ConstExpr::i32_const)
-}
-
-/// The type of a function that takes and returns nothing, which `main` has for
-/// the one that ends the calls that go too deep.
-fn nothing(main: &Main<'_>) -> Option<u32> {
-    let nothing = |ty: &FuncType| ty.params().is_empty() && ty.results().is_empty();
-    u32::try_from(main.types().iter().position(nothing)?).ok()
-}
-
-/// Whether `ty` names no other type, which would be numbered otherwise in the
-/// base.
-fn is_plain(ty: &FuncType) -> bool {
-    let mut types = ty.params().iter().chain(ty.results());
-    types.all(|of| !matches!(of, ValType::Ref(to) if to.type_index().is_some()))
-}
-
-/// What `ty` takes and returns.
-type Signature = (Vec<wasm_encoder::ValType>, Vec<wasm_encoder::ValType>);
-
-fn signature(ty: &FuncType) -> Option<Signature> {
-    let of = |types: &[ValType]| types.iter().copied().map(val_type).collect::<Option<_>>();
-    Some((of(ty.params())?, of(ty.results())?))
 }
 
 /// The function that `operator` calls by its number.
@@ -704,11 +646,6 @@ fn leaves_the_table(body: &FunctionBody<'_>) -> Option<()> {
         }
     }
     Some(())
-}
-
-/// The one of `number` in `all`.
-fn get<T: Clone>(all: &[T], number: u32) -> Option<T> {
-    all.get(usize::try_from(number).ok()?).cloned()
 }
 
 #[cfg(test)]

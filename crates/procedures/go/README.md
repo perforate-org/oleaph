@@ -7,23 +7,23 @@ echo and gin, built into a Wasm component with the standard Go toolchain.
 package main
 
 import (
-	"fmt"
-	"net/http"
+    "fmt"
+    "net/http"
 
-	"github.com/perforate-org/oleaph-go"
+    "github.com/perforate-org/oleaph-go"
 )
 
 var visits = oleaph.NewMap[string, int64]("visits")
 
 func main() {
-	http.HandleFunc("GET /visits/{page}", func(w http.ResponseWriter, r *http.Request) {
-		count, _ := visits.Get(r.PathValue("page"))
-		fmt.Fprintln(w, count)
-	})
-	http.HandleFunc("POST /visits/{page}", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, oleaph.Add(visits, r.PathValue("page"), 1))
-	})
-	oleaph.Serve(http.DefaultServeMux)
+    http.HandleFunc("GET /visits/{page}", func(w http.ResponseWriter, r *http.Request) {
+        count, _ := visits.Get(r.PathValue("page"))
+        fmt.Fprintln(w, count)
+    })
+    http.HandleFunc("POST /visits/{page}", func(w http.ResponseWriter, r *http.Request) {
+        fmt.Fprintln(w, oleaph.Add(visits, r.PathValue("page"), 1))
+    })
+    oleaph.Serve(http.DefaultServeMux)
 }
 ```
 
@@ -82,9 +82,9 @@ calls to other hosts, WebSocket, GQL and SQL.
 ## Building
 
 `oleaph-go` links every app with Go 1.27.5, which it fetches if need be, whatever version is
-installed. It changes the linker so that the standard library comes first and at the same addresses in
-every app: a node compiles and keeps it once for all of them. An app of the standard library alone
-is some 21 MB, and one with gin 46 MB. A space takes apps of up to
+installed. It changes the linker so that the standard library comes first and at the same addresses
+in every app: a node compiles and keeps it once for all of them. An app of the standard library
+alone is some 21 MB, and one with gin 46 MB. A space takes apps of up to
 [64 MiB](../../../docs/apps.md#limits).
 
 To work on this package itself:
