@@ -40,7 +40,7 @@ impl Fasts {
             given_up.retain(|&gave_up| gave_up.saturating_add(FastId::WINDOW) > seq);
             given_up.iter().copied().collect::<GivenUp>()
         };
-        Witnesses::new(FastId::new(self.gateway, seq), replicas).giving_up(given_up)
+        Witnesses::new(FastId::new(self.gateway, seq), replicas, given_up)
     }
 
     /// Names a write given up on in every write after, until one of them

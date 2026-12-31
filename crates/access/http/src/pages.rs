@@ -16,6 +16,12 @@
 //! [`Kind`](crate::asked::Kind) be kept, as far as the node has seen
 //! ([`Habits`]): then the page to keep is drawn at once, and is theirs too.
 //!
+//! In place of keys a handler may say that its response is to be kept while
+//! nothing that it read changes. The page is then drawn with all of that
+//! watched ([`Watcher`]), and the shards tell whether any of it changed before
+//! the page is served again. Such a page is of no use once the server stopped,
+//! so it is not on disk.
+//!
 //! It is kept in memory ([`Shelf`]), and on disk ([`Folder`]) if the server
 //! has a directory for that: there it outlasts the server, which looks there
 //! for a page before it has one drawn.
@@ -30,7 +36,9 @@ mod room;
 mod shelf;
 mod slot;
 mod views;
+pub(crate) mod watched;
 
+use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,11 +49,12 @@ use tokio::sync::oneshot::Receiver;
 use self::address::Name;
 pub(crate) use self::address::{Address, origin};
 use self::folder::Folder;
-use self::habits::Habits;
+use self::habits::{Habits, Way};
 use self::page::{Drawn, Fit, Page, Reader};
 use self::shelf::Shelf;
 use self::slot::{Came, Checked, Expected, Next, Served, Slot, Turn};
 pub use self::views::{Viewed, Views};
+use self::watched::Watcher;
 use crate::Apps;
 use crate::answer::Answer;
 use crate::asked::numbered::called;
@@ -93,17 +102,29 @@ impl Default for Keeping {
 }
 
 /// The pages kept by one server.
-#[derive(Debug)]
 pub(crate) struct Pages {
     shelf: Shelf,
     folder: Option<Arc<Folder>>,
     habits: Habits,
+    /// What draws those that are kept while nothing they read changes, if
+    /// anything does.
+    watcher: Option<Arc<dyn Watcher>>,
+}
+
+impl fmt::Debug for Pages {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pages")
+            .field("shelf", &self.shelf)
+            .field("folder", &self.folder)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Pages {
     /// The pages kept as `keeping` says. Those on disk are looked through
-    /// meanwhile.
-    pub(crate) fn new(keeping: Keeping) -> Self {
+    /// meanwhile. `watcher` draws those that are kept while nothing they read
+    /// changes: without it none is.
+    pub(crate) fn new(keeping: Keeping, watcher: Option<Arc<dyn Watcher>>) -> Self {
         let folder = keeping.disk.map(|(dir, most)| {
             let folder = Arc::new(Folder::new(dir, most));
             let looked = Arc::clone(&folder);
@@ -114,6 +135,7 @@ impl Pages {
             shelf: Shelf::new(keeping.memory),
             folder,
             habits: Habits::default(),
+            watcher,
         }
     }
 
@@ -154,8 +176,19 @@ impl Pages {
             noted(Some(served));
             return page.answer(&reader, served.status());
         }
-        match Drawn::of(own.await) {
-            Drawn::Page(page) => {
+        let drawn = Drawn::of(own.await, None);
+        match &drawn {
+            Drawn::Unwatched(_) if self.watcher.is_some() => {
+                self.habits.learn(&address.kind(), &drawn);
+            }
+            Drawn::Unwatched(page) => {
+                noted(None);
+                return page.answer(&reader, Served::Own.status());
+            }
+            Drawn::Page(_) | Drawn::Passing(_) | Drawn::Failed(_) => {}
+        }
+        match drawn {
+            Drawn::Page(page) | Drawn::Unwatched(page) => {
                 noted(Some(Served::Own));
                 viewed(self.shelf.place(&name)).refresh();
                 page.answer(&reader, Served::Own.status())
@@ -191,8 +224,8 @@ impl Pages {
             return;
         };
         let stored = tokio::task::spawn_blocking(move || match drawn {
-            Drawn::Page(page) => folder.write(&name, &page),
-            Drawn::Passing(_) => folder.forget(&name),
+            Drawn::Page(page) if !page.is_of_this_run() => folder.write(&name, &page),
+            Drawn::Page(_) | Drawn::Unwatched(_) | Drawn::Passing(_) => folder.forget(&name),
             Drawn::Failed(_) => {}
         });
         // A page that is not there is drawn again.
@@ -307,18 +340,34 @@ impl<A: Apps> View<A> {
     /// Draws the page, whatever becomes of the requests that wait for it,
     /// and has the slot keep it.
     async fn draw(self) {
-        let answer = match self.address.call() {
-            Ok(call) => {
-                let space = self.address.space();
-                Answer::visited(called(self.apps.as_ref(), (space, call), &self.tab).await)
-            }
-            Err(unasked) => Answer::unasked(unasked),
-        };
-        let drawn = packed(Drawn::of(answer)).await;
-        self.pages.habits.learn(&self.address.kind(), &drawn);
+        let kind = self.address.kind();
+        let habits = &self.pages.habits;
+        let mut drawn = self.drawn(habits.way(&kind)).await;
+        habits.learn(&kind, &drawn);
+        if matches!(drawn, Drawn::Unwatched(_)) && self.pages.watcher.is_some() {
+            // It is the first of its kind to say so, or something it read
+            // changed meanwhile.
+            drawn = self.drawn(Way::Watched).await;
+            habits.learn(&kind, &drawn);
+        }
+        let drawn = packed(drawn).await;
         let size = self.slot.drew(&drawn);
         self.pages.shelf.weigh(&self.name, &self.slot, size);
         self.pages.store(self.name, drawn).await;
+    }
+
+    /// What drawing the page in this `way` comes to.
+    async fn drawn(&self, way: Way) -> Drawn {
+        let call = match self.address.call() {
+            Ok(call) => (self.address.space(), call),
+            Err(unasked) => return Drawn::of(Answer::unasked(unasked), None),
+        };
+        let watcher = self.pages.watcher.as_ref();
+        let (called, read) = match watcher.filter(|_| way == Way::Watched) {
+            Some(watcher) => watcher.run(call, &self.tab).await,
+            None => (called(self.apps.as_ref(), call, &self.tab).await, None),
+        };
+        Drawn::of(Answer::visited(called), read)
     }
 }
 

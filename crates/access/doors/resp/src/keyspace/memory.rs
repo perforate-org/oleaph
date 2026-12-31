@@ -4,18 +4,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use std::convert::Infallible;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use oleaph_client::{Error, Indexed, Indexing, Page, Ranked, Ranking, Watched};
+use oleaph_live::Hears;
 use oleaph_shard::ShardId;
 use oleaph_statements::Times;
 use oleaph_storage::{
     Abort, Allowance, Answer, Call, Deadline, Failure, Kept, KeyValue, KvOp, Lifetime, Quota,
-    Script, Span, Stale, Version, Watch, WriteBatch,
+    Script, Span, Stale, Version, Watch, WriteBatch, group,
 };
 use parking_lot::Mutex;
 
-use crate::keyspace::{Cluster, Keyspace, Telling};
+use crate::keyspace::{Cluster, Keyspace, Minding, Telling};
 use crate::part;
 
 /// A value and how long it lives.
@@ -47,14 +49,19 @@ pub(crate) struct Memory {
     /// written at, for scripts that watch keys.
     written: Mutex<(u64, BTreeMap<Vec<u8>, u64>)>,
     /// The cluster its gateway is a node of, if any.
-    cluster: Option<std::sync::Arc<Cluster>>,
+    cluster: Option<Arc<Cluster>>,
     /// What comes before the next script that watches keys, once.
     crossing: Mutex<Option<Crossing>>,
     /// What commands ran on the keys, together with those of the same name.
     ran: Mutex<Vec<(&'static str, Times)>>,
     /// How they are told, unless by their names.
     telling: Option<Telling>,
+    /// Who hears of the first change of keys that begin so, while the last is
+    /// kept, or nobody can.
+    minded: Option<Mutex<Vec<Minded>>>,
 }
+
+type Minded = (Vec<u8>, Weak<dyn Hears>, Weak<()>);
 
 impl Memory {
     /// What commands ran since this was last asked.
@@ -70,10 +77,40 @@ impl Memory {
         }
     }
 
+    /// Keys of whose changes it can tell.
+    pub(crate) fn telling_changes() -> Self {
+        Self {
+            minded: Some(Mutex::default()),
+            ..Self::default()
+        }
+    }
+
+    /// How many keys are minded.
+    pub(crate) fn minded(&self) -> usize {
+        let minded = self.minded.as_ref().map(Mutex::lock);
+        let is_kept = |(_, _, kept): &&Minded| kept.strong_count() > 0;
+        minded.map_or(0, |minded| minded.iter().filter(is_kept).count())
+    }
+
+    /// Tells those who mind any of `keys`.
+    fn tell<'key>(&self, keys: impl Iterator<Item = &'key [u8]>) {
+        let keys: Vec<_> = keys.collect();
+        let Some(minded) = &self.minded else {
+            return;
+        };
+        let is_minded = |(prefix, _, kept): &mut Minded| {
+            kept.strong_count() > 0 && keys.iter().any(|key| key.starts_with(prefix))
+        };
+        let told: Vec<_> = minded.lock().extract_if(.., is_minded).collect();
+        for hears in told.iter().filter_map(|(_, hears, _)| hears.upgrade()) {
+            hears.changed();
+        }
+    }
+
     /// Keys on two shards, the second from the Redis key named `at` on.
     pub(crate) fn split(at: &[u8]) -> Self {
         Self {
-            split: Some(oleaph_storage::group::Slot::of(at).start().to_vec()),
+            split: Some(group::Slot::of(at).start().to_vec()),
             ..Self::default()
         }
     }
@@ -81,15 +118,21 @@ impl Memory {
     /// Keys served by a gateway of `cluster`.
     pub(crate) fn clustered(cluster: Cluster) -> Self {
         Self {
-            cluster: Some(std::sync::Arc::new(cluster)),
+            cluster: Some(Arc::new(cluster)),
             ..Self::default()
         }
     }
 
     /// Moves the clock on by `millis`.
     pub(crate) fn wait(&self, millis: u64) {
-        let mut now = self.now.lock();
-        *now = now.saturating_add(millis);
+        let before = self.live();
+        {
+            let mut now = self.now.lock();
+            *now = now.saturating_add(millis);
+        }
+        let after = self.live();
+        let gone = before.keys().filter(|key| !after.contains_key(*key));
+        self.tell(gone.map(Vec::as_slice));
     }
 
     /// Has `crossing` come before the next script that watches keys.
@@ -126,7 +169,12 @@ impl Memory {
     }
 
     fn apply(&self, batch: &WriteBatch) {
+        self.write_down(batch);
         self.note(batch.ops().iter().map(KvOp::key));
+        self.tell(batch.ops().iter().map(KvOp::key));
+    }
+
+    fn write_down(&self, batch: &WriteBatch) {
         let now = self.now();
         let mut held = self.keys.lock();
         for op in batch.ops() {
@@ -209,11 +257,19 @@ impl Keyspace for Memory {
         Some(self.side(key))
     }
 
+    async fn mind(&self, name: &[u8], hears: Weak<dyn Hears>) -> Option<Minding> {
+        self.round();
+        let kept = Arc::new(());
+        let minded = (group::prefix(name), hears, Arc::downgrade(&kept));
+        self.minded.as_ref()?.lock().push(minded);
+        Some(Box::new(kept))
+    }
+
     fn time(&self) -> Duration {
         Duration::from_millis(*self.now.lock())
     }
 
-    fn cluster(&self) -> Option<std::sync::Arc<Cluster>> {
+    fn cluster(&self) -> Option<Arc<Cluster>> {
         self.cluster.clone()
     }
 

@@ -42,7 +42,8 @@ npm install --no-audit --no-fund \
   "$packages"/oleaph-data-*.tgz \
   "$packages"/oleaph-client-[0-9]*.tgz \
   "$packages"/oleaph-client-"$here"-*.tgz
-npm install --no-audit --no-fund --save-dev typescript@7 @types/node@22
+npm install --no-audit --no-fund --save-dev typescript@7 @types/node@22 \
+  @opentelemetry/{context-async-hooks,sdk-metrics,sdk-trace-base}@2
 node_modules/.bin/tsc --noEmit --strict --module nodenext --target es2023 \
   --lib es2023,esnext.array,dom --types node --allowImportingTsExtensions --erasableSyntaxOnly test/*.ts
 node --test test/*.test.ts
@@ -56,6 +57,7 @@ cp -R "$access/data/tests" "$room/python/access/data/tests"
 cp -R "$access/../disk/graph/tests" "$room/python/disk/graph/tests"
 "$(command -v python3 || command -v python)" -m venv venv
 # What the tests use of their own. The client itself brings nothing along.
-venv/$programs/python -m pip install --quiet --disable-pip-version-check pytest "pydantic>=2.13"
+venv/$programs/python -m pip install --quiet --disable-pip-version-check \
+  pytest "pydantic>=2.13" "opentelemetry-sdk>=1.40"
 venv/$programs/python -m pip install --quiet --disable-pip-version-check --no-index --find-links "$packages" oleaph
 venv/$programs/python -m pytest -q

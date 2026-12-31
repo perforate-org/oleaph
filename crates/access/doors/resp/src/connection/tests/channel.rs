@@ -18,7 +18,7 @@ fn shown(connection: &Connection<'_, Memory>, reply: &Reply) -> String {
 }
 
 /// Runs `line` on `connection`: its reply, as RESP.
-fn said(connection: &mut Connection<'_, Memory>, line: &str) -> String {
+pub(super) fn said(connection: &mut Connection<'_, Memory>, line: &str) -> String {
     let reply = one(connection, line);
     shown(connection, &reply)
 }
@@ -32,7 +32,7 @@ fn ran(connection: &mut Connection<'_, Memory>, lines: &[&str]) {
 
 /// What `connection` heard, if anything, as RESP, and whether it goes
 /// on.
-fn heard(connection: &mut Connection<'_, Memory>) -> Option<(String, After)> {
+pub(super) fn heard(connection: &mut Connection<'_, Memory>) -> Option<(String, After)> {
     let mut out = Vec::new();
     let after = connection.heard(&mut out).now_or_never()?;
     Some((String::from_utf8(out).unwrap(), after))

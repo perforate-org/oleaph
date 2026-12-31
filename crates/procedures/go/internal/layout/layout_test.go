@@ -1,4 +1,4 @@
-package oleaph
+package layout
 
 import (
 	"bytes"
@@ -16,14 +16,6 @@ type layouts struct {
 		Kind, Value any
 		Hex         string
 	}
-	Maps []struct {
-		Map struct {
-			Named *string
-			Plot  any
-		}
-		Key struct{ Kind, Value any }
-		Hex string
-	}
 	Formats []struct {
 		Format     uint32
 		Value, Hex string
@@ -33,7 +25,7 @@ type layouts struct {
 
 func readLayouts(t *testing.T) (all layouts) {
 	t.Helper()
-	file, err := os.ReadFile("../../access/data/tests/layout.json")
+	file, err := os.ReadFile("../../../../access/data/tests/layout.json")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +108,12 @@ func TestKeysAreLaidOutAsInEveryLanguage(t *testing.T) {
 			continue
 		}
 		tried++
-		layout := layoutOfKey(want.Type())
-		if got := hex.EncodeToString(layout.put(nil, want)); got != example.Hex {
+		layout := KeyOf(want.Type())
+		if got := hex.EncodeToString(layout.Put(nil, want)); got != example.Hex {
 			t.Errorf("%v %v is %s, not %s", example.Kind, example.Value, got, example.Hex)
 		}
 		got := reflect.New(want.Type()).Elem()
-		rest, ok := layout.take(append(unhex(t, example.Hex), 7), got)
+		rest, ok := layout.Take(append(unhex(t, example.Hex), 7), got)
 		if !ok || !bytes.Equal(rest, []byte{7}) || !reflect.DeepEqual(got.Interface(), want.Interface()) {
 			t.Errorf("%s reads as %v, %v, %v", example.Hex, got, rest, ok)
 		}
@@ -139,7 +131,7 @@ func TestMalformedKeysAreRefused(t *testing.T) {
 			continue
 		}
 		tried++
-		if rest, ok := layoutOfKey(of.Type()).take(unhex(t, example.Hex), of); ok && len(rest) == 0 {
+		if rest, ok := KeyOf(of.Type()).Take(unhex(t, example.Hex), of); ok && len(rest) == 0 {
 			t.Errorf("%s reads as the %v %v", example.Hex, example.Kind, of)
 		}
 	}
@@ -156,13 +148,13 @@ func TestValuesAreLaidOutAsInEveryLanguage(t *testing.T) {
 			continue
 		}
 		tried++
-		layout := layoutOfValue(want.Type())
-		got, err := layout.put(want)
+		layout := ValueOf(want.Type())
+		got, err := layout.Put(want)
 		if err != nil || hex.EncodeToString(got) != example.Hex {
 			t.Errorf("%v %v is %x, %v, not %s", example.Kind, example.Value, got, err, example.Hex)
 		}
 		back := reflect.New(want.Type()).Elem()
-		if err := layout.take(got, back); err != nil || !reflect.DeepEqual(back.Interface(), want.Interface()) {
+		if err := layout.Take(got, back); err != nil || !reflect.DeepEqual(back.Interface(), want.Interface()) {
 			t.Errorf("%s reads as %v, %v", example.Hex, back, err)
 		}
 	}
@@ -171,29 +163,11 @@ func TestValuesAreLaidOutAsInEveryLanguage(t *testing.T) {
 	}
 }
 
-func TestMapsAreLaidOutAsInEveryLanguage(t *testing.T) {
-	tried := 0
-	for _, example := range readLayouts(t).Maps {
-		if example.Map.Named == nil || example.Map.Plot != nil {
-			continue
-		}
-		tried++
-		key, _ := typed(t, example.Key.Kind, example.Key.Value)
-		at := layoutOfKey(key.Type()).put(NewMap[string, string](*example.Map.Named).prefix, key)
-		if hex.EncodeToString(at) != example.Hex {
-			t.Errorf("%q %v is %x, not %s", *example.Map.Named, key, at, example.Hex)
-		}
-	}
-	if tried < 3 {
-		t.Errorf("tried only %d", tried)
-	}
-}
-
 func TestBytesOfTheFirstFormatAreReadAndOthersRefused(t *testing.T) {
 	all := readLayouts(t)
 	for _, example := range all.Formats {
 		var got []byte
-		err := bytesValue{}.take(unhex(t, example.Hex), reflect.ValueOf(&got).Elem())
+		err := bytesValue{}.Take(unhex(t, example.Hex), reflect.ValueOf(&got).Elem())
 		if example.Format != firstFormat {
 			if err == nil {
 				t.Errorf("%s, of format %d, reads as %x", example.Hex, example.Format, got)
@@ -203,13 +177,13 @@ func TestBytesOfTheFirstFormatAreReadAndOthersRefused(t *testing.T) {
 		if err != nil || hex.EncodeToString(got) != example.Value {
 			t.Errorf("%s reads as %x, %v", example.Hex, got, err)
 		}
-		if put, err := (bytesValue{}).put(reflect.ValueOf(got)); err != nil || hex.EncodeToString(put) != example.Hex {
+		if put, err := (bytesValue{}).Put(reflect.ValueOf(got)); err != nil || hex.EncodeToString(put) != example.Hex {
 			t.Errorf("%s is kept as %x, %v", example.Value, put, err)
 		}
 	}
 	for _, mark := range all.Marks {
 		var got []byte
-		if err := (bytesValue{}).take(unhex(t, mark), reflect.ValueOf(&got).Elem()); err == nil {
+		if err := (bytesValue{}).Take(unhex(t, mark), reflect.ValueOf(&got).Elem()); err == nil {
 			t.Errorf("%s reads as %x", mark, got)
 		}
 	}
@@ -217,22 +191,21 @@ func TestBytesOfTheFirstFormatAreReadAndOthersRefused(t *testing.T) {
 
 func TestWhatCannotBeKeptFailsTheBuild(t *testing.T) {
 	for name, declare := range map[string]func(){
-		"a float as a key":            func() { NewMap[float64, string]("m") },
-		"a slice as a key":            func() { NewMap[[]string, string]("m") },
-		"an empty struct as a key":    func() { NewMap[struct{}, string]("m") },
-		"a key with a hidden field":   func() { NewMap[struct{ id int }, string]("m") },
-		"a function as a value":       func() { NewMap[string, func()]("m") },
-		"a complex number as a value": func() { NewMap[string, complex128]("m") },
+		"a float as a key":            func() { KeyOf(reflect.TypeFor[float64]()) },
+		"a slice as a key":            func() { KeyOf(reflect.TypeFor[[]string]()) },
+		"an empty struct as a key":    func() { KeyOf(reflect.TypeFor[struct{}]()) },
+		"a key with a hidden field":   func() { KeyOf(reflect.TypeFor[struct{ id int }]()) },
+		"a function as a value":       func() { ValueOf(reflect.TypeFor[func()]()) },
+		"a complex number as a value": func() { ValueOf(reflect.TypeFor[complex128]()) },
 	} {
-		if refusalOf(declare) == nil {
+		if !panics(declare) {
 			t.Errorf("%s is taken", name)
 		}
 	}
 }
 
-// refusalOf is what f panics with.
-func refusalOf(f func()) (why any) {
-	defer func() { why = recover() }()
+func panics(f func()) (did bool) {
+	defer func() { did = recover() != nil }()
 	f()
-	return nil
+	return false
 }

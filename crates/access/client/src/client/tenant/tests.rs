@@ -203,9 +203,11 @@ impl Town {
                 let became = ingresses.iter().map(|asked| Self::became(ledger, asked));
                 Reply::Statuses(became.collect())
             }
-            apps @ (Call::Query(_) | Call::Within(..) | Call::Parting(_) | Call::Readiness(_)) => {
-                apps::told(ledger, apps.clone())
-            }
+            apps @ (Call::Query(_)
+            | Call::Live(_)
+            | Call::Within(..)
+            | Call::Parting(_)
+            | Call::Readiness(_)) => apps::told(ledger, apps.clone()),
             Call::Begin => Reply::Begun {
                 shard: ledger.shard().clone(),
                 at: ledger.kv().version(),
@@ -242,7 +244,6 @@ impl Town {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
-            | Call::Live(_)
             | Call::Publish(_)
             | Call::Run(_)
             | Call::Rehearse(_)

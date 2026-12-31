@@ -4,15 +4,19 @@ import (
 	"bytes"
 	"fmt"
 	"iter"
+	"math"
 	"reflect"
 	"slices"
+
+	"github.com/perforate-org/oleaph-go/internal/host"
+	"github.com/perforate-org/oleaph-go/internal/layout"
 )
 
 // Map is entries of the database: a value for each key, in the order of the keys.
 type Map[K, V any] struct {
 	prefix []byte
-	key    keyLayout
-	value  valueLayout
+	key    layout.Key
+	held   held[V]
 }
 
 // NewMap declares the map name. Declare it once, in a variable of the package: the build fails if K
@@ -21,94 +25,123 @@ type Map[K, V any] struct {
 // A key is a string, an integer, a bool or a []byte, or a struct of those, which sorts by its first
 // field, then by its second, and so on. A value is anything that [encoding/json/v2] takes.
 func NewMap[K, V any](name string) Map[K, V] {
-	return Map[K, V]{
-		prefix: putDelimited(nil, name),
-		key:    layoutOfKey(reflect.TypeFor[K]()),
-		value:  layoutOfValue(reflect.TypeFor[V]()),
-	}
+	return mapUnder[K, V](layout.PutDelimited(nil, name))
+}
+
+func mapUnder[K, V any](prefix []byte) Map[K, V] {
+	return Map[K, V]{prefix, layout.KeyOf(reflect.TypeFor[K]()), heldAs[V]()}
+}
+
+// InPlot is the map in the plot: all that lies in one plot lies on one shard.
+func (m Map[K, V]) InPlot[P any](plot P) Map[K, V] {
+	m.prefix = plotted(m.prefix, plot)
+	return m
 }
 
 // Get is the value at key, and whether there is one.
-func (m Map[K, V]) Get(key K) (value V, ok bool) {
-	at := m.at(key)
-	held, ok := host.get(at)
-	if ok {
-		value = m.read(at, held)
-	}
-	return value, ok
-}
+func (m Map[K, V]) Get(key K) (V, bool) { return m.held.get(m.at(key)) }
 
 // Put sets the value at key.
-func (m Map[K, V]) Put(key K, value V) {
-	held, err := m.value.put(reflect.ValueOf(&value).Elem())
-	if err != nil {
-		refuse(fmt.Sprintf("cannot keep a %v: %v", reflect.TypeFor[V](), err))
-	}
-	host.put(m.at(key), held)
-}
+func (m Map[K, V]) Put(key K, value V, options ...PutOption) { m.held.put(m.at(key), value, options) }
 
 // Delete removes the value at key, and says whether there was one.
-func (m Map[K, V]) Delete(key K) bool { return host.take(m.at(key)) }
+func (m Map[K, V]) Delete(key K) bool {
+	_, had := host.DB.Take(m.at(key))
+	return had
+}
 
 // All is every entry, in the order of the keys.
-func (m Map[K, V]) All() iter.Seq2[K, V] { return m.within(m.prefix) }
+func (m Map[K, V]) All() iter.Seq2[K, V] { return m.entries(m.all(), host.Ascending) }
+
+// Backward is every entry, the last key first.
+func (m Map[K, V]) Backward() iter.Seq2[K, V] { return m.entries(m.all(), host.Descending) }
+
+// From is the entries from key on, in the order of the keys.
+func (m Map[K, V]) From(key K) iter.Seq2[K, V] {
+	return m.entries(span{m.at(key), pastPrefix(m.prefix)}, host.Ascending)
+}
+
+// Before is the entries before key, the last key first.
+func (m Map[K, V]) Before(key K) iter.Seq2[K, V] {
+	return m.entries(span{m.prefix, m.at(key)}, host.Descending)
+}
 
 // Under is the entries whose key begins with first, in order: for a key that is a struct, those with
 // that first field. It panics if first is not of the type that a key begins with.
 func (m Map[K, V]) Under[P any](first P) iter.Seq2[K, V] {
-	begins := reflect.TypeFor[P]()
-	if key := reflect.TypeFor[K](); key.Kind() != reflect.Struct || key.Field(0).Type != begins {
-		panic(fmt.Sprintf("oleaph: a key of type %v does not begin with a %v", key, begins))
-	}
-	return m.within(layoutOfKey(begins).put(slices.Clone(m.prefix), reflect.ValueOf(&first).Elem()))
+	return m.entries(m.under(first), host.Ascending)
 }
+
+// Clear removes every entry, and returns how many there were.
+func (m Map[K, V]) Clear() int { return m.all().remove() }
+
+// ClearUnder removes the entries that [Map.Under] gives, and returns how many there were.
+func (m Map[K, V]) ClearUnder[P any](first P) int { return m.under(first).remove() }
 
 // Add adds by to the integer at key, zero if there is none, and returns the sum.
 func Add[K any, V ~int | ~int64](m Map[K, V], key K, by V) V {
-	return V(host.add(m.at(key), int64(by)))
-}
-
-// pageSize is how many entries are read at a time.
-const pageSize = 100
-
-// within is the entries whose key begins with prefix.
-func (m Map[K, V]) within(prefix []byte) iter.Seq2[K, V] {
-	return func(yield func(K, V) bool) {
-		start, end := prefix, pastPrefix(prefix)
-		for {
-			page := host.entries(start, end, pageSize)
-			for _, held := range page {
-				var key K
-				rest, ok := m.key.take(held.key[len(m.prefix):], reflect.ValueOf(&key).Elem())
-				if !ok || len(rest) != 0 {
-					refuse(fmt.Sprintf("the key %q is not a %v", held.key, reflect.TypeFor[K]()))
-				}
-				if !yield(key, m.read(held.key, held.value)) {
-					return
-				}
-			}
-			if len(page) < pageSize {
-				return
-			}
-			start = append(bytes.Clone(page[pageSize-1].key), 0)
-		}
-	}
+	return V(host.DB.Add(m.at(key), int64(by)))
 }
 
 // at is where the value of key is kept.
 func (m Map[K, V]) at(key K) []byte {
-	return m.key.put(slices.Clone(m.prefix), reflect.ValueOf(&key).Elem())
+	return m.key.Put(slices.Clip(m.prefix), reflect.ValueOf(&key).Elem())
 }
 
-func (m Map[K, V]) read(at, held []byte) (value V) {
-	if err := m.value.take(held, reflect.ValueOf(&value).Elem()); err != nil {
-		refuse(fmt.Sprintf("the value at %q is not a %v: %v", at, reflect.TypeFor[V](), err))
+// A span is the keys from start up to end.
+type span struct{ start, end []byte }
+
+func (s span) remove() int { return int(host.DB.Remove(s.start, s.end, math.MaxUint32)) }
+
+func (m Map[K, V]) all() span { return span{m.prefix, pastPrefix(m.prefix)} }
+
+func (m Map[K, V]) under[P any](first P) span {
+	begins := reflect.TypeFor[P]()
+	if key := reflect.TypeFor[K](); key.Kind() != reflect.Struct || key.Field(0).Type != begins {
+		panic(fmt.Sprintf("oleaph: a key of type %v does not begin with a %v", key, begins))
 	}
-	return value
+	prefix := layout.KeyOf(begins).Put(slices.Clip(m.prefix), reflect.ValueOf(&first).Elem())
+	return span{prefix, pastPrefix(prefix)}
 }
 
-// pastPrefix is the first key past all that begin with prefix, which begins with a name: nil if there
-// is none.
+// How many entries are read at a time: few at first, as many a loop ends soon, then twice as many
+// each time.
+const (
+	firstPage = 8
+	mostPage  = 256
+)
+
+func (m Map[K, V]) entries(s span, order host.Order) iter.Seq2[K, V] {
+	return func(yield func(K, V) bool) {
+		for s, size := s, uint32(firstPage); ; size = min(2*size, mostPage) {
+			page := host.DB.Entries(s.start, s.end, size, order)
+			for _, e := range page {
+				if !yield(m.keyOf(e.Key), m.held.read(e.Key, e.Value)) {
+					return
+				}
+			}
+			if uint32(len(page)) < size {
+				return
+			}
+			if last := page[size-1].Key; order == host.Descending {
+				s.end = last
+			} else {
+				s.start = append(slices.Clip(last), 0)
+			}
+		}
+	}
+}
+
+// keyOf is the key of what is kept at.
+func (m Map[K, V]) keyOf(at []byte) (key K) {
+	rest, ok := m.key.Take(at[len(m.prefix):], reflect.ValueOf(&key).Elem())
+	if !ok || len(rest) != 0 {
+		host.Refuse(fmt.Sprintf("the key %q is not a %v", at, reflect.TypeFor[K]()))
+	}
+	return key
+}
+
+// pastPrefix is the first key past all that begin with prefix: nil if there is none.
 func pastPrefix(prefix []byte) []byte {
 	past := bytes.Clone(prefix)
 	for i := len(past) - 1; i >= 0; i-- {
@@ -117,17 +150,4 @@ func pastPrefix(prefix []byte) []byte {
 		}
 	}
 	return nil
-}
-
-// entry is a key and what it holds, as the database keeps them.
-type entry struct{ key, value []byte }
-
-// database is what a call reads and writes. It panics with a [*Refused] where it refuses.
-type database interface {
-	get(key []byte) ([]byte, bool)
-	put(key, value []byte)
-	take(key []byte) bool
-	add(key []byte, by int64) int64
-	// entries is the first limit entries from start up to end, or to the last if end is nil.
-	entries(start, end []byte, limit uint32) []entry
 }

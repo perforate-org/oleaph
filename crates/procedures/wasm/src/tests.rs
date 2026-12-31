@@ -727,7 +727,7 @@ fn a_procedure_of_no_app_reads_what_changed_as_its_code_does_and_writes_the_firs
 }
 
 //= docs/app-data.md#what-an-app-keeps
-//# both lay it out in the same bytes
+//# all lay it out in the same bytes
 #[test]
 fn a_procedure_reads_and_writes_a_typed_map_as_a_client_lays_it_out() {
     let stamina: oleaph_data::Map<String, i64> = oleaph_data::Map::named("stamina");
