@@ -65,7 +65,7 @@ fn drawing(lua: &mlua::Lua) -> mlua::Result<mlua::AppDataRef<'_, Drawing>> {
 
 /// Where the draws start from the `seed` that a script sets, of which only the
 /// low 32 bits count.
-fn started(seed: i64) -> u64 {
+const fn started(seed: i64) -> u64 {
     let [first, second, third, fourth, ..] = seed.to_le_bytes();
     // As POSIX's `srand48` puts them, over 0x330E.
     u64::from_le_bytes([0x0E, 0x33, first, second, third, fourth, 0, 0])
