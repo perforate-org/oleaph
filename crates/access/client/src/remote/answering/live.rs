@@ -807,8 +807,8 @@ async fn heeded(
             Err(Unsettled::Open { closed }) => closed,
             Err(Unsettled::Forgotten | _) => Deadline::ZERO,
         };
-        let held = state.kv().held_before(past.after(MOMENT));
-        let applied = held.map_or_else(
+        let open = state.kv().held_before(past.after(MOMENT));
+        let applied = open.map_or_else(
             || Applied::Through(KvStateOn::version(state.kv())),
             |_| Applied::Open(past),
         );
