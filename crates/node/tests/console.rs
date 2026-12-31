@@ -1130,9 +1130,12 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     let errors = dir.path().join("errors");
     let mute = ["--id", "1", "--listen", "127.0.0.1:0", "--bft"];
     let mute = [&mute[..], &[charter.to_str().unwrap()]].concat();
-    let into = Stdio::from(std::fs::File::create(&errors).unwrap());
-    let _said = Console::telling(&mute, dir.path(), into).quit();
-    let said = std::fs::read_to_string(&errors).unwrap();
+    let says = |args: &[&str]| {
+        let into = Stdio::from(std::fs::File::create(&errors).unwrap());
+        let answers = Console::telling(args, dir.path(), into).quit();
+        (answers, std::fs::read_to_string(&errors).unwrap())
+    };
+    let (_, said) = says(&mute);
     assert!(said.contains("--vote"), "explains: {said}");
     std::fs::remove_dir_all(dir.path().join("bft/40")).unwrap();
 
@@ -1141,11 +1144,9 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
     std::fs::write(&charter, format!("shard 40\n{seat}")).unwrap();
     let charter = charter.to_str().unwrap();
     let args = ["--id", "1", "--listen", "127.0.0.1:0", "--bft", charter];
-    let into = Stdio::from(std::fs::File::create(&errors).unwrap());
-    let runs = Console::telling(&args, dir.path(), into);
-    assert!(runs.quit().is_empty(), "runs");
-    let said = std::fs::read_to_string(&errors).unwrap();
-    assert!(!said.contains("--vote"), "it votes: {said}");
+    let (answers, vain) = says(&args);
+    assert!(answers.is_empty(), "runs");
+    assert!(!vain.contains("--vote"), "it votes: {vain}");
     assert!(dir.path().join("bft/40").is_dir(), "its journal");
     let args = [&args[..], &["--metrics", "127.0.0.1:0"]].concat();
     let mut again = Console::start(&args, dir.path());

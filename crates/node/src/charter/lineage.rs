@@ -897,13 +897,13 @@ mod tests {
         assert_eq!(lineage.told(), [], "it is not time yet");
 
         // One waits for the shard it came of, and the other for nothing.
-        let _none = lineage.came.insert(child, ShardId::new(7));
+        lineage.came.extend([(child, ShardId::new(7))]);
         for shard in [alone, child] {
             lineage.fails(shard, "full", long_ago);
         }
         assert_eq!(lineage.told().len(), 2, "both");
         // It stopped, and nobody has to do with it any more.
-        let _none = lineage.stopped.insert(alone, Weak::new());
+        lineage.stopped.extend([(alone, Weak::new())]);
         lineage.attend(&replicas);
         let told = lineage.told();
         assert!(
