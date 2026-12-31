@@ -9,7 +9,7 @@ use std::ops::{ControlFlow, DerefMut, RangeInclusive};
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_codec::{DecodeError, Reader};
+use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{
     Answer, Change, Checkpointed, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError,
     Keeping, PAGE, Partitions, Past, Removal, StoredError, Swap, Tract, Vgp, Writing,
@@ -1412,7 +1412,7 @@ impl<M: Keys> ShardStateOn<M> {
 
     /// Starts taking the state as it is: holds it, or when its keys are
     /// kept in pages takes what a checkpoint of them needs, whose meta is
-    /// `meta` then the head.
+    /// `meta`, what follows from its keys and the head.
     ///
     /// # Errors
     ///
@@ -1425,6 +1425,9 @@ impl<M: Keys> ShardStateOn<M> {
         if self.kv.checkpoints().is_none() {
             return Ok(Start::Held(Box::new(self.hold()?)));
         }
+        let mut found = Vec::new();
+        self.kv.encode_found(&mut found)?;
+        put_bytes(&mut meta, &found)?;
         let head = self.head()?;
         meta.extend_from_slice(&head);
         let graph = self.graph.clone();
@@ -1602,6 +1605,7 @@ impl<M: Keys> ShardStateOn<M> {
         if !fresh(&kept, &meta) {
             return Self::refilled(keys, meta, state);
         }
+        let found = head.bytes()?;
         let tail = head.rest();
         let mut keys = keys;
         let graph = keys.read_graph().map_err(Unopened::Medium)?;
@@ -1621,6 +1625,7 @@ impl<M: Keys> ShardStateOn<M> {
             })
             .transpose()?;
         let mut opened = Self::reopen(&mut Reader::new(tail), keys)?;
+        opened.kv.remember(&mut Reader::new(found))?;
         opened.hold_graph(graph);
         Ok((kept, opened, pinned))
     }

@@ -2,6 +2,7 @@
 //! scripts apply: those of operations, and those of another language, on
 //! one shard or across several, in one thread or in several at once.
 
+pub(super) mod charges;
 mod lanes;
 mod reading;
 mod rewriting;
