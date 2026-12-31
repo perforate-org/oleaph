@@ -606,15 +606,7 @@ impl<M: Keys> ShardStateOn<M> {
         let expected = self.expected();
         let work = self.work(&command);
         // The keys move to the version, then the graph changes at it.
-        let (work, outcome) = if matches!(
-            command,
-            Command::Call(_)
-                | Command::Install(_)
-                | Command::Outcalled(_)
-                | Command::Prepare(_)
-                | Command::Whole(_)
-                | Command::Ahead(_)
-        ) {
+        let (work, outcome) = if runs_apps(&command) {
             let promised = self.promised().copied().collect();
             let mut sketch = Sketch::new((self.shard.keys(), &self.graph), promised, version);
             let ran = self
@@ -1876,6 +1868,20 @@ impl BesideKeys {
         let freezing = checkpoints.freeze(self.meta.clone(), &self.graph)?;
         Ok(freezing.ok_or(PagesError::Stale)?)
     }
+}
+
+/// Whether `command` may have an app run, which drafts changes of the graph.
+const fn runs_apps(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Call(_)
+            | Command::Install(_)
+            | Command::Outcalled(_)
+            | Command::Mailed(_)
+            | Command::Prepare(_)
+            | Command::Whole(_)
+            | Command::Ahead(_)
+    )
 }
 
 #[cfg(test)]

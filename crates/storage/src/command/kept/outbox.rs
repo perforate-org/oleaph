@@ -5,75 +5,37 @@
 //! of them. A half that splits off takes the mails of its keys along, with
 //! the numbers they have, and begins a line of its own with the next.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cow::Sharing;
+use oleaph_cow::{Id as _, Sharing};
 
 use crate::across::Deadline;
 use crate::command::call::Call;
 use crate::command::install::DaemonName;
-use crate::command::outcall::mail::MailId;
+use crate::command::outcall::mail::{Mail, MailId};
 use crate::command::outcall::{Outcall, OutcallId, Sent};
 use crate::outcome::Abort;
 use crate::span::Span;
 use crate::version::Version;
 
-/// How much of mails to daemons a shard keeps before it takes no more.
-const MOST: Load = Load {
-    mails: 10_000,
-    bytes: 64 << 20,
-};
-
 /// How many daemons a shard's apps may send mails to.
 const MOST_DAEMONS: usize = 10_000;
+
+/// How many mails to daemons a shard keeps before it takes no more.
+const MOST_MAILS: usize = 10_000;
+
+/// How many bytes of them it keeps before it takes no more.
+const MOST_BYTES: usize = 64 << 20;
 
 /// The outcalls that await answers, in the order they were asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Outbox {
-    /// A copy of the shard shares them.
-    awaited: Sharing<OutcallId, Sent>,
+    awaited: Awaited,
     /// The daemons that were sent mails from keys that are here, with the
     /// last one numbered here.
     daemons: BTreeMap<DaemonName, Option<MailId>>,
-    /// How much of what is awaited is mails.
-    load: Load,
-}
-
-/// How many mails there are, and how many bytes their requests hold.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct Load {
-    mails: usize,
-    bytes: usize,
-}
-
-impl Load {
-    /// What `outcall` adds to it: nothing unless it is a mail.
-    fn of(outcall: &Outcall) -> Self {
-        outcall.mail().map_or_else(Self::default, |mail| Self {
-            mails: 1,
-            bytes: mail.size(),
-        })
-    }
-
-    const fn with(self, other: Self) -> Self {
-        Self {
-            mails: self.mails.saturating_add(other.mails),
-            bytes: self.bytes.saturating_add(other.bytes),
-        }
-    }
-
-    const fn without(self, other: Self) -> Self {
-        Self {
-            mails: self.mails.saturating_sub(other.mails),
-            bytes: self.bytes.saturating_sub(other.bytes),
-        }
-    }
-
-    const fn is_within(self, most: Self) -> bool {
-        self.mails <= most.mails && self.bytes <= most.bytes
-    }
 }
 
 impl Outbox {
@@ -86,18 +48,14 @@ impl Outbox {
         &self,
         outcalls: impl IntoIterator<Item = &'sent Outcall>,
     ) -> Result<(), Abort> {
-        let (mut new, mut daemons) = (Load::default(), BTreeSet::new());
-        for (outcall, mail) in outcalls
-            .into_iter()
-            .filter_map(|outcall| Some((outcall, outcall.mail()?)))
-        {
-            new = new.with(Load::of(outcall));
-            if !self.daemons.contains_key(mail.daemon()) {
-                let _new = daemons.insert(mail.daemon());
-            }
+        let mails: Vec<&Mail> = outcalls.into_iter().filter_map(Outcall::mail).collect();
+        if mails.is_empty() {
+            return Ok(());
         }
-        let daemons = self.daemons.len().saturating_add(daemons.len());
-        if new.mails == 0 || (self.load.with(new).is_within(MOST) && daemons <= MOST_DAEMONS) {
+        let to = Mail::addressees(&mails);
+        let new = to.iter().filter(|to| !self.daemons.contains_key(**to));
+        let daemons = self.daemons.len().saturating_add(new.count());
+        if self.awaited.has_room(&mails) && daemons <= MOST_DAEMONS {
             Ok(())
         } else {
             Err(Abort::Overposted)
@@ -115,25 +73,26 @@ impl Outbox {
         for (index, (home, sent)) in (0_u32..).zip(asked) {
             let id = (at, index);
             let daemons = &mut self.daemons;
-            let sent = sent.stamped(&home, id, now);
-            let sent = sent.numbered((&home, id, now), |daemon| {
+            let sent = sent.stamped((&home, id, now), |daemon| {
                 daemons.entry(daemon.clone()).or_default()
             });
-            self.load = self.load.with(Load::of(sent.outcall()));
-            let _new = self.awaited.insert(&OutcallId::new(at, index), sent);
+            self.awaited.insert(OutcallId::new(at, index), sent);
         }
     }
 
     /// Awaits no answer to `id` any more.
     pub(crate) fn forget(&mut self, id: OutcallId) {
-        let load = self.get(id).map(|sent| Load::of(sent.outcall()));
-        self.load = self.load.without(load.unwrap_or_default());
-        let _awaited = self.awaited.remove(&id);
+        let _awaited = self.awaited.remove(id);
     }
 
     /// The outcall `id`, if it awaits an answer.
     pub(crate) fn get(&self, id: OutcallId) -> Option<&Sent> {
-        self.awaited.get(&id)
+        self.awaited.get(id)
+    }
+
+    /// The outcall that is the mail `id`, if it awaits an answer.
+    pub(crate) fn mail(&self, id: MailId) -> Option<OutcallId> {
+        self.awaited.mail(id)
     }
 
     /// Everything that awaits an answer, in the order it was asked for.
@@ -155,15 +114,12 @@ impl Outbox {
     /// What the half of a split from `at` on keeps, which this one then does
     /// not: the outcalls whose handlers' first keys lie there.
     pub(crate) fn split_off(&mut self, at: &[u8]) -> Self {
-        let leaves = |_, sent: &Sent| Call::handling(sent).home().as_slice() >= at;
-        let moved: Sharing<_, _> = self.awaited.take(leaves).into_iter().collect();
-        let load = load(&moved);
-        self.load = self.load.without(load);
+        let leaves = |sent: &Sent| Call::handling(sent).home().as_slice() >= at;
+        let moved = self.awaited.split_off(leaves);
         let daemons = self.daemons.keys();
         Self {
             awaited: moved,
             daemons: daemons.map(|daemon| (daemon.clone(), None)).collect(),
-            load,
         }
     }
 
@@ -172,22 +128,21 @@ impl Outbox {
     /// numbered here as before.
     pub(crate) fn join(&mut self, other: &Self, at: Version) {
         // No call ran at `at`, so no outcall here has one of these ids.
-        let sent = (0_u32..).zip(other.awaited.iter());
-        self.awaited
-            .extend(sent.map(|(index, (_, sent))| (OutcallId::new(at, index), sent.clone())));
+        for (index, (_, sent)) in (0_u32..).zip(other.awaited.iter()) {
+            self.awaited.insert(OutcallId::new(at, index), sent.clone());
+        }
         for daemon in other.daemons.keys() {
             let _last = self.daemons.entry(daemon.clone()).or_default();
         }
-        self.load = self.load.with(other.load);
     }
 
     /// Appends `count u32 | (id | sent)* | count u32 | (daemon | 0)*`, or
-    /// `daemon | 1 | line [16] | number u64` for one that was sent mails
+    /// `daemon | 1 | mail [24]` for one that was sent mails
     /// here, all in order.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         put_count(out, self.awaited.len())?;
         for (id, sent) in self.awaited.iter() {
-            id.encode(out);
+            out.extend_from_slice(id.key().as_ref());
             sent.encode(out).map_err(io::Error::other)?;
         }
         put_count(out, self.daemons.len())?;
@@ -197,7 +152,7 @@ impl Outbox {
                 None => out.push(NONE),
                 Some(last) => {
                     out.push(SOME);
-                    last.encode(out);
+                    out.extend_from_slice(last.key().as_ref());
                 }
             }
         }
@@ -210,21 +165,21 @@ impl Outbox {
     ///
     /// [`DecodeError::Invalid`] when anything is out of order.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let mut awaited = Sharing::default();
+        let mut awaited = Awaited::default();
         let mut newest: Option<OutcallId> = None;
         for _ in 0..reader.read::<u32>()? {
-            let id = OutcallId::decode(reader)?;
+            let id = OutcallId::from(reader.read::<[u8; OutcallId::LEN]>()?);
             if newest.replace(id).is_some_and(|before| before >= id) {
                 return Err(DecodeError::Invalid);
             }
-            let _new = awaited.insert(&id, Sent::decode(reader)?);
+            awaited.insert(id, Sent::decode(reader)?);
         }
         let mut daemons = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let daemon = DaemonName::decode(reader)?;
             let last = match reader.read::<u8>()? {
                 NONE => None,
-                SOME => Some(MailId::decode(reader)?),
+                SOME => Some(MailId::from(reader.read::<[u8; MailId::LEN]>()?)),
                 other => return Err(DecodeError::Tag(other)),
             };
             let last_name = daemons.last_key_value().map(|(name, _)| name);
@@ -233,19 +188,115 @@ impl Outbox {
             }
             let _new = daemons.insert(daemon, last);
         }
-        let load = load(&awaited);
-        Ok(Self {
-            awaited,
-            daemons,
-            load,
-        })
+        Ok(Self { awaited, daemons })
     }
 }
 
-/// How much of `awaited` is mails.
-fn load(awaited: &Sharing<OutcallId, Sent>) -> Load {
-    let loads = awaited.iter().map(|(_, sent)| Load::of(sent.outcall()));
-    loads.fold(Load::default(), Load::with)
+/// Outcalls in the order they were asked for, and the mails among them by
+/// their numbers. A copy of the shard shares them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Awaited {
+    sent: Sharing<OutcallId, Sent>,
+    /// Where each mail is, which keeps its number wherever it goes.
+    mails: Sharing<MailId, OutcallId>,
+    load: Load,
+}
+
+/// How many mails there are, and how many bytes their requests hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Load {
+    mails: usize,
+    bytes: usize,
+}
+
+impl Load {
+    /// What `mail` adds to it.
+    fn of(mail: &Mail) -> Self {
+        let bytes = mail.size();
+        Self { mails: 1, bytes }
+    }
+
+    const fn with(self, other: Self) -> Self {
+        Self {
+            mails: self.mails.saturating_add(other.mails),
+            bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
+
+    const fn without(self, other: Self) -> Self {
+        Self {
+            mails: self.mails.saturating_sub(other.mails),
+            bytes: self.bytes.saturating_sub(other.bytes),
+        }
+    }
+}
+
+/// The number of `sent`, if it is a mail.
+fn number(sent: &Sent) -> Option<MailId> {
+    Some(sent.outcall().mail()?.posted()?.id())
+}
+
+impl Awaited {
+    const fn len(&self) -> usize {
+        self.sent.len()
+    }
+
+    /// Whether there is room for `mails` too.
+    fn has_room(&self, mails: &[&Mail]) -> bool {
+        let new = mails.iter().map(|mail| Load::of(mail));
+        let load = new.fold(self.load, Load::with);
+        load.mails <= MOST_MAILS && load.bytes <= MOST_BYTES
+    }
+
+    fn get(&self, id: OutcallId) -> Option<&Sent> {
+        self.sent.get(&id)
+    }
+
+    /// Where the mail `id` is, if it is one of them.
+    fn mail(&self, id: MailId) -> Option<OutcallId> {
+        self.mails.get(&id).copied()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = (OutcallId, &Sent)> {
+        self.sent.iter()
+    }
+
+    fn insert(&mut self, id: OutcallId, sent: Sent) {
+        let load = sent.outcall().mail().map(Load::of);
+        self.load = self.load.with(load.unwrap_or_default());
+        if let Some(mail) = number(&sent) {
+            let _new = self.mails.insert(&mail, id);
+        }
+        let _new = self.sent.insert(&id, sent);
+    }
+
+    fn remove(&mut self, id: OutcallId) -> Option<Sent> {
+        let sent = self.sent.remove(&id)?;
+        let load = sent.outcall().mail().map(Load::of);
+        self.load = self.load.without(load.unwrap_or_default());
+        if let Some(mail) = number(&sent) {
+            let _place = self.mails.remove(&mail);
+        }
+        Some(sent)
+    }
+
+    /// Takes out those that `leaves` says.
+    fn split_off(&mut self, leaves: impl Fn(&Sent) -> bool) -> Self {
+        let left = self.iter().filter(|(_, sent)| leaves(sent));
+        let left: Vec<OutcallId> = left.map(|(id, _)| id).collect();
+        let taken = left.into_iter().map(|id| Some((id, self.remove(id)?)));
+        taken.flatten().collect()
+    }
+}
+
+impl FromIterator<(OutcallId, Sent)> for Awaited {
+    fn from_iter<T: IntoIterator<Item = (OutcallId, Sent)>>(iter: T) -> Self {
+        let mut awaited = Self::default();
+        for (id, sent) in iter {
+            awaited.insert(id, sent);
+        }
+        awaited
+    }
 }
 
 /// Appends `count` as a `u32`.
@@ -266,7 +317,7 @@ mod tests {
 
     use oleaph_codec::{DecodeError, Reader};
 
-    use super::{MOST, MOST_DAEMONS, Outbox};
+    use super::{MOST_BYTES, MOST_DAEMONS, MOST_MAILS, Outbox};
     use crate::across::Deadline;
     use crate::command::outcall::mail::{LIFE, Mail, MailId};
     use crate::command::outcall::{Method, Outcall, OutcallId, Recipient, Request, Sent};
@@ -302,6 +353,16 @@ mod tests {
             .collect()
     }
 
+    /// Whether `outbox` finds each of its mails by its number, and nothing else
+    /// by that of one of `gone`.
+    fn finds(outbox: &Outbox, gone: &[MailId]) -> bool {
+        let mails = outbox
+            .iter()
+            .filter_map(|(id, sent)| Some((id, sent.outcall().mail()?.posted()?.id())));
+        let mut mails = mails.map(|(id, mail)| outbox.mail(mail) == Some(id));
+        mails.all(|found| found) && gone.iter().all(|id| outbox.mail(*id).is_none())
+    }
+
     fn encoded(outbox: &Outbox) -> Vec<u8> {
         let mut out = Vec::new();
         outbox.encode(&mut out).unwrap();
@@ -332,7 +393,12 @@ mod tests {
         outbox.forget(OutcallId::new(Version::new(2), 0));
         put(&mut outbox, 3, [mail("bot", "b", 1)]);
         let last = numbers(&outbox, "bot").pop().unwrap();
-        assert_eq!(last, MailId::new(one.line(), 3), "none has a number again");
+        assert_eq!(
+            (last.line(), last.number()),
+            (one.line(), 3),
+            "none has a number again"
+        );
+        assert!(finds(&outbox, &[two]));
         let sent = outbox.get(OutcallId::new(Version::new(3), 0)).unwrap();
         let posted = sent.outcall().mail().unwrap().posted().unwrap();
         let four_days = Duration::from_hours(96);
@@ -366,20 +432,28 @@ mod tests {
         let mut high = low.split_off(b"app/shop/m");
         assert_eq!(numbers(&low, "bot"), [first]);
         assert_eq!(numbers(&high, "bot"), [second]);
+        assert!(finds(&low, &[second]) && finds(&high, &[first]));
 
         put(&mut low, 2, [mail("bot", "a", 1)]);
         put(&mut high, 2, [mail("bot", "z", 1)]);
         let third = numbers(&low, "bot").pop().unwrap();
-        assert_eq!(third, MailId::new(first.line(), 3));
+        assert_eq!((third.line(), third.number()), (first.line(), 3));
         let apart = numbers(&high, "bot").pop().unwrap();
         assert_eq!(apart.number(), 1);
         assert_ne!(apart.line(), first.line());
 
         low.join(&high, Version::new(3));
         assert_eq!(numbers(&low, "bot"), [first, third, second, apart]);
+        assert!(finds(&low, &[]), "where they are now");
+        let read = Outbox::decode(&mut Reader::new(&encoded(&low))).unwrap();
+        assert!(finds(&read, &[]));
         put(&mut low, 4, [mail("bot", "z", 1)]);
         let last = numbers(&low, "bot").pop().unwrap();
-        assert_eq!(last, MailId::new(first.line(), 4), "in the line it had");
+        assert_eq!(
+            (last.line(), last.number()),
+            (first.line(), 4),
+            "in the line it had"
+        );
     }
 
     #[test]
@@ -411,7 +485,7 @@ mod tests {
     fn there_is_room_for_so_many_mails_and_bytes() {
         let mut outbox = Outbox::default();
         let timer = Outcall::to(Recipient::Later(NOW), b"rang");
-        let half = MOST.bytes.div_euclid(2);
+        let half = MOST_BYTES.div_euclid(2);
         put(&mut outbox, 1, [mail("bot", "a", half)]);
         let (fits, over) = (mail("bot", "z", half), mail("bot", "z", half + 1));
         assert_eq!(outbox.admits([&fits]), Ok(()));
@@ -435,7 +509,7 @@ mod tests {
         );
 
         let mut many = Outbox::default();
-        put(&mut many, 1, (1..MOST.mails).map(|_| small.clone()));
+        put(&mut many, 1, (1..MOST_MAILS).map(|_| small.clone()));
         assert_eq!(many.admits([&small]), Ok(()));
         assert_eq!(many.admits([&small, &small]), Err(Abort::Overposted));
     }

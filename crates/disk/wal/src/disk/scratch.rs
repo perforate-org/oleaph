@@ -8,8 +8,9 @@ use std::thread;
 
 use crate::at::At as _;
 
-/// A file without a name that is only added to, and is gone once dropped or
-/// after a crash: nothing in it is ever durable.
+/// A file that is only added to, and is gone once dropped or after a crash:
+/// nothing in it is ever durable. It has no name, but on Windows, which takes
+/// the file with its name away when it closes it.
 ///
 /// Dropping it does not wait for the file system to free what was in it.
 #[derive(Debug)]
@@ -92,15 +93,19 @@ mod tests {
     #[test]
     fn it_gives_back_what_was_added() {
         let dir = tempfile::tempdir().unwrap();
-        let scratch = Scratch::within(dir.path()).unwrap();
+        let mut scratch = Scratch::within(dir.path()).unwrap();
         assert_eq!(scratch.add(b"one").unwrap(), 0);
         assert_eq!(scratch.add(b"three").unwrap(), 3);
         assert_eq!(scratch.read(3, 5).unwrap(), b"three");
         assert_eq!(scratch.read(0, 3).unwrap(), b"one");
         let error = scratch.read(4, 5).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
-        let left = dir.path().read_dir().unwrap();
-        assert_eq!(left.count(), 0, "it has no name");
+        let names = || dir.path().read_dir().unwrap().count();
+        if cfg!(not(windows)) {
+            assert_eq!(names(), 0, "it has no name");
+        }
+        drop(scratch.file.0.take());
+        assert_eq!(names(), 0, "it is gone");
     }
 
     /// Says on which thread it is dropped.

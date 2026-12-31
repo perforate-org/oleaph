@@ -85,6 +85,6 @@ pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]
 pub use roots::{Listed, Paged, Prints, Renewal, Roots, Unpaged, Unrenewed, patch, patched};
 pub use value::{
-    AnyProperty, AtEdge, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue, UnderProperty,
-    Unkept, ValueType,
+    AnyProperty, AtEdge, Bounds, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue,
+    UnderProperty, Unkept, ValueType,
 };

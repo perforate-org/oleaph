@@ -228,6 +228,10 @@ impl Archiving {
             let _ticked = tokio::join!(ticked(idle), lines::ticked(resting));
             let spaces = replicas.iter().map(|replica| replica.shard().space());
             let spaces = spaces.chain(of_all(&committees)).collect();
+            let own = archive.clone();
+            if let Err(error) = blocking(move || own.claim()).await {
+                return (lines, Err(error));
+            }
             let bodies = match bodies {
                 Some(bodies) => bodies.send(archive.clone(), (node, spaces), reach).await,
                 None => Ok(()),

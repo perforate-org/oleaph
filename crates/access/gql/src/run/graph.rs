@@ -9,7 +9,9 @@ use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::value::uuid::Uuid;
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 use oleaph_data::{Beside, edge_record_key};
-use oleaph_graph::{Ask, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp};
+use oleaph_graph::{
+    Ask, Bounds, Degree, Ends, Fans, GlobalVertexId, Neighbors, NodeLabels, Refusal, Vgp,
+};
 
 use crate::catalog::index::IndexId;
 use crate::catalog::index::entry::Stretch;
@@ -424,6 +426,16 @@ pub trait Graph: Sync {
         &self,
         label: Option<NodeLabel>,
     ) -> impl Future<Output = Result<Vec<GlobalVertexId>, Self::Error>> + Send;
+
+    /// The vertices that carry `label`, ascending, but for those that it knows
+    /// at once to have something that one of `bounds` rules out: maybe none.
+    fn sifted(
+        &self,
+        label: NodeLabel,
+        _bounds: &[Bounds],
+    ) -> impl Future<Output = Result<Vec<GlobalVertexId>, Self::Error>> + Send {
+        self.vertices(Some(label))
+    }
 
     /// How many vertices there are: those that carry `label`, or all of them
     /// without one.

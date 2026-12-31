@@ -11,6 +11,7 @@ use oleaph_web::{Unproven, vouched};
 
 use super::Disallowed;
 use super::apps::Apps;
+use super::calls::NOT_LET_IN;
 use super::shared::Tenant;
 use crate::order::Asked;
 
@@ -137,9 +138,6 @@ impl<'ledger> Credence<'ledger> {
         })
     }
 }
-
-/// Why a call that names a daemon is refused.
-const NOT_LET_IN: &str = "the space lets no daemon of that name in that signs as this one";
 
 /// Who `daemon`, which `call` says it is by, signs as, if the space whose app
 /// it calls lets it in. Those that share a shard let none in yet, whichever

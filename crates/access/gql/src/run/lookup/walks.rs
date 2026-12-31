@@ -3,12 +3,6 @@
 //! They are found one length after another, those of all rows together, so that
 //! what they read next is read at once. Rows that set out from one vertex and
 //! ask the same take the same walks, which are found once.
-//!
-//! A search takes a few walks to each vertex, the shortest. Where a walk may come
-//! to anything again, one that is not taken to where it comes to by then leads to
-//! none that is taken further on: each of those that were taken instead goes on the
-//! same way, and is no longer. So it is dropped, and there are never more at once
-//! than are wanted to every vertex.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -16,7 +10,7 @@ use std::sync::Arc;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
-use crate::plan::{Asked, Chosen, Hop, Landing, Once, Told, Walks};
+use crate::plan::{Asked, Hop, Landing, Once, Told, Walks};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
 use crate::run::eval::known::Known;
@@ -29,9 +23,6 @@ struct Origin<'r> {
     /// What the conditions of an edge read of the only one, if they do.
     read: Option<Row>,
     rows: Vec<&'r Row>,
-    /// The only vertices that they want to come to, if those are known, to which
-    /// not all walks are found yet.
-    aims: Option<BTreeSet<GlobalVertexId>>,
 }
 
 /// A walk of the rows of the origin `of`.
@@ -51,17 +42,15 @@ pub(super) async fn walks<G: Graph>(
     (hop, many): (&Hop, &Walks),
     starts: Vec<(&Row, GlobalVertexId)>,
 ) -> Result<Vec<Row>, Broken<G::Error>> {
-    let mut origins = origins(hop, many, starts);
+    let origins = origins(hop, many, starts);
     let mut search = Search::new(hop, many);
     let mut ahead = Vec::new();
     for (of, origin) in origins.iter().enumerate() {
         let walk = Walk::at(origin.start);
-        ahead.extend(search.met(origin, Going { of, walk }));
+        ahead.push(search.met(origin, Going { of, walk }));
     }
     let mut length = 0;
     while !ahead.is_empty() && many.most.is_none_or(|most| length < most) {
-        search.leave(&mut origins);
-        ahead.retain(|going| origins.get(going.of).is_some_and(Origin::goes_on));
         ahead = search.longer(known, &origins, ahead).await?;
         length = length.saturating_add(1);
     }
@@ -74,14 +63,11 @@ fn origins<'r>(hop: &Hop, many: &Walks, starts: Vec<(&'r Row, GlobalVertexId)>) 
     let mut origins: Vec<Origin<'r>> = Vec::new();
     let mut known = BTreeMap::new();
     for (row, start) in starts {
-        let aim = match hop.to {
-            // Nothing comes to what is not there.
-            Landing::Meet(slot) => match row.held(slot).vertex() {
-                Some(aim) => Some(aim),
-                None => continue,
-            },
-            Landing::Fill(_) => None,
-        };
+        // Nothing comes to what is not there.
+        let aim = hop.to.met();
+        if aim.is_some_and(|slot| row.held(slot).vertex().is_none()) {
+            continue;
+        }
         let next = origins.len();
         let at = if read.is_empty() {
             *known.entry(start).or_insert(next)
@@ -90,9 +76,6 @@ fn origins<'r>(hop: &Hop, many: &Walks, starts: Vec<(&'r Row, GlobalVertexId)>) 
         };
         if let Some(origin) = origins.get_mut(at) {
             origin.rows.push(row);
-            if let Some(aims) = &mut origin.aims {
-                aims.extend(aim);
-            }
         } else {
             origins.push(Origin {
                 start,
@@ -101,7 +84,6 @@ fn origins<'r>(hop: &Hop, many: &Walks, starts: Vec<(&'r Row, GlobalVertexId)>) 
                     Row::of(read)
                 }),
                 rows: vec![row],
-                aims: aim.map(|aim| BTreeSet::from([aim])),
             });
         }
     }
@@ -109,11 +91,6 @@ fn origins<'r>(hop: &Hop, many: &Walks, starts: Vec<(&'r Row, GlobalVertexId)>) 
 }
 
 impl Origin<'_> {
-    /// Whether there is anything that it may still come to.
-    fn goes_on(&self) -> bool {
-        self.aims.as_ref().is_none_or(|aims| !aims.is_empty())
-    }
-
     /// `edge` from `near`, as this, the origin at `of`, asks for it: all of which
     /// nothing is read ask the same of it.
     const fn onward(&self, of: usize, edge: Edge, near: GlobalVertexId) -> Onward {
@@ -139,55 +116,12 @@ impl Origin<'_> {
     }
 }
 
-/// The walks that are taken to a vertex from an origin.
-#[derive(Default)]
-struct Taken {
-    paths: usize,
-    lengths: usize,
-    /// The length of the last.
-    last: Option<usize>,
-}
-
-impl Taken {
-    /// Whether another, of `length` edges, is one of those that `many` takes; if
-    /// so, it is taken. Of those that are too short, it goes by those of its
-    /// length: they lead to walks of one length again.
-    fn takes(&mut self, many: &Walks, length: usize) -> bool {
-        let is_new = self.last != Some(length);
-        if is_new && self.last.is_some_and(|last| last < many.least) {
-            *self = Self::default();
-        }
-        let is_taken = match many.chosen {
-            Chosen::All => true,
-            Chosen::Paths(most) => self.paths < most,
-            Chosen::Lengths(most) => !is_new || self.lengths < most,
-        };
-        if is_taken {
-            self.paths = self.paths.saturating_add(1);
-            self.lengths = self.lengths.saturating_add(usize::from(is_new));
-            self.last = Some(length);
-        }
-        is_taken
-    }
-
-    /// Whether `many` takes no longer one.
-    fn is_over(&self, many: &Walks) -> bool {
-        let is_enough = match many.chosen {
-            Chosen::All => false,
-            Chosen::Paths(most) => self.paths >= most,
-            Chosen::Lengths(most) => self.lengths >= most,
-        };
-        is_enough && self.last.is_some_and(|last| last >= many.least)
-    }
-}
-
 /// What was found so far of the walks that a hop takes.
 struct Search<'h> {
     hop: &'h Hop,
     many: &'h Walks,
     /// Whether each edge met so far is one that a walk may take.
     open: BTreeMap<Onward, bool>,
-    taken: BTreeMap<(usize, GlobalVertexId), Taken>,
     found: Vec<Row>,
 }
 
@@ -197,42 +131,19 @@ impl<'h> Search<'h> {
             hop,
             many,
             open: BTreeMap::new(),
-            taken: BTreeMap::new(),
             found: Vec::new(),
         }
     }
 
-    /// Has a row of `origin` for each that takes the walk of `going`, if that is one
-    /// to take; it, if others may go on from there.
-    fn met(&mut self, origin: &Origin<'_>, going: Going) -> Option<Going> {
-        let many = self.many;
-        let length = going.walk.len();
-        let is_long = length >= many.least;
-        // What may not come again may stand in the way of one that is no longer.
-        let is_free = many.once == Once::Nothing;
-        let is_taken = many.chosen == Chosen::All || {
-            let taken = self.taken.entry((going.of, going.walk.end())).or_default();
-            (is_long || is_free) && taken.takes(many, length)
-        };
-        if is_long && is_taken {
+    /// `going`, once a row of `origin` for each that takes its walk is found, if that
+    /// is long enough.
+    fn met(&mut self, origin: &Origin<'_>, going: Going) -> Going {
+        if going.walk.len() >= self.many.least {
             let rows = origin.rows.iter();
-            let rows = rows.filter_map(|row| walked(self.hop, many, row, &going.walk));
+            let rows = rows.filter_map(|row| walked(self.hop, self.many, row, &going.walk));
             self.found.extend(rows);
         }
-        (is_taken || !is_free).then_some(going)
-    }
-
-    /// Has each of `origins` want no more of what no other walk is taken to.
-    fn leave(&self, origins: &mut [Origin<'_>]) {
-        for (of, origin) in origins.iter_mut().enumerate() {
-            let is_open = |aim: &GlobalVertexId| {
-                let taken = self.taken.get(&(of, *aim));
-                !taken.is_some_and(|taken| taken.is_over(self.many))
-            };
-            if let Some(aims) = &mut origin.aims {
-                aims.retain(is_open);
-            }
-        }
+        going
     }
 
     /// `walks` of rows of `origins`, each longer by every edge from its end that it
@@ -260,7 +171,7 @@ impl<'h> Search<'h> {
                 let is_open = self.open.get(&onward).copied().unwrap_or(true);
                 let next = is_open.then(|| further(self.many.once, &walk, *edge));
                 let next = next.flatten().map(|taken| Going { of, walk: taken });
-                longer.extend(next.and_then(|going| self.met(origin, going)));
+                longer.extend(next.map(|going| self.met(origin, going)));
             }
             longer = within_bounds(longer)?;
             if !is_within_bounds(self.found.len()) {
@@ -347,91 +258,4 @@ pub(super) fn walked(hop: &Hop, many: &Walks, row: &Row, walk: &Walk) -> Option<
             .map(|slot| (slot, Element::Walk(Arc::new(walk.clone())).into())),
     ];
     Some(row.with(values.into_iter().flatten()))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    use lara_graph::NodeId;
-    use oleaph_graph::{GlobalVertexId, Vgp};
-
-    use super::{Origin, Search, Taken};
-    use crate::plan::{Along, Chosen, Hop, Landing, Once, Reach, Slot, Told, Walks};
-    use crate::plan::{Asked, Taken as Edges};
-
-    fn walks(least: usize, chosen: Chosen) -> Walks {
-        Walks {
-            least,
-            most: None,
-            once: Once::Nothing,
-            chosen,
-            asked: Vec::new(),
-            told: Told::Each,
-            near: None,
-            far: None,
-            walk: None,
-        }
-    }
-
-    #[test]
-    fn the_shortest_alone_are_looked_for_from_both_ends() {
-        for (least, chosen, are_shortest) in [
-            (0, Chosen::Paths(1), true),
-            (1, Chosen::Lengths(1), true),
-            (2, Chosen::Paths(1), false),
-            (1, Chosen::Paths(2), false),
-            (1, Chosen::All, false),
-        ] {
-            let of = walks(least, chosen);
-            assert_eq!(of.are_shortest(), are_shortest, "{of:?}");
-        }
-        let mut asking = walks(1, Chosen::Paths(1));
-        asking.asked.push(Asked {
-            near: None,
-            edge: Slot::FIRST,
-            far: None,
-            conditions: Vec::new(),
-        });
-        assert!(!asking.are_shortest());
-    }
-
-    #[test]
-    fn a_search_ends_once_it_came_to_all_that_it_is_for() {
-        let many = walks(1, Chosen::Paths(1));
-        let hop = Hop {
-            from: Slot::FIRST,
-            to: Landing::Meet(Slot::FIRST.next()),
-            edge: None,
-            along: Along::Out,
-            taken: Edges::None,
-            reach: Reach::Many(Box::new(many.clone())),
-            closing: Vec::new(),
-            toward: None,
-        };
-        let vertex = |local| GlobalVertexId::new(Vgp::new(0), NodeId::new(local));
-        let [near, far] = [vertex(1), vertex(2)];
-        let origin = |aims| Origin {
-            start: near,
-            read: None,
-            rows: Vec::new(),
-            aims,
-        };
-        let mut search = Search::new(&hop, &many);
-        let mut origins = [origin(Some(BTreeSet::from([near, far]))), origin(None)];
-        search.leave(&mut origins);
-        assert!(origins.iter().all(Origin::goes_on));
-        let mut taken = Taken::default();
-        assert!(!taken.is_over(&many));
-        assert!(taken.takes(&many, 1));
-        assert!(taken.is_over(&many));
-        search.taken = BTreeMap::from([((0, near), taken)]);
-        search.leave(&mut origins);
-        assert_eq!(origins[0].aims, Some(BTreeSet::from([far])));
-        let mut further = Taken::default();
-        assert!(further.takes(&many, 1));
-        let _none = search.taken.insert((0, far), further);
-        search.leave(&mut origins);
-        assert_eq!(origins.each_ref().map(Origin::goes_on), [false, true]);
-    }
 }

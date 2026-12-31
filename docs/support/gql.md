@@ -41,7 +41,7 @@ MATCH (p:Person), (t:Team) WHERE p.age > 30 INSERT (p)-[:IN]->(t);
 | `ANY` and `ALL` paths | yes | `MATCH ANY (a)-[:KNOWS]->(b) RETURN b.name` `MATCH ALL PATHS (a)-[:KNOWS]->(b) RETURN b.name` |
 | Conditions of each edge of a repetition | yes | `MATCH (a:Person)-[k:KNOWS WHERE k.weight > 0]->{1,3}(b) RETURN b.name` `MATCH (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age){1,3}(b) RETURN b.name` `MATCH ANY SHORTEST (a:Person)((u)-[:KNOWS]->(v) WHERE u.age < v.age)+(b) RETURN b.name` |
 | Repetitions of several edges | no | `MATCH (a:Person)(()-[:KNOWS]->()-[:KNOWS]->()){1,2}(b) RETURN b.name` |
-| Shortest paths of several edges | no | `MATCH ANY SHORTEST (a:Person)-[:KNOWS]->(b)-[:IN]->(t) RETURN t.name` |
+| Shortest paths of several edges | yes | `MATCH ANY SHORTEST (a:Person)-[:KNOWS]->(b)-[:IN]->(t) RETURN t.name` `MATCH ALL SHORTEST (a:Person)-[:KNOWS]->*(b)-[:IN]->(t) RETURN b.name, t.name` |
 | `DIFFERENT EDGES` and `REPEATABLE ELEMENTS` | yes | `MATCH DIFFERENT EDGES (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` `MATCH REPEATABLE ELEMENTS (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name` |
 | `KEEP` | yes | `MATCH (a)-[:KNOWS]->(b) KEEP WALK RETURN a.name` |
 | `YIELD` after a pattern | yes | `MATCH (n:Person) YIELD n RETURN n.name` |

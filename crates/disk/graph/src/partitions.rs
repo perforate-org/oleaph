@@ -15,6 +15,7 @@ pub(crate) mod reads;
 pub(crate) mod removal;
 mod room;
 pub(crate) mod sheet;
+mod sifted;
 #[cfg(feature = "replica")]
 pub(crate) mod stored;
 pub(crate) mod tract;
@@ -41,7 +42,7 @@ use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::Refusal;
 use crate::removal::{MOST_EDGES, Removal};
-use crate::value::{AnyProperty, EdgeValue, PropertyValue};
+use crate::value::{AnyProperty, Bounds, EdgeValue, PropertyValue};
 
 /// The label of a ghost: a node that stands in a graph for a vertex of
 /// another, so that an edge between the two is an edge inside each. Vertices
@@ -951,6 +952,21 @@ impl<M: Memory + Clone> Partitions<M> {
     ) -> Vec<GlobalVertexId> {
         let views = self.held.among(&roster.partitions()).map(TractGraph::view);
         reads::list_in(views, roster, keeps)
+    }
+
+    /// The vertices with `label` that `keeps` holds of, in no order, but for
+    /// those that have a value that one of `bounds` rules out.
+    pub(crate) fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+        keeps: impl Fn(GlobalVertexId) -> bool,
+    ) -> Vec<GlobalVertexId> {
+        let mut listed = Vec::new();
+        for held in self.held.iter() {
+            sifted::sifted_in(held.view(), label, bounds, &keeps, &mut listed);
+        }
+        listed
     }
 
     /// How many vertices `roster` asks for, however many it wants at most, live

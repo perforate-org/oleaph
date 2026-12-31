@@ -77,6 +77,8 @@ use crate::shown::overview::{Desk, Doors, Protocol, View};
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret::SecretFile;
+use oleaph_release as release;
+use oleaph_vault::Directory;
 use oleaph_words::Words;
 
 /// The folder of a node's own where its BFT replicas keep theirs.
@@ -158,10 +160,10 @@ pub enum NodeError {
     /// one another, while one of them alone runs it.
     #[error("{0} is a byzantine fault tolerant space: a daemon needs a CFT one")]
     Untrusting(oleaph_meta::SpaceName),
-    /// A daemon was to call an app of another space, whose nodes would not
-    /// check who it is.
+    /// A daemon was to call apps of another space or to serve them, though its
+    /// nodes would not check who it is.
     #[error(
-        "{0} is a crash fault tolerant space: a daemon calls the apps of its own one and of BFT ones"
+        "{0} is a crash fault tolerant space: a daemon calls and serves the apps of its own one and of BFT ones"
     )]
     Unguarded(oleaph_meta::SpaceName),
     /// The daemon cannot go on without its operator.
@@ -178,6 +180,9 @@ pub enum NodeError {
     /// A BFT shard could not be taken back to a moment.
     #[error(transparent)]
     Unwound(#[from] charter::rewind::Unwound),
+    /// The node's directory is another release's.
+    #[error("{0}: start on another directory, or with that release")]
+    Release(#[from] release::Foreign),
     /// The archive could not be read.
     #[error(transparent)]
     Archive(#[from] oleaph_raft::Broken),
@@ -519,6 +524,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     if let Some(most) = settings.connections_each() {
         oleaph_doors::allow_each(most);
     }
+    claim(settings.dir())?;
     let (secret, _) = SecretFile::of_node(settings.dir()).load_or_create()?;
     let credentials = Credentials::new(settings.id(), &secret, settings.dir());
     let Opened {
@@ -824,6 +830,17 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// Has the directory `dir` be this release's, before the node keeps anything
+/// there but the keys that `oleaph key` and `oleaph vote` made.
+fn claim(dir: &Path) -> Result<(), NodeError> {
+    let files = Directory::new(dir.to_owned());
+    let holds = || {
+        let planted = Backup::is_planted(dir).map_err(io::Error::other)?;
+        Ok(planted || dir.join(REPLICAS).exists())
+    };
+    Ok(release::claim(&files, holds)?)
 }
 
 /// What is noted of a node that starts, listens at `addr` and was given `args`:
@@ -1673,7 +1690,7 @@ async fn restored(settings: &Settings, me: &Peer) -> Result<Vec<String>, NodeErr
     let (lost, from) = match settings.start() {
         Start::Restore(from) => (restore::backup(from, dir, node, me).await?, "backup"),
         Start::Rewind(from, at) => {
-            let lost = restore::rewound(&from.open()?, *at, dir, node, me).await?;
+            let lost = restore::rewound(&from.read()?, *at, dir, node, me).await?;
             (lost, "archive")
         }
         Start::Wait | Start::Found => return Ok(Vec::new()),
@@ -1693,7 +1710,7 @@ pub(crate) async fn listed(
     net: Net<'_>,
     committees: &Committees,
     shard: ShardId,
-    takes: impl Fn(&Listed) -> bool,
+    takes: impl Fn(&Listed) -> bool + Send + Sync,
 ) -> Option<Listed> {
     let terms = committees.get(&shard)?.terms();
     let (registry, _version) = terms.following()?;

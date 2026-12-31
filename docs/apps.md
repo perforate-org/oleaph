@@ -675,6 +675,11 @@ A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the 
 writes, and 100 for each key it comes to when it lists a range. One that burns more than it has
 stops, and none of its writes apply.
 
+The functions of an app call each other some 10,000 deep, or less far the more each of them holds.
+How deep they are is counted, not left to the stack of the machine, so a call goes as deep on every
+node, whatever its processor. One that goes too deep stops, as one out of fuel does. The counting
+burns about 11 of the fuel for each function that calls another.
+
 Reads that span shards have the fuel of writes. A `bft` shard burns at most 1 billion a height on
 calls that may write; the rest wait for the next height. There `fuel` goes up to 1 billion, and the
 body of a request up to 3 MiB.
@@ -1016,4 +1021,7 @@ program gets it as an HTTP request, and its response is handed to the procedure 
 - A request may take 128 KiB with its headers, and a response 1 MiB.
 - A shard keeps 10,000 unanswered requests, or 64 MiB of them. A call that would add more fails with
   `429` and writes nothing.
-- Only in `cft` spaces so far. In a `bft` space the handler gets `refused`.
+- In a `bft` space, a controller names the
+  [daemons that take its apps' requests](daemons.md#requests-from-a-bft-space). For any other the
+  handler gets `refused`. It gets `unknown` when no machine that runs the daemon reported back,
+  up to an hour after the time was over: the program may have handled the request.
