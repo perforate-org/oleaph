@@ -416,15 +416,20 @@ impl Doomed {
         }
     }
 
-    /// `vertices`, all of whose edges are among `edges` or go with them.
+    /// `edges` and `vertices`, which go with their other edges or have none, as
+    /// `leaving` says.
     pub(super) const fn of_tables(
         vertices: BTreeSet<GlobalVertexId>,
         edges: BTreeSet<Edge>,
+        leaving: Leaving,
     ) -> Self {
-        Self {
-            detached: BTreeSet::new(),
-            bare: vertices,
-            edges,
+        match leaving {
+            Leaving::WithEdges => Self::these(vertices, edges),
+            Leaving::Bare => Self {
+                detached: BTreeSet::new(),
+                bare: vertices,
+                edges,
+            },
         }
     }
 

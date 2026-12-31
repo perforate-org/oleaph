@@ -5,10 +5,11 @@ Does every row follow its table's declaration while nodes hold old catalogs?
 A table is a label whose vertices must all have certain columns. When a table is declared, there may
 already be vertices with that label, and other nodes may not know about the declaration yet.
 
-As with an [index](../indexes/README.md), every partition that anybody changed gets a mark first, and
-the first change to another needs the newest catalog. From then on nobody can
-write a row that breaks the declaration, so one look at the older rows is enough. Dropping a table
-works the same way: after the mark, nobody can add a row, and one look shows whether any are left.
+As with an [index](../indexes/README.md), every partition that anybody changed gets a mark first,
+and the first change to another needs the newest catalog. From then on nobody can write a row that
+breaks the declaration, so one look at the older rows is enough. Dropping a table works the same
+way: after the mark, nobody can add a row, and one look shows whether any are left. If some are,
+the table goes together with them in one transaction, which raises the same marks.
 
 The code is `Tabling` in `crates/access/query` and `Tables` in `crates/access/gql`. The model is
 [`tables.qnt`](tables.qnt).
@@ -18,7 +19,7 @@ The code is `Tabling` in `crates/access/query` and `Tables` in `crates/access/gq
 | Invariant | Meaning |
 | --- | --- |
 | `eachKeepsToIt` | every row of a finished table follows its declaration |
-| `noneIsLeft` | a table about to be dropped has no rows |
+| `noneIsLeft` | no row of a dropped table is left |
 | `noneIsMissed` | a reader that uses the old number of a dropped table, and so finds nothing, learns that its catalog is old |
 | `eachLiesOnce` | a value is stored in one place only, either in the column or in the vertex's record |
 | `noneIsOverlooked` | a reader that does not know about a column learns that its catalog is old |
