@@ -435,8 +435,8 @@ below are covered so far.
 | A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
 | A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
 | When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
-| | answers that one connection follows | 100 | the next is refused | | Test: [`a_client_follows_a_hundred_at_most`](../crates/access/http/src/socket/live/tests.rs) |
-| | the size of an answer | 1 MiB | `413` | | Test: [`an_answer_that_is_too_long_says_so`](../crates/access/http/src/socket/live/tests.rs) |
+| \| answers that one connection follows \| 100 \| the next is refused \| | Test: [`a_client_follows_a_hundred_at_most`](../crates/access/http/src/socket/live/tests.rs) |
+| \| the size of an answer \| 1 MiB \| `413` \| | Test: [`an_answer_that_is_too_long_says_so`](../crates/access/http/src/socket/live/tests.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
 
