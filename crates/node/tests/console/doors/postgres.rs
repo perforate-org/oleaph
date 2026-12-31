@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::TcpStream;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use rustls::client::Resumption;
 use rustls::crypto::aws_lc_rs;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use super::{ANSWER_TIMEOUT, Console, ask_for};
+use super::{ANSWER_TIMEOUT, Console, ask_for, own_addr};
 
 /// How a client begins, and what it asks.
 #[derive(Clone, Copy)]
@@ -115,8 +115,7 @@ fn until(console: &mut Console, sign: &str, asks: impl Fn() -> String) {
 fn a_node_answers_the_clients_of_postgresql_itself() {
     let dir = tempfile::tempdir().unwrap();
     // It asks itself what it counted where it was told to listen first.
-    let listen = UdpSocket::bind("127.0.0.1:0").and_then(|socket| socket.local_addr());
-    let listen = listen.unwrap().to_string();
+    let listen = own_addr();
     let start = || answering_at(&listen, dir.path(), &["--postgres-anyone"]);
     let (mut console, addr) = start();
     let asked = |database, sql| {
