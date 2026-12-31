@@ -1430,14 +1430,7 @@ impl Reply {
             }),
             DIGESTED => Self::Digests(read_digests(&mut reader)?),
             APPENDED => read_appended(&mut reader)?,
-            WITNESSED => Self::Witnessed(match reader.read::<u8>()? {
-                NONE => Witnessed::Declined,
-                SOME => Witnessed::Recorded {
-                    term: reader.read()?,
-                    incarnation: reader.read()?,
-                },
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            WITNESSED => Self::Witnessed(read_witnessed(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -1729,6 +1722,18 @@ fn put_witnessed(out: &mut Vec<u8>, witnessed: Witnessed) {
             out.extend_from_slice(&incarnation.to_le_bytes());
         }
         Witnessed::Declined | _ => out.push(NONE),
+    }
+}
+
+/// Reads what [`put_witnessed`] wrote after its tag.
+fn read_witnessed(reader: &mut Reader<'_>) -> Result<Witnessed, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(Witnessed::Declined),
+        SOME => Ok(Witnessed::Recorded {
+            term: reader.read()?,
+            incarnation: reader.read()?,
+        }),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 
