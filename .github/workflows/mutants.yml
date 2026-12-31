@@ -2,19 +2,22 @@ name: mutants
 
 # Every mutant runs the whole workspace's tests, so a run of all of them
 # takes hours: on every push to main, runs queued behind each other and
-# most were cancelled by the next merge before they started. Pull requests
-# test the mutants in their diff; a seventh of all of them runs every night,
-# and all of them on demand.
+# most were cancelled by the next merge before they started. After a merge,
+# after-merge.yml tests the mutants in what it changed; a seventh of all of
+# them runs every night, and all of them on demand.
 #
 # All of them take 40 runners five hours each (December 2026), of the 60 that
 # run at once: every night, eight at a time, they were not done by the next.
 # Nor would those of the crates that changed since be fewer: on days of 40
 # to 70 merges they are 84 to 96 of a hundred.
 on:
-  # Pull requests run this from ci.yml, when their change concerns it, so
-  # that ci.yml's `all checks` waits for it before the merge queue.
+  # From after-merge.yml.
   workflow_call:
     inputs:
+      since:
+        description: The commit from which on to test the changes
+        type: string
+        required: true
       shards:
         description: The shards to test the diff's mutants in, as a JSON list
         type: string
@@ -34,9 +37,8 @@ on:
         type: string
 
 concurrency:
-  # Not github.workflow, which names the caller's when ci.yml calls this.
-  group: mutants-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # after-merge.yml has one of its own, and does not wait for a night.
+  group: mutants-${{ github.event_name == 'push' && github.run_id || github.ref }}
 
 permissions:
   contents: read
@@ -50,14 +52,13 @@ jobs:
     name: mutation testing (${{ matrix.shard }}/${{ github.event_name == 'workflow_dispatch' && 56 || strategy.job-total }})
     runs-on: ubuntu-latest
     timeout-minutes: 355
-    # Pull requests take as many as their mutants call for, ten at most
-    # (ci.yml's `changes`), which leaves room for the other jobs inside those
-    # that run at once; a night takes eight of the week's 56.
+    # What was merged takes as many as its mutants call for, ten at most
+    # (after-merge/plan.sh); a night takes eight of the week's 56.
     strategy:
       fail-fast: false
       # All mutants at once would hold every runner for hours: eight at a
       # time leave the rest to pull requests.
-      max-parallel: ${{ github.event_name == 'pull_request' && 10 || 8 }}
+      max-parallel: ${{ inputs.since && 10 || 8 }}
       matrix:
         shard: ${{ fromJSON(inputs.shards || inputs.only || (github.event_name == 'schedule' && '[0,1,2,3,4,5,6,7]') || '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55]') }}
     steps:
@@ -84,18 +85,15 @@ jobs:
       - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-mutants,cargo-nextest
-      # Three dots: what the pull request changes, not what the base gained
-      # since this run's merge commit was made.
-      - name: Mutants in the diff (pull requests)
-        if: github.event_name == 'pull_request'
+      # Mutants left are no failure here: after-merge.yml tells of them.
+      - name: Mutants in what was merged
+        if: inputs.since
         timeout-minutes: 340
-        # From where the merge under test left the base, not from the base
-        # as it is now: what the base gained since is not this change's.
         run: |
-          git diff "origin/$BASE..." > pr.diff
-          .github/mutants.sh "$SHARD" --in-diff pr.diff
+          git diff "$SINCE...HEAD" > merged.diff
+          .github/mutants.sh "$SHARD" --in-diff merged.diff || [ -f target/mutants/left.tsv ]
         env:
-          BASE: ${{ github.base_ref }}
+          SINCE: ${{ inputs.since }}
           SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
       - name: The night's part of all mutants
         if: github.event_name == 'schedule'
@@ -150,16 +148,23 @@ jobs:
       - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
         with:
           tool: cargo-mutants,cargo-nextest
-      - name: The crates in the diff (pull requests)
-        if: github.event_name == 'pull_request'
+      - name: The crates in what was merged
+        if: inputs.since
         run: |
-          git diff "origin/$BASE..." > pr.diff
-          .github/crates-alone.sh "$PART" --in-diff pr.diff
+          git diff "$SINCE...HEAD" > merged.diff
+          .github/crates-alone.sh "$PART" --in-diff merged.diff
+          touch passed
         env:
-          BASE: ${{ github.base_ref }}
+          SINCE: ${{ inputs.since }}
           PART: ${{ matrix.part }}/${{ strategy.job-total }}
       - name: Every crate
-        if: github.event_name != 'pull_request'
+        if: ${{ !inputs.since }}
         run: .github/crates-alone.sh "$PART"
         env:
           PART: ${{ matrix.part }}/${{ strategy.job-total }}
+      # For after-merge/tell.sh.
+      - if: inputs.since
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: alone-${{ matrix.part }}
+          path: passed
