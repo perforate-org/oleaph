@@ -49,7 +49,7 @@ var users = oleaph.NewMap[string, User]("users")
 users.Put("ann", User{Name: "Ann"})
 user, ok := users.Get("ann")
 for id, user := range users.From("a") {
-	// … in order, until you break
+    // … in order, until you break
 }
 users.Delete("ann")
 ```
@@ -164,8 +164,8 @@ views.of(&page).add(update, 1)?;
 
 ```go
 var (
-	settings = oleaph.NewCell[Settings]("settings")
-	views    = oleaph.NewCounter("views") // a cell of an int64
+    settings = oleaph.NewCell[Settings]("settings")
+    views    = oleaph.NewCounter("views") // a cell of an int64
 )
 
 settings.Set(Settings{Theme: "dark"})
@@ -247,7 +247,7 @@ var waiting = oleaph.NewQueue[string]("waiting")
 
 waiting.Of(game).Push(player)
 if waiting.Of(game).Len() >= 2 {
-	start(waiting.Of(game).PopN(2))
+    start(waiting.Of(game).PopN(2))
 }
 ```
 
@@ -289,9 +289,9 @@ match comments.of(&user).take(update)? {
 var comments = oleaph.NewLimit("comments", 20, 10*time.Second)
 
 if taken := comments.Of(user).Take(); !taken.OK {
-	w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(taken.RetryAfter.Seconds()))))
-	http.Error(w, "too many comments", http.StatusTooManyRequests)
-	return
+    w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(taken.RetryAfter.Seconds()))))
+    http.Error(w, "too many comments", http.StatusTooManyRequests)
+    return
 }
 ```
 
@@ -342,7 +342,7 @@ text.read(update, 100, &mut hello)?;
 var text = oleaph.NewVolume("text") // an io.ReaderAt and an io.WriterAt
 
 if text.Pages() == 0 {
-	text.Grow(1)
+    text.Grow(1)
 }
 text.WriteAt([]byte("hello"), 100)
 hello := make([]byte, 5)
@@ -392,25 +392,25 @@ game.of(room).top(10);
 
 ```go
 type place struct {
-	Score uint64
-	Name  string
+    Score uint64
+    Name  string
 }
 
 type Ranking struct {
-	scores oleaph.Map[string, uint64]
-	order  oleaph.Set[place]
+    scores oleaph.Map[string, uint64]
+    order  oleaph.Set[place]
 }
 
 var game = oleaph.NewType("ranking", func(s oleaph.Scope) Ranking {
-	return Ranking{s.Map[string, uint64]("scores"), s.Set[place]("order")}
+    return Ranking{s.Map[string, uint64]("scores"), s.Set[place]("order")}
 }).Named("game")
 
 func (r Ranking) Set(name string, score uint64) {
-	if old, ok := r.scores.Get(name); ok {
-		r.order.Delete(place{old, name})
-	}
-	r.scores.Put(name, score)
-	r.order.Add(place{score, name})
+    if old, ok := r.scores.Get(name); ok {
+        r.order.Delete(place{old, name})
+    }
+    r.scores.Put(name, score)
+    r.order.Add(place{score, name})
 }
 
 game.Of(room).Set("ann", 10)
@@ -473,10 +473,10 @@ fn one_likes_a_post_once() {
 import "github.com/perforate-org/oleaph-go/oleaphtest"
 
 func TestOneLikesAPostOnce(t *testing.T) {
-	oleaphtest.Empty(t)
-	if !likes.Of("post").Add("ann") || likes.Of("post").Add("ann") {
-		t.Error("ann likes it twice")
-	}
+    oleaphtest.Empty(t)
+    if !likes.Of("post").Add("ann") || likes.Of("post").Add("ann") {
+        t.Error("ann likes it twice")
+    }
 }
 ```
 
