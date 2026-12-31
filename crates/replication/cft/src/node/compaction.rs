@@ -15,25 +15,53 @@ pub(super) const FETCHES: u64 = 2_000;
 const PARTS: u64 = 8;
 
 /// A replica's [`Compaction`], and what came since its last image.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Backlog {
     compaction: Compaction,
-    /// How many bytes the commands it applied since its last image take.
+    since: Commands,
+    /// What it applied since it began the image it is taking, which that
+    /// image lacks.
+    beyond: Commands,
+    /// Until when another replica is taken to fetch its image, which asked
+    /// for chunks of it last.
+    waits: Option<Time>,
+}
+
+/// Commands a replica applied.
+#[derive(Debug, Clone, Copy)]
+struct Commands {
+    /// How many bytes they take.
     logged: u64,
     /// How long it took to apply them, in milliseconds: about as long as a
     /// replica that starts again takes to come by its state.
     spent: u64,
-    /// Until when another replica is taken to fetch its image, which asked
-    /// for chunks of it last.
-    waits: Option<Time>,
+}
+
+impl Commands {
+    const NONE: Self = Self {
+        logged: 0,
+        spent: 0,
+    };
+
+    /// These, and one of `length` bytes.
+    const fn applied(self, length: u64) -> Self {
+        let logged = self.logged.saturating_add(length);
+        Self { logged, ..self }
+    }
+
+    /// These, some of which took `spent` milliseconds more.
+    const fn took(self, spent: u64) -> Self {
+        let spent = self.spent.saturating_add(spent);
+        Self { spent, ..self }
+    }
 }
 
 impl Backlog {
     pub(super) const fn new(compaction: Compaction) -> Self {
         Self {
             compaction,
-            logged: 0,
-            spent: 0,
+            since: Commands::NONE,
+            beyond: Commands::NONE,
             waits: None,
         }
     }
@@ -41,18 +69,26 @@ impl Backlog {
     /// The replica applied `command`.
     pub(super) fn applied(&mut self, command: &[u8]) {
         let length = u64::try_from(command.len()).unwrap_or(u64::MAX);
-        self.logged = self.logged.saturating_add(length);
+        self.since = self.since.applied(length);
+        self.beyond = self.beyond.applied(length);
     }
 
     /// It applied some from `since` until `now`.
     pub(super) const fn spent(&mut self, since: Time, now: Time) {
-        self.spent = self.spent.saturating_add(now.since(since));
+        let spent = now.since(since);
+        self.since = self.since.took(spent);
+        self.beyond = self.beyond.took(spent);
     }
 
-    /// It holds an image of every command it applied.
+    /// It began to take an image of every command it applied, and applies
+    /// others until it has it.
+    pub(super) const fn imaging(&mut self) {
+        self.beyond = Commands::NONE;
+    }
+
+    /// It has the image it began last.
     pub(super) const fn imaged(&mut self) {
-        self.logged = 0;
-        self.spent = 0;
+        self.since = self.beyond;
     }
 
     /// Another replica asked for chunks of its image.
@@ -64,14 +100,15 @@ impl Backlog {
     /// last, of `size` bytes, which would begin again.
     pub(super) fn puts_off(&self, now: Time, size: u64) -> bool {
         let fetching = self.waits.is_some_and(|until| now < until);
-        fetching && self.compaction.put_off((self.logged, size))
+        fetching && self.compaction.put_off((self.since.logged, size))
     }
 
     /// Whether `applied` is far enough past `base`, whose image took `size`
     /// bytes, for the next.
     pub(super) const fn due(&self, base: Index, applied: Index, size: u64) -> bool {
-        self.compaction.overlong(self.spent, (self.logged, size))
-            || self.compaction.due(base, applied, (self.logged, size))
+        let Commands { logged, spent } = self.since;
+        self.compaction.overlong(spent, (logged, size))
+            || self.compaction.due(base, applied, (logged, size))
     }
 }
 
