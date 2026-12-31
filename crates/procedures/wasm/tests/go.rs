@@ -8,6 +8,7 @@
     reason = "test code: a failure should panic with context"
 )]
 
+use std::fmt::Write as _;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -202,7 +203,7 @@ fn every_run_answers_alike_and_burns_as_much() {
             let mut shard = Shard::of(name);
             for (moment, &call) in (1_000..).zip(asked) {
                 let (status, body, burned) = shard.burning(moment, call);
-                said.push_str(&format!("{name} {} {status} {burned} {body}\n", call.1));
+                writeln!(said, "{name} {} {status} {burned} {body}", call.1).unwrap();
             }
         }
         said

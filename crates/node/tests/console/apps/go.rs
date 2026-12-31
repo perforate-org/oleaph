@@ -43,15 +43,15 @@ fn an_app_in_go_comes_to_the_same_on_every_member_of_a_committee() {
         ("/kept/k?word=a", "", "1 true 2 2 b!"),
     ];
     for ((target, body, reply), addr) in calls.iter().zip(&addrs) {
-        let said = http(addr, "POST", &format!("/ledger/go{target}"), body);
-        assert!(said.ends_with(&format!("\r\n\r\n{reply}")), "{said}");
+        let written = http(addr, "POST", &format!("/ledger/go{target}"), body);
+        assert!(written.ends_with(&format!("\r\n\r\n{reply}")), "{written}");
     }
     let failed = http(&addrs[0], "POST", "/ledger/go/panic", "");
     assert!(failed.starts_with("HTTP/1.1 500 "), "{failed}");
     for target in ["/work", "/chance", "/kept/k"] {
         for addr in &addrs {
-            let said = http(addr, "GET", &format!("/ledger/go{target}"), "");
-            assert!(said.starts_with("HTTP/1.1 200 "), "{target}: {said}");
+            let read = http(addr, "GET", &format!("/ledger/go{target}"), "");
+            assert!(read.starts_with("HTTP/1.1 200 "), "{target}: {read}");
         }
     }
 
