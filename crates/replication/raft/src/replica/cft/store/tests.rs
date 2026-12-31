@@ -636,6 +636,49 @@ fn a_shard_that_crashes_before_its_seed_is_written_keeps_its_writes() {
     });
 }
 
+/// The shard of an early split stored a state of its own since. As its node
+/// starts, a later split of the same shard applies again, for a half that has
+/// no state yet, and so does the early one: its half opens on its own state,
+/// not on the one that the split makes, which its log does not go back to.
+#[test]
+fn a_half_with_a_state_of_its_own_opens_on_it_though_its_split_applies_again() {
+    SimRuntime::with_seed(11).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let (mut stores, early) = split_unplanted(&root, &posts).await;
+        stores[0].shared.nursery.sown(early).unwrap();
+        stores[0].plant().unwrap();
+        let half = leader(&stores, early).await;
+        let _more = half.write(WriteBatch::new().put("y", "3")).await.unwrap();
+        let home = stores[0].shared.layout.home(early);
+        let file = home.snapshot().join("snapshot");
+        let length = || std::fs::metadata(&file).unwrap().len();
+        let seed = length();
+        half.compact();
+        for _ in 0..500 {
+            if length() == seed {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+        }
+        assert_ne!(length(), seed, "it has an image of its own");
+        let late = ShardId::new(8);
+        let split = stores[0].split(ShardId::FIRST, b"b", late).await;
+        assert!(split.is_ok(), "{split:?}");
+        let new = leader(&stores, late).await;
+        assert!(stores[0].shared.layout.home(late).lacks_state());
+        drop((half, new));
+        stores.remove(0).crash().unwrap();
+        let reopened = open(&root, &posts, &[1]);
+        let state = leader(&reopened, early).await.copied().unwrap();
+        for key in ["y", "z"] {
+            assert!(state.kv().get(key.as_bytes()).unwrap().is_some(), "{key}");
+        }
+        for store in reopened {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
 #[test]
 fn a_seed_in_pages_is_planted_before_its_replica_opens() {
     SimRuntime::with_seed(14).block_on(async {

@@ -340,6 +340,11 @@ impl Layout {
 }
 
 impl Home {
+    /// The home of shard `id` on the same node.
+    pub(crate) fn beside(&self, id: ShardId) -> Self {
+        self.layout.home(id)
+    }
+
     /// Where the replica's log is.
     pub(crate) fn log(&self) -> PathBuf {
         self.dir.join(LOG)

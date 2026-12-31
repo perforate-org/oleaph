@@ -123,7 +123,7 @@ impl<P: InPages> Nursery<P> {
     }
 
     /// Keeps `start` as the first state of `shard`, which the split
-    /// `origin` made, and writes its seed at `home`: beside the shard's other
+    /// `origin` made, unless its home holds one already, and writes its seed at `home`: beside the shard's other
     /// work when the state can be shared and a store waits to plant it. What
     /// [`Nursery::planting`] set is called once the disk holds the split, for
     /// the replica to open, and again once the seed is written.
@@ -142,7 +142,13 @@ impl<P: InPages> Nursery<P> {
             }
             Start::InPages(machine) => Seedling::InPages(shard, machine.clone()),
         };
-        self.keep(shard, start);
+        // A half whose home holds a state goes on from that one: the split
+        // applies again, and its log need not go back to here.
+        if home.beside(shard).holds_state() {
+            self.forget(shard);
+        } else {
+            self.keep(shard, start);
+        }
         self.sowing.begin(shard, origin);
         match self.drive {
             Drive::Threads => {
