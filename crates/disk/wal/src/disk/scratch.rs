@@ -71,11 +71,15 @@ impl<T: Send + 'static> Apart<T> {
 
 impl<T: Send + 'static> Drop for Apart<T> {
     fn drop(&mut self) {
-        let held = self.0.take();
-        let thread = thread::Builder::new().name("oleaph-scratch".to_owned());
-        // Were the thread not to start, it would be dropped here.
-        let _drops = thread.spawn(move || drop(held));
+        drop_apart(self.0.take());
     }
+}
+
+/// Drops `held` on a thread of its own, as that may take long. Were the
+/// thread not to start, it is dropped here.
+pub fn drop_apart(held: impl Send + 'static) {
+    let thread = thread::Builder::new().name("oleaph-drops".to_owned());
+    let _drops = thread.spawn(move || drop(held));
 }
 
 #[cfg(test)]

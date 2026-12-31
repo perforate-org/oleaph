@@ -27,6 +27,7 @@ use crate::backup::Backup;
 use crate::backup::archive::library::Find;
 use crate::config::Settings;
 use crate::error::Error;
+use crate::layout::Origin;
 use crate::network::rpc::{Message, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::Member;
@@ -484,22 +485,24 @@ fn a_seed_whose_home_holds_a_snapshot_opens_on_that_snapshot() {
             .write(WriteBatch::new().put("a", "1").put("z", "2"))
             .await
             .unwrap();
-        // The replica splits, not its store, which would plant the seed
-        // at once: it keeps the new shard's first state in the nursery.
+        // The new shard's home holds a snapshot of its own already, without z.
         let right = ShardId::new(7);
-        let _halves = first.split(b"m", right).await.unwrap();
         let shared = &stores[0].shared;
-        let seed = shared.layout.seed_snapshot(right).unwrap();
-        let (held, sown) = seed.decode::<Held>().unwrap();
-        assert!(sown.kv().get(b"z").unwrap().is_some(), "the seed holds z");
-        // Its home holds a snapshot of its own already, without z.
-        let own = ShardState::new(sown.shard().clone(), KvState::default());
-        SnapshotDir::open(&shared.layout.home(right).snapshot())
+        let own = Shard::whole(SpaceId::new(4), right);
+        let own = ShardState::new(own, KvState::default());
+        let home = shared.layout.home(right);
+        home.enter().unwrap();
+        SnapshotDir::open(&home.snapshot())
             .unwrap()
-            .store(&SnapshotBytes::encode(&held, &own).unwrap())
+            .store(&SnapshotBytes::encode(&Held::default(), &own).unwrap())
             .unwrap();
+        let _halves = first.split(b"m", right).await.unwrap();
         shared.plant().unwrap();
-        let planted = stores[0].inbox().replica(right).unwrap();
+        shared.nursery.sown(right).unwrap();
+        let seed = shared.layout.seed_snapshot(right).unwrap();
+        let (_, sown) = seed.decode::<Held>().unwrap();
+        assert!(sown.kv().get(b"z").unwrap().is_some(), "the seed holds z");
+        let planted = stores[0].replica(right).unwrap().unwrap();
         let state = planted.copied().unwrap();
         assert_eq!(state.kv().get(b"z").unwrap(), None, "its own, not the seed");
         for store in stores {
@@ -587,6 +590,65 @@ fn a_replica_that_voted_before_its_seed_was_planted_knows_its_members() {
         }
         stores[0].plant().unwrap();
         lasts(&root, &posts, stores, right).await;
+    });
+}
+
+/// A crash before a new shard's seed is written loses nothing that the shard
+/// took meanwhile: the split applies again as its node starts, whoever leads,
+/// and it opens on that and its own log.
+#[test]
+fn a_shard_that_crashes_before_its_seed_is_written_keeps_its_writes() {
+    SimRuntime::with_seed(11).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let mut stores = open(&root, &posts, &[1]);
+        stores[0].found([(id(1), peer(1))]).unwrap();
+        let first = leader(&stores, ShardId::FIRST).await;
+        let writes = WriteBatch::new().put("a", "1").put("z", "2");
+        let _written = first.write(writes).await.unwrap();
+        let right = ShardId::new(7);
+        let _halves = stores[0].split(ShardId::FIRST, b"m", right).await.unwrap();
+        let new = leader(&stores, right).await;
+        let _more = new.write(WriteBatch::new().put("y", "3")).await.unwrap();
+        assert!(stores[0].shared.nursery.sowing(right), "not written yet");
+        assert!(stores[0].shared.layout.home(right).lacks_state());
+        drop((first, new));
+        stores.remove(0).crash().unwrap();
+        let reopened = open(&root, &posts, &[1]);
+        let back = reopened[0].inbox().replica(right);
+        assert!(back.is_some(), "it opens at once, before anybody leads");
+        drop(back);
+        lasts(&root, &posts, reopened, right).await;
+        let again = open(&root, &posts, &[1]);
+        let state = leader(&again, right).await.copied().unwrap();
+        for key in ["x", "y", "z"] {
+            assert!(state.kv().get(key.as_bytes()).unwrap().is_some(), "{key}");
+        }
+        for store in again {
+            store.shutdown().unwrap();
+        }
+    });
+}
+
+/// A replica whose log starts after a state that is not there, and that
+/// nothing here makes again, holds nothing to answer with.
+#[test]
+fn a_shard_without_the_state_its_log_starts_after_takes_no_mail() {
+    SimRuntime::with_seed(12).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let posts = Posts::default();
+        let layout = crate::layout::Layout::open(&root.path().join("1")).unwrap();
+        let (shard, by) = (ShardId::new(7), ShardId::new(5));
+        let split = Origin::new(by, oleaph_cft::Index::new(3));
+        layout.home(shard).unseeded(split).unwrap();
+        let stores = open(&root, &posts, &[1]);
+        assert!(stores[0].replicas().is_empty(), "it stays closed");
+        let mail = stores[0].shared.recipient(shard);
+        let refused = matches!(mail, Err(Error::NoReplica { shard: of }) if of == shard);
+        assert!(refused, "to mail too");
+        for store in stores {
+            store.shutdown().unwrap();
+        }
     });
 }
 

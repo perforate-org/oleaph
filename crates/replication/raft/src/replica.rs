@@ -183,14 +183,9 @@ pub(crate) fn expose_shard(
     }
 }
 
-/// The bytes the shard's keys and graph take and the keys it keeps, walking
-/// them.
+/// The bytes the shard's keys and graph take, and how many keys it keeps.
 pub(crate) fn size(state: Reading<'_, AnyMedium>) -> Result<(u64, u64), PagedError> {
-    let keys = state
-        .kv()
-        .keys()
-        .try_fold(0_u64, |keys, key| key.map(|_| keys.saturating_add(1)))?;
-    Ok((state.footprint()?.bytes(), keys))
+    Ok((state.footprint()?.bytes(), state.kv().count()))
 }
 
 #[cfg(test)]

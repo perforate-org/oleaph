@@ -5,19 +5,37 @@
 
 use std::cell::RefCell;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Mark, ShardState, ShardStateOn, Taken, Unheld};
 use oleaph_storage::{AnyMedium, Paged, PagedError};
 
 use crate::error::{Error, Result};
-use crate::snapshot::Staged;
 use crate::snapshot::codec::Meta;
 
 /// How many bytes of chunks the new pages take before they are
 /// checkpointed, so that the pages they hold in memory stay few.
 const SAVE_EVERY: u64 = 64 << 20;
+
+/// A snapshot put in new pages whole, to take the place of a replica's
+/// own.
+#[derive(Debug, Clone)]
+pub(crate) struct Staged {
+    dir: PathBuf,
+}
+
+impl Staged {
+    /// The snapshot put whole in the pages in `dir`.
+    const fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Where the pages are.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
 
 /// New pages a snapshot is being put in.
 #[derive(Debug)]
@@ -125,11 +143,11 @@ impl<T: Meta + Clone> Staging<T> {
             |_| {
                 let mut prefix = Vec::new();
                 self.meta.put(&mut prefix);
-                ((), prefix)
+                Some(((), prefix))
             },
         )
         .map_err(Error::from)?;
-        let ((), Taken::Checkpoint(_)) = taken else {
+        let Some(((), Taken::Checkpoint(_))) = taken else {
             return Err(Error::from(Unheld::Io(io::Error::other(
                 "new pages hold no checkpoint",
             ))));

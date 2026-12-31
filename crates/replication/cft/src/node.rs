@@ -44,7 +44,6 @@ use std::time::{Duration, Instant};
 
 use oleaph_consensus::NodeId;
 
-use oleaph_codec::DecodeError;
 use oleaph_wal::Protection;
 
 use crate::core::{
@@ -65,6 +64,7 @@ pub use self::compaction::Compaction;
 use self::disk::{Disk, Restart, Told, Until};
 use self::imager::{Busy, Handed, Imager};
 pub use self::machine::Machine;
+pub use self::mail::{Link, Mail};
 use self::reads::Reads;
 use self::status::Published;
 pub use self::status::Status;
@@ -75,67 +75,10 @@ mod compaction;
 mod disk;
 mod imager;
 mod machine;
+mod mail;
 mod reads;
 mod status;
 mod trail;
-
-/// Carries messages to the other replicas of the shard.
-///
-/// A replica calls its link while it holds its core, so a link hands
-/// messages on (to a socket, a queue) and never into another replica's
-/// [`Handle`] on the same thread: two replicas sending to each other would
-/// each wait for the other's core.
-pub trait Link: Send + 'static {
-    /// Queues `mail` for `to`.
-    fn send(&mut self, to: NodeId, mail: Mail);
-
-    /// Sends everything queued. Called before the core's lock is let go.
-    fn flush(&mut self);
-}
-
-/// What replicas send each other: a core's message, or part of an
-/// image.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Mail {
-    /// For the core.
-    Core(Message),
-    /// For the replica's image of its machine.
-    Image(Transfer),
-}
-
-impl Mail {
-    /// Appends its binary form to `out`.
-    ///
-    /// # Errors
-    ///
-    /// When it is too long to encode ([`Message::encode`],
-    /// [`Transfer::encode`]).
-    pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
-        match self {
-            Self::Core(message) => message.encode(out),
-            Self::Image(transfer) => transfer.encode(out),
-        }
-    }
-
-    /// Reads mail that takes up all of `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Message::decode`] and [`Transfer::decode`].
-    pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        match bytes.first() {
-            Some(&tag) if Transfer::tags(tag) => Transfer::decode(bytes).map(Self::Image),
-            _ => Message::decode(bytes).map(Self::Core),
-        }
-    }
-}
-
-impl From<Message> for Mail {
-    fn from(message: Message) -> Self {
-        Self::Core(message)
-    }
-}
 
 /// What became of a proposed command or change of members, where a
 /// command's machine gives `O` for it.
@@ -903,8 +846,9 @@ impl<L: Link, M: Machine> Shared<L, M> {
                 core.entry(index).filter(|_| index <= applied)
             });
         }
+        let noted = machine.noted().map_err(Stopped::Machine)?;
         let (disk, journal) = disk(journal);
-        let driver = Driver {
+        let mut driver = Driver {
             core,
             link,
             machine,
@@ -923,7 +867,10 @@ impl<L: Link, M: Machine> Shared<L, M> {
             assembly: Assembly::default(),
             backlog: Backlog::new(compaction),
             trail,
+            retained: (Index::ZERO, Index::ZERO),
         };
+        driver.apply(noted.min(driver.core.last().index()))?;
+        driver.retain();
         let shared = Arc::new(Self {
             members: Published::new(driver.core.members().clone()),
             lookout: Lookout::new(waiting),
@@ -1271,6 +1218,9 @@ struct Driver<L, M: Machine> {
     backlog: Backlog,
     /// Where it keeps what it applied, for whoever copies its log.
     trail: Option<Trail>,
+    /// How much of the log the disk held, and how far it had applied, when
+    /// its machine was last told.
+    retained: (Index, Index),
 }
 
 impl<L: Link, M: Machine> Driver<L, M> {
@@ -1530,6 +1480,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
         for write in &writes {
             self.overwritten(write);
         }
+        if dropped {
+            self.machine.relinquish().map_err(Stopped::Machine)?;
+        }
         self.disk.write(hard, restart, (accepted, writes))?;
         if dropped {
             // Its machine still holds what the log no longer does.
@@ -1564,7 +1517,17 @@ impl<L: Link, M: Machine> Driver<L, M> {
         }
         self.orphan();
         self.release();
+        self.retain();
         Ok(())
+    }
+
+    /// Tells the machine how much of the log the disk holds, when that or
+    /// what it applied changed since it was told.
+    fn retain(&mut self) {
+        let now = (self.core.durable(), self.applied);
+        if std::mem::replace(&mut self.retained, now) != now {
+            self.machine.retained(now.0);
+        }
     }
 
     /// Answers the writes on the fast path its disk now holds, with their
@@ -1667,24 +1630,32 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Offers `to` the image of the snapshot `base` the core of `term`
-    /// sends it. Without one, it takes the image now, which the core sends
-    /// with its next heartbeat.
+    /// sends it. Without one, it has the image taken, which the core sends
+    /// with a later heartbeat.
     fn offer(&mut self, to: NodeId, term: Term, base: &Base) -> Result<(), Stopped> {
-        if let Some(held) = &self.held
-            && held.ends_at(base.last())
-        {
-            self.link.send(to, Mail::Image(held.offer(term)));
+        if self.offered(to, term, base) {
             return Ok(());
         }
         if self.applied == self.core.snapshotted() {
             // Its machine holds just the snapshot, as when it started.
-            let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;
-            let held = Held::name(base.clone(), image).map_err(Stopped::Machine)?;
-            self.link.send(to, Mail::Image(held.offer(term)));
-            self.held = Some(held);
+            if self.imager.idle() {
+                self.take_image()?;
+                let _taken_at_once = self.offered(to, term, base);
+            }
             return Ok(());
         }
         self.compact()
+    }
+
+    /// Sends `to` what the image it holds is made of, if that is of the
+    /// snapshot `base`.
+    fn offered(&mut self, to: NodeId, term: Term, base: &Base) -> bool {
+        let held = self.held.as_ref();
+        let Some(held) = held.filter(|held| held.ends_at(base.last())) else {
+            return false;
+        };
+        self.link.send(to, Mail::Image(held.offer(term)));
+        true
     }
 
     /// Takes part of an image `from` another replica.
@@ -1775,6 +1746,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
         stage: M::Stage,
     ) -> Result<(), Stopped> {
         let at = base.last().index();
+        self.machine.relinquish().map_err(Stopped::Machine)?;
         self.machine.restore(stage, at).map_err(Stopped::Machine)?;
         self.applied = at;
         let image = self.machine.image(self.applied).map_err(Stopped::Machine)?;

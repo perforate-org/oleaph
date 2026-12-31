@@ -7,10 +7,13 @@
 //! newest checkpoint names the graph's that goes with it, which
 //! [`Stored::open_at`] opens: see [`Paged::open`](crate::Paged::open).
 
-use std::io;
+use std::path::Path;
 
-use oleaph_graph::{Partitions, Stored, StoredError};
-use oleaph_pages::PagesError;
+use oleaph_graph::{Checkpointed, Partitions, Staged, Staging, Stored, StoredError};
+use oleaph_pages::{Listed, Listing, PagesError, Replaced};
+
+/// The directory, in that of the keys' pages, of the graph's.
+pub(super) const GRAPH: &str = "graph";
 
 /// How many bytes the graph's seq takes at the end of the keys' meta.
 const SEQ: usize = 8;
@@ -52,10 +55,26 @@ impl<'t> Checkpoints<'t> {
         let Some(keys) = self.keys.freeze(meta)? else {
             return Ok(None);
         };
-        let Some(graph) = self.graph.freeze(partitions)? else {
+        let Some(graph) = self.graph.freeze(partitions) else {
             return Ok(None);
         };
         Ok(Some(Freezing { keys, graph }))
+    }
+
+    /// Gives up the checkpoint last frozen, as a file of it could not be
+    /// written: its pages go into the next one, which may be frozen from now
+    /// on.
+    pub fn thaw(&mut self) {
+        self.keys.thaw();
+        self.graph.thaw();
+    }
+
+    /// Goes on now that `from`, the directory of the keys' pages with that of
+    /// the graph's in it, was moved to `to`. No page is being written
+    /// meanwhile.
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        self.keys.moved(from, to);
+        self.graph.moved(from, to);
     }
 
     /// Makes `written` the newest checkpoint, the graph's and the keys'
@@ -65,31 +84,61 @@ impl<'t> Checkpoints<'t> {
     ///
     /// When a list of files cannot be written: the last checkpoint then
     /// stays the newest, or, once the keys' was made the newest, the graph
-    /// opens as theirs names it.
+    /// opens as theirs names it. It is then to be [thawed](Self::thaw).
     pub fn install(&mut self, written: Written) -> Result<(), StoredError> {
-        self.graph.stage(written.graph)?;
-        self.keys.install(written.keys)?;
-        self.graph.settle()
+        let named = self.naming(written)?.write()?;
+        let parting = self.named(named)?;
+        let parted = parting.write()?;
+        self.parted(parted)
     }
 
-    /// Has `partitions`, those that were frozen or a copy of them as it went
-    /// on, find their pages in the files of the newest checkpoint: see
-    /// [`Stored::rest`].
+    /// What makes `written` the newest checkpoint, to be written outside any
+    /// lock on the store and [told back](Self::named).
     ///
     /// # Errors
     ///
-    /// When a graph does not open again.
-    pub fn rest(&self, partitions: &mut Partitions) -> io::Result<()> {
-        self.graph.rest(partitions)
+    /// When it is not what was last frozen.
+    pub fn naming(&self, written: Written) -> Result<Naming, StoredError> {
+        Ok(Naming {
+            graph: self.graph.staging(written.graph)?,
+            keys: self.keys.installing(written.keys)?,
+        })
     }
 
-    /// As [`Checkpoints::rest`], and those pages leave memory.
+    /// Goes by the checkpoint `named`: what settles it comes back, to be
+    /// written outside any lock on the store and [told back](Self::parted).
     ///
     /// # Errors
     ///
-    /// As [`Checkpoints::rest`].
-    pub fn rest_alone(&self, partitions: &mut Partitions) -> io::Result<()> {
-        self.graph.rest_alone(partitions)
+    /// When another came between.
+    pub fn named(&mut self, named: Named) -> Result<Parting, StoredError> {
+        let replaced = [
+            self.graph.staged(named.graph)?,
+            self.keys.listed(named.keys)?,
+        ];
+        Ok(Parting {
+            graph: self.graph.settling()?,
+            replaced,
+        })
+    }
+
+    /// Goes by the checkpoint `parted`.
+    ///
+    /// # Errors
+    ///
+    /// When another came between.
+    pub fn parted(&mut self, parted: Parted) -> Result<(), StoredError> {
+        match parted.0 {
+            Some(graph) => Ok(self.graph.listed(graph)?.remove()?),
+            None => Ok(()),
+        }
+    }
+
+    /// The pages of the newest checkpoint of the graph, for those that did
+    /// not change since to be found in its files: see [`Stored::resting`].
+    #[must_use]
+    pub fn resting(&self) -> Checkpointed {
+        self.graph.resting()
     }
 
     /// A merge of the files of the keys and of the graph, once enough
@@ -108,13 +157,147 @@ impl<'t> Checkpoints<'t> {
     ///
     /// When a list of files cannot be written.
     pub fn install_merge(&mut self, merged: Merged) -> Result<(), StoredError> {
-        if let Some(keys) = merged.keys {
-            self.keys.install_merge(keys)?;
-        }
-        if let Some(graph) = merged.graph {
-            self.graph.install_merge(graph)?;
-        }
-        Ok(())
+        let folded = self.folding(merged)?.write()?;
+        Ok(self.folded(folded)?.remove()?)
+    }
+
+    /// What installs `merged`, to be written outside any lock on the store
+    /// and [told back](Self::folded).
+    ///
+    /// # Errors
+    ///
+    /// When the files it merged are no longer those of the store.
+    pub fn folding(&self, merged: Merged) -> Result<Folding, StoredError> {
+        let keys = merged.keys.map(|keys| self.keys.merged(keys));
+        let graph = merged.graph.map(|graph| self.graph.merged(graph));
+        Ok(Folding {
+            keys: keys.transpose()?,
+            graph: graph.transpose()?,
+        })
+    }
+
+    /// Goes by the files `folded` names: those it replaced come back, to be
+    /// removed outside any lock on the store.
+    ///
+    /// # Errors
+    ///
+    /// When a checkpoint came between.
+    pub fn folded(&mut self, folded: Folded) -> Result<Unlisted, StoredError> {
+        let keys = folded.keys.map(|keys| self.keys.listed(keys));
+        let graph = folded.graph.map(|graph| self.graph.listed(graph));
+        Ok(Unlisted {
+            keys: keys.transpose()?,
+            graph: graph.transpose()?,
+        })
+    }
+}
+
+/// The lists that make a checkpoint the newest: see
+/// [`Checkpoints::naming`].
+#[derive(Debug)]
+#[must_use = "a checkpoint counts once its lists are written and told back"]
+pub struct Naming {
+    graph: Staging,
+    keys: Listing,
+}
+
+impl Naming {
+    /// Writes them, durably, in an order that a crash between leaves the
+    /// checkpoint before, whole, or this one.
+    ///
+    /// # Errors
+    ///
+    /// When one cannot be written.
+    pub fn write(self) -> Result<Named, StoredError> {
+        Ok(Named {
+            graph: self.graph.write()?,
+            keys: self.keys.write()?,
+        })
+    }
+}
+
+/// Such lists written: see [`Checkpoints::named`].
+#[derive(Debug)]
+#[must_use = "the store goes by the checkpoint before until it is told"]
+pub struct Named {
+    graph: Staged,
+    keys: Listed,
+}
+
+/// The list that settles a checkpoint made the newest, and what the store let
+/// go of for it: see [`Checkpoints::named`].
+#[derive(Debug)]
+#[must_use = "no other checkpoint is frozen until it is settled"]
+pub struct Parting {
+    graph: Option<Listing>,
+    replaced: [Replaced; 2],
+}
+
+impl Parting {
+    /// Writes it, durably, and drops what was let go of.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn write(self) -> Result<Parted, StoredError> {
+        let graph = self.graph.map(Listing::write).transpose()?;
+        self.replaced.into_iter().try_for_each(Replaced::remove)?;
+        Ok(Parted(graph))
+    }
+}
+
+/// Such a list written: see [`Checkpoints::parted`].
+#[derive(Debug)]
+#[must_use = "no other checkpoint is frozen until the store is told"]
+pub struct Parted(Option<Listed>);
+
+/// The lists that put merged files in place: see [`Checkpoints::folding`].
+#[derive(Debug)]
+#[must_use = "a merge counts once its lists are written and told back"]
+pub struct Folding {
+    keys: Option<Listing>,
+    graph: Option<Listing>,
+}
+
+impl Folding {
+    /// Writes them, durably.
+    ///
+    /// # Errors
+    ///
+    /// When one cannot be written.
+    pub fn write(self) -> Result<Folded, PagesError> {
+        Ok(Folded {
+            keys: self.keys.map(Listing::write).transpose()?,
+            graph: self.graph.map(Listing::write).transpose()?,
+        })
+    }
+}
+
+/// Such lists written: see [`Checkpoints::folded`].
+#[derive(Debug)]
+#[must_use = "the store reads the files merged until it is told"]
+pub struct Folded {
+    keys: Option<Listed>,
+    graph: Option<Listed>,
+}
+
+/// The files that merges replaced: see [`Checkpoints::folded`].
+#[derive(Debug)]
+#[must_use = "the files stay until they are removed"]
+pub struct Unlisted {
+    keys: Option<Replaced>,
+    graph: Option<Replaced>,
+}
+
+impl Unlisted {
+    /// Removes them.
+    ///
+    /// # Errors
+    ///
+    /// When one cannot be removed.
+    pub fn remove(self) -> Result<(), PagesError> {
+        let mut replaced = self.keys.into_iter().chain(self.graph);
+        replaced.try_for_each(Replaced::remove)
     }
 }
 
@@ -132,7 +315,7 @@ pub(in crate::state) fn split(meta: &[u8]) -> Option<(&[u8], u64)> {
 #[must_use]
 pub struct Freezing {
     keys: oleaph_pages::Freezing,
-    graph: oleaph_pages::Freezing,
+    graph: oleaph_graph::Freezing,
 }
 
 impl Freezing {
@@ -141,7 +324,10 @@ impl Freezing {
     /// # Errors
     ///
     /// When a file cannot be written.
-    pub fn write(self) -> Result<Written, PagesError> {
+    pub fn write(self) -> Result<Written, StoredError> {
+        // The keys first, which name the graph's: see [`Pages::thaw`].
+        //
+        // [`Pages::thaw`]: oleaph_pages::Pages::thaw
         Ok(Written {
             keys: self.keys.write()?,
             graph: self.graph.write()?,
@@ -155,7 +341,7 @@ impl Freezing {
 #[must_use]
 pub struct Written {
     keys: oleaph_pages::Written,
-    graph: oleaph_pages::Written,
+    graph: oleaph_graph::Written,
 }
 
 /// A merge of the files of keys, of their graph, or of both.

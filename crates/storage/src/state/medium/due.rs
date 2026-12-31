@@ -197,22 +197,11 @@ impl Due {
         }
     }
 
-    /// Moves the keys at or after `at` into a list of their own, which it
-    /// hands back.
-    pub(in crate::state) fn split_off(&mut self, at: &[u8]) -> Self {
-        let Self::Known(due) = self else {
-            return Self::Unknown;
-        };
-        let mut right = Sharing::default();
-        for (version, keys) in due.take(|_, keys| keys.iter().any(|key| key.as_slice() >= at)) {
-            let (left, moved): (Vec<_>, Vec<_>) =
-                keys.into_iter().partition(|key| key.as_slice() < at);
-            if !left.is_empty() {
-                let _none = due.insert(&version, left);
-            }
-            let _none = right.insert(&version, moved);
-        }
-        Self::Known(right)
+    /// The list of the half of a split that takes some of the keys: each
+    /// half lists those of both, shared, and a visit to one of the other's
+    /// finds nothing to forget. Parting them would take a look at each.
+    pub(in crate::state) fn halved(&self) -> Self {
+        self.clone()
     }
 }
 
@@ -395,20 +384,17 @@ mod tests {
         due.add(b"k".to_vec(), Some(Version::new(1)));
         due.moved(b"k", None, Some(Version::new(1)));
         assert!(matches!(due.reached(Version::new(9)), Reached::Unknown));
-        assert!(matches!(due.split_off(b"k"), Due::Unknown));
+        assert!(matches!(due.halved(), Due::Unknown));
     }
 
     #[test]
-    fn splitting_moves_the_keys_at_or_after_the_cut() {
+    fn each_half_lists_the_keys_of_both() {
         let mut due = Due::none();
         due.add(b"a".to_vec(), Some(Version::new(1)));
         due.add(b"m".to_vec(), Some(Version::new(1)));
-        due.add(b"z".to_vec(), Some(Version::new(2)));
-        let mut right = due.split_off(b"m");
-        assert_eq!(keys(due.reached(Version::new(9))), [b"a".to_vec()]);
-        assert_eq!(
-            keys(right.reached(Version::new(9))),
-            [b"m".to_vec(), b"z".to_vec()]
-        );
+        let mut right = due.halved();
+        let both = [b"a".to_vec(), b"m".to_vec()];
+        assert_eq!(keys(due.reached(Version::new(9))), both);
+        assert_eq!(keys(right.reached(Version::new(9))), both, "still");
     }
 }
