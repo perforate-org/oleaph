@@ -212,6 +212,7 @@ b32ad454fb19c6c6 crates/access/query/tests/queries/indexes.rs an_index_is_made_a
 4be49fdca3f8af57 crates/access/query/tests/queries/moved.rs an_answer_is_of_one_moment_while_partitions_move
 9331ffa0f1199d7e crates/access/query/tests/queries/statements.rs a_node_with_too_many_edges_becomes_another_too
 d6d3be26faae526c crates/access/query/tests/queries/statements.rs a_query_adds_no_edge_where_there_is_a_way_back
+a18c9fdddd6d29e5 crates/access/query/tests/queries/statements.rs a_short_text_is_no_long_work
 3b83c2c6831c9b9f crates/access/query/tests/queries/statements.rs edges_that_are_to_close_no_cycle_close_none
 742b6757687fe3d7 crates/access/query/tests/queries/tables.rs a_table_keeps_its_name_whatever_the_case_it_is_written_in
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages

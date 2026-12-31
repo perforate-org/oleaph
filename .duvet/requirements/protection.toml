@@ -103,6 +103,14 @@ quote = "One that finds no room for that is refused in the same way, before it i
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "One in SQL has at most 1,664 columns, and joins at most 256 tables."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "One query holds at most 512 MiB, and so does one transaction."
 
 [[spec]]

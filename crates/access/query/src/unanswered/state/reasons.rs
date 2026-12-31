@@ -108,7 +108,8 @@ impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
             SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
-            SqlError::TooDeep { .. } => Self::TooDeep,
+            SqlError::TooDeep { .. } | SqlError::TooManyTables { .. } => Self::TooDeep,
+            SqlError::TooManyColumns { .. } => Self::TooManyColumns,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
                 Self::UndefinedTable
@@ -485,6 +486,8 @@ mod tests {
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
             (SqlError::Ties, State::Syntax),
+            (SqlError::TooManyTables { most: 1 }, State::TooDeep),
+            (SqlError::TooManyColumns { most: 1 }, State::TooManyColumns),
         ]);
     }
 

@@ -46,6 +46,9 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
 - **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for
   each query within it. One that finds no room for that is refused in the same way, before it is
   read. An `INSERT` of a hundred thousand values fits; send more in several, or with `COPY`.
+- **A short query does not take long to plan.** One in SQL has at most 1,664 columns, and joins at
+  most 256 tables. One whose queries within each other make more work than its length allows is
+  refused with `54001` over PostgreSQL.
 - **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
   of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP. Between
   requests a Redis or PostgreSQL client may say nothing for as long as it likes.

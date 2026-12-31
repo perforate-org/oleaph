@@ -592,6 +592,53 @@ fn a_change_in_sql_is_counted_for_who_asks() {
     });
 }
 
+//= docs/protection.md#memory-for-requests
+//= type=test
+//# One in SQL has at most 1,664 columns, and joins at most 256 tables.
+//= docs/protection.md#memory-for-requests
+//= type=test
+//# One whose queries within each other make more work than its length allows
+//# is refused with `54001` over PostgreSQL.
+#[test]
+fn a_short_text_is_no_long_work() {
+    SimRuntime::with_seed(91).block_on(async {
+        let cluster = cluster(1).await;
+        let queries = Queries::new(&cluster);
+        let none = BTreeMap::new();
+        let nested = |form: &str, levels| {
+            (0..levels).fold("1".to_owned(), |inner, _| form.replace("{}", &inner))
+        };
+        let listed = |count: usize, one: &dyn Fn(usize) -> String| {
+            (0..count).map(one).collect::<Vec<_>>().join(", ")
+        };
+        let columns = |count| format!("SELECT {}", listed(count, &|n| format!("1 AS a{n}")));
+        let tables = |count| {
+            let tables = listed(count, &|n| format!("(SELECT 1 AS a) AS x{n}"));
+            format!("SELECT count(*) FROM {tables}")
+        };
+
+        let twice = "(SELECT percentile_cont(0.5) WITHIN GROUP (ORDER BY {}))";
+        for fine in [
+            columns(1_664),
+            tables(256),
+            format!("SELECT {}", nested("substring({}::text from 1 for 2)", 20)),
+        ] {
+            let short: String = fine.chars().take(60).collect();
+            let answer = queries.explain(HERE, &Text::sql(fine), &none).await;
+            assert!(answer.is_ok(), "{short}: {:?}", answer.err());
+        }
+        for (text, state) in [
+            (columns(1_665), "54011"),
+            (tables(257), "54001"),
+            (format!("SELECT {}", nested(twice, 14)), "54001"),
+        ] {
+            let answer = queries.explain(HERE, &Text::sql(text), &none).await;
+            let refused = answer.map(drop).map_err(|why| State::from(&why).code());
+            assert_eq!(refused, Err(state));
+        }
+    });
+}
+
 #[test]
 fn a_text_that_there_is_no_room_to_read_is_refused() {
     SimRuntime::with_seed(90).block_on(async {
