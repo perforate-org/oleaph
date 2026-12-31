@@ -355,7 +355,7 @@ theorem commits {n : Nat} {G : V → Bool} (role : (s.rep v).role = .leader)
     simp only at h0 ⊢
     rcases Nat.le_total (s.rep v).commit n with h5 | h5
     · rw [Nat.max_eq_right h5]
-      exact ⟨_, List.mem_cons_self, rfl, by simp only; rw [h1]; exact List.prefix_refl _⟩
+      exact .inr ⟨_, List.mem_cons_self, rfl, by simp only; rw [h1]; exact List.prefix_refl _⟩
     · rw [Nat.max_eq_left h5] at h0 ⊢; exact l.commit h0
   · intro _
     simp only

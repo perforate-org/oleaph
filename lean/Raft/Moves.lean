@@ -10,7 +10,7 @@ variable {V C : Type} [DecidableEq V] {initial : List V} {s : State V C} {v : V}
 
 theorem State.Committed.of_prefix {a b : Log V C} (h : s.Committed b) (hp : a <+: b) :
     s.Committed a :=
-  let ⟨c, hc, h1, h2⟩ := h; ⟨c, hc, h1, hp.trans h2⟩
+  h.imp hp.trans fun ⟨c, hc, h1, h2⟩ => ⟨c, hc, h1, hp.trans h2⟩
 
 theorem Replica.Past.term_le (h : Shape s v r) {m : Mark} (p : r.Past m) : m.term ≤ r.term := by
   have := h.logTerm
@@ -165,6 +165,31 @@ theorem yield : Inv initial (s.put v { s.rep v with role := .follower }) := by
       lead := by simp, stood := by simp, settled := by simp }
     rfl rfl rfl (Nat.le_refl _) (.inl rfl) (Nat.le_refl _) (fun _ => .inl rfl) id .inl id
     (fun h1 h2 => ⟨h2, .inl h1⟩) (fun _ => id) l.bare (fun _ _ => id) ?_) (by simp)
+    (fun h1 h2 => ⟨h1, h2⟩) (fun h1 h2 _ _ => ⟨h1, h2⟩)
+  intro hh
+  obtain ⟨t', m⟩ := l.mends hh
+  exact ⟨t', m.move rfl rfl rfl (Nat.le_refl _) (List.take_prefix _ _)⟩
+
+theorem begin (some : (s.rep v).log ≠ []) :
+    Inv initial (s.put v { s.rep v with commit := max (s.rep v).commit 1 }) := by
+  have l := h.each v
+  have one := List.length_pos_iff.2 some
+  have pick : ∀ {P : Log V C → Prop}, (0 < (s.rep v).commit → P ((s.rep v).log.take (s.rep v).commit)) →
+      P ((s.rep v).log.take 1) → P ((s.rep v).log.take (max (s.rep v).commit 1)) := by
+    intro P h1 h2
+    rcases Nat.eq_zero_or_pos (s.rep v).commit with h3 | h3
+    · rw [h3]; exact h2
+    · rw [Nat.max_eq_left h3]; exact h1 h3
+  have eq : (s.rep v).log.take 1 = s.led 0 := by
+    have := List.prefix_iff_eq_take.1 (l.logFirst some)
+    rw [h.zero] at this ⊢; simpa using this.symm
+  refine h.calm v (l.move h.toWorld { l.toShape with
+      commitLe := Nat.max_le.2 ⟨l.commitLe, one⟩
+      commit := fun _ => pick (P := s.Committed) l.commit (.inl (by rw [eq]; exact List.prefix_refl _))
+      settled := fun role => pick (P := s.Settled (s.rep v).term) (fun _ => l.settled role) (by
+        intro h1 h2; rw [eq, h.zero] at h2; simp [first, lastTerm] at h2; omega) }
+    rfl rfl rfl (Nat.le_refl _) (.inl rfl) (Nat.le_refl _) (fun _ => .inl rfl) id .inl id
+    (fun h1 h2 => ⟨h2, .inl h1⟩) (fun _ => id) l.bare (fun _ _ => id) ?_) (fun h => ⟨h, rfl, rfl⟩)
     (fun h1 h2 => ⟨h1, h2⟩) (fun h1 h2 _ _ => ⟨h1, h2⟩)
   intro hh
   obtain ⟨t', m⟩ := l.mends hh

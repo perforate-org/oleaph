@@ -47,9 +47,9 @@ def Doomed (q : Request V C) (t no : Nat) : Prop :=
 def Vouched (t last : Nat) (u : V) (k : Nat) : Prop :=
   ∃ c ∈ s.certs, c.term = t ∧ c.finding = .vouch u k ∧ c.upto ≤ last
 
-/-- `l` is committed. -/
+/-- `l` is committed. The first entry of the shard always is. -/
 def Committed (l : Log V C) : Prop :=
-  ∃ c ∈ s.certs, c.finding = .commit ∧ l <+: (s.led c.term).take c.upto
+  l <+: s.led 0 ∨ ∃ c ∈ s.certs, c.finding = .commit ∧ l <+: (s.led c.term).take c.upto
 
 /-- If `l` ends in an entry of term `t`, leaders up to that term found out that
 it is committed. A replica whose disk lost its term may know more. -/
@@ -93,7 +93,7 @@ structure Shape (s : State V C) (v : V) (r : Replica V C) : Prop where
   logFirst : r.log ≠ [] → (s.led 0) <+: r.log
   diskFirst : r.disk ≠ [] → (s.led 0) <+: r.disk
   lead : r.role = .leader → r.log = s.led r.term ∧
-    ∃ e ∈ s.elections, e.req.term = r.term ∧ e.req.who = v
+    ∃ e ∈ s.elections, e.req.term = r.term ∧ e.req.who = v ∧ r.loss ≤ e.req.at_ v
   stood : r.role = .candidate →
     ∃ q ∈ s.reqs, q.who = v ∧ q.term = r.term ∧ q.inc = r.inc ∧ q.log = r.log
   verified : 0 < r.verified → s.Led r.term ∧ r.log ≠ [] ∧ r.log.take r.verified <+: s.led r.term

@@ -324,6 +324,38 @@ theorem heal (due : 0 < (s.rep v).healing)
       · exact .inr (.inl (key h1))
     · exact .inr ((m.votes hv b hb hw hi).imp key id)
 
+theorem affirm {n : Nat} (role : (s.rep v).role = .leader)
+    (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
+    (may : (s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
+      c.finding = .vouch v (s.rep v).inc ∧ c.upto = n) :
+    Inv initial (s.put v { s.rep v with healing := n }) := by
+  have l := h.each v
+  obtain ⟨h1, e, he, h2, -, h3⟩ := l.lead role
+  have pos : 0 < (s.rep v).term := by
+    have := (h.asked _ (h.won e he).req).term; omega
+  refine h.calm v (l.move h.toWorld { l.toShape with }
+    rfl rfl rfl (Nat.le_refl _) (.inl rfl) (Nat.le_refl _) (fun _ => .inl rfl) id .inl id
+    (fun h1 h2 => ⟨h2, .inl h1⟩) (fun _ => id) l.bare (fun _ _ => id) fun _ => ?_)
+    (fun h => ⟨h, rfl, rfl⟩) (fun h1 h2 => ⟨h1, h2⟩) (fun h1 h2 _ _ => ⟨h1, h2⟩)
+  refine ⟨(s.rep v).term, ⟨pos, h1 ▸ long, h1 ▸ own⟩, Nat.le_refl _, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only; rw [← h1]; exact List.take_prefix _ _
+  · intro a ha he' hw hi ht
+    have h4 := (h.told a ha he').won e he (by omega)
+    rw [hw] at h4; simp only at hi; omega
+  · intro hv a ha he' hw _
+    exact l.ackTerm hv a ha he' hw
+  · intro hv b hb hw hi
+    rcases l.old hv b hb hw hi with h4 | h4 | h4 | h4 | h4
+    · exact .inl (Nat.le_of_lt h4)
+    · exact .inl h4.1
+    · exact .inl (h4.term_le l.toShape)
+    · exact .inr (.inl h4)
+    · exact .inr (.inr h4)
+  · intro hv
+    rcases may with h4 | ⟨c, hc, h4, h5, h6⟩
+    · simp only at hv; rw [l.sound (.inr h4)] at hv; simp at hv
+    · exact ⟨_, Nat.le_trans l.life l.loss, c, hc, h4, h5, Nat.le_of_eq h6⟩
+
 theorem settle (founding : (s.rep v).memory = .founding) :
     Inv initial (s.put v { s.rep v with memory := .whole, healing := 0, vetted := true }) := by
   have l := h.each v

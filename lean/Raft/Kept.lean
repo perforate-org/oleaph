@@ -101,6 +101,8 @@ theorem Inv.step (h : Inv initial s) (st : Step initial s s') : Inv initial s' :
   | send v m role founded term prev prevTerm entries commit name =>
     exact h.send v role founded term prev prevTerm entries commit name
   | take v m sent to term prev prevTerm keeps => exact h.take v sent to term prev prevTerm keeps
+  | begin v some => exact h.begin v some
+  | affirm v n role own long may => exact h.affirm v role own long may
   | sync v => exact h.sync v
   | heal v due _ held => exact h.heal v due held
   | settle v founding _ => exact h.settle v founding
@@ -180,9 +182,10 @@ theorem Later.keeps (some : initial ≠ []) (r : Reachable initial s) (l : Later
 
 theorem State.Committed.lasts (some : initial ≠ []) (r : Reachable initial s)
     (l : Later initial s s') {a : Log V C} (h : s.Committed a) : s'.Committed a := by
-  obtain ⟨c, hc, h1, h2⟩ := h
   have k := l.keeps some r
-  refine ⟨c, k.1 c hc, h1, ?_⟩
+  rcases h with h | ⟨c, hc, h1, h2⟩
+  · exact .inl (h.trans (k.2 0))
+  refine .inr ⟨c, k.1 c hc, h1, ?_⟩
   rw [take_of_prefix (k.2 c.term) ((r.inv some).found c hc).own.2.1]; exact h2
 
 /-! ## What a client may rely on -/
@@ -216,8 +219,19 @@ theorem never_lost (some : initial ≠ []) (r : Reachable initial s) (l : Later 
 
 theorem Inv.agree (h : Inv initial s) {a b : Log V C} (ha : s.Committed a) (hb : s.Committed b) :
     a <+: b ∨ b <+: a := by
-  obtain ⟨c, hc, h1, h2⟩ := ha
-  obtain ⟨d, hd, h3, h4⟩ := hb
+  have low : ∀ c ∈ s.certs, s.led 0 <+: (s.led c.term).take c.upto := by
+    intro c hc
+    have h1 := (h.found c hc).own
+    have h2 := h1.pos
+    have h3 := h1.2.1
+    refine prefix_of_le (h.firsts _ ?_) (List.take_prefix _ _) (by rw [h.zero]; simp; omega)
+    rintro h4; rw [h4] at h3; simp at h3; omega
+  rcases ha with ha | ⟨c, hc, h1, h2⟩
+  · rcases hb with hb | ⟨d, hd, h3, h4⟩
+    · exact List.prefix_or_prefix_of_prefix ha hb
+    · exact List.prefix_or_prefix_of_prefix (ha.trans (low d hd)) h4
+  rcases hb with hb | ⟨d, hd, h3, h4⟩
+  · exact List.prefix_or_prefix_of_prefix h2 (hb.trans (low c hc))
   have key : ∀ c ∈ s.certs, ∀ d ∈ s.certs, c.finding = .commit → c.term ≤ d.term →
       (s.led c.term).take c.upto <+: s.led d.term := by
     intro c hc d hd h1 h2
@@ -257,8 +271,8 @@ theorem one_leader (some : initial ≠ []) (r : Reachable initial s) {u v : V}
     (hu : (s.rep u).role = .leader) (hv : (s.rep v).role = .leader)
     (term : (s.rep u).term = (s.rep v).term) : u = v := by
   have h := r.inv some
-  obtain ⟨-, e, he, h1, h2⟩ := (h.each u).lead hu
-  obtain ⟨-, d, hd, h3, h4⟩ := (h.each v).lead hv
+  obtain ⟨-, e, he, h1, h2, -⟩ := (h.each u).lead hu
+  obtain ⟨-, d, hd, h3, h4, -⟩ := (h.each v).lead hv
   rw [← h2, ← h4, h.one e he d hd (by omega)]
 
 /-- **What is answered is on the disks of a quorum**, of the members that the

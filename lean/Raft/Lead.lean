@@ -344,7 +344,7 @@ theorem appends {x : Entry V C} {r' : Replica V C} {els : List (Election V C)}
         Elects e.req e.ballots ∧ e.req.who = v ∧ e.req.log = (s.rep v).log ∧
         e.req.term = x.term ∧ ∀ c ∈ s.certs, c.term < x.term → s.Safe c e.req))
     (one : ∀ e ∈ els, ∀ e' ∈ els, e.req.term = e'.req.term → e = e')
-    (led : ∃ e ∈ els, e.req.term = x.term ∧ e.req.who = v)
+    (led : ∃ e ∈ els, e.req.term = x.term ∧ e.req.who = v ∧ (s.rep v).loss ≤ e.req.at_ v)
     (settled : s.Settled x.term ((s.rep v).log.take (s.rep v).commit))
     (hr : r' = { s.rep v with
       role := .leader, healing := r'.healing, log := (s.rep v).log ++ [x] })
@@ -518,7 +518,7 @@ theorem appends {x : Entry V C} {r' : Replica V C} {els : List (Election V C)}
   refine h.goes v g w' ro (by subst hs; rfl) (fun u _ => quiet u _ rfl) ?_ some ?_
   · intro u hu h1
     refine ledo _ fun h2 => hu ?_
-    obtain ⟨-, e, he, h3, h4⟩ := (h.each u).lead h1
+    obtain ⟨-, e, he, h3, h4, -⟩ := (h.each u).lead h1
     exact h4.symm.trans (mine e he (h3.trans h2))
   have l0 : Local s v { s.rep v with role := .follower } := by
     refine l.move w { l.toShape with lead := by simp, stood := by simp, settled := by simp }
@@ -574,10 +574,10 @@ theorem extend {e : Entry V C} (role : (s.rep v).role = .leader) (term : e.term 
   have l := h.each v
   obtain ⟨h1, h2, h3, h4⟩ := h.leads v role
   have pos := h.led_pos h2
-  obtain ⟨-, e0, he0, h5, h6⟩ := l.lead role
+  obtain ⟨-, e0, he0, h5, h6, h6'⟩ := l.lead role
   refine h.appends v (r' := { s.rep v with log := (s.rep v).log ++ [e] }) (els := s.elections)
     (by simp [role]) h3 term pos ?_ (.inr (by rw [term, h1])) ?_ (fun _ => id) (fun _ => .inl) h.one
-    ⟨e0, he0, h5.trans term.symm, h6⟩ (term ▸ l.settled role) (by simp [role]) (.inr rfl)
+    ⟨e0, he0, h5.trans term.symm, h6, h6'⟩ (term ▸ l.settled role) (by simp [role]) (.inr rfl)
   · intro m hm
     obtain ⟨c1, c2, c3, c4⟩ := change m hm
     refine ⟨c1, c2, fun p y q hp hy => ?_⟩
@@ -626,7 +626,8 @@ theorem elect {q : Request V C} {bs : List (Vote V C)} (sent : q ∈ s.reqs) (wh
       role := .leader, healing := 0, log := (s.rep v).log ++ [⟨q.term, .blank⟩] })
     (els := ⟨q, bs⟩ :: s.elections) (by simp [role]) some term.symm (term ▸ pos) (by simp)
     (.inl ⟨bare, unled⟩) (fun e he h1 => (unled ⟨e, he, h1⟩).elim)
-    (fun _ => List.mem_cons_of_mem _) ?_ ?_ ⟨_, List.mem_cons_self, rfl, who⟩ ?_ rfl (.inl rfl)
+    (fun _ => List.mem_cons_of_mem _) ?_ ?_ ⟨_, List.mem_cons_self, rfl, who, by
+      have h1 := aq.self; have h2 := l.loss; rw [who] at h1; simp only; omega⟩ ?_ rfl (.inl rfl)
   · intro e he
     rcases List.mem_cons.1 he with rfl | he
     · exact .inr ⟨alive, unled, sent, cast, won, who, log, rfl, fun c hc => safe _ c hc rfl⟩

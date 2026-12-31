@@ -57,8 +57,9 @@ theorem vouched {t n : Nat} {u : V} {k : Nat} (h : s.Vouched t n u k) : s'.Vouch
   let ⟨c, hc, h⟩ := h; ⟨c, g.certs c hc, h⟩
 
 theorem committed (w : World initial s) {l : Log V C} (h : s.Committed l) : s'.Committed l := by
-  obtain ⟨c, hc, h1, h2⟩ := h
-  exact ⟨c, g.certs c hc, h1, by rw [g.take (w.found c hc).own.2.1]; exact h2⟩
+  rcases h with h | ⟨c, hc, h1, h2⟩
+  · exact .inl (h.trans (g.led 0))
+  · exact .inr ⟨c, g.certs c hc, h1, by rw [g.take (w.found c hc).own.2.1]; exact h2⟩
 
 theorem settled (w : World initial s) {t : Nat} {l : Log V C} (h : s.Settled t l) :
     s'.Settled t l := by

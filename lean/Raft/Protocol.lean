@@ -430,8 +430,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
           p.length < (s.rep v).commit)) :
       Step initial s ((s.put v { s.rep v with log := (s.rep v).log ++ [e] }).leads e.term
         ((s.rep v).log ++ [e]))
-  /-- The leader sends its log. It sends nothing while it founds the shard. It
-  may send to itself, which only tells it when it is whole. -/
+  /-- The leader sends its log. It sends nothing while it founds the shard. -/
   | send (v : V) (m : Append V C) (role : (s.rep v).role = .leader)
       (founded : (s.rep v).memory ≠ .founding) (term : m.term = (s.rep v).term)
       (prev : m.prev ≤ (s.rep v).log.length)
@@ -447,7 +446,19 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
       (keeps : (graft (s.rep v).log m.prev m.entries).take (s.rep v).commit
         = (s.rep v).log.take (s.rep v).commit) :
       Step initial s (s.put v ((s.rep v).takes m))
+  /-- It learns that the first entry of the shard is committed, as every log
+  starts with it. -/
+  | begin (v : V) (some : (s.rep v).log ≠ []) :
+      Step initial s (s.put v { s.rep v with commit := max (s.rep v).commit 1 })
   | sync (v : V) : Step initial s (s.put v { s.rep v with disk := (s.rep v).log })
+  /-- A leader that lost something learns how much of its own log its disk has to
+  hold: up to an entry of its own, and if it lost everything, one by which it
+  vouched for itself. -/
+  | affirm (v : V) (n : Nat) (role : (s.rep v).role = .leader)
+      (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
+      (may : (s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
+        c.finding = .vouch v (s.rep v).inc ∧ c.upto = n) :
+      Step initial s (s.put v { s.rep v with healing := n })
   /-- Its disk holds what it lacked. -/
   | heal (v : V) (due : 0 < (s.rep v).healing) (long : (s.rep v).healing ≤ (s.rep v).log.length)
       (held : (s.rep v).log.take (s.rep v).healing <+: (s.rep v).disk) :
