@@ -5,12 +5,14 @@ use std::iter::successors;
 use std::sync::Arc;
 
 use leaph_gql::Value;
+use oleaph_graph::GlobalVertexId;
 
 use super::alike::picked;
 use super::nodes::{Distinct, Nodes};
 use crate::plan::Slot;
 use crate::row::element::{Edge, Element};
 use crate::row::{Held, Row};
+use crate::run::facts::gathered::weight::Weigh;
 
 /// What rows hold in one place, in their order.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,6 +109,28 @@ impl Column {
                 Self::of(places.map(|place| self.held(place)).collect())
             }
             Self::Mixed(held) => Self::Mixed(picked(held, places)),
+        }
+    }
+
+    /// About how many bytes it takes.
+    fn weight(&self) -> usize {
+        match self {
+            Self::Nodes(nodes) => nodes.weight(),
+            Self::Edges(edges) => size_of_val(edges.as_slice()),
+            Self::Counts(counts) => size_of_val(counts.as_slice()),
+            Self::Beside(beside) => beside.each.weight(),
+            Self::Mixed(held) => Weigh::weigh_all(held),
+        }
+    }
+
+    /// About how many bytes that takes which the row at `place` holds.
+    fn weight_of(&self, place: usize) -> usize {
+        match self {
+            Self::Nodes(_) => size_of::<GlobalVertexId>(),
+            Self::Edges(_) => size_of::<Edge>(),
+            Self::Counts(_) => size_of::<u64>(),
+            Self::Beside(beside) => beside.of(place, Self::weight_of).unwrap_or(0),
+            Self::Mixed(held) => held.get(place).map_or(0, Weigh::weight),
         }
     }
 
@@ -234,6 +258,24 @@ impl Batch {
         if let Some(there) = self.columns.get_mut(slot.get()) {
             *there = column;
         }
+    }
+
+    /// About how many bytes they take.
+    pub(super) fn weight(&self) -> usize {
+        let columns = self.columns.iter().flatten();
+        let weights = columns.map(|column| column.weight());
+        weights.fold(0, usize::saturating_add)
+    }
+
+    /// About how many bytes the rows [at](Self::at) `places` take.
+    pub(super) fn weight_at(&self, places: &[u32]) -> usize {
+        let columns = self.columns.iter().flatten();
+        let weights = columns.flat_map(|column| {
+            let places = places.iter();
+            let places = places.filter_map(|place| usize::try_from(*place).ok());
+            places.map(|place| column.weight_of(place))
+        });
+        weights.fold(0, usize::saturating_add)
     }
 
     /// The rows at `places`, in the order of these.

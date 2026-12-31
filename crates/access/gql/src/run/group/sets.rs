@@ -15,8 +15,8 @@ use crate::plan::expr::{Expr, Fold};
 use crate::plan::{Sets, Slot};
 use crate::row::Row;
 use crate::run::eval::Sight;
+use crate::run::facts::gathered::is_within_bounds;
 use crate::run::fault::Fault;
-use crate::run::is_within_bounds;
 
 /// The groups of one grouping.
 struct Grouping<'s> {
@@ -244,7 +244,7 @@ pub(super) fn fold(
             if !is_within_bounds(out.len()) {
                 return Ok(out);
             }
-            out.push(making.row(group, keys, &sets.keys)?);
+            out.push(sight.keeping(making.row(group, keys, &sets.keys)?)?);
         }
         made.push(grouping);
     }

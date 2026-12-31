@@ -1,6 +1,8 @@
 //! What a query has changed so far, over a graph that stays as it is.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::collections::btree_map::{BTreeMap, Entry};
+use std::mem;
 
 use lara_graph::{EdgeLabel, NodeId, NodeLabel};
 use oleaph_data::Record;
@@ -296,6 +298,8 @@ impl<T: PartialEq> Shift<T> {
 pub(super) struct Changed {
     /// How many vertices were added, those that are gone again included.
     added: usize,
+    /// Those of them that are there.
+    there: BTreeSet<GlobalVertexId>,
     /// The vertices that a new one was added beside, if any.
     near: BTreeMap<GlobalVertexId, Vec<GlobalVertexId>>,
     /// What the labels of a vertex were, if they were written.
@@ -306,7 +310,7 @@ pub(super) struct Changed {
     /// The same, as it is said by what columns are called now, where one was
     /// called otherwise: also of what is gone.
     terms: BTreeMap<Owner, Record>,
-    /// The vertices that are gone.
+    /// The vertices of the graph that are gone.
     gone: BTreeSet<GlobalVertexId>,
     /// The new edges that are there, under both of their ends.
     linked: BTreeMap<GlobalVertexId, BTreeSet<Edge>>,
@@ -314,8 +318,10 @@ pub(super) struct Changed {
     valued: BTreeMap<Edge, EdgeValue>,
     /// What vertices get of properties that a program numbered.
     cells: BTreeMap<GlobalVertexId, Vec<Cell>>,
-    /// The edges that are gone, new ones included.
+    /// The edges of the graph that are gone.
     unlinked: BTreeSet<Edge>,
+    /// What was added and is gone, of which something may be kept still.
+    bygone: Vec<Owner>,
     /// What tells the next new edge from any other.
     next: Unlike,
     /// What indexes are to have an entry of that had none of anything before,
@@ -403,6 +409,7 @@ impl Changed {
     pub(super) fn add_vertex(&mut self, near: Vec<GlobalVertexId>) -> Option<GlobalVertexId> {
         let vertex = new_vertex(self.added)?;
         self.added = self.added.saturating_add(1);
+        let _new = self.there.insert(vertex);
         if !near.is_empty() {
             let _none = self.near.insert(vertex, near);
         }
@@ -440,8 +447,7 @@ impl Changed {
     /// How many of the edges `ends` that the graph has are gone.
     pub(super) fn count_unlinked(&self, ends: Ends) -> usize {
         let gone = self.unlinked.iter();
-        gone.filter(|edge| edge.ends() == ends && self.is_old(**edge))
-            .count()
+        gone.filter(|edge| edge.ends() == ends).count()
     }
 
     /// It, where only what `is_seen` is there, and what was in a record is what
@@ -465,15 +471,17 @@ impl Changed {
         });
         Self {
             added: self.added,
+            there: self.there.iter().copied().filter(|v| !hidden(v)).collect(),
             near: BTreeMap::new(),
             labels: self.labels.clone(),
             records: seen(&self.records),
             terms: seen(&self.terms),
-            gone: self.met().into_iter().filter(hidden).collect(),
+            gone: self.met_before().into_iter().filter(hidden).collect(),
             linked: linked.collect(),
             valued: self.valued.clone(),
             cells: BTreeMap::new(),
             unlinked: self.unlinked.clone(),
+            bygone: Vec::new(),
             next: self.next.clone(),
             filled: BTreeSet::new(),
         }
@@ -481,17 +489,57 @@ impl Changed {
 
     /// `vertex` is gone.
     pub(super) fn remove_vertex(&mut self, vertex: GlobalVertexId) {
-        let _new = self.gone.insert(vertex);
+        if !is_new(vertex) {
+            let _new = self.gone.insert(vertex);
+        } else if self.there.remove(&vertex) {
+            self.bygone.push(Owner::Node(vertex));
+        }
     }
 
     /// `edge` is gone.
     pub(super) fn remove_edge(&mut self, edge: Edge) {
-        for end in [edge.from(), edge.to()] {
-            if let Some(edges) = self.linked.get_mut(&end) {
-                let _was = edges.remove(&edge);
+        if self.is_old(edge) {
+            let _new = self.unlinked.insert(edge);
+        } else if self.is_new_edge(edge) {
+            for end in [edge.from(), edge.to()] {
+                self.unlink(end, edge);
+            }
+            self.bygone.push(Owner::Edge(edge));
+        }
+    }
+
+    /// The new `edge` is not under `end` any more.
+    fn unlink(&mut self, end: GlobalVertexId, edge: Edge) {
+        let Entry::Occupied(mut edges) = self.linked.entry(end) else {
+            return;
+        };
+        let _was = edges.get_mut().remove(&edge);
+        if edges.get().is_empty() {
+            let _none = edges.remove();
+        }
+    }
+
+    /// Forgets what was added and is gone, for whoever keeps something of that
+    /// to do so as well: once it is as much as what is there of what was
+    /// written, as looking for it goes over all of that.
+    pub(super) fn forget(&mut self) -> Vec<Owner> {
+        let all = [self.there.len(), self.linked.len(), self.records.len()];
+        if self.bygone.len() < all.into_iter().fold(0, usize::saturating_add) {
+            return Vec::new();
+        }
+        let bygone = mem::take(&mut self.bygone);
+        for owner in &bygone {
+            match owner {
+                Owner::Node(vertex) => {
+                    let _near = self.near.remove(vertex);
+                    let _given = self.cells.remove(vertex);
+                }
+                Owner::Edge(edge) => {
+                    let _valued = self.valued.remove(edge);
+                }
             }
         }
-        let _new = self.unlinked.insert(edge);
+        bygone
     }
 
     /// Notes that the labels of `vertex` were `before`.
@@ -501,14 +549,19 @@ impl Changed {
         }
     }
 
-    /// Notes that the properties of `owner` were `before`.
-    pub(super) fn rewritten(&mut self, owner: Owner, before: Record) {
+    /// Notes that the properties of `owner` were `before`: gives that back where
+    /// it is not what the graph has.
+    pub(super) fn rewritten(&mut self, owner: Owner, before: Record) -> Option<Record> {
         let is_old = match owner {
             Owner::Node(vertex) => !is_new(vertex),
             Owner::Edge(edge) => self.is_old(edge),
         };
-        if is_old {
-            let _first = self.records.entry(owner).or_insert(before);
+        match self.records.entry(owner) {
+            Entry::Vacant(first) if is_old => {
+                let _first = first.insert(before);
+                None
+            }
+            Entry::Vacant(_) | Entry::Occupied(_) => Some(before),
         }
     }
 
@@ -529,8 +582,7 @@ impl Changed {
 
     /// The edges that the graph has and that are gone.
     pub(super) fn gone_edges(&self) -> impl Iterator<Item = Edge> {
-        let gone = self.unlinked.iter().copied();
-        gone.filter(|edge| self.is_old(*edge))
+        self.unlinked.iter().copied()
     }
 
     /// What `owner`, which is `now`, was before any of it was written; `None`
@@ -563,12 +615,28 @@ impl Changed {
 
     /// Whether `vertex` is gone.
     pub(super) fn is_gone(&self, vertex: GlobalVertexId) -> bool {
-        self.gone.contains(&vertex)
+        if is_new(vertex) {
+            let next = new_vertex(self.added);
+            let is_added = next.is_none_or(|next| vertex < next);
+            is_added && !self.there.contains(&vertex)
+        } else {
+            self.gone.contains(&vertex)
+        }
     }
 
     /// Whether `edge` is gone.
     pub(super) fn is_unlinked(&self, edge: Edge) -> bool {
-        self.unlinked.contains(&edge)
+        if self.is_old(edge) {
+            self.unlinked.contains(&edge)
+        } else {
+            !self.is_new_edge(edge)
+        }
+    }
+
+    /// Whether `edge` was added and is there.
+    fn is_new_edge(&self, edge: Edge) -> bool {
+        let linked = self.linked.get(&edge.from());
+        linked.is_some_and(|edges| edges.contains(&edge))
     }
 
     /// The new edges of `vertex`.
@@ -588,8 +656,7 @@ impl Changed {
 
     /// The new vertices that are not gone.
     pub(super) fn new_vertices(&self) -> impl Iterator<Item = GlobalVertexId> {
-        let new = (0..self.added).filter_map(new_vertex);
-        new.filter(|vertex| !self.is_gone(*vertex))
+        self.there.iter().copied()
     }
 
     /// The vertices of the graph whose labels were written and that are not
@@ -619,8 +686,14 @@ impl Changed {
     /// The vertices that are new or some of which was written, and those that
     /// are gone.
     pub(super) fn met(&self) -> BTreeSet<GlobalVertexId> {
-        let mut met = self.written_vertices();
+        let mut met = self.met_before();
         met.extend(self.new_vertices());
+        met
+    }
+
+    /// Those of them that the graph had.
+    fn met_before(&self) -> BTreeSet<GlobalVertexId> {
+        let mut met = self.written_vertices();
         met.extend(&self.gone);
         met
     }
@@ -671,7 +744,6 @@ impl Changed {
                 record: shift,
             }
         });
-        let removed = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
         let mut linking = self.edges(keeping, &record)?;
         // Each is under both of its ends, and counts at the one it leaves.
         let new = self.linked.iter().flat_map(|(vertex, edges)| {
@@ -706,7 +778,7 @@ impl Changed {
                     !(is_same && vertex.laying.is_empty())
                 })
                 .collect(),
-            removed: removed.collect(),
+            removed: self.gone.iter().copied().collect(),
             moved: self.moved(keeping, &labels, &record)?,
             entered,
             mark: keeping.mark(),
@@ -755,9 +827,7 @@ impl Changed {
         let Some(keeping) = keeping.of_vertices() else {
             return Ok(Vec::new());
         };
-        let gone = self.gone.iter().copied().filter(|vertex| !is_new(*vertex));
-        let mut all = self.written_vertices();
-        all.extend(gone.chain(self.new_vertices()));
+        let mut all = self.met();
         all.extend(self.filled.iter().filter_map(|owner| owner.vertex()));
         let mut moved = Vec::new();
         for vertex in all {
@@ -862,14 +932,56 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{
-        Added, Bond, Changed, Changes, Keeping, Linked, Numbered, Revised, Rewritten, Seen, Shift,
-        Unlinked, Upkeep, new_vertex,
+        Added, Bond, Changed, Changes, Keeping, Linked, Numbered, Owner, Revised, Rewritten, Seen,
+        Shift, Unlinked, Upkeep, new_vertex,
     };
     use crate::catalog::columns::Laying;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
     use crate::run::change::reckon::Reckoner;
     use crate::run::facts::held::Properties;
     use crate::run::fault::Fault;
+
+    #[test]
+    fn what_is_gone_is_forgotten_once_it_is_as_much_as_what_is_there() {
+        let mut changed = Changed::default();
+        let vertices = [0; 5].map(|_| changed.add_vertex(Vec::new()).unwrap());
+        for gone in &vertices[..2] {
+            changed.remove_vertex(*gone);
+            assert_eq!(changed.forget(), [], "more are there");
+        }
+        changed.remove_vertex(vertices[2]);
+        changed.remove_vertex(vertices[3]);
+        assert_eq!(
+            changed.forget(),
+            vertices[..4]
+                .iter()
+                .copied()
+                .map(Owner::Node)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(changed.forget(), []);
+        // As many are gone as are there.
+        let _another = changed.add_vertex(Vec::new());
+        changed.remove_vertex(vertices[4]);
+        assert_eq!(changed.forget(), [Owner::Node(vertices[4])]);
+    }
+
+    #[test]
+    fn a_new_edge_is_gone_once() {
+        let mut changed = Changed::default();
+        let vertex = changed.add_vertex(Vec::new()).unwrap();
+        assert!(
+            !changed.is_gone(new_vertex(1).unwrap()),
+            "it is still to come"
+        );
+        let ends = Ends::new(vertex, EdgeLabel::new(1), vertex);
+        let edge = changed.add_edge(ends, None);
+        assert!(!changed.is_unlinked(edge));
+        changed.remove_edge(edge);
+        changed.remove_edge(edge);
+        assert!(changed.is_unlinked(edge));
+        assert_eq!(changed.forget(), [Owner::Edge(edge)]);
+    }
 
     #[test]
     fn there_are_changes_as_soon_as_there_is_one_of_any_kind() {
