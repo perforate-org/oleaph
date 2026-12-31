@@ -33,6 +33,7 @@ use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, V
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
+use self::holding::charges::Charges;
 pub use self::holding::{Notes, Trials, Tried, fits_in_area};
 use self::locks::Locks;
 pub use self::medium::InMemory;
@@ -110,6 +111,9 @@ pub struct KvStateOn<M> {
     /// The keys whose versions the horizon is due to change: see
     /// [`Due`]. It follows from the keys, and is not encoded.
     due: Due,
+    /// What its keys count against each app: see [`Charges`]. It follows
+    /// from the keys, and is not encoded with the state.
+    charges: Charges,
 }
 
 /// The key-value state in memory.
@@ -231,6 +235,7 @@ impl<M: Keys> KvStateOn<M> {
     #[must_use]
     pub fn on(keys: M, retention: Retention) -> Self {
         Self {
+            charges: Charges::none(&keys),
             keys,
             version: Version::ZERO,
             lookback: Lookback::new(retention),
@@ -256,6 +261,7 @@ impl<M: Keys> KvStateOn<M> {
             transit: self.transit,
             held: self.held,
             due: self.due,
+            charges: self.charges,
         }
     }
 
@@ -288,6 +294,7 @@ impl<M: Keys> KvStateOn<M> {
             transit: self.transit.clone(),
             held: None,
             due: Due::Unknown,
+            charges: Charges::Unknown,
         })
     }
 
@@ -856,10 +863,11 @@ impl<M: Keys> KvStateOn<M> {
                 continue;
             };
             let (due, procedures) = (&mut self.due, &mut self.procedures);
+            let mut recount = None;
             let mut told = |held: Option<&[u8]>, wrote: Option<&[u8]>, tell: &mut N| {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
-                procedures.wrote(&key, held, wrote);
+                recount = procedures.wrote(&key, held, wrote);
                 tell(Noted::took(&key, held, wrote));
             };
             let row @ (_, wrote) = (version, value.as_deref());
@@ -868,6 +876,7 @@ impl<M: Keys> KvStateOn<M> {
                 .overlay(&key, row, |held| told(held, wrote, noted))?
             {
                 noted(Noted::Wrote(&key));
+                self.charges.wrote((&key, recount), &self.keys, version)?;
                 due.add(key, at);
                 continue;
             }
@@ -879,6 +888,7 @@ impl<M: Keys> KvStateOn<M> {
                 due.moved(&key, before, history.due());
                 noted(Noted::Key(&key, Some(history)));
             })?;
+            self.charges.wrote((&key, recount), &self.keys, version)?;
         }
         self.lookback.count(version, superseded);
         Ok(Outcome::Committed(version))
@@ -975,8 +985,11 @@ impl<M: Keys> KvStateOn<M> {
     {
         // The held version's keys are no longer all here.
         self.held = None;
+        let counted = self.charges.split_off(at, &self.keys, self.version)?;
         let keys = self.keys.split_off(at, into, self.version)?;
-        let moved: Usage = keys.areas(self.version)?.into_iter().collect();
+        let (charges, areas) =
+            counted.unwrap_or_else(|| (Charges::Apart, keys.areas().unwrap_or_default()));
+        let moved: Usage = areas.into_iter().collect();
         Ok(Self {
             keys,
             version: self.version,
@@ -987,6 +1000,7 @@ impl<M: Keys> KvStateOn<M> {
             transit: self.transit.split_off(at),
             held: None,
             due: self.due.halved(),
+            charges,
         })
     }
 
@@ -1759,6 +1773,7 @@ impl<M: Keys> KvStateOn<M> {
             transit: Transit::decode(head, version)?,
             held: None,
             due: Due::Unknown,
+            charges: Charges::Unknown,
         })
     }
 
@@ -1782,6 +1797,7 @@ impl<M: Keys> KvStateOn<M> {
         self.transit = state.transit;
         self.held = None;
         self.due = Due::Unknown;
+        self.charges = Charges::of(&self.keys, self.version)?;
         Ok(())
     }
 

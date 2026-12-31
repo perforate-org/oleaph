@@ -18,7 +18,7 @@ use crate::signed::Signer;
 
 /// The writes a client signs.
 #[derive(Debug)]
-pub(super) enum Signs {
+pub(in crate::client) enum Signs {
     /// None: a node writes for it, in the node's name.
     Nothing,
     /// Those to the shards that the node it runs in does not keep. That
@@ -30,7 +30,7 @@ pub(super) enum Signs {
 
 impl Signs {
     /// Who a client that signs all it writes writes as.
-    pub(super) const fn all(&self) -> Option<&Signer> {
+    pub(in crate::client) const fn all(&self) -> Option<&Signer> {
         if let Self::All(signer) = self {
             Some(signer)
         } else {
@@ -40,7 +40,7 @@ impl Signs {
 
     /// Who a client in the node `beside` signs a write to the shard that
     /// `committee` keeps as, if it signs it.
-    pub(super) fn to(
+    pub(in crate::client) fn to(
         &self,
         beside: Option<NodeId>,
         committee: &BTreeSet<NodeId>,
@@ -58,7 +58,7 @@ impl Signs {
 
 /// The command that `call` proposes, and what it is grounded on: `None` for a
 /// call that proposes nothing.
-pub(super) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
+pub(in crate::client) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
     match call {
         Call::Propose(command) => Some((command, None)),
         Call::Grounded(command, proofs) => {

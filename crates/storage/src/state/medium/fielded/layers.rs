@@ -11,9 +11,9 @@ use oleaph_cow::{CowMap, Mark};
 use oleaph_field::{Bounds, FieldError, FieldId, Fields, Naming, StripName};
 
 use super::label::{key_of, label, labels};
-use super::tallies::Tallies;
 use crate::state::medium::PagedError;
 use crate::state::medium::paged::{decode, encode};
+use crate::state::medium::tallies::Tallies;
 use crate::state::{Version, Versions};
 
 /// How many times more keys the layers hold in all than are to be kept

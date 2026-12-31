@@ -14,6 +14,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::Registry;
 
 use crate::remote::{Reply, Request};
+use crate::shards::limits::once;
 use crate::shards::time::Time;
 
 /// How many times more the nodes are asked where the shards are while none
@@ -52,6 +53,21 @@ pub(crate) enum Missed {
     Unanswered,
     /// It did not answer in time.
     Late,
+}
+
+/// Makes `request` on the member `id`, reached at `peer`, once: its reply, or
+/// why there is none.
+pub(crate) async fn answered(
+    (reach, time): (&impl Reach, &impl Time),
+    (id, peer): (NodeId, &Peer),
+    request: &Request,
+) -> Result<Reply, Missed> {
+    let reply = reach.reach(id, peer, request);
+    match time.within(once(request), reply).await {
+        Some(Ok(reply)) => Ok(reply),
+        Some(Err(_)) => Err(Missed::Unanswered),
+        None => Err(Missed::Late),
+    }
 }
 
 /// Why a client and a node that is there cannot talk: trying again, or
@@ -117,7 +133,7 @@ impl Unheard {
 /// Why none did: what the first that cannot talk to the client says.
 pub(crate) async fn mapped(
     (reach, time): (&impl Reach, &impl Time),
-    peers: BTreeMap<NodeId, Peer>,
+    peers: impl IntoIterator<Item = (NodeId, Peer), IntoIter: ExactSizeIterator>,
     patience: Duration,
 ) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
     let mut unheard = Unheard::Silent;
