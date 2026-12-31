@@ -907,6 +907,40 @@ oleaph logs shop --dir ./me --peer 1=10.0.0.1:7000,<key> --space default --since
 - A call keeps its first and last 128 lines, and a line its first 16 KiB. An app that prints more
   than 1 MiB a second loses calls, and `oleaph logs` says how many.
 
+### Send the logs elsewhere
+
+`oleaph forward` sends the logs of a space on: to a service that takes them in the format of
+[OpenTelemetry](https://opentelemetry.io/docs/specs/otlp/), or to files in an S3 bucket, such as one
+of [Oleaph Storage](storage.md), or a directory. Use it to keep logs for longer than 7 days, or to
+search them next to those of other programs.
+
+```sh
+# The places, one on each line: `<name> <where> [<key file>] [every <minutes>]`.
+cat > places <<'END'
+service otlp+https://collector.example.com/v1/logs service.headers
+storage https://s3.example.com/logs/oleaph storage.key
+END
+# Each line of a file of headers is `<name>: <value>`, as the service asks for.
+echo 'Authorization: Bearer <token>' > service.headers
+# Everything the space logs. Name apps, or @database, to send only their logs.
+oleaph forward places --dir ./me --peer 1=10.0.0.1:7000,<key> --space default
+```
+
+- It is a program of its own that a controller of the space runs, so the operators of the nodes
+  never see the keys. It asks every node for what is new every 5 seconds.
+- A service is sent what is new at once. Files get what came within 5 minutes, or as many as `every`
+  says, or 4 MiB: `<space>/<day>/<time>-<hash>.jsonl.gz`, each line a request in the JSON of
+  OpenTelemetry. The key file of a bucket is that of [`oleaph keeper`](copies.md).
+- Each line that an app printed is a record, and so is what the call came to. The number of the
+  request is the id of the trace, `service.name` is the app and `service.namespace` the space.
+- It keeps how far it is in `--dir`, and goes on from there when it starts again. If it stops for
+  longer than the nodes keep logs, those in between are missing.
+- A record may arrive twice, for example when an answer is lost. The attribute `log.record.uid` is the
+  same then.
+- When a place does not answer, or refuses the key, it says so and tries again, at least once a
+  minute. The other places go on. A record that a service calls malformed is left out, and it says so.
+- `--once` sends what there is and ends. It fails if a node or a place did not answer.
+
 ### See what fails
 
 Ask the console of a node why an app's HTTP handler failed there, and how its pages are answered:

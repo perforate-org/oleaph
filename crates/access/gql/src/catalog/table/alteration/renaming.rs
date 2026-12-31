@@ -17,6 +17,7 @@ use crate::catalog::permit::Selected;
 use crate::catalog::permit::recalled::Recall;
 use crate::catalog::source::Clause;
 use crate::catalog::table::comment::Subject;
+use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::{Column, Rows, Table, Tables, Teller, Undeclared, alteration};
 use crate::catalog::table::{column::Under, domain::Domain};
@@ -310,7 +311,7 @@ fn told(held: &Catalog, teller: Teller) -> Name {
 /// # Errors
 ///
 /// [`Undeclared::Confined`] when a domain comes to nothing.
-pub(crate) fn reconfined(
+fn reconfined(
     next: &Catalog,
     [name, now]: [&Name; 2],
     confine: impl Confine,
@@ -330,21 +331,25 @@ pub(crate) fn reconfined(
 }
 
 /// The next catalog after `held`, in which the domain called `name` is `domain`, and what
-/// `restate` makes in it of each clause that goes by that. Its columns go by what it was
-/// until they are [`reconfined`].
+/// `restate` makes in it of each clause that goes by that: where its columns go by what it
+/// was, and where they go by what it is, as `confine` says.
 ///
 /// # Errors
 ///
-/// [`Undeclared::NoType`], and [`Undeclared::Referred`] when a clause comes to nothing.
+/// [`Undeclared::NoType`], [`Undeclared::Referred`] when a clause comes to nothing, and
+/// [`Undeclared::Confined`] when a domain does.
 pub(crate) fn turned(
     held: &Catalog,
     (name, domain): (&Name, &Domain),
     restate: impl Restate,
-) -> Result<Catalog, Undeclared> {
+    confine: impl Confine,
+) -> Result<[Catalog; 2], Undeclared> {
     let version = held.version().saturating_add(1);
     let next = held.retyped(|tables| tables.turned(name, domain, version))?;
     let is_it = |_, clause: &_| is_typed_by(&next, clause, name);
-    restated(&next, is_it, restate)
+    let next = restated(&next, is_it, restate)?;
+    let after = reconfined(&next, [name, name], confine)?;
+    Ok([next, after])
 }
 
 /// Nothing, unless a clause of `held` names the type called `name`.
@@ -508,6 +513,31 @@ fn index(held: &Catalog, id: IndexId, now: &Name) -> Result<Catalog, Undeclared>
     let it = &Subject::Index(id);
     let tables = |tables: &Tables| Ok(tables.clone());
     held.turned([it, it], tables, |indexes| recalled(indexes, name, now))
+}
+
+/// The next catalog after `held`, with `key` in the table of `rows` as well, which
+/// the index called `index` sees to by now, and goes by the name of the key from here
+/// on.
+///
+/// # Errors
+///
+/// Those of [`Catalog::bind`], [`Undeclared::NoIndex`] and
+/// [`Undeclared::IndexExists`].
+pub fn adopted(
+    held: &Catalog,
+    (rows, key): (Rows, &Key),
+    index: &Name,
+) -> Result<Catalog, Undeclared> {
+    let bound = held.bind(rows, key)?;
+    let found = bound.index_named(index).filter(|_| index != key.name());
+    let Some((id, _)) = found else {
+        return Ok(bound);
+    };
+    let it = &Subject::Index(id);
+    let tables = |tables: &Tables| Ok(tables.clone());
+    bound.turned([it, it], tables, |indexes| {
+        recalled(indexes, index, key.name())
+    })
 }
 
 /// `indexes`, of which the one called `name` is called `now`.

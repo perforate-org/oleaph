@@ -286,6 +286,26 @@ target = "docs/apps.md#read-its-logs"
 quote = "When less than 5% of the disk is free, the oldest go first."
 
 [[spec]]
+target = "docs/apps.md#send-the-logs-elsewhere"
+quote = "A service is sent what is new at once."
+
+[[spec]]
+target = "docs/apps.md#send-the-logs-elsewhere"
+quote = "`<space>/<day>/<time>-<hash>.jsonl.gz`"
+
+[[spec]]
+target = "docs/apps.md#send-the-logs-elsewhere"
+quote = "The number of the request is the id of the trace, `service.name` is the app and `service.namespace` the space."
+
+[[spec]]
+target = "docs/apps.md#send-the-logs-elsewhere"
+quote = "goes on from there when it starts again."
+
+[[spec]]
+target = "docs/apps.md#send-the-logs-elsewhere"
+quote = "A record that a service calls malformed is left out, and it says so."
+
+[[spec]]
 target = "docs/apps.md#see-what-fails"
 quote = "Whoever visits sees a `500`; the reason is the operator's alone."
 

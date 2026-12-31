@@ -3,13 +3,13 @@
 
 use leaph_gql::ast::NullOrder;
 use leaph_sql::schema::{
-    Checked, Constraint, Contents as Stated, CreateIndex, Direction as Way, IndexColumn, IndexKey,
-    Method, Nulls as Alike, Rule, Uniqueness,
+    AdoptIndex, Adopted, Checked, Constraint, Contents as Stated, CreateIndex, Direction as Way,
+    IndexColumn, IndexKey, Method, Nulls as Alike, Rule, Uniqueness,
 };
 
 use super::column::{has_contents, has_documents, is_text};
 use super::conditions::clause;
-use super::{beside, free, name, refused};
+use super::{Unmade, beside, free, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::by::{By, Direction, Nulls, Sorted};
 use crate::catalog::index::{Contents, End, Finds, Index, Phase, Sharing};
@@ -97,12 +97,49 @@ impl<'c> Keys<'c> {
         });
         let by = By::new(sorted.collect::<Result<Vec<_>, _>>()?);
         let by = by.map_err(|error| refused(&error.to_string()))?;
+        // What is beside the key saves a look at the row where keys are kept without
+        // it. Here they are looked up as others are, so that it only has to be there.
+        for named in constraint.included() {
+            let beside = column(self.columns, &name(named)?, self.catalog);
+            let _: &Column = beside.ok_or_else(|| refused("a key beside no column"))?;
+        }
+        let of_all = || [columns, constraint.included()].concat().join("_");
         let called = match (constraint.name(), rank) {
             (Some(called), _) => beside(&self.table, called, self.catalog)?,
             (None, Rank::Primary) => self.free("", "pkey", &by)?,
-            (None, Rank::Unique | Rank::Alone) => self.free(&columns.join("_"), "key", &by)?,
+            (None, Rank::Unique | Rank::Alone) => self.free(&of_all(), "key", &by)?,
         };
         Ok(Key::new(called, by, rank))
+    }
+
+    /// The key that `adopt` makes of an index, and what that is called.
+    pub(super) fn adopted(&self, adopt: &AdoptIndex) -> Result<(Key, Name), Unmade> {
+        let index = beside(&self.table, adopt.index(), self.catalog)?;
+        let found = self.catalog.index_named(&index);
+        let found = found.filter(|(_, found)| found.carriers() == self.rows.carriers());
+        let Some((_, found)) = found else {
+            return Err(Undeclared::NoIndex(index).into());
+        };
+        let rank = match (adopt.key(), found.sharing()) {
+            (Adopted::Primary, Sharing::One | Sharing::Alone) => Rank::Primary,
+            (Adopted::Unique, Sharing::One) => Rank::Unique,
+            (Adopted::Unique, Sharing::Alone) => Rank::Alone,
+            _ => return Err(refused("a key of an index that is not unique").into()),
+        };
+        if self.held.iter().any(|key| *key.name() == index) {
+            return Err(Undeclared::KeyExists(index).into());
+        }
+        let by = found.plain();
+        let by = by.ok_or_else(|| refused("a key of an index of some rows or expressions"))?;
+        let ascending = by.properties().map(Sorted::from);
+        if !ascending.eq(by.sorted().iter().copied()) {
+            return Err(refused("a key of an index in another order").into());
+        }
+        let called = match adopt.name() {
+            Some(called) => beside(&self.table, called, self.catalog)?,
+            None => index.clone(),
+        };
+        Ok((Key::new(called, by, rank), index))
     }
 
     /// The first name for what goes `by` some `columns` that nothing else has.

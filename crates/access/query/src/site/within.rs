@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Draft, Fault, Graph, IndexId, Mark, Phase, Renaming, Rows,
-    Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
+    Carriers, Catalog, Changes, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting, Renaming,
+    Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
 };
 use oleaph_storage::group;
 
@@ -246,10 +246,23 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         let now = self.own.change(|_| Ok::<_, Undeclared>(next))?;
         let sequences = moving.and_then(|moving| moving.sequences([&held, &now]));
         if let Some(numbered) = sequences {
-            self.graph.hand_on(numbered).await?;
+            self.graph.hand_on(numbered, Ok).await?;
             let [before, _] = numbered;
             self.own.dropped.push(before);
         }
+        Ok(())
+    }
+
+    /// Has a sequence count as `recounting` says, from where it came to on.
+    async fn recount(&mut self, recounting: &Recounting) -> Result<(), Unanswered> {
+        let (next, [before, after]) = recounting.done(&self.own.latest)?;
+        let _latest = self.own.change(|_| Ok::<_, Undeclared>(next))?;
+        let onto = |kept| {
+            let kept = recounting.kept([&before, &after], kept);
+            kept.map_err(|beyond| Fault::Beyond(after, beyond))
+        };
+        self.graph.hand_on([before, after], onto).await?;
+        self.own.dropped.push(before);
         Ok(())
     }
 
@@ -324,6 +337,12 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         let told = |broken| self.own.told(broken);
         match work {
             Whole::Renamed(renaming) => return self.rename(&renaming).await,
+            Whole::Recounted(recounting) => return self.recount(&recounting).await,
+            Whole::Worked(rows, altered) => {
+                let extent = self.own.extent(rows);
+                let worked = Box::pin(draft.work((rows, &altered), extent)).await;
+                worked.map_err(told)?;
+            }
             Whole::Emptied(tables) => {
                 let tables = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
                 Box::pin(draft.empty(&tables.collect()))

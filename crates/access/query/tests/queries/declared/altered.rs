@@ -148,3 +148,116 @@ fn others_see_each_step_of_a_change_but_not_those_of_a_transaction() {
         assert!(Box::pin(within).await <= 2);
     });
 }
+
+/// Ints, as a row holds them.
+fn ints(row: [i32; 2]) -> Vec<Value> {
+    row.map(Value::Int32).to_vec()
+}
+
+#[test]
+fn a_column_comes_to_have_what_is_worked_out_of_each_row() {
+    over(791, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does(
+                "CREATE TABLE item (no INT PRIMARY KEY, a TEXT, b INT NOT NULL, \
+                 twice BIGINT GENERATED ALWAYS AS (b * 2) STORED)",
+            )
+            .await;
+        asked
+            .does("INSERT INTO item VALUES (1, ' x=10', 4), (2, NULL, 5), (3, 'x=30', 6)")
+            .await;
+        // Something else than the column says, and what other columns say.
+        asked
+            .does("ALTER TABLE item ALTER COLUMN a TYPE INT USING substr(trim(a), 3)::int + b")
+            .await;
+        let all = "SELECT a, b FROM item WHERE a IS NOT NULL ORDER BY no";
+        assert_eq!(asked.sql(all).await, [ints([14, 4]), ints([36, 6])]);
+        asked
+            .does("INSERT INTO item (no, a, b) VALUES (4, 7, 7)")
+            .await;
+        // Of the same type, each time that it is asked.
+        let more = "ALTER TABLE item ALTER COLUMN a TYPE INT USING coalesce(a, 0) + 1";
+        asked.does(more).await;
+        asked.does(more).await;
+        let sums = asked.sql("SELECT a FROM item ORDER BY no").await;
+        let wanted = [16, 2, 38, 9].map(|a| vec![Value::Int32(a)]);
+        assert_eq!(sums, wanted);
+        let read = "ALTER TABLE item ALTER COLUMN b TYPE INT USING b * 10";
+        asked.sql_fails(read, "others are computed of").await;
+        let computed = "ALTER TABLE item ALTER COLUMN twice TYPE BIGINT USING twice + 1";
+        asked.sql_fails(computed, "a column that is computed").await;
+        let kept = asked.sql("SELECT b, twice FROM item WHERE no = 1").await;
+        assert_eq!(kept, [[Value::Int32(4), Value::Int64(8)]]);
+    });
+}
+
+#[test]
+fn what_is_worked_out_keeps_to_what_the_table_is_held_to() {
+    over(792, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE kind (id INT PRIMARY KEY, name TEXT UNIQUE)")
+            .await;
+        asked
+            .does(
+                "CREATE TABLE item (no INT PRIMARY KEY, a INT NOT NULL CHECK (a < 100), \
+                 kind INT REFERENCES kind)",
+            )
+            .await;
+        asked
+            .does("INSERT INTO kind VALUES (1, 'one'), (2, 'two')")
+            .await;
+        asked
+            .does("INSERT INTO item VALUES (1, 10, 1), (2, 20, 2)")
+            .await;
+        let failing = [
+            ("item ALTER a TYPE INT USING nullif(a, 20)", "null"),
+            ("item ALTER a TYPE INT USING a * 9", "item_a_check"),
+            ("item ALTER a TYPE INT USING a / (no - 1)", "division"),
+            ("item ALTER no TYPE INT USING 1", "only one may"),
+            ("item ALTER kind TYPE INT USING kind + 1", "item_kind_fkey"),
+            ("kind ALTER name TYPE TEXT USING 'x'", "only one may"),
+        ];
+        for (change, why) in failing {
+            asked.sql_fails(&format!("ALTER TABLE {change}"), why).await;
+        }
+        let all = "SELECT no, a FROM item ORDER BY no";
+        assert_eq!(asked.sql(all).await, [ints([1, 10]), ints([2, 20])]);
+        // Two that trade places are each the only one of theirs.
+        asked
+            .does("ALTER TABLE item ALTER no TYPE INT USING 3 - no")
+            .await;
+        assert_eq!(asked.sql(all).await, [ints([1, 20]), ints([2, 10])]);
+        let found = asked.sql("SELECT a FROM item WHERE no = 1").await;
+        assert_eq!(found, [[Value::Int32(20)]]);
+    });
+}
+
+#[test]
+fn a_transaction_works_out_a_column_of_rows_of_its_own() {
+    over(793, async |cluster| {
+        let asked = Asked(cluster);
+        asked
+            .does("CREATE TABLE item (no INT PRIMARY KEY, a INT)")
+            .await;
+        asked.does("INSERT INTO item VALUES (1, 10)").await;
+        let queries = Queries::new(cluster);
+        let doubled = "ALTER TABLE item ALTER a TYPE INT USING a * 2";
+        let mut within = Within::new(&queries);
+        within
+            .does(&["INSERT INTO item VALUES (2, 20)", doubled])
+            .await;
+        let all = "SELECT no, a FROM item ORDER BY no";
+        assert_eq!(
+            within.ask(all).await.unwrap(),
+            [ints([1, 20]), ints([2, 40])]
+        );
+        drop(within);
+        assert_eq!(asked.sql(all).await, [ints([1, 10])]);
+        let mut later = Within::new(&queries);
+        later.does(&[doubled, doubled]).await;
+        later.commit().await;
+        assert_eq!(asked.sql(all).await, [ints([1, 40])]);
+    });
+}

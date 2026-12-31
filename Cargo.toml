@@ -15,6 +15,8 @@ members = [
     "crates/disk/*",
     "crates/host/*",
     "crates/host/allowance/idle",
+    "crates/host/telemetry/metrics",
+    "crates/host/telemetry/otlp",
     "crates/procedures/*",
     "crates/meta",
     "crates/net",
@@ -25,9 +27,10 @@ members = [
     "crates/storage",
     "specs/itf",
 ]
-# The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` holds
-# crates, which are named above, and `vendor` holds others' crates.
-exclude = ["crates/access/doors", "crates/procedures/js", "vendor"]
+# The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` and
+# `telemetry` hold crates, which are named above, and `vendor` holds others'
+# crates.
+exclude = ["crates/access/doors", "crates/host/telemetry", "crates/procedures/js", "vendor"]
 
 [workspace.package]
 version = "0.0.1"
@@ -45,7 +48,7 @@ oleaph-wal = { path = "crates/disk/wal" }
 oleaph-logs = { path = "crates/disk/logs" }
 oleaph-statements = { path = "crates/disk/statements" }
 oleaph-codec = { path = "crates/codec" }
-oleaph-metrics = { path = "crates/host/metrics" }
+oleaph-metrics = { path = "crates/host/telemetry/metrics" }
 oleaph-seal = { path = "crates/disk/seal" }
 oleaph-changes = { path = "crates/procedures/changes" }
 oleaph-deploy = { path = "crates/procedures/deploy" }
@@ -89,6 +92,7 @@ oleaph-objects = { path = "crates/access/objects" }
 oleaph-follow = { path = "crates/search/follow" }
 oleaph-publish = { path = "crates/host/publish" }
 oleaph-fetch = { path = "crates/host/fetch" }
+oleaph-otlp = { path = "crates/host/telemetry/otlp" }
 oleaph-filecoin = { path = "crates/disk/filecoin" }
 oleaph-lua = { path = "crates/procedures/lua" }
 oleaph-wasm = { path = "crates/procedures/wasm" }
@@ -137,11 +141,11 @@ concorde-rank = { git = "https://github.com/perforate-org/concorde", rev = "5051
 # Their default features need a nightly compiler for a 128-bit float. `cypher`
 # adds what Cypher has and GQL lacks: MERGE, `SET +=`. `gleaph` adds what neither
 # has: indexes, GRANT and REVOKE.
-leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "aba7ec541f9b403cbfa7ce8c06095dc04bad6593", default-features = false, features = ["cypher", "format", "gleaph"] }
-leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "aba7ec541f9b403cbfa7ce8c06095dc04bad6593", default-features = false, features = ["cypher", "zones", "languages"] }
-leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "aba7ec541f9b403cbfa7ce8c06095dc04bad6593", default-features = false, features = ["cypher"] }
+leaph-gql = { git = "https://github.com/perforate-org/leaph", rev = "f9b33e457e1c288f6a4bbff016180b8e588fa827", default-features = false, features = ["cypher", "format", "gleaph"] }
+leaph-gql-eval = { git = "https://github.com/perforate-org/leaph", rev = "f9b33e457e1c288f6a4bbff016180b8e588fa827", default-features = false, features = ["cypher", "zones", "languages"] }
+leaph-gql-planner = { git = "https://github.com/perforate-org/leaph", rev = "f9b33e457e1c288f6a4bbff016180b8e588fa827", default-features = false, features = ["cypher"] }
 # SQL as the GQL that means the same. `cypher` is what `LIKE` becomes.
-leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "aba7ec541f9b403cbfa7ce8c06095dc04bad6593", default-features = false, features = ["cypher"] }
+leaph-sql = { git = "https://github.com/perforate-org/leaph", rev = "f9b33e457e1c288f6a4bbff016180b8e588fa827", default-features = false, features = ["cypher"] }
 # One virtual graph partition of a shard is one lara-graph (crates/disk/graph).
 lara-graph = { git = "https://github.com/perforate-org/lara", rev = "23f3da8844d208343362e34ddf9fd0518b231067", default-features = false, features = ["std"] }
 leb128fmt = "0.1"
@@ -246,6 +250,7 @@ proptest = "1.7"
 wycheproof = { version = "0.7", default-features = false, features = ["ecdsa", "eddsa", "mldsa_sign", "mldsa_verify"] }
 serde = "1"
 serde_json = "1"
+flate2 = "1"
 toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 form_urlencoded = "1.2"
 futures-channel = "0.3"

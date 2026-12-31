@@ -291,3 +291,88 @@ fn a_sequence_begins_anew_from_the_first_or_from_what_is_said() {
         assert!(refused.contains(why), "{text}: {refused}");
     }
 }
+
+#[test]
+fn a_sequence_that_counts_otherwise_is_another() {
+    let mut asked = having(&[
+        "CREATE SEQUENCE s START 5 MAXVALUE 90",
+        "CREATE TABLE t (id INTEGER GENERATED ALWAYS AS IDENTITY, also SERIAL, a TEXT)",
+        "CREATE TABLE u (one BIGINT DEFAULT nextval('s'), two BIGINT DEFAULT nextval('t_id_seq'))",
+        "COMMENT ON SEQUENCE s IS 'one'",
+    ]);
+    let before = asked.held().catalog().clone();
+    for text in [
+        "ALTER SEQUENCE s INCREMENT BY 3 NO MAXVALUE",
+        "ALTER TABLE t ALTER COLUMN id SET INCREMENT BY 10 SET START WITH 4",
+        "ALTER SEQUENCE t_also_seq MAXVALUE 7",
+    ] {
+        asked.does(text);
+    }
+    let catalog = asked.held().catalog();
+    let steps = |named| {
+        let steps = sequence(catalog, named).steps();
+        [steps.start(), steps.by(), steps.least(), steps.most()]
+    };
+    assert_eq!(steps("s"), [5, 3, 1, i64::MAX]);
+    assert_eq!(steps("t_id_seq"), [4, 10, 1, i64::from(i32::MAX)]);
+    assert_eq!(steps("t_also_seq"), [1, 1, 1, 7]);
+    for named in ["s", "t_id_seq", "t_also_seq"] {
+        assert_ne!(
+            sequence(catalog, named),
+            sequence(&before, named),
+            "{named}"
+        );
+    }
+    // Whoever writes a row by the names of before has to look again.
+    let [(rows, held, _), (_, now, _)] = [&before, catalog].map(|of| found(of, "t", "id"));
+    assert!(now.since() > held.since(), "{rows:?}");
+    // The columns that count by one do so by what is in its place.
+    asked.changes("INSERT INTO u VALUES (DEFAULT, DEFAULT), (DEFAULT, DEFAULT)");
+    assert_eq!(
+        listed(&asked.sql("SELECT one, two FROM u ORDER BY one")),
+        ["5 | 4", "8 | 14"]
+    );
+    let mut comments = asked.held().catalog().comments();
+    assert_eq!(comments.next().map(|(_, text)| text), Some("one"));
+    drop(comments);
+    let bytes = asked.held().catalog().encode().unwrap();
+    assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(asked.held().catalog()));
+    asked.does("DROP TABLE IF EXISTS none");
+    asked.sql_fails("DROP SEQUENCE s", "needs the sequence s");
+}
+
+#[test]
+fn a_sequence_has_numbers_of_the_type_that_it_is_said_to() {
+    let mut asked = having(&["CREATE SEQUENCE s AS smallint", "CREATE SEQUENCE r"]);
+    asked.does("ALTER SEQUENCE s AS integer");
+    asked.does("ALTER SEQUENCE r AS smallint");
+    let most = |named: &str| sequence(asked.held().catalog(), named).steps().most();
+    assert_eq!(
+        [most("s"), most("r")],
+        [i64::from(i32::MAX), i64::from(i16::MAX)]
+    );
+    for (text, why) in [
+        ("ALTER SEQUENCE s INCREMENT BY 0", "zero"),
+        ("ALTER SEQUENCE s MINVALUE 5", "START"),
+        (
+            "ALTER SEQUENCE none INCREMENT BY 2",
+            "no sequence called none",
+        ),
+        (
+            "ALTER SEQUENCE s AS smallint MAXVALUE 40000",
+            "out of range",
+        ),
+    ] {
+        asked.sql_fails(text, why);
+    }
+    asked.does("ALTER SEQUENCE IF EXISTS none INCREMENT BY 2");
+}
+
+#[test]
+fn a_column_counts_otherwise_only_as_its_identity() {
+    let mut asked = having(&["CREATE TABLE t (id SERIAL, a INTEGER)"]);
+    for column in ["id", "a"] {
+        let text = format!("ALTER TABLE t ALTER COLUMN {column} SET INCREMENT BY 2");
+        asked.sql_fails(&text, "identity");
+    }
+}
