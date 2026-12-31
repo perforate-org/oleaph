@@ -254,7 +254,9 @@ pub(super) async fn carry(
     let mut last: Option<Carried> = None;
     let mut routes = Routes::AsKnown;
     while let Some(span) = rest.take() {
-        let outcome = carry_piece(client, &carriage.of(span.clone())).await;
+        // Its state would weigh on whoever carries.
+        let piece = carriage.of(span.clone());
+        let outcome = Box::pin(carry_piece(client, &piece)).await;
         match next(outcome, routes, last.as_ref()) {
             Next::Carried(carried, after) => {
                 last = Some(carried);
@@ -504,13 +506,12 @@ async fn across<'p, L: Lands>(
     let outline = Outline::of(drafted.iter().map(Drafted::part)).ok_or(Uncarried::Full)?;
     let joining = frozen.joining(outline);
     let mut readied = Vec::new();
-    // Past every part: see `specs/snapshot/snapshot.qnt`.
-    let mut past = frozen.at().next();
+    let mut moments = frozen.moments();
     let mut refused = None;
     for (importer, draft) in importers.iter().zip(&drafted) {
         match importer.ready(draft.import(), &joining).await {
-            Ok(at) => {
-                past = past.max(at.moment().next());
+            Ok(every) => {
+                moments = moments.and(every);
                 readied.push((importer, draft));
             }
             Err(uncarried) => {
@@ -538,7 +539,7 @@ async fn across<'p, L: Lands>(
                 .map(|(importer, _)| importer.shard())
                 .collect();
             (
-                Decision::Commit(past),
+                Decision::Commit(moments),
                 land::grounds(client, &shards, (frozen.id(), Progress::Prepared)).await,
             )
         }

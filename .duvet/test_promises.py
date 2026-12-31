@@ -126,6 +126,17 @@ class Notices(unittest.TestCase):
         self.assertEqual(self.run_with(update=True), "")
         self.assertEqual(Path("docs/promises.md").read_text().count("| `MAY wait` |"), 1)
 
+    def test_the_row_of_a_table_is_listed_as_one_cell(self):
+        page = Path("docs/bft.md")
+        page.write_text(page.read_text() + "\n| keys | at most |\n| --- | --- |\n| one | 7 |\n")
+        spec = '\n[[spec]]\ntarget = "docs/bft.md#keys"\nquote = "| one | 7 |"\n'
+        todo = spec.replace("spec", "todo") + 'reason = "Not proved."\n'
+        with Path(".duvet/requirements/bft.toml").open("a") as promised:
+            promised.write(spec + todo)
+        self.assertEqual(self.run_with(update=True), "")
+        listed = Path("docs/promises.md").read_text()
+        self.assertIn("| \\| one \\| 7 \\| | **Nothing yet.** Not proved. |", listed)
+
     def test_a_page_that_says_something_else(self):
         self.assertIn("could not find text", self.after("docs/bft.md", "one epoch", "two epochs"))
 

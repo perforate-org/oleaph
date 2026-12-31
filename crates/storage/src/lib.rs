@@ -51,7 +51,7 @@ mod span;
 mod state;
 mod version;
 
-pub use across::{Deadline, Primary, Stamp, TxnId};
+pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};
@@ -104,9 +104,9 @@ pub use command::script::asked::{Asked, Published, Said};
 pub use command::script::library::{Library, Registered, Writes};
 pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
-    Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,
-    Members, Op, Quota, Ran, Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch,
-    When, Within, integer,
+    Act, Beat, Bounds, Draw, Edit, Graphing, Holding, Lives, MOST_LISTED, Mark, Member, Members,
+    Op, Quota, Ran, Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When,
+    Within, integer,
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
@@ -127,7 +127,7 @@ pub use oleaph_wal::{Lsn, RecoveryReport};
 pub use outcome::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
 
 pub use command::script::seek::{Hit, MOST_HITS, Searched, Seek, Seeking};
-pub use lifetime::{Lifetime, Parcel, ParcelDigest, Stored};
+pub use lifetime::{Ends, Lifetime, Parcel, ParcelDigest, Stored};
 pub use oleaph_codec::Order;
 pub use oleaph_cow::Packed as KeyRow;
 pub use span::{End, Limit, Prefix, Reach, SpaceId, Span, Spans, Window};
@@ -141,6 +141,6 @@ pub use state::{
     PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past, Record, Refresh,
     Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves,
     Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut,
-    Unlisted, Unshown, Versions, View, Written, fits_in_area,
+    Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

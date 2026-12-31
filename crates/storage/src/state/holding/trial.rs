@@ -185,9 +185,7 @@ impl<H: Holding + Copy + Send> Trials<H> {
             let mut written = self.written.write().unwrap_or_else(PoisonError::into_inner);
             for op in writes.ops() {
                 let left = match op {
-                    KvOp::Put {
-                        value, lifetime, ..
-                    } => Some((value.clone(), *lifetime)),
+                    KvOp::Put { value, ends, .. } => Some((value.clone(), ends.counted_from(now))),
                     KvOp::Delete { .. } => None,
                 };
                 let _before = written.insert(op.key().to_vec(), left);

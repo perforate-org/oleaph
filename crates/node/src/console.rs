@@ -357,6 +357,8 @@ pub enum Command {
     Promote(NodeId),
     /// Has the leader of a shard on this node hand its lead to a voter.
     Lead(ShardId, NodeId),
+    /// Has this node's replica of a shard go on without what its disk lost.
+    Forfeit(ShardId),
     /// Has others take over the shards of a node.
     Drain(NodeId),
     /// Lets a node hold shards again.
@@ -451,7 +453,7 @@ const HELP: &str = "commands: put <k> <v> | del <k> | get <k> | split <k>, each 
                     | searchable <name> text|reranked|judged|none | search <name> <query…> | gql <name> <statement…> | statements <name> [<option>…] | apps | logs <name> <app> [<option>…] | logs @node [<option>…] | errors <name> <app> | pages <name> <app> \
                     | operator [<key>] | move <name> <start>..[<end>] to <medium>|into <name>|flush <flow> \
                     | flush <serial> | stop <serial> | moves \
-                    | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> \
+                    | load | senders | status | members | add <id> <addr> <key> | promote <id> | lead <shard> <id> | forfeit <shard> \
                     | drain <id> | undrain <id> | remove <id> | committees | turns | replacements <id> | replace <id> | divide <id> | convey <id> <id> <start>..[<end>]|slots <n>..<n> until|within <ms> | carry <name> <id> | renew <id> | endorse <proposal> | change <proposal> \
                     | terms | vouchers | consent <amendment> | amend <amendment> | list <id> \
                     | vouch <registration> | register <registration> | registry <id> \
@@ -508,6 +510,7 @@ impl Command {
             }
             ["promote", id] => Self::Promote(id.parse().ok()?),
             ["lead", shard, id] => Self::Lead(ShardId::new(shard.parse().ok()?), id.parse().ok()?),
+            ["forfeit", shard] => Self::Forfeit(ShardId::new(shard.parse().ok()?)),
             ["drain", id] => Self::Drain(id.parse().ok()?),
             ["undrain", id] => Self::Undrain(id.parse().ok()?),
             ["remove", id] => Self::Remove(id.parse().ok()?),
@@ -611,11 +614,12 @@ pub async fn execute(
         },
         Command::Load => by_shard(store, |replica| busy(&replica.busy())),
         Command::Senders => senders::list(Senders::here()),
-        Command::Status => by_shard(store, |replica| format!(": {:?}", replica.status())),
+        Command::Status => standing(store),
         Command::Members => by_shard(store, |replica| members(&replica.members())),
         Command::Add(id, peer) => nodes::add(store, ask, id, &peer).await,
         Command::Promote(id) => nodes::promote(store, ask, id).await,
         Command::Lead(shard, to) => lead(store, shard, to).await,
+        Command::Forfeit(shard) => forfeit(store, shard),
         Command::Drain(id) => nodes::drain(store, ask, id).await,
         Command::Undrain(id) => nodes::undrain(store, ask, id).await,
         Command::Remove(id) => nodes::remove(store, ask, id).await,
@@ -949,6 +953,14 @@ async fn lead(store: &Store, asked: ShardId, to: NodeId) -> String {
     match replica.hand_over(to).await {
         Ok(()) => format!("ok: {shard} hands its lead to {to}"),
         Err(error) => format!("error on {shard}: {error}"),
+    }
+}
+
+/// Has this node's replica of `shard` go on without what its disk lost.
+fn forfeit(store: &Store, shard: ShardId) -> String {
+    match store.forfeit(shard) {
+        Ok(()) => format!("ok: {shard} goes on here without what the disk lost"),
+        Err(error) => format!("error: {error}"),
     }
 }
 
@@ -1316,6 +1328,24 @@ fn by_shard(store: &Store, show: impl Fn(&Replica) -> String) -> String {
     lines.join("\n")
 }
 
+/// Where each replica of the node stands, those that hold no state yet by the
+/// number of their shard alone.
+fn standing(store: &Store) -> String {
+    let lines: Vec<String> = store
+        .replicas()
+        .iter()
+        .map(|replica| {
+            let status = replica.status();
+            if replica.is_initialized() {
+                format!("{}: {status:?}", replica.shard())
+            } else {
+                format!("{} holds nothing yet: {status:?}", replica.shard_id())
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// How `busy` its shard is, as its leader counted the ten seconds before,
 /// and where it would split.
 fn busy(busy: &Busy) -> String {
@@ -1575,6 +1605,11 @@ mod tests {
         );
         assert_eq!(Command::parse("lead 3"), None);
         assert_eq!(Command::parse("lead s 2"), None);
+        assert_eq!(
+            Command::parse("forfeit 3"),
+            Some(Command::Forfeit(super::ShardId::new(3)))
+        );
+        assert_eq!(Command::parse("forfeit"), None);
     }
 
     #[test]

@@ -18,8 +18,8 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Holdings, Outcome};
 use oleaph_storage::{
-    Answer, Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Prepare,
-    Primary, Script, WriteBatch,
+    Answer, Command, Deadline, Decide, Decision, Draft, Lifetime, Moments, Outcome as Applied,
+    Outline, Prepare, Primary, Script, WriteBatch,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -63,7 +63,7 @@ async fn read_a_write_z(cluster: &Cluster) -> Transacted {
 /// once it prepared the part of the first shard alone.
 async fn abandon(cluster: &Cluster) {
     let (shard, prepare) = prepares(cluster).await.remove(0);
-    let _at: Deadline = prepare_on(cluster, shard, prepare).await;
+    let _at: Moments = prepare_on(cluster, shard, prepare).await;
     assert!(!cluster.unlocked(), "its first part stays prepared");
 }
 
@@ -88,6 +88,20 @@ fn a_coordinator_tells_every_shard() {
     SimRuntime::with_seed(31).block_on(async {
         let cluster = cluster(31).await;
         let moved = put_both(&cluster, "0").await;
+        assert!(matches!(moved, Transacted::Committed(_)), "{moved:?}");
+        assert!(cluster.unlocked(), "every shard was told");
+        cluster.shutdown().expect("shutdown");
+    });
+}
+
+#[test]
+fn a_transaction_across_shards_reads_a_value_that_expires() {
+    SimRuntime::with_seed(39).block_on(async {
+        let cluster = cluster(39).await;
+        let in_a_minute = cluster.now().after(Duration::from_secs(60));
+        let session = WriteBatch::new().put_for("a", "2", Lifetime::Until(in_a_minute));
+        assert_eq!(cluster.write(session).await, Outcome::Acked, "a expires");
+        let moved = read_a_write_z(&cluster).await;
         assert!(matches!(moved, Transacted::Committed(_)), "{moved:?}");
         assert!(cluster.unlocked(), "every shard was told");
         cluster.shutdown().expect("shutdown");
@@ -285,13 +299,13 @@ async fn prepares(cluster: &Cluster) -> Vec<(ShardId, Prepare)> {
         .collect()
 }
 
-/// Prepares a part on `shard`: the moment it prepared at.
-async fn prepare_on(cluster: &Cluster, shard: ShardId, prepare: Prepare) -> Deadline {
+/// Prepares a part on `shard`: the moments it may commit at.
+async fn prepare_on(cluster: &Cluster, shard: ShardId, prepare: Prepare) -> Moments {
     let prepared = propose(cluster, shard, Command::Prepare(prepare)).await;
-    let Applied::Prepared(at) = prepared else {
+    let Applied::Prepared { moments, .. } = prepared else {
         panic!("{shard}: {prepared:?}");
     };
-    at.moment()
+    moments
 }
 
 /// Writes `a = 2` and `z = 2` in a transaction across both shards whose
@@ -303,15 +317,15 @@ async fn commit_on_the_primary_only(cluster: &Cluster) {
         .first()
         .map(|(_, prepare)| (prepare.id(), prepare.deadline()))
         .expect("some parts");
-    let mut past = Deadline::ZERO;
+    let mut all = Moments::since(Deadline::ZERO);
     for (shard, prepare) in parts {
-        past = past.max(prepare_on(cluster, shard, prepare).await.next());
+        all = all.and(prepare_on(cluster, shard, prepare).await);
     }
     let decide = Decide::new(
         id,
         Primary::new(SpaceId::DEFAULT, "a"),
         deadline,
-        Decision::Commit(past),
+        Decision::Commit(all),
     );
     let committed = propose(cluster, ShardId::FIRST, Command::Decide(decide)).await;
     assert!(matches!(committed, Applied::Decided(_)), "{committed:?}");

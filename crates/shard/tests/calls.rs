@@ -17,7 +17,7 @@ use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, Common, EdgeIntent, EdgeIntents, Ends, Finding, Found,
     GlobalVertexId, GraphRead, Neighbors, Place, Step, Vgp,
 };
-use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split};
+use oleaph_shard::{Applied, Glance, Reading, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, AppName, Body, Call, Calling, Command, Curb, Deadline, Digest, Draft, Duty,
@@ -368,7 +368,7 @@ fn a_call_waits_for_an_edge_not_decided_yet() {
     let mut side = Side::new();
     let (a, b, c) = (side.vertex(1), side.vertex(2), side.vertex(3));
     let prepare = prepared(&side, a, b);
-    assert!(matches!(side.apply(prepare), Outcome::Prepared(_)));
+    assert!(matches!(side.apply(prepare), Outcome::Prepared { .. }));
     let read = side.call(call(move |session| {
         let _found = session.read_graph(&leaving(a))?;
         Ok(done())
@@ -496,7 +496,7 @@ fn a_call_waits_for_what_is_beside_edges_not_decided_yet() {
         part,
     );
     let prepared = side.apply(Command::Prepare(prepare.unwrap()));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let mut reads = |key: Vec<u8>| {
         side.call(call(move |session| {
             let _value = session.read_beside(std::slice::from_ref(&key))?;
@@ -675,6 +675,28 @@ fn a_look_sees_the_graph_as_of_its_version() {
         .look(Version::new(3))
         .read(&leaving(a));
     assert_eq!(away, Err(Abort::Ungraphed), "given away");
+}
+
+/// So does one as of a moment, which a client asks for.
+#[test]
+fn a_glance_sees_the_graph_as_of_its_moment() {
+    let mut side = Side::new();
+    let (a, b) = (side.vertex(1), side.vertex(2));
+    let _linked = side.call(linking(a, b));
+    let _after = side.vertex(3);
+    let at = |millis| Glance::new(Reading::from(&side.state), Deadline::from_millis(millis));
+    let each = [leaving(a), leaving(b)];
+    let nothing = || Ok(found(Vec::new()));
+    let followed = || Ok(found(vec![b]));
+    assert_eq!(at(2).read(&leaving(a)), Ok(nothing()));
+    assert_eq!(at(3).read(&leaving(a)), Ok(followed()));
+    assert_eq!(at(2).read_each(&each), Ok(vec![nothing(), nothing()]));
+    assert_eq!(at(3).read_each(&each), Ok(vec![followed(), nothing()]));
+    assert_eq!(at(1).list(None), Ok(Some(vec![a])));
+    assert_eq!(at(3).list(None), Ok(Some(vec![a, b])));
+    assert_eq!(at(3).keys(), Some(side.state.shard().keys()));
+    assert_eq!(at(3).place(&[a]), Err::<Place, _>(Abort::Ungranted));
+    assert!(at(3).touched().is_read_only());
 }
 
 /// The app whose setup does `does`, as `app` to install.

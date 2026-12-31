@@ -8,7 +8,7 @@ use oleaph_gql::{Allowed, Catalog, View};
 use oleaph_grants::Grants;
 use oleaph_storage::Deadline;
 
-use crate::asker::Asking;
+use crate::asker::{Asking, but_discarded};
 
 /// As of when they read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +63,10 @@ impl<'g> Sight<'g> {
         Self::new(asking.sees(grants), catalog)
     }
 
-    /// What `allowed` lets see, or all, by the names in `catalog`.
+    /// What `allowed` lets see, or all, by the names in `catalog`: but for what is
+    /// to go with its label.
     pub(super) fn new(allowed: Option<Cow<'g, Allowed>>, catalog: Arc<Catalog>) -> Self {
-        match allowed {
+        match allowed.or_else(|| but_discarded(&catalog).map(Cow::Owned)) {
             None => Self::Whole(catalog),
             Some(allowed) => {
                 let view = View::new(&allowed, &catalog);

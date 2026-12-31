@@ -1,6 +1,7 @@
 //! A node's replicas on `oleaph-cft`, one per shard, behind one transport.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -12,9 +13,10 @@ use oleaph_hands::{most, split};
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_wal::disk;
-use openraft_rt::{AsyncRuntime, Watch, WatchReceiver as _, WatchSender as _};
+use openraft_rt::{AsyncRuntime, Instant as _, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
+use self::ward::Ward;
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
 use super::{Loaded, Reach, Replica};
@@ -24,13 +26,19 @@ use crate::keys::{empty, founded};
 use crate::layout::{Layout, Origin, Planted, Seed, Sown};
 use crate::network::Transport;
 use crate::network::rpc::{Message, Refusal, Request, Response};
-use crate::replica::{Member, Stop};
-use crate::types::{NodeId, Peer};
+use crate::replica::{DOWN, Member, Stop};
+use crate::types::{NodeId, Peer, Recall};
 
 #[cfg(test)]
 mod on_threads;
 #[cfg(test)]
 mod tests;
+mod ward;
+
+pub use self::ward::Notice;
+
+/// A moment of `C`'s runtime.
+type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;
 
 /// The replicas a store holds, by shard.
 type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;
@@ -55,6 +63,9 @@ type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;
 ///   out ([`Replica::inquire`]), the store closes it and removes its
 ///   state, and keeps what it must not forget. A seed of the shard plants
 ///   nothing from then on: only the leader can bring it back.
+/// - **Shards that fail.** A replica that does not open, or stops because
+///   its disk failed, keeps none of the others from running. The store opens
+///   it again in a while ([`Inbox::mend`]).
 #[derive(Debug)]
 pub struct Store<C: Config, T> {
     shared: Arc<Shared<C, T>>,
@@ -66,6 +77,8 @@ struct Shared<C: Config, T> {
     settings: Settings,
     reach: Reach<T>,
     replicas: Arc<Replicas<C>>,
+    /// The replicas that do not run as they should.
+    ward: Mutex<Ward<Moment<C>>>,
     /// The first states of the shards this node's splits made, until
     /// their replicas open.
     nursery: Nursery,
@@ -80,14 +93,15 @@ struct Shared<C: Config, T> {
 
 impl<C: Config, T: Transport> Store<C, T> {
     /// Opens the store of `member` in `root`: every replica it holds, and
-    /// every seed a split left to plant. Replicas reach their peers through
+    /// every seed a split left to plant. One that does not open is tried
+    /// again later ([`Inbox::mend`]). Replicas reach their peers through
     /// `transport`, and tell them that they are reached where `member`
     /// listens.
     ///
     /// # Errors
     ///
     /// [`Error::Unlocated`] when `member` names no address, and otherwise
-    /// when a replica's journal or state is damaged.
+    /// when `root` cannot be read, or no replica that it holds opens.
     pub fn open(member: Member, root: &Path, settings: Settings, transport: T) -> Result<Self> {
         let me = member.reached().ok_or(Error::Unlocated)?;
         let directory = Directory::default();
@@ -101,6 +115,7 @@ impl<C: Config, T: Transport> Store<C, T> {
                 settings,
                 reach: Reach::new(transport, directory, me),
                 replicas: Arc::default(),
+                ward: Mutex::default(),
                 nursery: Nursery::driven(C::DRIVE),
                 heralds: Heralds::default(),
                 opening: Mutex::new(()),
@@ -120,7 +135,10 @@ impl<C: Config, T: Transport> Store<C, T> {
                 home.is_cleared() || home.lacks_state()
             };
             let open = shards.into_iter().filter(|shard| !closed(shard));
-            store.shared.open_all(open.collect())?;
+            let failure = store.shared.open_all(open.collect());
+            if let Some(error) = failure.filter(|_| store.shared.replicas.lock().is_empty()) {
+                return Err(error);
+            }
         }
         store.shared.plant()?;
         Ok(store)
@@ -156,14 +174,17 @@ impl<C: Config, T: Transport> Store<C, T> {
         let voters: BTreeMap<NodeId, Peer> = voters.into_iter().collect();
         {
             let _opening = self.shared.opening.lock();
-            if !self.shared.replicas.lock().is_empty() {
+            let down = self.shared.ward.lock().down().count();
+            if down > 0 || !self.shared.replicas.lock().is_empty() {
                 return Err(Error::Initialized);
             }
             for shard in [ShardId::META, ShardId::FIRST] {
                 self.shared.sow_founding(&empty(shard), &voters)?;
             }
         }
-        self.shared.plant()
+        self.shared.plant()?;
+        self.shared.stands(ShardId::META)?;
+        self.shared.stands(ShardId::FIRST)
     }
 
     /// Starts `shard`, the first shard of a new space, holding no key
@@ -198,6 +219,20 @@ impl<C: Config, T: Transport> Store<C, T> {
     /// When the directory cannot be made.
     pub fn keep_in_pages(&self, shard: ShardId) -> Result<()> {
         self.shared.layout.keep_in_pages(shard)
+    }
+
+    /// Has this node's replica of `shard` go on without what its disk lost,
+    /// as [`Inbox::mend`] opens it again: it votes and counts again with what
+    /// it has left. For when so many disks were lost at once that the shard
+    /// has no leader, and no disk will come back. What only the lost disks
+    /// held is then gone.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoReplica`], [`Error::Unlost`] or [`Error::Mending`] when
+    /// there is nothing to give up, or when it cannot be noted on the disk.
+    pub fn forfeit(&self, shard: ShardId) -> Result<()> {
+        self.shared.forfeit(shard)
     }
 
     /// The node's replica of `shard`, if it holds one.
@@ -264,6 +299,8 @@ impl<C: Config, T: Transport> Store<C, T> {
                 replica.expose(&mut out);
             }
         }
+        let down = self.shared.ward.lock().down().count();
+        out.value(&DOWN, &[], u64::try_from(down).unwrap_or(u64::MAX));
         out.into_text()
     }
 
@@ -303,6 +340,7 @@ impl<C: Config, T: Transport> Store<C, T> {
     fn stop(self, stop: Stop) -> Result<()> {
         let replicas: Vec<Arc<Replica<C>>> = {
             let _opening = self.shared.opening.lock();
+            self.shared.ward.lock().close();
             std::mem::take(&mut *self.shared.replicas.lock())
                 .into_values()
                 .collect()
@@ -325,43 +363,81 @@ impl<C: Config, T: fmt::Debug> fmt::Debug for Shared<C, T> {
 
 impl<C: Config, T: Transport> Shared<C, T> {
     /// Opens the replica of `shard` from its home, empty if it has none,
-    /// and adds it to the store. The caller holds `opening`.
+    /// and adds it to the store, or notes that it failed. The caller holds
+    /// `opening`, or noted that it opens it.
     fn open(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
-        self.start(self.load(shard)?)
+        self.start(shard, self.load(shard))
     }
 
     /// The replica of `shard` as its home has it, on any thread.
     fn load(&self, shard: ShardId) -> Result<Loaded> {
         let home = self.layout.home(shard);
         let ground = Ground::new(home, self.nursery.clone(), self.heralds.clone());
-        Loaded::read(&self.member, shard, ground)
+        Loaded::read::<C>(&self.member, shard, ground)
     }
 
     /// Opens the replicas of `shards`, some at once where there are cores: but
     /// one after another where the runtime drives them. The caller holds
-    /// `opening`.
-    fn open_all(&self, shards: Vec<ShardId>) -> Result<()> {
+    /// `opening`. Tells why the first that did not open failed.
+    fn open_all(&self, shards: Vec<ShardId>) -> Option<Error> {
         let hands = match C::DRIVE {
             Drive::Threads => most(),
             Drive::Runtime => NonZeroUsize::MIN,
         };
-        let loaded = split(shards, hands, |shard| self.load(shard))?;
-        // That starts tasks, which only a thread of the runtime can.
-        loaded
+        // Whether one a split just made is whole, the replica of the shard that
+        // split tells: that starts first.
+        let (sown, grown): (Vec<_>, Vec<_>) = shards
             .into_iter()
-            .try_for_each(|loaded| self.start(loaded).map(drop))
+            .partition(|shard| self.layout.home(*shard).is_sown());
+        let order = grown.into_iter().chain(sown).collect();
+        let load = |shard| Ok::<_, Infallible>((shard, self.load(shard)));
+        let Ok(loaded) = split(order, hands, load);
+        // That starts tasks, which only a thread of the runtime can.
+        loaded.into_iter().fold(None, |first, (shard, loaded)| {
+            let failed = self.start(shard, loaded).err();
+            first.or(failed)
+        })
     }
 
-    /// Starts the replica that was `loaded` and adds it to the store. The
-    /// caller holds `opening`.
-    fn start(&self, loaded: Loaded) -> Result<Arc<Replica<C>>> {
+    /// Starts the replica of `shard` that was `loaded` and adds it to the
+    /// store, or notes that it failed. The caller holds `opening`, or noted
+    /// that it opens it.
+    fn start(&self, shard: ShardId, loaded: Result<Loaded>) -> Result<Arc<Replica<C>>> {
+        let started = loaded.and_then(|loaded| self.run(loaded));
+        let now = Moment::<C>::now();
+        match started {
+            Ok(replica) => {
+                self.ward.lock().runs(shard, replica.lost(), now);
+                Ok(replica)
+            }
+            Err(error) => {
+                self.ward.lock().fails(shard, error.to_string(), now);
+                Err(error)
+            }
+        }
+    }
+
+    fn run(&self, loaded: Loaded) -> Result<Arc<Replica<C>>> {
         let shard = loaded.shard();
         let replica = Arc::new(Replica::start(
             &self.member,
-            loaded,
+            (loaded, |parent, index| {
+                if self.layout.has_run(shard) {
+                    return false;
+                }
+                let parent = self.replicas.lock().get(&parent).cloned();
+                parent.is_some_and(|parent| parent.first_applies(index))
+            }),
             &self.settings,
             self.reach.clone(),
         )?);
+        if replica.lost().is_none() {
+            // It held all of its shard before it stopped.
+            self.layout.home(shard).mended()?;
+        }
+        if replica.is_initialized() {
+            self.layout.ran(shard)?;
+        }
         drop(self.replicas.lock().insert(shard, Arc::clone(&replica)));
         let _told = self.opened.lock().send_if_modified(|count| {
             *count = count.wrapping_add(1);
@@ -383,29 +459,55 @@ impl<C: Config, T: Transport> Shared<C, T> {
 
     /// Starts `shard` with `voters`, as [`Store::found_shard`] says.
     fn found(&self, shard: Shard, voters: &BTreeMap<NodeId, Peer>) -> Result<()> {
+        let id = shard.id();
         {
             let _opening = self.opening.lock();
-            let held = self.replicas.lock().get(&shard.id()).cloned();
+            self.stands(id)?;
+            let held = self.replicas.lock().get(&id).cloned();
             if held.is_some_and(|replica| replica.is_initialized()) {
                 return Err(Error::Initialized);
             }
             self.sow_founding(&founded(shard), voters)?;
         }
-        self.plant()
+        self.plant()?;
+        self.stands(id)
+    }
+
+    /// Whether the replica of `shard`, just planted, runs.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Down`] when it does not.
+    fn stands(&self, shard: ShardId) -> Result<()> {
+        let refused = self.ward.lock().refuses(shard);
+        refused.map_or(Ok(()), |why| Err(Error::Down { shard, why }))
     }
 
     /// Plants every seed sown since the last call. It takes them while it
     /// holds `opening`, so a call that finds none returns once the seeds
-    /// another took are planted: its replicas are open then.
+    /// another took are planted: its replicas are open then. One that cannot
+    /// be planted keeps none of the others from it, and is tried again later.
     fn plant(&self) -> Result<()> {
         let _opening = self.opening.lock();
         for (shard, origin) in self.nursery.unseeded() {
-            self.open_unseeded(shard, origin)?;
+            self.attempt(shard, || self.open_unseeded(shard, origin));
         }
         for (shard, seed) in self.layout.seeds()? {
-            self.plant_one(shard, seed)?;
+            self.attempt(shard, || self.plant_one(shard, seed));
         }
         Ok(())
+    }
+
+    /// Has `plant` open the replica of `shard`, unless it failed just now, and
+    /// notes if it fails.
+    fn attempt(&self, shard: ShardId, plant: impl FnOnce() -> Result<()>) {
+        let now = Moment::<C>::now();
+        if !self.ward.lock().admits(shard, now) {
+            return;
+        }
+        if let Err(error) = plant() {
+            self.ward.lock().fails(shard, error.to_string(), now);
+        }
     }
 
     /// Opens the replica of `shard`, which the split `origin` made, on the state it
@@ -467,8 +569,7 @@ impl<C: Config, T: Transport> Shared<C, T> {
             }
         }
         self.layout.discard(shard)?;
-        let _replica: Arc<Replica<C>> = self.open(shard)?;
-        Ok(())
+        self.open(shard).map(drop)
     }
 
     /// Closes `replica`, which dropped its log, and removes its state.
@@ -485,23 +586,121 @@ impl<C: Config, T: Transport> Shared<C, T> {
             }
             drop(replicas.remove(&shard));
         }
+        self.ward.lock().forget(shard);
         replica.shutdown(Stop::Cleanly)?;
         self.layout.home(shard).clear()
+    }
+
+    /// Opens again what failed long enough ago, as [`Inbox::mend`] says.
+    fn mend(&self) -> Result<Vec<Notice>> {
+        self.plant()?;
+        let held: Vec<_> = self.replicas.lock().values().cloned().collect();
+        for replica in held.iter().filter(|replica| !replica.runs()) {
+            if replica.dropped() {
+                self.clear(replica)?;
+            } else {
+                self.bury(replica, None);
+            }
+        }
+        for replica in held.iter().filter(|replica| replica.runs()) {
+            let home = self.layout.home(replica.shard_id());
+            if replica.is_replaceable() && home.is_spoilt()? {
+                self.bury(replica, Some(&Error::Spoilt));
+            }
+        }
+        let down: Vec<_> = self.ward.lock().down().map(|(shard, _)| shard).collect();
+        for shard in down {
+            if self.layout.home(shard).lacks_state() {
+                // It opens once the split that made it applies again.
+                continue;
+            }
+            let due = {
+                let _opening = self.opening.lock();
+                self.ward.lock().opens(shard, Moment::<C>::now())
+            };
+            // Apart from the others, whose mail does not wait for it.
+            if let Some(Ok(replica)) = due.then(|| self.open(shard)) {
+                self.keep_or_stop(&replica)?;
+            }
+        }
+        let recovering = self.ward.lock().recovering(Moment::<C>::now());
+        for shard in recovering {
+            let mending = self.replicas.lock().get(&shard).cloned();
+            match mending {
+                Some(replica) if replica.is_whole() => {
+                    self.layout.home(shard).mended()?;
+                    self.ward.lock().mended(shard);
+                }
+                Some(_) => {}
+                None => self.ward.lock().forget(shard),
+            }
+        }
+        Ok(std::iter::from_fn(|| self.ward.lock().tell()).collect())
+    }
+
+    /// As [`Store::forfeit`].
+    fn forfeit(&self, shard: ShardId) -> Result<()> {
+        let held = self.replicas.lock().get(&shard).cloned();
+        let replica = held.ok_or(Error::NoReplica { shard })?;
+        if replica.recall() != Recall::Lost {
+            return Err(Error::Unlost { shard });
+        }
+        if let Some(leader) = replica.leader() {
+            return Err(Error::Mending { shard, leader });
+        }
+        self.layout.home(shard).forfeit()?;
+        self.bury(&replica, Some(&Error::Forfeited));
+        Ok(())
+    }
+
+    /// Takes `replica`, which stopped, or is to for `reason`, out of the
+    /// store, and notes why.
+    fn bury(&self, replica: &Arc<Replica<C>>, reason: Option<&Error>) {
+        let _opening = self.opening.lock();
+        let shard = replica.shard_id();
+        {
+            let mut replicas = self.replicas.lock();
+            let held = replicas.get(&shard);
+            if !held.is_some_and(|held| Arc::ptr_eq(held, replica)) {
+                return;
+            }
+            let why = reason.map(ToString::to_string).or_else(|| replica.broke());
+            let why = why.unwrap_or_else(|| "it stopped".to_owned());
+            // Before it is out of the store: it is seen in either.
+            self.ward.lock().fails(shard, why, Moment::<C>::now());
+            drop(replicas.remove(&shard));
+        }
+        // Its journal is free again only now. What broke it is told.
+        let _stopped = replica.shutdown(Stop::Cleanly);
+    }
+
+    /// Stops `replica`, opened just now, if the store closed meanwhile.
+    fn keep_or_stop(&self, replica: &Arc<Replica<C>>) -> Result<()> {
+        let _opening = self.opening.lock();
+        if self.stands(replica.shard_id()).is_ok() {
+            return Ok(());
+        }
+        drop(self.replicas.lock().remove(&replica.shard_id()));
+        replica.shutdown(Stop::Cleanly)
     }
 
     /// The replica of `shard`, opened empty if the node does not hold it
     /// yet.
     fn recipient(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
-        self.plant()?;
         let held = self.replicas.lock().get(&shard).cloned();
-        if let Some(replica) = held {
+        // On threads, a task plants what the splits sowed: no mail has to
+        // wait until another shard is planted.
+        let planted = C::DRIVE == Drive::Threads;
+        if let Some(replica) = held.filter(|replica| planted && replica.is_initialized()) {
             return Ok(replica);
         }
+        self.plant()?;
         let _opening = self.opening.lock();
         let open = self.replicas.lock().get(&shard).cloned();
         if let Some(replica) = open {
             return Ok(replica);
         }
+        self.stands(shard)?;
         if self.layout.home(shard).lacks_state() {
             return Err(Error::NoReplica { shard });
         }
@@ -568,6 +767,30 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         Response::Received
     }
 
+    /// Opens the replicas again that failed: those that did not open, and
+    /// those that stopped because their disk failed. One that fails again and
+    /// again is opened less and less often. Tells what became of them since
+    /// the last call. Call it every second or so, where it may wait for the
+    /// disk.
+    ///
+    /// # Errors
+    ///
+    /// When the store's directory cannot be read or changed.
+    pub fn mend(&self) -> Result<Vec<Notice>> {
+        self.shared.mend()
+    }
+
+    /// The replicas that failed and do not run now, and why: what became of
+    /// them [`Inbox::mend`] sees to.
+    #[must_use]
+    pub fn down(&self) -> BTreeMap<ShardId, String> {
+        let ward = self.shared.ward.lock();
+        let down = ward.down().map(|(shard, why)| (shard, why.to_owned()));
+        let down = down.collect();
+        drop(ward);
+        down
+    }
+
     /// The store's replica of `shard`, if it holds one that holds a
     /// state: where a call from another node for that shard goes.
     #[must_use]
@@ -612,6 +835,7 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         let replica = held.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
         self.shared.plant()?;
+        self.shared.stands(right)?;
         Ok(halves)
     }
 

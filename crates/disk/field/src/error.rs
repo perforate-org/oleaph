@@ -4,6 +4,7 @@ use std::io;
 use std::path::PathBuf;
 
 use oleaph_codec::DecodeError;
+use oleaph_wal::loss;
 
 /// Why a field could not be written or read.
 #[derive(Debug, thiserror::Error)]
@@ -42,4 +43,16 @@ pub enum FieldError {
         /// The place.
         place: u64,
     },
+}
+
+impl FieldError {
+    /// Whether the disk lost what was written to it, as far as this tells.
+    #[must_use]
+    pub fn is_loss(&self) -> bool {
+        match self {
+            Self::Io(error) => loss::unread(error),
+            Self::Damaged { error, .. } => loss::misread(*error),
+            Self::Order | Self::Unnamed | Self::Stale | Self::Note | Self::Missing { .. } => false,
+        }
+    }
 }

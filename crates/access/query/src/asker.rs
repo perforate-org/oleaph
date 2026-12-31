@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use oleaph_crypto::Principal;
-use oleaph_gql::{Allowed, Heeded, SubGraph};
+use oleaph_gql::{Allowed, Catalog, Heeded, SubGraph};
 use oleaph_grants::Grants;
 use oleaph_storage::Delivery;
 
@@ -40,6 +40,13 @@ impl Asker {
             Self::Signed(_, delivery) => Some(*delivery),
         }
     }
+}
+
+/// What one is allowed whom all is open to that is there by `catalog`; `None` where
+/// that is all that the graph has.
+pub(crate) fn but_discarded(catalog: &Catalog) -> Option<Allowed> {
+    let mut discarded = catalog.discarded();
+    discarded.next().map(|_| SubGraph::default().allowed())
 }
 
 /// Who asks, and of what.

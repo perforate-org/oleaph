@@ -52,7 +52,7 @@ export type {
   TemporalValue,
   ValueType,
 } from "@oleaph/data";
-export { Batch, type SumLimits } from "./batch.ts";
+export { Batch, type PutOptions, type SumLimits } from "./batch.ts";
 export {
   Cluster,
   connect,

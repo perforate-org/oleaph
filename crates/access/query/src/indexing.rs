@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use oleaph_gql::{
     By, Carriers, Catalog, Clause, Finds, IndexChange, IndexExtent, IndexId, IndexKey, Key,
-    Labeled, Name, Named, Otherwise, Phase, Refused, Unfit, Unindexed, Unsorted, Wanted,
+    Labeled, Name, Named, Otherwise, Phase, Refused, Unfit, Unindexed, Unsorted, Wanted, apart,
 };
 
 use crate::catalogs::Error;
@@ -58,13 +58,13 @@ impl<L: Site> Indexing<L> {
                 otherwise,
             } => {
                 let of = (of, by.as_slice(), beside.as_slice(), only.as_ref());
-                (self.make(name, of, *finds).await, otherwise)
+                (apart(|| self.make(name, of, *finds)).await, otherwise)
             }
             IndexChange::Drop {
                 name,
                 finds,
                 otherwise,
-            } => (self.drop(name, *finds).await, otherwise),
+            } => (apart(|| self.drop(name, *finds)).await, otherwise),
         };
         match (done, otherwise) {
             (
@@ -111,7 +111,7 @@ impl<L: Site> Indexing<L> {
         let refuse = |error: Unsorted| Unfit::Refused(Refused::Unsupported(error.to_string()));
         let by = By::new(by).and_then(|by| by.keeping(beside));
         let extent = IndexExtent::from(by.map_err(refuse)?).only(only.cloned());
-        self.begin(name, (carriers, extent), finds).await
+        apart(|| self.begin(name, (carriers, extent), finds)).await
     }
 
     /// Has only one of what `carriers` carry have the same under the properties of
@@ -126,8 +126,7 @@ impl<L: Site> Indexing<L> {
             return Ok(());
         }
         let extent = IndexExtent::from(key.by().clone());
-        self.begin(key.name(), (carriers, extent), key.sharing().into())
-            .await
+        apart(|| self.begin(key.name(), (carriers, extent), key.sharing().into())).await
     }
 
     /// As [`Self::make`], of `carriers`.
@@ -147,7 +146,7 @@ impl<L: Site> Indexing<L> {
             // It was there without a name.
             return Ok(());
         }
-        match self.build(id, carriers, &catalog).await {
+        match apart(|| self.build(id, carriers, &catalog)).await {
             Err(why @ (Unanswered::Broken(Broken::Fault(_)) | Unanswered::Taken(_))) => {
                 self.site.end(id).await?;
                 Err(why.told(&catalog))
@@ -197,7 +196,7 @@ impl<L: Site> Indexing<L> {
             let serve = |held: &Catalog| Ok::<_, Unindexed>(held.serve(rows, &reference)?.0);
             let catalog = self.site.change(serve).await?;
             let (_, id) = catalog.serve(rows, &reference)?;
-            match self.build(id, rows.carriers(), &catalog).await {
+            match apart(|| self.build(id, rows.carriers(), &catalog)).await {
                 Err(Unanswered::Broken(Broken::Fault(fault))) => {
                     self.site.end(id).await?;
                     return Err(Broken::Fault(fault).into());
@@ -219,12 +218,12 @@ impl<L: Site> Indexing<L> {
         carriers: Carriers,
         catalog: &Arc<Catalog>,
     ) -> Result<(), Unanswered> {
-        self.site.mark(catalog).await?;
+        apart(|| self.site.mark(catalog)).await?;
         // Whoever changes something from here on keeps its entry.
-        self.site.fill((id, carriers), catalog).await?;
+        apart(|| self.site.fill((id, carriers), catalog)).await?;
         let ready = |held: &Catalog| held.advance(id, Phase::Ready);
         let ready = self.site.change(ready).await?;
-        self.site.mark(&ready).await?;
+        apart(|| self.site.mark(&ready)).await?;
         // One that nobody asked for goes where this one does as well.
         for one in ready.spared(carriers) {
             self.site.end(one).await?;

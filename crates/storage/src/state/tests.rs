@@ -15,7 +15,7 @@ use super::{
     Medium, Memory, Noted, Paged, PagedCheckpoint, PagedState, Spans, Sure, Versions, View,
 };
 use super::{History, Record};
-use crate::across::{Deadline, Stamp};
+use crate::across::{Deadline, Moments};
 use crate::command::Command;
 use crate::command::script::{Script, Watch, When};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
@@ -977,124 +977,6 @@ fn a_script_runs_on_the_newest_values_and_answers() {
     );
 }
 
-/// A pick finds its members down the state's tally as a map of the same
-/// keys finds them by walking.
-#[test]
-fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
-    use crate::command::script::{Act, Members, Op};
-    use crate::lifetime::Lifetime;
-
-    let members = Members::new("s");
-    let adds = (0..40_u32).fold(Script::new(), |script, name| {
-        script.then(Op::Member {
-            member: members.member(format!("m{name:02}").as_bytes()),
-            act: Act::Put {
-                value: Vec::new(),
-                when: When::Always,
-            },
-        })
-    });
-    let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
-    let Ok(ran) = adds.run(Deadline::ZERO, &mut map);
-    let (batch, _) = ran.unwrap();
-    for op in batch.into_ops() {
-        if let crate::command::txn::KvOp::Put {
-            key,
-            value,
-            lifetime,
-        } = op
-        {
-            let _old = map.insert(key, (value, lifetime));
-        }
-    }
-    for seed in 0..8_u64 {
-        let mut state = state();
-        let _added = state.apply(Version::new(3), Command::Script(adds.clone()));
-        let pick = Script::new().then(Op::Pick {
-            members: members.clone(),
-            seed,
-            count: 3,
-        });
-        let Ok(ran) = pick.run(Deadline::ZERO, &mut map.clone());
-        let (_, expected) = ran.unwrap();
-        assert_eq!(
-            state.apply(Version::new(4), Command::Script(pick)).sure(),
-            Outcome::Ran {
-                at: Version::new(4),
-                answers: expected,
-            },
-            "seed {seed}"
-        );
-    }
-}
-
-/// Pushes and pops find a list's ends down the state's tally as a map
-/// of the same keys finds them by walking.
-#[test]
-fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
-    use crate::command::script::{Edit, Members, Op, Side};
-    use crate::lifetime::Lifetime;
-
-    let list = Members::new("l");
-    let push = |side, value: &str| Op::List {
-        members: list.clone(),
-        edit: Edit::Push {
-            side,
-            values: vec![value.as_bytes().to_vec()],
-            when: When::Always,
-        },
-    };
-    let pop = |side, count| Op::List {
-        members: list.clone(),
-        edit: Edit::Pop { side, count },
-    };
-    let scripts = [
-        vec![
-            push(Side::Back, "a"),
-            push(Side::Back, "b"),
-            push(Side::Front, "c"),
-        ],
-        vec![pop(Side::Back, 1), push(Side::Back, "d")],
-        vec![
-            pop(Side::Front, 2),
-            push(Side::Front, "e"),
-            pop(Side::Back, 1),
-        ],
-        vec![push(Side::Back, "f"), pop(Side::Front, 5)],
-    ];
-    let mut state = state();
-    let mut map: BTreeMap<Vec<u8>, (Vec<u8>, Lifetime)> = BTreeMap::new();
-    for (at, ops) in (3_u64..).zip(scripts) {
-        let script = ops.into_iter().fold(Script::new(), Script::then);
-        let Ok(ran) = script.run(Deadline::ZERO, &mut map.clone());
-        let (batch, expected) = ran.unwrap();
-        for op in batch.into_ops() {
-            match op {
-                crate::command::txn::KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => {
-                    let _old = map.insert(key, (value, lifetime));
-                }
-                crate::command::txn::KvOp::Delete { key } => {
-                    let _old = map.remove(&key);
-                }
-            }
-        }
-        assert_eq!(
-            state
-                .apply(Version::new(at), Command::Script(script))
-                .sure(),
-            Outcome::Ran {
-                at: Version::new(at),
-                answers: expected,
-            },
-            "at {at}"
-        );
-    }
-}
-
 #[test]
 fn a_script_that_fails_writes_nothing() {
     let mut state = state();
@@ -1248,7 +1130,10 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         state
             .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
+        Outcome::Prepared {
+            version: Version::new(2),
+            moments: Moments::past(Deadline::ZERO)
+        },
         "prepared"
     );
     assert!(!state.is_new(&prepare), "held");
@@ -1763,8 +1648,10 @@ mod fielded;
 mod handover;
 mod lanes;
 mod leading;
+mod members;
 mod usage;
 mod walked;
+mod witness;
 
 #[test]
 fn a_clear_removes_what_the_state_holds_of_its_members() {
@@ -1836,7 +1723,8 @@ fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(9), part).unwrap();
     let listed = prepare.listed().unwrap();
     // As the shard's graph, which this state lacks, would let it.
-    state.locks.lock(prepare, listed, Deadline::from_millis(1));
+    let moments = (Deadline::from_millis(1), Deadline::MAX);
+    state.locks.lock(prepare, listed, moments);
     assert!(state.blocks_addition(&adding(2)).is_some());
     assert_eq!(state.blocks_addition(&adding(4)), None, "not in the list");
 }

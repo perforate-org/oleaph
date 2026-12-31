@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use oleaph_wal::{Protection, Tidy};
 
-use crate::core::{Hard, Time, Witnessed, Write, WriteId};
+use crate::core::{Hard, Keeping, Recall, Time, Until, Witnessed, Write, WriteId};
 use crate::journal::{Journal, JournalError, Record};
 use crate::log::{Base, Entry, Testimony};
 
@@ -23,6 +23,40 @@ pub(super) enum Disk {
     Thread(Option<Jobs>),
     /// To a journal that its pace syncs.
     Paced(Box<Paced>),
+}
+
+/// How often a replica is to sync its journal, and how often its disk does:
+/// at each write while the replica counts for nothing until its disk holds
+/// the log, whatever it is asked.
+#[derive(Debug, Default)]
+pub(super) struct Paces {
+    asked: Syncs,
+    set: Syncs,
+}
+
+impl Paces {
+    /// Has the disk sync as `syncs` says from when [`Paces::set`] next runs,
+    /// and tells how the replica keeps its log then.
+    pub(super) const fn ask(&mut self, syncs: Syncs) -> Keeping {
+        self.asked = syncs;
+        match syncs {
+            Syncs::EachWrite => Keeping::Synced,
+            Syncs::Every(_) => Keeping::Loose,
+        }
+    }
+
+    /// Has `disk` sync as a replica that recalls as `recall` says must.
+    pub(super) fn set(&mut self, recall: Recall, disk: &mut Disk) -> Result<(), Stopped> {
+        let due = match recall {
+            Recall::Whole | Recall::Forgetful => self.asked,
+            Recall::Damaged | Recall::Empty | Recall::Lost | Recall::Founding => Syncs::EachWrite,
+        };
+        if due != self.set {
+            disk.pace(due)?;
+            self.set = due;
+        }
+        Ok(())
+    }
 }
 
 /// The replica's end of the way to the disk's thread.
@@ -223,19 +257,6 @@ impl Restart {
     }
 }
 
-/// How long a write waits for the disk.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Until {
-    /// Until it is queued. A snapshot of its own machine rests on the
-    /// machine's image, which is durable: the journal may hold the entries
-    /// a while longer. The disk's thread itself takes one, so it must not
-    /// wait for itself.
-    Queued,
-    /// Until it is durable: a leader's snapshot, which the replica tells
-    /// the leader it holds.
-    Durable,
-}
-
 pub(super) struct Job {
     hard: Option<Hard>,
     restart: Option<Restart>,
@@ -277,20 +298,21 @@ impl Disk {
     /// Queues `writes`, after the records `accepted` of the writes on the
     /// fast path among them, and `hard` if it changed, after `restart` if
     /// a snapshot takes the place of the log's first entries. Waits only
-    /// for `hard` and `restart`.
+    /// for `hard` and `restart`, if each says so.
     pub(super) fn write(
         &mut self,
-        hard: Option<Hard>,
+        hard: Option<(Hard, Until)>,
         restart: Option<Restart>,
         (accepted, writes): (Vec<Testimony>, Vec<Write>),
     ) -> Result<(), Stopped> {
         if hard.is_none() && restart.is_none() && accepted.is_empty() && writes.is_empty() {
             return Ok(());
         }
-        let waits = hard.is_some()
+        let waits = hard.is_some_and(|(_, until)| until == Until::Durable)
             || restart
                 .as_ref()
                 .is_some_and(|restart| restart.until == Until::Durable);
+        let hard = hard.map(|(hard, _)| hard);
         match self {
             Self::Thread(jobs) => {
                 let jobs = jobs.as_ref().ok_or(Stopped::DiskLost)?;
@@ -478,6 +500,7 @@ impl Paced {
         answer(batch);
         // A paced disk has no idle time of its own: it removes a little of
         // what it deleted after each sync.
+        journal.settle()?;
         let _left = journal.tidy()?;
         Ok(())
     }
@@ -536,10 +559,10 @@ const SLOW_YIELD: Duration = Duration::from_micros(3);
 /// up and sleeps: one alone is common, a low-priority job that ran.
 const SLOW_YIELDS: u8 = 3;
 
-/// The next job; while they come one at a time, looked for a while before
-/// it sleeps for it, yielding the core between looks and giving up once
+/// The next job, if one comes before it is worth sleeping for one: while
+/// they come one at a time it is looked for a while, yielding the core between looks and giving up once
 /// others want it (as `RocksDB`'s write thread waits for its leader).
-fn next_job(queue: &Queue, load: Load) -> Result<Job, RecvTimeoutError> {
+fn look_for_job(queue: &Queue, load: Load) -> Result<Job, TryRecvError> {
     let look = match load {
         Load::Alone => LOOK,
         Load::Crowded => Duration::ZERO,
@@ -549,7 +572,6 @@ fn next_job(queue: &Queue, load: Load) -> Result<Job, RecvTimeoutError> {
     loop {
         match queue.try_recv() {
             Ok(job) => return Ok(job),
-            Err(TryRecvError::Disconnected) => return Err(RecvTimeoutError::Disconnected),
             Err(TryRecvError::Empty) if since.elapsed() < look && slow < SLOW_YIELDS => {
                 let yielded = Instant::now();
                 std::thread::yield_now();
@@ -557,9 +579,7 @@ fn next_job(queue: &Queue, load: Load) -> Result<Job, RecvTimeoutError> {
                     slow = slow.saturating_add(1);
                 }
             }
-            Err(TryRecvError::Empty) => {
-                return queue.recv();
-            }
+            Err(error) => return Err(error),
         }
     }
 }
@@ -589,7 +609,14 @@ fn serve(journal: &mut Journal, queue: &Queue, told: &dyn Told) -> Result<(), Jo
             (Syncs::Every(period), Some((_, since)), _) => {
                 queue.sleeping(period.saturating_sub(since.elapsed()))
             }
-            (Syncs::EachWrite | Syncs::Every(_), _, _) => next_job(queue, load),
+            (Syncs::EachWrite | Syncs::Every(_), _, _) => match look_for_job(queue, load) {
+                Ok(first) => Ok(first),
+                Err(TryRecvError::Empty) => {
+                    journal.settle()?;
+                    queue.recv()
+                }
+                Err(TryRecvError::Disconnected) => Err(RecvTimeoutError::Disconnected),
+            },
         };
         let first = match next {
             Ok(first) => first,

@@ -22,7 +22,8 @@ use oleaph_meta::{
 };
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_raft::{
-    Compaction, Error, Member, NodeId, Peer, Progress, Replica, Role, Settings, Status, Store, Txn,
+    Compaction, Error, Member, NodeId, Peer, Progress, Recall, Replica, Role, Settings, Status,
+    Store, Txn,
 };
 use oleaph_shard::{Halves, Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_storage::{
@@ -192,6 +193,10 @@ const CATCH_UP_POLL: Duration = Duration::from_millis(100);
 
 /// How long a client waits for a request.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a node waits for something to tell a client that asked for it to
+/// wait: well within [`CLIENT_TIMEOUT`].
+const MOST_AWAIT: Duration = Duration::from_secs(1);
 
 /// How many replicas a client tries before it gives up on a request.
 /// With [`ROUTE_BACKOFF`] this spans a few elections and stays inside
@@ -1005,6 +1010,39 @@ impl Cluster {
             .map(|(_, replica)| replica)
     }
 
+    /// Has every node go on without what its disk lost in the shards that no
+    /// one leads, as an operator does who has no other disk to bring back.
+    ///
+    /// # Errors
+    ///
+    /// When a node cannot note it on its disk, or read it.
+    pub async fn forfeit(&self) -> Result<(), SimError> {
+        let stuck = self.groups().into_iter();
+        let stuck: Vec<ShardId> = stuck
+            .filter(|shard| self.leader_of(*shard).is_none())
+            .collect();
+        for (id, store) in &self.up {
+            let lost = store.replicas().into_iter().filter(|replica| {
+                stuck.contains(&replica.shard_id()) && replica.status().recall() == Recall::Lost
+            });
+            for replica in lost {
+                store
+                    .forfeit(replica.shard_id())
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+        }
+        for _ in 0..30 {
+            for (id, store) in &self.up {
+                let _notices = store
+                    .inbox()
+                    .mend()
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+            SimRuntime::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
+    }
+
     /// The meta shard, then every shard the client knows of.
     fn groups(&self) -> Vec<ShardId> {
         std::iter::once(ShardId::META)
@@ -1599,6 +1637,12 @@ impl Shards for Cluster {
 /// The reply of `replica` to `call`, or where to make it instead.
 async fn led(replica: Arc<Replica<Sim>>, call: Call) -> Result<Reply, Redirected> {
     let made = call.clone();
+    if let Call::Live(asked) = &call
+        && let Some(within) = asked.within()
+    {
+        let stirred = asked.stirred(&replica);
+        let _stirred = SimRuntime::timeout(within.min(MOST_AWAIT), stirred).await;
+    }
     heard(&made, answer(&replica, call).await)
 }
 

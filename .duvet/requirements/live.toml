@@ -1,0 +1,50 @@
+# What docs/live.md promises, in its own words. A promise is either cited by
+# what backs it, or listed under `todo` below as well.
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "**No change is missed.**"
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "The leaders of the shards that hold them tell the node of the first change to any of it, and the node makes the answer anew."
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "All answers of a connection are of the same moment, as if they had been read at once."
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "One that would be the same as before is not sent."
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "so a `REVOKE` takes effect on answers that are followed too"
+
+[[spec]]
+target = "docs/live.md#what-it-promises"
+quote = "A client is told every few seconds that its answers still stand."
+
+[[spec]]
+target = "docs/live.md#what-can-be-followed"
+quote = "A statement that writes is refused."
+
+[[spec]]
+target = "docs/live.md#who-asks"
+quote = "A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees."
+
+[[spec]]
+target = "docs/live.md#who-asks"
+quote = "A [signed](apps.md#who-calls) request is followed for as long as its signature lasts"
+
+[[spec]]
+target = "docs/live.md#answers-for-everyone"
+quote = "When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node"
+
+[[spec]]
+target = "docs/live.md#limits"
+quote = "| answers that one connection follows | 100 | the next is refused |"
+
+[[spec]]
+target = "docs/live.md#limits"
+quote = "| the size of an answer | 1 MiB | `413` |"

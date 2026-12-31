@@ -25,7 +25,7 @@ use oleaph_storage::{Deadline, Outcome, TxnId, Version};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::agree::Tally;
+use self::agree::{Chance, Tally};
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 use self::fast::Fasts;
@@ -45,9 +45,10 @@ use crate::remote::{Call, Reply, Request};
 use crate::remote::{MailPlace, Progress, Sought};
 #[cfg(feature = "bft")]
 use crate::shards::Shards as _;
-use crate::shards::limits::{CALL_TIMEOUT, once, whole};
+use crate::shards::limits::{CALL_TIMEOUT, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, answered, mapped, mapped_patiently};
+use crate::shards::silent::Silent;
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
@@ -120,6 +121,8 @@ pub struct Client<R, T> {
     untold: Untold,
     /// When a call of this client was last outrun by another.
     meets: Meets,
+    /// Who leads the shards whose leader is silent.
+    silent: Silent,
     /// Which writes to Byzantine fault tolerant shards this client signs,
     /// and as whom.
     #[cfg(feature = "bft")]
@@ -233,6 +236,17 @@ impl Known {
             .filter_map(|shard| self.keepers(on(shard.id())))
             .flat_map(BTreeMap::clone)
             .collect()
+    }
+
+    /// The nodes that may lead `shard` other than `id`: its replicas, where
+    /// the registry tells.
+    fn others(&self, shard: ShardId, id: NodeId) -> Vec<(NodeId, Peer)> {
+        let placed = self.placed.get(&shard);
+        let keeps =
+            |other: &NodeId| *other != id && placed.is_none_or(|replicas| replicas.contains(other));
+        let peers = self.keepers(shard).into_iter().flatten();
+        let others = peers.filter(|(other, _)| keeps(other));
+        others.map(|(other, peer)| (*other, peer.clone())).collect()
     }
 
     /// Whether a region meta's word on `space`, named `name`, counts:
@@ -393,6 +407,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             judged: AtomicU64::new(0),
             untold: Untold::new(T::apart),
             meets: Meets::default(),
+            silent: Silent::default(),
             #[cfg(feature = "bft")]
             signs: Signs::Nothing,
             #[cfg(feature = "bft")]
@@ -1268,10 +1283,18 @@ impl<R: Reach, T: Time> Client<R, T> {
                 .and_then(|id| self.keeper(shard, id))
                 .or_else(|| self.known.lock().guess(shard, &turns, self.beside));
             if let Some((id, peer)) = target {
-                match self.ask(shard, id, &peer, request).await {
-                    Ok(reply) => return Some(reply),
-                    Err(passed) => named = turns.pass(id, passed),
-                }
+                let others = || self.known.lock().others(shard, id);
+                let reached = (&self.reach, &self.time);
+                let asked = (request, self.ask(shard, id, &peer, request));
+                // In a place of its own: what makes several calls keeps room
+                // for each.
+                let answer = Box::pin(self.silent.outlast(reached, (shard, id), others, asked));
+                let passed = match answer.await {
+                    Ok(reply) => return Some(self.known.lock().leaders.heard(shard, reply)),
+                    Err(passed) => passed,
+                };
+                named = turns.pass(id, passed);
+                self.known.lock().leaders.forget(shard, id);
             }
             if named.is_none() {
                 self.time.pause(ROUTE_BACKOFF).await;
@@ -1727,15 +1750,7 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// Makes `request` on the member `id`, reached at `peer`: its reply,
     /// or why there is none.
     async fn ask_once(&self, id: NodeId, peer: Peer, request: &Request) -> Result<Reply, Missed> {
-        match self
-            .time
-            .within(once(request), self.reach.reach(id, &peer, request))
-            .await
-        {
-            Some(Ok(reply)) => Ok(reply),
-            Some(Err(_)) => Err(Missed::Unanswered),
-            None => Err(Missed::Late),
-        }
+        answered((&self.reach, &self.time), (id, &peer), request).await
     }
 
     /// Makes `request` on `id`, reached at `peer`: its answer for `shard`,
@@ -1770,15 +1785,6 @@ impl<R: Reach, T: Time> Client<R, T> {
         self.known.lock().leaders.answered(shard, id);
         Ok(reply)
     }
-}
-
-/// Which chance a read of a committee has: the first, or, once another
-/// committee took over, the last.
-#[cfg(feature = "bft")]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Chance {
-    First,
-    Last,
 }
 
 #[cfg(test)]

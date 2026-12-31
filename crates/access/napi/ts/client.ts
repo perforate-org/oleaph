@@ -11,7 +11,7 @@ import { asks, Writer } from "@oleaph/data/wire";
 
 import * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
-import { Batch, type SumLimits } from "./batch.ts";
+import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
@@ -270,14 +270,24 @@ export class Space {
     }
   }
 
-  /** Sets `key` of `map` to `value`, whatever it holds. */
+  /**
+   * Sets `key` of `map` to `value`, whatever it holds:
+   *
+   * ```ts
+   * await db.put(users, "alice", { name: "Alice" });
+   * await db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
+   * ```
+   *
+   * Once a value expires, its key holds nothing. A later `put` without
+   * `expiresIn` has it last.
+   */
   async put<K, V>(
     map: TypedMap<K, V>,
     key: K,
     value: V,
-    options: CallOptions = {},
+    options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().put(map, key, value), options);
+    await this.write(new Batch().put(map, key, value, options), options);
   }
 
   /** Sets `key` of `map` to `value`, or fails as `"already-exists"` if it holds one. */
@@ -285,9 +295,9 @@ export class Space {
     map: TypedMap<K, V>,
     key: K,
     value: V,
-    options: CallOptions = {},
+    options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().insert(map, key, value), options);
+    await this.write(new Batch().insert(map, key, value, options), options);
   }
 
   /**
@@ -296,7 +306,8 @@ export class Space {
    * be less than `min` or more than `max` of `options`, or leave what the type of
    * the map's values holds.
    *
-   * The shard adds, so adds made at once all count.
+   * The shard adds, so adds made at once all count. The sum lives as long as the
+   * integer would have.
    */
   async add<K, N extends number | bigint>(
     map: TypedMap<K, N>,
@@ -338,12 +349,15 @@ export class Space {
    * the new value, so it should depend on its input alone. It may be `async`.
    * An update takes two round trips, or one when the value stays as it is;
    * {@link Space.add} and {@link Space.insert} do theirs in one.
+   *
+   * The new value lives as long as the one it replaces would have, or for
+   * `expiresIn` of `options` from now on.
    */
   async update<K, V, R extends V | undefined | Deletion>(
     map: TypedMap<K, V>,
     key: K,
     change: (held: V | undefined) => R | Promise<R>,
-    options: CallOptions = {},
+    options: PutOptions & CallOptions = {},
   ): Promise<Kept<R>> {
     const place = map.key(key);
     const update = () => retried(async () => {
@@ -355,13 +369,20 @@ export class Space {
       }
       const value = kept(changed);
       const next = value === undefined ? undefined : map.value.toBytes(value as V);
-      if (alike(held, next)) {
+      const renews = next !== undefined && options.expiresIn !== undefined;
+      if (alike(held, next) && !renews) {
         return value;
       }
-      const { frame } =
-        value === undefined ? new Batch().delete(map, key) : new Batch().put(map, key, value as V);
+      const batch = new Batch();
+      if (value === undefined) {
+        batch.delete(map, key);
+      } else if (renews) {
+        batch.put(map, key, value as V, options);
+      } else {
+        batch.replace(map, key, value as V);
+      }
       try {
-        await this.#calls.answer((id) => look.write(id, frame), options);
+        await this.#calls.answer((id) => look.write(id, batch.frame), options);
         return value;
       } catch (error) {
         if (isConflict(error)) {

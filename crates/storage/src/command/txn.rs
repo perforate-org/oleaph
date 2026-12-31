@@ -27,8 +27,9 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Order, Reader, put_bytes};
 
+use crate::across::Deadline;
 use crate::error::{Error, Result};
-use crate::lifetime::Lifetime;
+use crate::lifetime::Ends;
 use crate::span::{Prefix, Reach, Span, Spans};
 use crate::version::Version;
 
@@ -39,14 +40,14 @@ const OP_DELETE: u8 = 2;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KvOp {
-    /// Sets `key` to `value`, which lives for `lifetime`.
+    /// Sets `key` to `value`, which ends as `ends` says.
     Put {
         /// The key.
         key: Vec<u8>,
         /// The new value.
         value: Vec<u8>,
-        /// How long it lives.
-        lifetime: Lifetime,
+        /// When the value ends.
+        ends: Ends,
     },
     /// Removes `key`, if it is there.
     Delete {
@@ -98,21 +99,21 @@ impl WriteBatch {
     /// or removed.
     #[must_use]
     pub fn put(self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) -> Self {
-        self.put_for(key, value, Lifetime::Lasting)
+        self.put_for(key, value, Ends::Never)
     }
 
-    /// Adds a write of `value` to `key`, living for `lifetime`.
+    /// Adds a write of `value` to `key`, which ends as `ends` says.
     #[must_use]
     pub fn put_for(
         mut self,
         key: impl Into<Vec<u8>>,
         value: impl Into<Vec<u8>>,
-        lifetime: Lifetime,
+        ends: impl Into<Ends>,
     ) -> Self {
         self.ops.push(KvOp::Put {
             key: key.into(),
             value: value.into(),
-            lifetime,
+            ends: ends.into(),
         });
         self
     }
@@ -153,7 +154,7 @@ impl WriteBatch {
     #[must_use]
     pub fn lasts(&self) -> bool {
         self.ops.iter().all(|op| match op {
-            KvOp::Put { lifetime, .. } => *lifetime == Lifetime::Lasting,
+            KvOp::Put { ends, .. } => *ends == Ends::Never,
             KvOp::Delete { .. } => true,
         })
     }
@@ -175,12 +176,17 @@ impl WriteBatch {
     /// Its changes, of the keys of `area`.
     pub(crate) fn under(self, area: &Prefix) -> Self {
         self.into_ops().fold(Self::new(), |batch, op| match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => batch.put_for(area.key(&key), value, lifetime),
+            KvOp::Put { key, value, ends } => batch.put_for(area.key(&key), value, ends),
             KvOp::Delete { key } => batch.delete(area.key(&key)),
+        })
+    }
+
+    /// Its changes, written at `now` whenever they are applied: a value
+    /// that ends so long after it is written does so after `now`.
+    pub(crate) fn counted_from(self, now: Deadline) -> Self {
+        self.into_ops().fold(Self::new(), |batch, op| match op {
+            KvOp::Put { key, value, ends } => batch.put_for(key, value, ends.counted_from(now)),
+            KvOp::Delete { key } => batch.delete(key),
         })
     }
 
@@ -189,22 +195,18 @@ impl WriteBatch {
         self.ops.into_iter()
     }
 
-    /// Appends `count u32 | (op u8 | key | rest)*`: put 1 with `lifetime
-    /// | value`, the lifetime `0` for lasting or `1 | deadline u64`,
+    /// Appends `count u32 | (op u8 | key | rest)*`: put 1 with `end
+    /// | value`, the end as [`Ends::encode`] writes it,
     /// delete 2 with nothing; keys and values length prefixed.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let count = u32::try_from(self.ops.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for op in &self.ops {
             match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => {
+                KvOp::Put { key, value, ends } => {
                     out.push(OP_PUT);
                     put_bytes(out, key).map_err(Error::too_large)?;
-                    lifetime.encode(out);
+                    ends.encode(out);
                     put_bytes(out, value).map_err(Error::too_large)?;
                 }
                 KvOp::Delete { key } => {
@@ -224,11 +226,11 @@ impl WriteBatch {
             let key = reader.bytes()?.to_vec();
             ops.push(match tag {
                 OP_PUT => {
-                    let lifetime = Lifetime::decode(reader)?;
+                    let ends = Ends::decode(reader)?;
                     KvOp::Put {
                         key,
                         value: reader.bytes()?.to_vec(),
-                        lifetime,
+                        ends,
                     }
                 }
                 OP_DELETE => KvOp::Delete { key },

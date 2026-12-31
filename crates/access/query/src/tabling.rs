@@ -21,7 +21,7 @@ use oleaph_gql::{
 use crate::catalogs::Error;
 use crate::indexing::Indexing;
 use crate::numbers::Onward;
-use crate::site::{Pass, Site, Whole};
+use crate::site::{Left, Pass, Site, Whole};
 use crate::unanswered::{Broken, Unanswered};
 
 /// The tables of a space, as they are made, changed and dropped.
@@ -614,12 +614,29 @@ impl<L: Site> Tabling<L> {
         let leaving = self.with(|held| held.leave(rows)).await?;
         let begun = since(&leaving, rows);
         self.site().mark(&leaving).await?;
-        if let Err(kept) = self.site().vacate(rows, dependents).await {
-            self.settled(rows, begun).await?;
-            return Err(kept);
-        }
-        self.without(rows, |held| held.undeclare(rows, begun))
-            .await?;
+        let left = match self.site().vacate(rows, dependents).await {
+            Ok(left) => left,
+            Err(kept) => {
+                self.settled(rows, begun).await?;
+                return Err(kept);
+            }
+        };
+        self.without(rows, |held| {
+            let next = held.undeclare(rows, begun)?;
+            Ok(match left {
+                Left::Rows => next,
+                Left::Nothing => {
+                    let gone: Vec<_> = next
+                        .discarded()
+                        .filter(|gone| gone.rows() == rows)
+                        .collect();
+                    next.cleared(&gone)
+                }
+            })
+        })
+        .await?;
+        let latest = self.read().await?;
+        self.site().tell(&latest).await?;
         self.forget(&catalog).await
     }
 
@@ -649,7 +666,7 @@ impl<L: Site> Tabling<L> {
     where
         Error: From<E>,
     {
-        Box::pin(self.site().change(change))
+        apart(|| self.site().change(change))
     }
 
     /// Does `work` to all rows of its tables at once.
