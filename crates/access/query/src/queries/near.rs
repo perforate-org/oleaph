@@ -130,7 +130,7 @@ impl<S: Shards> Queries<'_, S> {
                 // Nobody here had to know it yet.
                 let _shards = self.access.shards().refresh().await;
             }
-            let parsed = Parsed::of(text).ok()?;
+            let parsed = theirs.access.parsed(text).ok()?;
             let when = When::Then(moment);
             let answer = theirs
                 .look(space, (&parsed, parameters), (when, &read))

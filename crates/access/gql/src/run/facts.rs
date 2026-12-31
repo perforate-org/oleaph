@@ -6,9 +6,11 @@ mod beside;
 pub(crate) mod changed;
 pub(crate) mod claims;
 pub(crate) mod deeds;
+pub(crate) mod gathered;
 pub(crate) mod glimpse;
 pub(crate) mod held;
 pub(super) mod naming;
+mod part;
 pub(super) mod together;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +35,7 @@ use self::claims::{Claimed, Claims, Holding};
 use self::deeds::{Deed, Deeds};
 use self::glimpse::Glimpsed;
 use self::held::{Properties, Read, Want};
+use self::part::Part;
 use super::Broken;
 use super::fault::Fault;
 use super::graph::{Graph, Listing};
@@ -55,7 +58,10 @@ use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
 use crate::row::element::{Edge, Owner};
+use crate::run::facts::gathered::Gathered;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::facts::naming::{Party, Same, Through, Waiting};
+use oleaph_shares::{Full, Lease, Room};
 
 /// What is known of the graph: of the vertices what was read or written, and
 /// how the rest differs from what a read finds.
@@ -63,6 +69,8 @@ use crate::run::facts::naming::{Party, Same, Through, Waiting};
 pub(crate) struct Facts {
     /// The values of the query's parameters.
     given: Given,
+    /// The memory for the query, and what of it this takes.
+    lease: Lease,
     labels: BTreeMap<GlobalVertexId, Vec<NodeLabel>>,
     /// Those that the graph does not have.
     absent: BTreeSet<GlobalVertexId>,
@@ -156,6 +164,42 @@ impl Facts {
         Self { given, ..self }
     }
 
+    /// These, for a query that takes its memory of `room`.
+    pub(crate) fn in_room(self, room: &Room) -> Self {
+        let mut lease = room.keep();
+        lease.owe(self.lease.bytes());
+        Self { lease, ..self }
+    }
+
+    /// Nothing, unless what is known and was changed takes more than there is
+    /// room for.
+    pub(crate) fn settled(&mut self) -> Result<(), Full> {
+        self.lease.settle()
+    }
+
+    /// What these take so far, which stays taken as long as that is held.
+    pub(crate) fn staying(&mut self) -> Lease {
+        let next = self.lease();
+        mem::replace(&mut self.lease, next)
+    }
+
+    /// Nothing yet, of the memory for the query.
+    pub(super) fn lease(&self) -> Lease {
+        self.lease.beside()
+    }
+
+    /// So many `bytes` of that memory.
+    pub(super) fn take(&self, bytes: usize) -> Result<Lease, Full> {
+        let mut lease = self.lease();
+        lease.hold(bytes)?;
+        Ok(lease)
+    }
+
+    /// No rows yet, which take of that memory.
+    pub(super) fn gather<T: Weigh>(&self) -> Gathered<T> {
+        Gathered::of(self.lease())
+    }
+
     /// These, and what is known `afar`.
     pub(super) fn with_afar(self, afar: Arc<Afar>) -> Self {
         Self { afar, ..self }
@@ -234,6 +278,7 @@ impl Facts {
     pub(super) fn apart(&self) -> Self {
         Self {
             given: self.given.clone(),
+            lease: self.lease(),
             properties: self.properties.apart(),
             ..Self::default()
         }
@@ -342,11 +387,7 @@ impl Facts {
                 self.changed.restate(owner, was);
             }
             let Some(is) = is else { continue };
-            let before = self.record(owner).cloned();
-            self.properties.write(owner, is);
-            if let Some(before) = before {
-                self.changed.rewritten(owner, before);
-            }
+            self.replace(owner, is);
         }
         for (labels, record) in self.began.values_mut().flatten() {
             let kept = rules::row(moving.rows(), Some(Seen::Node(labels, record)));
@@ -700,6 +741,7 @@ impl Facts {
         record: Record,
         held: impl Iterator<Item = GlobalVertexId>,
     ) -> Option<GlobalVertexId> {
+        self.lease.owe(of_one(&record));
         let near = held.filter(|vertex| !is_new(*vertex)).collect();
         let vertex = self.changed.add_vertex(near)?;
         self.begin(vertex);
@@ -717,6 +759,7 @@ impl Facts {
         record: Record,
         value: Option<EdgeValue>,
     ) -> Edge {
+        self.lease.owe(of_one(&record));
         let edge = self.changed.add_edge(ends, value);
         self.properties.write(Owner::Edge(edge), record);
         self.touch(Owner::Edge(edge));
@@ -725,6 +768,7 @@ impl Facts {
 
     /// `vertex`, whose labels are known, carries `labels` instead.
     pub(super) fn relabel(&mut self, vertex: GlobalVertexId, labels: Vec<NodeLabel>) {
+        self.lease.owe(of_one(&Record::default()));
         self.begin(vertex);
         self.touch(Owner::Node(vertex));
         let now: BTreeSet<_> = labels.iter().copied().collect();
@@ -744,11 +788,19 @@ impl Facts {
         if let Owner::Node(vertex) = owner {
             self.begin(vertex);
         }
+        self.replace(owner, record);
+        self.touch(owner);
+    }
+
+    /// `owner` keeps `record`, and what it kept is known as long as that is what
+    /// the graph has.
+    fn replace(&mut self, owner: Owner, record: Record) {
+        self.lease.owe(of_one(&record));
         let before = self.record(owner).cloned();
         self.properties.write(owner, record);
-        self.touch(owner);
-        if let Some(before) = before {
-            self.changed.rewritten(owner, before);
+        let idle = before.and_then(|before| self.changed.rewritten(owner, before));
+        if let Some(idle) = idle {
+            self.lease.spare(of_one(&idle));
         }
     }
 
@@ -764,6 +816,7 @@ impl Facts {
 
     /// `vertex` is gone.
     pub(super) fn remove_vertex(&mut self, vertex: GlobalVertexId) {
+        self.lease.owe(of_one(&Record::default()));
         self.begin(vertex);
         let labels = self.labels(vertex).map(<[_]>::to_vec);
         self.rob(labels.unwrap_or_default());
@@ -772,7 +825,26 @@ impl Facts {
 
     /// `edge` is gone.
     pub(super) fn remove_edge(&mut self, edge: Edge) {
+        self.lease.owe(of_one(&Record::default()));
         self.changed.remove_edge(edge);
+    }
+
+    /// Forgets what was added and is gone, some of it later than now: whoever
+    /// adds and removes for long has room for what is there.
+    pub(crate) fn forget(&mut self) {
+        let bygone: BTreeSet<_> = self.changed.forget().into_iter().collect();
+        if bygone.is_empty() {
+            return;
+        }
+        for owner in &bygone {
+            let _labels = owner
+                .vertex()
+                .and_then(|vertex| self.labels.remove(&vertex));
+            let record = self.properties.forget(*owner).unwrap_or_default();
+            let gone = of_one(&Record::default());
+            self.lease.spare(of_one(&record).saturating_add(gone));
+        }
+        self.claims.forget(&bygone);
     }
 
     /// Nothing, unless `vertex` is gone.
@@ -951,8 +1023,28 @@ impl Facts {
         Read::of(graph, missing, &self.properties).await
     }
 
+    /// Knows what is `missing`, as `graph` has it: a part of it after another
+    /// where that is much, for there to be room for each before it is read.
+    pub(super) async fn find<G: Graph>(
+        &mut self,
+        graph: &G,
+        mut missing: BTreeSet<Want>,
+    ) -> Result<(), Broken<G::Error>> {
+        let mut part = Part::default();
+        while !missing.is_empty() {
+            let last = missing.iter().nth(part.most()).copied();
+            let later = last.map(|next| missing.split_off(&next));
+            let read = self.look(graph, missing).await?;
+            part = part.after(read.weight());
+            self.learn(read)?;
+            missing = later.unwrap_or_default();
+        }
+        Ok(())
+    }
+
     /// Knows what was `read`.
     pub(super) fn learn<E>(&mut self, read: Read) -> Result<(), Broken<E>> {
+        self.lease.add(read.weight())?;
         for (vertex, labels) in read.teach(&mut self.properties)? {
             if let Some(labels) = labels {
                 let _none = self.labels.insert(vertex, labels);
@@ -1222,6 +1314,13 @@ impl Facts {
             self.properties.write(owner, glimpsed.record(owner, record));
         }
     }
+}
+
+/// About how many bytes it takes to know what one vertex or edge was, or is,
+/// if that keeps `record`.
+fn of_one(record: &Record) -> usize {
+    let bytes = record.as_bytes().len();
+    bytes.saturating_add(held::EACH)
 }
 
 /// One way to take an edge.
@@ -1555,6 +1654,8 @@ mod tests {
     use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
     use super::{Edge, Edges, Facts, Fault, Glimpsed, Owner, Want, told_apart};
+    use oleaph_shares::Room;
+
     use crate::catalog::Catalog;
     use crate::catalog::index::part::Reckons;
     use crate::catalog::index::{Indexes, Purpose, Sharing};
@@ -1731,6 +1832,8 @@ mod tests {
         let facts = Facts::laid(catalog.layouts());
         assert_eq!(may(&facts), [true, false, true, false]);
         assert_eq!(may(&facts.apart()), may(&facts));
+        let facts = facts.in_room(&Room::for_most(1 << 20));
+        assert!(facts.apart().take(1 << 21).is_err(), "they share the room");
         assert_eq!(may(&Facts::laid(people.layouts())), [false; 4]);
     }
 }

@@ -52,7 +52,10 @@ pub(super) async fn explain<S: Shards>(
     (explaining, parameters): (&Explaining, &BTreeMap<String, Value>),
 ) -> Result<Answer, Unanswered> {
     let reader = principal(explaining.of()).map_err(Ungranted::from)?;
-    let query = explaining.query().map(Parsed::of).transpose()?;
+    let query = explaining
+        .query()
+        .map(|text| access.parsed(text))
+        .transpose()?;
     for _ in 0..TRIES {
         let told = async {
             // It looks at the graph itself, not at what tables say of it.
@@ -98,7 +101,7 @@ impl<S: Shards> Look<'_, '_, S> {
         (query, parameters): (&Parsed, &BTreeMap<String, Value>),
     ) -> Result<Answer, Unanswered> {
         let sight = Sight::new(allowed.map(Cow::Borrowed), Arc::clone(&self.catalog));
-        let query = Query::new(query, sight.names(), parameters)?;
+        let query = Query::new(query, sight.names(), parameters)?.in_room(self.access.room());
         let (space, moment) = self.at;
         let graph = Moment::at(self.access.shards(), space, moment);
         let answer = Box::pin(self.access.run((space, &graph), &query, &sight)).await?;

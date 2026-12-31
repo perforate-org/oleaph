@@ -27,11 +27,11 @@ use self::gathered::{Every, Gathered};
 use self::walk::by_edge;
 use self::wanted::Wanted;
 pub(super) use self::wanted::values;
+use super::Broken;
 use super::eval::Sight;
 use super::eval::known::Known;
 use super::facts::Facts;
 use super::graph::Graph;
-use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Stretch};
 use crate::plan::access::compared_with_fixed;
 use crate::plan::expr::Expr;
@@ -111,7 +111,8 @@ async fn places<G: Graph>(
     let wanted = known.settle(|sight| {
         let of = |row| {
             let ways = lookup.ways.iter();
-            let ways = ways.map(|way| Wanted::of(way, |expr| sight.eval(expr, row)));
+            let ways =
+                ways.map(|way| Wanted::of(way, |expr| Ok(sight.keeping(sight.eval(expr, row)?)?)));
             ways.collect::<Result<Vec<_>, _>>()
         };
         rows.iter().map(of).collect::<Result<Vec<_>, _>>()
@@ -140,13 +141,13 @@ impl<T> Told<T> {
     ) -> Result<Self, Broken<G::Error>> {
         let mut wanted = places(known, lookup, rows, |_| lookup.index.shelf(None)).await?;
         let all: BTreeSet<_> = wanted.iter().cloned().collect();
+        let lease = known.facts().lease();
         let (graph, _) = known.parts();
-        let gathered = {
+        let (mark, gathered) = {
             let whole = all.iter().flat_map(Where::whole).cloned();
             let every: Vec<_> = all.iter().flat_map(Where::every).collect();
-            Gathered::of(graph, whole.collect(), &every).await
+            Gathered::of(graph, lease, whole.collect(), &every).await?
         };
-        let (mark, gathered) = gathered.map_err(Broken::Unread)?;
         if mark.is_some_and(|mark| !known.facts_mut().trusts(&lookup.index, mark)) {
             // The graph says that it is not to go by, or no more.
             wanted.fill_with(|| Where::Everywhere);
@@ -200,17 +201,16 @@ pub(super) async fn lookup<G: Graph>(
     } else {
         Vec::new()
     };
-    let mut found = Vec::new();
+    let mut found = known.facts().gather();
     for (row, some) in rows.iter().zip(told.each()) {
         if untold == Untold::Later && some.is_none_or(|some| some.len() > 1) {
-            found.push(row.clone());
+            found.push(row.clone())?;
             continue;
         }
         let some = some.unwrap_or(&all).iter();
-        found.extend(some.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
-        found = within_bounds(found)?;
+        found.add(some.map(|vertex| row.with([(slot, Element::Node(*vertex))])))?;
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// A row for each way that `hop` takes an edge that `lookup` finds for one of
@@ -231,16 +231,15 @@ pub(super) async fn along<G: Graph>(
         facts.told_edges(label, told)
     };
     let told = Told::of(known, lookup, rows, read).await?;
-    let (mut found, mut others) = (Vec::new(), Vec::new());
+    let (mut found, mut others) = (known.facts().gather(), Vec::new());
     for (row, some) in rows.iter().zip(told.each()) {
         let Some(edges) = some else {
             others.push(row.clone());
             continue;
         };
-        found.extend(edges.iter().flat_map(|edge| by_edge(hop, row, *edge)));
-        found = within_bounds(found)?;
+        found.add(edges.iter().flat_map(|edge| by_edge(hop, row, *edge)))?;
     }
-    Ok((found, others))
+    Ok((found.done(), others))
 }
 
 /// How many vertices with `label` there are, or how many at all without one, in
