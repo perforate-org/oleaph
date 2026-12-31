@@ -10,7 +10,7 @@ use oleaph_data::{BadFormats, Formats, marked, unmarked};
 use oleaph_shard::{Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
     AppName, Body, Call, Calling, Command, Deadline, Digest, Duty, End, Install, Interpret,
-    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message, Outcall,
+    Interpreted, KvState, Language, Level, Library, Lines, LogEntry, Mail, Message, Outcall, Place,
     Published, Readiness, Recipient, Request, Said, Scribe, SpaceId, Span, WriteBatch,
 };
 
@@ -53,7 +53,7 @@ struct Notebook;
 static LOGGED: Mutex<Vec<(u64, Vec<String>)>> = Mutex::new(Vec::new());
 
 impl Scribe for Notebook {
-    fn log(&self, _space: SpaceId, app: &AppName, entry: LogEntry) {
+    fn log(&self, _place: Place, app: &AppName, entry: LogEntry) {
         assert_eq!(app, &shop());
         LOGGED.lock().unwrap().push((entry.shard(), said(&entry)));
     }

@@ -5,9 +5,9 @@ use std::sync::Arc;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Barred, Call, Caller, Command, Curb, Deadline, Destinations, Digest, Draft, Face,
-    Finished, Fuel, Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed,
-    ReadFuel, RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
+    Abort, Barred, Call, Caller, Command, Curb, Deadline, Digest, Draft, Face, Finished, Fuel,
+    Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, ReadFuel,
+    RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
 };
 
 use super::{
@@ -21,7 +21,9 @@ use crate::replica::rules::makeup::Makeup;
 use crate::replica::{Grounds, Ledger, Settled};
 use crate::view::Time;
 
+mod rewriting;
 mod timers;
+mod web;
 
 const SHOP: Tenant = Tenant::new(7);
 const GAME: Tenant = Tenant::new(8);
@@ -335,7 +337,6 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
         Install::ReadFuel(ReadFuel::MOST),
         Install::Heap(Heap::MOST),
         Install::Writers(Writers::Apps),
-        Install::Destinations(Destinations::default()),
         Install::Grants {
             app: app(),
             grants: Grants::NONE,
@@ -361,6 +362,7 @@ fn a_space_changes_of_its_apps_what_keeps_to_itself() {
         Install::Fuel(Fuel::new(fuel)),
         Install::ReadFuel(ReadFuel::DEFAULT),
         Install::Heap(Heap::DEFAULT),
+        Install::Destinations("example.com".parse().unwrap()),
         Install::Format {
             app: app(),
             with: Digest::component(b"one"),

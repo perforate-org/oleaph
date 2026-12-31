@@ -2,13 +2,13 @@ use std::time::Duration;
 
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
-use oleaph_shard::ShardState;
+use oleaph_shard::{ShardId, ShardState};
 use oleaph_storage::{
     Call, Command, Deadline, OutcallId, Outcalled, Response, Unanswered, Version,
 };
 
 use super::super::super::fixture::{installed, seated, shop};
-use super::{Answers, MOST, Turn, given, requests, statement};
+use super::{Answers, MOST, Question, Turn, given, requests, statement};
 use crate::committee::Endorsement;
 use crate::fixture::{DOMAIN, Tick, committee, key, tick, vouchers};
 use crate::order::Order;
@@ -28,7 +28,7 @@ fn asking() -> (Ledger, OutcallId) {
 
 fn ok(id: OutcallId, body: &str) -> Vec<u8> {
     let response = Response::new(200, Vec::new(), body.as_bytes().to_vec());
-    given(&Outcalled::new(id, Ok(response)))
+    given(&Question::of_shard(id), Ok(response))
 }
 
 fn at(millis: u64) -> Time {
@@ -60,7 +60,7 @@ fn untold(id: OutcallId, why: Unanswered) -> Vec<u8> {
     let (mut ledger, asked) = asking();
     assert_eq!(asked, id);
     for node in [1, 2] {
-        let answer = given(&Outcalled::new(id, Err(why)));
+        let answer = given(&Question::of_shard(id), Err(why));
         assert_eq!(
             answered(&mut ledger, 1, (node, node), &answer),
             Settled::Answered
@@ -148,7 +148,7 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
             .map(|node| {
                 let asked = seated(node, |sitting| on.requests(sitting));
                 asked.first().map(|(about, _, turn)| {
-                    assert_eq!(*about, id);
+                    assert_eq!(*about, Question::of_shard(id));
                     *turn
                 })
             })
@@ -168,10 +168,14 @@ fn as_many_send_at_first_as_need_agree_and_the_rest_when_they_do_not() {
 fn an_answer_too_long_is_given_as_too_large() {
     let id = OutcallId::new(Version::new(2), 0);
     let long = "x".repeat(MOST);
-    let mut short = Vec::new();
+    // It names no key, as it is to an app of the shard's own.
+    let mut short = vec![0; 4];
     let too_large = Outcalled::new(id, Err(Unanswered::TooLarge));
     too_large.encode(&mut short).unwrap();
-    assert_eq!(given(&Outcalled::new(id, Err(Unanswered::TooLarge))), short);
+    assert_eq!(
+        given(&Question::of_shard(id), Err(Unanswered::TooLarge)),
+        short
+    );
     assert_eq!(ok(id, &long), short);
     // The body fills what the rest of the answer leaves.
     let rest = ok(id, "").len();
@@ -187,7 +191,7 @@ fn an_answer_holds_as_many_bytes_as_it_may() {
     assert_eq!(most.len(), MOST);
     let on = (ledger.kv(), Deadline::from_millis(7));
     let taken = Answers::new().take(on, NodeId::new(1), &most);
-    assert_eq!(taken, Ok(()));
+    assert_eq!(taken, Ok(None));
 }
 
 #[test]
@@ -216,9 +220,18 @@ fn some(ledger: &Ledger, id: OutcallId) -> Answers {
     let mut answers = Answers::default();
     for (node, body) in [(1, "b"), (2, "a"), (3, "b")] {
         let on = (ledger.kv(), Deadline::from_millis(7));
-        answers.take(on, NodeId::new(node), &ok(id, body)).unwrap();
+        let taken = answers.take(on, NodeId::new(node), &ok(id, body));
+        assert_eq!(taken, Ok(None));
     }
     answers
+}
+
+#[test]
+fn a_server_is_told_apart_what_two_shards_ask() {
+    let asked = Question::of_shard(OutcallId::new(Version::new(2), 1));
+    assert_eq!(asked.name(ShardId::new(7)), "7-2.1");
+    assert_eq!(asked.name(ShardId::new(8)), "8-2.1");
+    assert_eq!(asked.tenant(), None);
 }
 
 #[test]
@@ -272,7 +285,8 @@ fn the_answers_to_more_requests_come_back_in_order() {
     let mut answers = Answers::new();
     for id in [second, first] {
         let on = (ledger.kv(), Deadline::from_millis(7));
-        answers.take(on, NodeId::new(1), &ok(id, "a")).unwrap();
+        let taken = answers.take(on, NodeId::new(1), &ok(id, "a"));
+        assert_eq!(taken, Ok(None));
     }
     let kept = answers.clone();
     let mut own = Vec::new();

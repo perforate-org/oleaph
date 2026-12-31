@@ -38,36 +38,50 @@ impl Spaces {
         self.grown.join(grown);
     }
 
+    /// The meter of the height at `now`, on `quota`, of the shard whose state is
+    /// `kv`. Why there is none is the inner error.
+    fn metering(
+        &mut self,
+        (kv, now): (&FieldedState, Deadline),
+        quota: Quota,
+    ) -> Result<Result<&mut Meter, Disallowed>, Fault> {
+        let open = match self.meter.take() {
+            Some(open) => open,
+            None => match Undone::apart(Meter::new(kv, second_of(now), quota))? {
+                Ok(meter) => meter,
+                Err(why) => return Ok(Err(why)),
+            },
+        };
+        Ok(Ok(self.meter.insert(open)))
+    }
+
     /// Counts `command`, of `bytes`, against `quota` at `now`, for the space of
     /// the shard whose state is `kv` that it is of. What becomes of one past
     /// the quota is the inner error.
     pub(in crate::replica) fn charge(
         &mut self,
-        (kv, now): (&FieldedState, Deadline),
+        on: (&FieldedState, Deadline),
         (quota, bytes): (Quota, usize),
         command: &Command,
     ) -> Result<Result<(), Disallowed>, Fault> {
-        if self.meter.is_none() {
-            match Undone::apart(Meter::new(kv, second_of(now), quota))? {
-                Ok(meter) => self.meter = Some(meter),
-                Err(why) => return Ok(Err(why)),
-            }
+        match self.metering(on, quota)? {
+            Ok(meter) => Undone::apart(meter.charge(on.0, command, bytes)),
+            Err(why) => Ok(Err(why)),
         }
-        let meter = self.meter.as_mut();
-        Undone::apart(meter.map_or(Ok(()), |meter| meter.charge(kv, command, bytes)))
     }
 
-    /// Counts the `fuel` that apps of `tenant` burned, once they did.
+    /// Counts the `fuel` that apps of `tenant` burned against `quota` at `now`,
+    /// once they did, on the shard whose state is `kv`.
     pub(in crate::replica) fn burn(
         &mut self,
-        kv: &FieldedState,
+        on: (&FieldedState, Deadline),
+        quota: Quota,
         (tenant, fuel): (Tenant, u64),
     ) -> Result<(), Fault> {
-        let Some(meter) = &mut self.meter else {
-            return Ok(());
-        };
-        // A record that does not read is of no space whose app ran.
-        let _unread = Undone::apart(meter.burn(kv, tenant, fuel))?;
+        if let Ok(meter) = self.metering(on, quota)? {
+            // A record that does not read is of no space whose app ran.
+            let _unread = Undone::apart(meter.burn(on.0, tenant, fuel))?;
+        }
         Ok(())
     }
 

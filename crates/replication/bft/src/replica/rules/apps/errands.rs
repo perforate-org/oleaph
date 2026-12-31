@@ -25,7 +25,7 @@ use oleaph_storage::{
     Unanswered, Version,
 };
 
-use super::answers::{self, Answers};
+use super::answers::{self, Answers, Question};
 use super::handlers::{Due, Handlers};
 use super::letters::{is_away, replied};
 use crate::committee::Committee;
@@ -87,7 +87,9 @@ pub(super) fn due(
                 }
                 None => refused(id),
             },
-            Recipient::Web(_) => Errand::Tell(answers.verdict(id, committee, now)?),
+            Recipient::Web(_) => {
+                Errand::Tell(answers.verdict(&Question::of_shard(id), committee, now)?)
+            }
             Recipient::Daemon(mail) => {
                 let why = match given_up(kv, &mail) {
                     // No one was shown it yet.
@@ -139,7 +141,7 @@ pub(super) fn next(
             {
                 None
             } else if awaited.contains(&id) {
-                answers.decided(id, committee)
+                answers.decided(&Question::of_shard(id), committee)
             } else if let Some(mail) = sent.outcall().mail() {
                 Some(given_up(kv, mail).map_or(Deadline::ZERO, Deadline::next))
             } else {
