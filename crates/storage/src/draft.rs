@@ -217,6 +217,12 @@ impl Draft {
         drop(self.writes.insert(key.into(), None));
     }
 
+    /// Has all that it read be as it was since `at` too, if that is earlier
+    /// than its read version: some of it was read elsewhere, as of then.
+    pub fn stand_since(&mut self, at: Version) {
+        self.read_at = self.read_at.min(at);
+    }
+
     /// Writes nothing after all, as if it had only read.
     pub fn forget_writes(&mut self) {
         self.writes.clear();

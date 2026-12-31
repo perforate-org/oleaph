@@ -207,3 +207,15 @@ impl Met<'_> {
         self.sites.iter().map(seeking).collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Identity, SecretText};
+
+    #[test]
+    fn only_a_client_with_a_directory_remembers_what_it_followed() {
+        let dir = std::path::PathBuf::from("client");
+        assert_eq!(Identity::Dir(dir.clone()).dir(), Some(&*dir));
+        assert_eq!(Identity::Text(SecretText::draw().unwrap()).dir(), None);
+    }
+}

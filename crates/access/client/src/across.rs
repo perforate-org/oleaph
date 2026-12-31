@@ -429,6 +429,20 @@ pub struct Across<'shards, S> {
     waits: Waits,
 }
 
+impl<S> Clone for Across<'_, S> {
+    fn clone(&self) -> Self {
+        Self {
+            coordinator: self.coordinator,
+            home: self.home,
+            mixes: self.mixes.clone(),
+            parts: self.parts.clone(),
+            by: self.by.clone(),
+            logged: self.logged.clone(),
+            waits: self.waits,
+        }
+    }
+}
+
 /// What a transaction waits for before it reads a shard: for the shard to
 /// be told of transactions this client committed before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,7 +465,7 @@ impl Waits {
 /// The app, at the version that it ran, whose call ran ahead in a
 /// transaction: each shard checks the parts against the app's area and
 /// grants, and the version it has installed.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Author {
     app: AppName,
     release: Release,
@@ -471,7 +485,7 @@ impl Author {
 /// One shard's part: the shard as its leader held it when the transaction
 /// first touched it, its space's assurance, and what the transaction
 /// read and writes there.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Part {
     shard: Shard,
     assurance: Assurance,
@@ -1094,10 +1108,21 @@ impl<S: Shards> Across<'_, S> {
         if let (Some(only), None) = (parts.next(), parts.next()) {
             return Ok(Transacted::Committed(only.draft.read_at()));
         }
+        self.forget_writes();
+        self.try_commit().await
+    }
+
+    /// Has it write no key, whatever it was told to write so far.
+    pub fn forget_writes(&mut self) {
         for part in self.parts.values_mut() {
             part.draft.forget_writes();
         }
-        self.try_commit().await
+    }
+
+    /// Whether it read or changes anything so far.
+    #[must_use]
+    pub(crate) fn is_begun(&self) -> bool {
+        !self.parts.is_empty()
     }
 
     /// Whether it writes any key so far.
@@ -1215,15 +1240,17 @@ impl<S: Shards> Across<'_, S> {
         coordinator.carry_out(plan, prepares, changed).await
     }
 
-    /// Starts the part of `shard`, which was read at `read_at`, unless the
-    /// transaction touched it before.
+    /// Starts the part of `shard`, which was read at `read_at`. If the
+    /// transaction touched it before, all that it read there must have stood
+    /// since the earlier of the two.
     pub(crate) fn start(&mut self, shard: Shard, read_at: Version) -> Result<(), Error> {
         let space = shard.space();
         let assurance = self.coordinator.shards.assurance(space);
         let assurance = assurance.ok_or(Error::Unmapped(space))?;
         self.admits(space, assurance)?;
         let part = self.parts.entry(shard.id());
-        let _started = part.or_insert_with(|| Part::new(shard, assurance, read_at));
+        let part = part.or_insert_with(|| Part::new(shard, assurance, read_at));
+        part.draft.stand_since(read_at);
         Ok(())
     }
 

@@ -230,6 +230,10 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         self.known.lock().everyone().into_keys().collect()
     }
 
+    fn inside(&self) -> Option<NodeId> {
+        self.beside
+    }
+
     async fn alone(&self, shard: ShardId, query: &Call) -> Option<Reply> {
         let query = Request::Shard(shard, query.clone());
         let reply = self.ask_one(self.beside?, query).await;

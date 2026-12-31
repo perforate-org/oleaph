@@ -1,13 +1,24 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { Batch, type Cluster, connect, defineMap, type Space, t, type Transaction } from "../ts/index.ts";
+import {
+  Batch,
+  type Cluster,
+  connect,
+  defineMap,
+  type NodeId,
+  OleaphError,
+  type Space,
+  t,
+  type Transaction,
+} from "../ts/index.ts";
 import { Node } from "./node.ts";
 
 // The first and the last of these lie on two shards of `default`.
 const accounts = defineMap("accounts", t.text, t.i64);
 const bookings = defineMap("bookings", t.tuple(t.text, t.text), t.bool);
 const vaults = defineMap("vaults", t.text, t.i64);
+const orders = defineMap("orders", t.nodeId, t.text);
 
 let node: Node;
 let cluster: Cluster;
@@ -116,6 +127,68 @@ for (const kind of ["plain", "ledger"] as const) {
       return held;
     });
     assert.deepEqual([runs, seen, await db().get(vaults, "frank")], [2, 5n, 5n]);
+  });
+
+  test(`${kind}: its graph and its keys change as one`, async () => {
+    const order = async (tx: Transaction, by: string) => {
+      tx.put(accounts, "ivan", 1n);
+      const id = await tx.graph.addNode({ labels: ["Order"], properties: { of: by } });
+      tx.put(orders, id, "tea");
+      const found = "MATCH (o:Order {of: $by}) RETURN ELEMENT_ID(o) AS id";
+      assert.deepEqual((await tx.gql(found, { by })).rows, [{ id: BigInt(id) }]);
+      assert.equal(await tx.get(orders, id), "tea");
+      assert.equal(await db().graph.getNode(id), undefined, "not yet");
+      return id;
+    };
+    const id = await db().transact((tx) => order(tx, "ivan"));
+    assert.deepEqual((await db().graph.getNode(id))?.properties, { of: "ivan" });
+    assert.equal(await db().get(orders, id), "tea");
+
+    let gone: NodeId | undefined;
+    const failed = db().transact(async (tx) => {
+      gone = await order(tx, "judy");
+      throw new RangeError("no tea");
+    });
+    await assert.rejects(failed, RangeError);
+    assert.ok(gone !== undefined);
+    assert.equal(await db().graph.getNode(gone), undefined);
+    assert.equal(await db().get(orders, gone), undefined);
+  });
+
+  test(`${kind}: a query that fails changes nothing, and others go on`, async () => {
+    await db().transact(async (tx) => {
+      const id = await tx.graph.addNode({ labels: ["Kept"] });
+      await assert.rejects(tx.gql("MATCH (k:Kept) SET k.n = 1 / 0"), OleaphError);
+      await assert.rejects(tx.graph.addLabels(id, ["Kept", ""]), OleaphError);
+      assert.equal((await tx.sql("SELECT COUNT(*) AS n FROM kept")).rows[0]?.["n"], 1n);
+      await tx.graph.setProperties(id, { n: 2 });
+    });
+    assert.deepEqual((await db().gql("MATCH (k:Kept) RETURN k.n AS n")).rows, [{ n: 2n }]);
+  });
+
+  test(`${kind}: what it read of the graph is what it writes keys by`, async () => {
+    const seat = () =>
+      db().transact(async (tx) => {
+        const { rows } = await tx.gql("MATCH (s:Seat) RETURN COUNT(*) AS n");
+        const taken = rows[0]?.["n"] as bigint;
+        tx.put(accounts, "seats", taken + 1n);
+        if (taken % 2n === 0n) await tx.get(vaults, "seats");
+        await tx.graph.addNode({ labels: ["Seat"] });
+        return taken;
+      });
+    const taken = await Promise.all(Array.from({ length: 4 }, seat));
+    assert.deepEqual(taken.sort(), [0n, 1n, 2n, 3n]);
+    assert.equal(await db().get(accounts, "seats"), 4n);
+
+    let runs = 0;
+    const seen = await db().transact(async (tx) => {
+      runs += 1;
+      const { rows } = await tx.gql("MATCH (s:Seat) RETURN COUNT(*) AS n");
+      if (runs === 1) await db().graph.addNode({ labels: ["Seat"] });
+      await tx.get(accounts, "seats");
+      return rows[0]?.["n"];
+    });
+    assert.deepEqual([runs, seen], [2, 5n]);
   });
 }
 

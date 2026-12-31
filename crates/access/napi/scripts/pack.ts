@@ -48,7 +48,7 @@ try {
 
   library(DATA, "src", version, { dependencies: manifest(DATA)["dependencies"] });
   const packed = library(CLIENT, "ts", version, {
-    dependencies: { "@oleaph/data": version },
+    dependencies: { ...(client["dependencies"] as object), "@oleaph/data": version },
     optionalDependencies: Object.fromEntries(platforms.map((name) => [name, version])),
   });
   for (const file of ["binding.cjs", "binding.d.cts"]) cpSync(join(NATIVE, file), join(packed, "native", file));

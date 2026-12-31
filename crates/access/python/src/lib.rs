@@ -20,8 +20,11 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(bridge::connect, module)?)?;
     module.add_function(wrap_pyfunction!(bridge::public_key, module)?)?;
     module.add_function(wrap_pyfunction!(bridge::new_key, module)?)?;
+    module.add_function(wrap_pyfunction!(bridge::principal_of, module)?)?;
+    module.add_function(wrap_pyfunction!(bridge::shape, module)?)?;
     module.add_class::<bridge::Cluster>()?;
     module.add_class::<bridge::Space>()?;
+    module.add_class::<bridge::Graph>()?;
     module.add_class::<bridge::Snapshot>()?;
     module.add_class::<bridge::Transaction>()?;
     module.add_class::<bridge::Look>()
