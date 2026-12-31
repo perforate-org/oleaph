@@ -542,7 +542,7 @@ impl<M: Keys> KvStateOn<M> {
             }
             Command::Collect(step) => return Ok(self.collect(version, step, noted)),
             Command::Script(script) => return self.run(version, &script, noted),
-            Command::Call(call) => return self.call(version, (&call, tried), graph, noted),
+            Command::Call(call) => return self.call(version, (call, tried), graph, noted),
             Command::Outcalled(outcalled) => return self.answer(version, &outcalled, graph, noted),
             Command::Mailed(mailed) => {
                 return match self.mailed(mailed) {

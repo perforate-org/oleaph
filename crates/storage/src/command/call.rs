@@ -15,7 +15,6 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -64,6 +63,9 @@ pub struct Call {
     /// What a call of an app declares besides its keys in the app's
     /// area, if anything: boxed, as few calls do.
     beyond: Option<Box<Beyond>>,
+    /// The number of the request it is made for, if whoever made it gave it
+    /// one.
+    request: Option<RequestId>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
     callee: Callee,
@@ -88,9 +90,6 @@ struct Beyond {
     cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
-    /// The number of the request it is made for, if whoever made it gave it
-    /// one.
-    request: Option<RequestId>,
     /// Whom it is of, where the version it runs depends on that, if anyone
     /// said.
     person: Option<Person>,
@@ -125,6 +124,7 @@ impl Call {
             target,
             keys,
             beyond: None,
+            request: None,
             args,
             body: None,
             callee: Callee::Script,
@@ -371,7 +371,7 @@ impl Call {
     /// the call of an app for people to read names it.
     #[must_use]
     pub fn numbered(mut self, request: RequestId) -> Self {
-        self.beyond.get_or_insert_default().request = Some(request);
+        self.request = Some(request);
         self
     }
 
@@ -396,9 +396,9 @@ impl Call {
 
     /// The call as it applies at `version`, at the moment `now`,
     /// [told apart](Call::told_apart) by them.
-    pub(crate) fn placed(&self, version: Version, now: Deadline) -> Cow<'_, Self> {
+    pub(crate) fn placed(self, version: Version, now: Deadline) -> Self {
         if !self.is_like_another() {
-            return Cow::Borrowed(self);
+            return self;
         }
         let hash = if self.app_name().is_some() {
             // People read the number of an app's call, among those of all shards.
@@ -409,7 +409,7 @@ impl Call {
         } else {
             u128::from(version.get()).to_le_bytes()
         };
-        Cow::Owned(self.clone().told_apart(hash))
+        self.told_apart(hash)
     }
 
     /// The call of an app, of `person`, if anyone: it runs the version of the
@@ -457,7 +457,7 @@ impl Call {
         let delivered = self
             .delivery()
             .map(|delivery| RequestId::from(delivery.id()));
-        delivered.or_else(|| self.beyond.as_ref().and_then(|beyond| beyond.request))
+        delivered.or(self.request)
     }
 
     /// The number of the request it is made for as it runs at `now`, made of
@@ -1090,7 +1090,7 @@ impl Call {
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
         }
-        put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
+        put_request(self.request, out);
         match &self.body {
             None => out.push(WITHOUT_BODY),
             Some(body) => {
@@ -1149,7 +1149,6 @@ impl Call {
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
-                request: None,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
                 from: None,
@@ -1157,10 +1156,7 @@ impl Call {
         } else {
             Beyond::default()
         };
-        let beyond = Beyond {
-            request: read_request(reader)?,
-            ..beyond
-        };
+        let request = read_request(reader)?;
         let beyond = (beyond != Beyond::default()).then(|| Box::new(beyond));
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
@@ -1194,6 +1190,7 @@ impl Call {
         }
         let mut call = Self {
             beyond,
+            request,
             body,
             callee,
             access,

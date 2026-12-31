@@ -258,7 +258,7 @@ fn a_call_that_nothing_tells_apart_waits_for_its_turn_to_do_so() {
         [false, true]
     );
 
-    let placed = |call: &Call, version| call.placed(Version::new(version), NOW).into_owned();
+    let placed = |call: &Call, version| call.clone().placed(Version::new(version), NOW);
     assert_eq!(placed(&alike, 2), placed(&alike, 2), "on every replica");
     assert_eq!(placed(&by_digest, 2), placed(&by_digest, 2));
     assert_ne!(placed(&alike, 2), placed(&alike, 3));
