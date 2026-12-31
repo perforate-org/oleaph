@@ -117,8 +117,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   for all the apps of such a space together, and at most 64 KiB a second. When the space moves, what
   its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs`
   shows that too.
-- [`oleaph forward`](apps.md#send-the-logs-elsewhere) sends the logs of such a space on too. What was
-  logged before the space moved and not sent by then is missing.
+- [`oleaph forward`](apps.md#send-the-logs-elsewhere) sends the logs of such a space on too. It
+  goes on when the space moves, and sends what was logged before that and not sent by then.
 - [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
   members rewrite the data of an app that changed its format bit by bit, and each step costs what a
   call does. A step waits like a timer. A space that moves meanwhile goes on where it was.
@@ -161,8 +161,8 @@ busy space does not hold up the others.
 | --- | --- | --- |
 | Units a second for each space | 100 | 1st number |
 | Units a second that all share | 1,000 | 2nd number |
-| Size of a space | 32 MiB | 3rd, such as `64MiB` |
-| Size of all together | 128 MiB | 4th, such as `1GiB` |
+| Size of a space | 256 MiB | 3rd, such as `64MiB` |
+| Size of all together | 1 GiB | 4th, such as `2GiB` |
 
 The line is `shared <directory> <each> <all> <size of each> <size of all>`, the same for all
 members. A full space can still read and delete.
