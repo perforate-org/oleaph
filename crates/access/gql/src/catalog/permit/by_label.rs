@@ -267,6 +267,9 @@ pub(super) struct ByLabel<L> {
     all: Option<Readable>,
     /// What is seen for each label for which something is.
     labels: BTreeMap<L, Shown>,
+    /// The labels for which nothing is, all or not: what carried them is gone,
+    /// or about to go.
+    gone: BTreeSet<L>,
 }
 
 /// How a permit counts among others of one kind.
@@ -424,11 +427,23 @@ impl<L: Ord + Copy> ByLabel<L> {
         Self {
             all: is_all.then_some(whole),
             labels,
+            gone: BTreeSet::new(),
         }
     }
 
+    /// The same, where nothing counts for any of `gone`.
+    pub(super) fn without(self, gone: impl IntoIterator<Item = L>) -> Self {
+        let gone = gone.into_iter().collect();
+        Self { gone, ..self }
+    }
+
     /// Whether all of them count, whatever their labels.
-    pub(super) const fn has_all(&self) -> bool {
+    pub(super) fn has_all(&self) -> bool {
+        self.is_open() && self.gone.is_empty()
+    }
+
+    /// Whether all of them count but for those of which the labels are gone.
+    pub(super) const fn is_open(&self) -> bool {
         self.all.is_some()
     }
 
@@ -454,14 +469,15 @@ impl<L: Ord + Copy> ByLabel<L> {
 
     /// Whether something that carries `label` may be seen for that.
     pub(super) fn may_see(&self, label: L) -> bool {
-        self.all.is_some() || self.labels.contains_key(&label)
+        !self.gone.contains(&label) && (self.is_open() || self.labels.contains_key(&label))
     }
 
     /// Whether what carries `label` is seen for that where the rules `held`
     /// hold.
     pub(super) fn sees(&self, label: L, held: &BTreeSet<RuleId>) -> bool {
         let shown = self.labels.get(&label);
-        self.all.is_some() || shown.is_some_and(|shown| shown.is_seen(held))
+        !self.gone.contains(&label)
+            && (self.is_open() || shown.is_some_and(|shown| shown.is_seen(held)))
     }
 
     /// Whether `property` may be read of what is seen for `labels`, where the
@@ -535,7 +551,7 @@ impl<L: Ord + Copy> ByLabel<L> {
         self.all_read(property) || labels.any(|shown| shown.may_read(property))
     }
 
-    /// Appends it, each label by its `number`.
+    /// Appends it, each label by its `number`, those that are gone last.
     pub(super) fn encode(&self, out: &mut Vec<u8>, number: impl Fn(L) -> u16) -> io::Result<()> {
         match &self.all {
             None => out.push(NONE),
@@ -546,6 +562,12 @@ impl<L: Ord + Copy> ByLabel<L> {
             out.extend_from_slice(&number(*label).to_le_bytes());
             shown.encode(out)?;
         }
+        put_count(out, self.gone.len())?;
+        out.extend(
+            self.gone
+                .iter()
+                .flat_map(|label| number(*label).to_le_bytes()),
+        );
         Ok(())
     }
 
@@ -561,9 +583,12 @@ impl<L: Ord + Copy> ByLabel<L> {
         };
         let labels =
             (0..reader.read::<u32>()?).map(|_| Ok((label(reader.read()?), Shown::decode(reader)?)));
+        let labels = labels.collect::<Result<_, DecodeError>>()?;
+        let gone = (0..reader.read::<u32>()?).map(|_| Ok(label(reader.read()?)));
         Ok(Self {
             all,
-            labels: labels.collect::<Result<_, DecodeError>>()?,
+            labels,
+            gone: gone.collect::<Result<_, DecodeError>>()?,
         })
     }
 }
@@ -595,10 +620,11 @@ pub(super) mod tests {
     }
 
     pub(in crate::catalog::permit) fn by_label<L: Ord + std::fmt::Debug>(
-        label: impl Fn(u16) -> L + 'static,
+        label: impl Fn(u16) -> L + Clone + 'static,
     ) -> impl Strategy<Value = ByLabel<L>> {
+        let gone = btree_set(any::<u16>().prop_map(label.clone()), 0..3);
         let labels = btree_map(any::<u16>().prop_map(label), shown(), 0..4);
         let all = prop::option::of(readables());
-        (all, labels).prop_map(|(all, labels)| ByLabel { all, labels })
+        (all, labels, gone).prop_map(|(all, labels, gone)| ByLabel { all, labels, gone })
     }
 }
