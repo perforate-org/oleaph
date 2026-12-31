@@ -13,8 +13,8 @@
 /// table is settled once all of it was looked at and made to keep to it.
 ///
 /// Dropping one is the same the other way round: nothing gets the label from
-/// the mark on, and the table goes if one look finds nothing that has it, or
-/// else stays.
+/// the mark on, and the table goes if one look finds nothing that has it. It
+/// stays otherwise, and goes `once` with its rows.
 ///
 /// Unlike an index, a table that is gone may come again, and whoever began
 /// the first may still be at it. What they saw is of that one alone, so each
@@ -323,7 +323,7 @@ module tables {
   }
 
   /// `c` commits a transaction that makes the label a table, or has the table
-  /// go: whoever changes something by an older catalog is refused from here on,
+  /// go and all of its rows: whoever changes something by an older catalog is refused from here on,
   /// unless no older one has the name of the label.
   action once(c: str, said: int): bool = {
     val coming = catalog + 1
@@ -335,18 +335,15 @@ module tables {
           said == Settled,
           Vertices.forall(v => is.get(v) != Broken),
         },
-        and {
-          phase == Settled,
-          said == Absent,
-          Vertices.forall(v => is.get(v) == Other),
-        },
+        phase == Settled and said == Absent,
       },
       catalogs' = catalogs.append(said),
       known' = known.set(c, coming),
       marks' = if (phase == Nameless) marks
         else Partitions.mapBy(p => if (open.contains(p)) coming else marks.get(p)),
       open' = open,
-      is' = is.keys().mapBy(v => if (is.get(v) == Loose) Kept else is.get(v)),
+      is' = is.keys().mapBy(v => if (said == Absent) Other
+        else if (is.get(v) == Loose) Kept else is.get(v)),
       gotBy' = gotBy,
       // Something keeps to it from now on only if it is a table, with a column.
       lies' = lies.keys().mapBy(v => if (is.get(v) == Loose) Set(Column) else lies.get(v)),
@@ -412,18 +409,17 @@ module tables {
   val eachKeepsToIt = Set(Settled, Leaving).contains(phase) implies
     Vertices.forall(v => Set(Other, Kept).contains(is.get(v)))
 
-  //= docs/tables.md#what-a-table-checks
-  //# `DROP TABLE` needs an empty table.
-  /// A table that is about to go has no rows.
-  val noneIsLeft = Clients.forall(c =>
-    (phase == Leaving and isAt(c) and isAll(tasks.get(c).found, tasks.get(c).seen)) implies
-      Vertices.forall(v => is.get(v) == Other))
-
   /// The number of the label by `version`: one that goes with its table is
   /// never given again.
   def number(version: int): int =
     catalogs.indices().filter(n => n > 0 and n <= version
       and catalogs[n] == Absent and Set(Settled, Leaving).contains(catalogs[n - 1])).size()
+
+  //= docs/tables.md#what-a-table-checks
+  //# `DROP TABLE` removes the rows with the table, in one transaction.
+  /// Whatever has the label got it after the last table of it went.
+  val noneIsLeft = Vertices.forall(v =>
+    is.get(v) != Other implies number(gotBy.get(v)) == number(catalog))
 
   /// Whoever looks for rows by another number than they go by, and so finds
   /// none, learns from the mark of the partition that the catalog is old.
@@ -459,7 +455,7 @@ module tables {
   /// A table that has rows is settled.
   val isSettled = not(phase == Settled and Vertices.exists(v => is.get(v) == Kept))
   /// A table is gone.
-  val isGone = not(phase == Absent and catalogs.select(said => said == Leaving) != [])
+  val isGone = not(number(catalog) > 0)
 }
 
 module many {
@@ -625,8 +621,10 @@ module many {
     .expect(safety and number(catalog) == 1)
     .then(write("A", "v", Kept))
     .fail()
-  run aTableWithRowsDoesNotGoAtOnceTest = settled(Some)
+  run aTableGoesAtOnceWithItsRowsTest = settled(Some)
     .then(once("A", Absent))
+    .expect(safety and not(isGone) and Vertices.forall(v => is.get(v) == Other))
+    .then(write("B", "v", Kept))
     .fail()
   /// Whoever declares it step by step begins anew once another did it at once.
   run whatWasBegunIsNothingAfterwardsTest = begun(None)

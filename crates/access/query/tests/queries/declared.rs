@@ -265,24 +265,34 @@ fn a_table_gets_and_loses_columns() {
 }
 
 #[test]
-fn a_table_goes_once_nothing_is_in_it() {
+fn a_table_goes_with_its_rows() {
     over(304, async |cluster| {
         let asked = Asked(cluster);
         asked.does(PERSON).await;
         asked
-            .does("INSERT INTO person (no, name) VALUES (1, 'Ann')")
+            .does("CREATE EDGE TABLE knows (FROM person TO person)")
             .await;
         asked
-            .sql_fails("DROP TABLE person", "person is not empty")
+            .does("INSERT INTO person (no, name) VALUES (1, 'Ann'), (2, 'Bob')")
             .await;
         asked
-            .gql_fails("INSERT (:person {no: 1, name: 'Bob'})", "only one may")
+            .does("INSERT INTO knows (src, dst) VALUES (1, 2)")
             .await;
         asked
-            .does("INSERT INTO person (no, name) VALUES (2, 'Bob')")
+            .sql_fails(
+                "DROP TABLE person",
+                "the edges of the table knows go between",
+            )
             .await;
-        asked.does("DELETE FROM person").await;
+        assert_eq!(asked.sql("SELECT no FROM person").await.len(), 2);
+
+        asked.does("DROP TABLE knows").await;
+        let edges = "MATCH (:person)-[k]->(:person) RETURN k.since";
+        assert!(asked.gql(edges).await.is_empty());
+        assert_eq!(asked.sql("SELECT no FROM person").await.len(), 2);
         asked.does("DROP TABLE person").await;
+        let left = "MATCH (p) RETURN p.name";
+        assert!(asked.gql(left).await.is_empty());
         asked
             .sql_fails("DROP TABLE person", "no table called person")
             .await;
@@ -290,6 +300,35 @@ fn a_table_goes_once_nothing_is_in_it() {
         asked
             .writes("INSERT (:person {no: 1}), (:person {no: 1})")
             .await;
+    });
+}
+
+#[test]
+fn what_needs_a_table_goes_with_it_or_holds_it() {
+    over(796, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(PERSON).await;
+        asked
+            .does("CREATE EDGE TABLE knows (FROM person TO person)")
+            .await;
+        asked
+            .does("CREATE TABLE pet (id INT PRIMARY KEY, owner INT REFERENCES person (no))")
+            .await;
+        asked
+            .does("INSERT INTO person (no, name) VALUES (1, 'Ann'), (2, 'Bob')")
+            .await;
+        asked
+            .does("INSERT INTO knows (src, dst) VALUES (1, 2)")
+            .await;
+        asked.does("INSERT INTO pet VALUES (7, 1)").await;
+        asked.does("DROP TABLE person CASCADE").await;
+        let edges = "MATCH ()-[k]->() RETURN k.since";
+        assert!(asked.gql(edges).await.is_empty());
+        assert_eq!(asked.sql("SELECT id, owner FROM pet").await.len(), 1);
+        asked
+            .sql_fails("DROP TABLE knows", "no table called knows")
+            .await;
+        asked.does("INSERT INTO pet VALUES (8, 5)").await;
     });
 }
 

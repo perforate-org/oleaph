@@ -102,19 +102,21 @@ fn rows_of_new_keys_are_apart_from_those_that_are_there() {
 }
 
 #[test]
-fn a_table_goes_with_its_last_row() {
+fn a_table_goes_with_its_rows() {
     for table in ["team", "knows"] {
         let drops = format!("DROP TABLE {table}");
-        let empties = format!("DELETE FROM {table}");
         // Whether they were there before makes no difference.
         let mut asked = there();
-        asked.not_together(&[&drops], "is not empty");
-        asked.together(&[&empties, &drops]);
+        asked.together(&[&drops]);
         let mut new = Asked::default();
         let made = [TEAM, PERSON, KNOWS, TEAMS, PEOPLE, SINCE];
-        new.not_together(&[&made[..], &[&drops]].concat(), "is not empty");
-        new.together(&[&made[..], &[&empties, &drops]].concat());
-        new.sql_fails(&drops, "no table called");
+        new.together(&[&made[..], &[&drops]].concat());
+        for mut asked in [asked, new] {
+            asked.sql_fails(&drops, "no table called");
+            let left = asked.gql(&format!("MATCH (n:{table}) RETURN n._id"));
+            assert_eq!(left.len(), 0);
+            assert_eq!(asked.sql("SELECT id FROM person").len(), 3);
+        }
     }
 }
 

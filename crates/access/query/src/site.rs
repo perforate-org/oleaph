@@ -13,7 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use oleaph_gql::{Alteration, Carriers, Catalog, IndexId, Recounting, Renaming, Rows, Sequence};
+use oleaph_gql::{
+    Alteration, Carriers, Catalog, Dependents, IndexId, Recounting, Renaming, Rows, Sequence,
+};
 
 pub(crate) use self::live::Live;
 pub(crate) use self::within::{Own, Within};
@@ -36,8 +38,9 @@ pub(crate) enum Pass {
 /// What a transaction does to all rows of tables at once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Whole {
-    /// Has none be left of all these.
-    Emptied(BTreeSet<Rows>),
+    /// Has none be left of all these, and as this says, of the edges beside them
+    /// that are of no table.
+    Emptied(BTreeSet<Rows>, Dependents),
     /// Has something be called otherwise, and what rows have lie where that says.
     Renamed(Renaming),
     /// Has a sequence count otherwise, from where it came to on.
@@ -84,8 +87,15 @@ pub(crate) trait Site: Send {
         pass: Pass,
     ) -> impl Future<Output = Result<Greatest, Unanswered>> + Send;
 
-    /// Whether anything has the label of `rows`.
-    fn is_occupied(&mut self, rows: Rows) -> impl Future<Output = Result<bool, Unanswered>> + Send;
+    /// Has nothing be left that has the label of `rows`, which nothing gets any
+    /// more. It fails with [`Undeclared::Occupied`](oleaph_gql::Undeclared) where
+    /// something has it and others would see a part of that go.
+    /// `beside` says whether edges of no table go with what they are at.
+    fn vacate(
+        &mut self,
+        rows: Rows,
+        beside: Dependents,
+    ) -> impl Future<Output = Result<(), Unanswered>> + Send;
 
     /// Does `work`, of which nobody may see a part.
     fn whole(&mut self, work: Whole) -> impl Future<Output = Result<(), Unanswered>> + Send;

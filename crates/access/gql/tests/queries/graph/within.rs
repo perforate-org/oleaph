@@ -6,9 +6,9 @@ use std::collections::BTreeMap;
 
 use leaph_sql::Session;
 use oleaph_gql::{
-    Answer, Answered, Carriers, Catalog, Definition, Draft, Edit, Finds, IndexChange, IndexExtent,
-    Key, Name, Named, Parsed, Path, Phase, Piece, Refused, Rows, TableChange, Text, Timing,
-    Undeclared, Unfit, Whereabouts, Written,
+    Answer, Answered, Carriers, Catalog, Definition, Dependents, Draft, Edit, Finds, IndexChange,
+    IndexExtent, Key, Name, Named, Parsed, Path, Phase, Piece, Refused, Rows, TableChange, Text,
+    Timing, Unfit, Whereabouts, Written,
 };
 
 use super::defined::{numbered, occasion, since};
@@ -117,7 +117,7 @@ impl Within<'_> {
                 self.catalog = self.catalog.unbind(rows, &name)?;
                 Ok(())
             }
-            TableChange::Drop(rows, _, _) => self.drop(rows),
+            TableChange::Drop(rows, dependents, _) => self.drop(rows, dependents),
             TableChange::Index(IndexChange::Make {
                 name,
                 of,
@@ -171,12 +171,12 @@ impl Within<'_> {
         }
     }
 
-    fn drop(&mut self, rows: Rows) -> Result<(), Failed> {
+    fn drop(&mut self, rows: Rows, dependents: Dependents) -> Result<(), Failed> {
         self.catalog = self.catalog.leave(rows)?;
         let extent = self.extent(rows);
-        if now(self.draft().is_any(rows, extent))? {
-            return Err(Undeclared::Occupied(self.catalog.called(rows)).into());
-        }
+        let mut draft = self.draft();
+        now(draft.empty(&BTreeMap::from([(rows, extent)]), dependents))?;
+        self.written = draft.into_written();
         self.catalog = self.catalog.undeclare(rows, since(&self.catalog, rows))?;
         Ok(())
     }
