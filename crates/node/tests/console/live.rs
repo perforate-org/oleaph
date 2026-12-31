@@ -81,8 +81,8 @@ fn what_a_client_follows_is_sent_again_whenever_it_is_another() {
         json!({"follow": "count", "path": "/default/site/count"}),
         json!({"follow": "notes", "method": "POST", "path": "/default/_gql", "body": COUNT}),
     ];
-    let hear = |socket: &mut TcpStream| {
-        let mut reader = socket.try_clone().unwrap();
+    let hear = |from: &mut TcpStream| {
+        let mut reader = from.try_clone().unwrap();
         bodies(|| serde_json::from_str(&heard(&mut reader)).unwrap())
     };
     let notes = |count: u32| json!(format!(r#"{{"columns":["n"],"rows":[[{count}]]}}"#));
@@ -91,7 +91,7 @@ fn what_a_client_follows_is_sent_again_whenever_it_is_another() {
     say(&mut socket, &followed[1]);
     assert_eq!(hear(&mut socket), [notes(1)]);
 
-    let _added = http(&addr, "POST", "/default/site/count", "");
+    drop(http(&addr, "POST", "/default/site/count", ""));
     assert_eq!(
         hear(&mut socket),
         [json!("1")],
@@ -106,7 +106,7 @@ fn what_a_client_follows_is_sent_again_whenever_it_is_another() {
     assert_eq!(hear(&mut socket), [notes(0)]);
 
     say(&mut socket, &json!({"leave": "count"}));
-    let _added = http(&addr, "POST", "/default/site/count", "");
+    drop(http(&addr, "POST", "/default/site/count", ""));
     say(
         &mut socket,
         &json!({"follow": "bad", "method": "POST", "path": "/default/site/count"}),
@@ -157,5 +157,23 @@ fn the_same_comes_as_server_sent_events() {
     assert_eq!(bodies(&mut next), [notes(2)]);
     let bad = http(&addr, "GET", "/_live?site=a", "");
     assert!(bad.starts_with("HTTP/1.1 400 "), "{bad}");
+    drop(console.quit());
+}
+
+#[test]
+fn a_client_is_told_every_few_seconds_that_its_answers_stand() {
+    let dir = tempfile::tempdir().unwrap();
+    let (console, addr) = served(dir.path());
+    let mut socket = websocket_with(&addr, "/_live", "");
+    say(
+        &mut socket,
+        &json!({"follow": "n", "method": "POST", "path": "/default/_gql", "body": COUNT}),
+    );
+    let mut next = || -> Value { serde_json::from_str(&heard(&mut socket)).unwrap() };
+    assert_eq!(told(&mut next).len(), 1);
+    for _ in 0..3 {
+        let still = next();
+        assert!(still.get("moment").is_some(), "{still}");
+    }
     drop(console.quit());
 }

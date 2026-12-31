@@ -876,13 +876,13 @@ fn a_machine_tells_of_a_vertex_that_changes() {
     assert!(machine.apply(Index::new(3), &add()).is_ok());
     let watches = machine.watches();
     let reign = watches.hold(NODE, Deadline::ZERO);
-    for (number, vgp) in [(1, 3), (2, 4)] {
+    for (number, at) in [(1, 3), (2, 4)] {
         let recorder = Recorder::default();
-        recorder.spots(Roster::new(None, Vgp::new(vgp)..=Vgp::new(vgp), 9).spots());
+        recorder.spots(Roster::new(None, Vgp::new(at)..=Vgp::new(at), 9).spots());
         machine.read(|state| {
-            let at = state.kv().version();
+            let read = state.kv().version();
             let watch = (Number::new(number), recorder.recorded().reads);
-            let placed = watches.place((NODE, reign), watch, &Seen::new(at, at, |_| false));
+            let placed = watches.place((NODE, reign), watch, &Seen::new(read, read, |_| false));
             assert_eq!(placed, Placed::Watching);
         });
     }
@@ -894,17 +894,21 @@ fn a_machine_tells_of_a_vertex_that_changes() {
 fn a_machine_watches_nothing_any_more_once_its_apps_or_its_state_change() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 3);
-    let reign = watch(&machine, &[1]);
-    assert_eq!(told(&machine, reign), Some(vec![]));
+    let installed = watch(&machine, &[1]);
+    assert_eq!(told(&machine, installed), Some(vec![]));
     assert!(machine.apply(Index::new(6), &order(install())).is_ok());
-    assert_eq!(told(&machine, reign), None, "an app was installed");
-    let reign = watch(&machine, &[1]);
+    assert_eq!(told(&machine, installed), None, "an app was installed");
+    let halved = watch(&machine, &[1]);
     let split = split(5).encode().unwrap();
     assert!(machine.apply(Index::new(7), &split).is_ok());
-    assert_eq!(told(&machine, reign), None, "half of it is another shard's");
+    assert_eq!(
+        told(&machine, halved),
+        None,
+        "half of it is another shard's"
+    );
     let another = Replica::new(Keys::InMemory);
     let mut other = filled(&another, 4);
-    let reign = watch(&other, &[1]);
+    let taken = watch(&other, &[1]);
     send(&mut machine, &mut other);
-    assert_eq!(told(&other, reign), None, "it took another's state");
+    assert_eq!(told(&other, taken), None, "it took another's state");
 }

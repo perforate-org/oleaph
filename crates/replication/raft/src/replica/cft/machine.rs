@@ -23,7 +23,7 @@ use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
 };
-use oleaph_watches::Watches;
+use oleaph_watches::{Noting, Watches};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -544,9 +544,23 @@ impl Inner {
     fn command(&mut self, index: Index, moment: Deadline, command: Command) -> Result<Applied> {
         let (version, before) = (Version::new(index.get()), self.state.kv().version());
         let moment = self.held.pledge.applies_at(moment);
-        let is_install = matches!(command, Command::Install(_));
         let watches = Arc::clone(&self.watches);
-        let mut noting = watches.noting(version);
+        self.noted(
+            (version, moment),
+            command,
+            (watches.noting(version), before),
+        )
+    }
+
+    /// Applies `command` as `version` at `moment`, after `before`: `noting`
+    /// notes what it changes, if any of it is watched.
+    fn noted(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        command: Command,
+        (mut noting, before): (Option<Noting<'_>>, Version),
+    ) -> Result<Applied> {
+        let is_install = matches!(command, Command::Install(_));
         let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
         let applied = self
             .state
@@ -558,19 +572,10 @@ impl Inner {
                 }
             })
             .map_err(Error::Medium)?;
-        let Some(mut noting) = noting else {
-            return Ok(applied);
-        };
-        match self.state.touched(before) {
-            Some(touched) if !is_install => {
-                touched.for_each(|spots| noting.spots(&spots));
-                noting.done(self.state.kv().made_at());
-            }
-            // What an app answers changes with the app, and no key tells.
-            Some(_) | None => {
-                drop(noting);
-                watches.lose();
-            }
+        if let Some(noting) = noting {
+            // What an app answers changes with the app, and nothing noted tells.
+            let touched = self.state.touched(before).filter(|_| !is_install);
+            noting.settle(touched, self.state.kv().made_at());
         }
         Ok(applied)
     }

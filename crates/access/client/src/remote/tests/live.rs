@@ -55,9 +55,9 @@ fn told() -> impl Strategy<Value = Told> {
         prop::option::of(moment()),
         reply(),
     );
-    let kept = kept.prop_map(|(placed, until, reply)| {
+    let kept = kept.prop_map(|(at, until, reply)| {
         What::Kept(Kept {
-            placed,
+            placed: at,
             until,
             reply: Box::new(reply),
         })

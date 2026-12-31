@@ -41,20 +41,23 @@ fn is_woken(listener: &Notify) -> bool {
     listener.notified().now_or_never().is_some()
 }
 
+/// The leader of `reign` answers the next question with `changes`.
+fn tell(ear: &Ear, reign: Reign, changes: &Changes) {
+    ear.hear(ask(ear), reign, changes);
+}
+
 #[test]
 fn what_is_watched_stands_until_a_word_of_it() {
     let (ear, listener) = ear();
     assert_eq!(ear.standing(FIRST, at(10)), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(11)), Standing::Unheard);
     ear.placed(FIRST, ONE);
-    let turn = ask(&ear);
-    ear.hear(turn, ONE, &changes(&[], 0, 20));
+    tell(&ear, ONE, &changes(&[], 0, 20));
     assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(21)), Standing::Unheard);
     assert_eq!((ear.end(FIRST), ear.through(FIRST)), (None, at(20)));
     assert!(!is_woken(&listener));
-    let turn = ask(&ear);
-    ear.hear(turn, ONE, &changes(&[(FIRST, 25)], 1, 40));
+    tell(&ear, ONE, &changes(&[(FIRST, 25)], 1, 40));
     assert_eq!(ear.standing(FIRST, at(25).before()), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(25)), Standing::Over);
     assert_eq!(ear.end(FIRST), Some(at(25)));
@@ -70,8 +73,7 @@ fn what_is_watched_stands_until_a_word_of_it() {
 #[test]
 fn a_word_may_come_before_the_answer_it_is_of() {
     let (ear, _listener) = ear();
-    let turn = ask(&ear);
-    ear.hear(turn, ONE, &changes(&[(FIRST, 15)], 1, 20));
+    tell(&ear, ONE, &changes(&[(FIRST, 15)], 1, 20));
     ear.placed(FIRST, ONE);
     assert_eq!(ear.standing(FIRST, at(14)), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(15)), Standing::Over);
@@ -81,10 +83,8 @@ fn a_word_may_come_before_the_answer_it_is_of() {
 fn what_another_leader_watched_is_over() {
     let (ear, listener) = ear();
     ear.placed(FIRST, ONE);
-    let turn = ask(&ear);
-    ear.hear(turn, ONE, &changes(&[], 0, 20));
-    let turn = ask(&ear);
-    ear.hear(turn, TWO, &changes(&[], 0, 30));
+    tell(&ear, ONE, &changes(&[], 0, 20));
+    tell(&ear, TWO, &changes(&[], 0, 30));
     assert_eq!(ear.standing(FIRST, at(20)), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(30)), Standing::Over);
     assert!(is_woken(&listener));
@@ -108,11 +108,9 @@ fn what_a_newer_leader_watches_waits_for_its_word() {
 #[test]
 fn what_a_leader_watched_that_is_gone_since_is_over() {
     let (ear, listener) = ear();
-    let turn = ask(&ear);
-    ear.hear(turn, TWO, &changes(&[], 0, 20));
+    tell(&ear, TWO, &changes(&[], 0, 20));
     ear.placed(FIRST, ONE);
-    let turn = ask(&ear);
-    ear.hear(turn, TWO, &changes(&[], 0, 30));
+    tell(&ear, TWO, &changes(&[], 0, 30));
     assert_eq!(ear.standing(FIRST, at(10)), Standing::Stands);
     assert_eq!(ear.standing(FIRST, at(11)), Standing::Over);
     assert!(is_woken(&listener));
@@ -134,8 +132,7 @@ fn a_late_answer_of_a_former_leader_is_nothing() {
 fn what_a_silent_leader_watched_is_over_in_the_end() {
     let (ear, listener) = ear();
     ear.placed(FIRST, ONE);
-    let turn = ask(&ear);
-    ear.hear(turn, ONE, &changes(&[], 0, 20));
+    tell(&ear, ONE, &changes(&[], 0, 20));
     ear.missed(at(100));
     let end = at(100).after(PATIENCE);
     ear.missed(end.before());

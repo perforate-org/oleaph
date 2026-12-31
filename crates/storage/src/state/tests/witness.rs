@@ -29,7 +29,7 @@ fn all() -> impl Iterator<Item = Vec<u8>> {
 }
 
 impl Notes {
-    fn keys(&self) -> BTreeSet<Vec<u8>> {
+    fn looked(&self) -> BTreeSet<Vec<u8>> {
         self.keys.lock().unwrap().clone()
     }
 }
@@ -88,7 +88,9 @@ impl Read {
             }
             Self::Each(keys) => {
                 let mut asked = KeyRow::new();
-                keys.iter().for_each(|key| asked.push(key));
+                for key in keys {
+                    asked.push(key);
+                }
                 let mut found = Vec::new();
                 view.get_each(&asked, |at, value| {
                     found.push((keys[at].clone(), value.map(<[u8]>::to_vec)));
@@ -211,7 +213,7 @@ proptest! {
         let found = read.of(state.latest_by(now).witnessed(Some(&notes)));
         prop_assert_eq!(&found, &read.of(state.latest_by(now)), "noted or not");
         let changed = applied(&state, 2, &after);
-        let looked = notes.keys();
+        let looked = notes.looked();
         if !after.iter().any(|(key, _)| looked.contains(key)) {
             prop_assert_eq!(&found, &read.of(changed.latest_by(now)), "{:?}", looked);
         }
@@ -219,7 +221,7 @@ proptest! {
         let past = Notes::default();
         let as_was = changed.view_by(Version::new(1), now).unwrap();
         prop_assert_eq!(&found, &read.of(as_was.witnessed(Some(&past))));
-        prop_assert_eq!(past.keys(), looked);
+        prop_assert_eq!(past.looked(), looked);
         let later = Deadline::from_millis(later);
         let ends = notes.ends.lock().unwrap();
         if ends.iter().all(|end| *end > later) {

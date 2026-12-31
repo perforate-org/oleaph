@@ -542,9 +542,9 @@ proptest! {
     ) {
         let mut shard = Shard::new();
         let mut vertices = Vec::new();
-        for ops in ops.chunks(at_once) {
+        for some in ops.chunks(at_once) {
             let (before, version) = (found_at(&shard.graph), shard.version);
-            for op in ops {
+            for op in some {
                 if let Op::Vertex(vgp) = op {
                     vertices.push(shard.vertex(*vgp));
                 } else if let Some(change) = op.clone().change(&vertices)
@@ -554,11 +554,11 @@ proptest! {
                 }
             }
             let shown: Vec<Spots> = shard.past.spots(&shard.graph, version).unwrap().collect();
-            for ((spots, before), (_, now)) in before.into_iter().zip(found_at(&shard.graph)) {
+            for ((spots, was), (_, now)) in before.into_iter().zip(found_at(&shard.graph)) {
                 let shows = |change: &Spots| {
                     change.start() <= spots.end() && spots.start() <= change.end()
                 };
-                prop_assert!(before == now || shown.iter().any(shows), "{:?} {:?}", before, now);
+                prop_assert!(was == now || shown.iter().any(shows), "{:?} {:?}", was, now);
             }
         }
     }

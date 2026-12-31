@@ -186,7 +186,7 @@ mod tests {
                 .map(|(at, _)| at)
                 .collect()
         };
-        let along = |step: Step| crate::read::Neighbors::along(v, step);
+        let along = |way: Step| crate::read::Neighbors::along(v, way);
         for (read, sees) in [
             (GraphRead::Labels(v), vec![0]),
             (property(7), vec![1]),

@@ -48,12 +48,12 @@ impl Script {
     }
 
     /// Has the next news be that `name` is answered with `headers`.
-    async fn answer(&self, name: &str, headers: &[(&'static str, &'static str)]) {
+    async fn answer(&self, of: &str, headers: &[(&'static str, &'static str)]) {
         let headers = headers.iter();
         let headers = headers.map(|(name, value)| ((*name).into(), value.as_bytes().to_vec()));
         let answer = Answer::object(StatusCode::OK, headers.collect(), b"yes".to_vec());
         let (told, _fate) = Told::of(answer).await.unwrap();
-        self.tell(vec![(name.to_owned(), told)]);
+        self.tell(vec![(of.to_owned(), told)]);
     }
 
     fn tell(&self, news: Vec<(Name, Told)>) {
@@ -350,8 +350,8 @@ async fn a_signed_request_is_followed_until_its_signature_expires() {
     );
     assert_eq!(script.acts(), [Act::Leave("a".to_owned())]);
 
-    let told = say(&mut following, signed(soon())).await;
-    assert_eq!(told[0]["status"], 401, "{told:?}");
+    let refused = say(&mut following, signed(soon())).await;
+    assert_eq!(refused[0]["status"], 401, "{refused:?}");
 }
 
 #[tokio::test(start_paused = true)]

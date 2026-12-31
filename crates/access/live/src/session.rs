@@ -14,6 +14,10 @@ use crate::answered::{Keeper, Kept, Run, Source};
 /// How often a listener is told that its answers stand, while they do.
 const BEAT: Duration = Duration::from_secs(5);
 
+/// How soon it is looked again whether they do, when no leader has said so
+/// since the listener was told.
+const LATE: Duration = Duration::from_millis(500);
+
 /// The questions that one listener follows, by the names `K` it gave them.
 pub struct Session<S, Q: Source<S>, K> {
     keeper: Arc<Keeper<S, Q>>,
@@ -22,6 +26,8 @@ pub struct Session<S, Q: Source<S>, K> {
     listener: Arc<Notify>,
     /// The moment of what it was told last.
     told: Deadline,
+    /// When that was.
+    at: Deadline,
 }
 
 struct Followed<Q, A> {
@@ -70,6 +76,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             follows: BTreeMap::new(),
             listener: Arc::default(),
             told: Deadline::ZERO,
+            at: Deadline::ZERO,
         }
     }
 
@@ -127,8 +134,13 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             let changed =
                 runs.filter_map(|(followed, (name, run))| followed.tell(run).then_some(name));
             let changed: Vec<K> = changed.collect();
-            if !changed.is_empty() || moment.since(self.told) >= BEAT {
+            // What leaders told by themselves is a little old already: it is
+            // not waited for until they told of now.
+            let looked = self.keeper.ears().shards().now();
+            let is_due = looked.since(self.at) >= BEAT && moment > self.told;
+            if !changed.is_empty() || is_due {
                 self.told = self.told.max(moment);
+                self.at = looked;
                 return News::new(moment, changed);
             }
             self.wait().await;
@@ -185,7 +197,8 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
         let runs = self.follows.values();
         let runs = runs.filter_map(|followed| followed.told.as_ref());
         let end = runs.filter_map(|run| run.end()).min();
-        let length = end.map_or(BEAT, |end| end.since(now).min(BEAT));
+        let beat = BEAT.saturating_sub(now.since(self.at)).max(LATE);
+        let length = end.map_or(beat, |end| end.since(now).min(beat));
         ears.wait(&self.listener, length).await;
     }
 }

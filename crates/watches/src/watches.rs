@@ -300,16 +300,7 @@ impl Watches {
 
     /// Watches nothing any more, for anyone: the state became another.
     pub fn lose(&self) {
-        let mut inner = self.0.lock();
-        for held in inner.holders.values() {
-            held.bell.notify_one();
-        }
-        let (counted, reigns) = (inner.counted, inner.reigns.clone());
-        *inner = Inner {
-            counted,
-            reigns,
-            ..Inner::default()
-        };
+        self.0.lock().lose();
     }
 }
 
@@ -334,6 +325,18 @@ fn widened(count: usize) -> u64 {
 }
 
 impl Inner {
+    /// As [`Watches::lose`].
+    fn lose(&mut self) {
+        for held in self.holders.values() {
+            held.bell.notify_one();
+        }
+        *self = Self {
+            counted: self.counted,
+            reigns: self.reigns.clone(),
+            ..Self::default()
+        };
+    }
+
     /// What it has of `holder`, heard from `now`.
     fn held(&mut self, holder: Holder, now: Deadline) -> &mut Held {
         self.expire(now);
@@ -466,6 +469,18 @@ impl Noting<'_> {
         let spots = spots.into();
         self.inner.spots.within(&spots, &mut self.changed);
         self.inner.recent.push(self.version, Touch::Spots(spots));
+    }
+
+    /// Notes that it changed the graph at the spots `touched`, and is
+    /// [`Noting::done`] at `moment`; or watches nothing any more if nobody can
+    /// tell what it changed.
+    pub fn settle(mut self, touched: Option<impl Iterator<Item = Spots>>, moment: Deadline) {
+        if let Some(touched) = touched {
+            touched.for_each(|spots| self.spots(&spots));
+            self.done(moment);
+        } else {
+            self.inner.lose();
+        }
     }
 
     /// Tells whoever has it watched. What the version changed reads as it

@@ -240,10 +240,11 @@ impl Apps for Echo {
     }
 
     fn now(&self) -> std::time::SystemTime {
-        std::time::UNIX_EPOCH
-            .checked_add(std::time::Duration::from_millis(
-                NOW + self.passed.load(std::sync::atomic::Ordering::Relaxed),
-            ))
+        let passed = self.passed.load(std::sync::atomic::Ordering::Relaxed);
+        [NOW, passed]
+            .map(std::time::Duration::from_millis)
+            .into_iter()
+            .try_fold(std::time::UNIX_EPOCH, |now, more| now.checked_add(more))
             .unwrap()
     }
 

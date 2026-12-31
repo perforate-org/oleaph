@@ -10,10 +10,8 @@
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
 #![expect(
     clippy::unwrap_used,
-    clippy::expect_used,
     clippy::panic,
     clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
     reason = "test code: a failure should panic with context"
 )]
 
@@ -134,6 +132,49 @@ async fn disturb(cluster: &Cluster, rng: &mut Rng) -> Deadline {
     Shards::now(cluster)
 }
 
+/// Follows every question of `keeper` until it was told of a moment after
+/// `last`, and checks each answer it has: how many times it was told another.
+async fn follow(
+    seed: u64,
+    (cluster, keeper): (&Arc<Cluster>, &Arc<Keeper<Arc<Cluster>, Chosen>>),
+    last: &AtomicU64,
+) -> usize {
+    let mut chance = Rng::new(seed.wrapping_add(1));
+    let mut session = Session::new(Arc::clone(keeper));
+    for ask in 0..KEYS.len() {
+        session.follow(ask, ask);
+    }
+    let mut told = 0_usize;
+    let mut before = Deadline::ZERO;
+    loop {
+        // Whoever waits may give up and wait again.
+        let patience = Duration::from_millis(1 + chance.below(3000));
+        let news = SimRuntime::timeout(patience, session.next()).await;
+        let last = Deadline::from_nanos(last.load(Ordering::Relaxed));
+        let Ok(News {
+            moment, changed, ..
+        }) = news
+        else {
+            let now = Shards::now(cluster);
+            assert!(
+                last == Deadline::ZERO || now.since(last) < SOON,
+                "seed {seed}: told of {before} at {now}, written until {last}"
+            );
+            continue;
+        };
+        assert!(moment >= before, "seed {seed}: time goes on");
+        before = moment;
+        told += changed.len();
+        for (ask, answer) in &truth(cluster, moment).await {
+            let has = session.answer(ask);
+            assert_eq!(has, Some(answer), "seed {seed}: {ask} at {moment}");
+        }
+        if last > Deadline::ZERO && moment >= last {
+            return told;
+        }
+    }
+}
+
 /// How many times something was told, and how many times a question ran.
 fn run(seed: u64) -> (usize, u64) {
     SimRuntime::with_seed(seed).block_on(async {
@@ -149,44 +190,6 @@ fn run(seed: u64) -> (usize, u64) {
             ran: AtomicU64::new(0),
         };
         let keeper = Arc::new(Keeper::new(ears, source));
-        let mut chance = Rng::new(seed.wrapping_add(1));
-        let mut following = async |last: &AtomicU64| {
-            let mut session = Session::new(Arc::clone(&keeper));
-            for ask in 0..KEYS.len() {
-                session.follow(ask, ask);
-            }
-            let mut told = 0_usize;
-            let mut before = Deadline::ZERO;
-            loop {
-                // Whoever waits may give up and wait again.
-                let patience = Duration::from_millis(1 + chance.below(3000));
-                let Ok(News {
-                    moment, changed, ..
-                }) = SimRuntime::timeout(patience, session.next()).await
-                else {
-                    let last = Deadline::from_nanos(last.load(Ordering::Relaxed));
-                    let now = Shards::now(&cluster);
-                    let late = now.since(last);
-                    assert!(
-                        last == Deadline::ZERO || late < SOON,
-                        "seed {seed}: told of {before} at {now}, written until {last}"
-                    );
-                    continue;
-                };
-                assert!(moment >= before, "seed {seed}: time goes on");
-                before = moment;
-                told += changed.len();
-                let truth = truth(&cluster, moment).await;
-                for (ask, answer) in &truth {
-                    let has = session.answer(ask);
-                    assert_eq!(has, Some(answer), "seed {seed}: {ask} at {moment}");
-                }
-                let last = last.load(Ordering::Relaxed);
-                if last > 0 && moment.nanos() >= last {
-                    return told;
-                }
-            }
-        };
         let last = AtomicU64::new(0);
         let told = {
             let listening = pin!(keeper.ears().listen());
@@ -194,7 +197,7 @@ fn run(seed: u64) -> (usize, u64) {
                 let end = disturb(&cluster, &mut rng).await;
                 last.store(end.nanos(), Ordering::Relaxed);
             };
-            let both = pin!(join(following(&last), disturbing));
+            let both = pin!(join(follow(seed, (&cluster, &keeper), &last), disturbing));
             match select(both, listening).await {
                 Either::Left(((told, ()), _)) => told,
                 Either::Right(_) => panic!("seed {seed}: nobody listens"),
@@ -207,6 +210,6 @@ fn run(seed: u64) -> (usize, u64) {
 #[test]
 fn a_listener_has_the_answers_as_of_the_moment_it_is_told_of() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
-    let runs = each_seed(&seeds, run).expect("every seed's run");
+    let runs = each_seed(&seeds, run).unwrap();
     assert!(runs.iter().all(|(told, _)| *told > 5), "{runs:?}");
 }
