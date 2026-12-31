@@ -385,7 +385,7 @@ fn a_handler_that_fails_leaves_why_with_the_shard() {
     let mut state = installed();
     assert_eq!(get(&mut state, 2, "/").0, 200);
     let _failed = visit(&mut state, (3, 1_000), (Method::Get, "/panic?of=it", ""));
-    let told = state.told(&web());
+    let told = state.told((None, &web()));
     let [fault] = told.faults() else {
         panic!("one: {told:?}");
     };

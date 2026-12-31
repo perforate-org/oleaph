@@ -443,7 +443,7 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (
                 Node::Proves(proof),
-                Request::Shard(_, Call::Certified(_) | Call::Txn(..) | Call::Mails(..)),
+                Request::Shard(_, Call::Certified(_) | Call::Txn(..) | Call::Mails(_)),
             ) => Ok(Reply::Certified(proof)),
             #[cfg(feature = "bft")]
             (Node::Proves(_), Request::Shard(_, Call::Begin)) => Ok(Reply::Begun {

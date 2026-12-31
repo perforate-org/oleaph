@@ -4,6 +4,8 @@
 //! No member's word is taken alone: what one answers counts once as many more
 //! say the same as may lie. Each is brought what it says it lacks, so one that
 //! is behind the others catches up, and one that lies is sent for nothing.
+//!
+//! A space that shares its shard is brought it as [`consignor`] says.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -14,10 +16,13 @@ use oleaph_meta::Left;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_storage::{Abort, AppName, Debut, Digest, Lacked, Packed};
 
+use self::consignor::Consignor;
 use super::{Controller, Round, readying, untold};
 use crate::direct::pauses;
 use crate::remote::{Call, Noted, Publishing, Reply, Request};
 use crate::shards::{Error, Shards};
+
+mod consignor;
 
 /// A version of an app that a job puts, with the token that lets it.
 #[derive(Debug, Clone)]
@@ -175,6 +180,9 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
     /// [`Error::Uncertain`] when too few members of one answered alike. The
     /// shards before that one may have the version.
     pub async fn bring(&self, space: SpaceId, cargo: &Cargo<'_>) -> Result<Brought, Error> {
+        if let Some(shard) = self.controller.shared(space).await? {
+            return Consignor::new(self.shards(), shard, cargo).bring().await;
+        }
         // All are asked first: a version that is not whole goes to none, and
         // what any lacks is asked for at once.
         let mut lacking = Vec::new();
@@ -288,6 +296,10 @@ impl<'shards, S: Shards> Bearer<'shards, S> {
         space: SpaceId,
         (commission, app): (Commission, &AppName),
     ) -> Result<Brought, Error> {
+        if self.controller.shared(space).await?.is_some() {
+            let why = "on a shard that spaces share, no app runs for a pull request";
+            return Ok(Brought::Refused(why.to_owned()));
+        }
         let word = Delivery::Token(Box::new(commission));
         let mut told = BTreeSet::new();
         while let Some(shard) = untold(&self.controller.shards_of(space).await?, &told) {
