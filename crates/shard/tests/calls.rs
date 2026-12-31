@@ -368,7 +368,7 @@ fn a_call_waits_for_an_edge_not_decided_yet() {
     let mut side = Side::new();
     let (a, b, c) = (side.vertex(1), side.vertex(2), side.vertex(3));
     let prepare = prepared(&side, a, b);
-    assert!(matches!(side.apply(prepare), Outcome::Prepared(_)));
+    assert!(matches!(side.apply(prepare), Outcome::Prepared { .. }));
     let read = side.call(call(move |session| {
         let _found = session.read_graph(&leaving(a))?;
         Ok(done())
@@ -496,7 +496,7 @@ fn a_call_waits_for_what_is_beside_edges_not_decided_yet() {
         part,
     );
     let prepared = side.apply(Command::Prepare(prepare.unwrap()));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let mut reads = |key: Vec<u8>| {
         side.call(call(move |session| {
             let _value = session.read_beside(std::slice::from_ref(&key))?;

@@ -23,9 +23,9 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, End, Failure, Hit, Interpreted, Lifetime, Limit, Order,
-    Outcome, Parcel, Primary, Quota, Script, Span, Stamp, Stored, TxnId, Unsettled, Version, Watch,
-    Window, WriteBatch,
+    Abort, Answer, Command, Deadline, End, Failure, Hit, Interpreted, Lifetime, Limit, Moments,
+    Order, Outcome, Parcel, Primary, Quota, Script, Span, Stamp, Stored, TxnId, Unsettled, Version,
+    Watch, Window, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -470,10 +470,10 @@ fn a_call_of_an_app_whose_keys_lie_on_two_shards_runs_across_them() {
         "no app"
     );
     let prepared = || {
-        Reply::Applied(Outcome::Prepared(Stamp::new(
-            Version::new(5),
-            Deadline::ZERO,
-        )))
+        Reply::Applied(Outcome::Prepared {
+            version: Version::new(5),
+            moments: Moments::past(Deadline::ZERO),
+        })
     };
     let committed = || {
         Reply::Applied(Outcome::Decided(Stamp::new(

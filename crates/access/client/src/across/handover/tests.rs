@@ -373,7 +373,7 @@ fn a_write_waits_only_once_the_span_is_held_still() {
 fn a_part_its_coordinator_left_is_resolved_and_passed() {
     let two = Two::new();
     let prepared = two.apply(GIVER, prepared_until(1_250)).unwrap();
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let _at = two.hand_over().unwrap();
     assert!(two.times(Step::Still) > 1, "waited for its deadline");
     assert_eq!(two.value(TAKER, "c"), Some(b"c at first".to_vec()), "came");

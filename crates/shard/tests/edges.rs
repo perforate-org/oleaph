@@ -22,8 +22,8 @@ use oleaph_shard::{Applied, Reading, Shard, ShardId, ShardState, SpaceId, Split}
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Collect, Command, Deadline, Decide, Decided, Decision, Digest, Draft, Install,
-    KvState, Memory, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId, Version,
-    Whole,
+    KvState, Memory, Moments, Noted, Outcome, Outline, Part, Prepare, Primary, Sure as _, TxnId,
+    Version, Whole,
 };
 use proptest::prelude::*;
 use tempfile as _;
@@ -360,10 +360,10 @@ fn prepare(two: &mut Two, txns: &mut [Txn], at: usize, side: usize) {
     );
     let prepare = Prepare::new(id(at), txn.primary(), EXPIRES, outline.unwrap(), part);
     let outcome = two.sides[side].apply(Command::Prepare(prepare));
-    if let Outcome::Prepared(stamp) = outcome {
+    if let Outcome::Prepared { moments, .. } = outcome {
         let is_there = edges(txns, txn.from, txn.to, u64::MAX) > 0;
         assert!(txn.act != Act::Unlink || is_there, "it is there to remove");
-        txns[at].prepared[side] = Some(stamp.moment());
+        txns[at].prepared[side] = Some(moments.first().before());
     } else {
         refused(two, txns, at, outcome);
         txns[at].fate = Fate::Refused;
@@ -412,7 +412,7 @@ fn settle(two: &mut Two, txns: &mut [Txn], at: usize) {
         (Fate::Decided(decided), _) => assert_eq!(told, Some(decided), "as it was"),
         (Fate::Open, Some(moment)) => {
             assert!(
-                matches!(outcome, Outcome::Prepared(stamp) if stamp.moment() == moment),
+                matches!(outcome, Outcome::Prepared { moments, .. } if moments.first() == moment.next()),
                 "it is on its way: {outcome:?}"
             );
         }
@@ -433,7 +433,9 @@ fn decide(two: &mut Two, txns: &mut [Txn], at: usize) {
     let sides = txn.sides();
     let parts: Option<Vec<Deadline>> = sides.iter().map(|&side| txn.prepared[side]).collect();
     let decision = match (txn.fate, parts) {
-        (Fate::Open, Some(parts)) => Decision::Commit(parts.into_iter().max().unwrap().next()),
+        (Fate::Open, Some(parts)) => {
+            Decision::Commit(Moments::since(parts.into_iter().max().unwrap().next()))
+        }
         (Fate::Refused, _) => Decision::Abort,
         (Fate::Open, None) | (Fate::Decided(_), _) => return,
     };
@@ -552,7 +554,7 @@ fn a_change_on_one_shard_waits_for_a_part_that_removes_the_edge() {
     let primary = Primary::new(SPACE, Vec::new());
     let prepare = Prepare::alone(TxnId::new(1), primary, EXPIRES, part).unwrap();
     let prepared = left.apply(Command::Prepare(prepare));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     for change in [Change::AddEdge(ends), Change::RemoveEdge(ends)] {
         let outcome = left.apply(Command::Graph(change));
         assert!(
@@ -581,16 +583,16 @@ fn a_part_told_again_is_answered_as_it_was() {
     let part = Draft::new(left.state.kv().version()).into_part(SPACE);
     let part = part.changing(EdgeIntents::from(EdgeIntent::unlink(ends)));
     let prepared = left.apply(alone(part.clone()));
-    let Outcome::Prepared(at) = prepared else {
+    let Outcome::Prepared { moments: at, .. } = prepared else {
         panic!("{prepared:?}");
     };
     let again = left.apply(alone(part.clone()));
-    let Outcome::Prepared(still) = again else {
+    let Outcome::Prepared { moments: still, .. } = again else {
         panic!("not in its own way: {again:?}");
     };
-    assert_eq!(still.moment(), at.moment());
+    assert_eq!(still, at);
     let primary = Primary::new(SPACE, Vec::new());
-    let decision = Decision::Commit(at.moment().next());
+    let decision = Decision::Commit(at);
     let decide = Command::Decide(Decide::new(TxnId::new(1), primary, EXPIRES, decision));
     let decided = left.apply(decide.clone());
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -635,7 +637,7 @@ fn a_part_an_app_wrote_changes_edges_it_is_granted() {
         let part = part.changing(edges).by(app, digest);
         let linking = left.apply(alone(part));
         if changes {
-            assert!(matches!(linking, Outcome::Prepared(_)), "{linking:?}");
+            assert!(matches!(linking, Outcome::Prepared { .. }), "{linking:?}");
         } else {
             assert_eq!(linking, Outcome::Aborted(Abort::Ungranted));
         }
@@ -663,7 +665,12 @@ fn leaving(two: &Two, txn: usize, edge: EdgeIntent) -> Command {
 fn commit(side: &mut Side, txn: usize) {
     let moment = Deadline::from_nanos(side.clock).next();
     let primary = Primary::new(SPACE, Vec::new());
-    let decide = Decide::new(id(txn), primary, EXPIRES, Decision::Commit(moment));
+    let decide = Decide::new(
+        id(txn),
+        primary,
+        EXPIRES,
+        Decision::Commit(Moments::since(moment)),
+    );
     let decided = side.apply(Command::Decide(decide));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
 }
@@ -679,7 +686,7 @@ fn an_edge_prepared_keeps_the_type_of_its_label() {
     let across = |value| EdgeIntent::link_with_value(Ends::new(from, FOLLOWS, far), value);
     let first = leaving(&two, 0, across(one));
     let prepared = two.sides[0].apply(first);
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let mistyped = Refusal::Failed {
         vgp: from.vgp(),
         failure: Failure::Mistyped,
@@ -733,7 +740,7 @@ fn every_edge_prepared_has_room_when_it_commits() {
     for txn in 0..3 {
         let command = labelled(&two, txn, txn);
         let prepared = two.sides[0].apply(command);
-        assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+        assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     }
     let command = labelled(&two, 3, 3);
     let full = failed(from, Failure::Full);
@@ -853,7 +860,7 @@ fn a_vertex_being_removed_is_left_as_it_is() {
     let [from, to, _, _] = two.vertices;
     let command = vanishing(&two, 0, 0, &[1, 2]);
     let prepared = two.sides[0].apply(command);
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let left = &mut two.sides[0];
     let (label, column) = (lara_graph::NodeLabel::new(1), AnyProperty::new(0));
     let value = PropertyValue::of(&1_u32).unwrap();

@@ -204,7 +204,7 @@ fn shards_that_are_not_parts_of_one_are_not_joined() {
     assert!(astray(low.join(&far)), "keys apart, but of another space");
 
     let prepared = prepare(&mut high, 1, key(4, 0));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     assert!(matches!(low.clone().join(&high), Err(Unjoined::Locked)));
     assert!(matches!(high.clone().join(&low), Err(Unjoined::Locked)));
     high.abandon().sure();

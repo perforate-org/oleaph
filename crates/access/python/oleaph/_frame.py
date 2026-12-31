@@ -14,7 +14,8 @@ if TYPE_CHECKING:
 BYTE = Struct("<B")
 UNSIGNED = Struct("<I")
 LONG = Struct("<q")
-NODE = Struct("<Q")
+WIDE = Struct("<Q")
+NODE = WIDE
 
 _NONE = 0
 """What says that no value follows."""

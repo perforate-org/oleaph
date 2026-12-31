@@ -91,3 +91,19 @@ fn a_table_goes_after_the_edges_that_go_with_it() {
     asked.does("DROP TABLE person, knows, owns");
     assert_eq!(there(&asked), ["pet", "pet_pkey"]);
 }
+
+#[test]
+fn nothing_is_tied_to_what_a_table_that_goes_takes_with_it() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE person (no INT PRIMARY KEY)");
+    asked.writes("INSERT (:person {no: 1}), (:person&boss {no: 2}), (:pet {no: 3})");
+    let catalog = asked.held().catalog();
+    let (person, _) = catalog.standing().next().unwrap();
+    let leaving = catalog.leave(person).unwrap();
+    let mut asked = asked.with(|held| held.by(leaving));
+    for (from, to) in [(1, 3), (3, 1)] {
+        let text = format!("MATCH (a {{no: {from}}}), (b {{no: {to}}}) INSERT (a)-[:likes]->(b)");
+        asked.gql_fails(&text, "the table person is being dropped");
+    }
+    asked.writes("MATCH (a {no: 2}), (b {no: 3}) INSERT (a)-[:likes]->(b)");
+}

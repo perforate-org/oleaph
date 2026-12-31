@@ -434,7 +434,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Chunk, Chunks, Cut, draw};
-    use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::Command;
     use crate::command::two_phase::Prepare;
     use crate::command::txn::WriteBatch;
@@ -544,7 +544,10 @@ mod tests {
             .sure();
         assert_eq!(
             outcome,
-            Outcome::Prepared(Stamp::new(Version::new(1), Deadline::ZERO)),
+            Outcome::Prepared {
+                version: Version::new(1),
+                moments: Moments::past(Deadline::ZERO)
+            },
             "prepared"
         );
         let (head, chunks) = parts(&state, Cut::DEFAULT);

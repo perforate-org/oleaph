@@ -270,9 +270,9 @@ mod handed {
     use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState};
     use oleaph_storage::group;
     use oleaph_storage::{
-        Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
-        Outline, Part, Passage, Piece, Prepare, Primary, SpaceId, Span, TxnId, Version, Way,
-        WriteBatch,
+        Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Moments,
+        Outcome, Outline, Part, Passage, Piece, Prepare, Primary, SpaceId, Span, TxnId, Version,
+        Way, WriteBatch,
     };
 
     use crate::committee::{Domain, Vouchers};
@@ -493,7 +493,7 @@ mod handed {
         let contents = stage(&giver, &mut taker);
         for (side, way) in [(&mut giver, Way::Give), (&mut taker, Way::Take)] {
             let outcome = side.apply(&prepare(id, way, contents, UNTIL));
-            assert!(matches!(outcome, Outcome::Prepared(_)), "{outcome:?}");
+            assert!(matches!(outcome, Outcome::Prepared { .. }), "{outcome:?}");
         }
         (giver, taker)
     }
@@ -501,7 +501,7 @@ mod handed {
     #[test]
     fn a_span_changes_hands_on_each_shards_proof_of_the_other() {
         let (mut giver, mut taker) = ready();
-        let commit = decide(Decision::Commit(Deadline::from_millis(1)));
+        let commit = decide(Decision::Commit(Moments::since(Deadline::from_millis(1))));
         let early = giver.settle(&commit, None);
         assert!(
             matches!(early, Settled::Ungrounded(Ungrounded::Unprepared(_))),

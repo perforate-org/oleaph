@@ -1,6 +1,7 @@
 //! Members of a sorted set, as scripts score them.
 
 use super::{Living, ops, run_at, until};
+use crate::across::Deadline;
 use crate::command::script::Score;
 use crate::command::script::{Beat, Mark, Op, Scores, Script, When};
 use crate::command::txn::KvOp;
@@ -52,7 +53,7 @@ fn written(key: Vec<u8>, value: Vec<u8>, lifetime: Lifetime) -> KvOp {
     KvOp::Put {
         key,
         value,
-        lifetime,
+        ends: lifetime.into(),
     }
 }
 
@@ -92,11 +93,9 @@ fn kept(ops: impl IntoIterator<Item = Op>) -> Living {
     super::ops(batch)
         .into_iter()
         .filter_map(|op| match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => Some((key, (value, lifetime))),
+            KvOp::Put { key, value, ends } => {
+                Some((key, (value, ends.counted_from(Deadline::ZERO))))
+            }
             KvOp::Delete { .. } => None,
         })
         .collect()

@@ -8,6 +8,7 @@ from collections.abc import (
     Iterable,
     Sequence,
 )
+from datetime import timedelta
 from enum import Enum
 from inspect import isawaitable
 from os import PathLike, fspath
@@ -18,7 +19,7 @@ from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
 from ._value import QueryParameter
 from ._window import encode_window, entries
-from .batch import Batch
+from .batch import Batch, replacement
 from .errors import ConflictError
 from .graph import Graph
 from .maps import Map, RangeOptions
@@ -260,16 +261,40 @@ class Space:
             for entry in entries(map, page):
                 yield entry
 
-    async def put[K, V](self, map: Map[K, V], key: K, value: V) -> None:
-        """Sets ``key`` of ``map`` to ``value``, whatever it holds."""
-        await self.write(Batch().put(map, key, value))
+    async def put[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        value: V,
+        *,
+        expires_in: timedelta | None = None,
+    ) -> None:
+        """Sets ``key`` of ``map`` to ``value``, whatever it holds.
 
-    async def insert[K, V](self, map: Map[K, V], key: K, value: V) -> None:
+        ::
+
+            await db.put(users, "alice", {"name": "Alice"})
+            await db.put(sessions, id, user, expires_in=timedelta(minutes=30))
+
+        Once a value expires, its key holds nothing. A later ``put`` without
+        ``expires_in`` has it last.
+        """
+        await self.write(Batch().put(map, key, value, expires_in=expires_in))
+
+    async def insert[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        value: V,
+        *,
+        expires_in: timedelta | None = None,
+    ) -> None:
         """Sets ``key`` of ``map`` to ``value``, if it holds none.
 
-        It fails as ``AlreadyExistsError`` otherwise.
+        It fails as ``AlreadyExistsError`` otherwise. ``expires_in`` is as
+        :meth:`put` has it.
         """
-        await self.write(Batch().insert(map, key, value))
+        await self.write(Batch().insert(map, key, value, expires_in=expires_in))
 
     async def add[K](
         self,
@@ -284,7 +309,8 @@ class Space:
 
         It fails as ``OutOfRangeError`` when the sum would be less than ``min``
         or more than ``max``, or what the type of the map's values holds. The
-        shard adds, so adds made at once all count.
+        shard adds, so adds made at once all count. The sum lives as long as the
+        integer would have.
         """
         batch = Batch().add(map, key, by, min=min, max=max)
         return Reader(await self._inner.write(bytes(batch))).one(LONG)
@@ -306,6 +332,8 @@ class Space:
         map: Map[K, V],
         key: K,
         change: Callable[[V | None], _Changed[V] | Awaitable[_Changed[V]]],
+        *,
+        expires_in: timedelta | None = None,
     ) -> V | None:
         """Gives ``key`` of ``map`` the value ``change`` makes of the one it holds.
 
@@ -322,6 +350,9 @@ class Space:
         about the new value, so it should depend on its input alone. It may be
         ``async``. An update takes two round trips, or one when the value stays
         as it is; :meth:`add` and :meth:`insert` do theirs in one.
+
+        The new value lives as long as the one it replaces would have, or for
+        ``expires_in`` from now on.
         """
         place = map.key(key)
 
@@ -336,15 +367,17 @@ class Space:
             if after is None and before is not None:
                 raise TypeError(_FORGOTTEN)
             value = None if after is DELETE else after
-            if held == (None if value is None else map.value.encode(value)):
+            alike = held == (None if value is None else map.value.encode(value))
+            if alike and (value is None or expires_in is None):
                 return value
-            batch = Batch()
             if value is None:
-                batch.delete(map, key)
+                write = bytes(Batch().delete(map, key))
+            elif expires_in is None:
+                write = replacement(map, key, value)
             else:
-                batch.put(map, key, value)
+                write = bytes(Batch().put(map, key, value, expires_in=expires_in))
             try:
-                await look.write(bytes(batch))
+                await look.write(write)
             except ConflictError as why:
                 return Outrun(why)
             return value
