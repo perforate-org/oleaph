@@ -658,7 +658,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
-45c37191c75264b1 crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
+98726067a835f8af crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
