@@ -100,9 +100,10 @@ theorem Inv.step (h : Inv initial s) (st : Step initial s s') : Inv initial s' :
   | elect v r bs back writes sent who role term inc cast won =>
     exact h.elect v writes sent who role term inc cast won
   | extend v e role term change => exact h.extend v role term change
-  | send v m role founded term prev prevTerm entries commit name =>
-    exact h.send v role founded term prev prevTerm entries commit name
-  | take v m sent to term prev prevTerm keeps => exact h.take v sent to term prev prevTerm keeps
+  | send v m n role founded term some prev long prevTerm entries _ whole commit name =>
+    exact h.send v role founded term some prev long prevTerm entries whole commit name
+  | take v m sent to term prev prevTerm keeps later =>
+    exact h.take v sent to term prev prevTerm keeps later
   | begin v some => exact h.begin v some
   | affirm v n role own long may => exact h.affirm v role own long may
   | sync v => exact h.sync v

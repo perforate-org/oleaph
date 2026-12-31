@@ -48,22 +48,24 @@ theorem told {a : Ack V} (h : Told s a) : Told s' a where
   born i h0 hi := by rw [g.born _ _ h0 (Nat.le_trans hi h.index)]; exact h.born i h0 hi
 
 theorem sent (w : World initial s) {m : Append V C} (h : Sent s m)
-    (acks : ∀ k, m.name = some k → ∀ a ∈ s'.acks, a ∉ s.acks → a.empty = false → a.who = m.to →
+    (acks : m.whole = true → ∀ k, m.name = some k → ∀ a ∈ s'.acks, a ∉ s.acks → a.empty = false → a.who = m.to →
       a.term = m.term → a.inc + 1 < k → a.index ≤ m.prev + m.entries.length) : Sent s' m where
   led := g.isLed h.led
-  own := g.own h.own
-  entries := by rw [g.take h.own.2.1]; exact h.entries
+  pos := h.pos
+  long := Nat.le_trans h.long (g.led _).length_le
+  own hw := g.own (h.own hw)
+  entries := by rw [g.take h.long]; exact h.entries
   prevTerm := by
-    rw [g.take (Nat.le_trans (Nat.le_add_right _ _) h.own.2.1)]; exact h.prevTerm
+    rw [g.take (Nat.le_trans (Nat.le_add_right _ _) h.long)]; exact h.prevTerm
   commit h0 := by
-    rw [g.take (Nat.le_trans h.short h.own.2.1)]; exact g.committed w (h.commit h0)
+    rw [g.take h.short]; exact g.committed w (h.commit h0)
   settled := by
-    rw [g.take (Nat.le_trans h.short h.own.2.1)]; exact g.settled w h.settled
-  short := h.short
-  acks k hk a ha he := by
+    rw [g.take h.short]; exact g.settled w h.settled
+  short := Nat.le_trans h.short (g.led _).length_le
+  acks hw k hk a ha he := by
     rcases Classical.em (a ∈ s.acks) with h1 | h1
-    · exact h.acks k hk a h1 he
-    · exact acks k hk a ha h1 he
+    · exact h.acks hw k hk a h1 he
+    · exact acks hw k hk a ha h1 he
 
 theorem found (w : World initial s) {c : Cert V C} (h : Found s c) : Found s' c where
   seen := h.seen.trans (g.led _)
@@ -187,7 +189,7 @@ theorem World.goes (w : World initial s) (g : Goes s s') (ruled : Ruled initial 
   sent m hm := by
     rcases sent m hm with h | h
     · refine g.sent w (w.sent m h) ?_
-      intro k hk a ha hn he h1 h2 h3
+      intro _ k hk a ha hn he h1 h2 h3
       exact (((acks.cases ha).resolve_left hn he).sent m h k hk h1 h2 h3).elim
     · exact h
   snaps m hm := by

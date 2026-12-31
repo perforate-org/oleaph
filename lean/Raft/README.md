@@ -62,6 +62,11 @@ It says nothing about how soon a write is answered.
 - **With an even number of replicas, the fast path needs one more.** The published rule is for odd
   numbers. By the same count, three of four replicas had to note a write, and it could be lost with
   the disks of two of them. Now all four must, and five of six.
+- **A leader may send its log in pieces, by three rules.** A replica does not let a piece cut its log
+  unless the piece has an entry of the leader's own term: its log would end in an earlier term than
+  before, and it would vote for a log that lacks what it held. No piece and no snapshot ends among
+  the writes that a new leader took back, before its blank entry. And an answer to a piece does not
+  show that a replica which lost its disk is whole again: only the end of the leader's log does.
 - **Some rules are for speed or comfort alone.** Whatever the proofs do not need is left out of the
   rules here, so that a reader sees what safety rests on.
 

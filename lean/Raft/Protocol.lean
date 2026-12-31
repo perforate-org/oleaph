@@ -174,7 +174,7 @@ structure Vote (V C : Type) where
   loss : Nat
 
 /-- The leader of `term` sends its log after the first `prev` entries, to its
-end. -/
+end or a piece of that. -/
 structure Append (V C : Type) where
   term : Nat
   to : V
@@ -184,6 +184,12 @@ structure Append (V C : Type) where
   commit : Nat
   /-- The incarnation of `to` that the leader knows of. -/
   name : Option Nat
+  /-- It goes to the end of the leader's log. -/
+  whole : Bool
+
+/-- The term of the last entry that a log holds once it took `m`. -/
+def Append.last {V C : Type} (m : Append V C) : Nat :=
+  if m.entries = [] then m.prevTerm else lastTerm m.entries
 
 structure Ack (V : Type) where
   term : Nat
@@ -285,12 +291,12 @@ def renamed (name : Option Nat) : Nat :=
     else if r.memory = .empty ∨ r.memory = .founding then k + 1 else k
 
 /-- How much its disk has to hold for it to be whole, once its log is `log`
-with the append `m`. An append that names its incarnation holds all that the
-leader counted it for. -/
+with the append `m`. An append that names its incarnation, and goes to the end
+of the leader's log, holds all that the leader counted it for. -/
 def heals (m : Append V C) (log : Log V C) : Nat :=
   if r.memory = .whole then 0
   else if 0 < r.healing ∧ log.take r.healing = r.log.take r.healing then r.healing
-  else if m.name = some r.inc then m.prev + m.entries.length else 0
+  else if m.whole = true ∧ m.name = some r.inc then m.prev + m.entries.length else 0
 
 def takes (m : Append V C) : Replica V C :=
   let log := graft r.log m.prev m.entries
@@ -449,21 +455,26 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
           p.length < (s.rep v).commit)) :
       Step initial s ((s.put v { s.rep v with log := (s.rep v).log ++ [e] }).leads e.term
         ((s.rep v).log ++ [e]))
-  /-- The leader sends its log. It sends nothing while it founds the shard. -/
-  | send (v : V) (m : Append V C) (role : (s.rep v).role = .leader)
+  /-- The leader sends its log up to `n`. It sends nothing while it founds the
+  shard, and no piece that ends among the writes it took back. -/
+  | send (v : V) (m : Append V C) (n : Nat) (role : (s.rep v).role = .leader)
       (founded : (s.rep v).memory ≠ .founding) (term : m.term = (s.rep v).term)
-      (prev : m.prev ≤ (s.rep v).log.length)
+      (pos : 0 < n) (prev : m.prev ≤ n) (long : n ≤ (s.rep v).log.length)
       (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
-      (entries : m.entries = (s.rep v).log.drop m.prev) (commit : m.commit ≤ (s.rep v).commit)
+      (entries : m.entries = ((s.rep v).log.take n).drop m.prev)
+      (sealed : Sealed ((s.rep v).log.take n))
+      (whole : m.whole = true → n = (s.rep v).log.length) (commit : m.commit ≤ (s.rep v).commit)
       (name : ∀ k, m.name = some k → s.Names m.term m.to k) :
       Step initial s { s with apps := m :: s.apps }
   /-- It takes what the leader of its term sent, in memory, unless that cuts
-  what it knows is committed. -/
+  what it knows is committed, or cuts its log and has no entry of the leader's
+  own: its log would end in an earlier term than before. -/
   | take (v : V) (m : Append V C) (sent : m ∈ s.apps) (to : m.to = v)
       (term : m.term = (s.rep v).term) (prev : m.prev ≤ (s.rep v).log.length)
       (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
       (keeps : (graft (s.rep v).log m.prev m.entries).take (s.rep v).commit
-        = (s.rep v).log.take (s.rep v).commit) :
+        = (s.rep v).log.take (s.rep v).commit)
+      (later : m.last = m.term ∨ (s.rep v).log <+: graft (s.rep v).log m.prev m.entries) :
       Step initial s (s.put v ((s.rep v).takes m))
   /-- It learns that the first entry of the shard is committed, as every log
   starts with it. -/

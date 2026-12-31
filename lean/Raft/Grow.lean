@@ -96,7 +96,8 @@ theorem Local.grow {u : V} {r : Replica V C} (h : Local s u r) (w : World initia
     (g : Grows s s') (n : Quiet s s' u r)
     (lead : r.role = .leader → s'.led r.term = s.led r.term)
     (name : ∀ m ∈ s'.apps, m.to = u → ∀ k, m.name = some k → k ≤ r.inc + 1 ∧
-      (r.inc = k → r.vetted = true ∨ s'.Vouched m.term (m.prev + m.entries.length) u k))
+      (m.whole = true → r.inc = k →
+        r.vetted = true ∨ s'.Vouched m.term (m.prev + m.entries.length) u k))
     (founds : r.memory = .founding → r.log ≠ [] →
       s'.sown = false ∧ s'.apps = [] ∧ s'.snaps = [] ∧ s'.certs = [] ∧
       (∀ a ∈ s'.acks, a.empty = true) ∧ ∀ q ∈ s'.reqs, s'.Dead q ∨ q.term ≤ r.term) :
@@ -263,7 +264,7 @@ theorem World.put (w : World initial s) {v : V} {r : Replica V C}
     key := w.key, order := w.order
     cast := fun b hb => let h := w.cast b hb; ⟨h.req, h.at_, h.named, h.sound⟩
     told := fun a ha he => let h := w.told a ha he; ⟨h.led, h.index, h.no, h.won, h.born⟩
-    sent := fun m hm => let h := w.sent m hm; ⟨h.led, h.own, h.entries, h.prevTerm, h.commit, h.settled, h.short, h.acks⟩
+    sent := fun m hm => let h := w.sent m hm; ⟨h.led, h.pos, h.long, h.own, h.entries, h.prevTerm, h.commit, h.settled, h.short, h.acks⟩
     snaps := w.snaps, certNo := w.certNo
     found := fun c hc =>
       let h := w.found c hc

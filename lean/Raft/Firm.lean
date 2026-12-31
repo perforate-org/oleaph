@@ -21,7 +21,7 @@ variable {V C : Type} [DecidableEq V] {initial : List V} {s s' : State V C}
 after `k`. -/
 def State.Brought (s : State V C) (v : V) (t k n : Nat) : Prop :=
   ∃ m ∈ s.apps, m.to = v ∧ m.term = t ∧ (∃ j, m.name = some j ∧ k < j) ∧
-    m.prev + m.entries.length = n
+    m.whole = true ∧ m.prev + m.entries.length = n
 
 /-- What `P` reaches is of a later term than `t`, or all that its leader sent
 `v` once it knew of an incarnation after `k`. -/
@@ -131,7 +131,7 @@ theorem step_sealed : ∀ v, Sealed (s'.rep v).log ∧ Sealed (s'.rep v).disk :=
     refine all ⟨.inr ?_, (g v).2⟩
     simp only [lastTerm_concat]; rw [term]
     exact List.mem_append_left _ (f.lead h h' (.extend v e role term change) role)
-  | take v m sent to term prev prevTerm keeps =>
+  | take v m sent to term prev prevTerm keeps later =>
     refine all ⟨?_, (g v).2⟩
     have h1 := graft_sent h.toWorld (h.each v).toShape (h.sent m sent) term prev prevTerm
     simp only [Replica.takes]; rw [h1]; split
@@ -163,16 +163,16 @@ theorem step_apps : ∀ m ∈ s'.apps, Sealed ((s'.led m.term).take (m.prev + m.
   have g := st.since h
   have old : ∀ m ∈ s.apps, Sealed ((s'.led m.term).take (m.prev + m.entries.length)) := by
     intro m hm
-    rw [take_of_prefix (g.led _) (h.sent m hm).own.2.1]; exact f.apps m hm
+    rw [take_of_prefix (g.led _) (h.sent m hm).long]; exact f.apps m hm
   cases st
-  case send v m role founded term prev prevTerm entries commit name =>
+  case send v m n role founded term some prev long prevTerm entries sealed whole commit name =>
     intro x hx
     rcases List.mem_cons.1 hx with rfl | hx
     · have h1 := h.leads v role
+      have h2 : x.prev + x.entries.length = n := by
+        rw [entries, List.length_drop, List.length_take]; omega
       simp only
-      rw [term, ← h1.1, entries, List.length_drop, List.take_of_length_le (by omega)]
-      exact .inr (h1.2.2.2 ▸ f.lead h h'
-        (.send v x role founded term prev prevTerm entries commit name) role)
+      rw [term, ← h1.1, h2]; exact sealed
     · exact old x hx
   all_goals exact old
 
@@ -289,7 +289,7 @@ theorem step_heals : ∀ v, 0 < (s'.rep v).healing → ∀ a ∈ s'.acks, a.empt
     have h3 := m.own.2.1
     rw [List.length_take] at h2
     exact List.take_append_of_le_length (by omega)
-  | take v m sent to term prev prevTerm keeps =>
+  | take v m sent to term prev prevTerm keeps later =>
     by_cases hu : u = v
     · subst hu
       have M := h.sent m sent
@@ -300,7 +300,7 @@ theorem step_heals : ∀ v, 0 < (s'.rep v).healing → ∀ a ∈ s'.acks, a.empt
           (graft (s.rep u).log m.prev m.entries).take (s.rep u).healing
             = (s.rep u).log.take (s.rep u).healing ∨
           (s.rep u).heals m (graft (s.rep u).log m.prev m.entries) = m.prev + m.entries.length ∧
-            m.name = some (s.rep u).inc := by
+            m.whole = true ∧ m.name = some (s.rep u).inc := by
         unfold Replica.heals at due ⊢
         split at due
         · simp at due
@@ -322,12 +322,12 @@ theorem step_heals : ∀ v, 0 < (s'.rep v).healing → ∀ a ∈ s'.acks, a.empt
           rw [graft_sent h.toWorld (h.each u).toShape M term prev prevTerm, ← term]
           split
           · next h4 =>
-            have := M.own.2.1
+            have := M.long
             rw [take_of_prefix h4 (by rw [List.length_take]; omega), List.take_take, Nat.min_self]
           · rw [List.take_take, Nat.min_self]
-        rw [h3, M.own.2.2] at ht
+        rw [h3, (M.own h2.1).2.2] at ht
         have := (h.each u).loss
-        exact ⟨m, sent, to, ht.symm, ⟨_, h2, by omega⟩, rfl⟩
+        exact ⟨m, sent, to, ht.symm, ⟨_, h2.2, by omega⟩, h2.1, rfl⟩
     · have h3 : (s.put v ((s.rep v).takes m)).rep u = s.rep u := s.put_other _ hu
       exact was (by rw [h3]) (by rw [h3]) (by rw [h3])
   | affirm v n role own long may =>
@@ -403,7 +403,7 @@ theorem step_whole : ∀ v, (s'.rep v).memory = .whole → ∀ a ∈ s'.acks, a.
       have := (h.each v).loss
       rw [hz] at h5; omega
     · exact put rfl (by simp [h1])
-  | take v m sent to term prev prevTerm keeps =>
+  | take v m sent to term prev prevTerm keeps later =>
     refine put rfl fun h1 => ⟨?_, rfl⟩
     simp only [Replica.takes] at h1
     cases h2 : (s.rep v).memory <;> simp [h2, Recall.following] at h1 ⊢

@@ -23,17 +23,48 @@ theorem graft_sent (w : World initial s) (l : Shape s v r) {m : Append V C} (sen
       else (s.led r.term).take (m.prev + m.entries.length) := by
   have h1 := sent.entries
   have h2 := sent.prevTerm
-  have h3 := sent.own.2.1
+  have h3 := sent.long
   rw [term] at h1 h2 h3
   rw [← graft_eq l.log (w.fits _) prev (Nat.le_add_right _ _) h3 (by rw [← h2, prevTerm]), ← h1]
+
+/-- The last entry that a log holds once it took `m`. -/
+theorem Sent.last {m : Append V C} (sent : Sent s m) :
+    m.last = lastTerm ((s.led m.term).take (m.prev + m.entries.length)) := by
+  have h1 := sent.entries
+  have h2 := sent.long
+  unfold Append.last
+  split
+  · next h => rw [sent.prevTerm, h]; simp
+  · next h =>
+    have h3 : (s.led m.term).take (m.prev + m.entries.length) =
+        (s.led m.term).take m.prev ++ m.entries := by
+      have h4 := (List.take_append_drop m.prev
+        ((s.led m.term).take (m.prev + m.entries.length))).symm
+      rw [← h1, List.take_take, Nat.min_eq_left (Nat.le_add_right _ _)] at h4
+      exact h4
+    obtain ⟨p, x, hx⟩ := concat_of_ne h
+    rw [h3, hx, ← List.append_assoc, lastTerm_concat, lastTerm_concat]
 
 /-- An append of the leader of its term leaves a log as up to date as it was. -/
 theorem graft_grows (w : World initial s) (l : Shape s v r) {m : Append V C} (sent : Sent s m)
     (term : m.term = r.term) (prev : m.prev ≤ r.log.length)
-    (prevTerm : m.prevTerm = lastTerm (r.log.take m.prev)) :
+    (prevTerm : m.prevTerm = lastTerm (r.log.take m.prev))
+    (later : m.last = m.term ∨ r.log <+: graft r.log m.prev m.entries) :
     ∀ m', m' ≤ ending r.log → m' ≤ ending (graft r.log m.prev m.entries) := by
   intro m' hm'
-  have own := sent.own
+  rcases later with later | later
+  case inr =>
+    have fit : Fits s.led (graft r.log m.prev m.entries) := by
+      rw [graft_sent w l sent term prev prevTerm]
+      split
+      · exact l.log
+      · exact (w.fits _).of_prefix (List.take_prefix _ _)
+    have h1 := fit.lastTerm_mono w.capped later
+    have h2 := later.length_le
+    simp only [Mark.le_def, ending_term, ending_index] at *
+    omega
+  have own : s.Own m.term (m.prev + m.entries.length) :=
+    ⟨w.led_pos sent.led, sent.long, sent.last ▸ later⟩
   rw [term] at own
   have hn := own.pos
   rw [graft_sent w l sent term prev prevTerm]
@@ -61,7 +92,8 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
     (term : m.term = (s.rep v).term) (prev : m.prev ≤ (s.rep v).log.length)
     (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
     (keeps : (graft (s.rep v).log m.prev m.entries).take (s.rep v).commit
-      = (s.rep v).log.take (s.rep v).commit) :
+      = (s.rep v).log.take (s.rep v).commit)
+    (later : m.last = m.term ∨ (s.rep v).log <+: graft (s.rep v).log m.prev m.entries) :
     Inv initial (s.put v ((s.rep v).takes m)) := by
   have l := h.each v
   have M := h.sent m sent
@@ -84,12 +116,17 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
     verified := max (s.rep v).verified (m.prev + m.entries.length)
     commit := max (s.rep v).commit (min m.commit (m.prev + m.entries.length)) } := rfl
   rw [hR]
-  have hn0 : 0 < m.prev + m.entries.length := by
-    rcases Nat.eq_zero_or_pos (m.prev + m.entries.length) with h0 | h0
-    · have := own.2.2; have := own.1; rw [h0] at *; simp at *; omega
-    · exact h0
-  have hLlen := own.2.1
-  have hLlast := own.2.2
+  have hn0 := M.pos
+  have hLlen := M.long
+  rw [term] at hLlen
+  have hLlast : lastTerm ((s.led (s.rep v).term).take (m.prev + m.entries.length))
+      ≤ (s.rep v).term := by
+    obtain ⟨e, he, ht⟩ := lastTerm_mem (l := (s.led (s.rep v).term).take
+      (m.prev + m.entries.length)) (by
+        intro h0
+        have := congrArg List.length h0
+        rw [List.length_take, List.length_nil] at this; omega)
+    exact ht ▸ h.capped _ _ (List.mem_of_mem_take he)
   generalize hgn : graft (s.rep v).log m.prev m.entries = g at *
   generalize hn : m.prev + m.entries.length = n at *
   have pre : (s.led (s.rep v).term).take n <+: g := by
@@ -122,7 +159,7 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
     have h2 := l.commitLe
     simp only [List.length_take] at h1; omega
   have grown : ∀ m', m' ≤ ending (s.rep v).log → m' ≤ ending g := by
-    rw [← hgn]; exact graft_grows h.toWorld l.toShape M term prev prevTerm
+    rw [← hgn] at later ⊢; exact graft_grows h.toWorld l.toShape M term prev prevTerm later
   have fresh : (s.rep v).renamed m.name = (s.rep v).inc ∨ (s.rep v).vetted = true ∨
       (s.rep v).inc + 2 ≤ (s.rep v).renamed m.name := by
     unfold Replica.renamed
@@ -190,7 +227,21 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
           have h4 := congrArg (List.take (min m.commit n)) hgt
           rw [List.take_take, List.take_take, Nat.min_eq_left (Nat.min_le_right _ _)] at h4
           exact h4
-        rw [Nat.max_eq_right h1, this, Nat.min_eq_left hshort]; exact hset
+        rw [Nat.max_eq_right h1, this]
+        intro h5 h6
+        have h7 : (s.led (s.rep v).term).take (min m.commit n) <+:
+            (s.led (s.rep v).term).take m.commit :=
+          prefix_of_le (List.take_prefix _ _) (List.take_prefix _ _) (by simp; omega)
+        have h8 := (h.fits (s.rep v).term).of_prefix (List.take_prefix m.commit _)
+        have h9 := h8.lastTerm_mono h.capped h7
+        have h10 := (h.fits (s.rep v).term).lastTerm_mono h.capped (List.take_prefix m.commit _)
+        have h11 : lastTerm ((s.led (s.rep v).term).take m.commit) = (s.rep v).term := by
+          obtain ⟨e, he, ht⟩ := lastTerm_mem (l := (s.led (s.rep v).term).take m.commit) (by
+            intro h0; rw [h0] at h9; simp at h9; omega)
+          have := h.capped _ _ (List.mem_of_mem_take he)
+          omega
+        obtain ⟨c, hc, h12, h13, h14⟩ := hset h5 h11
+        exact ⟨c, hc, h12, h13, h7.trans h14⟩
       · rw [Nat.max_eq_left h1, keeps]; exact l.settled hr
   · intro h; revert h; simp only; cases (s.rep v).memory <;> simp [Recall.following]
   · intro h; revert h; simp only; cases (s.rep v).memory <;> simp [Recall.following]
@@ -211,11 +262,11 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
     split at hh
     · next h1 h2 h3 =>
       rw [ite_eq_right h1, ite_eq_right h2, ite_eq_left h3, hn]
-      refine ⟨(s.rep v).term, own, Nat.le_refl _, pre, ?_, ?_, ?_, ?_⟩
+      refine ⟨(s.rep v).term, own h3.1, Nat.le_refl _, pre, ?_, ?_, ?_, ?_⟩
       · intro a ha he hw hi ht
         have h4 := l.ackLoss a ha he hw hi
         have h5 := l.loss
-        exact hacks _ h3 a ha he (hw.trans to.symm) ht (by omega)
+        exact hacks h3.1 _ h3.2 a ha he (hw.trans to.symm) ht (by omega)
       · intro hv a ha he hw _
         exact l.ackTerm hv a ha he hw
       · intro hv b hb hw hi
@@ -226,7 +277,7 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
         · exact .inr (.inl h4)
         · exact .inr (.inr h4)
       · intro hv
-        rcases (named _ h3).2 rfl with h4 | h4
+        rcases (named _ h3.2).2 h3.1 rfl with h4 | h4
         · simp only at hv; rw [hv] at h4; simp at h4
         · exact ⟨_, Nat.le_trans l.life l.loss, h4⟩
     · simp at hh
@@ -256,7 +307,7 @@ theorem Local.vet (l : Local s v r)
   ackInc := l.ackInc
   ackLoss := l.ackLoss
   ackLife _ _ _ _ _ := rfl
-  name m hm ht k hk := ⟨(l.name m hm ht k hk).1, fun _ => .inl rfl⟩
+  name m hm ht k hk := ⟨(l.name m hm ht k hk).1, fun _ _ => .inl rfl⟩
   asked j hj := ⟨(l.asked j hj).1, fun _ => rfl⟩
   ackTerm _ := terms
   past a ha he hw ho _ := by
@@ -450,7 +501,7 @@ theorem damage {n j c : Nat} (fresh : (s.rep v).inc + 2 ≤ j) (known : c ≤ (s
     ackLife := l.ackLife
     name := fun m hm ht k hk => by
       have := (l.name m hm ht k hk).1; simp only [Replica.damaged]
-      exact ⟨by omega, fun _ => by omega⟩
+      exact ⟨by omega, fun _ _ => by omega⟩
     asked := fun k hk => by
       have := (l.asked k hk).1; simp only [Replica.damaged]
       exact ⟨by omega, fun _ => by omega⟩
@@ -503,7 +554,7 @@ theorem wipe {n j c t : Nat} (fresh : (s.rep v).inc + 2 ≤ j) (known : c ≤ (s
       have := l.ackInc a ha he hw; simp only [Replica.wiped] at hi; omega
     name := fun m hm ht k hk => by
       have := (l.name m hm ht k hk).1; simp only [Replica.wiped]
-      exact ⟨by omega, fun _ => by omega⟩
+      exact ⟨by omega, fun _ _ => by omega⟩
     asked := fun k hk => by
       have := (l.asked k hk).1; simp only [Replica.wiped]
       exact ⟨by omega, fun _ => by omega⟩
@@ -627,7 +678,7 @@ theorem sprout (start : s.sown = true) (once : (s.rep v).barred = false)
     settled := by simp
     sound := fun _ => rfl
     ackLife := fun _ _ _ _ _ => rfl
-    name := fun m hm ht k hk => ⟨(l.name m hm ht k hk).1, fun _ => .inl rfl⟩
+    name := fun m hm ht k hk => ⟨(l.name m hm ht k hk).1, fun _ _ => .inl rfl⟩
     asked := fun j hj => ⟨(l.asked j hj).1, fun _ => rfl⟩
     ackTerm := fun _ a ha he hw => (n1 a ha he hw).elim
     past := fun a ha he hw => (n1 a ha he hw).elim

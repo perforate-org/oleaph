@@ -25,10 +25,14 @@ Raft/Protocol|names one that it heard was empty|s{a\.inc = k ∧ a\.empty = fals
 Raft/Protocol|sends another log than it has|s{\(entries : m\.entries = [^\n]*?drop m\.prev\)}{(entries : True)}
 Raft/Protocol|tells of a commit that it does not know|s{\(commit : m\.commit ≤ [^\n]*}{(commit : True)}
 Raft/Protocol|takes entries that do not follow its log|s{(\| take \(v(?:(?!keeps).)*?)\(prevTerm : m\.prevTerm = lastTerm [^\n]*}{$1(prevTerm : True)}s
-Raft/Protocol|a late append cuts what is committed|s{\(keeps : .*?commit\) :}{(keeps : True) :}s
+Raft/Protocol|a late append cuts what is committed|s{\(keeps : [^\n]*\n[^\n]*commit\)\n}{(keeps : True)\n}
 Raft/Protocol|takes the append of another term|s{\(term : m\.term = \(s\.rep v\)\.term\) \(prev : m\.prev ≤}{(term : True) (prev : m.prev ≤}
 Raft/Protocol|an empty one takes the incarnation that a leader named|s{then k \+ 1 else k}{then k else k}
-Raft/Protocol|is whole by an append that names another incarnation|s{else if m\.name = some r\.inc then m\.prev}{else if True then m.prev}
+Raft/Protocol|is whole by an append that names another incarnation|s{ ∧ m\.name = some r\.inc then m\.prev}{ ∧ True then m.prev}
+Raft/Protocol|is whole by a piece of the leader's log|s{if m\.whole = true ∧ m\.name}{if True ∧ m.name}
+Raft/Protocol|calls a piece of its log all of it|s{\(whole : m\.whole = true → n = [^\n]*?length\)}{(whole : True)}
+Raft/Protocol|sends a piece that ends among the writes that it takes back|s{      \(sealed : Sealed \(\(s\.rep v\)\.log\.take n\)\)\n}{      (sealed : True)\n}
+Raft/Protocol|a piece cuts its log, with no entry of the leader's own|s{\(later : m\.last = [^\n]*?m\.entries\) :}{(later : True) :}
 Raft/Protocol|is whole though the log it had to hold was cut|s{else if 0 < r\.healing ∧ log\.take r\.healing = r\.log\.take r\.healing}{else if 0 < r.healing}
 Raft/Protocol|is whole before its disk holds what it lacked|s{\(held : \(s\.rep v\)\.log\.take \(s\.rep v\)\.healing <\+: \(s\.rep v\)\.disk\)}{(held : True)}
 Raft/Protocol|a revival makes the leader whole|s{role := \.leader, healing := 0\n}{role := .leader, memory := .whole, healing := 0\n}
@@ -55,7 +59,7 @@ Raft/Protocol|starts from a seed after the shard was founded otherwise|s{\(start
 Raft/Protocol|founds the shard again|s{\(unfounded : s\.Unfounded\)}{(unfounded : True)}
 Raft/Protocol|founds a shard that starts from seeds|s{\(seedless : s\.sown = false\)}{(seedless : True)}
 Raft/Protocol|sends its log while it founds the shard|s{(send \(v : V\).*?)\(founded : [^\n]*?founding\)}{$1(founded : True)}s
-Raft/Protocol|sends a snapshot that ends among the writes that a leader takes back|s{ \(sealed : Sealed \(\(s\.rep v\)\.log\.take n\)\)}{ (sealed : True)}
+Raft/Protocol|sends a snapshot that ends among the writes that a leader takes back|s{commit\) \(sealed : Sealed \(\(s\.rep v\)\.log\.take n\)\)}{commit) (sealed : True)}
 Raft/Protocol|a disk loses a part of a record|s{ \(sealed : Sealed \(\(s\.rep v\)\.disk\.take n\)\) :}{ (sealed : True) :}
 Raft/Protocol|a disk loses a part of a record, and the vote|s{ \(sealed : Sealed \(\(s\.rep v\)\.disk\.take n\)\)\n}{ (sealed : True)\n}
 Raft/Fast|a write is done with one voter fewer|s{\(n \+ n / 2\) / 2 \+ 1}{(n + n / 2) / 2}

@@ -159,7 +159,7 @@ theorem goes (g : Goes s s') (w' : World initial s') (rep : ∀ u, u ≠ v → s
     refine (h.each u).grow h.toWorld g.toGrows (quiet u hu) (lead u hu) ?_ ?_
     · intro m hm ht k hk
       obtain ⟨h1, h2⟩ := (h.each u).name m (apps ▸ hm) ht k hk
-      exact ⟨h1, fun h3 => (h2 h3).imp id g.vouched⟩
+      exact ⟨h1, fun hw h3 => (h2 hw h3).imp id g.vouched⟩
     · intro h1 h2
       exact absurd (h.alone u h1 h2 v (Ne.symm hu)).1 some
 
@@ -171,7 +171,7 @@ theorem lifted (g : Goes s s') {r : Replica V C} (l : Local s v r) (role : r.rol
   refine l.grow h.toWorld g.toGrows quiet (fun h => (role h).elim) ?_ ?_
   · intro m hm ht k hk
     obtain ⟨h1, h2⟩ := l.name m (apps ▸ hm) ht k hk
-    exact ⟨h1, fun h3 => (h2 h3).imp id g.vouched⟩
+    exact ⟨h1, fun hw h3 => (h2 hw h3).imp id g.vouched⟩
   · intro h1 h2
     obtain ⟨a, b, c, d, e, f⟩ := l.founds h1 h2
     refine ⟨quiet.sown.trans a, apps.trans b, snaps.trans c, certs.trans d, acks ▸ e, ?_⟩

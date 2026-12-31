@@ -130,7 +130,7 @@ theorem shows (some : initial ≠ []) (r : Reachable initial s) {v : V} {m : App
   have h := r.inv some
   have l := h.each v
   have M := h.sent m sent
-  have pos := M.own.pos
+  have pos := M.pos
   have hc := l.commitLe
   rw [graft_sent h.toWorld l.toShape M term prev prevTerm]
   refine ite_eq_left ?_

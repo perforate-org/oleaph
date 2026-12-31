@@ -200,7 +200,7 @@ def acts : List (Do 3 2 Unit) :=
   [.base (.sprout 0), .base (.sprout 1), .base (.sprout 2),
     .base (.stand 0 false fun _ => 0), .base (.hear 1 1), .base (.hear 2 1), .grant 1, .grant 2,
     .elect 0 voters [],
-    .base (.send 0 1 1 0 none), .take 1, .base (.send 0 2 1 0 none), .take 2,
+    .base (.send 0 1 1 2 true 0 none), .take 1, .base (.send 0 2 1 2 true 0 none), .take 2,
     .base (.sync 0), .base (.ack 0 2), .base (.commit 0 2 fun _ => true),
     .send 0, .note 1 0, .note 2 0, .base (.extend 0 ⟨1, .command (.write 0)⟩),
     .base (.sync 0), .base (.ack 0 3),
@@ -209,7 +209,7 @@ def acts : List (Do 3 2 Unit) :=
     .base (.stand 1 false fun _ => 0), .base (.hear 2 2), .grant 2,
     .elect 1 [1, 2] [⟨2, .command (.write 0)⟩],
     .send 1, .base (.extend 1 ⟨2, .command (.write 1)⟩),
-    .base (.send 1 2 2 0 none), .take 2,
+    .base (.send 1 2 2 4 false 0 none), .take 2, .base (.send 1 2 4 5 true 0 none), .take 2,
     .base (.sync 1), .base (.ack 1 5), .base (.commit 1 5 (· != 0))]
 
 def start : Run voters clashes Unit := ⟨_, .start fun _ => false⟩

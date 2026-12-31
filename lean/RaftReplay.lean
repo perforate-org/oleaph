@@ -146,7 +146,8 @@ def mail (j : Json) : Read (Mail n) := do
   | "Append" => return .append {
       term := ← number "term", to := ← who "to", prev := ← number "prev"
       prevTerm := ← number "prevTerm", entries := ← entries n (← m.getObjVal? "entries")
-      commit := ← number "commit", name := ← natural (← m.getObjVal? "incarnation") }
+      commit := ← number "commit", name := ← natural (← m.getObjVal? "incarnation")
+      whole := true }
   | "Ack" => return .ack (← number "term") (← who "to")
   | "Snapshot" => return .snapshot {
       term := ← number "term", to := ← who "to", state := ← entries n (← m.getObjVal? "state") }
@@ -271,7 +272,7 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
           pure (some inc)
         else pure none
       | some _, none => throw "no incarnation"
-    act (.send v peer prev old.commit name) "sends"
+    act (.send v peer prev (← rep v).log.length true old.commit name) "sends"
   | "sendSnapshot", _ => do
     let some peer := state.peer | throw "no peer"
     act (.snap v peer old.base) "sends a snapshot"
@@ -367,8 +368,8 @@ def led : List (Act 4 String) :=
       named := fun _ => 0, at_ := fun _ => 0 }
   let blank : Entry (Fin 4) String := ⟨1, .blank⟩
   [.found 0, .stand 0 false fun _ => 0, .hear 1 1, .grant 1 q false,
-    .elect 0 q [⟨q, 1, 0, false, 0⟩, ⟨q, 0, 0, false, 0⟩] [], .sync 0, .settle 0, .send 0 1 0 0 none,
-    .take 1 ⟨1, 1, 0, 0, [first [0, 1, 2], blank], 0, none⟩, .sync 1, .ack 1 2, .ack 0 2,
+    .elect 0 q [⟨q, 1, 0, false, 0⟩, ⟨q, 0, 0, false, 0⟩] [], .sync 0, .settle 0, .send 0 1 0 2 true 0 none,
+    .take 1 ⟨1, 1, 0, 0, [first [0, 1, 2], blank], 0, none, true⟩, .sync 1, .ack 1 2, .ack 0 2,
     .commit 0 2 fun u => u.val < 2]
 
 /-- A change of the members left two replicas out, one of which never heard of
@@ -379,10 +380,10 @@ def left : List (Act 4 String) :=
   let two : Entry (Fin 4) String := ⟨1, .change ⟨[0, 3], [0, 3], []⟩⟩
   led ++ [.extend 0 joint, .sync 0] ++
     ([2, 3] : List (Fin 4)).flatMap (fun u =>
-      [.send 0 u 0 2 none, .hear u 1, .take u ⟨1, u, 0, 0, [first [0, 1, 2], blank, joint], 2, none⟩,
+      [.send 0 u 0 3 true 2 none, .hear u 1, .take u ⟨1, u, 0, 0, [first [0, 1, 2], blank, joint], 2, none, true⟩,
         .sync u, .ack u 3]) ++
     [.ask 2, .ack 0 3, .commit 0 3 fun u => u != 1, .extend 0 two, .sync 0,
-      .send 0 3 3 3 (some 0), .take 3 ⟨1, 3, 3, 1, [two], 3, some 0⟩, .sync 3, .ack 3 4, .ack 0 4,
+      .send 0 3 3 4 true 3 (some 0), .take 3 ⟨1, 3, 3, 1, [two], 3, some 0, true⟩, .sync 3, .ack 3 4, .ack 0 4,
       .commit 0 4 fun u => u.val % 3 == 0]
 
 /-- The steps to the state that a trace starts in. -/

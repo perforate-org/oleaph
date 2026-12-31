@@ -55,7 +55,7 @@ theorem ruled (w : World initial s) : Ruled initial s' where
 theorem inv (h : Inv initial s) (w' : World initial s')
     (quiet : ∀ u, Quiet s s' u (s.rep u))
     (name : ∀ m ∈ s'.apps, m ∈ s.apps ∨ ∀ k, m.name = some k → k ≤ (s.rep m.to).inc + 1 ∧
-      ((s.rep m.to).inc = k → (s.rep m.to).vetted = true ∨
+      (m.whole = true → (s.rep m.to).inc = k → (s.rep m.to).vetted = true ∨
         s'.Vouched m.term (m.prev + m.entries.length) m.to k))
     (founds : (∀ u, (s.rep u).memory = .founding → (s.rep u).log = []) ∨
       (s'.apps = s.apps ∧ s'.snaps = s.snaps ∧ s'.certs = s.certs ∧ s'.acks = s.acks ∧
@@ -68,7 +68,7 @@ theorem inv (h : Inv initial s) (w' : World initial s')
     · intro m hm hu k hk
       rcases name m hm with h1 | h1
       · obtain ⟨h2, h3⟩ := l.name m h1 hu k hk
-        exact ⟨h2, fun h4 => (h3 h4).imp id g.goes.vouched⟩
+        exact ⟨h2, fun hw h4 => (h3 hw h4).imp id g.goes.vouched⟩
       · subst hu; exact h1 k hk
     · intro h1 h2
       rcases founds with h3 | ⟨e1, e2, e3, e4, e5⟩
@@ -136,26 +136,31 @@ theorem ask : Inv initial { s with asks := (v, (s.rep v).inc) :: s.asks } := by
   · simp only [Prod.mk.injEq] at h1; obtain ⟨rfl, rfl⟩ := h1; exact .inr rfl
   · exact .inl h1
 
-theorem send {m : Append V C} (role : (s.rep v).role = .leader)
+theorem send {m : Append V C} {n : Nat} (role : (s.rep v).role = .leader)
     (founded : (s.rep v).memory ≠ .founding) (term : m.term = (s.rep v).term)
-    (prev : m.prev ≤ (s.rep v).log.length)
+    (pos : 0 < n) (prev : m.prev ≤ n) (long : n ≤ (s.rep v).log.length)
     (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
-    (entries : m.entries = (s.rep v).log.drop m.prev) (commit : m.commit ≤ (s.rep v).commit)
+    (entries : m.entries = ((s.rep v).log.take n).drop m.prev)
+    (whole : m.whole = true → n = (s.rep v).log.length) (commit : m.commit ≤ (s.rep v).commit)
     (name : ∀ k, m.name = some k → s.Names m.term m.to k) :
     Inv initial { s with apps := m :: s.apps } := by
   have l := h.each v
   obtain ⟨h1, h2, h3, h4⟩ := h.leads v role
   have g : Adds s { s with apps := m :: s.apps } :=
     ⟨rfl, rfl, rfl, rfl, rfl, fun _ => id, fun _ => id, fun _ => id, fun _ => id, Nat.le_refl _⟩
-  have len : m.prev + m.entries.length = (s.led m.term).length := by
-    rw [entries, term, ← h1, List.length_drop]; omega
+  have len : m.prev + m.entries.length = n := by
+    rw [entries, List.length_drop, List.length_take]; omega
+  have all : m.whole = true → n = (s.led m.term).length := by rw [term, ← h1]; exact whole
   have hc := l.commitLe
-  have own : s.Own m.term (m.prev + m.entries.length) := by
-    refine ⟨term ▸ h.led_pos h2, Nat.le_of_eq len, ?_⟩
-    rw [len, List.take_length, term, ← h1]; exact h4
+  have own : m.whole = true → s.Own m.term (m.prev + m.entries.length) := by
+    intro hw
+    have hn := all hw
+    refine ⟨term ▸ h.led_pos h2, by omega, ?_⟩
+    rw [len, hn, List.take_length, term, ← h1]; exact h4
   have snt : Sent s m := by
-    refine ⟨term ▸ h2, own, ?_, by rw [prevTerm, h1, term], ?_, ?_, ?_, ?_⟩
-    · rw [len, List.take_length, term, ← h1]; exact entries
+    refine ⟨term ▸ h2, by omega, by rw [len, term, ← h1]; exact long, own, ?_,
+      by rw [prevTerm, h1, term], ?_, ?_, ?_, ?_⟩
+    · rw [len, term, ← h1]; exact entries
     · intro h0
       rw [term, ← h1]
       exact (l.commit (by omega)).of_prefix
@@ -168,16 +173,16 @@ theorem send {m : Append V C} (role : (s.rep v).role = .leader)
       have h8 := l.log.lastTerm_mono h.capped (List.take_prefix (s.rep v).commit (s.rep v).log)
       obtain ⟨c, hc, h9, h10, h11⟩ := l.settled role (term ▸ h0) (by omega)
       exact ⟨c, hc, h9, h10, h6.trans h11⟩
-    · rw [len, term, ← h1]; omega
-    · intro k _ a ha he _ ht _
-      rw [len, ← ht]; exact (h.told a ha he).index
+    · rw [term, ← h1]; omega
+    · intro hw k _ a ha he _ ht _
+      rw [len, all hw, ← ht]; exact (h.told a ha he).index
   refine g.inv h (h.toWorld.goes g.goes (g.ruled h.toWorld) .same .same .same (.inl rfl)
     (fun _ => .inl) ?_ (fun _ => .inl) (fun _ => .inl) h.alone
     fun c hc e he _ => .inl ⟨hc, he⟩) (fun u => Quiet.none h g u rfl rfl rfl rfl) ?_
     (.inl (h.unheard v h3 founded))
   · intro m' hm'
     rcases List.mem_cons.1 hm' with rfl | hm'
-    · exact .inr (g.goes.sent h.toWorld snt fun _ _ _ h1 h2 => (h2 h1).elim)
+    · exact .inr (g.goes.sent h.toWorld snt fun _ _ _ _ h1 h2 => (h2 h1).elim)
     · exact .inl hm'
   · intro m' hm'
     rcases List.mem_cons.1 hm' with rfl | hm'
@@ -185,15 +190,15 @@ theorem send {m : Append V C} (role : (s.rep v).role = .leader)
       have l' := h.each m'.to
       rcases name k hk with ⟨a, ha, h5, h6, h7⟩ | ⟨j, h5, h6⟩ | ⟨c, hc, h5, h6⟩
       · have h8 := l'.ackInc a ha h7 h5
-        refine ⟨by omega, fun h9 => .inl (l'.ackLife a ha h7 h5 ?_)⟩
+        refine ⟨by omega, fun _ h9 => .inl (l'.ackLife a ha h7 h5 ?_)⟩
         have := l'.life; have := l'.loss; omega
       · have h8 := l'.asked j h5
-        exact ⟨by omega, fun h9 => .inl (h8.2 (by omega))⟩
+        exact ⟨by omega, fun _ h9 => .inl (h8.2 (by omega))⟩
       · have hf := h.found c hc
         have h8 := (hf.vouch _ _ h6).1
         have h9 := l'.born c.term c.upto
-        refine ⟨by omega, fun _ => .inr ⟨c, hc, h5, h6, ?_⟩⟩
-        have := hf.own.2.1; rw [h5] at this; omega
+        refine ⟨by omega, fun hw _ => .inr ⟨c, hc, h5, h6, ?_⟩⟩
+        have := hf.own.2.1; have := all hw; rw [h5] at *; omega
     · exact .inl hm'
 
 theorem ack {j : Nat} (heard : 0 < (s.rep v).verified ∨ (s.rep v).role = .leader)

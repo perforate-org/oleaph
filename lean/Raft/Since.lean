@@ -44,7 +44,8 @@ structure Since (s s' : State V C) : Prop where
   ack : ∀ a ∈ s'.acks, a ∈ s.acks ∨
     (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length ∧
       s'.rep = s.rep)
-  app : ∀ m ∈ s'.apps, m ∈ s.apps ∨ m.prev + m.entries.length = (s.led m.term).length
+  app : ∀ m ∈ s'.apps, m ∈ s.apps ∨
+    (m.whole = true → m.prev + m.entries.length = (s.led m.term).length)
 
 theorem Since.vote (g : Since s s') : ∀ b ∈ s'.votes, b ∈ s.votes ∨ Votes s s' b := by
   intro b hb
@@ -108,7 +109,8 @@ theorem talk (rep : s'.rep = s.rep) (led : s'.led = s.led) (reqs : s'.reqs = s.r
     (count : s.certs.length ≤ s'.certs.length) (elections : s'.elections = s.elections)
     (ack : ∀ a ∈ s'.acks, a ∈ s.acks ∨
       (a.term = (s.rep a.who).term ∧ a.inc = (s.rep a.who).inc ∧ a.no = s'.certs.length))
-    (app : ∀ m ∈ s'.apps, m ∈ s.apps ∨ m.prev + m.entries.length = (s.led m.term).length) :
+    (app : ∀ m ∈ s'.apps, m ∈ s.apps ∨
+      (m.whole = true → m.prev + m.entries.length = (s.led m.term).length)) :
     Since s s' where
   led t := by rw [led]; exact List.prefix_refl _
   reqs := by rw [reqs]; exact fun _ => id
@@ -298,14 +300,15 @@ theorem Step.since (h : Inv initial s) (st : Step initial s s') : Since s s' := 
       (fun _ m p => p.of (fun h1 => .inl (Mark.trans h1 ?_)) (fun _ => .inl) id)
     have h2 := (h.each v).logTerm
     simp only [Mark.le_def, ending_term, ending_index, lastTerm_concat, List.length_append]; omega
-  | send v m role founded term prev prevTerm entries commit name =>
+  | send v m n role founded term some prev long prevTerm entries sealed whole commit name =>
     refine Since.talk rfl rfl rfl rfl (fun _ => List.mem_cons_of_mem _) (fun _ => id) (fun _ => id)
       (Nat.le_refl _) rfl (fun _ => .inl) fun x hx => ?_
     rcases List.mem_cons.1 hx with rfl | hx
-    · right; rw [term, ← (h.leads v role).1, entries, List.length_drop]; omega
+    · right; intro hw
+      rw [term, ← (h.leads v role).1, entries, List.length_drop, List.length_take, ← whole hw]; omega
     · exact .inl hx
-  | take v m sent to term prev prevTerm keeps =>
-    have h1 := graft_grows h.toWorld (h.each v).toShape (h.sent m sent) term prev prevTerm
+  | take v m sent to term prev prevTerm keeps later =>
+    have h1 := graft_grows h.toWorld (h.each v).toShape (h.sent m sent) term prev prevTerm later
     refine Since.put (v := v) rfl refl rfl rfl rfl rfl (fun _ => id) (Nat.le_refl _) rfl
       ?_ ?_ (.inl rfl) (fun _ => Nat.le_refl _)
       (fun _ x p => p.of (fun h2 => .inl (h1 x h2)) (fun _ => .inl) id)

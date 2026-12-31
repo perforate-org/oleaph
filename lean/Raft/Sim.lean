@@ -104,7 +104,7 @@ inductive Act (n : Nat) (C : Type) where
   | elect (v : Fin n) (r : Request (Fin n) C) (bs : List (Vote (Fin n) C))
       (back : Log (Fin n) C)
   | extend (v : Fin n) (e : Entry (Fin n) C)
-  | send (v to : Fin n) (prev commit : Nat) (name : Option Nat)
+  | send (v to : Fin n) (prev upto : Nat) (whole : Bool) (commit : Nat) (name : Option Nat)
   | take (v : Fin n) (m : Append (Fin n) C)
   | begin (v : Fin n)
   | sync (v : Fin n)
@@ -168,22 +168,25 @@ def State.act (initial : List (Fin n)) (s : State (Fin n) C) :
         (s.rep v).mayAppend e = true then
       some ⟨_, .extend v e h.1 h.2.1 (Replica.mayAppend_iff h.2.2)⟩
     else none
-  | .send v to prev commit name =>
+  | .send v to prev upto whole commit name =>
     let m : Append (Fin n) C :=
       { term := (s.rep v).term, to, prev, prevTerm := lastTerm ((s.rep v).log.take prev)
-        entries := (s.rep v).log.drop prev, commit, name }
+        entries := ((s.rep v).log.take upto).drop prev, commit, name, whole }
     if h : (s.rep v).role = .leader ∧ (s.rep v).memory ≠ .founding ∧
-        prev ≤ (s.rep v).log.length ∧ commit ≤ (s.rep v).commit ∧
+        (0 < upto ∧ prev ≤ upto ∧ upto ≤ (s.rep v).log.length ∧
+          Sealed ((s.rep v).log.take upto) ∧ (whole = true → upto = (s.rep v).log.length)) ∧ commit ≤ (s.rep v).commit ∧
         ∀ k ∈ name, s.Names (s.rep v).term to k then
-      some ⟨_, .send v m h.1 h.2.1 rfl h.2.2.1 rfl rfl h.2.2.2.1 fun k hk =>
+      some ⟨_, .send v m upto h.1 h.2.1 rfl h.2.2.1.1 h.2.2.1.2.1 h.2.2.1.2.2.1 rfl rfl
+        h.2.2.1.2.2.2.1 h.2.2.1.2.2.2.2 h.2.2.2.1 fun k hk =>
         h.2.2.2.2 k hk⟩
     else none
   | .take v m =>
     if h : (m ∈ s.apps ∧ m.to = v ∧ m.term = (s.rep v).term) ∧
         m.prev ≤ (s.rep v).log.length ∧ m.prevTerm = lastTerm ((s.rep v).log.take m.prev) ∧
         (graft (s.rep v).log m.prev m.entries).take (s.rep v).commit
-          = (s.rep v).log.take (s.rep v).commit then
-      some ⟨_, .take v m h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2.1 h.2.2.2⟩
+          = (s.rep v).log.take (s.rep v).commit ∧
+        (m.last = m.term ∨ (s.rep v).log <+: graft (s.rep v).log m.prev m.entries) then
+      some ⟨_, .take v m h.1.1 h.1.2.1 h.1.2.2 h.2.1 h.2.2.1 h.2.2.2.1 h.2.2.2.2⟩
     else none
   | .begin v => if h : (s.rep v).log ≠ [] then some ⟨_, .begin v h⟩ else none
   | .sync v => some ⟨_, .sync v⟩

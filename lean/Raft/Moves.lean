@@ -66,10 +66,10 @@ theorem Local.move (l : Local s v r) (w : World initial s) (shape : Shape s v r'
   ackLife a ha he hw := by rw [life, vet]; exact l.ackLife a ha he hw
   name m hm ht k hk := by
     obtain ⟨h1, h2⟩ := l.name m hm ht k hk
-    refine ⟨by omega, fun h => ?_⟩
+    refine ⟨by omega, fun hw h => ?_⟩
     rw [vet]
     rcases fresh with h3 | h3 | h3
-    · exact h2 (by omega)
+    · exact h2 hw (by omega)
     · exact .inl h3
     · omega
   asked j hj := by

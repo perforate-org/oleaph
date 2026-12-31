@@ -174,7 +174,7 @@ theorem move {b : State V (Order W C)} {p : V → List (Note W)} (g : Since s.ba
           rintro n ⟨m, hm, h13, h14, h15, h16⟩
           rcases g.app m hm with h17 | h17
           · exact h12 n ⟨m, h17, h13, h14, h15, h16⟩
-          · rw [h14, h16] at h17; omega }
+          · have h18 := h17 h16.1; rw [h14, h16.2] at h18; omega }
     offer := f.offer, noted := f.noted, enough := f.enough, led := led
     pool := fun v n hn => f.pool v n (fewer v n hn)
     ballot := f.ballot

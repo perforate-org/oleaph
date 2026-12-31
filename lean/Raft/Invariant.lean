@@ -117,7 +117,8 @@ structure Local (s : State V C) (v : V) (r : Replica V C) : Prop extends Shape s
   ackLoss : ∀ a ∈ s.acks, a.empty = false → a.who = v → a.inc < r.loss → a.inc + 2 ≤ r.loss
   ackLife : ∀ a ∈ s.acks, a.empty = false → a.who = v → r.life ≤ a.inc → r.vetted = true
   name : ∀ m ∈ s.apps, m.to = v → ∀ k, m.name = some k → k ≤ r.inc + 1 ∧
-    (r.inc = k → r.vetted = true ∨ s.Vouched m.term (m.prev + m.entries.length) v k)
+    (m.whole = true → r.inc = k →
+      r.vetted = true ∨ s.Vouched m.term (m.prev + m.entries.length) v k)
   asked : ∀ j, (v, j) ∈ s.asks → j ≤ r.inc ∧ (r.inc = j + 1 → r.vetted = true)
   -- What it remembers.
   ackTerm : r.vetted = true → ∀ a ∈ s.acks, a.empty = false → a.who = v → a.term ≤ r.term
@@ -163,13 +164,15 @@ structure Told (s : State V C) (a : Ack V) : Prop where
 /-- What holds of an append. -/
 structure Sent (s : State V C) (m : Append V C) : Prop where
   led : s.Led m.term
-  own : s.Own m.term (m.prev + m.entries.length)
+  pos : 0 < m.prev + m.entries.length
+  long : m.prev + m.entries.length ≤ (s.led m.term).length
+  own : m.whole = true → s.Own m.term (m.prev + m.entries.length)
   entries : m.entries = ((s.led m.term).take (m.prev + m.entries.length)).drop m.prev
   prevTerm : m.prevTerm = lastTerm ((s.led m.term).take m.prev)
   commit : 0 < m.commit → s.Committed ((s.led m.term).take m.commit)
   settled : s.Settled m.term ((s.led m.term).take m.commit)
-  short : m.commit ≤ m.prev + m.entries.length
-  acks : ∀ k, m.name = some k → ∀ a ∈ s.acks, a.empty = false → a.who = m.to → a.term = m.term →
+  short : m.commit ≤ (s.led m.term).length
+  acks : m.whole = true → ∀ k, m.name = some k → ∀ a ∈ s.acks, a.empty = false → a.who = m.to → a.term = m.term →
     a.inc + 1 < k → a.index ≤ m.prev + m.entries.length
 
 /-- What holds of what a leader found out. -/
