@@ -14,7 +14,7 @@ use leaph_gql::ast::CmpOp;
 use oleaph_data::PropertyId;
 
 use self::implied::is_implied;
-use super::early::reads;
+use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;

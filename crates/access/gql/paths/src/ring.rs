@@ -97,7 +97,7 @@ impl<V: Copy + Ord + Hash, E: Copy + Ord + Hash> Ring<V, E> {
                 Taking::EitherWay => near.1.or(Some(edge)),
             };
             let place = (far, first);
-            if self.reached.has(place) {
+            if self.reached.has(&place) {
                 return None;
             }
             let is_wanted = *wanted.entry(place).or_insert_with(|| {

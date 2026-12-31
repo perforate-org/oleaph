@@ -14,10 +14,15 @@ pub(super) type Rest<P, E> = (Vec<E>, P);
 #[derive(Debug)]
 pub(super) struct Reached<P, E>(HashMap<P, Vec<(E, P)>>);
 
-impl<P: Copy + Ord + Hash, E: Copy> Reached<P, E> {
+impl<P: Clone + Ord + Hash, E: Copy> Reached<P, E> {
     /// Nothing but `root`, which no edge led to.
     pub(super) fn at(root: P) -> Self {
-        Self(HashMap::from([(root, Vec::new())]))
+        Self::of([root])
+    }
+
+    /// Nothing but `roots`, which no edge led to.
+    pub(super) fn of(roots: impl IntoIterator<Item = P>) -> Self {
+        Self(roots.into_iter().map(|root| (root, Vec::new())).collect())
     }
 
     /// Those that `steps` lead to and nothing did before: an edge, the place
@@ -29,21 +34,21 @@ impl<P: Copy + Ord + Hash, E: Copy> Reached<P, E> {
         steps: impl IntoIterator<Item = (E, P, P)>,
     ) -> Vec<P> {
         let mut new: HashMap<P, Vec<(E, P)>> = HashMap::new();
-        for (edge, near, far) in steps.into_iter().filter(|(.., far)| !self.has(*far)) {
+        for (edge, near, far) in steps.into_iter().filter(|(.., far)| !self.has(far)) {
             let to = new.entry(far).or_default();
             if kept == Kept::All || to.is_empty() {
                 to.push((edge, near));
             }
         }
-        let mut places: Vec<_> = new.keys().copied().collect();
+        let mut places: Vec<_> = new.keys().cloned().collect();
         places.sort_unstable();
         self.0.extend(new);
         places
     }
 
     /// Whether it has `place`.
-    pub(super) fn has(&self, place: P) -> bool {
-        self.0.contains_key(&place)
+    pub(super) fn has(&self, place: &P) -> bool {
+        self.0.contains_key(place)
     }
 
     /// How many it has.
@@ -53,7 +58,7 @@ impl<P: Copy + Ord + Hash, E: Copy> Reached<P, E> {
 
     /// All of them.
     pub(super) fn places(&self) -> impl Iterator<Item = P> {
-        self.0.keys().copied()
+        self.0.keys().cloned()
     }
 
     /// The ways from the root that end like one of `rests`, each as its edges
@@ -65,7 +70,7 @@ impl<P: Copy + Ord + Hash, E: Copy> Reached<P, E> {
         loop {
             let longer = ways.iter().flat_map(|(way, place)| {
                 let steps = self.0.get(place).into_iter().flatten();
-                steps.map(|(edge, near)| ([way.as_slice(), &[*edge]].concat(), *near))
+                steps.map(|(edge, near)| ([way.as_slice(), &[*edge]].concat(), near.clone()))
             });
             let longer: Vec<_> = longer.take(most).collect();
             // They all come to the root together.

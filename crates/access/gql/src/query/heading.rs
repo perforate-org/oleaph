@@ -50,6 +50,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Lookup(..)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Tally(..)
             | Step::Along(..)
             | Step::Near(..)
