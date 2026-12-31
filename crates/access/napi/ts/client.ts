@@ -13,6 +13,7 @@ import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
 import { SpaceView } from "./graph.ts";
+import { LiveSpace } from "./live.ts";
 import { type CallOptions, unlessAborted } from "./options.ts";
 import { transact, type Transaction } from "./transaction.ts";
 import { type Call, Traced } from "./trace.ts";
@@ -183,6 +184,21 @@ export class Space extends SpaceView {
   forUser(user: string | null): SpaceView {
     const graph = returned(() => this.#native.graph().forUser(user));
     return new SpaceView(graph, this.#calls);
+  }
+
+  /**
+   * Reads and queries whose answers are told again whenever they change:
+   *
+   * ```ts
+   * for await (const user of db.live.get(users, "alice")) {
+   *   show(user);
+   * }
+   * ```
+   *
+   * See {@link Live}.
+   */
+  override get live(): LiveSpace {
+    return new LiveSpace(this.#calls.calls, this.#native);
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */

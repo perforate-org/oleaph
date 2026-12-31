@@ -1,14 +1,16 @@
 //! What reaches a cluster, until it is cut.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use oleaph_client::Client;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_query::Known;
 use oleaph_sdk::Db;
+use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use crate::failure::{Code, Failure};
+use crate::kept::Kept;
 
 /// What a cluster is reached through: the client, the endpoint it has its
 /// connections on, and the names its queries have read.
@@ -16,6 +18,8 @@ use crate::failure::{Code, Failure};
 pub(crate) struct Joined {
     client: Arc<Client<Quic, Wall>>,
     known: Arc<Known>,
+    /// What keeps the answers that somebody follows, while anybody does.
+    kept: Mutex<Weak<Kept>>,
     _endpoint: Endpoint,
 }
 
@@ -27,6 +31,19 @@ impl Joined {
     /// The names its queries have read.
     pub(crate) fn known(&self) -> Arc<Known> {
         Arc::clone(&self.known)
+    }
+
+    /// What keeps the answers that somebody follows: one for all who do. It is
+    /// to be called on Tokio's threads.
+    pub(crate) fn kept(&self) -> Result<Arc<Kept>, Failure> {
+        let mut held = self.kept.lock();
+        if let Some(kept) = held.upgrade() {
+            return Ok(kept);
+        }
+        let kept = Arc::new(Kept::new(&self.client, self.known())?);
+        *held = Arc::downgrade(&kept);
+        drop(held);
+        Ok(kept)
     }
 
     /// What a call `came` to, as [`Failure::explained`] says why it failed.
@@ -55,6 +72,7 @@ impl Link {
         let joined = Joined {
             client: Arc::new(client),
             known: Arc::new(Known::nothing()),
+            kept: Mutex::default(),
             _endpoint: endpoint,
         };
         Self {
@@ -66,6 +84,11 @@ impl Link {
     pub(crate) fn joined(&self) -> Result<Arc<Joined>, Failure> {
         let joined = self.joined.borrow().clone();
         joined.ok_or_else(Self::left)
+    }
+
+    /// Whether `other` is a share of the same.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
+        self.joined.same_channel(&other.joined)
     }
 
     /// Returns once it is cut: how what goes on until then fails.

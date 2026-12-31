@@ -368,6 +368,23 @@ fn a_change_is_told_soon_and_that_there_is_none_from_time_to_time() {
     });
 }
 
+#[test]
+fn whoever_is_slow_to_ask_is_told_the_last_answer_and_none_before() {
+    follower(Hearing::Listens, async |follower| {
+        follower.session.follow("a", Ask::Value("a"));
+        follower.session.follow("b", Ask::Value("b"));
+        assert_eq!(follower.changed().await, ["a", "b"]);
+        for value in ["1", "2", "3"] {
+            follower.world.put("a", value).await;
+            follower.world.pause(secs(1)).await;
+        }
+        let (news, waited) = follower.next().await;
+        assert_eq!(news.changed, ["a"]);
+        assert_eq!(follower.answer("a"), Some(r#"Some(Ok("3"))"#));
+        assert!(waited < secs(1), "{waited:?}");
+    });
+}
+
 /// Until then, a question that comes to the others has their leaders asked.
 #[test]
 fn whoever_does_not_listen_hears_as_they_follow_more() {

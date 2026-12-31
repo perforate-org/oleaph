@@ -1,9 +1,9 @@
 # Live answers
 
-A page can follow an answer: it asks once, and is sent the answer again whenever the data behind it
-changes. It works for the pages and JSON of [Oleaph Apps](apps.md), and for queries in
-[GQL and SQL](queries.md), of `cft` spaces. The app needs no code for it, and says nowhere what
-changed.
+A page or a program can follow an answer: it asks once, and is sent the answer again whenever the
+data behind it changes. For pages, it works for the pages and JSON of [Oleaph Apps](apps.md), and
+for queries in [GQL and SQL](queries.md), of `cft` spaces. The app needs no code for it, and says
+nowhere what changed.
 
 ## In a web page
 
@@ -19,6 +19,27 @@ gql("default", "MATCH (n:Note) RETURN count(*) AS notes").subscribe(({ rows }) =
 
 It connects again when the connection breaks, and says while it cannot tell whether what the page
 shows still stands.
+
+## In a program
+
+The [TypeScript](../crates/access/napi/README.md#answers-that-keep-up) and
+[Python](../crates/access/python/README.md#answers-that-keep-up) clients follow what their other
+methods read, a map's entries included, with nothing between them and the shards:
+
+```ts
+for await (const { rows } of db.live.gql("MATCH (n:Note) RETURN count(*) AS notes")) {
+  count(rows);
+}
+```
+
+```python
+async for result in db.live.gql("MATCH (n:Note) RETURN count(*) AS notes"):
+    count(result.rows)
+```
+
+A loop goes on until the program leaves it. What the rest of this page says of connections, limits
+and who asks is of pages. A program's answers fit together where it follows them as one, with
+`db.live.all`.
 
 ## What it promises
 

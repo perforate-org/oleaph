@@ -69,6 +69,7 @@ export {
 } from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, type GraphChanges, type GraphReads, Snapshot, type SpaceView, SubGraph } from "./graph.ts";
+export { type Live, type LiveSpace, type LiveView } from "./live.ts";
 export { type RowStream, type StreamView } from "./stream.ts";
 export { type CallOptions } from "./options.ts";
 export { type Transaction } from "./transaction.ts";

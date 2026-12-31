@@ -12,16 +12,17 @@ from datetime import timedelta
 from enum import Enum
 from inspect import isawaitable
 from os import PathLike, fspath
-from typing import Any, Final, Literal, NamedTuple, Unpack, cast
+from typing import Any, Final, Literal, NamedTuple, Unpack, cast, override
 
 from . import _native
 from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
 from ._trace import told
-from ._window import encode_window, entries
+from ._window import encode_window, entries, read_value
 from .batch import Batch, replacement
 from .errors import ConflictError
 from .graph import SpaceView
+from .live import LiveSpace
 from .maps import Map, RangeOptions
 from .transaction import Attempt, Transaction
 
@@ -211,10 +212,24 @@ class Space(SpaceView):
         """
         return SpaceView(self._inner.graph().for_user(user), self._told)
 
+    @property
+    @override
+    def live(self) -> LiveSpace:
+        """Reads and queries whose answers are told again whenever they change.
+
+        ::
+
+            async for user in db.live.get(users, "alice"):
+                show(user)
+
+        See :class:`Live`.
+        """
+        return LiveSpace(self._inner)
+
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
         with self._told.call("get", map):
-            return _value(map, await self._inner.get(map.key(key)))
+            return read_value(map, await self._inner.get(map.key(key)))
 
     async def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
         """The values ``keys`` of ``map`` hold, in their order.
@@ -225,7 +240,7 @@ class Space(SpaceView):
         asked = b"".join([sized(map.key(key)) for key in keys])
         with self._told.call("get_many", map):
             read = Reader(await self._inner.get_many(asked))
-        return [_value(map, read.held()) for _ in keys]
+        return [read_value(map, read.held()) for _ in keys]
 
     async def range[K, V](
         self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
@@ -373,7 +388,7 @@ class Space(SpaceView):
         async def attempt() -> V | Outrun | None:
             look = await self._inner.look(place)
             held = look.held()
-            before = _value(map, held)
+            before = read_value(map, held)
             changed = change(before)
             after = cast(
                 "_Changed[V]", await changed if isawaitable(changed) else changed
@@ -428,8 +443,3 @@ class Space(SpaceView):
         """
         with self._told.call("transact"):
             return await retried(lambda: Attempt(self._inner, self._told).make(run))
-
-
-def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:
-    """The value of ``map`` that ``held`` is, if it is one."""
-    return None if held is None else map.value.decode(held)

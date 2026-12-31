@@ -11,6 +11,7 @@ from ._frame import Reader
 from ._shape import integer
 from ._told import Told
 from ._value import QueryParameter
+from .live import LiveView
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult, decode_result
 from .stream import StreamView
@@ -349,6 +350,14 @@ class SpaceView:
         answers, changes the graph and fails as :meth:`gql` does.
         """
         return await self._query(_ask.sql(query, parameters))
+
+    @property
+    def live(self) -> LiveView:
+        """Queries whose answers are told again whenever they change.
+
+        See :class:`Live`.
+        """
+        return LiveView(self._shown)
 
     @property
     def stream(self) -> StreamView:

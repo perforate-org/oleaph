@@ -288,6 +288,39 @@ for await (const row of db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item
 - What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
   a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
 
+## Answers that keep up
+
+`db.live` asks the same as the methods of `db`, and gives the answer again
+whenever it changes:
+
+```ts
+for await (const { rows } of db.live.gql("MATCH (o:Order {open: true}) RETURN o.item AS item")) {
+  show(rows); // first as it is now, then each time it is another
+}
+```
+
+- It has `get`, `getMany`, `range`, `gql` and `sql`, and `db.forUser(...).live`
+  has the queries.
+- No change is missed, wherever it is made: the shards tell of it, and nothing
+  is asked again and again. A loop that takes longer than the changes do goes on
+  with the newest answer.
+- `break` ends it, and so does a `signal`, also while the loop waits. While no
+  node can be reached it waits; a question that has no answer throws.
+
+`live.all` follows several questions as one. Their answers are always of the same
+moment, so they fit together:
+
+```ts
+const room = db.live.get(rooms, id);
+const said = db.live.range(messages, { prefix: [id], reverse: true, limit: 50 });
+for await (const [name, last] of db.live.all([room, said])) {
+  draw(name, last);
+}
+```
+
+For web pages there is
+[`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
+
 ## What it tells OpenTelemetry
 
 Each call is a span, such as `get users`, and its duration goes to the metric
@@ -298,7 +331,8 @@ SDK up, nothing is recorded.
 A call that is tried again is one span. So is each run of the function that
 `transact` or `update` takes, with what it reads and its commit inside. A query's
 text has a `?` for each value that is written in it, and neither keys, values,
-parameters nor the messages of errors are told.
+parameters nor the messages of errors are told. What `live` follows is no call,
+and has no span.
 
 [semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 

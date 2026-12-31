@@ -13,6 +13,7 @@
 //!
 //! - [`Cluster`], its [`Space`]s, the [`Graph`] of one, a [`Snapshot`] of it
 //!   and a [`Look`] at a key are what a binding wraps.
+//! - [`Live`] is some questions whose answers are told again when they change.
 //! - [`Rows`] is an answer that comes a page at a time.
 //! - `frame` reads the writes a call hands over and lays out what it is
 //!   answered; `oleaph_query::frame` lays out the answers of queries.
@@ -24,7 +25,9 @@ mod cluster;
 mod failure;
 mod frame;
 mod graph;
+mod kept;
 mod link;
+mod live;
 mod rows;
 mod shape;
 mod space;
@@ -35,6 +38,7 @@ pub use cluster::{Cluster, GivenKey, new_key};
 pub use failure::Failure;
 pub use frame::{Answer, put_answer};
 pub use graph::{Graph, Snapshot, principal_of};
+pub use live::Live;
 pub use rows::Rows;
 pub use shape::shape;
 pub use space::{Look, Space};

@@ -303,6 +303,38 @@ async for row in db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item AS ite
 - What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
   a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
 
+## Answers that keep up
+
+`db.live` asks the same as the methods of `db`, and gives the answer again
+whenever it changes:
+
+```python
+query = "MATCH (o:Order {open: true}) RETURN o.item AS item"
+async for result in db.live.gql(query):
+    show(result.rows)  # first as it is now, then each time it is another
+```
+
+- It has `get`, `get_many`, `range`, `gql` and `sql`, and `db.for_user(...).live`
+  has the queries.
+- No change is missed, wherever it is made: the shards tell of it, and nothing
+  is asked again and again. A loop that takes longer than the changes do goes on
+  with the newest answer.
+- `break` ends it, and so does cancelling its task or `asyncio.timeout`. While no
+  node can be reached it waits; a question that has no answer raises.
+
+`live.all` follows several questions as one. Their answers are always of the same
+moment, so they fit together:
+
+```python
+room = db.live.get(rooms, id)
+said = db.live.range(messages, prefix=(id,), reverse=True, limit=50)
+async for name, last in db.live.all(room, said):
+    draw(name, last)
+```
+
+For web pages there is
+[`@oleaph/live`](https://github.com/perforate-org/oleaph/blob/main/docs/live.md).
+
 ## What it tells OpenTelemetry
 
 With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later
@@ -314,7 +346,8 @@ its own; until it sets an SDK up, nothing is recorded.
 A call that is tried again is one span. So is each run of the function that
 `transact` or `update` takes, with what it reads and its commit inside. A query's
 text has a `?` for each value that is written in it, and neither keys, values,
-parameters nor the messages of errors are told.
+parameters nor the messages of errors are told. What `live` follows is no call,
+and has no span.
 
 [semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 

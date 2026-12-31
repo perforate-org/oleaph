@@ -125,11 +125,16 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
 
     /// What the listener is to be told next: it waits until there is
     /// something. A listener that is slow to ask misses the answers between,
-    /// not the last. Nothing is lost if it is dropped before it is done.
+    /// not the last, and is told those of now. Nothing is lost if it is dropped
+    /// before it is done.
     pub async fn next(&mut self) -> News<K> {
+        let begun = self.keeper.now();
+        // The first change that it was not told of may be long ago.
+        let mut late = self.end().filter(|end| *end <= begun).map(|_| begun);
         loop {
             let now = self.keeper.now();
-            let (moment, runs) = self.standing(self.moment(now)).await;
+            let moment = late.take().unwrap_or_else(|| self.moment(now));
+            let (moment, runs) = self.standing(self.told.max(moment)).await;
             let runs = self.follows.values_mut().zip(runs);
             let changed =
                 runs.filter_map(|(followed, (name, run))| followed.tell(run).then_some(name));
@@ -147,6 +152,14 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
         }
     }
 
+    /// The first moment at which one of its answers may be another, once that is
+    /// known.
+    fn end(&self) -> Option<Deadline> {
+        let runs = self.follows.values();
+        let runs = runs.filter_map(|followed| followed.told.as_ref());
+        runs.filter_map(|run| run.end()).min()
+    }
+
     /// The moment to look at its answers as of: one of which leaders told all
     /// already, if there is one, or `now`.
     fn moment(&self, now: Deadline) -> Deadline {
@@ -155,11 +168,11 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             .collect::<Option<Vec<_>>>()
             .filter(|runs| !runs.is_empty())
         else {
-            return self.told.max(now);
+            return now;
         };
         let ends = runs.iter().filter_map(|run| run.end());
         let through = runs.iter().map(|run| run.through()).min();
-        let moment = ends.filter(|end| *end <= now).max().map_or_else(
+        ends.filter(|end| *end <= now).max().map_or_else(
             || through.map_or(now, |through| through.min(now)),
             // When a leader did not say since when, it may have been at any
             // moment until now.
@@ -167,8 +180,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
                 let quiet = runs.iter().map(|run| run.quiet()).max();
                 quiet.filter(|quiet| *quiet >= end).unwrap_or(now)
             },
-        );
-        self.told.max(moment)
+        )
     }
 
     /// An answer to each question, all of which stand at one moment, `moment`
@@ -193,11 +205,8 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
     /// is.
     async fn wait(&self) {
         let now = self.keeper.now();
-        let runs = self.follows.values();
-        let runs = runs.filter_map(|followed| followed.told.as_ref());
-        let end = runs.filter_map(|run| run.end()).min();
         let beat = BEAT.saturating_sub(now.since(self.at)).max(LATE);
-        let length = end.map_or(beat, |end| end.since(now).min(beat));
+        let length = self.end().map_or(beat, |end| end.since(now).min(beat));
         self.keeper.wait(&self.listener, length).await;
     }
 }

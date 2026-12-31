@@ -13,9 +13,9 @@ use std::sync::Arc;
 
 use oleaph_client::{Across, Coordinator, Error, Transacted};
 use oleaph_net::{Quic, Wall};
-use oleaph_query::{Broken, Error as CatalogError, Queries, Statement, Unanswered};
+use oleaph_query::{Queries, Statement};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Abort, Unsettled, Window, WriteBatch};
+use oleaph_storage::{Abort, Window, WriteBatch};
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 
@@ -182,7 +182,7 @@ async fn run(start: Start) {
     {
         let written = across.write_in(space, &writes).await;
         let came = match (written, act) {
-            (Err(error), _) => Err(unread(error)),
+            (Err(error), _) => Err(Failure::of_read(error)),
             (Ok(()), Act::Get(keys)) => values(&mut across, space, keys).await,
             (Ok(()), Act::Range(window)) => entries(&mut across, space, &window).await,
             (Ok(()), Act::Graph(statement)) => {
@@ -193,7 +193,7 @@ async fn run(start: Start) {
                 let came = match graph {
                     Some(graph) => Box::pin(graph.commit_with(across))
                         .await
-                        .map_err(unasked)
+                        .map_err(Failure::of_query)
                         .map(|()| None),
                     None if across.writes() => ended(across.try_commit().await),
                     None => ended(across.try_verify().await),
@@ -205,7 +205,7 @@ async fn run(start: Start) {
                 let came = match graph {
                     Some(graph) => Box::pin(graph.verify_with(across))
                         .await
-                        .map_err(unasked)
+                        .map_err(Failure::of_query)
                         .map(|()| None),
                     None => ended(across.try_verify().await),
                 };
@@ -218,12 +218,18 @@ async fn run(start: Start) {
 }
 
 async fn values(across: &mut Under<'_>, space: SpaceId, keys: Vec<Vec<u8>>) -> Answer {
-    let held = across.get_many_in(space, keys).await.map_err(unread)?;
+    let held = across
+        .get_many_in(space, keys)
+        .await
+        .map_err(Failure::of_read)?;
     Ok(Some(frame::values(&held)?))
 }
 
 async fn entries(across: &mut Under<'_>, space: SpaceId, window: &Window) -> Answer {
-    let found = across.window_in(space, window).await.map_err(unread)?;
+    let found = across
+        .window_in(space, window)
+        .await
+        .map_err(Failure::of_read)?;
     Ok(Some(frame::entries(&found)?))
 }
 
@@ -235,7 +241,7 @@ async fn found(graph: &mut UnderGraph<'_>, statement: &Statement) -> Answer {
             let why = "a transaction is asked of all of a graph";
             return Err(Failure::new(Code::InvalidArgument, &why));
         }
-        graph.ask(text, parameters).await.map_err(unasked)
+        graph.ask(text, parameters).await.map_err(Failure::of_query)
     });
     match asked.await {
         Ok(answer) => {
@@ -261,43 +267,12 @@ fn ended(came: Result<Transacted, Error>) -> Answer {
     Err(failed.into())
 }
 
-/// How a query failed, as [`unread`] says of what it read.
-fn unasked(unanswered: Unanswered) -> Failure {
-    match unanswered {
-        Unanswered::Broken(Broken::Unread(error))
-        | Unanswered::Catalog(CatalogError::Client(error)) => unread(error),
-        other @ (Unanswered::Unfit(_) | _) => other.into(),
-    }
-}
-
-/// How a read failed. Where the shard has moved on since the transaction
-/// began, or another is in the way, running it again may do.
-fn unread(error: Error) -> Failure {
-    let again = matches!(
-        error,
-        Error::Misrouted(_)
-            | Error::Unsettled(Unsettled::Forgotten)
-            | Error::Refused(
-                Abort::Unreadable(_)
-                    | Abort::Locked { .. }
-                    | Abort::Held { .. }
-                    | Abort::Crowded
-                    | Abort::Starting
-            )
-    );
-    if again {
-        Failure::new(Code::Conflict, &error)
-    } else {
-        error.into()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use oleaph_client::{Error, Transacted};
-    use oleaph_storage::{Abort, Barred, Version};
+    use oleaph_storage::{Barred, Version};
 
-    use super::{ended, unread};
+    use super::ended;
 
     #[test]
     fn how_a_transaction_ends_names_its_kind() {
@@ -312,11 +287,5 @@ mod tests {
         assert_eq!(ended(Ok(Transacted::Committed(Version::ZERO))), Ok(None));
         let lost = ended(Err(Error::Unanswered)).unwrap_err();
         assert_eq!(lost.code(), "unavailable");
-    }
-
-    #[test]
-    fn a_read_refused_is_run_again_and_one_unanswered_is_not() {
-        assert_eq!(unread(Error::Refused(Abort::Crowded)).code(), "conflict");
-        assert_eq!(unread(Error::Unanswered).code(), "unavailable");
     }
 }

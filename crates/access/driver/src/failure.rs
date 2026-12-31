@@ -13,7 +13,7 @@ use oleaph_query::{
     Unindexed,
 };
 use oleaph_sdk::Error as SdkError;
-use oleaph_storage::{Abort, Barred, Failure as Held};
+use oleaph_storage::{Abort, Barred, Failure as Held, Unsettled};
 
 /// Declares [`Code`] and how each is spelled, once.
 macro_rules! codes {
@@ -120,6 +120,46 @@ impl Failure {
     /// Whether no node, or no leader of the shard, answered.
     const fn is_unanswered(&self) -> bool {
         matches!(self.code, Code::Unavailable)
+    }
+
+    /// Whether a read that failed so may do when it is run again: something was
+    /// in its way, or nobody answered for now.
+    pub(crate) const fn is_passing(&self) -> bool {
+        matches!(
+            self.code,
+            Code::Unavailable | Code::Conflict | Code::SnapshotExpired
+        )
+    }
+
+    /// How a read failed. Where the shard has moved on since it began, or
+    /// another is in the way, that is a `conflict`: running it again may do.
+    pub(crate) fn of_read(error: ClientError) -> Self {
+        let again = matches!(
+            error,
+            ClientError::Misrouted(_)
+                | ClientError::Unsettled(Unsettled::Forgotten)
+                | ClientError::Refused(
+                    Abort::Unreadable(_)
+                        | Abort::Locked { .. }
+                        | Abort::Held { .. }
+                        | Abort::Crowded
+                        | Abort::Starting
+                )
+        );
+        if again {
+            Self::new(Code::Conflict, &error)
+        } else {
+            error.into()
+        }
+    }
+
+    /// How a query failed, as [`Self::of_read`] says of what it read.
+    pub(crate) fn of_query(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Broken(Broken::Unread(error))
+            | Unanswered::Catalog(CatalogError::Client(error)) => Self::of_read(error),
+            other @ (Unanswered::Unfit(_) | _) => other.into(),
+        }
     }
 
     /// The same, or what keeps the nodes from talking to `client` if that is
@@ -595,6 +635,25 @@ mod tests {
             (JoinError::Nowhere, Code::InvalidArgument),
         ] {
             assert_eq!(Failure::from(error).code, code, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_refused_is_run_again_and_one_unanswered_is_not() {
+        let refused = Failure::of_read(ClientError::Refused(Abort::Crowded));
+        assert_eq!(refused.code(), "conflict");
+        let unanswered = Failure::of_read(ClientError::Unanswered);
+        assert_eq!(unanswered.code(), "unavailable");
+    }
+
+    #[test]
+    fn what_may_pass_is_waited_for() {
+        for code in Code::ALL {
+            let passes = matches!(
+                code.as_str(),
+                "unavailable" | "conflict" | "snapshot-expired"
+            );
+            assert_eq!(Failure::new(*code, &"why").is_passing(), passes, "{code:?}");
         }
     }
 }

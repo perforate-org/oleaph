@@ -157,6 +157,15 @@ impl Space {
         }
     }
 
+    /// Questions to follow: none yet.
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(&self.here),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// A transaction of the space.
     pub fn transact(&self, py: Python<'_>) -> PyResult<Transaction> {
         let begun = self
@@ -234,6 +243,15 @@ impl Graph {
         })
     }
 
+    /// Questions to follow: none yet.
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(self.graph.space()),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// What the statement of the frame `asked` comes to.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
         self.answers.long(py, |stop| self.graph.query(asked, stop))
@@ -255,6 +273,41 @@ impl Graph {
             then: then.map_err(|failure| raised(py, &failure))?,
             answers: self.answers.clone(),
         })
+    }
+}
+
+/// Some questions whose answers are told again when they change: each call is
+/// as `oleaph_driver::Live` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Live {
+    live: oleaph_driver::Live,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Live {
+    /// Asks what the keys of the frame `keys` hold in `space`, too.
+    pub fn get_many(&self, py: Python<'_>, space: &Space, keys: &[u8]) -> PyResult<()> {
+        let asked = self.live.get_many(&space.here, keys);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Asks for the entries of the window of the frame `asked` in `space`, too.
+    pub fn range(&self, py: Python<'_>, space: &Space, asked: &[u8]) -> PyResult<()> {
+        let asked = self.live.range(&space.here, asked);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Asks what the statement of the frame `asked` finds in `graph`, too.
+    pub fn query(&self, py: Python<'_>, graph: &Graph, asked: &[u8]) -> PyResult<()> {
+        let asked = self.live.query(&graph.graph, asked);
+        asked.map_err(|failure| raised(py, &failure))
+    }
+
+    /// Those answers that are others than were told before, once there are any.
+    pub fn next<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.long(py, |stop| self.live.next(stop))
     }
 }
 

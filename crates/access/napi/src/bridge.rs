@@ -220,6 +220,16 @@ impl Space {
         }
     }
 
+    /// Questions to follow: none yet.
+    #[napi]
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(&self.here),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// A transaction of the space.
     #[napi]
     pub fn transact(&self, env: Env) -> napi::Result<Transaction> {
@@ -304,6 +314,16 @@ impl Graph {
         })
     }
 
+    /// Questions to follow: none yet.
+    #[napi]
+    #[must_use]
+    pub fn live(&self) -> Live {
+        Live {
+            live: oleaph_driver::Live::new(self.graph.space()),
+            answers: self.answers.clone(),
+        }
+    }
+
     /// What the statement of the frame `asked` comes to.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
@@ -329,6 +349,52 @@ impl Graph {
             then: then.map_err(|failure| thrown(&failure, env))?,
             answers: self.answers.clone(),
         })
+    }
+}
+
+/// Some questions whose answers are told again when they change: each call is
+/// as `oleaph_driver::Live` says.
+#[napi]
+#[derive(Debug)]
+pub struct Live {
+    live: oleaph_driver::Live,
+    answers: Answers,
+}
+
+#[napi]
+impl Live {
+    /// Asks what the keys of the frame `keys` hold in `space`, too.
+    #[napi]
+    pub fn get_many(&self, env: Env, space: &Space, keys: &[u8]) -> napi::Result<()> {
+        let asked = self.live.get_many(&space.here, keys);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Asks for the entries of the window of the frame `asked` in `space`, too.
+    #[napi]
+    pub fn range(&self, env: Env, space: &Space, asked: &[u8]) -> napi::Result<()> {
+        let asked = self.live.range(&space.here, asked);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Asks what the statement of the frame `asked` finds in `graph`, too.
+    #[napi]
+    pub fn query(&self, env: Env, graph: &Graph, asked: &[u8]) -> napi::Result<()> {
+        let asked = self.live.query(&graph.graph, asked);
+        asked.map_err(|failure| thrown(&failure, env))
+    }
+
+    /// Those answers that are others than were told before, once there are any.
+    #[napi]
+    pub fn next(&self, id: u32) {
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.live.next(stop));
+    }
+
+    /// Follows nothing any more.
+    #[napi]
+    pub fn close(&self) {
+        self.live.close();
     }
 }
 

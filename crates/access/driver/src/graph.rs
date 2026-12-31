@@ -77,6 +77,17 @@ impl Graph {
         Rows::new(self.space.clone(), self.asker, asked)
     }
 
+    /// The space it is of.
+    #[must_use]
+    pub const fn space(&self) -> &Space {
+        &self.space
+    }
+
+    /// For whom it is asked.
+    pub(crate) const fn asker(&self) -> Asker {
+        self.asker
+    }
+
     /// The graph as it is now, for reads that agree with each other.
     ///
     /// # Errors

@@ -293,6 +293,23 @@ fn put_entries(out: &mut Vec<u8>, entries: &[KeyValue]) -> io::Result<()> {
     })
 }
 
+/// Some `answers`, each after its place among the questions.
+///
+/// # Errors
+///
+/// As [`values`].
+pub(crate) fn placed<'a>(
+    answers: impl IntoIterator<Item = (usize, &'a [u8])>,
+) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    for (place, answer) in answers {
+        let place = u32::try_from(place).map_err(io::Error::other)?;
+        out.extend(place.to_le_bytes());
+        put_bytes(&mut out, answer)?;
+    }
+    Ok(out)
+}
+
 /// A page: the window to ask for the next with, if there may be one, then
 /// its entries.
 ///
@@ -333,8 +350,8 @@ mod tests {
     use proptest::prop_assert_eq;
 
     use super::{
-        Act, Stays, Writes, acts, entries, guarded, keys, page, plain, put_answer, sums, values,
-        whole, window, writes,
+        Act, Stays, Writes, acts, entries, guarded, keys, page, placed, plain, put_answer, sums,
+        values, whole, window, writes,
     };
     use crate::failure::{Code, Failure};
 
@@ -582,5 +599,13 @@ mod tests {
             8, 0, 0, 0, 2, 2, 0, 0, 0, b'i', b'o', 2, 0, 0, 0, b'n', b'o',
         ];
         assert_eq!(out, [&[7, 0, 0, 0, 0][..], &held, &failed].concat());
+    }
+
+    #[test]
+    fn each_answer_comes_after_its_place() {
+        let frame = placed([(0, b"ab".as_slice()), (258, b"")]).unwrap();
+        let first = [&0_u32.to_le_bytes(), after_length(b"ab").as_slice()].concat();
+        let second = [&258_u32.to_le_bytes(), after_length(b"").as_slice()].concat();
+        assert_eq!(frame, [first, second].concat());
     }
 }
