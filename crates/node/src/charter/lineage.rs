@@ -188,10 +188,7 @@ impl Lineage {
     ///
     /// When some of it cannot be deleted, which is tried again.
     pub fn clear(&mut self) -> Result<(), NodeError> {
-        let ended = self
-            .leaving
-            .iter()
-            .filter(|(_, one)| one.strong_count() == 0);
+        let ended = self.leaving.iter().filter(|(_, one)| has_ended(one));
         let ended: Vec<_> = ended.map(|(shard, _)| *shard).collect();
         for shard in ended {
             self.delete(shard)?;
@@ -433,7 +430,7 @@ impl Lineage {
             }
         }
         // Its files are open until the last who has to do with it is done.
-        self.stopped.retain(|_, stopped| stopped.strong_count() > 0);
+        self.stopped.retain(|_, stopped| !has_ended(stopped));
         let down: Vec<_> = self.ward.down().map(|(shard, _)| shard).collect();
         for shard in down {
             let from = self.came.get(&shard);
@@ -463,6 +460,11 @@ impl Lineage {
         told.extend(notices);
         told
     }
+}
+
+/// Whether nobody has to do with `replica` any more.
+fn has_ended(replica: &Weak<BftReplica>) -> bool {
+    replica.strong_count() == 0
 }
 
 /// Takes those of `left` out that start next: all that came of a shard that is
@@ -772,19 +774,21 @@ mod tests {
     use oleaph_storage::{Command, End, KvState, Span, Version, WriteBatch};
 
     use std::collections::{BTreeMap, BTreeSet};
+    use std::io::ErrorKind;
     use std::path::Path;
     use std::sync::Weak;
-    use std::time::UNIX_EPOCH;
+    use std::time::{Duration, UNIX_EPOCH};
 
     use oleaph_net::{Replicas, Taken};
 
     use oleaph_bft::{Committee, Domain, Setting, Vouchers};
     use oleaph_crypto::{KeyPurpose, NodeSecret};
     use oleaph_raft::NodeId;
+    use oleaph_raft::rt::Instant as _;
 
     use super::{
-        ADOPTED, Adoption, BORN, Cradles, Kept, Level, Lineage, Removed, adoptions, keep, kept,
-        origin, path, place, placed, read, ready,
+        ADOPTED, Adoption, BORN, Cradles, Kept, Level, Lineage, Moment, Removed, adoptions, keep,
+        kept, origin, path, place, placed, read, ready,
     };
     use crate::NodeError;
     use crate::charter::votes::Votes;
@@ -872,6 +876,47 @@ mod tests {
         lineage.attend(&replicas);
         assert_eq!(lineage.told(), [], "once");
         assert!(replicas.all().is_empty());
+    }
+
+    #[test]
+    fn a_shard_that_failed_starts_again_in_a_while_and_is_told_of_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let bft = dir.path().join("bft");
+        let mut lineage = Lineage::new(bft.into(), Votes::new(dir.path()), []);
+        let replicas = Replicas::default();
+        let (alone, child) = (ShardId::new(8), ShardId::new(9));
+        let now = Moment::now();
+        let long_ago = now - Duration::from_secs(60);
+        for (why, told) in [("full", 1), ("full", 0), ("gone", 1)] {
+            lineage.fails(alone, why, now);
+            assert_eq!(lineage.told().len(), told, "{why}");
+        }
+        let taken = lineage.bear(&birth(8, "1"), &replicas).unwrap();
+        assert_eq!(taken, Taken::Held, "it is there, though it does not run");
+        lineage.attend(&replicas);
+        assert_eq!(lineage.told(), [], "it is not time yet");
+
+        // One waits for the shard it came of, and the other for nothing.
+        let _none = lineage.came.insert(child, ShardId::new(7));
+        for shard in [alone, child] {
+            lineage.fails(shard, "full", long_ago);
+        }
+        assert_eq!(lineage.told().len(), 2, "both");
+        // It stopped, and nobody has to do with it any more.
+        let _none = lineage.stopped.insert(alone, Weak::new());
+        lineage.attend(&replicas);
+        let told = lineage.told();
+        assert!(
+            matches!(&told[..], [(Level::Error, what)] if what.contains("s8")),
+            "only the one, which has nothing to start from: {told:?}"
+        );
+    }
+
+    #[test]
+    fn only_a_file_that_is_damaged_is_as_good_as_none() {
+        let undamaged = |kind: ErrorKind| super::undamaged::<()>(kind.into());
+        assert_eq!(undamaged(ErrorKind::InvalidData).unwrap(), None);
+        assert!(undamaged(ErrorKind::PermissionDenied).is_err());
     }
 
     #[test]
