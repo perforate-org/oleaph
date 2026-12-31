@@ -4,6 +4,9 @@ defaultTargets = ["Dag"]
 [[lean_lib]]
 name = "Dag"
 
+[[lean_lib]]
+name = "Raft"
+
 [[lean_exe]]
 name = "replay"
 root = "Replay"
