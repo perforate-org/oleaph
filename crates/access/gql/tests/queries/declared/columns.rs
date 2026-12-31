@@ -350,26 +350,31 @@ fn those_out_of_bounds_take_no_effort() {
     }
 }
 
+/// A node of no table beside the table `item`, whose column of floats is stored
+/// as `how` says: under the same name it has `odd`, which the table refuses.
+fn odd_one(how: &str, odd: f64) -> Asked {
+    let mut asked = Asked::default();
+    asked.does(&format!("CREATE TABLE item (size DOUBLE PRECISION{how})"));
+    asked.writes("INSERT (:loose {no: 1, size: 1.5}), (:loose {no: 2, size: 9.5})");
+    let given = BTreeMap::from([("odd".to_owned(), Value::Float64(odd))]);
+    let text = "INSERT (:loose {no: 3, size: $odd})";
+    let _written = asked.held_mut().edit(text, &given).unwrap();
+    asked
+}
+
 /// Neither how a property is stored nor who reads it shows in the answer.
 #[test]
 fn what_compares_with_nothing_fails_a_query_however_it_is_stored() {
-    for how in ["", " STORAGE INLINE"] {
-        for odd in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let mut asked = Asked::default();
-            asked.does(&format!("CREATE TABLE item (size DOUBLE PRECISION{how})"));
-            // A table refuses such a value, but not a node that is no row of it.
-            asked.writes("INSERT (:loose {no: 1, size: 1.5}), (:loose {no: 2, size: 9.5})");
-            let given = BTreeMap::from([("odd".to_owned(), Value::Float64(odd))]);
-            let odd_one = "INSERT (:loose {no: 3, size: $odd})";
-            let _written = asked.held_mut().edit(odd_one, &given).unwrap();
-            for so in ["< 5", "<= 5", "> 5", ">= 5", "= 9.5", "<> 9.5"] {
-                let text = format!("MATCH (i:loose) WHERE i.size {so} RETURN i.no");
-                let (one, _) = asked.held().at_one_shard(&text);
-                let apart = asked.held().gql(&text, &BTreeMap::new());
-                for answer in [one.map(|_| ()), apart.map(|_| ())] {
-                    let told = answer.unwrap_err().to_string();
-                    assert_eq!(told, "incomparable values", "{how} {odd} {so}");
-                }
+    let odd = [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    let all = odd.map(|odd| ["", " STORAGE INLINE"].map(|how| odd_one(how, odd)));
+    for asked in all.iter().flatten() {
+        for so in ["< 5", "<= 5", "> 5", ">= 5", "= 9.5", "<> 9.5"] {
+            let text = format!("MATCH (i:loose) WHERE i.size {so} RETURN i.no");
+            let (one, _) = asked.held().at_one_shard(&text);
+            let apart = asked.held().gql(&text, &BTreeMap::new());
+            for answer in [one, apart] {
+                let told = answer.unwrap_err().to_string();
+                assert_eq!(told, "incomparable values", "{so}");
             }
         }
     }
