@@ -9,16 +9,18 @@ mod locks;
 mod portal;
 mod prepared;
 mod settings;
+mod temporary;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::convert::Infallible;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Held, Outcome as Asking, Session, SetOf, Tending, Verb};
+use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Memory, numbered};
+use oleaph_gql::{Answer, Asks, numbered};
 use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
@@ -31,7 +33,7 @@ pub(crate) use self::listen::Gathered;
 use self::listen::{Listens, Word};
 use self::portal::{Outcome, Portal, Turned};
 use self::prepared::{Asked, Data, Prepared};
-use self::settings::{Heard, Settings, session};
+use self::settings::{Heard, Presence, Settings};
 use crate::cancel::Entry;
 use crate::frame::{Formats, Kept, Message};
 use crate::guests::Rights;
@@ -50,8 +52,6 @@ pub(crate) struct Connection<'a, S> {
     /// The rows that the client is sending, if it was told to.
     arriving: Option<Box<Arriving>>,
     entry: Entry,
-    /// The numbers that sequences gave it.
-    memory: Memory,
 }
 
 /// What a connection does with the next message.
@@ -81,12 +81,13 @@ impl<'a, S: Shards> Connection<'a, S> {
         entry: Entry,
     ) -> Self {
         let queries = Queries::knowing(shards, known).heeded();
+        let since = Duration::from_nanos(shards.now().nanos());
         let listens = Listens::new(channels, space, entry.key().process);
         Self {
             block: Block::new(
                 (shards, space),
                 (queries, rights),
-                session(startup),
+                Presence::new(startup, entry.key(), since),
                 listens,
             ),
             settings: Settings::default(),
@@ -95,7 +96,6 @@ impl<'a, S: Shards> Connection<'a, S> {
             heeds: Heeds::All,
             arriving: None,
             entry,
-            memory: Memory::default(),
         }
     }
 
@@ -505,7 +505,9 @@ impl<'a, S: Shards> Connection<'a, S> {
         replies: &mut Replies,
     ) -> Result<Answer, Refusal> {
         let of = (data.text(), data.asks());
-        let explained = self.block.explain(of, parameters, &self.settings).await?;
+        let with = (company, &self.entry);
+        let explained = self.block.explain(of, parameters, with, &self.settings);
+        let explained = explained.await?;
         let came = match explaining.outcome() {
             Asking::Expected => None,
             Asking::Actual => {
@@ -563,7 +565,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<(), Refusal> {
-        self.block.may(Verb::AlterTable).await?;
+        self.block.may(Verb::AlterTable, None).await?;
         if let Some(of) = of {
             let _it = self.row(of, company, replies).await?;
         }
@@ -592,7 +594,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         let recalled = match data.recalls() {
             [] => None,
             recalls => {
-                let recalled = self.block.recall(recalls, parameters, &self.memory);
+                let recalled = self.block.recall(recalls, parameters);
                 Some(Box::pin(recalled).await?)
             }
         };
@@ -604,7 +606,6 @@ impl<'a, S: Shards> Connection<'a, S> {
             .ask(statement, parameters, with, &self.settings)
             .await;
         let answer = asked?;
-        self.memory.keep(answer.recalled());
         let answer = shown(answer, self.settings.zone())?;
         for (name, value, of) in data.sets(parameters) {
             if of == SetOf::Any || self.settings.get(name).is_ok() {
@@ -632,7 +633,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 Ok(Some(then))
             }
             Way::In(insert) => {
-                self.block.may(Verb::Insert).await?;
+                self.block.may(Verb::Insert, Some(insert)).await?;
                 let arriving = Arriving::new((copying, insert), (company, then))?;
                 arriving.begin(replies);
                 self.arriving = Some(Box::new(arriving));
@@ -779,10 +780,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 self.block.check()?;
                 return Ok(Outcome::setting(name, self.settings.get(name)?));
             }
-            Session::Discard => {
-                self.discard(company).await?;
-                "DISCARD ALL"
-            }
+            Session::Discard(what) => self.discard(*what, company).await?,
             Session::Prepare {
                 name,
                 types,
@@ -928,16 +926,38 @@ impl<'a, S: Shards> Connection<'a, S> {
         Ok("DEALLOCATE")
     }
 
-    /// Leaves the connection as it was when it began.
-    async fn discard(&mut self, company: Company) -> Result<(), Refusal> {
+    /// Leaves `what` is said of the connection as it was when it began: what was done in
+    /// a word.
+    async fn discard(
+        &mut self,
+        what: Discarded,
+        company: Company,
+    ) -> Result<&'static str, Refusal> {
         self.block.check()?;
-        self.block.release().await?;
-        self.block.heed(Word::Leave(None), company)?;
-        self.settings.reset();
-        self.statements.clear();
-        self.portals.clear();
-        self.memory.forget();
-        Ok(())
+        Ok(match what {
+            // They are made anew wherever something changed that they go by.
+            Discarded::Plans => "DISCARD PLANS",
+            Discarded::Sequences => {
+                self.block.forget_numbers();
+                "DISCARD SEQUENCES"
+            }
+            Discarded::Temporary => {
+                let with = (company, &self.entry);
+                self.block.discard(with, &self.settings).await?;
+                "DISCARD TEMP"
+            }
+            Discarded::All => {
+                self.block.release().await?;
+                self.block.heed(Word::Leave(None), company)?;
+                let with = (company, &self.entry);
+                self.block.discard(with, &self.settings).await?;
+                self.settings.reset();
+                self.statements.clear();
+                self.portals.clear();
+                self.block.forget_numbers();
+                "DISCARD ALL"
+            }
+        })
     }
 
     /// Does as `session` says of a cursor, or of all.

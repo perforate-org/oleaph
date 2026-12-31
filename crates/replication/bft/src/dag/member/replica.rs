@@ -19,6 +19,7 @@ use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
+use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, PublisherId, ServiceKey};
 use oleaph_rollout::Rollout;
@@ -28,6 +29,7 @@ use oleaph_storage::{
     KeyValue, Lacked, MessageId, OutcallId, Outcome, Packed, PagedError, Prefix, Request, Span,
     Version, Window,
 };
+use oleaph_turns::Whose;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
@@ -118,13 +120,15 @@ pub trait Host: Send + Sync {
     }
 
     /// Does `work`, which may take long, where it holds up nothing else the
-    /// node does, if there is such a place.
+    /// node does, if there is such a place. Where there is more than it does at
+    /// once, they take turns by whose each is.
     ///
     /// # Errors
     ///
     /// When the node shuts down first.
     fn aside<T: Send + 'static>(
         &self,
+        _whose: Whose,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> impl Future<Output = Result<T>> + Send {
         ready(Ok(work()))
@@ -604,6 +608,24 @@ impl<H: Host> Replica<H> {
     #[must_use]
     pub fn height(&self) -> Height {
         self.holding.height()
+    }
+
+    /// How many bytes of its shard's graph it holds in memory.
+    #[must_use]
+    pub fn graph_in_memory(&self) -> u64 {
+        self.holding.graph_in_memory()
+    }
+
+    /// Lets go from memory of pages of its shard's graph that were not looked
+    /// at since the last call, until they take no more than `room` bytes:
+    /// they go to `swap`, and come back once they are looked at. Heights
+    /// apply between steps. It blocks while it writes them.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> io::Result<()> {
+        self.holding.shed_graph(swap, room)
     }
 
     /// This replica's consent to `change`, which ends the epoch it
@@ -1743,11 +1765,12 @@ impl<H: Host> Replicated for Replica<H> {
     /// Runs `read` on a copy of the state, where the host has such work done.
     async fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
     ) -> Result<R> {
         let copy = self.holding.copy();
         self.host
-            .aside(move || read(Reading::from(&copy).copied()))
+            .aside(whose, move || read(Reading::from(&copy).copied()))
             .await
     }
 

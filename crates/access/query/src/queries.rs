@@ -21,7 +21,7 @@ use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
     Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit, Value,
-    numbered,
+    Verb, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -260,7 +260,9 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
             Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
             Err(Unfit::Defining(defining))
-                if defining.derived().is_some() || defining.likened().is_some() =>
+                if defining.derived().is_some()
+                    || defining.likened().is_some()
+                    || defining.verb() == Verb::RefreshMaterializedView =>
             {
                 // The transaction that it is counts it.
                 counted.forget();

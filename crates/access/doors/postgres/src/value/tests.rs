@@ -1,5 +1,8 @@
+use std::net::IpAddr;
+
 use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::value::json::Json;
+use leaph_gql::value::network::Network;
 use leaph_gql::value::uuid::Uuid;
 use leaph_gql_eval::postgres::SessionZone;
 use proptest::prelude::*;
@@ -270,10 +273,39 @@ fn a_vector_is_counted_from_nothing() {
     }
 }
 
+#[test]
+fn an_address_lies_as_in_postgresql() {
+    let long = [&[3, 128, 0, 16][..], &[0; 15], &[1]].concat();
+    for (scalar, spelt, wanted) in [
+        (Scalar::Inet, "10.1.2.3/8", &[2, 8, 0, 4, 10, 1, 2, 3][..]),
+        (Scalar::Cidr, "10.0.0.0/8", &[2, 8, 1, 4, 10, 0, 0, 0]),
+        (Scalar::Inet, "::1", &long),
+    ] {
+        let kind = Kind::One(scalar);
+        let value = read((kind, None), Format::Text, spelt.as_bytes(), None).unwrap();
+        let mut bytes = Vec::new();
+        assert!(write(kind, Format::Binary, (&value, 0), None, &mut bytes).is_ok());
+        assert_eq!(bytes, wanted, "{spelt}");
+    }
+    let of_neither = [&[4, 128, 0, 16][..], &[0; 15], &[1]].concat();
+    for (scalar, bytes) in [
+        (Scalar::Cidr, &[2, 8, 1, 4, 10, 1, 0, 0][..]),
+        (Scalar::Inet, &[2, 33, 0, 4, 10, 1, 0, 0]),
+        (Scalar::Inet, &[3, 8, 0, 4, 10, 1, 0, 0]),
+        (Scalar::Inet, &[2, 8, 0, 16, 10, 1, 0, 0]),
+        (Scalar::Inet, &[2, 8, 0, 4, 10, 1, 0]),
+        (Scalar::Inet, &[2, 8, 0]),
+        (Scalar::Inet, &of_neither),
+    ] {
+        let told = read((Kind::One(scalar), None), Format::Binary, bytes, None);
+        assert!(told.is_err(), "{bytes:?}");
+    }
+}
+
 /// The numbers of the types that are no arrays.
-const ONES: [u32; 19] = [
-    16, 17, 20, 21, 23, 25, 114, 700, 701, 1043, 1082, 1083, 1114, 1184, 1186, 1266, 1700, 2950,
-    3802,
+const ONES: [u32; 21] = [
+    16, 17, 20, 21, 23, 25, 114, 650, 700, 701, 869, 1043, 1082, 1083, 1114, 1184, 1186, 1266,
+    1700, 2950, 3802,
 ];
 
 /// A type, and a value of it.
@@ -321,6 +353,14 @@ fn of_a_type() -> impl Strategy<Value = (Scalar, Value)> {
             (Scalar::Jsonb, Value::Json(whole.unwrap()))
         }),
         any::<[u8; 16]>().prop_map(|bytes| (Scalar::Uuid, Value::Uuid(Uuid::from_bytes(bytes)))),
+        (any::<IpAddr>(), 0..=32_u8).prop_map(|(address, bits)| {
+            let address = Network::new(address, bits).unwrap();
+            (Scalar::Inet, Value::Inet(address))
+        }),
+        (any::<IpAddr>(), 0..=32_u8).prop_map(|(address, bits)| {
+            let network = Network::new(address, bits).unwrap().network();
+            (Scalar::Cidr, Value::Cidr(network))
+        }),
     ]
 }
 

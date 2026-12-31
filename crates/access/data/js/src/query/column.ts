@@ -9,6 +9,7 @@ import type { NodeId } from "../node.ts";
 import * as data from "../type.ts";
 import { Decimal } from "./decimal.ts";
 import { isNamed, isTemporal, nameOf, type Named } from "./named.ts";
+import { Cidr, Inet } from "./network.ts";
 import { Uuid } from "./uuid.ts";
 import type { QueryValue } from "./value.ts";
 
@@ -63,6 +64,8 @@ function shown(value: QueryValue): string {
   if (value instanceof Uint8Array) return "a value of bytes";
   if (value instanceof Decimal) return "a decimal";
   if (value instanceof Uuid) return "a UUID";
+  if (value instanceof Inet) return "an address";
+  if (value instanceof Cidr) return "a network";
   if (typeof value === "object" && isTemporal(value)) return `a ${nameOf(value)}`;
   if (Array.isArray(value)) return "a list";
   return typeof value === "object" ? "a record" : `a ${typeof value}`;
@@ -116,6 +119,16 @@ export const decimal: ColumnType<Decimal> = type("a decimal", (value) => {
 /** A UUID. */
 export const uuid: ColumnType<Uuid> = type("a UUID", (value) =>
   value instanceof Uuid ? value : undefined,
+);
+
+/** An address in a network. */
+export const inet: ColumnType<Inet> = type("an address", (value) =>
+  value instanceof Inet ? value : undefined,
+);
+
+/** A network. */
+export const cidr: ColumnType<Cidr> = type("a network", (value) =>
+  value instanceof Cidr ? value : undefined,
 );
 
 /**
@@ -228,7 +241,7 @@ export function row<S extends Shape>(
 }
 
 function isRecord(value: QueryValue): value is { readonly [field: string]: QueryValue } {
-  const others = [Uint8Array, Decimal, Uuid, Array];
+  const others = [Uint8Array, Decimal, Uuid, Inet, Cidr, Array];
   if (typeof value !== "object" || value === null || isTemporal(value)) return false;
   return !others.some((of) => value instanceof of);
 }

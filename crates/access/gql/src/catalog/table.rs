@@ -40,6 +40,7 @@ use self::preset::{Filling, Giving, Mint, Occasion, Preset};
 use self::reference::Reference;
 use self::rows::Owner;
 pub use self::rows::Rows;
+pub use self::rules::Openness;
 use self::sequence::{Separate, Sequence, Sequences};
 use super::by::By;
 use super::columns::Fixed;
@@ -70,16 +71,6 @@ pub enum Storage {
     /// With the vertex itself, or with the edge itself, where all that it has
     /// fits in there.
     Inline,
-}
-
-/// What a table does about a property that it has no column for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(clippy::exhaustive_enums, reason = "there is no third")]
-pub enum Openness {
-    /// It is kept as in any graph.
-    Open,
-    /// It is refused, unless another table of the row has a column for it.
-    Strict,
 }
 
 /// What becomes of an edge when one of its ends leaves the table it is to
@@ -256,7 +247,7 @@ impl Column {
     }
 
     /// What it keeps where `value` is written.
-    fn stored(&self, value: Value) -> Result<Value, NotStored> {
+    pub(crate) fn stored(&self, value: Value) -> Result<Value, NotStored> {
         self.kind.stored(value)
     }
 
@@ -644,6 +635,12 @@ impl Table {
         self.stage == Stage::Settled
     }
 
+    /// What may be written to it.
+    #[must_use]
+    pub const fn openness(&self) -> Openness {
+        self.openness
+    }
+
     /// Whether nothing gets its label any more.
     pub(crate) fn is_leaving(&self) -> bool {
         self.stage == Stage::Leaving
@@ -748,10 +745,7 @@ impl Table {
         }
         out.extend_from_slice(&self.since.encode());
         out.extend_from_slice(&self.sure.encode());
-        out.push(match self.openness {
-            Openness::Open => 0,
-            Openness::Strict => 1,
-        });
+        out.push(self.openness.tag());
         out.push(match self.orphan {
             Orphan::Holds => 0,
             Orphan::Goes => 1,
@@ -795,7 +789,7 @@ impl Table {
         };
         let since = Mark::read(reader)?;
         let sure = Mark::read(reader)?;
-        let openness = choice(reader, [Openness::Open, Openness::Strict])?;
+        let openness = choice(reader, Openness::ALL)?;
         let orphan = choice(reader, [Orphan::Holds, Orphan::Goes])?;
         let telling = choice(reader, [Telling::All, Telling::Some])?;
         let keys = (0..reader.read::<u32>()?).map(|_| Key::decode(reader));
@@ -1226,6 +1220,7 @@ impl Tables {
             Step::Refer(reference) => self.refer(rows, reference, (name, mark)),
             Step::Require(condition) => self.require(rows, condition, (name, mark)),
             Step::Unbind(key) => self.unbind(rows, key, (name, mark)),
+            Step::Open(openness) => self.opened(rows, openness, name),
             Step::Leave => self.leaving(rows, (name, mark)),
             Step::Settle(begun) => self.settled(rows, begun, (name, mark)),
             Step::Remove(since) => self.without(rows, (name, since)),
@@ -1486,6 +1481,12 @@ impl Tables {
         let held = held.ok_or_else(|| Undeclared::Missing(name.clone()))?;
         let settled = held.is_settled().then_some(held);
         settled.ok_or_else(|| Undeclared::Busy(name.clone()))
+    }
+
+    /// These, in which the table of `rows`, called `name`, takes what `openness` says.
+    fn opened(&self, rows: Rows, openness: Openness, name: &Name) -> Result<Self, Undeclared> {
+        let table = self.settled_one(rows, name)?.clone();
+        Ok(self.having(rows, table.opened(openness)))
     }
 
     /// These, in which the table of `rows`, called `name`, is on its way out

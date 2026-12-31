@@ -22,6 +22,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
+use oleaph_turns::{Sender, Whose};
 
 use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
@@ -96,6 +97,9 @@ struct Beyond {
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
     proof: Option<Arc<SignedRequest>>,
+    /// Where it comes from. It is no part of what the call does, and not
+    /// written with it.
+    from: Option<Sender>,
 }
 
 /// Whether `key` starts with one of `prefixes`.
@@ -382,6 +386,32 @@ impl Call {
             self.trim();
         }
         self
+    }
+
+    /// The call of an app, asked for from `from`, if that is known: a node
+    /// that has much to do has those who ask take turns by it. It is not
+    /// written with the call. A call by digest is as it was.
+    #[must_use]
+    pub fn sent_from(mut self, from: Option<Sender>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().from = from;
+            self.trim();
+        }
+        self
+    }
+
+    /// Where it was asked for from, if that is known.
+    #[must_use]
+    pub fn sender(&self) -> Option<Sender> {
+        self.beyond.as_ref().and_then(|beyond| beyond.from)
+    }
+
+    /// Whose it is, in `space`, which is a number that tells spaces apart:
+    /// its app's, or that of all calls by digest there.
+    #[must_use]
+    pub fn whose(&self, space: u32) -> Whose {
+        let app = self.app_name().map(AppName::as_str);
+        Whose::of((space, self.place(), app)).from(self.sender())
     }
 
     /// The number of the request it is made for, if it has one: the
@@ -1092,6 +1122,7 @@ impl Call {
                 request: read_request(reader)?,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
+                from: None,
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {

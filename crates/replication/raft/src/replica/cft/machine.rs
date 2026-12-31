@@ -19,6 +19,7 @@ use oleaph_cft::{
     Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
@@ -389,6 +390,16 @@ impl ShardMachine {
         restrata
     }
 
+    /// Lets pages of its graph go to `swap`, down to `room` bytes, as
+    /// [`ShardStateOn::shed_graph`] does.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub(crate) fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> Result<()> {
+        Ok(ShardStateOn::shed_graph(|| self.0.write(), (swap, room))?)
+    }
+
     /// What the state on its disk says, which it opens on again.
     pub(crate) fn imprint(&self) -> Imprint {
         let snapshots = Arc::clone(&self.0.read().snapshots);
@@ -498,8 +509,8 @@ impl Inner {
         }
     }
 
-    /// The entry at `index` is applied: an order that failed failed alike on
-    /// every replica.
+    /// The entry at `index` is applied: what every replica refuses alike,
+    /// it refused.
     fn end(&mut self, index: Index) {
         self.held.applied = index;
         self.held.founding = None;
@@ -513,6 +524,13 @@ impl Inner {
         }
     }
 
+    /// Applies `order`, the entry at `index`.
+    ///
+    /// # Errors
+    ///
+    /// When this replica alone may have failed: its release does not read
+    /// the order, or its disk failed. The state may then hold a part of
+    /// what the order does, and must not go on.
     fn apply(&mut self, index: Index, order: &[u8]) -> Result<Applied> {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
@@ -640,7 +658,7 @@ fn stored(
 }
 
 impl Machine for ShardMachine {
-    type Output = Result<Applied>;
+    type Output = Applied;
     type Image = ShardImage;
     type Stage = ShardStage;
     type Imaging = ShardImaging;
@@ -649,34 +667,32 @@ impl Machine for ShardMachine {
         self.0.write().entering = Some(term);
     }
 
-    fn apply(&mut self, index: Index, command: &[u8]) -> Result<Applied> {
+    fn apply(&mut self, index: Index, command: &[u8]) -> io::Result<Applied> {
         let mut inner = self.0.write();
         inner.begin();
-        let applied = inner.apply(index, command);
+        let applied = inner.apply(index, command).map_err(Error::into_io)?;
         inner.end(index);
-        applied
+        drop(inner);
+        Ok(applied)
     }
 
     /// Applies the write `fast` unless the state holds or withholds it
     /// ([`Gates::pass`]). One it withholds aborts so.
-    fn apply_fast(&mut self, index: Index, fast: &Fast) -> Result<Applied> {
+    fn apply_fast(&mut self, index: Index, fast: &Fast) -> io::Result<Applied> {
         let mut inner = self.0.write();
         inner.begin();
         let applied = match inner.held.gates.pass(fast) {
-            Passage::Withheld => Ok(Applied::Data(Outcome::Aborted(Abort::Withheld))),
-            Passage::Held => Ok(Applied::Data(Outcome::Committed(
-                inner.state.kv().version(),
-            ))),
+            Passage::Withheld => Applied::Data(Outcome::Aborted(Abort::Withheld)),
+            Passage::Held => Applied::Data(Outcome::Committed(inner.state.kv().version())),
             Passage::Applies => {
-                let applied = inner.apply(index, fast.command());
-                if let Ok(applied) = &applied {
-                    inner.held.gates.passed(fast.id(), applied);
-                }
+                let applied = inner.apply(index, fast.command()).map_err(Error::into_io)?;
+                inner.held.gates.passed(fast.id(), &applied);
                 applied
             }
         };
         inner.end(index);
-        applied
+        drop(inner);
+        Ok(applied)
     }
 
     fn proposed_here(&mut self) {

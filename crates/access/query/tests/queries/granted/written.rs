@@ -9,7 +9,7 @@ use futures_util::future::{join, join_all, select};
 use oleaph_client::Error::Contended;
 use oleaph_client::Shards;
 use oleaph_crypto::Principal;
-use oleaph_gql::Memory;
+use oleaph_gql::{Memory, Whose};
 use oleaph_query::{Answer, Broken, Denial, Fault, Known, Queries, Text, Unanswered, Unfit, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
@@ -411,11 +411,14 @@ fn numbers_are_for_whoever_may_make_what_has_them() {
         ] {
             let answer = theirs.ask(HERE, Text::sql(text), &none).await.unwrap();
             assert_eq!(answer.rows(), [[Value::Int64(wanted)]], "{text}");
-            memory.keep(answer.recalled());
+            memory.keep(answer.recalled(), Whose::Shared);
             assert_eq!(memory.last(), Some(wanted), "nothing tells of the other");
         }
         let hidden = trusted.sequence(HERE, &["mine", "h"]).await;
-        assert_eq!(memory.current(&hidden.unwrap().unwrap()), None);
+        assert_eq!(
+            memory.current(&hidden.unwrap().unwrap(), Whose::Shared),
+            None
+        );
         for text in [
             "SELECT nextval('yours_id_seq')",
             "INSERT INTO yours (a) VALUES ('x')",
@@ -434,12 +437,12 @@ fn numbers_are_for_whoever_may_make_what_has_them() {
             assert!(found.is_err(), "{names:?}: {found:?}");
         }
         let seen = theirs.sequence(HERE, &["mine", "id"]).await.unwrap();
-        assert!(seen.is_some_and(|seen| memory.current(&seen) == Some(2)));
+        assert!(seen.is_some_and(|seen| memory.current(&seen, Whose::Shared) == Some(2)));
 
         let mut within = theirs.begin(HERE);
         let next = Text::sql("INSERT INTO mine (a) VALUES ('y') RETURNING id");
         let answer = within.ask(next, &none).await.unwrap();
-        memory.keep(answer.recalled());
+        memory.keep(answer.recalled(), Whose::Shared);
         assert_eq!(memory.last(), Some(3));
         let found = within.sequence(&["s"]).await;
         assert!(found.is_err(), "{found:?}");

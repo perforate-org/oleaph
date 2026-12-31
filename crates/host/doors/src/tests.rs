@@ -25,6 +25,16 @@ async fn guest(door: &Door) -> Guest {
     timeout(SOON, door.next()).await.expect("there is room")
 }
 
+#[tokio::test]
+async fn a_guest_has_the_addresses_of_both_ends() {
+    let room = Room::of(1);
+    let door = door(&room).await;
+    let visitor = visitor(&door).await;
+    let ends = guest(&door).await.ends().unwrap();
+    assert_eq!(ends.client, visitor.local_addr().unwrap());
+    assert_eq!(ends.server, visitor.peer_addr().unwrap());
+}
+
 /// Reads as many bytes as `heard` holds from `from`.
 async fn hear(from: &mut (impl AsyncRead + Unpin), heard: &mut [u8]) {
     let read = timeout(SOON, from.read_exact(heard)).await;

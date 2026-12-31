@@ -38,10 +38,14 @@ pub enum Scalar {
     ObjectVector,
     /// `json`
     Json,
+    /// `cidr`: a network
+    Cidr,
     /// `real`
     Float4,
     /// `double precision`
     Float8,
+    /// `inet`: an address in a network
+    Inet,
     /// `character`
     Char,
     /// `character varying`
@@ -95,7 +99,7 @@ const BY_BYTE: Oid = Oid::new(950);
 const BY_DEFAULT: Oid = Oid::new(100);
 
 impl Scalar {
-    const ALL: [Facts; 29] = [
+    const ALL: [Facts; 31] = [
         Facts {
             scalar: Self::Bool,
             names: ("bool", "boolean"),
@@ -201,6 +205,14 @@ impl Scalar {
             input: ("json_in", 321),
         },
         Facts {
+            scalar: Self::Cidr,
+            names: ("cidr", "cidr"),
+            numbers: (650, 651),
+            size: -1,
+            letters: ['i', 'm', 'I'],
+            input: ("cidr_in", 1_267),
+        },
+        Facts {
             scalar: Self::Float4,
             names: ("float4", "real"),
             numbers: (700, 1_021),
@@ -215,6 +227,14 @@ impl Scalar {
             size: 8,
             letters: ['d', 'p', 'N'],
             input: ("float8in", 214),
+        },
+        Facts {
+            scalar: Self::Inet,
+            names: ("inet", "inet"),
+            numbers: (869, 1_041),
+            size: -1,
+            letters: ['i', 'm', 'I'],
+            input: ("inet_in", 910),
         },
         Facts {
             scalar: Self::Char,
@@ -383,6 +403,7 @@ impl Scalar {
                 | Self::Float8
                 | Self::TimestampTz
                 | Self::Interval
+                | Self::Inet
         )
     }
 
@@ -436,6 +457,8 @@ impl Scalar {
             ValueType::Char { .. } => Self::Char,
             ValueType::Varchar { .. } => Self::Varchar,
             ValueType::Uuid => Self::Uuid,
+            ValueType::Inet => Self::Inet,
+            ValueType::Cidr => Self::Cidr,
             ValueType::Json => Self::Jsonb,
             ValueType::Date => Self::Date,
             ValueType::Time | ValueType::LocalTime { .. } => Self::Time,
@@ -476,6 +499,8 @@ mod tests {
             ("ZONED DATETIME", Scalar::TimestampTz),
             ("DURATION(YEAR TO MONTH)", Scalar::Interval),
             ("DURATION(DAY TO SECOND)", Scalar::Interval),
+            ("INET", Scalar::Inet),
+            ("CIDR NOT NULL", Scalar::Cidr),
         ] {
             let parsed = parse_value_type(declared).unwrap();
             assert_eq!(Scalar::of_type(&parsed), scalar, "{declared}");

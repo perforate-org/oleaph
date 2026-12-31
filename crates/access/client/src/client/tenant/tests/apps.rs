@@ -12,6 +12,7 @@ use oleaph_storage::{
     Abort, Access, AppName, Barred, Command, Deadline, Digest, Fielded, Install, Interpreted,
     KeyValue, Lacked, Outcome, Packed, Prefix, Shown, Version,
 };
+use oleaph_turns::Whose;
 
 use super::{
     EAST, Noon, Roads, SHOP, Town, WEST, client, guest, name, opens, ready, shares, steward,
@@ -100,6 +101,7 @@ impl Replicated for Member {
 
     async fn read_apart<R: Send + 'static>(
         &self,
+        _whose: Whose,
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         Ok(read(self.0.reading().copied()))

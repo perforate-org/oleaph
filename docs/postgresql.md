@@ -64,7 +64,7 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 ## Types and functions
 
 - Types: integers, `real`, `double precision`, `numeric`, `text`, `boolean`, `bytea`, `uuid`,
-  `jsonb`, dates and times, `interval`, and arrays of these.
+  `inet`, `cidr`, `jsonb`, dates and times, `interval`, and arrays of these.
 - `json` and `jsonb` are one type: the order of keys and extra spaces are lost. The operators
   (`->`, `->>`, `#>`, `@>`, `?` and others) and functions such as `jsonb_set`, `jsonb_agg`,
   `jsonb_each`, `row_to_json` and those of `jsonpath` are there. Such a column cannot be
@@ -74,12 +74,13 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
   `count(DISTINCT p)`.
 - Joins of all kinds, window functions with `ROWS`, `RANGE` and `GROUPS` frames, and the usual
   aggregates work. `stddev` and `variance` of integers return `double precision`, not `numeric`.
-- `data['size']` reads inside a `jsonb` column as `data->'size'` does. It cannot be assigned to.
+- `data['size']` reads inside a `jsonb` column as `data->'size'` does, and can be assigned to.
 - Tables can be in [schemas](tables.md#schemas), which `search_path` names. `"$user"` in it stands for
   none, and a prepared statement keeps the one that it was prepared by.
 - `psql`'s `\d`, and ORMs that read `pg_catalog` or `information_schema`, get answers. A statement may
   read these beside your own tables, and call their functions there, such as `'t'::regclass` or
-  `current_setting`, with values that are the same for every row.
+  `current_setting`, with values that are the same for every row. `pg_stat_activity` has one row,
+  that of your own connection.
 
 ## Errors
 
@@ -160,6 +161,30 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
   a file that `--data-only` wrote.
 - Everyone's tables belong to whoever asks, so `ALTER … OWNER TO` takes that name alone. Write
   with `--no-owner` to read the file as someone else.
+
+## Temporary tables
+
+`CREATE TEMP TABLE` makes a table that only this connection sees. It is in the memory of the node
+that the connection is to, and gone when that ends. Nothing of it is written to disk or sent to
+other nodes, so it suits what a bulk load is sorted out in:
+
+```sql
+CREATE TEMP TABLE loaded (LIKE person) ON COMMIT DELETE ROWS;
+BEGIN;
+COPY loaded FROM STDIN;
+INSERT INTO person SELECT * FROM loaded ON CONFLICT (id) DO UPDATE SET name = excluded.name;
+COMMIT;
+```
+
+- Keys, indexes, `CHECK`, `DEFAULT`, `SERIAL`, `ALTER TABLE`, `COPY` and savepoints work as in other
+  tables, and `REFERENCES` between temporary ones.
+- A name means the temporary table before any other of that name. `pg_temp.loaded` means only the
+  temporary one, and `public.loaded` only the other.
+- One statement may read both kinds of tables. It changes only one kind: `TRUNCATE`, `DROP TABLE`
+  or a `WITH` that would change both fails with `0A000`.
+- A statement that reads a temporary table together with others reads all rows of the temporary one,
+  up to about a million.
+- The system tables do not list them, so `\d` does not either.
 
 ## Cursors
 

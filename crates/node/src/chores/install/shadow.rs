@@ -19,6 +19,7 @@ use oleaph_consensus::{Duty, Replicated};
 use oleaph_net::{Inbox, Replicas, Searching as _};
 use oleaph_shard::{Reading, Source};
 use oleaph_storage::{Medium, Searched, Shadowing, Trying};
+use oleaph_turns::Whose;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -84,7 +85,9 @@ async fn look(replica: &impl Replicated, index: &Searched) {
     let shadowing = Arc::new(shadowing);
     for last in [Trying::After, Trying::AfterForGood] {
         let (index, shadowing) = (index.clone(), Arc::clone(&shadowing));
-        let tried = replica.read_apart(move |state| compare(state, &index, &shadowing, last));
+        let trial = Whose::of("trials of new versions");
+        let tried =
+            replica.read_apart(trial, move |state| compare(state, &index, &shadowing, last));
         // Nor does one that could not be tried.
         if !matches!(tried.await, Ok(Compared::Worse)) {
             break;
@@ -113,7 +116,9 @@ fn compare<M: Medium>(
         let (mut kv, mut sketch) = (state.kv(), state.sketch());
         let kept = kv.in_shadow(shadowing, trying)?;
         let call = shadowing.call();
-        let kept = kept.answering(call.access()).searching(index.clone());
+        let kept = kept
+            .answering(call.access(), Whose::of("trials of new versions"))
+            .searching(index.clone());
         let now = shadowing.at().max(kv.now());
         let ran = kept.run_beside(call, now, (&mut kv, &mut sketch));
         let (reply, ..) = ran.ok()?.ok()?.into_parts();
