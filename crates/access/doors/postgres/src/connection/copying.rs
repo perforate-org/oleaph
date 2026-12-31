@@ -13,6 +13,7 @@ use std::mem;
 
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyHeader, CopyLayout, CopyMarks, CopyStatement, CopyWay};
+use oleaph_doors::Load;
 use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::{Path, Text, Value};
 
@@ -21,6 +22,7 @@ pub(super) use self::lines::Stage;
 use self::lines::{Escape, Lines};
 use super::block::Company;
 use super::prepared::Data;
+use super::weight::keep;
 use crate::frame::Format;
 use crate::kind::Kind;
 use crate::refusal::{Refusal, State};
@@ -38,6 +40,9 @@ const END: &[u8] = b"\\.";
 /// it fewer. All are added together or none, whatever their number.
 const MOST_ROWS: usize = if cfg!(test) { 4 } else { 32_768 };
 const MOST_BYTES: usize = if cfg!(test) { 1024 } else { 16_777_216 };
+
+/// How many bytes of memory make it fewer, which many short values take.
+const MOST_HELD: usize = MOST_BYTES.saturating_mul(4);
 
 /// A `COPY`, once it is known which columns its rows have.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,7 +135,7 @@ impl Copying {
     /// # Errors
     ///
     /// When a value is none of the type of its column.
-    pub(super) fn send(
+    pub(super) async fn send(
         &self,
         answer: &Answer,
         zone: Option<&SessionZone>,
@@ -171,6 +176,7 @@ impl Copying {
                 let values = values.iter().map(Option::as_deref);
                 layout.write(values, width, out);
             });
+            replies.flow().await;
         }
         if matches!(layout, Layout::Binary) {
             replies.copied(|out| {
@@ -277,6 +283,8 @@ pub(super) struct Arriving {
     /// How many there are, and of how many bytes.
     rows: usize,
     bytes: usize,
+    /// Counts them, and what came of the next.
+    load: Load,
     /// How many were added.
     added: Added,
     company: Company,
@@ -303,7 +311,7 @@ enum Added {
 
 /// Whether there are as many rows as one statement adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Load {
+pub(super) enum Batch {
     Full,
     /// There are fewer, and those are all that came.
     Part,
@@ -311,7 +319,7 @@ pub(super) enum Load {
 
 impl Arriving {
     /// None yet of those that `copying` adds by `insert`, which came in
-    /// `company`.
+    /// `company`. They are counted by `load`.
     ///
     /// # Errors
     ///
@@ -319,6 +327,7 @@ impl Arriving {
     pub(super) fn new(
         (copying, insert): (&Copying, &Text),
         (company, then): (Company, Then),
+        load: Load,
     ) -> Result<Self, Refusal> {
         let columns = copying.columns.clone();
         Ok(Self {
@@ -330,6 +339,7 @@ impl Arriving {
             format: copying.format(),
             rows: 0,
             bytes: 0,
+            load,
             added: Added::No,
             company,
             then,
@@ -347,8 +357,26 @@ impl Arriving {
     }
 
     /// `bytes` of them came.
-    pub(super) fn push(&mut self, bytes: &[u8]) {
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for them.
+    pub(super) fn push(&mut self, bytes: &[u8]) -> Result<(), Refusal> {
         self.reader.push(bytes);
+        self.weigh()
+    }
+
+    /// Counts what is here.
+    fn weigh(&mut self) -> Result<(), Refusal> {
+        let held = self.held().saturating_add(self.reader.held());
+        keep(&mut self.load, held, "the rows")
+    }
+
+    /// How many bytes the rows take in memory that wait to be added.
+    const fn held(&self) -> usize {
+        let values = self.rows.saturating_mul(self.columns.len());
+        let values = values.saturating_mul(size_of::<Value>());
+        self.bytes.saturating_add(values)
     }
 
     /// Reads those that came, as many as are to be added at once. The clocks
@@ -357,22 +385,25 @@ impl Arriving {
     /// # Errors
     ///
     /// When one is no row of these columns.
-    pub(super) fn load(
+    pub(super) fn read(
         &mut self,
         stage: Stage,
         zone: Option<&SessionZone>,
-    ) -> Result<Load, Refusal> {
+    ) -> Result<Batch, Refusal> {
         loop {
             let names = &self.columns;
             let next = self.reader.next(stage, names);
             let Some(row) = next.map_err(|why| why.at(self.place(None)))? else {
-                return Ok(Load::Part);
+                self.weigh()?;
+                return Ok(Batch::Part);
             };
             let done = self.row(&row, zone);
             done.map_err(|(value, why)| why.at(self.place(value)))?;
-            // Each load has a row, so that whoever goes on comes to an end.
-            if self.rows >= MOST_ROWS || self.bytes >= MOST_BYTES {
-                return Ok(Load::Full);
+            // Each batch has a row, so that whoever goes on comes to an end.
+            let is_long = self.bytes >= MOST_BYTES || self.held() >= MOST_HELD;
+            if self.rows >= MOST_ROWS || is_long {
+                self.weigh()?;
+                return Ok(Batch::Full);
             }
         }
     }
@@ -423,16 +454,16 @@ impl Arriving {
 
     /// The statement that adds those that wait, its parameters and the
     /// company that it is in; `None` when there are none.
-    pub(super) fn add(&mut self, load: Load) -> Option<(Text, BTreeMap<String, Value>, Company)> {
+    pub(super) fn add(&mut self, batch: Batch) -> Option<(Text, BTreeMap<String, Value>, Company)> {
         if self.rows == 0 {
             return None;
         }
         (self.rows, self.bytes) = (0, 0);
         let columns = self.waiting.iter_mut().map(mem::take);
         let parameters = numbered(columns.map(Value::List));
-        let company = match (self.added, load) {
-            (Added::No, Load::Part) => self.company,
-            (Added::Some(_), _) | (_, Load::Full) => Company::Others,
+        let company = match (self.added, batch) {
+            (Added::No, Batch::Part) => self.company,
+            (Added::Some(_), _) | (_, Batch::Full) => Company::Others,
         };
         Some((self.insert.clone(), parameters, company))
     }
@@ -517,6 +548,14 @@ impl Reader {
                 *count = count.saturating_add(usize::from(is_one));
                 row
             }
+        }
+    }
+
+    /// How many bytes it holds of what did not become rows.
+    fn held(&self) -> usize {
+        match self {
+            Self::Lines(read) => read.lines.held(),
+            Self::Binary { rows, .. } => rows.held(),
         }
     }
 

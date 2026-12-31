@@ -294,6 +294,13 @@ async def test_the_graph_is_asked_in_sql_as_well(node: Node) -> None:
             await db.sql("SELECT")
 
 
+async def test_a_query_that_does_not_read_says_where(node: Node) -> None:
+    async with opened(node) as db:
+        place = "'RETRUN' at line 2, column 1$"
+        with pytest.raises(errors.InvalidArgumentError, match=place):
+            await db.gql("MATCH (p:Person)\nRETRUN p.name")
+
+
 async def test_a_table_refuses_what_it_does_not_hold(node: Node) -> None:
     async with opened(node) as db:
         await db.sql("CREATE TABLE owners (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")

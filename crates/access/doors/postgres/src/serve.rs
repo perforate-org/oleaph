@@ -12,16 +12,16 @@ use std::time::Duration;
 
 use oleaph_client::Shards;
 use oleaph_doors::senders::{Act, Senders};
-use oleaph_doors::{Door, Ends, Network};
+use oleaph_doors::{Amid, Door, Ends, Load, Network};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
 
 use crate::cancel::Running;
 use crate::connection::{After, Channels, Connection};
-use crate::frame::{First, Key, Malformed};
+use crate::frame::{First, Key};
 use crate::guard::{Guard, no_database};
-use crate::line::{Came, Duplex, Line};
+use crate::line::{Broken, Came, Duplex, Line};
 use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
 use crate::reply::Replies;
@@ -69,6 +69,8 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
             let ends = stream.ends();
             let meets = Meets {
                 network: stream.network(),
+                load: Load::from(stream.network()),
+                amid: stream.amid(),
                 databases: &*databases,
                 guard: &guard,
                 running: &running,
@@ -88,6 +90,10 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
 struct Meets<'a, D> {
     /// Where the client comes from.
     network: Option<Network>,
+    /// Counts what it sends and has kept.
+    load: Load,
+    /// What is told when it is in the middle of a message.
+    amid: Amid,
     databases: &'a D,
     guard: &'a Guard,
     running: &'a Arc<Running>,
@@ -104,7 +110,7 @@ impl<'a, D: Databases> Meets<'a, D> {
         stream: impl Duplex + 'static,
         (mut privacy, ends): (Privacy, Option<Ends>),
     ) -> io::Result<Option<(Line, Connection<'a, D::Shards>)>> {
-        let mut line = Line::new(stream);
+        let mut line = Line::new(stream, (self.load.another(), self.amid.clone()));
         let mut replies = Replies::default();
         let mut tls = self.guard.tls();
         let (minor, mut startup) = loop {
@@ -128,9 +134,9 @@ impl<'a, D: Databases> Meets<'a, D> {
                 (Some(Ok(First::Start { minor, settings })), _) => {
                     break (minor, Startup::of(settings));
                 }
-                (Some(Err(Malformed)), _) => {
+                (Some(Err(broken)), _) => {
                     let said = "version 3 of the protocol is spoken here";
-                    return turned_away(line, Refusal::new(State::Protocol, said)).await;
+                    return turned_away(line, told(broken, said)).await;
                 }
             }
         };
@@ -164,7 +170,8 @@ impl<'a, D: Databases> Meets<'a, D> {
             process: process(getrandom::u32().map_err(io::Error::other)?),
             secret: getrandom::u32().map_err(io::Error::other)?,
         });
-        let mut connection = Connection::new(asked, (space, &startup, rights), entry);
+        let mut connection =
+            Connection::new(asked, (space, &startup, rights), entry).counted_by(&line.load());
         connection.welcome(startup.set, &mut replies);
         line.send(&mut replies).await?;
         Ok(Some((line, connection)))
@@ -188,6 +195,15 @@ async fn turned_away<T>(mut line: Line, why: Refusal) -> io::Result<Option<T>> {
     Ok(None)
 }
 
+/// Why nothing more of a client is read that is `broken`, or that sent what is
+/// no message, as is `said`.
+fn told(broken: Broken, said: &str) -> Refusal {
+    match broken {
+        Broken::Malformed => Refusal::new(State::Protocol, said),
+        Broken::Crowded => Refusal::crowded("what the client sends"),
+    }
+}
+
 /// Answers the client on `line` of `connection` until it leaves, and what it
 /// holds is given back then.
 async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> io::Result<()> {
@@ -197,15 +213,19 @@ async fn serve_one<S: Shards>(line: Line, mut connection: Connection<'_, S>) -> 
         connection.leave().await;
         answered
     };
-    tokio::select! {
-        answered = answering => answered,
+    let last = tokio::select! {
+        answered = answering => answered?,
         never = staying => match never {},
-    }
+    };
+    // It may take a while to read them, and nothing is kept for it any more.
+    drop(connection);
+    last.finish().await
 }
 
-/// Answers the client on `line` of `connection` until it leaves.
-async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -> io::Result<()> {
-    let mut replies = Replies::default();
+/// Answers the client on `line` of `connection` until it leaves: what is left
+/// to tell it.
+async fn answer<S: Shards>(line: Line, connection: &mut Connection<'_, S>) -> io::Result<Replies> {
+    let (mut line, mut replies) = line.parted();
     loop {
         tokio::select! {
             stirs = line.stirs() => stirs?,
@@ -213,29 +233,25 @@ async fn answer<S: Shards>(mut line: Line, connection: &mut Connection<'_, S>) -
                 replies.told(&heard);
                 if let Err(lost) = connection.check() {
                     replies.refused(&lost);
-                    return line.send(&mut replies).await;
+                    return Ok(replies);
                 }
-                line.send(&mut replies).await?;
+                replies.send().await?;
                 continue;
             }
         }
-        let Came {
-            messages,
-            malformed,
-        } = line.messages().await?;
+        let Came { messages, broken } = line.messages().await?;
         if let Err(lost) = connection.check() {
             replies.refused(&lost);
-            return line.send(&mut replies).await;
+            return Ok(replies);
         }
         let after = connection.heed(messages, &mut replies).await;
-        match (after, malformed) {
-            (After::Open, None) => line.send(&mut replies).await?,
-            (After::Open, Some(Malformed)) => {
-                let said = "the message is malformed";
-                replies.refused(&Refusal::new(State::Protocol, said).fatal());
-                return line.send(&mut replies).await;
+        match (after, broken) {
+            (After::Open, None) => replies.send().await?,
+            (After::Open, Some(broken)) => {
+                replies.refused(&told(broken, "the message is malformed").fatal());
+                return Ok(replies);
             }
-            (After::Close, _) => return line.send(&mut replies).await,
+            (After::Close, _) => return Ok(replies),
         }
     }
 }

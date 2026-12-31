@@ -288,8 +288,9 @@ fn an_mset_over_two_shards_sets_all_or_none() {
         let mut other = Connection::new(&keyspace, &server, 2);
         for round in 0..20 {
             let set = |by: &str| format!("MSET counter/0 {by}{round:02} counter/3 {by}{round:02}");
-            let (first, second) = (set("a"), set("b"));
-            let (first, second) = join(redis(&mut one, &first), redis(&mut other, &second)).await;
+            let (ours, theirs) = (set("a"), set("b"));
+            let both = join(redis(&mut one, &ours), redis(&mut other, &theirs));
+            let (first, second) = Box::pin(both).await;
             assert!(
                 [&first, &second].iter().any(|told| *told == "+OK\r\n"),
                 "{round}: {first}, {second}"
@@ -362,7 +363,7 @@ fn redis_commands_reach_keys_on_both_shards() {
             // it names, once they are all empty.
             (
                 "BLPOP counter/0 counter/3 0.05",
-                "-ERR the script's keys lie on several shards\r\n",
+                "-CROSSSLOT Keys in request don't hash to the same slot\r\n",
             ),
             ("BLPOP counter/0 0.05", "*-1\r\n"),
             ("RPUSH counter/3 job", ":1\r\n"),
