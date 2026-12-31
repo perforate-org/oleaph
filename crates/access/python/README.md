@@ -66,6 +66,7 @@ from oleaph import Batch, Map, Transaction, t
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 sessions = Map("sessions", t.text, t.text)
+orders = Map("orders", t.text, t.node_id)
 
 
 async def main() -> None:
@@ -110,6 +111,18 @@ async def main() -> None:
             tx.put(scores, ("bob", 2), (bob or 0) + 30)
 
         await db.transact(pay)
+
+        # So are the graph and queries over it: the node and the key come together.
+        async def order(tx: Transaction) -> None:
+            id = await tx.graph.add_node(["Order"], {"of": "alice"})
+            found = await tx.gql(
+                "MATCH (o:Order {of: $of}) RETURN count(*) AS n", of="alice"
+            )
+            if found.rows == [{"n": 11}]:
+                raise ValueError("ten at most")  # nothing is written
+            tx.put(orders, "alice", id)
+
+        await db.transact(order)
 
 
 asyncio.run(main())

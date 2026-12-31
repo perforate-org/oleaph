@@ -57,6 +57,7 @@ type User = { name: string; visits: number };
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 const sessions = defineMap("sessions", t.text, t.text);
+const orders = defineMap("orders", t.text, t.nodeId);
 
 const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
 const db = await cluster.space();
@@ -92,6 +93,14 @@ await db.transact(async (tx) => {
   if ((alice ?? 0n) < 30n) throw new Error("not enough"); // nothing is written
   tx.put(scores, ["alice", 2], (alice ?? 0n) - 30n);
   tx.put(scores, ["bob", 2], (bob ?? 0n) + 30n);
+});
+
+// So are the graph and queries over it: the node and the key come together.
+await db.transact(async (tx) => {
+  const id = await tx.graph.addNode({ labels: ["Order"], properties: { of: "alice" } });
+  const { rows } = await tx.gql("MATCH (o:Order {of: $of}) RETURN count(*) AS n", { of: "alice" });
+  if (rows[0]?.["n"] === 11n) throw new Error("ten at most"); // nothing is written
+  tx.put(orders, "alice", id);
 });
 
 cluster.close();

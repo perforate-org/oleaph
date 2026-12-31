@@ -264,6 +264,12 @@ impl Transaction {
         self.answers.answer(id, self.begun.range(writes, asked));
     }
 
+    /// What the statement of the frame `asked` comes to.
+    #[napi]
+    pub fn query(&self, id: u32, writes: &[u8], asked: &[u8]) {
+        self.answers.answer(id, self.begun.query(writes, asked));
+    }
+
     /// Commits all it wrote, or none.
     #[napi]
     pub fn commit(&self, id: u32, writes: &[u8]) {

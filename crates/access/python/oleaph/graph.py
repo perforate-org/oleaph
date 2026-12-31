@@ -125,29 +125,10 @@ class GraphReads(ABC):
         return next((row.path for row in result.into(_FoundPath)), None)
 
 
-class Graph(GraphReads):
-    """The graph of a space, on however many shards.
+class GraphChanges(GraphReads):
+    """What can be read of a graph and changed in it."""
 
-    It has nodes with labels and properties, and directed edges between them,
-    each with a label and properties. It is the graph that ``Space.gql``
-    queries, by the same names, and each method is one small query: it sees the
-    graph as of one moment, and makes all of its change or none. Reads find
-    nothing at a node that is not there, and changes to it fail as
-    ``NodeNotFoundError``.
-    """
-
-    __slots__ = ("_inner", "_told", "_within")
-
-    def __init__(
-        self, native: "_native.Graph", told: Told, within: bytes = b""
-    ) -> None:
-        self._inner = native
-        self._told = told
-        self._within = within
-
-    @override
-    def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._told.ask(self._inner.query, asked, self._within)
+    __slots__ = ()
 
     async def add_node(
         self,
@@ -237,6 +218,31 @@ class Graph(GraphReads):
     async def remove_edges(self, from_: NodeId, to: NodeId, label: str) -> int:
         """Removes every edge of ``label`` from ``from_`` to ``to``: how many."""
         return await self._count(_ask.remove_edges(from_, to, label), "removed")
+
+
+class Graph(GraphChanges):
+    """The graph of a space, on however many shards.
+
+    It has nodes with labels and properties, and directed edges between them,
+    each with a label and properties. It is the graph that ``Space.gql``
+    queries, by the same names, and each method is one small query: it sees the
+    graph as of one moment, and makes all of its change or none. Reads find
+    nothing at a node that is not there, and changes to it fail as
+    ``NodeNotFoundError``.
+    """
+
+    __slots__ = ("_inner", "_told", "_within")
+
+    def __init__(
+        self, native: "_native.Graph", told: Told, within: bytes = b""
+    ) -> None:
+        self._inner = native
+        self._told = told
+        self._within = within
+
+    @override
+    def _query(self, asked: bytes) -> Awaitable[bytes | None]:
+        return self._told.ask(self._inner.query, asked, self._within)
 
     def sub_graph(
         self, *, nodes: Selection | None = None, edges: Selection | None = None

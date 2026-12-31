@@ -197,6 +197,11 @@ impl Transaction {
         self.answers.bytes(py, self.begun.range(writes, asked))
     }
 
+    /// What the statement of the frame `asked` comes to.
+    pub fn query<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.query(writes, asked))
+    }
+
     /// Commits all it wrote, or none.
     pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.begun.commit(writes))

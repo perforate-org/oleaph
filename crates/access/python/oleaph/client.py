@@ -413,9 +413,10 @@ class Space(SpaceView):
 
             await db.transact(pay)
 
-        It may read and write any keys of the space. ``tx`` sees what it wrote
-        itself, and others see it once ``run`` has returned; if ``run`` raises,
-        nothing is written.
+        It may read and write any keys of the space, and its graph, with
+        ``tx.graph``, ``tx.gql`` and ``tx.sql``. ``tx`` sees what it wrote itself,
+        and others see it once ``run`` has returned; if ``run`` raises, nothing is
+        written.
 
         If another write changes what ``run`` read, ``run`` is called again, so
         it should do nothing but read and write with ``tx``. After many tries it

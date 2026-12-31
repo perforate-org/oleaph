@@ -419,9 +419,9 @@ export class Space extends SpaceView {
    * });
    * ```
    *
-   * It may read and write any keys of the space. `tx` sees what it wrote
-   * itself, and others see it once `run` has returned; if `run` throws, nothing
-   * is written.
+   * It may read and write any keys of the space, and its graph, with
+   * `tx.graph`, `tx.gql` and `tx.sql`. `tx` sees what it wrote itself, and
+   * others see it once `run` has returned; if `run` throws, nothing is written.
    *
    * If another write changes what `run` read, `run` is called again, so it
    * should do nothing but read and write with `tx`. After many tries it fails

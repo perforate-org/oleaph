@@ -18,7 +18,16 @@ from .client import (
     public_key,
 )
 from .errors import DecodeError, OleaphError
-from .graph import Direction, Graph, Snapshot, SpaceView, Step, SubGraph
+from .graph import (
+    Direction,
+    Graph,
+    GraphChanges,
+    GraphReads,
+    Snapshot,
+    SpaceView,
+    Step,
+    SubGraph,
+)
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
@@ -34,6 +43,8 @@ __all__ = [
     "Edge",
     "GeneratedKey",
     "Graph",
+    "GraphChanges",
+    "GraphReads",
     "Json",
     "Map",
     "Node",

@@ -1,7 +1,7 @@
 /** Reads and writes of any keys of a space, made as one. */
 
-import type { RangeOptions, TypedMap } from "@oleaph/data";
-import { Writer } from "@oleaph/data/wire";
+import type { QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
+import { type Ask, asks, Writer } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
@@ -9,6 +9,7 @@ import { Batch, type PutOptions } from "./batch.ts";
 import type { OleaphError } from "./error.ts";
 import { returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
+import { GraphChanges } from "./graph.ts";
 import type { CallOptions } from "./options.ts";
 import type { Call, Traced } from "./trace.ts";
 import { encodeWindow, entries } from "./window.ts";
@@ -102,6 +103,41 @@ export class Transaction {
     this.#gets = undefined;
   }
 
+  /**
+   * The space's graph, as {@link Space.graph}, with what the transaction changed
+   * in it. A change that fails, as one that a constraint forbids, does nothing,
+   * and the transaction may go on. A node of more than 16,384 edges is too large
+   * to remove or to make one with another here.
+   *
+   * ```ts
+   * await db.transact(async (tx) => {
+   *   const id = await tx.graph.addNode({ labels: ["Order"] });
+   *   tx.put(orders, id, order);
+   * });
+   * ```
+   */
+  readonly graph: GraphChanges = new TransactionGraph((ask, options) => this.#ask(ask, options));
+
+  /** What the graph answers `query`, as {@link Space.gql} does. */
+  gql(
+    query: string,
+    parameters: Readonly<Record<string, QueryParameter>> = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.gql(query, parameters), {});
+  }
+
+  /** The same in SQL, as {@link Space.sql} has it. */
+  sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
+    return this.#ask(asks.sql(query, parameters), {});
+  }
+
+  /** What `ask` is answered of the graph. */
+  async #ask<T>({ frame, read }: Ask<T>, options: CallOptions): Promise<T> {
+    this.#check();
+    const call = { operation: asks.operation(frame), frame };
+    return read(await this.#call(call, (begun, id, writes) => begun.query(id, writes, frame), options));
+  }
+
   #check(): void {
     if (this.#ended) {
       throw new TypeError("the transaction has ended: await all that it reads before you return");
@@ -124,6 +160,7 @@ export class Transaction {
   async #call(
     call: Call,
     act: (begun: native.Transaction, id: number, writes: Uint8Array) => void,
+    options: CallOptions = {},
   ): Promise<Answer> {
     const writes = this.#writes.frame;
     this.#writes = new Batch();
@@ -132,13 +169,19 @@ export class Transaction {
     try {
       this.#begun ??= returned(() => this.#space.transact());
       const begun = this.#begun;
-      return await this.#calls.read(call, (id) => act(begun, id, writes), this.#options);
+      return await this.#calls.read(call, (id) => act(begun, id, writes), this.#both(options));
     } catch (error) {
       if (isConflict(error)) {
         this.#conflict ??= error;
       }
       throw error;
     }
+  }
+
+  /** What stops a call with `options`: what stops the transaction does too. */
+  #both(options: CallOptions): CallOptions {
+    const signals = [options.signal, this.#options.signal].filter((signal) => signal !== undefined);
+    return { signal: signals.length > 1 ? AbortSignal.any(signals) : signals[0] };
   }
 
   /**
@@ -172,6 +215,17 @@ export class Transaction {
       await this.#call({ operation: "verify" }, (begun, id) => begun.verify(id)).catch(() => {});
     }
     return this.#conflict;
+  }
+}
+
+/** The graph as a transaction changed it. */
+class TransactionGraph extends GraphChanges {
+  /** @internal */
+  protected override readonly ask: <T>(ask: Ask<T>, options: CallOptions) => Promise<T>;
+
+  constructor(ask: <T>(ask: Ask<T>, options: CallOptions) => Promise<T>) {
+    super();
+    this.ask = ask;
   }
 }
 

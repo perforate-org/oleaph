@@ -99,36 +99,8 @@ export abstract class GraphReads {
   }
 }
 
-/**
- * The graph of a space: nodes with labels and properties, and directed
- * edges between them, each with a label and properties, on however many
- * shards.
- *
- * It is the graph that {@link Space.gql} queries, by the same names, and
- * each method is one small query: it sees the graph as of one moment, and
- * makes all of its change or none. Reads find nothing at a node that is not
- * there, and changes to it fail as `"node-not-found"`.
- */
-export class Graph extends GraphReads {
-  readonly #native: native.Graph;
-  readonly #calls: Traced;
-
-  readonly #within: Within;
-
-  /** @internal */
-  constructor(graph: native.Graph, calls: Traced, within: Within = asks.all) {
-    super();
-    this.#native = graph;
-    this.#calls = calls;
-    this.#within = within;
-  }
-
-  /** @internal */
-  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
-    const { frame, read } = this.#within(ask);
-    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
-  }
-
+/** What can be read of a graph and changed in it. */
+export abstract class GraphChanges extends GraphReads {
   /**
    * Adds a node:
    *
@@ -212,6 +184,37 @@ export class Graph extends GraphReads {
   /** Removes every edge of `label` from `from` to `to`, returning how many there were. */
   removeEdges(from: NodeId, to: NodeId, label: string, options: CallOptions = {}): Promise<number> {
     return this.ask(asks.removeEdges(from, to, label), options);
+  }
+}
+
+/**
+ * The graph of a space: nodes with labels and properties, and directed
+ * edges between them, each with a label and properties, on however many
+ * shards.
+ *
+ * It is the graph that {@link Space.gql} queries, by the same names, and
+ * each method is one small query: it sees the graph as of one moment, and
+ * makes all of its change or none. Reads find nothing at a node that is not
+ * there, and changes to it fail as `"node-not-found"`.
+ */
+export class Graph extends GraphChanges {
+  readonly #native: native.Graph;
+  readonly #calls: Traced;
+
+  readonly #within: Within;
+
+  /** @internal */
+  constructor(graph: native.Graph, calls: Traced, within: Within = asks.all) {
+    super();
+    this.#native = graph;
+    this.#calls = calls;
+    this.#within = within;
+  }
+
+  /** @internal */
+  protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
+    const { frame, read } = this.#within(ask);
+    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
   }
 
   /**
