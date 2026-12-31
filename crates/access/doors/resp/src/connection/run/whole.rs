@@ -16,7 +16,7 @@ use crate::reply::Reply;
 
 /// The most pages `KEYS` reads, about a gigabyte of keys and values:
 /// past them it refuses, and the client should page with `SCAN`.
-pub(in crate::connection) const MOST_PAGES: usize = 1 << 10;
+pub(in crate::connection) const MOST_PAGES: usize = 1_024;
 
 /// `HGETALL` and its kin: every key of the Redis key `name`, read as
 /// one range at one version, so its kinds and fields agree.

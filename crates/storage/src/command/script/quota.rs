@@ -15,7 +15,7 @@ pub struct Quota(u64);
 impl Quota {
     /// As much as one message between nodes carries: no more could be told
     /// anyway.
-    pub const MOST: Self = Self(1 << 30);
+    pub const MOST: Self = Self(1_073_741_824);
 
     /// What a value counts for beside its bytes: about what the memory that
     /// holds it takes, or many short ones would take far more than they
@@ -25,10 +25,9 @@ impl Quota {
     /// At most `bytes`, and never more than [`Quota::MOST`].
     #[must_use]
     pub const fn of(bytes: u64) -> Self {
-        if bytes < Self::MOST.0 {
-            Self(bytes)
-        } else {
-            Self::MOST
+        match bytes.checked_sub(Self::MOST.0) {
+            None => Self(bytes),
+            Some(_) => Self::MOST,
         }
     }
 

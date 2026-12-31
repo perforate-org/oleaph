@@ -8,7 +8,7 @@ use oleaph_storage::Digest;
 /// How many bytes of bodies a server keeps: past them, it forgets those that
 /// nobody used for the longest. A client that asks for one by its digest then
 /// is told that there is none, as by a Redis that began again, and sends it.
-const MOST: usize = 64 << 20;
+const MOST: usize = 67_108_864;
 
 /// What a body holds beside its bytes, about.
 const EACH: usize = 256;

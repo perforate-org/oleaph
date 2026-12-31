@@ -24,7 +24,7 @@ use crate::reply::Reply;
 
 /// The room for what a command finds, of which one that runs alone may hold
 /// half: 64 MiB.
-const ROOM: usize = 128 << 20;
+const ROOM: usize = 134_217_728;
 
 /// The keys of a [`Session`], as the commands need them.
 ///

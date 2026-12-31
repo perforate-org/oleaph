@@ -37,7 +37,7 @@ const MOST_CURSORS: usize = 1 << 16;
 
 /// How many bytes of replies are gathered, about, before they are sent: what
 /// is sent makes room for the next.
-const ENOUGH: usize = 1 << 20;
+const ENOUGH: usize = 1_048_576;
 
 /// What a name that a connection keeps, of a key or a channel, holds beside
 /// its bytes, about.

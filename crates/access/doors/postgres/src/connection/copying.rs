@@ -42,7 +42,7 @@ const MOST_ROWS: usize = if cfg!(test) { 4 } else { 32_768 };
 const MOST_BYTES: usize = if cfg!(test) { 1024 } else { 16_777_216 };
 
 /// How many bytes of memory make it fewer, which many short values take.
-const MOST_HELD: usize = 4 * MOST_BYTES;
+const MOST_HELD: usize = MOST_BYTES.saturating_mul(4);
 
 /// A `COPY`, once it is known which columns its rows have.
 #[derive(Debug, Clone, PartialEq)]

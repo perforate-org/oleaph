@@ -25,7 +25,7 @@ use crate::reply::{Reply, Writing};
 const READ_SIZE: usize = 16 << 10;
 
 /// How much of its replies are written at once, about.
-const PIECE: usize = 64 << 10;
+const PIECE: usize = 65_536;
 
 /// Answers each client that connects to `listener` with the keys of
 /// `databases`, as a connection of `server`, until the task that runs it

@@ -22,7 +22,7 @@ const LEAST_ROOM: usize = 16_384;
 
 /// What a client may have here without its being counted: enough for short
 /// statements where there is no room for more.
-const FREE: usize = 2 * READ_SIZE;
+const FREE: usize = 32_768;
 
 /// The first byte of a client that encrypts at once, without asking.
 const HANDSHAKE: u8 = 0x16;

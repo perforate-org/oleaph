@@ -19,16 +19,16 @@ use crate::keyspace::Keyspace;
 use crate::refusal::Refusal;
 
 /// The room a read has at first.
-const FIRST: usize = 1 << 20;
+const FIRST: usize = 1_048_576;
 
 /// The room a read has where the store is full: too little to count, and
 /// enough for most, so that a full store refuses what is large and not
 /// everything.
-const LEAST: usize = 64 << 10;
+const LEAST: usize = 65_536;
 
 /// The most that one of several reads at once may need: one that needs more
 /// waits for its turn.
-const NEAR: usize = 16 << 20;
+const NEAR: usize = 16_777_216;
 
 /// How many times a read runs: each time it had less room than it needed,
 /// as what it reads grew or was too much to be measured at once.
