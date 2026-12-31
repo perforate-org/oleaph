@@ -129,13 +129,13 @@ fn a_record_plays_on_from_a_state_the_shard_kept() {
     // A state that is not the one named is none to start from.
     let (inventory, parts) = copy(&picture);
     for spoiled in inventory.parts() {
-        let whole = &parts[spoiled];
-        assert!(Inventory::is_named(spoiled, whole), "a chunk, or keys");
+        let whole = &parts[&spoiled];
+        assert!(Inventory::is_named(&spoiled, whole), "a chunk, or keys");
         assert!(!Inventory::is_named(&ChunkHash::of(b"another"), whole));
-        assert!(!Inventory::is_named(spoiled, b"another"));
+        assert!(!Inventory::is_named(&spoiled, b"another"));
         let part = |name: &ChunkHash| {
             let mut part = parts[name].clone();
-            if name == spoiled {
+            if *name == spoiled {
                 *part.last_mut().unwrap() ^= 1;
             }
             Ok(part)

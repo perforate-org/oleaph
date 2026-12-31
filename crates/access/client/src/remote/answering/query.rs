@@ -26,6 +26,7 @@ use oleaph_storage::{
 use super::{answering, held_apart, logs, told};
 use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
+use crate::remote::{put_sender, read_sender};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -204,7 +205,9 @@ impl Query {
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
-        put_bytes(out, encoded.payload())
+        put_bytes(out, encoded.payload())?;
+        put_sender(out, self.call.sender());
+        Ok(())
     }
 
     /// Reads what [`Query::encode`] wrote past its tag.
@@ -214,6 +217,7 @@ impl Query {
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
+        let call = call.sent_from(read_sender(reader)?);
         Self::new(at, now, call).ok_or(DecodeError::Invalid)
     }
 
@@ -230,10 +234,11 @@ impl Query {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
+        let whose = self.call.whose(replica.shard().space().get());
         let query = Arc::new(self);
         let asked = Arc::clone(&query);
         held_apart(
-            replica,
+            (replica, whose),
             move |held| asked.call.fits(held),
             |outcome: Option<Outcome>| {
                 outcome.map_or_else(

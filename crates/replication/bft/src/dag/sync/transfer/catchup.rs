@@ -19,6 +19,7 @@
 //! how Ethereum's nodes heal their state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::mem;
 use std::ops::Bound;
 
@@ -27,7 +28,7 @@ use oleaph_crypto::merkle::{Digest, Path, Twig, cut};
 use oleaph_storage::{Fielded, StateLeaves};
 
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Part, Tips};
-use crate::replica::{Between, Haul, Load, Near, Owns, Placed, Portion, Spool, Spooled};
+use crate::replica::{Between, Haul, Load, Near, Owns, Paged, Placed, Portion, Spool, Spooled};
 
 /// How many parts it asks for at once: enough that a member far away need not
 /// wait for the next ones to be asked for, and few enough that they are not
@@ -41,10 +42,14 @@ const RUN: usize = 16;
 /// How many newer states it lets pass at most while it takes one.
 const TERM: u32 = 64;
 
-/// Small subtrees that it took, by their first keys, and where more are to
-/// wait.
+/// A chunk that it took.
+type Chunk = Spooled<Vec<u8>>;
+
+/// Small subtrees that it took, by their first keys, chunks, by their names,
+/// and where more are to wait.
 #[derive(Debug, Default)]
 pub(crate) struct Spare {
+    chunks: BTreeMap<ChunkHash, Chunk>,
     held: BTreeMap<Vec<u8>, (Twig, Spooled)>,
     spool: Spool,
 }
@@ -53,6 +58,7 @@ impl Spare {
     /// None yet, to wait in `spool`.
     pub(crate) const fn new(spool: Spool) -> Self {
         Self {
+            chunks: BTreeMap::new(),
             held: BTreeMap::new(),
             spool,
         }
@@ -267,6 +273,21 @@ impl Keys {
         (self.by, loads.collect())
     }
 
+    /// The chunks that it took before which are of the state of `manifest`, by
+    /// index: the others go.
+    fn chunks(&mut self, manifest: &Manifest) -> BTreeMap<u32, Chunk> {
+        let mut spare = mem::take(&mut self.spare.chunks);
+        let names = (0_u32..).zip(manifest.names());
+        names
+            .filter_map(|(index, name)| Some((index, spare.remove(&name)?)))
+            .collect()
+    }
+
+    /// Has the chunk `bytes` wait where the keys do.
+    fn keep(&mut self, bytes: Vec<u8>) -> Chunk {
+        self.spare.spool.keep(bytes)
+    }
+
     /// What it took.
     fn into_spare(mut self) -> Spare {
         let taken = self.found.into_values().filter_map(|found| match found {
@@ -333,7 +354,7 @@ pub(crate) struct Catchup<C> {
     /// The state the committee's word names.
     state: Milestone,
     manifest: Option<Manifest>,
-    chunks: BTreeMap<u32, Vec<u8>>,
+    chunks: BTreeMap<u32, Chunk>,
     keys: Keys,
     /// The parts asked for and not yet taken in.
     asked: BTreeSet<Lacked>,
@@ -347,7 +368,7 @@ pub(crate) struct Catchup<C> {
 
 impl<C> Catchup<C> {
     /// Starts taking `state`, which `certificate` certifies, with what it
-    /// took of the keys of others, `spare`.
+    /// took of others, `spare`.
     pub(crate) fn new(certificate: C, state: Milestone, spare: Spare) -> Self {
         Self {
             certificate,
@@ -365,9 +386,16 @@ impl<C> Catchup<C> {
         }
     }
 
-    /// What it took of the keys, for another state.
+    /// What it took, for another state.
     pub(crate) fn into_spare(self) -> Spare {
-        self.keys.into_spare()
+        let mut spare = self.keys.into_spare();
+        let names = self.manifest.iter().flat_map(Manifest::names);
+        let mut chunks = self.chunks;
+        let chunks = (0..)
+            .zip(names)
+            .filter_map(|(index, name)| Some((name, chunks.remove(&index)?)));
+        spare.chunks.extend(chunks);
+        spare
     }
 
     /// The committee's word for the state.
@@ -478,6 +506,7 @@ impl<C> Catchup<C> {
             if Twig::root(&[]) != Some(manifest.keys()) {
                 self.keys.start(manifest.keys());
             }
+            self.chunks = self.keys.chunks(&manifest);
             self.manifest = Some(manifest);
         }
         named
@@ -488,7 +517,7 @@ impl<C> Catchup<C> {
     pub(crate) fn lacking(&self) -> impl Iterator<Item = (u32, ChunkHash)> + '_ {
         self.manifest
             .iter()
-            .flat_map(|manifest| (0_u32..).zip(manifest.chunks().iter().copied()))
+            .flat_map(|manifest| (0_u32..).zip(manifest.names()))
             .filter(|(index, _)| !self.chunks.contains_key(index))
     }
 
@@ -502,7 +531,8 @@ impl<C> Catchup<C> {
                 .is_some_and(|manifest| manifest.holds(index, &bytes));
         if named {
             self.came(&Lacked::Chunk(index));
-            drop(self.chunks.insert(index, bytes));
+            let chunk = self.keys.keep(bytes);
+            drop(self.chunks.insert(index, chunk));
         }
         named
     }
@@ -533,19 +563,24 @@ impl<C> Catchup<C> {
         if self.parts().next().is_some() {
             return Err(Box::new(self));
         }
-        let keys = self.manifest.as_ref().map(Manifest::keys);
-        let chunks: Vec<Vec<u8>> = self.chunks.values().cloned().collect();
-        // A manifest counts its chunks in a u32, so they always frame.
-        match (Framed::frame(&chunks), keys) {
-            (Ok(framed), Some(keys)) => {
-                let (by, loads) = self.keys.loads();
-                Ok((self.certificate, Haul::placed((framed, keys), by, loads)))
-            }
-            (Err(_), _) | (_, None) => {
-                let spare = self.keys.into_spare();
-                Err(Box::new(Self::new(self.certificate, self.state, spare)))
-            }
-        }
+        let Ok(framed) = self.gathered() else {
+            // What it took cannot be read.
+            let spare = self.keys.into_spare();
+            return Err(Box::new(Self::new(self.certificate, self.state, spare)));
+        };
+        let (by, loads) = self.keys.loads();
+        Ok((self.certificate, Haul::placed(framed, by, loads)))
+    }
+
+    /// Its chunks but those of the graph, framed, those of the graph, and the
+    /// root of the tree over its keys.
+    fn gathered(&self) -> io::Result<(Vec<u8>, Vec<Paged>, Digest)> {
+        let manifest = self.manifest.as_ref().ok_or_else(Haul::another)?;
+        let mut chunks = self.chunks.values();
+        let own = chunks.by_ref().take(manifest.chunks().len());
+        let own = own.map(Spooled::read).collect::<io::Result<Vec<_>>>()?;
+        let pages = manifest.pages().iter().copied().zip(chunks.cloned());
+        Ok((Framed::frame(&own)?, pages.collect(), manifest.keys()))
     }
 }
 
@@ -555,6 +590,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::{Digest, Path, Tree, Twig};
+    use oleaph_graph::{Change, Partitions, Renewal, Roots, Vgp};
     use oleaph_shard::ShardState;
     use oleaph_storage::{
         Command, Fielded, FieldedState, Housing as _, Mend, Retention, StateLeaves, Stock, Version,
@@ -566,12 +602,16 @@ mod tests {
     use crate::checkpoint::{Framed, Height, Manifest, Milestone, Part};
     use crate::fixture::{Tick, ingress, order, vouchers};
     use crate::replica::{
-        Between, Haul, KeysIn, Larder, Ledger, Load, Near, Owns, Placed, Portion, Slack,
+        Between, Haul, KeysIn, Larder, Ledger, Load, Near, Owns, Placed, Portion, Slack, Spool,
     };
 
     /// The manifest of `chunks`.
     fn manifest(chunks: &[Vec<u8>]) -> Manifest {
-        Manifest::over(chunks.iter().map(Vec::as_slice), Twig::root(&[]).unwrap())
+        Manifest::over(
+            chunks.iter().map(Vec::as_slice),
+            Vec::new(),
+            Twig::root(&[]).unwrap(),
+        )
     }
 
     /// A state of thirty chunks, and the committee's word for it.
@@ -602,7 +642,7 @@ mod tests {
             "again"
         );
 
-        let other = Manifest::over([b"another state".as_slice()], manifest.keys());
+        let other = Manifest::over([b"another state".as_slice()], Vec::new(), manifest.keys());
         assert!(!catchup.manifest(Height::new(9), other), "another root");
         assert!(
             !catchup.manifest(Height::new(8), manifest.clone()),
@@ -653,6 +693,69 @@ mod tests {
         assert_eq!(certified, "certified", "the certificate");
         assert_eq!(haul.framed(), Framed::frame(&chunks).unwrap(), "the state");
         assert_eq!(haul.parts().count(), 0, "no keys");
+    }
+
+    /// A state of the chunks `own` and `graph`: its chunks and its manifest.
+    fn beside(own: &[&[u8]], graph: &Partitions) -> (Vec<Vec<u8>>, Manifest) {
+        let list = Roots::of(graph).chunks(graph);
+        let pages = list.iter().map(|listed| graph.chunk_from(listed.from()));
+        let own = own.iter().copied();
+        let mut chunks: Vec<_> = own.clone().map(<[u8]>::to_vec).collect();
+        chunks.extend(pages.map(Option::unwrap));
+        (chunks, Manifest::over(own, list, Twig::root(&[]).unwrap()))
+    }
+
+    /// Adds `count` vertices to `graph`.
+    fn grow(graph: &mut Partitions, count: usize) {
+        for _ in 0..count {
+            let (vgp, labels) = (Vgp::new(3), Vec::new());
+            let _added = graph.apply(&Change::AddNode { vgp, labels }).unwrap();
+        }
+    }
+
+    #[test]
+    fn it_keeps_the_chunks_it_took_for_the_next_state() {
+        let members = [NodeId::new(1)];
+        let [nine, ten] = [9, 10].map(Height::new);
+        let mut graph = Partitions::default();
+        grow(&mut graph, 150_000);
+        let before = graph.clone();
+        let (chunks, first) = beside(&[b"own", b"both"], &before);
+        grow(&mut graph, 1);
+        let (later, second) = beside(&[b"new", b"both"], &graph);
+        let dir = tempfile::tempdir().unwrap();
+        let spare = Spare::new(Spool::new(dir.path().to_path_buf()));
+        let named = |height, manifest: &Manifest| Milestone::new(height, manifest.root());
+        let mut taking = Catchup::new("first", named(nine, &first), spare);
+        assert!(taking.manifest(nine, first.clone()));
+        for (index, chunk) in (0..).zip(&chunks).skip(1) {
+            assert!(!taking.chunk(nine, 0, chunk.clone()), "another");
+            assert!(taking.chunk(nine, index, chunk.clone()), "{index}");
+        }
+        let mut next = Catchup::new("next", named(ten, &second), taking.into_spare());
+        assert_eq!(wanted(&next.asks(&members, &none)), [Part::Manifest]);
+        assert!(next.manifest(ten, second.clone()));
+        let had: Vec<_> = first.names().collect();
+        let lacks = (0_u32..).zip(second.names());
+        let lacks = lacks.filter(|(_, name)| !had.contains(name));
+        let lacks: Vec<u32> = lacks.map(|(index, _)| index).collect();
+        assert!(lacks.len() > 1 && lacks.len() < later.len() - 1, "some");
+        let asked: Vec<_> = lacks.iter().copied().map(Part::Chunk).collect();
+        assert_eq!(wanted(&next.asks(&members, &none)), asked, "no other");
+        for (index, chunk) in (0..).zip(&later) {
+            if lacks.contains(&index) {
+                assert!(next.chunk(ten, index, chunk.clone()));
+            }
+        }
+        let (_, haul) = next.finish(&none).unwrap();
+        assert_eq!(haul.manifest().unwrap(), second);
+        assert_eq!(haul.framed(), Framed::frame(&later[..2]).unwrap());
+        for held in [Partitions::default(), before] {
+            let taken = haul.graph(|list| Renewal::new(&held, &Roots::of(&held), list));
+            let taken = taken.unwrap();
+            assert_eq!(taken.0, graph);
+            assert_eq!(taken.1.root(), Roots::of(&graph).root());
+        }
     }
 
     #[test]
@@ -747,7 +850,7 @@ mod tests {
     /// it but those.
     fn taking(leaves: &StateLeaves, spare: Spare) -> Catchup<()> {
         let keys = Twig::over(leaves, Fielded::named).unwrap().hash();
-        let manifest = Manifest::over([b"head".as_slice()], keys);
+        let manifest = Manifest::over([b"head".as_slice()], Vec::new(), keys);
         let state = Milestone::new(HEIGHT, manifest.root());
         let mut catchup = Catchup::new((), state, spare);
         assert!(catchup.manifest(HEIGHT, manifest));

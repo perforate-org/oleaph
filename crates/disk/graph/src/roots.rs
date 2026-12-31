@@ -7,6 +7,7 @@
 
 mod chunks;
 mod grove;
+mod patch;
 mod renewal;
 mod seen;
 mod shown;
@@ -28,8 +29,9 @@ use crate::partitions::memory::PAGE;
 use crate::partitions::sheet::{Layer, Sheet};
 use crate::read::GraphRead;
 use crate::refusal::Refusal;
-pub use crate::roots::chunks::Listed;
+pub use crate::roots::chunks::{Listed, Prints};
 use crate::roots::grove::Grove;
+pub use crate::roots::patch::{patch, patched};
 pub use crate::roots::renewal::{Renewal, Unrenewed};
 
 /// The label of `sheet` in the tree of roots: the numbers of its tract's
@@ -159,6 +161,28 @@ impl Roots {
         let mut chunks: Vec<_> = listed.collect();
         chunks.sort_unstable_by_key(Listed::from);
         chunks
+    }
+
+    /// As [`Self::chunks`], with the hash of each page.
+    #[must_use]
+    pub fn printed(&mut self, graph: &Partitions) -> Vec<(Listed, Prints)> {
+        let chunks = self.chunks(graph).into_iter();
+        chunks
+            .filter_map(|listed| Some((listed, self.prints(&listed)?)))
+            .collect()
+    }
+
+    /// The prints of the chunk `listed`, which [`Self::chunks`] listed last:
+    /// `None` for one that it did not.
+    fn prints(&self, listed: &Listed) -> Option<Prints> {
+        let from = listed.from();
+        let trees = match listed.keeping() {
+            Keeping::Held => &self.held,
+            Keeping::Arriving => &self.arriving,
+        };
+        trees
+            .get(from.sheet())
+            .map(|tree| Prints::within(from, tree))
     }
 
     /// What shows `read` in `graph`: the root of its tract's tree, or that no

@@ -63,14 +63,22 @@ pub enum Portion {
     Half,
     /// As much as is left: one alone gets half of the store.
     Same,
+    /// Half as much again as is left: one alone gets three fifths of it.
+    HalfMore,
+    /// Twice what is left: one alone gets two thirds of it.
+    Twice,
 }
 
 impl Portion {
     /// How much one may hold with `left` left.
-    fn of(self, left: usize) -> usize {
+    #[must_use]
+    pub fn of(self, left: usize) -> usize {
+        let half = left.checked_div(2).unwrap_or(0);
         match self {
-            Self::Half => left.checked_div(2).unwrap_or(0),
+            Self::Half => half,
             Self::Same => left,
+            Self::HalfMore => left.saturating_add(half),
+            Self::Twice => left.saturating_mul(2),
         }
     }
 }
@@ -237,6 +245,13 @@ mod tests {
         assert_eq!(one.hold(450), Ok(()), "it keeps what it has");
         one.hold(200).unwrap();
         assert_eq!(most(&mut one), 300);
+    }
+
+    #[test]
+    fn one_may_hold_more_than_it_leaves() {
+        for (portion, held) in [(Portion::HalfMore, 540), (Portion::Twice, 600)] {
+            assert_eq!(most(&mut Store::of(900).load(0, portion)), held);
+        }
     }
 
     #[test]

@@ -650,7 +650,7 @@ impl Chronicle {
         }
         let mut named = BTreeSet::new();
         for kept in left {
-            named.extend(self.state(kept)?.parts().map(ToString::to_string));
+            named.extend(self.state(kept)?.parts().map(|part| part.to_string()));
         }
         let folder = self.folder("part");
         for (name, put) in vault.dated(&folder)? {
@@ -724,6 +724,8 @@ mod tests {
         let framed = STATE.write(Vec::new(), |out| {
             out.write_all(&1_u32.to_le_bytes())?;
             out.write_all(hash.as_bytes())?;
+            // No chunk of its graph.
+            out.write_all(&0_u32.to_le_bytes())?;
             // The root of its keys, and no part of them.
             out.write_all(&[1; 32])?;
             out.write_all(&0_u32.to_le_bytes())
@@ -917,7 +919,7 @@ mod tests {
             let inventory = chronicle.state(kept).unwrap();
             let parts: Vec<_> = inventory.parts().collect();
             assert_eq!(parts.len(), 1);
-            let _whole = chronicle.part(parts[0]).unwrap();
+            let _whole = chronicle.part(&parts[0]).unwrap();
         }
     }
 

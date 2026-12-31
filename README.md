@@ -139,8 +139,9 @@ Oleaph is built on libraries that stand on their own:
 
 ## Contributing
 
-[`CLAUDE.md`](CLAUDE.md) has the design rules and the checks that CI runs, for people and for
-agents. Run `.github/before-push.sh` before you push.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) says how, and [`SECURITY.md`](SECURITY.md) how to report a
+vulnerability. [`CLAUDE.md`](CLAUDE.md) has the design rules and the checks that CI runs, for people
+and for agents.
 
 ## The name
 

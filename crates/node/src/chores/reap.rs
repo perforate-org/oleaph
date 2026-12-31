@@ -26,6 +26,7 @@ use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_net::{BftReplica, Replica, Store};
 use oleaph_shard::{LookOn, ReapPass, ShardId};
 use oleaph_storage::{Answer, Command, Deadline, Hand, Op, Outcome, Script};
+use oleaph_turns::Whose;
 use tokio::task::JoinSet;
 
 use super::committees::errand::on_turn;
@@ -156,7 +157,9 @@ async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
         if version.is_ok_and(|version| pass.rests(version, now)) {
             break;
         }
-        let looked = replica.read_apart(move |state| pass.look((state.shard(), state.kv()), now));
+        let looked = replica.read_apart(Whose::of("what expired"), move |state| {
+            pass.look((state.shard(), state.kv()), now)
+        });
         let Ok(Ok(found)) = looked.await else {
             return ReapPass::default();
         };
