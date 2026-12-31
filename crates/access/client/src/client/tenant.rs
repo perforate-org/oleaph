@@ -32,6 +32,7 @@
 //! others ask for ([`Lodging::convey`]), and the nodes run any errand left.
 
 mod furnishing;
+mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -47,13 +48,10 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Quota, Span, Version, Window};
 
 use self::furnishing::furnish;
+use self::patience::Patience;
 use crate::remote::{Call, Parting, Reply};
 use crate::shards::Shards;
-use crate::shards::pauses::{Pauses, pauses};
-
-/// The most steps of errands a client brings a shard before the one that
-/// opens its own space: those of others may come first.
-const MOST_STEPS: usize = 256;
+use crate::shards::pauses::pauses;
 
 /// Where a space that shares a shard is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1242,36 +1240,37 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         directory: ShardId,
         (shard, place): (ShardId, u64),
     ) -> Result<(), Unopened> {
-        let mut pauses = pauses();
+        let mut patience = Patience::new();
         let mut at = None;
-        for _ in 0..MOST_STEPS {
+        loop {
             let ran = self.ran(shard, at).await?;
             if ran.is_some_and(|ran| ran > place) {
                 return Ok(());
             }
             at = match ran {
-                Some(ran) => self.bring(directory, (shard, ran)).await,
+                Some(ran) => {
+                    patience.sees(&ran);
+                    self.bring(directory, (shard, ran)).await
+                }
                 None => None,
             };
-            if at.is_none() {
-                self.waited(&mut pauses).await?;
-            }
+            self.waited(&mut patience, at.as_ref()).await?;
         }
-        Err(Unopened::Pending)
     }
 
     /// Brings `taker` what `giver` holds of `tenant`, a chunk at a time, until
     /// it holds the space. Once it has nearly all, it has `giver` let the
     /// space go: nobody writes to it from then until the last chunk came.
     async fn landed(&self, tenant: Tenant, [giver, taker]: [ShardId; 2]) -> Result<(), Unopened> {
-        let mut pauses = pauses();
+        let mut patience = Patience::new();
         let mut at = None;
         let mut gave = false;
-        for _ in 0..MOST_STEPS {
+        loop {
             let before = at;
             at = match self.resides(taker, tenant, at).await {
                 Ok(Some(Residence::Here { .. })) => return Ok(()),
                 Ok(Some(Residence::Awaited(awaited))) => {
+                    patience.sees(&awaited);
                     gave = gave || self.let_go(tenant, [giver, taker], &awaited).await?;
                     self.next_chunk(tenant, [giver, taker], (&awaited, before))
                         .await?
@@ -1280,11 +1279,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Err(why) if why != Unopened::Taken => return Err(why),
                 _ => None,
             };
-            if at.is_none() {
-                self.waited(&mut pauses).await?;
-            }
+            self.waited(&mut patience, at.as_ref()).await?;
         }
-        Err(Unopened::Pending)
     }
 
     /// Brings `taker` the next chunk of `tenant` that it awaits, and the parts
@@ -1397,10 +1393,15 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         committed(&reply.await?)
     }
 
-    /// Waits as long as the next of `pauses` says: once there is none,
-    /// what it waits for is told pending.
-    async fn waited(&self, pauses: &mut Pauses) -> Result<(), Unopened> {
-        let pause = pauses.next().ok_or(Unopened::Pending)?;
+    /// Waits before the next step as long as `patience` says, after one that
+    /// did something at version `at`, or nothing: once that has no more, what
+    /// it waits for is told pending.
+    async fn waited<T: Clone + PartialEq>(
+        &self,
+        patience: &mut Patience<T>,
+        at: Option<&Version>,
+    ) -> Result<(), Unopened> {
+        let pause = patience.next(at).ok_or(Unopened::Pending)?;
         self.client.pause(pause).await;
         Ok(())
     }

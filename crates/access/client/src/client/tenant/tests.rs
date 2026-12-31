@@ -30,7 +30,8 @@ use parking_lot::Mutex;
 mod apps;
 mod mails;
 
-use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Sight, Unopened};
+use super::patience::MOST_STEPS;
+use super::{Home, Homes, Lodges, Lodging, Sight, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::reach::Reach;
