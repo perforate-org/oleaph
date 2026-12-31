@@ -677,10 +677,12 @@ impl std::fmt::Debug for Pace {
 }
 
 impl Pace {
-    /// Tells the replica its clock's time. Call it every
-    /// [`Config::pulse`] or so, as a node's ticker does.
-    pub fn tick(&self) {
-        self.0.tick();
+    /// Tells the replica its clock's time. Returns how long to wait before
+    /// the next call, [`Config::pulse`] at most, or `None` once the replica
+    /// stopped.
+    #[must_use = "a replica told the time later than this may lead or stand late"]
+    pub fn tick(&self) -> Option<Duration> {
+        self.0.tick()
     }
 
     /// Syncs every write the replica queued, and tells its core.
@@ -697,7 +699,7 @@ impl Pace {
 
 /// What a [`Pace`] reaches, whatever the link and machine.
 trait Paced: Send + Sync {
-    fn tick(&self);
+    fn tick(&self) -> Option<Duration>;
     fn sync(&self);
     fn crash(&self);
 }
@@ -1196,8 +1198,14 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 }
 
 impl<L: Link, M: Machine> Paced for Shared<L, M> {
-    fn tick(&self) {
-        self.work(Driver::tick);
+    fn tick(&self) -> Option<Duration> {
+        let mut pause = None;
+        self.work(|driver| {
+            driver.tick()?;
+            pause = Some(driver.core.pause());
+            Ok(())
+        });
+        pause
     }
 
     fn sync(&self) {
@@ -1928,8 +1936,9 @@ impl Fence {
 
 /// The ticker's thread, until `bell` rings or hangs up.
 fn tick<L: Link, M: Machine>(bell: &Receiver<()>, pulse: Duration, shared: &Shared<L, M>) {
-    while bell.recv_timeout(pulse) == Err(RecvTimeoutError::Timeout) {
-        shared.work(Driver::tick);
+    let mut pause = pulse;
+    while bell.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+        pause = shared.tick().unwrap_or(pulse);
         oleaph_idle::tidy();
     }
 }

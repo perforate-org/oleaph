@@ -81,7 +81,7 @@ impl Paced {
     fn turn(&mut self) {
         self.clock.pass(5);
         for (_, pace) in self.nodes.values() {
-            pace.tick();
+            let _next = pace.tick();
             pace.sync();
         }
         let posts: Vec<Post> = self.posts.try_iter().collect();
@@ -639,7 +639,7 @@ fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
     let turned = |paced: &Pace, turns: usize| {
         for _ in 0..turns {
             clock.pass(5);
-            paced.tick();
+            let _next = paced.tick();
             paced.sync();
         }
     };

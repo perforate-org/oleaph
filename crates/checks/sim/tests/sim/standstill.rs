@@ -16,6 +16,9 @@ use openraft_rt_sim::{SimInstant, SimRuntime};
 
 /// The longest that a follower waits for its leader.
 const PATIENCE: Duration = Duration::from_millis(300);
+/// The longest until those that split the votes ask for them again: two
+/// heartbeats.
+const AGAIN: Duration = Duration::from_millis(100);
 /// More than an election and a write take on this network.
 const TALK: Duration = Duration::from_millis(15);
 
@@ -116,18 +119,35 @@ fn standstills(runs: u64, size: u64, gone: Gone, load: Load) -> Vec<Duration> {
     all
 }
 
-fn show(size: u64, gone: Gone, load: Load) {
-    let all = standstills(100, size, gone, load);
-    let at = |p: usize| all[all.len() * p / 100];
-    eprintln!("{size} {gone:?} {load:?}: {:?} {:?} {:?} {:?} {:?}", at(50), at(90), at(95), at(99), all.last());
+/// A new leader needs a majority that stopped waiting for the old one, and
+/// one of these has all that was answered.
+#[test]
+fn a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer() {
+    for (size, load) in [
+        (3, Load::Idle),
+        (3, Load::Writes),
+        (5, Load::Idle),
+        (5, Load::Writes),
+    ] {
+        let all = standstills(30, size, Gone::Leader, load);
+        // Two may still stand at once and split the votes, seldom.
+        let usual = all.len().saturating_sub(all.len().div_ceil(20));
+        let longest = *all.get(..usual).unwrap().last().unwrap();
+        assert!(
+            longest <= PATIENCE.saturating_add(TALK),
+            "{size} replicas, {load:?}: {longest:?}"
+        );
+        let last = *all.last().unwrap();
+        assert!(
+            last <= PATIENCE.saturating_add(AGAIN).saturating_add(TALK),
+            "{size} replicas, {load:?}: {last:?}"
+        );
+    }
 }
+
 #[test]
-fn p1() { show(3, Gone::Leader, Load::Writes); }
-#[test]
-fn p2() { show(3, Gone::Leader, Load::Idle); }
-#[test]
-fn p3() { show(5, Gone::Leader, Load::Writes); }
-#[test]
-fn p4() { show(5, Gone::Leader, Load::Idle); }
-#[test]
-fn p5() { show(3, Gone::Follower, Load::Writes); }
+fn a_shard_goes_on_when_a_follower_goes() {
+    let all = standstills(30, 3, Gone::Follower, Load::Writes);
+    let longest = *all.last().unwrap();
+    assert!(longest <= TALK, "{longest:?}");
+}

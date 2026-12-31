@@ -1407,15 +1407,16 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Tells `handle`'s replica the time every `pulse`, and syncs its journal,
-/// until it stops.
+/// Tells `handle`'s replica the time every `pulse`, and when it waits for
+/// that, and syncs its journal, until it stops.
 async fn beat<C: Config>(handle: Handle<Output>, pace: Pace, pulse: Duration) {
+    let mut pause = pulse;
     loop {
-        C::Runtime::sleep(pulse).await;
+        C::Runtime::sleep(pause).await;
         if handle.status().is_none() {
             return;
         }
-        pace.tick();
+        pause = pace.tick().unwrap_or(pulse);
         pace.sync();
     }
 }

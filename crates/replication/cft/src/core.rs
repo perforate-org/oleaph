@@ -200,6 +200,8 @@ enum Role {
     },
     Candidate {
         granted: BTreeSet<NodeId>,
+        /// The voters that voted for another, or never will for it.
+        refused: BTreeSet<NodeId>,
         /// Whether it stands for a revival, which takes every voter.
         plea: Plea,
         /// The records of writes on the fast path the voters that granted
@@ -1352,15 +1354,32 @@ impl Core {
         }
     }
 
+    /// How long until it next does something by itself, or a pulse if that
+    /// is sooner. A driver that tells it the time then, and not only every
+    /// pulse, keeps the waits of the replicas as far apart as they drew
+    /// them.
+    pub(crate) fn pause(&self) -> std::time::Duration {
+        let left = self
+            .deadline
+            .as_millis()
+            .saturating_sub(self.now.as_millis());
+        std::time::Duration::from_millis(left.max(1)).min(self.config.pulse())
+    }
+
     /// Sets the deadline to a fresh draw of the patience.
     fn wait(&mut self) {
-        let x = xorshift(self.draws.max(1));
-        self.draws = x;
         let patience = self.config.patience();
         let (min, max) = (patience.least(), patience.most());
-        let spread = max.saturating_sub(min).saturating_add(1);
-        let jitter = x.checked_rem(spread).unwrap_or(0);
+        let jitter = self.draw(max.saturating_sub(min));
         self.deadline = self.now.after(min.saturating_add(jitter));
+    }
+
+    /// Draws a time, `most` at most.
+    fn draw(&mut self, most: u64) -> u64 {
+        self.draws = xorshift(self.draws.max(1));
+        self.draws
+            .checked_rem(most.saturating_add(1))
+            .unwrap_or_default()
     }
 
     // ------------------------------------------------------------------
@@ -1438,6 +1457,16 @@ impl Core {
             },
         };
         step.send(from, answer);
+        // One that asks has stopped waiting for its leader. It refused
+        // before if it was asked, and it cannot win with less in its log:
+        // asked again now, it grants.
+        if let Role::PreCandidate { .. } = self.role
+            && !self.reached(last)
+            && let Some(term) = self.hard.term().next()
+        {
+            let last = self.log.last();
+            step.send(from, Message::PreVote { term, last });
+        }
     }
 
     /// Whether it may vote: it neither leads nor waits for a leader.
@@ -1481,6 +1510,7 @@ impl Core {
         gathered.take(self.config.me(), self.pool.testimony());
         self.role = Role::Candidate {
             granted: BTreeSet::from([self.config.me()]),
+            refused: BTreeSet::new(),
             plea,
             gathered,
         };
@@ -1598,7 +1628,11 @@ impl Core {
         (term, verdict, testimony): (Term, Verdict, Vec<Testimony>),
         step: &mut Step,
     ) {
-        if term != self.hard.term() || verdict != Verdict::Granted {
+        if term != self.hard.term() {
+            return;
+        }
+        if verdict == Verdict::Refused {
+            self.refused(from);
             return;
         }
         if let Role::Candidate {
@@ -1609,6 +1643,31 @@ impl Core {
             gathered.take(from, testimony);
             self.count(step);
         }
+    }
+
+    /// Counts a voter that refused its vote. Once no quorum is left that
+    /// may elect it, it asks for the next term soon, and not only as long
+    /// after as a follower waits: if nobody won this one, the shard has no
+    /// leader. The draw keeps those that split the votes from doing so
+    /// again, and leaves a winner the time to be heard from.
+    fn refused(&mut self, from: NodeId) {
+        let Role::Candidate { refused, .. } = &mut self.role else {
+            return;
+        };
+        let _new: bool = refused.insert(from);
+        let left: BTreeSet<NodeId> = self
+            .members
+            .voters()
+            .filter(|voter| !refused.contains(voter))
+            .collect();
+        if self.members.quorum(&left) {
+            return;
+        }
+        let heartbeat = self.config.heartbeat();
+        let soon = self
+            .now
+            .after(heartbeat.saturating_add(self.draw(heartbeat)));
+        self.deadline = self.deadline.min(soon);
     }
 
     // ------------------------------------------------------------------
