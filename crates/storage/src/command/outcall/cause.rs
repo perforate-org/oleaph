@@ -8,6 +8,7 @@
 //! outbox, and does not run it from then on.
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_cow::Id as _;
 
 use super::OutcallId;
 use super::daemon::{DaemonCall, Served};
@@ -58,7 +59,7 @@ impl Cause {
             }
             Some(Self::Answer(id)) => {
                 out.push(ANSWER);
-                id.encode(out);
+                out.extend_from_slice(id.key().as_ref());
             }
             Some(Self::Daemon(call)) => {
                 out.push(DAEMON);
@@ -73,7 +74,9 @@ impl Cause {
         Ok(match reader.read::<u8>()? {
             NONE => None,
             MESSAGE => Some(Self::Message(Delivery::decode(reader)?)),
-            ANSWER => Some(Self::Answer(OutcallId::decode(reader)?)),
+            ANSWER => Some(Self::Answer(OutcallId::from(
+                reader.read::<[u8; OutcallId::LEN]>()?,
+            ))),
             DAEMON => Some(Self::Daemon(DaemonCall::decode(reader)?)),
             other => return Err(DecodeError::Tag(other)),
         })
@@ -114,7 +117,7 @@ impl Once {
             }
             Some(Self::Answer(id)) => {
                 out.push(ANSWER);
-                id.encode(out);
+                out.extend_from_slice(id.key().as_ref());
             }
             Some(Self::Daemon(served)) => {
                 out.push(DAEMON);
@@ -129,7 +132,9 @@ impl Once {
         Ok(match reader.read::<u8>()? {
             NONE => None,
             MESSAGE => Some(Self::Message(Took::decode(reader)?)),
-            ANSWER => Some(Self::Answer(OutcallId::decode(reader)?)),
+            ANSWER => Some(Self::Answer(OutcallId::from(
+                reader.read::<[u8; OutcallId::LEN]>()?,
+            ))),
             DAEMON => Some(Self::Daemon(Served::decode(reader)?)),
             other => return Err(DecodeError::Tag(other)),
         })
