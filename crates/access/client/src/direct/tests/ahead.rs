@@ -13,7 +13,7 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
     Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
-    Pauses, Prepare, Primary, Quota, Scribe, Span, TxnId, Version, WriteBatch,
+    Pauses, Place, Prepare, Primary, Quota, Scribe, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -281,7 +281,7 @@ fn a_call_known_to_reach_past_one_shard_runs_across_them_at_once() {
 struct Cries(Mutex<Vec<(ShardId, LogEntry)>>);
 
 impl Scribe for Cries {
-    fn log(&self, _: SpaceId, _: &AppName, entry: LogEntry) {
+    fn log(&self, _: Place, _: &AppName, entry: LogEntry) {
         if entry.work().asked() == "cry" {
             let shard = ShardId::new(entry.shard());
             self.0.lock().push((shard, entry));

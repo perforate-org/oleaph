@@ -41,6 +41,25 @@ impl SpaceId {
     pub const fn get(self) -> u32 {
         self.0
     }
+
+    /// The `nth` of the ids that name a space to the one node or client
+    /// that gave them alone, as to route one that shares a shard: none is an
+    /// id of a registry, which counts up from zero.
+    #[must_use]
+    pub const fn private(nth: u32) -> Option<Self> {
+        if nth < 1 << 31 {
+            Some(Self(!nth))
+        } else {
+            None
+        }
+    }
+
+    /// Whether it names a space to whoever gave it alone, and so must not
+    /// be told to another: see [`SpaceId::private`].
+    #[must_use]
+    pub const fn is_private(self) -> bool {
+        self.0 >= 1 << 31
+    }
 }
 
 impl fmt::Display for SpaceId {
@@ -1187,6 +1206,17 @@ mod tests {
         assert_eq!(SpaceId::new(4).to_string(), "sp4", "display");
         assert_eq!(SpaceId::DEFAULT.get(), 0, "the default space");
         assert_eq!(SpaceId::new(5).get(), 5, "raw");
+    }
+
+    #[test]
+    fn private_ids_are_none_of_a_registry_s() {
+        let private = |nth| SpaceId::private(nth).map(SpaceId::get);
+        assert_eq!(private(0), Some(u32::MAX));
+        assert_eq!(private(1), Some(u32::MAX - 1));
+        assert_eq!(private((1 << 31) - 1), Some(1 << 31));
+        assert_eq!(private(1 << 31), None);
+        assert!(SpaceId::new(1 << 31).is_private());
+        assert!(!SpaceId::new((1 << 31) - 1).is_private());
     }
 
     #[test]

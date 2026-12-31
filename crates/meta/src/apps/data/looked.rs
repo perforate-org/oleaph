@@ -8,7 +8,7 @@ use std::ops::Bound;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Transaction;
 use oleaph_shard::{ShardId, SpaceId};
-use oleaph_storage::{AppName, KvStateOn, Medium, Spans, Writing};
+use oleaph_storage::{AppName, Rewriting, Spans, Writing};
 
 use crate::Result;
 use crate::apps::{beginning, named_key, spelled};
@@ -37,10 +37,11 @@ const GOES_ON: u8 = 1;
 const STOPPED: u8 = 2;
 
 impl Left {
-    /// What the shard whose keys are in `kv` has left of the values of `app`.
+    /// What a shard has left of the values of an app, where it is so far with
+    /// `rewriting` them, if any may be left.
     #[must_use]
-    pub fn of(kv: &KvStateOn<impl Medium>, app: &AppName) -> Self {
-        let Some(rewriting) = kv.rewriting(app) else {
+    pub fn of(rewriting: Option<&Rewriting>) -> Self {
+        let Some(rewriting) = rewriting else {
             return Self::Nothing;
         };
         rewriting.stopped().map_or(Self::Some, |stopped| {

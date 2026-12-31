@@ -175,6 +175,11 @@ impl Channel {
         }
     }
 
+    /// The channel of its name of the same app of `space`.
+    pub(crate) fn of(self, space: SpaceId) -> Self {
+        Self { space, ..self }
+    }
+
     /// The space that installed its app.
     pub(crate) const fn space(&self) -> SpaceId {
         self.space

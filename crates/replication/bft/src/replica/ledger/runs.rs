@@ -6,7 +6,7 @@ use std::ops::Bound::{self, Unbounded};
 use oleaph_shard::Applied;
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, FieldedState, Install, OutcallId, Outcalled, Outcome,
-    WriteBatch,
+    Replied, Unanswered, WriteBatch,
 };
 
 use super::Ledger;
@@ -135,8 +135,12 @@ impl Fires for Ledger {
         self.record(batch)
     }
 
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<(), Fault> {
-        let _came_to: Option<Applied> = self.write(call)?;
-        self.count_burned(tenant)
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault> {
+        let applied = self.write(call)?;
+        self.count_burned(tenant)?;
+        // No transaction prepares keys of a space that shares a shard, so
+        // nothing is in the way of a delivery that would pass.
+        let reply = applied.and_then(apps::replied);
+        Ok(reply.unwrap_or(Err(Unanswered::Refused)))
     }
 }

@@ -274,6 +274,12 @@ impl Quic {
         self.asked((node, peer), Channel::Logs, &asked).await
     }
 
+    /// Whether `key` is what it connects with itself.
+    #[must_use]
+    pub fn holds(&self, key: &oleaph_crypto::VerifyingKey) -> bool {
+        self.identity.key().is_some_and(|own| own == *key)
+    }
+
     /// What `node`, reached as `peer`, answers `bytes` on `channel`, in time.
     async fn asked(
         &self,
