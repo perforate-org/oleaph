@@ -13,6 +13,7 @@ use oleaph_logs::RequestId;
 use oleaph_query::{Broken, Fault, Unanswered};
 use oleaph_storage::{
     Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Deadline, Header, Interpreted, KEPT_WHILE,
+    Unsettled,
 };
 use oleaph_web::Unasked;
 
@@ -588,7 +589,10 @@ const fn status(error: &Error) -> StatusCode {
         Error::Scattered => StatusCode::BAD_REQUEST,
         Error::Contended => StatusCode::CONFLICT,
         Error::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        Error::Unanswered => StatusCode::SERVICE_UNAVAILABLE,
+        // A shard that begins to lead settles what committed in a moment.
+        Error::Unanswered | Error::Unsettled(Unsettled::Open { .. }) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Error::Uncertain => StatusCode::GATEWAY_TIMEOUT,
         Error::Unmixed(_) | Error::Misrouted(_) | Error::Failed(_) | _ => {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -648,7 +652,7 @@ mod tests {
     use hyper::header::{CONTENT_TYPE, RETRY_AFTER};
     use oleaph_client::{Answered, Error, Hit};
     use oleaph_shard::SpaceId;
-    use oleaph_storage::{Abort, Barred, Deadline, Interpreted};
+    use oleaph_storage::{Abort, Barred, Deadline, Interpreted, Unsettled};
 
     use super::{Answer, Body};
 
@@ -761,6 +765,16 @@ mod tests {
             (Error::Contended, StatusCode::CONFLICT),
             (Error::TooLarge, StatusCode::PAYLOAD_TOO_LARGE),
             (Error::Unanswered, StatusCode::SERVICE_UNAVAILABLE),
+            (
+                Error::Unsettled(Unsettled::Open {
+                    closed: Deadline::ZERO,
+                }),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                Error::Unsettled(Unsettled::Forgotten),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
             (Error::Uncertain, StatusCode::GATEWAY_TIMEOUT),
             (
                 Error::Failed("broke".to_owned()),
