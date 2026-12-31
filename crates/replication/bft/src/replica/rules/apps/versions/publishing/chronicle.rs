@@ -9,8 +9,8 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{AppName, Debut, Digest, Edition, FieldedState, Install};
 
 use super::delivery::text;
-use super::{app, in_order, seconds};
-use crate::replica::rules::apps::versions::Step;
+use super::{app, read_ordered, seconds};
+use crate::replica::rules::apps::versions::{Done, Lineups};
 use crate::view::Time;
 use crate::wire::put_count;
 
@@ -18,6 +18,8 @@ use crate::wire::put_count;
 /// members hold in memory and hand one another, so they are fewer than a crash
 /// fault tolerant space keeps on disk.
 const KEPT: usize = 32;
+
+pub(crate) mod housed;
 
 /// What an install does to an app that its history tells of, if it is applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +64,7 @@ impl Putting {
             (None, Install::Approval { app, digest, turn }) => {
                 (app, Some(*digest), Change::Switched, Some(*turn))
             }
+            (None, Install::Within { install, .. }) => return Self::of(install, by, at),
             (None, Install::Removal(_) | _) => return None,
         };
         Some(Self {
@@ -74,23 +77,23 @@ impl Putting {
         })
     }
 
-    /// What it does over what `kv` keeps, before it is applied.
-    pub(crate) fn over(mut self, kv: &FieldedState) -> Self {
-        if self.done(kv).is_some() {
+    /// What it does over what `apps` are, before it is applied.
+    pub(crate) fn over(mut self, apps: Lineups<'_>) -> Self {
+        if self.done(apps).is_some() {
             self.change = None;
         }
         self
     }
 
-    /// The version that it was done with, if `kv` has it done: the app has the
+    /// The version that it was done with, if `apps` have it done: the app has the
     /// version where it is put, or pausing it so again would change nothing.
-    fn done(&self, kv: &FieldedState) -> Option<Digest> {
-        let (_, kept) = kv.apps().find(|(name, _)| **name == self.app)?;
+    fn done(&self, apps: Lineups<'_>) -> Option<Digest> {
+        let kept = apps.of(&self.app)?;
         let digest = self.digest.unwrap_or_else(|| kept.live());
         let is_done = match &self.change {
             Some(Change::Tried) => kept.tried().contains(&digest),
             Some(Change::Pausing(pausing)) => {
-                let pauses = kv.pauses_of(&self.app);
+                let pauses = apps.pauses_of(&self.app);
                 let mut again = pauses.clone();
                 again.change(pausing.clone());
                 again == pauses
@@ -100,11 +103,11 @@ impl Putting {
         is_done.then_some(digest)
     }
 
-    /// What is told of it, and of which app, if `kv` has it done and it changed
+    /// What is told of it, and of which app, if `apps` have it done and it changed
     /// something.
-    fn entry(&self, kv: &FieldedState) -> Option<(&AppName, Entry)> {
-        let step = (self.change.clone()?, self.done(kv)?);
-        Some((&self.app, told(step, self.by.clone(), self.at)))
+    pub(crate) fn told(&self, apps: Lineups<'_>) -> Option<Telling> {
+        let step = (self.change.clone()?, self.done(apps)?);
+        Some(Telling::new(&self.app, step, (self.by.clone(), self.at)))
     }
 
     /// How often the live version of `app` has changed now that it is `live`,
@@ -117,9 +120,21 @@ impl Putting {
     }
 }
 
-/// What is told of `by` having a version take the step at `at`.
-fn told((change, digest): Step, by: Author, at: Time) -> Entry {
-    Entry::new(seconds(at), (change, Edition::of(digest)), by)
+/// What is told of an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Telling {
+    app: AppName,
+    entry: Entry,
+}
+
+impl Telling {
+    /// That `by` had a version of `app` take the step at `at`.
+    pub(crate) fn new(app: &AppName, (change, digest): Done, (by, at): (Author, Time)) -> Self {
+        Self {
+            app: app.clone(),
+            entry: Entry::new(seconds(at), (change, Edition::of(digest)), by),
+        }
+    }
 }
 
 /// The newest changes of the versions of each app, the newest first.
@@ -143,21 +158,21 @@ impl Chronicle {
     /// Notes `putting`, if `kv` has it done, and forgets the apps that `kv`
     /// does not have.
     pub(super) fn note(&mut self, kv: &FieldedState, putting: Option<&Putting>) {
-        if let Some((app, entry)) = putting.and_then(|putting| putting.entry(kv)) {
-            self.put(app, entry);
+        if let Some(telling) = putting.and_then(|putting| putting.told(Lineups::OfShard(kv))) {
+            self.put(telling);
         }
         self.0
             .retain(|app, _| kv.apps().any(|(name, _)| name == app));
     }
 
     /// Tells first that `by` had a version of `app` take `step` at `at`.
-    pub(super) fn tell(&mut self, (app, step): (&AppName, Step), by: Author, at: Time) {
-        self.put(app, told(step, by, at));
+    pub(super) fn tell(&mut self, (app, step): (&AppName, Done), by: Author, at: Time) {
+        self.put(Telling::new(app, step, (by, at)));
     }
 
-    /// Puts `entry` first of those of `app`.
-    fn put(&mut self, app: &AppName, entry: Entry) {
-        let entries = self.0.entry(app.clone()).or_default();
+    /// Puts what `telling` says first of what it tells of its app.
+    fn put(&mut self, Telling { app, entry }: Telling) {
+        let entries = self.0.entry(app).or_default();
         entries.push_front(entry);
         entries.truncate(KEPT);
     }
@@ -193,6 +208,6 @@ impl Chronicle {
             let history: History = text(entry)?.parse().map_err(|_| DecodeError::Invalid)?;
             Ok((name, history.iter().cloned().collect()))
         };
-        in_order(reader, read).map(Self)
+        read_ordered(reader, read).map(Self)
     }
 }

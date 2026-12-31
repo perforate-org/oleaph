@@ -51,7 +51,7 @@ fn what_the_shard_has_no_use_for_goes_in_no_block() {
     let replica = cluster.replica(1);
     let (height, sent) = (replica.height(), cluster.sent(1));
     let unknown = Delivery::Version(Pass::new([9; 32]));
-    let told = replica.deliver(&unknown).now_or_never();
+    let told = replica.deliver(unknown).now_or_never();
     let told = told.expect("at once").unwrap();
     assert!(matches!(told, Delivered::Refused(_)), "{told:?}");
     cluster.carry();
@@ -84,12 +84,12 @@ fn a_replica_tells_who_may_put_versions_and_how_often_the_live_one_changed() {
     let cluster = published(&jobs());
     for node in 1..=4 {
         let replica = cluster.replica(node);
-        let publishers: Vec<_> = replica.publishers().into_keys().collect();
+        let publishers: Vec<_> = replica.publishers().iter().map(|(id, _)| id).collect();
         assert_eq!(publishers, [PublisherId::new([1; 16])], "{node}");
         let turns = ["shop", "none"].map(|app| replica.turn(&app.parse().unwrap()));
         assert_eq!(turns, [1, 0], "{node}");
         assert_eq!(replica.lacked_for(Pass::new([9; 32])), None, "{node}");
-        let history = replica.history(&"shop".parse().unwrap());
+        let history = replica.history((None, &"shop".parse().unwrap())).unwrap();
         assert_eq!(history.iter().len(), 1, "{node}");
     }
 }
@@ -112,7 +112,7 @@ fn a_replica_tells_what_a_version_lacks_until_it_is_there() {
         .unwrap()
         .check_own(&machine.principal(), &public);
     let pass = Pass::new(vouched.unwrap().fingerprint());
-    let brings = |delivery: Delivery| cluster.finish(replica.deliver(&delivery)).unwrap();
+    let brings = |delivery: Delivery| cluster.finish(replica.deliver(delivery)).unwrap();
 
     let commission = Commission::new(token, Some(public), ask, manifest);
     let commissioned = brings(Delivery::Token(Box::new(commission)));

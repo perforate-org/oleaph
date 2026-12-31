@@ -13,7 +13,9 @@ use oleaph_cow::Id as _;
 use super::OutcallId;
 use super::daemon::{DaemonCall, Served};
 use super::message::{Delivery, Took};
+use crate::command::app::AppName;
 use crate::error::Result;
+use crate::outcome::Interpreted;
 
 /// What brought a call that runs once.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,12 +42,20 @@ impl Cause {
         }
     }
 
-    /// Whether a shard makes the call, of what it holds.
-    pub(crate) const fn is_shards(&self) -> bool {
-        match self {
-            Self::Message(_) | Self::Answer(_) => true,
-            Self::Daemon(_) => false,
-        }
+    /// That the call of `app` whose first key is `home` ran for it, and replied
+    /// `reply`: `None` of a daemon's that is of no app.
+    pub(crate) fn once(
+        &self,
+        (app, home): (Option<&AppName>, impl FnOnce() -> Vec<u8>),
+        reply: &Interpreted,
+    ) -> Option<Once> {
+        Some(match self {
+            Self::Message(delivery) => Once::Message(Took::new(*delivery, home(), reply.clone())),
+            Self::Answer(id) => Once::Answer(*id),
+            Self::Daemon(call) => {
+                Once::Daemon(Served::new(call.clone(), app?.clone(), reply.clone()))
+            }
+        })
     }
 
     /// Appends `0` for none, `1 | delivery` for a message, `2 | id` for an

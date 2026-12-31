@@ -47,8 +47,12 @@ impl Records {
     }
 
     /// Who keeps the records of the space called `name`.
-    fn keeper(&self, name: &SpaceName) -> Result<Keeper, Unpublished> {
-        let known = self.client.space(name);
+    async fn keeper(&self, name: &SpaceName) -> Result<Keeper, Unpublished> {
+        let known = match self.client.space(name) {
+            // It may be one that shares its shard, of which no registry tells.
+            None => self.client.learn_named(name).await,
+            known @ Some(_) => known,
+        };
         let own = known.filter(|id| self.client.assurance(*id) == Some(Assurance::Bft));
         if let Some(space) = own {
             return Ok(Keeper::Committee(space));
@@ -143,7 +147,7 @@ impl Ledger for Records {
         space: &SpaceName,
         id: PublisherId,
     ) -> Result<Option<Standing>, Unpublished> {
-        match self.keeper(space)? {
+        match self.keeper(space).await? {
             Keeper::Meta(meta) => {
                 let meta = Meta::new(&meta, &self.quic);
                 meta.standing(space.clone(), id).await.map_err(unasked)
@@ -161,7 +165,7 @@ impl Ledger for Records {
         publication: Publication,
         warrant: Warrant,
     ) -> Result<Came, Unpublished> {
-        match self.keeper(space)? {
+        match self.keeper(space).await? {
             Keeper::Meta(meta) => {
                 let meta = Meta::new(&meta, &self.quic);
                 let came = meta.publish(space.clone(), publication).await;

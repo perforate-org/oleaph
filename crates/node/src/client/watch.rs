@@ -17,12 +17,13 @@ pub use paged::Paged;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
+use oleaph_bft::Tenant;
 use oleaph_consensus::Replicated as _;
 use oleaph_http::{Viewed, Views};
 use oleaph_meta::SpaceName;
 use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_net::Store;
-use oleaph_shard::{Shard, SpaceId};
+use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{AppName, Deadline, Fault, KvStateOn, Page, Told, Toll};
 
 use crate::Net;
@@ -89,7 +90,7 @@ impl Seen {
             .map(|(app, _)| Self {
                 shard: shard.clone(),
                 app: app.clone(),
-                told: kv.told(app),
+                told: kv.told((None, app)),
             })
             .collect()
     }
@@ -108,6 +109,25 @@ async fn seen((store, committees): (&Store, &Committees)) -> Vec<Seen> {
         seen.extend(read.await.unwrap_or_default());
     }
     seen
+}
+
+/// What `app` of the space `tenant` of `shard`, which many share, answered on
+/// the replica of that among `committees`.
+async fn housed(
+    committees: &Committees,
+    (shard, tenant): (ShardId, Tenant),
+    app: &AppName,
+) -> Vec<Seen> {
+    let Some(replica) = committees.get(&shard) else {
+        return Vec::new();
+    };
+    let area = tenant.prefix();
+    let read = replica.read(|state| Seen {
+        shard: state.shard().clone(),
+        app: app.clone(),
+        told: state.kv().told((Some(&area), app)),
+    });
+    read.await.into_iter().collect()
 }
 
 impl Watch {
@@ -141,16 +161,21 @@ impl Watch {
         };
         // Its leaders may still be unknown to it.
         let _learned = client.learn().await;
-        let known = match (client.space(name), &self) {
+        let known = match client.space(name) {
             // One that shares a shard goes by its name in the directory alone.
-            (None, Self::Logs(..)) => client.learn_named(name).await,
-            (known, _) => known,
+            None => client.learn_named(name).await,
+            known @ Some(_) => known,
         };
         let Some(space) = known else {
             return format!("error: there is no space {name}");
         };
         let (store, quic, _) = net;
+        let home = client.home(space);
         let of = |app: AppName| async move {
+            if let Some(home) = home {
+                let seen = housed(committees, home, &app).await;
+                return (app, seen);
+            }
             let mut seen = seen((store, committees)).await;
             seen.retain(|seen| seen.shard.space() == space && seen.app == app);
             (app, seen)
@@ -166,7 +191,10 @@ impl Watch {
             }
             Self::Pages(app) => {
                 let (app, seen) = of(app).await;
-                pages(&app, &seen, views.of(space, &app))
+                // The node counts its answers by what it calls a space, which one that
+                // shares a shard has no number of its own for.
+                let viewed = home.is_none().then(|| views.of(space, &app));
+                pages(&app, &seen, viewed)
             }
         }
     }
@@ -229,13 +257,19 @@ pub(crate) fn rounded(long: Duration) -> String {
 }
 
 /// How long the pages of `app` that were `seen` took, a line for each kind,
-/// and how those `viewed` were answered.
-fn pages(app: &AppName, seen: &[Seen], viewed: Viewed) -> String {
-    let mut lines = vec![answers(app, viewed)];
+/// and how those `viewed` were answered, if the node counted that.
+fn pages(app: &AppName, seen: &[Seen], viewed: Option<Viewed>) -> String {
+    let mut lines: Vec<_> = viewed
+        .map(|viewed| answers(app, viewed))
+        .into_iter()
+        .collect();
     for on in seen {
         let shard = on.shard.id();
         let pages = on.told.pages().iter();
         lines.extend(pages.map(|page| format!("{shard} {}", times(page))));
+    }
+    if lines.is_empty() {
+        return format!("ok: {app} drew no page here since the node started");
     }
     lines.join("\n")
 }

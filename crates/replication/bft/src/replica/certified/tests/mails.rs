@@ -2,10 +2,10 @@
 
 use oleaph_crypto::Principal;
 use oleaph_storage::{
-    Command, DaemonName, Install, MailId, Mailed, OutcallId, Unanswered, Version,
+    Command, DaemonName, Install, MailId, Mailed, OutcallId, Unanswered, Version, WriteBatch,
 };
 
-use super::round_trip;
+use super::{only, round_trip};
 use crate::fixture::{caller, tick, vouchers};
 use crate::replica::certified::{Claim, Proof, Shows, Unproved};
 use crate::replica::ledger::Ledger;
@@ -99,6 +99,23 @@ fn a_proof_shows_every_mail_of_one_daemon_past_one_and_no_other_s() {
     for other in [claim("bot-2", None), claim("bot", Some(at(3)))] {
         assert!(read(&ledger, &proof, &other).is_err(), "{other:?}");
     }
+}
+
+#[test]
+fn a_proof_of_keys_says_before_it_is_checked_whether_there_are_any() {
+    let mut ledger = letting_in();
+    applies(
+        &mut ledger,
+        2,
+        vec![Command::Kv(WriteBatch::new().put("a", "1"))],
+    );
+    let claims = |key: &[u8]| {
+        let window = only(key);
+        let proof = ledger.prove(&Claim::Keys(window.clone())).unwrap();
+        vouched(&ledger, 1, proof).claims_any(&window)
+    };
+    assert!(claims(b"a"));
+    assert!(!claims(b"b"));
 }
 
 #[test]

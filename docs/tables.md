@@ -25,8 +25,11 @@ on reading and writing meanwhile.
   in. If one cannot be, the declaration is undone and no value changes.
 - `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value
   leaves it unknown passes. The condition may name the columns of its row and constants.
-- `DROP TABLE` needs an empty table. `DROP COLUMN` removes the declaration, and the values stay as
-  properties.
+- `DROP TABLE` removes the rows with the table, in one transaction. It is refused while an edge, a
+  foreign key or a view needs the table. With `CASCADE` the edges and their tables, the foreign keys
+  and the views go too. One transaction reads some ten thousand rows at most: a larger table is
+  refused with `54000`, until enough of its rows are deleted.
+- `DROP COLUMN` removes the declaration, and the values stay as properties.
 - `TRUNCATE task` empties a table, in one transaction, and `RESTART IDENTITY` has its numbers begin
   anew. `CASCADE` empties those that refer to it too.
 - `ALTER TABLE … RENAME TO`, `RENAME COLUMN`, `RENAME CONSTRAINT` and `ALTER INDEX … RENAME TO` change
@@ -225,7 +228,7 @@ SELECT name FROM shop.item;
   in each in turn. What is made without saying one goes into the first that is there.
 - `ALTER TABLE shop.item SET SCHEMA public` moves a table, and `ALTER SCHEMA shop RENAME TO store`
   renames all that is in it. Both are refused while a view reads what would get another name.
-- `DROP SCHEMA` needs an empty one. `CASCADE` drops what is in it, but no table that has rows.
+- `DROP SCHEMA` needs an empty one. `CASCADE` drops what is in it, and the rows of its tables.
 - In GQL the label of such a table is its whole name: ``MATCH (i:`shop.item`) RETURN i.name``.
 - Who may read a table is granted by the table. There are no rights to a schema.
 

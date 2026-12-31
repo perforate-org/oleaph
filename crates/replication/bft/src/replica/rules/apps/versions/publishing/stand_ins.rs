@@ -14,7 +14,7 @@ use std::io;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_storage::{AppName, Deadline};
 
-use super::{app, in_order};
+use super::{app, read_ordered};
 use crate::replica::Disallowed;
 use crate::replica::imports::moment;
 use crate::view::Time;
@@ -152,6 +152,6 @@ impl StandIns {
     /// When it is not as [`StandIns::encode`] puts it.
     pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let read = |entry: &mut Reader<'_>| Ok((app(entry)?, Time::new(entry.read()?)));
-        in_order(reader, read).map(Self)
+        read_ordered(reader, read).map(Self)
     }
 }
