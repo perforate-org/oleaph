@@ -592,6 +592,8 @@ fn start(
     let options = oleaph_wal::Options::default();
     let member =
         Member::open(home.join("bft"), options, voter, ledger, BEAT).map_err(io::Error::other)?;
+    // A run is to go alike each time, however fast the disk is.
+    let member = member.waiting();
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),

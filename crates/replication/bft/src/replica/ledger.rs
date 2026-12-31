@@ -24,7 +24,7 @@ use oleaph_storage::{
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
+    Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Window,
 };
 
 pub(crate) use self::course::Course;
@@ -54,7 +54,7 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Filed, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
@@ -377,12 +377,16 @@ impl Ledger {
     /// # Errors
     ///
     /// When the kept state does not decode, or a key cannot be read.
-    pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
+    pub(crate) fn resume(self, mut stored: Stored) -> io::Result<Self> {
+        let cuts = stored.cuts();
         let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
+        let beside = (&receipts, &imports);
+        let mut tree =
+            StateTree::planted((&state, graph), beside, apps.all_came_to()).map_err(Fault::from)?;
+        tree.cut_by(cuts);
         Ok(Self {
-            tree: StateTree::planted((&state, graph), (&receipts, &imports), apps.all_came_to())
-                .map_err(Fault::from)?,
+            tree,
             state,
             receipts,
             imports,
@@ -817,14 +821,16 @@ impl Ledger {
         let twigs = self
             .tree
             .keys(|first, last| grain.is_less_than(state.extent(first, last)));
-        Ok(Keeps::new(twigs, self.state.shelving()))
+        Ok(Keeps::new(twigs, grain, self.state.shelving()))
     }
 
-    /// Learns that the keys of a state it kept were written, as `shelved`
+    /// Learns that the keys of a state it kept were written, as `filed`
     /// says: later states go by that.
-    pub(crate) fn shelved(&mut self, shelved: &Shelved) {
+    pub(crate) fn filed(&mut self, filed: Filed) {
+        let (shelved, cuts) = filed.into_parts();
         self.upkeep.count();
-        self.state.shelved(shelved);
+        self.state.shelved(&shelved);
+        self.tree.cut_by(cuts);
     }
 
     /// The keys to write into files next, if it is due: it keeps them there

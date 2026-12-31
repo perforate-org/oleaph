@@ -25,7 +25,7 @@ if runs mutants; then
     "a member shows how its own epoch began alone|s/      led\(own.epoch, held.epoch\),/      held.epoch <= own.epoch + 1 and led(own.epoch, held.epoch),/"
     "a member the next committee leaves out hands over nothing|s/      own.applied < held.settled,\n/      own.applied < held.settled,\n      Committees[held.epoch].contains(giver),\n/"
     "a member that closed the epoch does not say that it stayed|s/and members.get\(m\).epoch == epoch\)/and members.get(m).epoch == epoch and not(closings.contains((epoch, m))))/"
-    "a state of after a split does not wait for the new shard|s/      member.applied < Split or member.born,\n//"
+    "a state of after a split does not wait for the new shard|s/      height < Split or member.born,\n//"
   )
   check_mutants "$spec" n4c1 n4c0 n4s1
 fi

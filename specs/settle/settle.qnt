@@ -16,6 +16,9 @@
 /// - A member keeps the state it goes by, the settled one, and all blocks
 ///   after it, until it holds a quorum's word for a later one.
 /// - Of the later ones it keeps the newest alone, to start again from.
+/// - It goes on while a state is written, and may come to the next heights that
+///   a state is kept at meanwhile. Those are written in turn: the newest it has
+///   may be of some heights before the one it is at.
 /// - One that takes a state may need longer for it than the others for the
 ///   next: they keep that one too while it does. It goes on from there as
 ///   whoever is that far does, with another state if need be. Nothing here
@@ -223,14 +226,19 @@ module settling {
       becomes(n, { ...member, born: true }),
     }
 
-  /// `n` writes the state it is at whole to its disk.
-  action keep(n: int): bool =
+  /// `n` has the state at `height` whole on its disk, where it was or still
+  /// is: it may have come further while that was written.
+  action keep(n: int, height: int): bool =
     val member = members.get(n)
     all {
-      member.newest < member.applied,
-      member.applied < Split or member.born,
-      becomes(n, { ...member, newest: member.applied }),
+      member.newest < height,
+      height <= member.applied,
+      height < Split or member.born,
+      becomes(n, { ...member, newest: height }),
     }
+
+  /// `n` has the state it is at whole on its disk.
+  action keepOwn(n: int): bool = keep(n, members.get(n).applied)
 
   /// `n` settles on its newest state, and lets go of what came before.
   action settle(n: int): bool =
@@ -281,7 +289,11 @@ module settling {
     {
       nondet n = Honest.oneOf()
       any {
-        catchUp(n), speak(n), bear(n), keep(n), settle(n), close(n), enter(n),
+        catchUp(n), speak(n), bear(n), settle(n), close(n), enter(n),
+        {
+          nondet height = 1.to(MaxHeight).oneOf()
+          keep(n, height)
+        },
       }
     },
     {
@@ -309,7 +321,7 @@ module settling {
       nondet n = Honest.filter(n =>
         ends(members.get(n).epoch, members.get(n).applied)
       ).oneOf()
-      any { bear(n), keep(n), close(n), enter(n) }
+      any { bear(n), keepOwn(n), close(n), enter(n) }
     },
     {
       nondet giver = Honest.oneOf()
@@ -381,14 +393,14 @@ module n4c1 {
   /// others hold on to what it needs.
   run laggingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1)).then(keep(2))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1)).then(keepOwn(2))
       .expect(safety and not(shown(0, 1)))
       .then(settle(1).fail())
 
   /// Nor do they go on to the next epoch without it.
   run waitingTest =
     init
-      .then(both(1, 2)).then(both(1, 2)).then(keep(1)).then(keep(2))
+      .then(both(1, 2)).then(both(1, 2)).then(keepOwn(1)).then(keepOwn(2))
       .then(close(1)).then(close(2))
       .expect(safety)
       .then(enter(1).fail())
@@ -396,7 +408,7 @@ module n4c1 {
   /// Once it caught up, they settle.
   run settlingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .then(catchUp(3)).then(speak(3))
       .then(settle(1))
       .expect(safety and members.get(1).settled == 1 and hands(1, 5) and not(sends(1, 5)))
@@ -407,9 +419,9 @@ module n4c1 {
   /// that, and is helped from there.
   run lendingTest =
     init
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .then(catchUp(3)).then(speak(3)).then(settle(1))
-      .then(both(1, 2)).then(catchUp(3)).then(keep(1)).then(keep(2)).then(keep(3))
+      .then(both(1, 2)).then(catchUp(3)).then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3)).then(enter(1))
       .expect(safety and members.get(1).settled == 2)
       .then(takeLent(1, 5, 0, 1))
@@ -421,7 +433,7 @@ module n4c1 {
   run ended =
     init
       .then(both(1, 2)).then(both(1, 2)).then(catchUp(3)).then(catchUp(3))
-      .then(keep(1)).then(keep(2)).then(keep(3))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3))
       .then(enter(1)).then(enter(2)).then(enter(3))
 
@@ -430,7 +442,7 @@ module n4c1 {
   run newcomerTest =
     ended
       .expect(safety and hands(1, 5) and not(sends(3, 5)))
-      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keep(1))
+      .then(both(1, 2)).then(speak(1)).then(speak(2)).then(keepOwn(1))
       .expect(safety and not(shown(1, 3)))
       .then(take(1, 5))
       .expect(safety and members.get(5).epoch == 1)
@@ -441,7 +453,7 @@ module n4c1 {
   run farTest =
     ended
       .then(both(1, 2)).then(both(1, 2)).then(take(1, 5)).then(catchUp(5)).then(catchUp(5))
-      .then(keep(1)).then(keep(2)).then(keep(5))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(5))
       .then(close(1)).then(close(2)).then(close(5))
       .then(enter(1)).then(enter(2)).then(enter(5))
       .expect(safety and members.get(6).epoch == 0 and hands(1, 6))
@@ -466,7 +478,7 @@ module n4c0 {
   run replacedTest =
     init
       .then(decide(Set(1, 2, 3)))
-      .then(keep(1)).then(keep(2)).then(keep(3))
+      .then(keepOwn(1)).then(keepOwn(2)).then(keepOwn(3))
       .then(close(1)).then(close(2)).then(close(3)).then(enter(1))
       .expect(safety and hands(1, 5))
       .then(take(1, 5)).then(take(5, 6))
@@ -485,14 +497,31 @@ module n4s1 {
     Split = 2
   ).*
 
-  run split = init.then(decide(Set(1, 2, 3))).then(keep(1)).then(decide(Set(1, 2, 3)))
+  run split = init.then(decide(Set(1, 2, 3))).then(keepOwn(1)).then(decide(Set(1, 2, 3)))
 
   /// No state of after the split is there before the new shard is.
   run waitingTest =
-    split.then(keep(1).fail())
+    split.then(keepOwn(1).fail())
+
+  /// The state of before the split may still be on its way then.
+  run behindTest =
+    init
+      .then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3)))
+      .then(keep(1, 1))
+      .expect(safety and members.get(1).newest == 1)
+      .then(keep(1, 2).fail())
+
+  /// What was written behind comes one after another.
+  run inTurnTest =
+    init
+      .then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3))).then(decide(Set(1, 2, 3)))
+      .then(bear(1)).then(keep(1, 2)).then(speak(1))
+      .expect(safety and members.get(1).newest == 2)
+      .then(keep(1, 3))
+      .expect(safety and members.get(1).newest == 3)
 
   run bornTest =
     split
-      .then(bear(1)).then(keep(1))
+      .then(bear(1)).then(keepOwn(1))
       .expect(safety and members.get(1).newest == 2)
 }

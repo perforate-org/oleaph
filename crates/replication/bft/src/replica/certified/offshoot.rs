@@ -12,6 +12,7 @@ use oleaph_graph::{Roots as GraphRoots, Vgp};
 use oleaph_shard::FieldedShard;
 use oleaph_storage::{End, Fielded, PagedError, Span};
 
+use super::cuts::Cuts;
 use super::key_label;
 use super::tree::{Known, write_in};
 
@@ -27,13 +28,16 @@ pub(crate) struct Offshoot {
     changed: Vec<(Vec<u8>, Known)>,
     /// The partitions of the graph that did.
     partitions: BTreeSet<Vgp>,
+    /// Where the last checkpoint cut the tree of the keys.
+    cuts: Cuts,
 }
 
 impl Offshoot {
     /// `trees`, that of the keys that went, and those of the whole graph, as
-    /// they were before `changed` and `partitions` changed.
+    /// they were before `changed` and `partitions` changed. The last checkpoint
+    /// cut the tree at `cuts`.
     pub(super) fn new(
-        trees: (Tree, GraphRoots),
+        (trees, cuts): ((Tree, GraphRoots), Cuts),
         changed: Vec<(Vec<u8>, Known)>,
         partitions: BTreeSet<Vgp>,
     ) -> Self {
@@ -43,6 +47,7 @@ impl Offshoot {
             graph,
             changed,
             partitions,
+            cuts,
         }
     }
 
@@ -78,7 +83,7 @@ impl Offshoot {
         write_in(&mut tree, &written, kv.fields())?;
         let mut graph = self.graph.clone();
         graph.update(state.graph(), self.partitions.iter().copied());
-        Ok(Sapling(Some(Arc::new((tree, graph)))))
+        Ok(Sapling(Some(Arc::new((tree, graph, self.cuts.clone())))))
     }
 }
 
@@ -88,11 +93,15 @@ impl Offshoot {
 /// All that have the shard have the same, or can grow it: so one is as good as
 /// another, or none.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Sapling(Option<Arc<(Tree, GraphRoots)>>);
+pub(crate) struct Sapling(Option<Arc<Trees>>);
+
+/// The tree over the keys and those over the graph, and where the last
+/// checkpoint cut the first.
+type Trees = (Tree, GraphRoots, Cuts);
 
 impl Sapling {
-    /// The trees.
-    pub(super) fn into_trees(self) -> Option<(Tree, GraphRoots)> {
+    /// The trees, and where the first was cut.
+    pub(super) fn into_trees(self) -> Option<Trees> {
         self.0.map(Arc::unwrap_or_clone)
     }
 }

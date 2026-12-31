@@ -196,7 +196,7 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
         key: caller(),
         net: Arc::clone(net),
     };
-    Replica::start(member.trailing(TRAIL), BTreeMap::new(), PACE, bus)
+    Replica::start(member.trailing(TRAIL).waiting(), BTreeMap::new(), PACE, bus)
 }
 
 /// The tests' client's `nonce`th ingress, which puts `value` at `key`.

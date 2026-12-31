@@ -561,6 +561,12 @@ impl Runner {
         Ok(before)
     }
 
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`] does.
+    pub(super) const fn wait(&mut self) {
+        self.archive.wait();
+    }
+
     /// Writes keys of the ledger into files, as [`Archive::gather`] does.
     ///
     /// # Errors

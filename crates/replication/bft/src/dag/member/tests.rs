@@ -120,7 +120,7 @@ fn open(dir: &TempDir, node: u64, ledger: Ledger, shape: fn(Config) -> Config) -
     let config = shape(config);
     let voter = Voter::new(config, keyring(dir.path(), node));
     let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
-    member.unwrap().trailing(TRAIL)
+    member.unwrap().trailing(TRAIL).waiting()
 }
 
 impl Member {

@@ -515,6 +515,15 @@ impl Member {
         Ok(member)
     }
 
+    /// The same member, which waits at each checkpoint until the state of the one
+    /// before is on disk, however long that takes: so that a simulation of it
+    /// goes alike each time.
+    #[must_use]
+    pub fn waiting(self) -> Self {
+        self.holding.wait();
+        self
+    }
+
     /// The same member, which holds the heights it applies, up to `bytes`
     /// of them, until its node has a record of them
     /// ([`Replica::trailed`]).

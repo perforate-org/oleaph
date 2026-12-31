@@ -65,6 +65,7 @@ use oleaph_storage::{
     Unreadable, Unshown, Version, Window,
 };
 
+pub(crate) use self::cuts::Cuts;
 pub(crate) use self::near::{Between, Near};
 pub(crate) use self::offshoot::{Offshoot, Sapling};
 pub(crate) use self::tree::{StateTree, Touched};
@@ -80,6 +81,7 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod cuts;
 mod near;
 mod offshoot;
 mod olders;

@@ -16,6 +16,7 @@ use oleaph_storage::{
     Noted, Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
 };
 
+use super::cuts::Cuts;
 use super::offshoot::{Offshoot, Sapling};
 use super::olders::{Lost, Olders};
 use super::{
@@ -240,6 +241,8 @@ pub(crate) struct StateTree {
     /// The tree of what went as the shard split last, until the shards that
     /// made [take](StateTree::offshoot) it.
     offshoot: Option<Offshoot>,
+    /// Where the last checkpoint cut the tree over the keys.
+    cuts: Cuts,
 }
 
 /// The tree of a height before, with all it takes to show what it held.
@@ -352,7 +355,10 @@ impl StateTree {
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, PagedError> {
         match sapling.into_trees() {
-            Some((tree, graph)) => Ok(Self::over(tree, (state, graph), held, taken)),
+            Some((tree, graph, cuts)) => Ok(Self {
+                cuts,
+                ..Self::over(tree, (state, graph), held, taken)
+            }),
             None => Self::planted((state, GraphRoots::default()), held, taken),
         }
     }
@@ -402,6 +408,7 @@ impl StateTree {
             olders: Olders::default(),
             recent: VecDeque::new(),
             offshoot: None,
+            cuts: Cuts::default(),
         }
     }
 
@@ -425,9 +432,21 @@ impl StateTree {
     }
 
     /// The subtrees of the tree over the keys alone, side by side, all of
-    /// it together, each cut as long as `cut` says so of its smallest and
-    /// its largest label.
-    pub(crate) fn keys(&self, cut: impl FnMut(&[u8], &[u8]) -> bool) -> Vec<Twig> {
+    /// it together, cut where the checkpoint before was, and further where
+    /// `is_over` says of the smallest and the largest label of one that it
+    /// came to too much: asked of those alone that [`Cuts`] says to.
+    pub(crate) fn keys(&self, is_over: impl Fn(&[u8], &[u8]) -> bool) -> Vec<Twig> {
+        self.twigs(|first, last| self.cuts.cut((first, last), || is_over(first, last)))
+    }
+
+    /// Learns where the next checkpoint is to cut it.
+    pub(crate) fn cut_by(&mut self, cuts: Cuts) {
+        self.cuts = cuts;
+    }
+
+    /// The subtrees of the tree over the keys alone, each cut as long as
+    /// `cut` says so.
+    fn twigs(&self, cut: impl FnMut(&[u8], &[u8]) -> bool) -> Vec<Twig> {
         let ends = self.tree.ends(&key_label(&[]));
         ends.and_then(|ends| self.tree.twigs(ends, cut))
             .unwrap_or_default()
@@ -435,7 +454,7 @@ impl StateTree {
 
     /// The root of the tree over the keys alone.
     pub(crate) fn whole(&self) -> Option<Digest> {
-        Twig::root(&self.keys(|_, _| false))
+        Twig::root(&self.twigs(|_, _| false))
     }
 
     /// The subtree of all its labels from `first` to `last`, if they make
@@ -843,7 +862,11 @@ impl StateTree {
             // What went as the shard split is no longer there to change.
             let went = keys.split_off(keys.partition_point(|(key, _)| *key < at));
             let tree = self.part(&at, kv)?;
-            self.offshoot = Some(Offshoot::new((tree, graph), went, partitions));
+            self.offshoot = Some(Offshoot::new(
+                ((tree, graph), self.cuts.clone()),
+                went,
+                partitions,
+            ));
         }
         let mut written = Vec::new();
         for (key, known) in keys {

@@ -150,7 +150,7 @@ proptest! {
                     let fielded = pair.fielded.split_off(&at, into).unwrap();
                     let memory = pair.memory.split_off(&at, Memory::default()).sure();
                     if let Some(fields) = pair.fielded.keys.fields() {
-                        cut(&mut pair.tree, &Fielded::label(&at), fields).unwrap();
+                        let _right = cut(&mut pair.tree, &Fielded::label(&at), fields).unwrap();
                     }
                     let mut right = Pair { tree: tree_over(&memory), fielded, memory };
                     assert_same(&right.fielded, &right.memory);

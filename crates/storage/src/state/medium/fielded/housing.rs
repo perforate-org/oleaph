@@ -29,19 +29,19 @@ pub trait Housing {
     /// directory.
     ///
     /// It copies nothing but the names of the keys: writing it goes on
-    /// apart. Another started before it is [added](Housing::shelved) goes by
-    /// none: it holds every key in memory, and the first is not added
-    /// anymore.
+    /// apart. Another may be started before it is written, and goes over it:
+    /// they are to be written, and [added](Housing::shelved), in turn. One
+    /// before which another was not written holds every key in memory.
     #[must_use]
     fn shelving(&mut self) -> Option<Shelving>;
 
-    /// Adds the layer that was written, which later ones go by, unless
-    /// another was started or the keys split since.
+    /// Adds the layer that was written, which later ones go by, unless the
+    /// keys split since.
     fn shelved(&mut self, shelved: &Shelved);
 
     /// Takes the files out of the directory that neither it needs nor any
-    /// of `kept`, what it was kept as and may be opened as again: none
-    /// while a layer is being written, which may need others.
+    /// of `kept`, what it was kept as and may be opened as again, nor a layer
+    /// being written.
     ///
     /// # Errors
     ///

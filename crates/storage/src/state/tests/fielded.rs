@@ -1,6 +1,7 @@
 //! A state whose keys are in fields, but for those changed since, against
 //! one in memory.
 
+use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::ops::Bound::{Excluded, Included, Unbounded};
 use std::path::Path;
@@ -284,11 +285,12 @@ proptest! {
 
     /// A state in fields decides, reads, forgets and splits as one in
     /// memory does, whenever what changed is taken into fields and
-    /// whatever changes meanwhile, and so does the tree over it.
+    /// whatever changes meanwhile, and so does the tree over it. What it keeps
+    /// may be written late, after more was started.
     #[test]
     fn a_state_in_fields_matches_one_in_memory(
         kept in 1..5_u64,
-        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>(), shelves()), 24),
+        steps in proptest::collection::vec((1..3_u64, step(), any::<bool>(), (shelves(), 0..3_usize)), 24),
         at in any::<u8>(),
         home in prop_oneof![1 => Just(Home::Memory), 2 => Just(Home::Layers), 4 => Just(Home::Fields)],
         taking in prop_oneof![Just(None), (1..400_u64).prop_map(Some)],
@@ -301,7 +303,8 @@ proptest! {
         }
         let mut version = 0_u64;
         let mut last = None;
-        for (gap, step, gathers, shelves) in steps {
+        let mut waiting = VecDeque::new();
+        for (gap, step, gathers, (shelves, behind)) in steps {
             version = version.checked_add(gap).unwrap();
             let gathering = (gathers && home == Home::Fields).then(|| pair.fielded.keys.gathering()).flatten();
             let shelving = shelves
@@ -316,13 +319,14 @@ proptest! {
             };
             pair.apply(version, command);
             let gathered = gathering.map(|gathering| pair.install(gathering));
-            if let Some((when, shelving, then)) = shelving
-                && when == Shelves::Written
-            {
+            waiting.extend(shelving.filter(|(when, ..)| *when == Shelves::Written));
+            let due = waiting.len().saturating_sub(behind);
+            for (_, shelving, then) in waiting.drain(..due) {
                 let shelf = pair.shelve(shelving);
                 assert_kept(dir.path(), &shelf, &then);
                 last = Some((shelf, then));
-            } else if let Some((shelf, then)) = last.as_ref().filter(|_| gathered.is_some()) {
+            }
+            if let Some((shelf, then)) = last.as_ref().filter(|_| gathered.is_some()) {
                 assert_kept(dir.path(), shelf, then);
             }
             pair.check();
@@ -907,7 +911,7 @@ fn layers_give_way_to_one_of_every_key() {
     assert_eq!(shelve(&mut pair), [1], "beside the fields");
     assert_eq!(files(), 2, "the fields and it");
 
-    // One that comes late is not gone by.
+    // One started before another is written goes over that.
     let late = pair.fielded.shelving().unwrap();
     pair.apply(6, put(1..2, 6));
     let next = pair.fielded.shelving().unwrap();
@@ -915,6 +919,39 @@ fn layers_give_way_to_one_of_every_key() {
     let late = late.write().unwrap();
     pair.fielded.shelved(&late);
     let _shelf = pair.shelve(next);
-    assert_eq!(shelve(&mut pair), [2, 1], "what changed since the second");
-    assert_eq!(files(), 3, "none of the late one");
+    assert_eq!(
+        shelve(&mut pair),
+        [1, 0, 1, 1],
+        "what changed since the one before"
+    );
+    assert_eq!(files(), 5, "the fields and each of them");
+
+    // Once one is not written, the next holds every key in memory.
+    pair.apply(8, put(3..4, 8));
+    drop(pair.fielded.shelving());
+    pair.apply(9, put(4..5, 9));
+    assert_eq!(shelve(&mut pair), [5], "every key in memory");
+}
+
+/// Files go once nothing needs them, though a layer is always being written.
+#[test]
+fn files_go_while_the_next_layer_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let mut behind = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+    for version in 2..60_u8 {
+        let one = u32::from(version);
+        pair.apply(u64::from(version), put(one..one.saturating_add(9), version));
+        if version.is_multiple_of(7) {
+            let gathering = pair.fielded.keys.gathering().unwrap();
+            pair.install(gathering);
+        }
+        let next = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+        let (shelving, then) = std::mem::replace(&mut behind, next);
+        let shelf = pair.shelve(shelving);
+        assert_kept(dir.path(), &shelf, &then);
+        let files = std::fs::read_dir(dir.path()).unwrap().count();
+        assert!(files <= 24, "{files} at {version}");
+    }
 }

@@ -119,6 +119,12 @@ impl Holding {
         runner.map_or(Ok(()), |mut runner| runner.gather())
     }
 
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`](super::archive::Archive::wait) does.
+    pub(super) fn wait(&self) {
+        self.runner.write().wait();
+    }
+
     /// Goes on in the epoch of `config`, as [`Runner::enter`] does.
     pub(super) fn enter(&self, config: Config, consents: Consents) {
         self.runner.write().enter(config, consents);
