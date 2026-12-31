@@ -1,0 +1,6 @@
+# Who writes the commits on this repository's own branches, an address a line.
+# .github/authors.sh reads it. GitHub shows a commit as the work of whoever
+# has its address on their account, so one made up for a test can name a
+# stranger. Contributors from forks need not be here.
+91780796+wiyota@users.noreply.github.com
+noreply@anthropic.com
