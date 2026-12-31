@@ -307,6 +307,16 @@ impl Found {
         &self.entries
     }
 
+    /// Takes in `entry`, which began or was written after those there.
+    pub(crate) fn push(&mut self, entry: Entry) {
+        self.entries.push(entry);
+    }
+
+    /// Notes that `count` more calls were not kept.
+    pub(crate) const fn lose(&mut self, count: u64) {
+        self.dropped = self.dropped.saturating_add(count);
+    }
+
     /// The entries themselves.
     #[must_use]
     pub fn into_entries(self) -> Vec<Entry> {
@@ -482,7 +492,8 @@ mod tests {
                 filling.push(entry).unwrap();
             }
             let block = filling.sealed(dropped, entries[0].at()).unwrap();
-            shelves.append(&owner(), entries[0].at(), &block).unwrap();
+            let at = entries[0].at();
+            shelves.append(&owner(), (at, at), &block).unwrap();
         }
     }
 

@@ -100,6 +100,8 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   for all the apps of such a space together, and at most 64 KiB a second. After the space moved, the
   logs from before are left on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows
   those from after alone.
+- [`oleaph forward`](apps.md#send-the-logs-elsewhere) sends the logs of such a space on too. What was
+  logged before the space moved and not sent by then is missing.
 - [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
   members rewrite the data of an app that changed its format bit by bit, and each step costs what a
   call does. A step waits like a timer. A space that moves meanwhile goes on where it was.
