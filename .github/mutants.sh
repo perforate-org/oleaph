@@ -11,6 +11,11 @@
 #
 # Takes every Nth mutant, so that the slow crates' do not all land in one of
 # the N shards.
+#
+# What came of it is in target/mutants/left.tsv, once all of them were tested:
+# "verdict<TAB>mutant" for each that no test caught (`missed`), that made one
+# wait for longer than it may (`timeout`) or that did not build, though not for
+# its change (`unjudged`).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -21,7 +26,8 @@ shift
 # Under `target`, which the copies of the tree to mutate leave out.
 own=target/mutants/own
 all=target/mutants/all
-rm -rf "$own" "$all"
+result=target/mutants/left.tsv
+rm -rf "$own" "$all" "$result"
 mkdir -p "$own" "$all/mutants.out"
 
 # Without a baseline, as crates-alone.sh ran the same tests unmutated. Each
@@ -121,6 +127,7 @@ for crate in "$own"/*; do
 done
 count="$(wc -l < "$left")"
 if [ "$count" -eq 0 ]; then
+  : > "$result"
   exit 0
 fi
 
@@ -151,6 +158,11 @@ mutate "$all" --workspace "${all_timeout[@]}" --iterate || status=$?
 # behind a feature that its crate leaves off on its own, the first never
 # compiled it.)
 unjudged="$(unjudged "$all")"
+{
+  sed 's/^/missed\t/' "$all/mutants.out/missed.txt"
+  sed 's/^/timeout\t/' "$all/mutants.out/timeout.txt"
+  sed '/./s/^/unjudged\t/; /^$/d' <<< "$unjudged"
+} > "$result"
 if [ -n "$unjudged" ]; then
   echo "these mutants did not build, though not for their change:"
   echo "$unjudged"
