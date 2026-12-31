@@ -294,3 +294,54 @@ fn every_member_tells_its_node_of_the_shard_a_split_made() {
     assert_eq!(told(&follower).len(), 4);
     assert_eq!(follower.replica(1).listing(&listed).ok(), None, "taken");
 }
+
+/// As [`FOLLOWING`], which keeps a state now and then.
+const FOLLOWING_KEPT: Shape = (
+    |ledger| FOLLOWING.0(ledger).every(Interval::new(EVERY)),
+    |config| config,
+);
+
+/// How many heights pass from one state kept to the next there: more than one
+/// command takes.
+const EVERY: NonZeroU64 = NonZeroU64::new(16).unwrap();
+
+/// A state of after the split replaces those before it only once the new shard
+/// is on disk: a node that stops earlier makes it anew, and holds its keys.
+#[test]
+fn a_node_that_stops_before_it_has_the_new_shard_on_disk_is_handed_it_again() {
+    let listed = listed();
+    for (keeping, again) in [(Keeping::Never, 4), (Keeping::AtOnce, 0)] {
+        let net = Net {
+            keeping,
+            ..Net::default()
+        };
+        let cluster = Cluster::on(net, FOLLOWING_KEPT);
+        let listing = cluster.replica(1).list(&listed);
+        assert_eq!(cluster.finish(listing).unwrap(), 1);
+        cluster.carry();
+        assert_eq!(cluster.net.parted.lock().len(), 4, "{keeping:?}");
+        let split = cluster.replica(1).height().get();
+        assert!(split < EVERY.get(), "{split}");
+        for nonce in 1.. {
+            let heights = (1..=4).map(|node| cluster.replica(node).height().get());
+            if heights.min().unwrap() >= EVERY.get() {
+                break;
+            }
+            // Whatever becomes of it, it takes a height.
+            let mut waited = cluster.put(1, put(nonce, "a", &[nonce]));
+            let _became = cluster.settle(&mut waited, &[1, 2, 3, 4]);
+            cluster.carry();
+        }
+        assert!(cluster.replica(1).height().get() < 2 * EVERY.get());
+        // Nobody will have them on disk: the node stopped.
+        cluster.net.parted.lock().clear();
+        let cluster = cluster.again(FOLLOWING_KEPT);
+        let parted = cluster.net.parted.lock().clone();
+        assert_eq!(parted.len(), again, "{keeping:?}");
+        for (node, made) in parted {
+            let born = Ledger::born(made).unwrap();
+            let held = born.kv().get(b"z").unwrap();
+            assert_eq!(held.as_deref(), Some(b"2".as_slice()), "{node}");
+        }
+    }
+}

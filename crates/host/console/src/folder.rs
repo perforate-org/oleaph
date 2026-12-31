@@ -165,7 +165,7 @@ fn spent(error: io::Error) -> Unenrolled {
 
 /// Writes `moment` to a file of `dir` called `name`, durably.
 fn write_moment(dir: &Path, name: &str, moment: Deadline) -> io::Result<()> {
-    let write = |file: &mut fs::File| write!(file, "{}", moment.millis());
+    let write = |file: &mut disk::Sheet<'_>| write!(file, "{}", moment.millis());
     disk::replace(dir, &dir.join(name), ".new-", write)
 }
 

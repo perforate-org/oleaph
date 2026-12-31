@@ -34,6 +34,16 @@ impl<'a> Reach<'a> {
         }
     }
 
+    /// Whether it is the reach of a subtree at or above the one `below` is
+    /// of: every key that belongs in that belongs in it too.
+    #[must_use]
+    pub fn covers(&self, below: &Self) -> bool {
+        self.takes(below.first)
+            && below
+                .top
+                .is_none_or(|other| self.top.is_some_and(|top| top <= other))
+    }
+
     /// The smallest key that belongs in it, held or not. Those that do are
     /// side by side: from this one on to before the first that does not.
     #[must_use]
@@ -366,6 +376,20 @@ mod tests {
                 let below = taken.iter().all(|key| *key < bound);
                 prop_assert_eq!(reach.is_within(&[], Some(&bound)), below);
             }
+        }
+
+        /// One reach covers another when it takes all the keys that takes.
+        #[test]
+        fn a_reach_covers_those_whose_keys_it_takes(ends in proptest::array::uniform4(near())) {
+            let [a, b, c, d] = &ends;
+            prop_assume!(a <= b && c <= d);
+            let (reach, below) = (Reach::new(a, b), Reach::new(c, d));
+            let takes = short().filter(|key| below.takes(key)).all(|key| reach.takes(&key));
+            // Of one key of two bytes, what goes on after it is told by none
+            // of the keys tried.
+            let longer = |key: &[u8]| [key, &[0]].concat();
+            let takes = takes && (!below.takes(&longer(c)) || reach.takes(&longer(c)));
+            prop_assert_eq!(reach.covers(&below), takes);
         }
 
         /// The keys from the one between two on are those on the right of

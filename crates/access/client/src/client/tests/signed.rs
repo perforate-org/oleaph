@@ -9,6 +9,7 @@ use crate::client::carry::Carries;
 use crate::client::tenant::Lodges;
 use crate::remote::{Call, Reply, Request};
 use crate::shards::Shards as _;
+use crate::signed::easing::SHORT;
 
 fn signing(nodes: &[(u8, Node)]) -> Client<Nodes, Stopped> {
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [9; 32]);
@@ -405,7 +406,7 @@ fn a_write_that_stays_pending_gives_up() {
     assert_eq!(agreed(&client, write()), None, "never settled");
     assert_eq!(
         u128::from(*client.time.pauses.lock()),
-        crate::signed::STATUS_POLLS,
+        crate::signed::STATUS_POLLS + u128::from(SHORT),
         "a pause after each watch that ended at once"
     );
 }
@@ -462,8 +463,8 @@ fn a_write_that_does_not_settle_goes_to_one_more_member_after_ever_longer() {
     assert_eq!(handed(&client), [1, 2, 3], "one more member at a time");
     assert_eq!(
         *client.time.pauses.lock(),
-        4,
-        "a pause each round until the second member more"
+        u32::from(SHORT) + 4,
+        "a pause each round, after the short ones, until the second member more"
     );
 }
 
@@ -512,7 +513,7 @@ fn a_write_a_member_holds_no_replica_for_goes_to_the_next_at_once() {
     );
     assert_eq!(
         *client.time.pauses.lock(),
-        2,
+        u32::from(SHORT) + 2,
         "no longer than had the first one held a replica"
     );
 }

@@ -386,12 +386,7 @@ impl Housing for Fielded {
     }
 
     fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        let (from, to) = (key_of(first), key_of(last));
-        let from = from.map_or(Bound::Unbounded, Bound::Included);
-        let to = to.map_or(Bound::Unbounded, Bound::Included);
-        let changed = self.changed.0.weigh(from, to).bytes();
-        let fields = self.fields();
-        changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
+        layers::extent(self.fields(), &self.changed.0, (first, last))
     }
 
     fn shelving(&mut self) -> Option<Shelving> {

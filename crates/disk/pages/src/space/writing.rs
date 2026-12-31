@@ -2,7 +2,6 @@
 //! goes on.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::io;
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -237,7 +236,7 @@ pub(super) enum Made {
 fn write_file(
     dir: &Path,
     path: &Path,
-    fill: impl FnOnce(&mut fs::File) -> Result<(), PagesError>,
+    fill: impl FnOnce(&mut disk::Sheet<'_>) -> Result<(), PagesError>,
 ) -> Result<(), PagesError> {
     disk::replace(dir, path, TEMPORARY, |file| {
         fill(file).map_err(|error| match error {

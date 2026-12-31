@@ -14,7 +14,6 @@ use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 use oleaph_jobs::Issuer;
 
-use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
@@ -219,9 +218,9 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub fn born(parted: Parted) -> Result<Self, Fault> {
-        let (state, apps, terms) = parted.into_parts();
+        let ((state, sapling), apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::planted((&state, Roots::default()), nothing, apps.all_came_to())?;
+        let tree = StateTree::grown(&state, sapling, nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -377,11 +376,14 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
+        let cuts = stored.cuts();
         let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
+        let beside = (&receipts, &imports);
+        let tree = StateTree::planted((&state, graph, cuts), beside, apps.all_came_to())
+            .map_err(Fault::from)?;
         Ok(Self {
-            tree: StateTree::planted((&state, graph), (&receipts, &imports), apps.all_came_to())
-                .map_err(Fault::from)?,
+            tree,
             state,
             receipts,
             imports,
@@ -422,7 +424,8 @@ impl Ledger {
         commands: impl IntoIterator<Item = &'a [u8]>,
         vouchers: &Vouchers,
     ) -> Result<Vec<Settled>, Fault> {
-        let settled = self.pass(time, commands, vouchers)?;
+        let mut settled = self.pass(time, commands, vouchers)?;
+        self.hand_on(&mut settled)?;
         self.name()?;
         Ok(settled)
     }
@@ -570,6 +573,22 @@ impl Ledger {
         let summary = self.summary();
         self.tree.seal(self.height, summary, self.state.kv());
         Ok(())
+    }
+
+    /// Has the tree of what went with each shard that `settled`, the commands
+    /// of the height it is at, split off go along with it.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn hand_on(&mut self, settled: &mut [Settled]) -> Result<(), Fault> {
+        let mut parted: Vec<_> = settled.iter_mut().flat_map(Settled::parted_mut).collect();
+        if parted.is_empty() {
+            return Ok(());
+        }
+        self.grow()?;
+        self.tree
+            .hand_on(|offshoot| parted.iter_mut().try_for_each(|one| one.grow(offshoot)))
     }
 
     /// Brings the tree up to date with the state.
@@ -815,7 +834,7 @@ impl Ledger {
         let twigs = self
             .tree
             .keys(|first, last| grain.is_less_than(state.extent(first, last)));
-        Ok(Keeps::new(twigs, self.state.shelving()))
+        Ok(Keeps::new(twigs, grain, self.state.shelving()))
     }
 
     /// Learns that the keys of a state it kept were written, as `shelved`
@@ -1079,19 +1098,7 @@ impl Ledger {
             &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
-        let graph = self.state.graph();
-        let list = Roots::of(graph).chunks(graph).into_iter();
-        let pages = list.map(|listed| {
-            let chunk = graph.chunk_from(listed.from()).unwrap();
-            (listed, Spooled::Here(chunk))
-        });
-        let pages = pages.collect();
-        let leaves = super::states::leaves(&self.state);
-        let keys =
-            oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
-        let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
-        let all = Load::taken(leaves, &mut Spool::default());
-        Haul::new((framed, pages), keys, all.into_iter().collect())
+        Haul::of(&self.state, framed)
     }
 
     /// What the attested root says of the shard besides its keys and

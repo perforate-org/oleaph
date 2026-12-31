@@ -13,7 +13,7 @@ if runs mutants; then
   quint typecheck "$spec"
 
   step "scenarios"
-  for main in n4c1 n4c0; do
+  for main in n4c1 n4c0 n4s1; do
     quint test "${backend[@]}" --main "$main" "$spec"
   done
 
@@ -25,12 +25,13 @@ if runs mutants; then
     "a member shows how its own epoch began alone|s/      led\(own.epoch, held.epoch\),/      held.epoch <= own.epoch + 1 and led(own.epoch, held.epoch),/"
     "a member the next committee leaves out hands over nothing|s/      own.applied < held.settled,\n/      own.applied < held.settled,\n      Committees[held.epoch].contains(giver),\n/"
     "a member that closed the epoch does not say that it stayed|s/and members.get\(m\).epoch == epoch\)/and members.get(m).epoch == epoch and not(closings.contains((epoch, m))))/"
+    "a state of after a split does not wait for the new shard|s/      height < Split or member.born,\n//"
   )
-  check_mutants "$spec" n4c1 n4c0
+  check_mutants "$spec" n4c1 n4c0 n4s1
 fi
 
 if runs simulate; then
-  simulate "$spec" n4c1 n4c0
+  simulate "$spec" n4c1 n4c0 n4s1
 
   # The runs must reach what `safety` is about: a member two epochs behind,
   # and a state settled on by the words in the blocks.
@@ -45,7 +46,7 @@ if runs simulate; then
 fi
 
 if runs verify; then
-  for main in n4c1 n4c0; do
+  for main in n4c1 n4c0 n4s1; do
     step "model checking of $main: safety in every run of $depth steps"
     quint verify --main "$main" --invariant safety --max-steps "$depth" --verbosity 1 "$spec"
   done
