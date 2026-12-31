@@ -4,11 +4,12 @@ use std::path::Path;
 use std::process::Command;
 
 use super::apps::{
-    Four, WEB_GUEST, http, http_until, on_ledger, padded, registered_committee_with, shard_of,
+    Four, WEB_GUEST, committee_with, http, http_until, on_ledger, padded,
+    registered_committee_with, shard_of,
 };
 use super::{
-    Console, OLEAPH, alone, ask_for, client, http_get, key_of, member_line, metrics_at, once,
-    own_addr, split_ledger,
+    Console, OLEAPH, alone, ask_for, client, http_get, key_of, metrics_at, once, own_addr,
+    split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -467,6 +468,28 @@ fn every_member_of_a_committee_goes_back_to_the_same_state() {
     for console in second {
         assert!(console.quit().is_empty(), "nothing more");
     }
+}
+
+/// Whoever takes it back runs again what its apps were asked, and checks that
+/// it comes to what the committee signed.
+#[test]
+fn a_bft_space_that_ran_an_app_goes_back_to_a_moment() {
+    let (dir, states) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let archive = states.path().join("archive");
+    let archive = archive.to_str().unwrap();
+    let clients = (states.path(), states.path());
+    let options = ["--archive", archive];
+    let (mut console, addr, charter) = committee_with(&options, dir.path(), clients);
+    let ours = ("apps", states.path(), charter.as_str());
+    let (installed, said) = on_ledger(ours, &["install", "site", WEB_GUEST]);
+    assert!(installed, "{said}");
+    let counted = http(&addr, "POST", "/ledger/site/count", "2");
+    assert!(counted.starts_with("HTTP/1.1 200 "), "{counted}");
+    let then = past(&mut console, &[archive], "");
+    let _until = past(&mut console, &[archive], &then);
+    assert!(console.quit().is_empty(), "nothing more");
+    let shown = rewound(&[archive], &charter, &then, &states.path().join("again"));
+    assert!(shown.contains("\nrestored "), "{shown}");
 }
 
 /// Each of the shards that splits made is recorded too, and believed on what
