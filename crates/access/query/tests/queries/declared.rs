@@ -20,8 +20,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::future::join3;
 use leaph_gql::value::uuid::Uuid;
-use oleaph_client::Direct;
-use oleaph_query::{Queries, Text, Unanswered, Value};
+use oleaph_client::{Direct, Snapshot};
+use oleaph_query::{Catalogs, Queries, Text, Unanswered, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_sim::Cluster;
 use oleaph_storage::{End, Span, group};
@@ -300,6 +300,90 @@ fn a_table_goes_with_its_rows() {
         asked
             .writes("INSERT (:person {no: 1}), (:person {no: 1})")
             .await;
+    });
+}
+
+/// More rows than whoever drops a table clears away by themselves.
+const MANY: u32 = 8_000;
+
+/// How many vertices the graph itself has, whoever sees them.
+async fn held(cluster: &Cluster) -> usize {
+    let graph = Snapshot::now(cluster, HERE);
+    graph.vertices(None).await.unwrap().len()
+}
+
+//= docs/tables.md#what-a-table-checks
+//# `DROP TABLE` takes a table away with all of its rows at one moment, however
+//# many there are.
+//= docs/tables.md#what-a-table-checks
+//# The rows of a large table that was dropped give their room back little by
+//# little, while others read and write.
+#[test]
+fn what_is_left_of_a_large_table_is_there_for_nobody() {
+    over(797, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(PERSON).await;
+        asked
+            .does("CREATE EDGE TABLE knows (FROM person TO person, since INT STORAGE INLINE)")
+            .await;
+        for from in (0..MANY).step_by(4_000) {
+            let rows = format!("generate_series({}, {}) AS s (n)", from + 1, from + 4_000);
+            asked
+                .does(&format!(
+                    "INSERT INTO person (no, name) SELECT n, 'p' FROM {rows}"
+                ))
+                .await;
+        }
+        asked
+            .writes(
+                "MATCH (a:person {no: 1}), (b:person {no: 2}) INSERT (a)-[:knows {since: 7}]->(b), \
+                 (a)-[:likes]->(b), (c:pet {name: 'Rex'}), (a)-[:keeps]->(c), \
+                 (:person&boss {no: 0, name: 'Zoe'})-[:likes]->(c)",
+            )
+            .await;
+        asked.does("DROP TABLE person CASCADE").await;
+        let left = held(cluster).await;
+        assert!(left > 2, "some are left: {left}");
+        let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
+        let keys = catalog.indexes().iter().count();
+        assert_eq!(keys, 1, "so are entries of the index of its key");
+
+        // Nobody sees any of them, on whatever way they come.
+        let names = "MATCH (n) RETURN n.name ORDER BY n.name";
+        assert_eq!(asked.gql(names).await, [[text("Rex")], [text("Zoe")]]);
+        assert!(
+            asked
+                .gql("MATCH (:!boss)-[k]->() RETURN k")
+                .await
+                .is_empty()
+        );
+        let likes = "MATCH (b)-[:likes]->(c) RETURN b.name, c.name";
+        assert_eq!(asked.gql(likes).await, [[text("Zoe"), text("Rex")]]);
+        assert!(asked.gql("MATCH (p:person) RETURN p").await.is_empty());
+
+        // The name is free, and what is there can be changed.
+        asked.does(PERSON).await;
+        asked
+            .does("INSERT INTO person (no, name) VALUES (1, 'Ann')")
+            .await;
+        asked.gql_fails("MATCH (c:pet) DELETE c", "DETACH").await;
+        asked.writes("MATCH (c:pet) DETACH DELETE c").await;
+        assert_eq!(asked.gql(names).await, [[text("Ann")], [text("Zoe")]]);
+
+        let queries = Queries::new(cluster);
+        queries.clear_away(HERE).await.unwrap();
+        assert_eq!(held(cluster).await, 2, "all of it is gone");
+        let latest = Catalogs::new(cluster).read(HERE).await.unwrap();
+        assert_eq!(latest.indexes().iter().count(), 1, "that of the new one");
+        assert_eq!(latest.discarded().count(), 0);
+        assert_eq!(asked.gql(names).await, [[text("Ann")], [text("Zoe")]]);
+        assert_eq!(
+            asked.gql("MATCH (b:boss) RETURN b.no").await,
+            [[Value::Int32(0)]]
+        );
+        queries.clear_away(HERE).await.unwrap();
+        asked.does("DROP TABLE person").await;
+        assert_eq!(held(cluster).await, 1);
     });
 }
 

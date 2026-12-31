@@ -3,15 +3,17 @@
 
 use std::borrow::Cow;
 use std::ops::Bound::Unbounded;
+use std::time::Duration;
 
 use super::{KvState, Noted, Sure, reading, roundtrip, transaction};
-use crate::across::{Deadline, Stamp};
+use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
 use crate::command::script::{Op, Script};
-use crate::command::txn::WriteBatch;
-use crate::lifetime::Lifetime;
+use crate::command::two_phase::{Decide, Decision, Part, Prepare};
+use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
+use crate::lifetime::{Ends, Lifetime};
 use crate::outcome::{Abort, Answer, Outcome};
-use crate::span::Span;
+use crate::span::{SpaceId, Span};
 use crate::state::{Cut, Expired, Export};
 use crate::version::Version;
 
@@ -185,10 +187,7 @@ fn a_transaction_aborts_when_what_it_read_alive_is_gone() {
         Outcome::Committed(Version::new(3)),
         "read gone, still gone"
     );
-    let scanned = reading(
-        &[],
-        vec![crate::command::txn::KeyRange::new(Unbounded, Unbounded)],
-    );
+    let scanned = reading(&[], vec![KeyRange::new(Unbounded, Unbounded)]);
     let mut state = living();
     let ranged = at(&mut state, 2, 30, transaction(1, scanned, write()));
     assert!(
@@ -321,42 +320,151 @@ fn expired_keys_are_found_a_stretch_at_a_time() {
     );
 }
 
-#[test]
-fn a_part_across_shards_does_not_hold_a_value_that_expires() {
-    use crate::across::{Primary, TxnId};
-    use crate::command::two_phase::{Part, Prepare};
-    use crate::command::txn::{KeyRange, ReadSet, Transaction};
-    use crate::span::SpaceId;
+/// The transaction `id` that read `reads` as of version 1 and writes `w`,
+/// decided there.
+fn across(id: u128, reads: ReadSet) -> Prepare {
+    let writes = WriteBatch::new().put("w", "1");
+    let transaction = Transaction::new(Version::new(1), reads, writes);
+    let part = Part::new(SpaceId::DEFAULT, transaction);
+    let primary = Primary::new(SpaceId::DEFAULT, "w");
+    Prepare::alone(TxnId::new(id), primary, Deadline::from_millis(1000), part).unwrap()
+}
 
+/// A shard that read `reads` in a transaction prepared at moment 10, and what
+/// it answered.
+fn prepared(reads: ReadSet) -> (KvState, Moments) {
     let mut state = living();
-    let mut id = 0_u128;
-    let mut prepare = |state: &mut KvState, version: u64, moment: u64, reads: ReadSet| {
-        id = id.saturating_add(1);
-        let read_at = Version::new(1);
-        let writes = WriteBatch::new().put("w", "1");
-        let part = Part::new(SpaceId::DEFAULT, Transaction::new(read_at, reads, writes));
-        let primary = Primary::new(SpaceId::DEFAULT, "w");
-        let prepare =
-            Prepare::alone(TxnId::new(id), primary, Deadline::from_millis(1000), part).unwrap();
-        at(state, version, moment, Command::Prepare(prepare))
+    let outcome = at(&mut state, 2, 10, Command::Prepare(across(1, reads)));
+    let Outcome::Prepared { moments, .. } = outcome else {
+        panic!("{outcome:?}");
     };
-    let expiring = Outcome::Aborted(Abort::Expiring(b"b".to_vec()));
-    assert_eq!(
-        prepare(&mut state, 2, 10, reading(&[b"b"], Vec::new())),
-        expiring,
-        "b"
+    (state, moments)
+}
+
+/// How transaction 1 comes out, told at `moment` to commit at `moments`.
+fn commit(state: &mut KvState, moment: u64, moments: Moments) -> Outcome {
+    let primary = Primary::new(SpaceId::DEFAULT, "w");
+    let decision = Decision::Commit(moments);
+    let decide = Decide::new(
+        TxnId::new(1),
+        primary,
+        Deadline::from_millis(1000),
+        decision,
     );
-    let range = reading(&[], vec![KeyRange::new(Unbounded, Unbounded)]);
-    assert_eq!(
-        prepare(&mut state, 3, 10, range),
-        expiring,
-        "a range over b"
+    at(state, 3, moment, Command::Decide(decide))
+}
+
+#[test]
+fn a_part_says_when_what_it_read_expires() {
+    assert!(living().is_clear(), "nothing is prepared");
+    let past = Moments::past(Deadline::from_millis(10));
+    let expires = past.until(Deadline::from_millis(20));
+    let all = || vec![KeyRange::new(Unbounded, Unbounded)];
+    for (reads, moments, what) in [
+        (reading(&[b"b"], Vec::new()), expires, "b"),
+        (reading(&[], all()), expires, "a range over b"),
+        (
+            reading(&[b"a", b"z"], Vec::new()),
+            past,
+            "a lasts, z is not there",
+        ),
+    ] {
+        let (state, told) = prepared(reads);
+        assert_eq!(told, moments, "{what}");
+        assert!(!state.is_clear(), "{what}: not decided");
+    }
+}
+
+#[test]
+fn a_transaction_commits_before_what_it_read_expires_or_not_at_all() {
+    let rolled_back = Outcome::Aborted(Abort::RolledBack(TxnId::new(1)));
+    let any = Moments::since(Deadline::ZERO);
+    let millis = Deadline::from_millis;
+    for (moment, told, commits, what) in [
+        (19, any, true, "b lives"),
+        (20, any, false, "b expired"),
+        (
+            12,
+            any.until(millis(12)),
+            false,
+            "what another part read expired",
+        ),
+        (12, any.until(millis(13)), true, "it lives"),
+        (
+            12,
+            Moments::since(millis(20)),
+            false,
+            "another part is past it",
+        ),
+    ] {
+        let (mut state, _) = prepared(reading(&[b"b"], Vec::new()));
+        let mut decoded = roundtrip(&state).unwrap();
+        let outcome = commit(&mut state, moment, told);
+        assert_eq!(matches!(outcome, Outcome::Decided(_)), commits, "{what}");
+        assert_eq!(state.get(b"w").sure().is_some(), commits, "{what}: w");
+        if !commits {
+            assert_eq!(outcome, rolled_back, "{what}");
+        }
+        // A snapshot does not forget when b expires.
+        assert_eq!(
+            commit(&mut decoded, moment, told),
+            outcome,
+            "{what}: decoded"
+        );
+    }
+}
+
+#[test]
+fn a_part_told_that_its_transaction_committed_commits_though_a_value_expired_since() {
+    let (mut state, _) = prepared(reading(&[b"b"], Vec::new()));
+    let primary = Primary::new(SpaceId::DEFAULT, "w");
+    let committed = Decision::Committed(Deadline::from_millis(15));
+    let decide = Decide::new(
+        TxnId::new(1),
+        primary,
+        Deadline::from_millis(1000),
+        committed,
     );
-    assert!(state.is_clear(), "nothing is prepared");
-    assert_eq!(
-        prepare(&mut state, 4, 10, reading(&[b"a", b"z"], Vec::new())),
-        Outcome::Prepared(Stamp::new(Version::new(1), Deadline::from_millis(10))),
-        "a lasts, z holds nothing"
-    );
-    assert!(!state.is_clear(), "it is not decided");
+    let outcome = at(&mut state, 3, 30, Command::Decide(decide));
+    assert!(matches!(outcome, Outcome::Decided(_)), "{outcome:?}");
+}
+
+/// A batch that writes `w`, for 20 milliseconds.
+fn briefly() -> WriteBatch {
+    let ends = Ends::After(Duration::from_millis(20));
+    WriteBatch::new().put_for("w", "1", ends)
+}
+
+/// How long the value `state` holds at `w` lives.
+fn lives(state: &KvState) -> Option<Lifetime> {
+    state.stored(b"w").sure().map(|(_, lifetime)| lifetime)
+}
+
+#[test]
+fn a_value_lives_so_long_after_the_moment_the_shard_writes_it_at() {
+    let mut state = living();
+    let _written = at(&mut state, 2, 15, Command::Kv(briefly()));
+    assert_eq!(lives(&state), Some(until(35)), "a batch");
+    let transaction = Transaction::new(Version::new(2), ReadSet::default(), briefly());
+    let _written = at(&mut state, 3, 19, Command::Txn(transaction));
+    assert_eq!(lives(&state), Some(until(39)), "a transaction");
+}
+
+/// A shard that hears late that a transaction committed gives its values the
+/// end that the others gave theirs.
+#[test]
+fn a_transaction_s_values_end_so_long_after_it_committed_on_every_shard() {
+    let transaction = Transaction::new(Version::new(1), ReadSet::default(), briefly());
+    let part = Part::new(SpaceId::DEFAULT, transaction);
+    let primary = Primary::new(SpaceId::DEFAULT, "w");
+    let deadline = Deadline::from_millis(1000);
+    let id = TxnId::new(7);
+    let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+    let committed = Decision::Committed(Deadline::from_millis(15));
+    let mut state = living();
+    let _prepared = at(&mut state, 2, 12, Command::Prepare(prepare));
+    let decide = Decide::new(id, primary, deadline, committed);
+    let told = at(&mut state, 3, 25, Command::Decide(decide));
+    assert!(matches!(told, Outcome::Decided(_)), "{told:?}");
+    assert_eq!(lives(&state), Some(until(35)));
 }

@@ -45,8 +45,8 @@ use criterion as _;
 use oleaph_itf::{Step, Term, Trace, traces};
 use oleaph_storage::{
     Answer as ScriptAnswer, Command, Deadline, Decide, Decided, Decision, Draft, Ends, Finished,
-    KvState, Lifetime, Lives, Op, Outcome, Outline, OutlineDigest, Part, PartDigest, Prepare,
-    Primary, Script, SpaceId, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
+    KvState, Lifetime, Lives, Moments, Op, Outcome, Outline, OutlineDigest, Part, PartDigest,
+    Prepare, Primary, Script, SpaceId, Stage, Standing, Stored, TxnId, Version, Watch, When, Whole,
     WriteBatch,
 };
 use proptest as _;
@@ -743,24 +743,31 @@ impl Replay {
         self.shard(s).apply(Command::Decide(decide))
     }
 
-    /// When `t` was prepared on `s`, or committed there, if it was.
-    fn moment(&self, t: &str, s: &str) -> Option<Deadline> {
+    /// The moments `t` may commit at for its part on `s`, if that is prepared
+    /// or committed.
+    fn moments(&self, t: &str, s: &str) -> Option<Moments> {
         match self.shards[s].standing(self.instance.id(t))?.stage() {
-            Stage::Prepared { at, .. } => Some(at),
+            Stage::Prepared { moments, .. } => Some(moments),
             Stage::Decided {
                 decided: Decided::Committed(at),
                 ..
-            } => Some(at.moment()),
+            } => Some(Moments::past(at.moment())),
             Stage::Decided { .. } | _ => None,
         }
     }
 
-    /// The commit of `t` its coordinator tells its primary: past every
-    /// part.
+    /// The moment a lying coordinator says `t` committed at on `p`: when it
+    /// did, or when its part was prepared there.
+    fn committed(&self, t: &str, p: &str) -> Option<Deadline> {
+        Some(self.moments(t, p)?.first().before())
+    }
+
+    /// The commit of `t` its coordinator tells its primary: when every
+    /// part may.
     fn commit(&self, t: &str) -> Decision {
         let shards = self.instance.shards_of(t).into_iter();
-        let last = shards.filter_map(|s| self.moment(t, s)).max();
-        Decision::Commit(last.unwrap_or(START).next())
+        let moments = shards.filter_map(|s| self.moments(t, s));
+        Decision::Commit(moments.fold(Moments::past(START), Moments::and))
     }
 
     /// How the primary's standing decides `t`'s part on `s`: the decision
@@ -804,7 +811,7 @@ impl Replay {
                 let p = self.instance.primary[t.as_str()];
                 let decision = match d {
                     Verdict::Commit if s == p => self.commit(&t),
-                    Verdict::Commit => Decision::Committed(self.moment(&t, p).unwrap_or(START)),
+                    Verdict::Commit => Decision::Committed(self.committed(&t, p).unwrap_or(START)),
                     Verdict::Abort | Verdict::Undecided => Decision::Abort,
                 };
                 let _outcome = self.decide(&t, &s, decision);
@@ -906,7 +913,7 @@ impl Replay {
         let outcome = self.shard(&s).apply(Command::Prepare(prepare));
         match (answer, outcome) {
             (Answer::Lost, _) => {}
-            (Answer::Heard, Outcome::Prepared(_)) => {
+            (Answer::Heard, Outcome::Prepared { .. }) => {
                 let _: bool = self.prepared.get_mut(&t).unwrap().insert(s);
             }
             // A part refused after the coordinator gave up changes nothing.
@@ -926,7 +933,7 @@ impl Replay {
         let whole = Whole::new(id, primary, DEADLINE, part).unwrap().unwrap();
         let outcome = self.shard(p).apply(Command::Whole(whole));
         // Of one the shard holds prepared it says nothing certain.
-        if answer == Answer::Heard && !matches!(outcome, Outcome::Prepared(_)) {
+        if answer == Answer::Heard && !matches!(outcome, Outcome::Prepared { .. }) {
             let _: Option<Phase> = self.phase.insert(t, Phase::of(&outcome));
         }
     }

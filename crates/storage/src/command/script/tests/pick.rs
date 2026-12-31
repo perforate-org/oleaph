@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use super::{Living, run_at};
+use crate::across::Deadline;
 use crate::command::script::{Act, Members, Op, Script, When};
 use crate::lifetime::Lifetime;
 use crate::outcome::{Answer, Failure};
@@ -44,11 +45,9 @@ fn holding(names: &[&str]) -> Living {
     batch
         .into_ops()
         .filter_map(|op| match op {
-            crate::command::txn::KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => Some((key, (value, lifetime))),
+            crate::command::txn::KvOp::Put { key, value, ends } => {
+                Some((key, (value, ends.counted_from(Deadline::ZERO))))
+            }
             crate::command::txn::KvOp::Delete { .. } => None,
         })
         .collect()
@@ -67,12 +66,8 @@ fn left(held: &Living, ran: &crate::command::txn::WriteBatch) -> Living {
     let mut held = held.clone();
     for op in ran.clone().into_ops() {
         match op {
-            crate::command::txn::KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => {
-                let _old = held.insert(key, (value, lifetime));
+            crate::command::txn::KvOp::Put { key, value, ends } => {
+                let _old = held.insert(key, (value, ends.counted_from(Deadline::ZERO)));
             }
             crate::command::txn::KvOp::Delete { key } => {
                 let _old = held.remove(&key);

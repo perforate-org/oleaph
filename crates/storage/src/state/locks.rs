@@ -8,7 +8,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{Change, EdgeIntents, Touched};
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::hand::Passage;
 use crate::command::outcall::cause::Cause;
 use crate::command::two_phase::{Decide, Decided, Decision, PartDigest, Prepare};
@@ -41,15 +41,22 @@ pub(super) struct Locks {
 }
 
 /// A part prepared and not decided yet, with the digest its outline names
-/// it by and the moment it was prepared at.
+/// it by, the moment it was prepared at, and that from which a value it read
+/// alive has expired.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
     prepare: Prepare,
     part: PartDigest,
     at: Deadline,
+    until: Deadline,
 }
 
 impl Held {
+    /// The moments its transaction may commit at, for all this part knows.
+    fn moments(&self) -> Moments {
+        Moments::past(self.at).until(self.until)
+    }
+
     /// It is in the way until it is decided.
     fn in_the_way(&self) -> Abort {
         Abort::Held {
@@ -64,7 +71,7 @@ impl Held {
         let stage = Stage::Prepared {
             outline: self.prepare.outline().digest(),
             part: self.part,
-            at: self.at,
+            moments: self.moments(),
         };
         Standing::new(
             self.prepare.primary().clone(),
@@ -323,8 +330,8 @@ impl Locks {
         if self.is_fenced(deadline) {
             return Some(Outcome::Aborted(Abort::Fenced(id)));
         }
-        let at = self.prepared_at(id)?;
-        Some(Outcome::Prepared(Stamp::new(version, at)))
+        let moments = self.moments(id)?;
+        Some(Outcome::Prepared { version, moments })
     }
 
     /// What `id` came to, as an outcome, if it was decided.
@@ -389,10 +396,10 @@ impl Locks {
         self.prepared(id).is_some()
     }
 
-    /// The moment `id`'s part was prepared at, if it is prepared and not
-    /// decided yet.
-    pub(super) fn prepared_at(&self, id: TxnId) -> Option<Deadline> {
-        self.prepared.get(&id).map(|held| held.at)
+    /// The moments `id` may commit at, for its part here, if that is
+    /// prepared and not decided yet.
+    pub(super) fn moments(&self, id: TxnId) -> Option<Moments> {
+        self.prepared.get(&id).map(|held| held.moments())
     }
 
     /// The earliest moment a part held here was prepared at, if any is
@@ -448,13 +455,21 @@ impl Locks {
     }
 
     /// Holds `prepare`, whose part the outline names by `part`, from the
-    /// moment `at` until it is decided.
-    pub(super) fn lock(&mut self, prepare: Prepare, part: PartDigest, at: Deadline) {
+    /// moment `at` until it is decided. A value it read expires at `until`.
+    pub(super) fn lock(
+        &mut self,
+        prepare: Prepare,
+        part: PartDigest,
+        (at, until): (Deadline, Deadline),
+    ) {
         self.lapse(prepare.id());
-        drop(
-            self.prepared
-                .insert(prepare.id(), Arc::new(Held { prepare, part, at })),
-        );
+        let held = Held {
+            prepare,
+            part,
+            at,
+            until,
+        };
+        drop(self.prepared.insert(held.prepare.id(), Arc::new(held)));
     }
 
     /// Holds the span of the handover `id` still no more.
@@ -507,8 +522,8 @@ impl Locks {
         }
     }
 
-    /// Writes `fence u64 | prepared u32 | (prepare | moment u64)* |
-    /// decisions | still`, the prepares in id order as [`Prepare`] encodes
+    /// Writes `fence u64 | prepared u32 | (prepare | moment u64 |
+    /// until u64)* | decisions | still`, the prepares in id order as [`Prepare`] encodes
     /// them and the decisions as [`Decisions`] does; still is tag 0 for none,
     /// or 1 and the [`Passage`].
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
@@ -521,6 +536,7 @@ impl Locks {
                 .encode(&mut encoded)
                 .map_err(io::Error::other)?;
             held.at.encode(&mut encoded);
+            held.until.encode(&mut encoded);
             out.write_all(&encoded)?;
         }
         self.decisions.encode(out)?;
@@ -546,7 +562,8 @@ impl Locks {
             if !after || locks.is_fenced(prepared.deadline()) {
                 return Err(DecodeError::Invalid);
             }
-            locks.lock(prepared, part, Deadline::decode(reader)?);
+            let moments = (Deadline::decode(reader)?, Deadline::decode(reader)?);
+            locks.lock(prepared, part, moments);
         }
         locks.decisions = Decisions::read(reader, newest)?;
         let both = |(id, _)| locks.is_prepared(id);
@@ -599,6 +616,7 @@ mod tests {
             .unwrap();
             prepare.encode(&mut out).unwrap();
             Deadline::from_nanos(1).encode(&mut out);
+            Deadline::MAX.encode(&mut out);
         }
         // Nothing is forgotten.
         out.extend_from_slice(&0_u64.to_le_bytes());

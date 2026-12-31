@@ -1171,7 +1171,7 @@ impl<M: Medium> KvStateOn<M> {
             return Ok(Outcome::Aborted(Abort::Unfounded(id)));
         }
         let outcome = self.prepare(version, prepare, graph)?;
-        if let (Some(app), Outcome::Prepared(_)) = (app, &outcome) {
+        if let (Some(app), Outcome::Prepared { .. }) = (app, &outcome) {
             self.procedures.burned(&app, burned);
             if let Some(entry) = &logged {
                 noted(Noted::Logged(&app, entry));

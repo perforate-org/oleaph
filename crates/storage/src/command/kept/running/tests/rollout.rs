@@ -72,7 +72,7 @@ fn a_part_either_version_wrote_across_shards_prepares() {
     for (at, name, body) in [(4, b"a", "set n v"), (5, b"b", "set n w")] {
         let digest = Digest::component(body.as_bytes());
         let prepared = prepare(&mut state, at, own(name), Some(digest));
-        assert!(matches!(prepared, Outcome::Prepared(_)), "{body}");
+        assert!(matches!(prepared, Outcome::Prepared { .. }), "{body}");
     }
 }
 
