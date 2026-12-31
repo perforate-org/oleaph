@@ -90,7 +90,7 @@ Not guaranteed:
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
 | Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee; and that they go on deciding, and complete each change of the committee, once the network delivers in time |
 | The lists of [what works](README.md#look-up-what-works) | every example in them is run, and has to work or be refused as the list says |
-| Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
+| Property tests and mutation tests | codecs and the database against a model; every change is tested with mutated code, once it is merged |
 
 None of this proves that the whole system is correct. The history checks do not cover real-time
 order, anomalies of range reads, or transactions across spaces. Nobody outside the project has
@@ -133,6 +133,7 @@ OLEAPH_SIM_SEED=<seed> cargo test -p oleaph-sim           # one again
 | `graph` | the graph of a shard, on [LARA](https://github.com/perforate-org/lara) |
 | `pieces` | the Reed–Solomon code of [Oleaph Storage](storage.md) |
 | `seal`, `vault`, `filecoin` | encrypted files, and places to keep whole files |
+| `release` | which releases go together, and the release that files are of |
 
 `crates/access`, the ways in:
 

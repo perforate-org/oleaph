@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
 
@@ -14,7 +14,7 @@ use tokio::runtime::Runtime;
 use self::authority::{Fake, Years};
 use super::apps::http;
 use super::postgres::{certified, encrypted};
-use super::{Console, ask_for, key_of, once};
+use super::{Console, ask_for, key_of, once, own_addr};
 
 /// The authority of the tests of `oleaph-acme`.
 #[expect(dead_code, reason = "a node has no certificate renewed here")]
@@ -198,9 +198,7 @@ fn nodes_that_a_name_leads_to_share_its_certificate() {
     let at = |name: &str| nodes.dir.path().join(name);
     let (first, second, seal) = (at("first"), at("second"), at("seal"));
     nodes.share(&seal);
-    // Held until both are known, so that they are not the same.
-    let sockets = [(); 2].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
-    let listens = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+    let listens = [(); 2].map(|()| own_addr());
     let peer = |id: usize, dir: &Path| format!("{id}={},{}", listens[id - 1], key_of(dir));
     let (one, two) = (peer(1, &first), peer(2, &second));
     let start = |id: &str, listen: &str, other: &str, more: &[&str], dir: &Path| {

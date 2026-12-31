@@ -16,9 +16,30 @@ pub struct Limits {
     instances: NonZeroU32,
 }
 
-/// A procedure's guest stack, and the host's fiber that runs it.
-const WASM_STACK: usize = 524_288; // 512 KiB
-const FIBER_STACK: usize = 1_048_576; // 1 MiB
+/// What the functions under way in a component may weigh together, as
+/// `components::depth` counts them, in
+/// slots: a mebibyte, at the eight bytes that a slot takes of the stack in
+/// most functions.
+pub(crate) const MOST: u32 = 131_072;
+
+/// What a function may weigh and go uncounted, if it calls no other.
+pub(crate) const LIGHT: u32 = 1024;
+
+/// The most bytes of the machine's stack that a slot stands for, however a
+/// function is written. Of the JavaScript engine's 12,000 functions half take
+/// 8 bytes or less for each, and none takes more than 40.
+const SLOT: usize = 256;
+
+/// The stack that holds all of it, and what the host's own code between two
+/// functions takes.
+#[expect(
+    clippy::as_conversions,
+    reason = "`usize::try_from` is not const, and no machine this runs on has fewer than 32 bits"
+)]
+const WASM_STACK: usize = (MOST as usize + LIGHT as usize) * SLOT;
+const FIBER_STACK: usize = WASM_STACK + (512 << 10);
+/// What of a stack stays in memory for the next call: more than most use.
+const STACK_RESIDENT: usize = 32_768; // 32 KiB
 
 /// Which pages of a finished instance's memory are written back in place for
 /// the next one, rather than given to the kernel and taken from it again, a
@@ -112,9 +133,11 @@ impl Limits {
         let _pooled = pool
             .total_component_instances(components)
             .total_core_instances(components.saturating_mul(CORE_PER_COMPONENT))
+            .max_core_instances_per_component(CORE_IN_ONE)
             .total_memories(components.saturating_mul(MEMORIES_PER_COMPONENT))
             .total_tables(components.saturating_mul(TABLES_PER_COMPONENT))
             .total_stacks(components)
+            .async_stack_keep_resident(STACK_RESIDENT)
             .max_memory_size(most)
             .linear_memory_keep_resident(Resetting::here().resident(most))
             .table_keep_resident(TABLES_RESIDENT)
@@ -126,6 +149,8 @@ impl Limits {
             .relaxed_simd_deterministic(true)
             .max_wasm_stack(WASM_STACK)
             .async_stack_size(FIBER_STACK)
+            // What a call that went deep used is given back.
+            .async_stack_zeroing(true)
             .memory_reservation(u64::try_from(most).unwrap_or(u64::MAX))
             .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
         config
@@ -150,6 +175,9 @@ const COMPONENTS_PER_CALL: u32 = 2;
 /// instances (the module and its adapters' shims), one memory and a few
 /// tables.
 const CORE_PER_COMPONENT: u32 = 8;
+/// The most core instances that a single one may hold, of all that is left:
+/// one that holds more does not run.
+pub(crate) const CORE_IN_ONE: u32 = 64;
 const MEMORIES_PER_COMPONENT: u32 = 2;
 const TABLES_PER_COMPONENT: u32 = 4;
 
@@ -172,10 +200,17 @@ mod tests {
     };
     use wasmtime::{Engine, Instance, Module, Store};
 
-    use super::{Heap, Limits, Resetting};
+    use super::{FIBER_STACK, Heap, LIGHT, Limits, MOST, Resetting, SLOT, WASM_STACK};
 
     /// A page of a machine's memory.
     const PAGE: usize = 4096;
+
+    #[test]
+    fn a_stack_holds_the_deepest_call_a_light_function_and_the_hosts_code() {
+        let after = |slots: u32| usize::try_from(slots).unwrap() * SLOT;
+        assert_eq!(WASM_STACK - after(MOST), after(LIGHT));
+        assert_eq!(FIBER_STACK - WASM_STACK, 524_288);
+    }
 
     #[test]
     fn a_memory_is_written_back_as_far_as_that_costs_less() {

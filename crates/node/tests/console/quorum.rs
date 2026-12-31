@@ -1,16 +1,13 @@
 //! What a node does once the others of its shards are gone.
 
-use std::net::UdpSocket;
 use std::path::Path;
 
-use super::{Console, ask_for, key_of};
+use super::{Console, ask_for, key_of, own_addr};
 
 #[test]
 fn a_node_whose_quorum_is_gone_answers_its_console_and_quits() {
     let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
-    // Held until both are known, so that they are not the same.
-    let sockets = [(); 2].map(|()| UdpSocket::bind("127.0.0.1:0").unwrap());
-    let [first, second] = sockets.map(|socket| socket.local_addr().unwrap().to_string());
+    let [first, second] = [(); 2].map(|()| own_addr());
     let start = |id, listen: &str, dir: &Path, other: String, more: &[&str]| {
         let args = ["--id", id, "--listen", listen, "--peer", &other];
         Console::start(&[&args[..], more].concat(), dir)

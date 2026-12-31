@@ -205,7 +205,7 @@ pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     let ledger = founding::ledger(&charter, founding::state(&charter, path)?)?;
     let mut archives = Vec::new();
     for place in rewinding.from() {
-        archives.push(place.open()?);
+        archives.push(place.read()?);
     }
     let root = root(&charter, &ledger, (&archives, at.time())).map_err(Unwound::from)?;
     let kindred = Kindred::of(&charter, &archives, at.time())?;
