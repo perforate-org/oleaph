@@ -11,7 +11,10 @@ use super::meet::meet;
 use super::refer::hold;
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::Seen;
+use crate::catalog::index::part::Reckons as _;
+use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::preset::Mint;
+use crate::catalog::table::rules::worked;
 use crate::catalog::table::sequence::Sequence;
 use crate::catalog::table::{Rows, Table};
 use crate::plan::given::told;
@@ -141,6 +144,35 @@ pub(super) async fn adapt_all<G: Graph>(
     let vertices = owners.iter().filter_map(|owner| owner.vertex());
     hold(known, rows, vertices).await?;
     Ok(mints.greatest)
+}
+
+/// Has each of `owners` that is a row of the table of `rows`, all of which are `known`, have
+/// in a column what `altered` says of what it has now.
+pub(super) async fn work_all<G: Graph>(
+    known: &mut Known<'_, G>,
+    (rows, altered): (Rows, &Alteration),
+    owners: &BTreeSet<Owner>,
+) -> Result<(), Broken<G::Error>> {
+    let Some(by) = altered.by() else {
+        return Ok(());
+    };
+    let worked = known.settle(|sight| {
+        let reckoner = Reckoner::default();
+        let all = owners.iter().filter_map(|owner| {
+            let (_, held) = match row(sight, *owner, rows).transpose()? {
+                Ok(held) => held,
+                Err(fault) => return Some(Err(fault)),
+            };
+            let value = reckoner.value(by, held);
+            let whole = value.and_then(|value| Ok(worked(rows, altered.after(), (held, &value))?));
+            Some(whole.map(|whole| (*owner, whole)))
+        });
+        all.collect::<Result<Vec<_>, Fault>>()
+    });
+    for (owner, record) in worked.await? {
+        known.facts_mut().rewrite(owner, record);
+    }
+    Ok(())
 }
 
 /// The two ends of each edge of `label` that leaves one of `vertices`, by

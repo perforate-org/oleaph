@@ -536,7 +536,7 @@ mod handed {
         assert_eq!(conveyance().handover(&shard(1), &shard(3)), None);
 
         // What is left goes, and the conveyance lets nothing more go.
-        while giver.ledger.kv().moving().is_littered().unwrap() {
+        while giver.ledger.kv().moving().is_littered() {
             let swept = giver.apply(&Command::Hand(Hand::Sweep));
             assert!(matches!(swept, Outcome::Committed(_)), "{swept:?}");
         }

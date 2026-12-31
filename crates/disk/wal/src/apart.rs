@@ -145,6 +145,14 @@ impl Drop for Apart {
     }
 }
 
+/// Drops `held`, much memory, on a thread of its own, as that may take long. A
+/// file is for [`Apart`] to close. Were the thread not to start, it is dropped
+/// here.
+pub fn drop_apart(held: impl Send + 'static) {
+    let thread = thread::Builder::new().name("oleaph-drops".to_owned());
+    let _drops = thread.spawn(move || drop(held));
+}
+
 /// Whether `is` comes to hold before long, as what the thread that closes
 /// files does.
 #[cfg(test)]

@@ -1,5 +1,6 @@
 //! The keys whose versions pages do not hold as they are.
 
+use std::mem;
 use std::ops::Bound;
 
 use oleaph_cow::{CowMap, HEAD, Pack, Parts, Range, Weigh, Weight};
@@ -143,16 +144,27 @@ impl Changed {
         self.since = Some(CowMap::default());
     }
 
+    /// How many keys changed since the refresh began, or since they were
+    /// last [taken](Self::since).
+    pub(super) fn since_len(&self) -> usize {
+        self.since.as_ref().map_or(0, CowMap::len)
+    }
+
+    /// Those keys, noted anew from now on.
+    pub(super) fn since(&mut self) -> Since {
+        Since(self.since.replace(CowMap::default()).unwrap_or_default())
+    }
+
     /// The pages are those of the last refresh now: they hold the keys as
-    /// they were when it was taken, of those that had changed what `kept`
-    /// says.
-    pub(super) fn adopt(&mut self, kept: CowMap<Held>) {
+    /// they were when it was taken, of those that had changed what `took`
+    /// says. What it said before comes back.
+    pub(super) fn adopt(&mut self, mut took: Took) -> Took {
+        took.note(Since(self.since.take().unwrap_or_default()));
         self.from = None;
-        self.keys = kept.clone();
-        self.kept = kept;
-        for (key, held) in self.since.take().unwrap_or_default().into_entries() {
-            first(&mut self.keys, &key, held);
-            let _changed_again = self.kept.remove(&key);
+        Took {
+            keys: mem::replace(&mut self.keys, took.keys),
+            kept: mem::replace(&mut self.kept, took.kept),
+            last: 0,
         }
     }
 
@@ -237,6 +249,49 @@ impl Changed {
     }
 }
 
+/// Keys that changed since a refresh of the pages began, each with what its
+/// pages will hold.
+#[derive(Debug)]
+pub(super) struct Since(CowMap<Held>);
+
+/// The keys that had changed when a refresh began, and those that changed
+/// since: what [`Changed`] is to say of them once its pages are taken.
+#[derive(Debug)]
+pub(super) struct Took {
+    /// Each with what the pages of the refresh hold of it.
+    keys: CowMap<Held>,
+    /// Those of them that the pages hold as they are.
+    kept: CowMap<Held>,
+    /// How many it noted last.
+    last: usize,
+}
+
+impl Took {
+    /// `kept` had changed, and the pages hold them as `kept` says.
+    pub(super) fn new(kept: CowMap<Held>) -> Self {
+        Self {
+            keys: kept.clone(),
+            kept,
+            last: usize::MAX,
+        }
+    }
+
+    /// How many keys it noted last, as many as can be if it noted none.
+    pub(super) const fn last(&self) -> usize {
+        self.last
+    }
+
+    /// Notes those that changed `since`: it holds what the pages had of a key
+    /// it was told of before.
+    pub(super) fn note(&mut self, since: Since) {
+        self.last = since.0.len();
+        for (key, held) in since.0.into_entries() {
+            first(&mut self.keys, &key, held);
+            let _changed_again = self.kept.remove(&key);
+        }
+    }
+}
+
 /// Notes in `keys` that the pages hold `held` of `key`, unless they say
 /// already.
 fn first(keys: &mut CowMap<Held>, key: &[u8], held: Held) {
@@ -251,7 +306,7 @@ fn first(keys: &mut CowMap<Held>, key: &[u8], held: Held) {
 mod tests {
     use std::ops::Bound;
 
-    use super::{Changed, Held, Live, Memory, Pack as _, Versions, Weigh as _, Weight};
+    use super::{Changed, Held, Live, Memory, Pack as _, Took, Versions, Weigh as _, Weight};
     use crate::version::Version;
 
     #[test]
@@ -281,7 +336,7 @@ mod tests {
         let took = changed.keys.clone();
         changed.refresh();
         changed.mark(b"b", Held::Nothing);
-        changed.adopt(took);
+        let _before = changed.adopt(Took::new(took));
         assert!(changed.has(b"a") && changed.has(b"b"), "{changed:?}");
         assert!(changed.is_kept(b"a"), "the pages hold it");
         assert!(!changed.is_kept(b"b"), "but this one as it was");
@@ -307,7 +362,7 @@ mod tests {
         }
         let took = low.keys.clone();
         low.refresh();
-        low.adopt(took);
+        let _before = low.adopt(Took::new(took));
         let everywhere = (Bound::Unbounded, Bound::Unbounded);
         let high = low.split_off(b"m");
         assert_eq!((low.len(), high.len()), (2, 1));

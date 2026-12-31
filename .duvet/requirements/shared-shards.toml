@@ -107,6 +107,10 @@ quote = "A node keeps up to 64 MiB for all the apps of such a space together, an
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "sends the logs of such a space on too."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "[Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces."
 
 [[spec]]

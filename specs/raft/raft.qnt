@@ -1089,6 +1089,24 @@ module raft {
     }
   }
 
+  /// `r` stops and comes back with what its disk holds, and a machine that
+  /// applied the log up to `n` before: it knows that much committed (the
+  /// code's `Core::resume`).
+  action crashApplied(r: str, n: int): bool = {
+    val s = replicas.get(r)
+    all {
+      s.base < n,
+      n <= s.commit,
+      n <= s.disk.length(),
+      replicas' = replicas.set(r, { ...restarted(s, now), commit: n }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+    }
+  }
+
   /// `r` stops and comes back with what its disk holds.
   action crash(r: str): bool = all {
     replicas' = replicas.set(r, restarted(replicas.get(r), now)),
@@ -1198,6 +1216,7 @@ module raft {
       ack(r),
       advanceCommit(r, n),
       crash(r),
+      crashApplied(r, n),
       loosen(r),
       tighten(r),
       deliver,
@@ -1240,6 +1259,7 @@ module raft {
       // to simulate (m4 took three times as long with 1 in 31).
       all { rarer == 0, timeout(r) },
       all { rare == 0, crash(r) },
+      all { rare == 0, crashApplied(r, prev) },
       all { rare == 0, loosen(r) },
       all { rare == 0, tighten(r) },
       all { rare == 0, propose(r, v) },
@@ -1507,6 +1527,28 @@ module n3 {
     n2TakesA
       .then(crash("n2"))
       .expect(replicas.get("n2").log == [] and replicas.get("n2").term == 1 and safety)
+
+  /// n1 commits `a` with n2 and crashes, with a machine that applied it: it
+  /// puts a snapshot in place of that before it hears from anybody.
+  run whatItsMachineAppliedIsCommittedTest =
+    electAndCommitTest
+      .then(crashApplied("n1", 3))
+      .then(compact("n1", 3))
+      .expect(replicas.get("n1").base == 3 and safety)
+
+  /// n2's disk holds `a`, but it did not hear that `a` committed: no
+  /// machine applied it.
+  run noMachineAppliedMoreThanCommittedTest =
+    electAndCommitTest
+      .then(crashApplied("n2", 3))
+      .fail()
+
+  /// n1 commits `a` that n2's and n3's disks hold, and crashes before its
+  /// own does: it forgets that `a` committed with `a`.
+  run aCrashRecallsNoMoreThanItsDiskTest =
+    commitBeforeTheLeadersSyncTest
+      .then(crashApplied("n1", 3))
+      .fail()
 
   /// A stale message does not cut what a later one appended: n2 holds
   /// the blank entry, `a` and `b`, and takes the message that sent the

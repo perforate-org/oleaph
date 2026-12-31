@@ -70,7 +70,7 @@ mod marks;
 mod seal;
 mod segment;
 
-pub use apart::Apart;
+pub use apart::{Apart, drop_apart};
 pub use at::At;
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};

@@ -68,6 +68,33 @@ pub trait Machine: Send + 'static {
     /// durable.
     fn applied(&self) -> Index;
 
+    /// How far it applied the log before the replica stopped, or
+    /// [`Index::ZERO`] if it did not note so beside its state, for entries
+    /// that did something beside it that a crash undid. They committed then,
+    /// so they apply again as the replica starts, before it hears from
+    /// anybody: a leader may no longer have them, and send an image that does
+    /// not do what they do.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot read what it noted, which stops the replica.
+    fn noted(&self) -> io::Result<Index>;
+
+    /// Learns that the disk holds the log up to `through`, or that it
+    /// applied more of what the disk holds.
+    fn retained(&mut self, _through: Index) {}
+
+    /// Learns that the journal is about to drop the entries it applied for
+    /// good, over a leader's image or none at all: what applying them again
+    /// after a crash would do beside its state must be done, durably.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be, which stops the replica.
+    fn relinquish(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Its state now, which holds the log up to `at`. It keeps the image
     /// durable until it takes the next one, since the journal drops the
     /// entries the image holds.

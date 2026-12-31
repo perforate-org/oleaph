@@ -2,18 +2,15 @@
 //! disk, which it checkpoints with each snapshot it takes, as of the
 //! snapshot's entry, as [`ShardStateOn::cut`] does.
 
-use std::io;
 use std::path::Path;
 
-use oleaph_shard::{Shard, ShardId, ShardState, ShardStateOn, SpaceId, Taken};
+use oleaph_shard::{Shard, ShardId, ShardState, ShardStateOn, SpaceId};
 use oleaph_storage::{
     AnyMedium, Budget, HistoryLimit, KvState, Layering, Paged, Restrata, Room, Spans,
 };
-use parking_lot::Mutex;
 
 use crate::error::{Error, Result};
 use crate::layout::Home;
-use crate::snapshot::codec::Meta;
 
 /// Moves `state`'s keys, kept at `home`, a step towards keeping the keys
 /// of the spans `paged` in pages alone and of the rest as many in memory as
@@ -71,38 +68,4 @@ pub(crate) fn keys_at(home: &Home) -> Result<AnyMedium> {
 /// When the pages cannot be read.
 pub(crate) fn paged_at(dir: &Path) -> Result<AnyMedium> {
     Ok(AnyMedium::from(Paged::open(dir).map_err(Error::Medium)?))
-}
-
-/// Checkpoints `right`, the right half of a split in pages, as of
-/// `meta`, the seed's: its pages then open as the new shard's.
-///
-/// # Errors
-///
-/// When the pages cannot be written.
-pub(crate) fn sow_pages<T: Meta>(right: ShardStateOn<AnyMedium>, meta: &T) -> Result<()> {
-    let right = Mutex::new(Sowing(right));
-    let ((), taken) = ShardStateOn::cut(
-        || right.lock(),
-        |_| {
-            let mut checkpoint = Vec::new();
-            meta.put(&mut checkpoint);
-            ((), checkpoint)
-        },
-    )
-    .map_err(Error::from)?;
-    let Taken::Checkpoint(_) = taken else {
-        return Err(Error::from(io::Error::other(
-            "a seed in pages was not cut as a checkpoint",
-        )));
-    };
-    Ok(())
-}
-
-/// The right half of a split in pages, being sown.
-struct Sowing(ShardStateOn<AnyMedium>);
-
-impl AsMut<ShardStateOn<AnyMedium>> for Sowing {
-    fn as_mut(&mut self) -> &mut ShardStateOn<AnyMedium> {
-        &mut self.0
-    }
 }

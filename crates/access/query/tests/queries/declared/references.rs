@@ -156,3 +156,32 @@ fn nobody_names_what_goes_at_the_same_time() {
         }
     });
 }
+
+#[test]
+fn a_reference_binds_what_is_written_and_later_all() {
+    over(786, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(TEAM).await;
+        asked.does(PERSON).await;
+        asked.does("INSERT INTO team VALUES (1, 'a')").await;
+        asked
+            .does("INSERT INTO person VALUES (10, 1), (11, 2)")
+            .await;
+        asked.does(&format!("{REFER} NOT VALID")).await;
+        let gone = "by own that is not there";
+        asked
+            .sql_fails("INSERT INTO person VALUES (12, 2)", gone)
+            .await;
+        // Whoever goes is looked for already.
+        asked
+            .sql_fails("DELETE FROM team WHERE id = 1", "name this one by")
+            .await;
+        let all = "ALTER TABLE person VALIDATE CONSTRAINT own";
+        asked.sql_fails(all, "own").await;
+        asked.does("INSERT INTO team VALUES (2, 'b')").await;
+        asked.does(all).await;
+        asked
+            .sql_fails("DELETE FROM team WHERE id = 2", "name this one by")
+            .await;
+    });
+}
