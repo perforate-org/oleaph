@@ -79,6 +79,21 @@ impl Held {
         }
     }
 
+    /// A shard of which nothing is known but `why` its replica does not run.
+    pub(super) const fn down(why: String) -> Self {
+        Self::new(Part::Broken(why), BTreeMap::new(), Vec::new())
+    }
+
+    /// The same, with the members and the keys that `before` had, unless it
+    /// knows its own.
+    pub(super) fn after(self, before: &Self) -> Self {
+        if self.members.is_empty() {
+            Self::new(self.part, before.members.clone(), before.keys.clone())
+        } else {
+            self
+        }
+    }
+
     fn of(part: Part, shard: &Shard, members: &Members) -> Self {
         let seat = |id| {
             if members.votes(id) {
@@ -135,9 +150,11 @@ impl Held {
 }
 
 /// What is said of the shard `id`, which the node held as `before`, if
-/// it did, and holds as `after` now.
+/// it did, and holds as `after` now. One whose members it never knew is as if
+/// it did not hold it.
 pub(super) fn changes(id: ShardId, before: Option<&Held>, after: Option<&Held>) -> Vec<String> {
-    match (before, after) {
+    let known = |held: &&Held| !held.members.is_empty();
+    match (before.filter(known), after.filter(known)) {
         (None, Some(held)) => {
             let members: Vec<String> = held.members.keys().map(ToString::to_string).collect();
             let of = members.join(", ");

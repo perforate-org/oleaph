@@ -47,8 +47,8 @@ use oleaph_consensus::NodeId;
 use oleaph_wal::Protection;
 
 use crate::core::{
-    ChangeError, Config, Core, Event, FoundError, HandError, Keeping, NotLeader, Proposed, Request,
-    Snapshot, Sprout, Step, Time, Witnessed, Write, WriteId,
+    ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Proposed, Request,
+    Snapshot, Sprout, Step, Time, Until, Witnessed, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -61,7 +61,7 @@ use self::answer::{Answer, Lookout};
 pub use self::answer::{Ticket, Waiting};
 use self::compaction::Backlog;
 pub use self::compaction::Compaction;
-use self::disk::{Disk, Restart, Told, Until};
+use self::disk::{Disk, Paces, Restart, Told};
 use self::imager::{Busy, Handed, Imager};
 pub use self::machine::Machine;
 pub use self::mail::{Link, Mail};
@@ -152,11 +152,11 @@ pub enum Stopped {
 #[non_exhaustive]
 pub enum Syncs {
     /// After each write, before it counts it: an entry a quorum holds is
-    /// on a quorum's disks ([`Keeping::Synced`]).
+    /// on a quorum's disks ([`Keeping::Synced`](crate::Keeping::Synced)).
     #[default]
     EachWrite,
     /// At most this long after a write: it counts its log in memory, and
-    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`]).
+    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
     Every(Duration),
 }
 
@@ -853,6 +853,7 @@ impl<L: Link, M: Machine> Shared<L, M> {
             link,
             machine,
             disk,
+            paces: Paces::default(),
             applied,
             entered: None,
             waiting: BTreeMap::new(),
@@ -1191,6 +1192,7 @@ struct Driver<L, M: Machine> {
     link: L,
     machine: M,
     disk: Disk,
+    paces: Paces,
     applied: Index,
     /// The term of the last entry it applied.
     entered: Option<Term>,
@@ -1360,12 +1362,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// Has the disk sync as `syncs` says, and the core count as it may
     /// then.
     fn keep(&mut self, syncs: Syncs) -> Result<(), Stopped> {
-        let keeping = match syncs {
-            Syncs::EachWrite => Keeping::Synced,
-            Syncs::Every(_) => Keeping::Loose,
-        };
-        self.disk.pace(syncs)?;
-        let step = self.core.keep(keeping);
+        let step = self.core.keep(self.paces.ask(syncs));
         self.carry(step)
     }
 
@@ -1459,7 +1456,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// then the commit, after which the core may go on with a change of
     /// members.
     fn carry(&mut self, step: Step) -> Result<(), Stopped> {
+        self.paces.set(self.core.recall(), &mut self.disk)?;
+        let due = step.until();
         let (hard, snapshot, accepted, writes, sends, commit) = step.into_parts();
+        let hard = hard.map(|hard| (hard, due));
         if let Some(Snapshot::Received(_)) = &snapshot {
             self.replaced();
         }
@@ -1493,9 +1493,9 @@ impl<L: Link, M: Machine> Driver<L, M> {
             let (to, message) = outgoing.into_parts();
             match message {
                 Message::Snapshot { term, base } => self.offer(to, term, &base)?,
-                message @ (Message::RequestVote { .. }
+                message @ (Message::RequestVote(_)
                 | Message::Vote { .. }
-                | Message::PreVote { .. }
+                | Message::PreVote(_)
                 | Message::PreVoted { .. }
                 | Message::Append(_)
                 | Message::Ack { .. }

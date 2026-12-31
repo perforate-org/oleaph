@@ -200,9 +200,9 @@ pub enum Ungrounded {
     /// No proof shows this part of the outline prepared, with the same
     /// primary and outline: the primary does not commit.
     Unprepared(PartDigest),
-    /// This part of the outline was prepared at or after the moment the
-    /// decision says to commit past: its shard may have answered a read as
-    /// of the commit's moment already.
+    /// The decision would commit at a moment this part of the outline does
+    /// not admit: its shard may have answered a read as of it already, or a
+    /// value the part read may have expired by then.
     Untimely(PartDigest),
     /// No proof shows the primary decided so, with the same outline.
     Undecided,
@@ -271,20 +271,20 @@ fn prove(
     let digest = outline.digest();
     let shown = grounds.shown(prepared.id(), peers);
     if holds(here, primary) {
-        let past = match decision {
+        let moments = match decision {
             Decision::Abort => return Ok(()),
-            Decision::Commit(past) => past,
+            Decision::Commit(moments) => moments,
             // Only the primary itself says when it committed.
             Decision::Committed(_) | _ => return Err(Ungrounded::Undecided),
         };
         let own = prepared.part().digest().ok();
         let others = outline.parts().iter().filter(|part| Some(**part) != own);
         for part in others {
-            let at = shown
+            let admits = shown
                 .iter()
-                .find_map(|(_, standing)| standing.prepared_at(primary, digest, *part))
+                .find_map(|(_, standing)| standing.moments(primary, digest, *part))
                 .ok_or(Ungrounded::Unprepared(*part))?;
-            if at >= past {
+            if !moments.lie_in(admits) {
                 return Err(Ungrounded::Untimely(*part));
             }
         }
@@ -311,7 +311,8 @@ mod tests {
     use oleaph_shard::{Applied, Shard, ShardId, ShardState};
     use oleaph_storage::{
         Abort, Ahead, Call, Claim, Command, Deadline, Decide, Decision, Digest, Draft, KvState,
-        Outcome, Outline, Part, Prepare, Primary, Scout, SpaceId, TxnId, Version, WriteBatch,
+        Lifetime, Moments, Outcome, Outline, Part, Prepare, Primary, Scout, SpaceId, TxnId,
+        Version, WriteBatch,
     };
 
     use super::{Grounds, Ungrounded, hears};
@@ -375,14 +376,14 @@ mod tests {
         assert!(
             matches!(
                 settled,
-                Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+                Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
             ),
             "prepared: {settled:?}"
         );
     }
 
     /// What the primary is told: to commit past the parts, prepared at 0.
-    const COMMIT: Decision = Decision::Commit(Deadline::from_millis(1));
+    const COMMIT: Decision = Decision::Commit(Moments::since(Deadline::from_millis(1)));
 
     /// How the primary then committed, as the other shard is told.
     const COMMITTED: Decision = Decision::Committed(Deadline::from_millis(1));
@@ -471,7 +472,7 @@ mod tests {
             "certified by another shard's committee"
         );
         let shown = grounds(vec![certified(&there, 2)]);
-        let early = decide(Decision::Commit(Deadline::ZERO));
+        let early = decide(Decision::Commit(Moments::since(Deadline::ZERO)));
         assert_eq!(
             apply(&mut here, ordered(1, &early, 2, Some(&shown))),
             Settled::Ungrounded(Ungrounded::Untimely(part("x").digest().unwrap())),
@@ -489,6 +490,41 @@ mod tests {
             )),
             "the same ingress, once grounded"
         );
+    }
+
+    #[test]
+    fn the_primary_commits_no_later_than_another_part_admits() {
+        let (mut here, mut there) = (ledger(1), ledger(2));
+        let expires = Deadline::from_millis(5);
+        let session = WriteBatch::new().put_for("s", "1", Lifetime::Until(expires));
+        let opened = apply(&mut there, ordered(2, &Command::Kv(session), 2, None));
+        let Settled::Applied(Applied::Data(Outcome::Committed(version))) = opened else {
+            panic!("{opened:?}");
+        };
+        let mut draft = Draft::new(version);
+        draft.note_read(b"s");
+        draft.put("x", "x");
+        let reading = draft.into_part(SpaceId::DEFAULT);
+        let digest = reading.digest().unwrap();
+        let outline = Outline::of([part("a").digest().unwrap(), digest]).unwrap();
+        prepare(&mut here, 1, "a", outline.clone());
+        let prepare = Prepare::new(ID, primary(), DEADLINE, outline, reading);
+        let _prepared = apply(&mut there, ordered(2, &Command::Prepare(prepare), 1, None));
+        let shown = grounds(vec![certified(&there, 2)]);
+        let any = Moments::since(Deadline::from_millis(1));
+        assert_eq!(
+            apply(
+                &mut here,
+                ordered(1, &decide(Decision::Commit(any)), 2, Some(&shown))
+            ),
+            Settled::Ungrounded(Ungrounded::Untimely(digest)),
+            "its coordinator does not say that s expires"
+        );
+        let told = decide(Decision::Commit(any.until(expires)));
+        assert!(committed(&apply(
+            &mut here,
+            ordered(1, &told, 2, Some(&shown))
+        )));
     }
 
     #[test]
@@ -698,7 +734,7 @@ mod tests {
         let settled = apply(ledger, ordered(id, &ahead(id, count), 2, None));
         matches!(
             settled,
-            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
         )
     }
 

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { type Cluster, connect, defineMap, type Space, t, type Transaction } from "../ts/index.ts";
+import { Batch, type Cluster, connect, defineMap, type Space, t, type Transaction } from "../ts/index.ts";
 import { Node } from "./node.ts";
 
 // The first and the last of these lie on two shards of `default`.
@@ -74,6 +74,24 @@ for (const kind of ["plain", "ledger"] as const) {
     });
     await assert.rejects(failed, { name: "RangeError", message: "not enough" });
     assert.equal(await db().get(vaults, "erin"), undefined);
+  });
+
+  test(`${kind}: values that expire are read and written on both shards`, async () => {
+    const brief = { expiresIn: 2_000 };
+    await db().write(new Batch().put(accounts, "heidi", 5n, brief).put(vaults, "heidi", 1n));
+    const moved = await db().transact(async (tx) => {
+      const [from = 0n, to = 0n] = await Promise.all([
+        tx.get(accounts, "heidi"),
+        tx.get(vaults, "heidi"),
+      ]);
+      tx.put(accounts, "heidi", 0n);
+      tx.put(vaults, "heidi", from + to, brief);
+      return from + to;
+    });
+    assert.equal(moved, 6n);
+    assert.equal(await db().get(vaults, "heidi"), 6n);
+    await node.until(async () => (await db().get(vaults, "heidi")) === undefined);
+    assert.equal(await db().get(accounts, "heidi"), 0n, "it lasts now");
   });
 
   test(`${kind}: a key added to a range that was read counts as a change`, async () => {

@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// The answer of a shard that prepared a part at `stamp`.
+fn readied(stamp: Stamp) -> Outcome {
+    Outcome::Prepared {
+        version: stamp.version(),
+        moments: Moments::past(stamp.moment()),
+    }
+}
+
 /// A vertex added to partition `vgp`.
 fn add_node(vgp: u32) -> oleaph_graph::Change {
     oleaph_graph::Change::AddNode {
@@ -119,8 +127,8 @@ fn an_edge_between_two_shards_is_changed_at_each_end_in_two_phases() {
     let (ends, _) = edge_across();
     let stamp = |moment| Stamp::new(Version::new(5), Deadline::from_millis(moment));
     let commits = [
-        applied(Outcome::Prepared(stamp(6))),
-        applied(Outcome::Prepared(stamp(8))),
+        applied(readied(stamp(6))),
+        applied(readied(stamp(8))),
         applied(Outcome::Decided(stamp(9))),
         applied(Outcome::Decided(stamp(9))),
     ];
@@ -161,10 +169,10 @@ fn a_change_a_shards_graph_refuses_is_answered_so() {
     ];
     for (refusal, answer) in cases {
         let refused = applied(Outcome::Aborted(Abort::Graph(refusal)));
-        let prepared = applied(Outcome::Prepared(Stamp::new(
-            Version::new(5),
-            Deadline::from_millis(6),
-        )));
+        let prepared = applied(Outcome::Prepared {
+            version: Version::new(5),
+            moments: Moments::past(Deadline::from_millis(6)),
+        });
         let shards = two([refused, prepared, rolled_back.clone(), rolled_back.clone()]);
         assert_eq!(change_graph(&shards, Change::RemoveEdge(ends)), Ok(answer));
     }
@@ -179,7 +187,7 @@ fn what_a_shard_could_never_hear_the_end_of_is_not_tried_again() {
     let refusing = || {
         two([
             applied(Outcome::Aborted(abort.clone())),
-            applied(Outcome::Prepared(stamp)),
+            applied(readied(stamp)),
             rolled_back.clone(),
             rolled_back.clone(),
         ])
@@ -207,15 +215,15 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     let rolled_back = applied(Outcome::Aborted(Abort::RolledBack(TxnId::new(1))));
     let first = [
         applied(Outcome::Aborted(held)),
-        applied(Outcome::Prepared(stamp)),
+        applied(readied(stamp)),
         rolled_back.clone(),
         rolled_back,
         Reply::Fate(oleaph_storage::Fate::Open),
     ];
     let shards = two(first);
     let again = two([
-        applied(Outcome::Prepared(stamp)),
-        applied(Outcome::Prepared(stamp)),
+        applied(readied(stamp)),
+        applied(readied(stamp)),
         applied(Outcome::Decided(stamp)),
         applied(Outcome::Decided(stamp)),
     ]);
@@ -223,10 +231,7 @@ fn a_change_across_shards_tries_again_past_a_part_in_its_way() {
     let linked = change_graph(&shards, Change::AddEdge(ends));
     assert_eq!(linked, Ok(Graph::Applied(Applied::Linked)));
     assert_eq!(shards.pauses.lock().len(), 1, "after a while");
-    let silent = two([
-        applied(Outcome::Prepared(stamp)),
-        applied(Outcome::Prepared(stamp)),
-    ]);
+    let silent = two([applied(readied(stamp)), applied(readied(stamp))]);
     let unknown = change_graph(&silent, Change::AddEdge(ends));
     assert_eq!(unknown, Err(Error::Uncertain), "no word of the decision");
 }
@@ -272,7 +277,7 @@ fn many_changes_to_edges_are_one_transaction() {
     let begun = transacted(None).into_iter().take(2);
     let in_the_way = begun.chain([
         applied(Outcome::Aborted(locked)),
-        applied(Outcome::Prepared(stamp)),
+        applied(readied(stamp)),
         rolled_back.clone(),
         rolled_back,
         Reply::Fate(oleaph_storage::Fate::Open),
@@ -310,7 +315,7 @@ fn an_edge_on_one_shard_goes_whole_into_a_transaction() {
 /// only the first is left to be told.
 fn transacted(refusal: Option<oleaph_graph::Refusal>) -> Vec<Reply> {
     let stamp = Stamp::new(Version::new(5), Deadline::from_millis(9));
-    let (prepared, decided) = (Outcome::Prepared(stamp), Outcome::Decided(stamp));
+    let (prepared, decided) = (readied(stamp), Outcome::Decided(stamp));
     let committed = || [prepared.clone(), prepared.clone(), decided.clone(), decided];
     let aborted = |why| {
         let rolled_back = Abort::RolledBack(TxnId::new(1));

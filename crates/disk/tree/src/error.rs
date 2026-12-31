@@ -27,6 +27,14 @@ pub enum TreeError {
 }
 
 impl TreeError {
+    /// Whether the disk lost what was written to it, as far as this tells.
+    #[must_use]
+    pub fn is_loss(&self) -> bool {
+        // A page that matches its checksum and does not decode, another
+        // build wrote.
+        matches!(self, Self::Pages(error) if error.is_loss())
+    }
+
     /// `page` does not decode, for `error`.
     pub(crate) const fn damaged(page: PageId) -> impl FnOnce(DecodeError) -> Self {
         move |error| Self::Damaged { page, error }

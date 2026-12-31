@@ -127,15 +127,12 @@ impl Memory {
 
     fn apply(&self, batch: &WriteBatch) {
         self.note(batch.ops().iter().map(KvOp::key));
+        let now = self.now();
         let mut held = self.keys.lock();
         for op in batch.ops() {
             match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => {
-                    let _old = held.insert(key.clone(), (value.clone(), *lifetime));
+                KvOp::Put { key, value, ends } => {
+                    let _old = held.insert(key.clone(), (value.clone(), ends.counted_from(now)));
                 }
                 KvOp::Delete { key } => {
                     let _old = held.remove(key);

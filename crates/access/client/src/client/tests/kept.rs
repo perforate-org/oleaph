@@ -8,12 +8,21 @@ use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_meta::Registry;
 use oleaph_meta::keepers::Layouts;
+#[cfg(feature = "bft")]
+use oleaph_shard::ShardId;
 use oleaph_shard::{Shard, SpaceId};
+#[cfg(feature = "bft")]
+use oleaph_storage::{Command, WriteBatch};
 
+#[cfg(feature = "bft")]
+use super::node;
 use super::{Node, Nodes, client, registry};
 use crate::Direct;
+#[cfg(feature = "bft")]
+use crate::remote::Call;
 use crate::remote::{ChunkName, Reply, Request, Sharing};
 use crate::shards::Shards as _;
+use crate::shards::limits::ASK_TIMEOUT;
 
 const HERE: SpaceId = SpaceId::DEFAULT;
 
@@ -75,4 +84,92 @@ fn a_client_learns_who_keeps_which_piece() {
     let seats = Direct::new(&client).seats(HERE, Some(b"k"), name).unwrap();
     let pieces = [1, 2, 3, 4].map(|id| seats.part_of(NodeId::new(id)));
     assert_eq!(pieces.map(|part| part.is_some()), [true, true, true, false]);
+}
+
+/// What a client that knows node 1 as the leader is told for `call`, and
+/// whom it asks, once that one is silent and `others` answer.
+#[cfg(feature = "bft")]
+fn outlasted(call: Call, others: [Node; 2]) -> (Option<Reply>, Vec<u64>) {
+    let [two, three] = others;
+    let nodes = Nodes::new(
+        &[(1, Node::Leads), (2, two), (3, three)],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2, 3]);
+    let begun = client.call(ShardId::FIRST, Call::Begin).now_or_never();
+    assert!(begun.flatten().is_some(), "node 1 led");
+    drop(client.reach.behaviour.lock().insert(node(1), Node::Hangs));
+    let answer = client.call(ShardId::FIRST, call).now_or_never();
+    let mut asked = client.reach.calls().split_off(1);
+    if matches!(answer, Some(Some(_))) {
+        let again = client.call(ShardId::FIRST, Call::Begin).now_or_never();
+        assert!(again.flatten().is_some(), "the leader is known");
+        let next = client
+            .reach
+            .calls()
+            .split_off(asked.len().saturating_add(1));
+        assert_eq!(next.last(), asked.last(), "at once");
+        assert_eq!(next.len(), 1, "{next:?}");
+    }
+    asked.dedup();
+    (answer.flatten(), asked)
+}
+
+//= docs/cluster.md#when-a-node-or-a-disk-fails
+//# clients go on to it without waiting for the node.
+#[cfg(feature = "bft")]
+#[test]
+fn a_call_goes_on_from_a_silent_node_to_the_leader_another_names() {
+    let follows = Node::Follows(Some(node(3)));
+    let (answer, asked) = outlasted(Call::Begin, [follows, Node::Leads]);
+    assert!(matches!(answer, Some(Reply::Begun { .. })), "{answer:?}");
+    assert_eq!(asked, [1, 2, 3], "one is asked who leads");
+    let itself = outlasted(Call::Begin, [Node::Leads, Node::Follows(None)]);
+    assert!(
+        matches!(itself.0, Some(Reply::Begun { .. })),
+        "{:?}",
+        itself.0
+    );
+    assert_eq!(itself.1, [1, 2], "it leads itself");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_call_waits_for_a_silent_node_while_no_other_leads() {
+    for named in [None, Some(node(1))] {
+        let follows = || Node::Follows(named);
+        let (answer, asked) = outlasted(Call::Begin, [follows(), follows()]);
+        assert_eq!(answer, None, "none in time");
+        assert_eq!(asked, [1, 2], "node 1 alone, and one who leads");
+    }
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_write_a_silent_node_may_have_applied_is_not_made_again() {
+    let write = Call::Propose(Command::Kv(WriteBatch::new()));
+    let (answer, asked) = outlasted(write, [Node::Leads, Node::Leads]);
+    assert_eq!(answer, Some(Reply::Discarded(Some(node(2)))));
+    assert_eq!(asked, [1, 2], "one is asked who leads, not to write");
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn an_app_that_runs_on_a_silent_node_is_waited_for() {
+    let (answer, asked) = outlasted(Call::Run(Vec::new()), [Node::Leads, Node::Leads]);
+    assert_eq!((answer, asked), (None, vec![1]));
+}
+
+#[cfg(feature = "bft")]
+#[test]
+fn a_silent_node_keeps_no_client_from_learning_where_the_shards_are() {
+    let nodes = Nodes::new(
+        &[(1, Node::Silent), (2, Node::Leads)],
+        registry(&[Shard::first()]),
+    );
+    let client = client(nodes, &[1, 2]);
+    // The first is waited for as long as ever.
+    *client.time.longest.lock() = Some(ASK_TIMEOUT);
+    assert_eq!(client.learn().now_or_never(), Some(true));
+    assert_eq!(client.reach.maps(), 2, "the next beside the first");
 }

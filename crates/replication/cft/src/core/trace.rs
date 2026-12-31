@@ -28,11 +28,12 @@ use oleaph_consensus::NodeId;
 use oleaph_itf::{Result, Step as ItfStep, Term as ItfTerm, Trace};
 
 use super::{
-    Config, Core, Event, Hard, Keeping, Patience, Recall, Role, Snapshot, Sprout, Time, Write,
+    Ballot, Config, Core, Event, Hard, Keeping, Patience, Recall, Role, Snapshot, Sprout, Time,
+    Write,
 };
 use crate::log::{Base, Entry, Payload};
 use crate::members::Members;
-use crate::message::{Answer, Append, Message, Plea, Verdict};
+use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
 /// The model's name for no replica.
@@ -105,7 +106,7 @@ fn who(term: ItfTerm<'_>) -> Result<Option<NodeId>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Model {
     term: u64,
-    voted: Option<NodeId>,
+    voted: Option<Ballot>,
     disk: Vec<Entry>,
     keeping: Keeping,
     recall: Recall,
@@ -119,10 +120,16 @@ struct Model {
     waits: super::Wait,
     granted: BTreeSet<NodeId>,
     forgot: BTreeSet<NodeId>,
+    hurt: BTreeSet<NodeId>,
+    met: BTreeMap<NodeId, Incarnation>,
+    healing: Option<Index>,
     reviving: Plea,
     verified: u64,
     matched: BTreeMap<NodeId, u64>,
     incarnations: BTreeMap<NodeId, Option<Incarnation>>,
+    /// The entry others are to hold before a leader addresses each, which
+    /// was empty.
+    since: BTreeMap<NodeId, Option<u64>>,
     commit: u64,
     stamp: Option<Time>,
     stamps: BTreeMap<NodeId, Option<Time>>,
@@ -132,17 +139,26 @@ impl Model {
     fn read(term: ItfTerm<'_>) -> Result<Self> {
         Ok(Self {
             term: term.field("term")?.nat()?,
-            voted: who(term.field("voted")?)?,
+            voted: who(term.field("voted")?)?
+                .map(|candidate| {
+                    Ok::<_, oleaph_itf::Error>(Ballot::new(
+                        candidate,
+                        Incarnation::new(term.field("votedIn")?.nat()?),
+                    ))
+                })
+                .transpose()?,
             disk: entries(term.field("disk")?)?,
             keeping: if term.field("loose")?.boolean()? {
                 Keeping::Loose
             } else {
                 Keeping::Synced
             },
-            recall: if term.field("forgetful")?.boolean()? {
-                Recall::Forgetful
-            } else {
-                Recall::Whole
+            recall: match term.field("recall")?.variant()?.0 {
+                "Whole" => Recall::Whole,
+                "Forgetful" => Recall::Forgetful,
+                "Damaged" => Recall::Damaged,
+                "Founding" => Recall::Founding,
+                _ => Recall::Empty,
             },
             incarnation: Incarnation::new(term.field("incarnation")?.nat()?),
             ended: {
@@ -164,8 +180,13 @@ impl Model {
             },
             granted: voters(term.field("granted")?)?,
             forgot: voters(term.field("forgot")?)?,
+            hurt: voters(term.field("hurt")?)?,
+            met: met(term.field("met")?)?,
+            healing: Some(term.field("healing")?.nat()?)
+                .filter(|upto| *upto > 0)
+                .map(Index::new),
             reviving: if term.field("reviving")?.boolean()? {
-                Plea::Revive
+                Plea::Revive(None)
             } else {
                 Plea::Vote
             },
@@ -179,6 +200,11 @@ impl Model {
                 .field("incarnations")?
                 .map()?
                 .map(|(peer, at)| Ok((id(peer.text()?), incarnation(at)?)))
+                .collect::<Result<_>>()?,
+            since: term
+                .field("since")?
+                .map()?
+                .map(|(peer, at)| Ok((id(peer.text()?), at.nat().ok())))
                 .collect::<Result<_>>()?,
             commit: term.field("commit")?.nat()?,
             stamp: stamp(term.field("stamp")?)?,
@@ -194,6 +220,17 @@ impl Model {
 /// A set of replicas of the model.
 fn voters(term: ItfTerm<'_>) -> Result<BTreeSet<NodeId>> {
     term.set()?.map(|voter| voter.text().map(id)).collect()
+}
+
+/// The incarnation each of the voters `term` names said in that it would
+/// vote for a founder.
+fn met(term: ItfTerm<'_>) -> Result<BTreeMap<NodeId, Incarnation>> {
+    term.set()?
+        .map(|pair| {
+            let (voter, named) = pair.pair()?;
+            Ok((id(voter.text()?), Incarnation::new(named.nat()?)))
+        })
+        .collect()
 }
 
 /// An incarnation of the model, -1 for none.
@@ -241,19 +278,63 @@ fn snapshot_state(step: ItfStep<'_>) -> Result<Option<Vec<Entry>>> {
 /// `tag` in `term`.
 fn verdict(tag: &str, body: ItfTerm<'_>, term: Term) -> Result<Message, Fault> {
     let forgot = tag == "PreVoted" && body.field("forgot")?.boolean()?;
+    let disk = if body.field("damaged")?.boolean()? {
+        Disk::Lost
+    } else {
+        Disk::Kept
+    };
     let verdict = match body.field("verdict")?.variant()?.0 {
-        "Granted" => Verdict::Granted,
-        _ if forgot => Verdict::Forgot,
+        "Granted" => Verdict::Granted(disk),
+        _ if forgot => Verdict::Forgot(disk),
         _ => Verdict::Refused,
     };
+    let asked = Incarnation::new(body.field("asked")?.nat()?);
     Ok(if tag == "PreVoted" {
-        Message::PreVoted { term, verdict }
+        Message::PreVoted {
+            term,
+            verdict,
+            incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
+            asked,
+        }
     } else {
         Message::Vote {
             term,
             verdict,
             testimony: Vec::new(),
+            asked,
         }
+    })
+}
+
+/// What a candidate of the model asked `to` in `term`, in a message of kind
+/// `tag`.
+fn asked(tag: &str, body: ItfTerm<'_>, (term, to): (Term, NodeId)) -> Result<Message, Fault> {
+    let last = Position::new(
+        Index::new(body.field("lastIndex")?.nat()?),
+        Term::new(body.field("lastTerm")?.nat()?),
+    );
+    let own = Incarnation::new(body.field("incarnation")?.nat()?);
+    Ok(if tag == "PreVote" {
+        let plea = if body.field("founding")?.boolean()? {
+            Plea::Found(None)
+        } else {
+            Plea::Vote
+        };
+        Message::PreVote(Ask::new(term, last, plea, own))
+    } else {
+        // The model tells all voters whom it met, the code each
+        // about itself.
+        let met = met(body.field("met")?)?;
+        let plea = if body.field("revive")?.boolean()? {
+            Plea::Revive(met.get(&to).copied())
+        } else if met.contains_key(&to) {
+            Plea::Found(met.get(&to).copied())
+        } else if body.field("handed")?.boolean()? {
+            Plea::Handed
+        } else {
+            Plea::Vote
+        };
+        Message::RequestVote(Ask::new(term, last, plea, own))
     })
 }
 
@@ -281,28 +362,8 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
             },
         ),
         "RequestVote" | "PreVote" => {
-            let last = Position::new(
-                Index::new(body.field("lastIndex")?.nat()?),
-                Term::new(body.field("lastTerm")?.nat()?),
-            );
-            let message = if tag == "PreVote" {
-                Message::PreVote { term, last }
-            } else {
-                // Runs recorded before handovers carry no `handed`.
-                let handed = match body.field("handed") {
-                    Ok(handed) => handed.boolean()?,
-                    Err(_) => false,
-                };
-                let plea = if body.field("revive")?.boolean()? {
-                    Plea::Revive
-                } else if handed {
-                    Plea::Handed
-                } else {
-                    Plea::Vote
-                };
-                Message::RequestVote { term, last, plea }
-            };
-            (from, id(step.pick("voter")?.text()?), message)
+            let to = id(step.pick("voter")?.text()?);
+            (from, to, asked(tag, body, (term, to))?)
         }
         "Vote" | "PreVoted" => {
             let message = verdict(tag, body, term)?;
@@ -333,6 +394,11 @@ fn message(step: ItfStep<'_>) -> Result<(NodeId, NodeId, Message), Fault> {
                     answer,
                     stamp: stamp(body.field("stamp")?)?,
                     incarnation: Incarnation::new(body.field("incarnation")?.nat()?),
+                    voice: if body.field("empty")?.boolean()? {
+                        Voice::Idle
+                    } else {
+                        Voice::Counts
+                    },
                 },
             )
         }
@@ -440,16 +506,80 @@ impl Driven {
         self.handle(Event::Synced(last));
     }
 
-    /// Starts from a seed: a snapshot whose last entry, the first of the
-    /// log, names `voters`, on disk before it starts.
-    fn seed(&mut self, voters: BTreeSet<NodeId>) {
+    /// Starts from a seed, recalling as `recall` says: a snapshot whose last
+    /// entry, the first of the log, names `voters`, on disk before it
+    /// starts.
+    fn seed(&mut self, voters: BTreeSet<NodeId>, recall: Recall) {
         let first = Index::new(1);
         let members = Members::new(voters, BTreeSet::new());
         let last = Position::new(first, Term::ZERO);
         self.base = Base::new(last, Some((first, members.clone())));
         self.disk = vec![Entry::new(Term::ZERO, Payload::Change(members))];
         self.crash(first);
+        self.recall(recall);
         self.core.sprout(Sprout::Votes);
+    }
+
+    /// Stops as `action` of the model says, and starts again as the model's
+    /// replica is `after`: what that knows committed is what its machine
+    /// applied, its disk is what is left, and it recalls the same.
+    fn stop(&mut self, action: &str, after: &Model) {
+        let applied = Index::new(after.commit);
+        match action {
+            "damage" => self.damage(after.disk.len(), after.recall, applied),
+            "wipe" => self.wipe(after),
+            "relapse" => {
+                self.crash(applied);
+                self.recall(after.recall);
+            }
+            // "crash" | "crashApplied"
+            _ => self.crash(applied),
+        }
+    }
+
+    /// Its disk loses the log after the first `kept` entries, or all of it
+    /// if its snapshot holds that one, and it recalls as `recall` says: the
+    /// model calls one that lost all of it empty. Its machine applied the log
+    /// up to `applied`, as far as it is left.
+    fn damage(&mut self, kept: usize, recall: Recall, applied: Index) {
+        self.cut(kept);
+        // It starts once, damaged: a loose one in no second incarnation.
+        let keeping = self.hard.keeping();
+        self.hard = self.hard.damaged();
+        self.hard = self.hard.kept(Keeping::Synced, self.hard.recall());
+        self.crash(applied);
+        self.hard = self.hard.kept(keeping, self.hard.recall());
+        self.recall(recall);
+    }
+
+    /// Its disk keeps the first `kept` entries of its log, or none if its
+    /// snapshot holds more.
+    fn cut(&mut self, kept: usize) {
+        if kept < self.base.last().index().since(Index::ZERO) {
+            self.disk.clear();
+            self.base = Base::default();
+        }
+        self.disk.truncate(kept);
+    }
+
+    /// It recalls as `recall` says from its start on.
+    fn recall(&mut self, recall: Recall) {
+        self.hard = self.hard.kept(self.hard.keeping(), recall);
+        self.core.hard = self.hard;
+    }
+
+    /// Its disk loses the log after the entries it holds `after`, as
+    /// [`Replica::damage`] says, and all it kept besides, but the change it
+    /// last dropped a log over, if what is left names it: it starts in the
+    /// incarnation of `after`.
+    fn wipe(&mut self, after: &Model) {
+        self.cut(after.disk.len());
+        let term = self.disk.last().map_or(Term::ZERO, Entry::term);
+        self.hard = Hard::new(term, None)
+            .kept(Keeping::Synced, Recall::Empty)
+            .incarnated(after.incarnation)
+            .dropped(Position::ORIGIN, after.left);
+        self.crash(Index::ZERO);
     }
 
     /// Starts again from its disk, with a machine that applied the log up to
@@ -516,6 +646,11 @@ impl Driven {
             format!("{:?}", model.recall),
         );
         check(
+            "healing",
+            format!("{:?}", core.healing),
+            format!("{:?}", model.healing),
+        );
+        check(
             "incarnation",
             format!("{:?}", core.hard().incarnation()),
             format!("{:?}", model.incarnation),
@@ -570,32 +705,33 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::PreCandidate { granted, forgot } => {
+        Role::PreCandidate { poll } => {
             check("role", "PreCandidate".to_owned(), model.role.clone());
             check(
-                "granted",
-                format!("{granted:?}"),
-                format!("{:?}", model.granted),
+                "granted, forgot and hurt",
+                format!("{:?}", poll.told()),
+                format!("{:?}", [&model.granted, &model.forgot, &model.hurt]),
             );
             check(
-                "forgot",
-                format!("{forgot:?}"),
-                format!("{:?}", model.forgot),
+                "met",
+                format!("{:?}", poll.met()),
+                format!("{:?}", model.met),
             );
             commits(found, pace, core.commit(), model.commit);
         }
-        Role::Candidate { granted, plea, .. } => {
+        Role::Candidate { poll, plea, .. } => {
             check("role", "Candidate".to_owned(), model.role.clone());
+            let [granted, _, hurt] = poll.told();
             check(
-                "granted",
-                format!("{granted:?}"),
-                format!("{:?}", model.granted),
+                "granted and hurt",
+                format!("{:?}", [granted, hurt]),
+                format!("{:?}", [&model.granted, &model.hurt]),
             );
-            // The model's candidate keeps whether it revives alone: a
-            // candidate the lead was handed to asked once, in its request.
+            // The model's candidate keeps whether it revives alone: what
+            // else it asked for, it asked once, in its request.
             let revives = match plea {
-                Plea::Handed => &Plea::Vote,
-                plea @ (Plea::Vote | Plea::Revive) => plea,
+                Plea::Vote | Plea::Handed | Plea::Found(_) => Plea::Vote,
+                Plea::Revive(_) => Plea::Revive(None),
             };
             check(
                 "plea",
@@ -611,27 +747,26 @@ fn roles(core: &Core, model: &Model, pace: Pace, found: &mut Vec<String>) {
             // Every replica of the model, so that it knows no more than
             // the code of one that is no member.
             for (peer, theirs) in &model.matched {
-                let progress = peers.get(peer);
+                let (incarnation, since, stamp) = peers.told(*peer);
                 check(
                     &format!("matched {peer}"),
-                    progress.map_or(0, |known| known.matched.get()).to_string(),
+                    peers.matched(*peer).get().to_string(),
                     theirs.to_string(),
                 );
                 check(
                     &format!("incarnation of {peer}"),
-                    format!(
-                        "{:?}",
-                        progress.map_or_else(
-                            || dismissed.get(peer).copied(),
-                            |known| known.incarnation
-                        )
-                    ),
+                    format!("{:?}", incarnation.or_else(|| dismissed.get(peer).copied())),
                     format!("{:?}", model.incarnations.get(peer).copied().flatten()),
                 );
                 check(
                     &format!("stamp of {peer}"),
-                    format!("{:?}", progress.and_then(|known| known.stamp)),
+                    format!("{stamp:?}"),
                     format!("{:?}", model.stamps.get(peer).copied().flatten()),
+                );
+                check(
+                    &format!("what vouches for {peer}"),
+                    format!("{:?}", since.map(Index::get)),
+                    format!("{:?}", model.since.get(peer).copied().flatten()),
                 );
             }
             commits(found, Pace::Ahead, core.commit(), model.commit);
@@ -680,17 +815,24 @@ type Start = (BTreeMap<NodeId, Driven>, u64, BTreeSet<NodeId>);
 /// A core for each replica of the run in `path`, brought to its first
 /// state `first`.
 fn start(path: &Path, first: ItfStep<'_>) -> Result<Start, Fault> {
-    let names: Vec<String> = models(first)?.into_keys().collect();
+    let models_first = models(first)?;
+    let names: Vec<String> = models_first.keys().cloned().collect();
     let voters = initial(path, &names);
-    let mut driven: BTreeMap<NodeId, Driven> = names
+    let mut driven: BTreeMap<NodeId, Driven> = models_first
         .iter()
-        .map(|n| id(n))
-        .map(|me| {
+        .map(|(name, model)| {
+            let me = id(name);
             let config = Config::new(me, Patience::new(150, 300), 50, me.get());
+            // The leader of a run that starts with one founded the shard.
+            let hard = if model.role == "Leader" {
+                Hard::default()
+            } else {
+                Hard::default().kept(Keeping::Synced, model.recall)
+            };
             let driven = Driven {
-                core: Core::new(config.clone()),
+                core: Core::recover(config.clone(), hard, Base::default(), Vec::new()),
                 config,
-                hard: Hard::default(),
+                hard,
                 base: Base::default(),
                 disk: Vec::new(),
                 unsynced: Vec::new(),
@@ -799,17 +941,22 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 let out = founder.core.found(voters.clone());
                 founder.carry(out.map_err(|error| parted(path, at, &error))?);
             }
-            "seed" => driven.get_mut(&replica()?).unwrap().seed(voters.clone()),
+            "seed" => driven
+                .get_mut(&replica()?)
+                .unwrap()
+                .seed(voters.clone(), Recall::Founding),
+            "sprout" => driven
+                .get_mut(&replica()?)
+                .unwrap()
+                .seed(voters.clone(), Recall::Whole),
+            "relapse" | "damage" | "wipe" | "crash" | "crashApplied" => {
+                let who = replica()?;
+                let after = &models(step)?[&name(who)];
+                driven.get_mut(&who).unwrap().stop(action, after);
+            }
             "loosen" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Loose),
             "tighten" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Synced),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
-            "crash" | "crashApplied" => {
-                // What the model's replica knows committed is what its
-                // machine applied.
-                let who = replica()?;
-                let applied = Index::new(models(step)?[&name(who)].commit);
-                driven.get_mut(&who).unwrap().crash(applied);
-            }
             "deliver" => {
                 let (from, to, message) = message(step)?;
                 let reader = driven.get_mut(&to).unwrap();
@@ -884,7 +1031,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
         n2,
         Event::Received {
             from: n1,
-            message: Message::PreVote { term, last },
+            message: Message::PreVote(Ask::new(term, last, Plea::Found(None), Incarnation::new(0))),
         },
     );
     at(
@@ -893,7 +1040,9 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
             from: n2,
             message: Message::PreVoted {
                 term,
-                verdict: Verdict::Granted,
+                verdict: Verdict::Granted(Disk::Kept),
+                incarnation: Incarnation::new(0),
+                asked: Incarnation::new(0),
             },
         },
     );
@@ -901,11 +1050,12 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
         n2,
         Event::Received {
             from: n1,
-            message: Message::RequestVote {
+            message: Message::RequestVote(Ask::new(
                 term,
                 last,
-                plea: Plea::Vote,
-            },
+                Plea::Found(Some(Incarnation::new(0))),
+                Incarnation::new(0),
+            )),
         },
     );
     at(
@@ -914,8 +1064,9 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
             from: n2,
             message: Message::Vote {
                 term,
-                verdict: Verdict::Granted,
+                verdict: Verdict::Granted(Disk::Kept),
                 testimony: Vec::new(),
+                asked: Incarnation::new(0),
             },
         },
     );
@@ -937,6 +1088,7 @@ fn lead_first(driven: &mut BTreeMap<NodeId, Driven>, voters: BTreeSet<NodeId>) -
             answer: Answer::Holds(Index::new(2)),
             stamp: Some(Time::from_millis(0)),
             incarnation: Incarnation::new(0),
+            voice: Voice::Counts,
         },
     });
     now
@@ -970,6 +1122,7 @@ fn replicate(
             answer: Answer::Holds(holds),
             stamp: Some(Time::from_millis(0)),
             incarnation: Incarnation::new(0),
+            voice: Voice::Counts,
         },
     });
 }

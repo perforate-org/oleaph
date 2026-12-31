@@ -127,8 +127,8 @@ impl Reunion {
 mod tests {
     use oleaph_shard::{Shard, ShardId, ShardState, Split};
     use oleaph_storage::{
-        Command, Deadline, Decide, Decision, Draft, End, KvState, Memory, Prepare, Primary,
-        SpaceId, Span, Spans, Sure as _, TxnId, Version, WriteBatch,
+        Command, Deadline, Decide, Decision, Draft, End, KvState, Memory, Moments, Prepare,
+        Primary, SpaceId, Span, Spans, Sure as _, TxnId, Version, WriteBatch,
     };
 
     use super::{Parted, Unwhole, reunite};
@@ -193,7 +193,7 @@ mod tests {
             prepare(&mut high, id, &format!("x{id}"));
         }
         let primary = Primary::new(SpaceId::DEFAULT, "a");
-        let commit = Decision::Commit(Deadline::ZERO);
+        let commit = Decision::Commit(Moments::since(Deadline::ZERO));
         let decide = Decide::new(TxnId::new(1), primary, Deadline::ZERO, commit);
         apply(&mut low, Command::Decide(decide));
         let ledgers = || [high.clone(), low.clone()].map(at_work);

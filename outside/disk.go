@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +88,45 @@ func (d *Disk) fill(dir string) error {
 		err = errors.Join(err, os.RemoveAll(filepath.Join(d.Dir, entry.Name())))
 	}
 	return errors.Join(err, run("cp", "-a", dir+"/.", d.Dir))
+}
+
+// Wipe removes all but the node's secret.
+func (d *Disk) Wipe() error {
+	entries, err := os.ReadDir(d.Dir)
+	for _, entry := range entries {
+		if entry.Name() != "node.secret" {
+			err = errors.Join(err, os.RemoveAll(filepath.Join(d.Dir, entry.Name())))
+		}
+	}
+	return err
+}
+
+// Rot changes one bit of the last file of each shard's log.
+func (d *Disk) Rot(r *rand.Rand) error {
+	logs, err := filepath.Glob(filepath.Join(d.Dir, "shards", "*", "log"))
+	for _, log := range logs {
+		files, unread := filepath.Glob(filepath.Join(log, "*.wal"))
+		err = errors.Join(err, unread)
+		if len(files) > 0 {
+			err = errors.Join(err, rot1(files[len(files)-1], r))
+		}
+	}
+	return err
+}
+
+// rot1 changes one bit of what the file at path holds before the zeros it
+// ends with, if it holds anything.
+func rot1(path string, r *rand.Rand) error {
+	held, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	end := len(bytes.TrimRight(held, "\x00"))
+	if end == 0 {
+		return nil
+	}
+	held[r.Intn(end)] ^= 1 << r.Intn(8)
+	return os.WriteFile(path, held, 0o600)
 }
 
 // Close unmounts the disk.

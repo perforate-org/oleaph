@@ -58,12 +58,14 @@ Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree
 
 ```python
 import asyncio
+from datetime import timedelta
 
 import oleaph
 from oleaph import Batch, Map, Transaction, t
 
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
+sessions = Map("sessions", t.text, t.text)
 
 
 async def main() -> None:
@@ -90,6 +92,9 @@ async def main() -> None:
 
         await db.update(scores, ("alice", 1), lambda held: held or oleaph.DELETE)
 
+        # A value that is gone half an hour after it is written.
+        await db.put(sessions, id, "alice", expires_in=timedelta(minutes=30))
+
         # Several writes, all or none.
         batch = Batch().delete(scores, ("alice", 1)).put(scores, ("alice", 2), 100)
         await db.write(batch)
@@ -109,6 +114,13 @@ async def main() -> None:
 
 asyncio.run(main())
 ```
+
+`expires_in`, a `timedelta`, is an option of every `put` and `insert`, and of
+`update`. It counts by the clock of the database from the moment the value is
+written, which for a transaction is when it commits. A later `put` without it has
+the value last. An `update` without it, and an `add`, leave the value its end.
+In a Byzantine fault tolerant space that nobody writes to, it may be read for some
+seconds longer.
 
 `t.json` gives what `json.loads` does. `t.json(User)` gives a `User`, and checks
 that it is one:
