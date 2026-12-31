@@ -18,6 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 
 use oleaph_bft::Fate;
+use oleaph_hands::give_way;
 use oleaph_net::{Birth, Births};
 use oleaph_shard::ShardId;
 use parking_lot::Mutex;
@@ -105,11 +106,11 @@ impl Nursery {
         let (born, borne) = unbounded_channel();
         let (within, failed) = (cradles.clone(), born.clone());
         let keeps = move || {
-            for birth in queued {
-                if let Err(error) = within.keep(&birth) {
-                    // Nobody listens any more once the node stops.
-                    drop(failed.send(Err(error)));
-                }
+            give_way();
+            let kept = queued.into_iter().map(|birth| within.keep(&birth));
+            for error in kept.filter_map(Result::err) {
+                // Nobody listens any more once the node stops.
+                drop(failed.send(Err(error)));
             }
         };
         let name = "oleaph-births".to_owned();

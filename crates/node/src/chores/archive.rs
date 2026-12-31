@@ -554,8 +554,8 @@ mod tests {
     use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
-        Archiving, Checks, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED, Tally,
-        Those, Trimming, Trims, led_by,
+        Archiving, Checks, Cradles, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED,
+        Tally, Those, Trimming, Trims, led_by,
     };
 
     #[tokio::test]

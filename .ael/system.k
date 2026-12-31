@@ -53,7 +53,7 @@ ael.Component("edge") {
 
 ael.Component("hands") {
     title = "Threads to split work among"
-    statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
+    statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long. Work for later, such as writing a state to disk, is split among others, which give way to them."
 }
 
 ael.Component("rates") {

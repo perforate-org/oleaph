@@ -81,6 +81,12 @@ impl Lineage {
         }
     }
 
+    /// Where what starts them is, and which of it is yet to be.
+    #[must_use]
+    pub const fn cradles(&self) -> &Cradles {
+        &self.cradles
+    }
+
     /// The shards it knows that many spaces share, or that keep a
     /// directory of those, each with what it keeps.
     #[must_use]
@@ -628,11 +634,11 @@ mod tests {
             Taken::Held,
             "one of a shard that is not on disk is for later"
         );
-        let cradles = Cradles::from(bft.clone());
-        let mut lineage = Lineage::new(cradles, Votes::new(dir.path()), BTreeMap::new());
+        let on_disk = Cradles::from(bft.clone());
+        let mut again = Lineage::new(on_disk, Votes::new(dir.path()), BTreeMap::new());
         assert!(
             matches!(
-                lineage.adopt(&adoption, &Replicas::default()),
+                again.adopt(&adoption, &Replicas::default()),
                 Err(NodeError::Orphan(shard, from)) if (shard, from) == (ShardId::new(9), ShardId::new(7))
             ),
             "an adoption of a shard split from one this node runs no replica of"

@@ -528,7 +528,6 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         replicas,
         mut lineage,
         mut born,
-        cradles,
         mut unrecorded,
         anchors,
         chunks,
@@ -585,7 +584,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
-            let births = cradles.clone();
+            let births = lineage.cradles().clone();
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
             Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
@@ -1424,7 +1423,6 @@ struct Opened {
     lineage: Lineage,
     /// Where the node hears of those shards.
     born: mpsc::UnboundedReceiver<Born>,
-    cradles: Cradles,
     /// The spaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
@@ -1501,7 +1499,7 @@ async fn open(
     let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
     let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(cradles.clone(), votes, kin);
+    let mut lineage = Lineage::new(cradles, votes, kin);
     lineage.restart(&replicas)?;
     let endpoint = endpoint.with_bft(replicas.clone());
     let me = member.peer(endpoint.local_addr()?);
@@ -1561,7 +1559,6 @@ async fn open(
         replicas,
         lineage,
         born,
-        cradles,
         unrecorded: chartered,
         anchors,
         chunks,

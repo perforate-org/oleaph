@@ -10,6 +10,7 @@ use std::io;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 
+use oleaph_hands::give_way;
 use parking_lot::Mutex;
 
 use super::graph::Lasts;
@@ -51,6 +52,7 @@ impl Thread {
         let (jobs, told) = channel();
         let (does, done) = channel();
         let work = move || {
+            give_way();
             let mut lasts = lasts;
             // What comes after one that failed goes by it: that is not done.
             let _ended = told.into_iter().try_for_each(|job| {

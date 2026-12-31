@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 
+use oleaph_hands::give_way;
+
 /// What the thread that drops things is given.
 type Dropped = Box<dyn Send>;
 
@@ -17,7 +19,10 @@ type Dropped = Box<dyn Send>;
 static DROPS: LazyLock<Option<Sender<Dropped>>> = LazyLock::new(|| {
     let (gives, given) = channel::<Dropped>();
     let thread = thread::Builder::new().name("oleaph-drops".to_owned());
-    let started = thread.spawn(move || given.into_iter().for_each(drop));
+    let started = thread.spawn(move || {
+        give_way();
+        given.into_iter().for_each(drop);
+    });
     started.is_ok().then_some(gives)
 });
 
