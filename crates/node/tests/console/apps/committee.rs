@@ -1,6 +1,6 @@
 //! A node that alone decides a Byzantine fault tolerant space.
 
-use super::{Console, alone, key_of, once, principal_of};
+use super::{Console, alone, key_of, once, own_addr, principal_of};
 
 /// A node that alone decides the BFT space `ledger`, whose controller
 /// is the client of the first of `clients`: its console, where it answers
@@ -18,11 +18,7 @@ pub(in super::super) fn committee_with(
     dir: &std::path::Path,
     clients: (&std::path::Path, &std::path::Path),
 ) -> (Console, String, String) {
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let charter = dir.join("charter");
     let controller = principal_of(clients.0);
     std::fs::write(

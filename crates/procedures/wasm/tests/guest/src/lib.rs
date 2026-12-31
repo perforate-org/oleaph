@@ -182,6 +182,14 @@ impl Procedures for Guest {
         match call.name() {
             // Its arguments, joined.
             "echo" => Ok(call.args().concat()),
+            // Calls itself as deep as the first argument says, then sets the
+            // prefix's key.
+            "deep" => {
+                let depth = u64::try_from(integer(&call, 0, 0)).unwrap_or_default();
+                let reached = deep(depth).to_string().into_bytes();
+                let mut update = call.update();
+                replied(update.put(&raw(), &at(b""), &reached).map(|_| reached))
+            }
             // Sets the prefix's key to the first argument, and reads it back.
             "set-get" => {
                 let mut update = call.update();
@@ -1062,4 +1070,12 @@ fn grown(graph: &mut GraphMut<'_>, [a, b]: [NodeId; 2]) -> Result<String, Error>
         graph.property(a, LEVEL)?,
     );
     Ok(format!("{read:?}\n{refused:?}\n{none:?} {changed:?}"))
+}
+
+/// Calls itself `depth` times: a sum that no compiler turns into a loop.
+fn deep(depth: u64) -> u64 {
+    match depth.checked_sub(1) {
+        Some(left) => deep(left).rotate_left(7) ^ depth,
+        None => 0,
+    }
 }

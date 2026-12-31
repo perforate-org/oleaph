@@ -37,17 +37,8 @@ use wasmparser::{
     ExternalKind, FuncType, Instance, InstanceSectionReader, Operator, Parser, Payload, TypeRef,
 };
 
-/// The section ids of a component this reads or writes.
-mod id {
-    pub(super) const CUSTOM: u8 = 0;
-    pub(super) const CORE_MODULE: u8 = 1;
-    pub(super) const CORE_INSTANCE: u8 = 2;
-    pub(super) const CORE_TYPE: u8 = 3;
-    pub(super) const COMPONENT: u8 = 4;
-    pub(super) const INSTANCE: u8 = 5;
-    pub(super) const ALIAS: u8 = 6;
-    pub(super) const EXPORT: u8 = 11;
-}
+use super::depth;
+use super::sections::{Section, id, sections};
 
 /// The section ids of a core module this reads or writes.
 mod core {
@@ -77,15 +68,13 @@ impl Parted {
         let sections = sections(body)?;
         let at = sections
             .iter()
-            .position(|section| section.id == id::CORE_MODULE)?;
+            .position(|section| section.id() == id::CORE_MODULE)?;
         let (before, after) = sections.split_at(at);
         let (main, after) = after.split_first()?;
-        if !before.iter().all(Section::numbers_no_module)
-            || !after.iter().all(Section::sees_shift_alike)
-        {
+        if !before.iter().all(numbers_no_module) || !after.iter().all(sees_shift_alike) {
             return None;
         }
-        let main = Main::read(main.bytes)?;
+        let main = Main::read(main.bytes())?;
         let code = main.code()?;
         let name = format!("oleaph-code-h{}", blake3::hash(&code).to_hex());
         let component = main.component(before, after, &name)?;
@@ -112,51 +101,26 @@ impl Parted {
     }
 }
 
-/// A section of a component, as it is in its bytes.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Section<'a> {
-    id: u8,
-    bytes: &'a [u8],
+/// Whether `section` adds no core module or core type ahead of the main
+/// module, which would number it past 0. With no core type, it imports no
+/// module either, a module's type being one.
+fn numbers_no_module(section: &Section<'_>) -> bool {
+    match section.id() {
+        id::CORE_MODULE | id::CORE_TYPE | id::COMPONENT => false,
+        id::ALIAS => aliases_no_module(section.reader()),
+        _ => true,
+    }
 }
 
-impl<'a> Section<'a> {
-    fn reader(self) -> BinaryReader<'a> {
-        BinaryReader::new(self.bytes, 0)
-    }
-
-    /// What it holds, if it is a custom section: its name first.
-    pub(super) fn custom(self) -> Option<&'a [u8]> {
-        (self.id == id::CUSTOM).then_some(self.bytes)
-    }
-
-    const fn raw(self) -> RawSection<'a> {
-        RawSection {
-            id: self.id,
-            data: self.bytes,
-        }
-    }
-
-    /// Whether it adds no core module or core type ahead of the main
-    /// module, which would number it past 0. With no core type, it
-    /// imports no module either, a module's type being one.
-    fn numbers_no_module(&self) -> bool {
-        match self.id {
-            id::CORE_MODULE | id::CORE_TYPE | id::COMPONENT => false,
-            id::ALIAS => aliases_no_module(self.reader()),
-            _ => true,
-        }
-    }
-
-    /// Whether it is past the main module and either renumbered here or
-    /// numbers nothing that moves: no core type, and no component that
-    /// reaches out to a core module. With no core type, it imports no
-    /// module either, a module's type being one.
-    fn sees_shift_alike(&self) -> bool {
-        match self.id {
-            id::CORE_TYPE => false,
-            id::COMPONENT => reaches_no_module(self.bytes),
-            _ => true,
-        }
+/// Whether `section` is past the main module and either renumbered here or
+/// numbers nothing that moves: no core type, and no component that reaches
+/// out to a core module. With no core type, it imports no module either, a
+/// module's type being one.
+fn sees_shift_alike(section: &Section<'_>) -> bool {
+    match section.id() {
+        id::CORE_TYPE => false,
+        id::COMPONENT => reaches_no_module(section.bytes()),
+        _ => true,
     }
 }
 
@@ -197,23 +161,10 @@ fn reaches_no_module(bytes: &[u8]) -> bool {
         })
 }
 
-/// The sections of the component `bytes`, if it is one.
-pub(super) fn sections(bytes: &[u8]) -> Option<Vec<Section<'_>>> {
-    let mut reader = BinaryReader::new(bytes, 0);
-    let _header = reader.read_bytes(8).ok()?;
-    let mut sections = Vec::new();
-    while !reader.eof() {
-        let id = reader.read_u8().ok()?;
-        let size = reader.read_var_u32().ok()?;
-        let section = reader.read_bytes(usize::try_from(size).ok()?).ok()?;
-        sections.push(Section { id, bytes: section });
-    }
-    Some(sections)
-}
-
 /// A main module that parts: what its type and its parts are made of.
 struct Main<'a> {
-    /// Its sections but its memory, data and custom ones.
+    /// Its sections but its memory, data and custom ones, with the name that
+    /// [`depth`] adds.
     kept: Vec<Section<'a>>,
     /// Its data section: active segments into its memory, each at a
     /// constant offset.
@@ -278,13 +229,13 @@ impl<'a> Main<'a> {
     fn code(&self) -> Option<Vec<u8>> {
         // Sections come in order: with no import section, the memory's
         // import would need one ahead of the rest.
-        if !self.kept.iter().any(|section| section.id == core::IMPORT) {
+        if !self.kept.iter().any(|section| section.id() == core::IMPORT) {
             return None;
         }
         let imports = self.imports()?;
         let mut code = Module::new();
         for section in &self.kept {
-            if section.id == core::IMPORT {
+            if section.id() == core::IMPORT {
                 let _added = code.section(&imports);
             } else {
                 let _added = code.section(&section.raw());
@@ -431,12 +382,15 @@ impl<'a> Main<'a> {
 
 impl<'a> Reading<'a> {
     /// Takes the section `id` of the module, `bytes`: the data apart, and
-    /// none of the memory, the data count or what is custom.
+    /// none of the memory, the data count or what is custom but the name
+    /// that [`depth`] adds.
     fn section(&mut self, id: u8, bytes: &'a [u8]) {
         match id {
             core::DATA => self.data = Some(bytes),
+            // What a trap is told by.
+            core::CUSTOM if depth::is_name(bytes) => self.kept.push(Section::new(id, bytes)),
             core::CUSTOM | core::MEMORY | core::DATA_COUNT => {}
-            _ => self.kept.push(Section { id, bytes }),
+            _ => self.kept.push(Section::new(id, bytes)),
         }
     }
 
@@ -529,7 +483,7 @@ fn constant(kind: &DataKind<'_>) -> Option<()> {
 /// and instance it names moved up by one past the image's.
 fn renumbered(component: &mut Component, section: Section<'_>) -> Option<()> {
     let mut moved = Moved;
-    match section.id {
+    match section.id() {
         id::CORE_INSTANCE => {
             let mut instances = InstanceSection::new();
             for instance in InstanceSectionReader::new(section.reader()).ok()? {
