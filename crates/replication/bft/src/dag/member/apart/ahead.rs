@@ -24,7 +24,7 @@ use parking_lot::{Condvar, Mutex};
 
 use crate::checkpoint::Height;
 use crate::dag::Subdag;
-use crate::dag::member::Holding;
+use crate::dag::member::holding::Holding;
 use crate::dag::member::runner::{Load, Rehearsal, Rehearsing};
 
 #[cfg(test)]

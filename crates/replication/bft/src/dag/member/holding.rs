@@ -21,10 +21,10 @@ use oleaph_storage::{
 };
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
 
-use super::super::Config;
-use super::super::archive::Offered;
-use super::super::consents::{Consent, Consents};
-use super::super::runner::{By, Due, Executed, Leap, Reached, Rehearsal, Rehearsing, Runner};
+use super::Config;
+use super::archive::Offered;
+use super::consents::{Consent, Consents};
+use super::runner::{By, Due, Executed, Leap, Reached, Rehearsal, Rehearsing, Runner};
 use crate::checkpoint::Height;
 use crate::dag::Message;
 use crate::dag::sync::Taken;

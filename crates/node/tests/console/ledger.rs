@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Console, amend, awaited, conveying};
+use super::{Console, alone, amend, awaited, conveying, renewal};
 
 /// Has s40, which the node `console` runs alone with its files in `dir`,
 /// follow the registry s90, whose committee sets a ceiling of one byte
@@ -122,4 +122,50 @@ pub(super) fn hand_ledger_over(console: &mut Console) {
     conveying(console, 2);
     // No one carries it.
     conveying(console, 0);
+}
+
+//= docs/bft.md#when-a-disk-fails
+//# It keeps no other shard and no other member from anything.
+#[test]
+fn a_ledger_whose_files_are_damaged_keeps_no_other_from_anything() {
+    let dir = tempfile::tempdir().unwrap();
+    let charters = [40, 41].map(|shard| {
+        let charter = dir.path().join(format!("charter{shard}"));
+        let member = alone(dir.path(), shard, "127.0.0.1:1");
+        std::fs::write(&charter, format!("shard {shard}\n{member}")).unwrap();
+        charter.to_str().unwrap().to_owned()
+    });
+    let args = ["--id", "1", "--listen", "127.0.0.1:0"];
+    let args = [&args[..], &["--bft", &charters[0], "--bft", &charters[1]]].concat();
+    let mut console = Console::start(&args, dir.path());
+    // Which has it write a block that holds its next key.
+    let _proposal = renewal(&mut console, 40);
+    assert!(console.quit().is_empty(), "nothing more");
+    let ledger = dir.path().join("bft/40");
+    for file in std::fs::read_dir(ledger.join("blocks")).unwrap() {
+        let file = file.unwrap().path();
+        let mut held = std::fs::read(&file).unwrap();
+        held.iter_mut().take(64).for_each(|byte| *byte ^= 0xff);
+        std::fs::write(&file, held).unwrap();
+    }
+
+    let mut console = Console::start(&args, dir.path());
+    let shown = console.ask("committees", 4);
+    assert!(
+        shown.starts_with("s40 epoch 0, without a vote: "),
+        "{shown}"
+    );
+    assert!(shown.contains("\ns41 epoch 0\n"), "{shown}");
+    assert!(ledger.join("damaged").is_dir(), "kept for a look");
+    let proposal = renewal(&mut console, 41);
+    let file = dir.path().join("proposal");
+    std::fs::write(&file, &proposal).unwrap();
+    let endorsement = console.ask(&format!("endorse {}", file.display()), 1);
+    std::fs::write(&file, format!("{proposal}{endorsement}\n")).unwrap();
+    assert_eq!(
+        console.ask(&format!("change {}", file.display()), 1),
+        "ok: s41 goes on in epoch 1",
+        "as ever"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
 }
