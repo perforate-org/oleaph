@@ -139,7 +139,7 @@ impl Shards for Two {
             Call::Grounded(command, _) => self.grounded(id, &command)?,
             Call::Propose(Command::Decide(decide)) => self.decide(id, &decide),
             other @ (Call::Get { .. }
-            | Call::Latest(_)
+            | Call::Latest(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)
@@ -745,7 +745,7 @@ impl Shards for Spaces {
                 at: Version::new(1),
             },
             Call::Get { .. } => Reply::Value(None),
-            Call::Latest(keys) => Reply::Values(Version::ZERO, vec![None; keys.len()]),
+            Call::Latest(keys, _) => Reply::Values(Version::ZERO, vec![None; keys.len()]),
             Call::Propose(Command::Prepare(_)) => {
                 Reply::Applied(Outcome::Prepared(prepared_on(shard)))
             }

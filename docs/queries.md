@@ -33,7 +33,8 @@ curl -X POST 'http://127.0.0.1:8080/default/_sql' \
 ```
 
 Pass values as parameters, never inside the text of the query. A query that is wrong or not
-supported answers `400`. One that cannot compute with the values it found, or that would break a
+supported answers `400`. Where the text stops making sense, the message ends with the place, such as
+`at line 2, column 1`. A query that cannot compute with the values it found, or that would break a
 constraint, answers `422`.
 
 A [signed](apps.md) request may also [change what its signer was granted](#changing-the-graph), in

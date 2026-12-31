@@ -460,7 +460,7 @@ mod tests {
 
     use futures_util::FutureExt as _;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Access, Deadline, Unreadable, Version};
+    use oleaph_storage::{Abort, Access, Deadline, Quota, Unreadable, Version};
     use parking_lot::Mutex;
 
     use super::super::tests::{Stopped, node, peer};
@@ -792,7 +792,7 @@ mod tests {
     #[test]
     fn as_many_as_must_agree_are_asked_at_once_and_waited_for_until_they_answer() {
         let mut canvass = Canvass::new(4, Version::ZERO).unwrap();
-        let read = Call::Latest(vec![b"k".to_vec()]);
+        let read = Call::Latest(vec![b"k".to_vec()], Quota::MOST);
         assert_eq!(canvass.wants(&read), 2);
         assert_eq!(canvass.wants(&Call::Begin), 3);
         let [one, two] = [1, 2].map(node);

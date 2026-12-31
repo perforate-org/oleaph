@@ -21,7 +21,6 @@ use crate::reply::Replies;
 type Done<'d> = Pin<Box<dyn Future<Output = Result<(), Refusal>> + Send + 'd>>;
 
 /// A connection that does the steps of `DO`, all of them in one transaction.
-#[derive(Debug)]
 pub(super) struct Doing<'c, 'a, S> {
     connection: &'c mut Connection<'a, S>,
     replies: &'c mut Replies,
@@ -151,7 +150,8 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
             _ => return Err(unsupported()),
         }
         let values = prepared.read(&[], &Formats::TEXT, None)?;
-        let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
+        let with = (Formats::TEXT, self.connection.load.another());
+        let mut portal = Portal::new(Arc::new(prepared), values, with)?;
         let run = self
             .connection
             .run(&mut portal, Company::Others, self.replies);

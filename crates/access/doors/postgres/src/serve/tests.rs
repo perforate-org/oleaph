@@ -3,6 +3,7 @@
 mod broken;
 mod client;
 mod copying;
+mod crowded;
 mod cursors;
 mod documented;
 mod doing;

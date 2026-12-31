@@ -42,6 +42,11 @@ impl Rows {
         self.kept.extend_from_slice(bytes);
     }
 
+    /// How many bytes it holds.
+    pub(super) const fn held(&self) -> usize {
+        self.kept.len()
+    }
+
     /// The next row; `None` when it did not come yet, or there is none.
     ///
     /// # Errors
@@ -183,4 +188,17 @@ pub(super) fn end(out: &mut Vec<u8>) {
 
 fn wrong(said: &str) -> Refusal {
     Refusal::new(State::Miscopied, said)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rows;
+
+    #[test]
+    fn what_was_not_read_is_held() {
+        let mut rows = Rows::default();
+        rows.push(b"PGC");
+        rows.push(b"OPY");
+        assert_eq!(rows.held(), 6);
+    }
 }

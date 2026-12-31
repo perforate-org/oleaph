@@ -7,6 +7,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::ops::ControlFlow;
 
 use crate::refusal::Refusal;
 
@@ -140,6 +141,31 @@ impl Reply {
 
     /// Appends the reply as `protocol` writes it.
     pub fn encode(&self, protocol: Protocol, out: &mut Vec<u8>) {
+        self.open(protocol, out);
+        match self {
+            Self::Array(items) | Self::Push(items) | Self::Several(items) => {
+                for item in items {
+                    item.encode(protocol, out);
+                }
+            }
+            Self::Map(pairs) => {
+                for (key, value) in pairs {
+                    key.encode(protocol, out);
+                    value.encode(protocol, out);
+                }
+            }
+            Self::Status(_)
+            | Self::Refused(_)
+            | Self::Integer(_)
+            | Self::Bulk(_)
+            | Self::Nil
+            | Self::NilArray => {}
+        }
+    }
+
+    /// Appends all of a reply that holds no others, or what comes before
+    /// those that it holds.
+    fn open(&self, protocol: Protocol, out: &mut Vec<u8>) {
         match self {
             Self::Status(status) => line(out, '+', status),
             Self::Refused(refusal) => line(out, '-', &refusal.to_string()),
@@ -157,35 +183,87 @@ impl Reply {
                 Protocol::Resp2 => out.extend_from_slice(b"*-1\r\n"),
                 Protocol::Resp3 => out.extend_from_slice(b"_\r\n"),
             },
-            Self::Array(items) => {
-                line(out, '*', &items.len().to_string());
-                for item in items {
-                    item.encode(protocol, out);
-                }
-            }
+            Self::Array(items) => line(out, '*', &items.len().to_string()),
             Self::Push(items) => {
-                match protocol {
-                    Protocol::Resp2 => line(out, '*', &items.len().to_string()),
-                    Protocol::Resp3 => line(out, '>', &items.len().to_string()),
-                }
-                for item in items {
-                    item.encode(protocol, out);
-                }
+                let tag = match protocol {
+                    Protocol::Resp2 => '*',
+                    Protocol::Resp3 => '>',
+                };
+                line(out, tag, &items.len().to_string());
             }
-            Self::Several(replies) => {
-                for reply in replies {
-                    reply.encode(protocol, out);
-                }
+            Self::Several(_) => {}
+            Self::Map(pairs) => match protocol {
+                Protocol::Resp2 => line(out, '*', &pairs.len().saturating_mul(2).to_string()),
+                Protocol::Resp3 => line(out, '%', &pairs.len().to_string()),
+            },
+        }
+    }
+
+    /// The replies that it holds, if any.
+    fn into_held(self) -> Option<Box<dyn Iterator<Item = Self> + Send>> {
+        match self {
+            Self::Array(items) | Self::Push(items) | Self::Several(items) => {
+                Some(Box::new(items.into_iter()))
             }
-            Self::Map(pairs) => {
-                match protocol {
-                    Protocol::Resp2 => line(out, '*', &pairs.len().saturating_mul(2).to_string()),
-                    Protocol::Resp3 => line(out, '%', &pairs.len().to_string()),
-                }
-                for (key, value) in pairs {
-                    key.encode(protocol, out);
-                    value.encode(protocol, out);
-                }
+            Self::Map(pairs) => Some(Box::new(pairs.into_iter().flat_map(<[Self; 2]>::from))),
+            Self::Status(_)
+            | Self::Refused(_)
+            | Self::Integer(_)
+            | Self::Bulk(_)
+            | Self::Nil
+            | Self::NilArray => None,
+        }
+    }
+
+    /// About how many bytes it holds.
+    pub(crate) fn weight(&self) -> usize {
+        let held: usize = match self {
+            Self::Bulk(bytes) => bytes.len(),
+            Self::Array(items) | Self::Push(items) | Self::Several(items) => items
+                .iter()
+                .fold(0, |weight, item| weight.saturating_add(item.weight())),
+            Self::Map(pairs) => pairs.iter().fold(0, |weight, (key, value)| {
+                let pair = key.weight().saturating_add(value.weight());
+                weight.saturating_add(pair)
+            }),
+            Self::Status(_) | Self::Refused(_) | Self::Integer(_) | Self::Nil | Self::NilArray => 0,
+        };
+        held.saturating_add(size_of::<Self>())
+    }
+}
+
+/// A reply that is written a piece at a time, so that a long one is not held
+/// twice.
+pub(crate) struct Writing {
+    protocol: Protocol,
+    /// What is left of each reply that holds others, the innermost last.
+    left: Vec<Box<dyn Iterator<Item = Reply> + Send>>,
+}
+
+impl Writing {
+    /// `reply`, none of which is written.
+    pub(crate) fn new(reply: Reply, protocol: Protocol) -> Self {
+        Self {
+            protocol,
+            left: vec![Box::new(std::iter::once(reply))],
+        }
+    }
+
+    /// Appends more of it to `out`, until that holds `enough`, or all of the
+    /// reply is written and it breaks off.
+    pub(crate) fn write(&mut self, enough: usize, out: &mut Vec<u8>) -> ControlFlow<()> {
+        loop {
+            let Some(innermost) = self.left.last_mut() else {
+                return ControlFlow::Break(());
+            };
+            let Some(next) = innermost.next() else {
+                let _written = self.left.pop();
+                continue;
+            };
+            next.open(self.protocol, out);
+            self.left.extend(next.into_held());
+            if out.len() >= enough {
+                return ControlFlow::Continue(());
             }
         }
     }
@@ -209,7 +287,7 @@ fn line(out: &mut Vec<u8>, tag: char, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Protocol, Reply};
+    use super::{Protocol, Reply, Writing};
     use crate::refusal::Refusal;
 
     fn encoded(reply: &Reply, protocol: Protocol) -> String {
@@ -234,6 +312,25 @@ mod tests {
 
     proptest::proptest! {
         #[test]
+        fn a_reply_is_the_same_in_pieces(reply in scripted(), enough in 1..40_usize) {
+            let mut whole = Vec::new();
+            reply.encode(Protocol::Resp3, &mut whole);
+            let mut writing = Writing::new(reply, Protocol::Resp3);
+            let (mut told, mut piece) = (Vec::new(), Vec::new());
+            // Each piece but the last holds enough.
+            for _ in 0..=whole.len() {
+                let written = writing.write(enough, &mut piece);
+                let is_enough = piece.len() >= enough;
+                proptest::prop_assert_eq!(is_enough, written.is_continue());
+                told.append(&mut piece);
+                if written.is_break() {
+                    break;
+                }
+            }
+            proptest::prop_assert_eq!(told, whole);
+        }
+
+        #[test]
         fn a_scripts_reply_reads_back(reply in scripted()) {
             let mut out = Vec::new();
             reply.encode(Protocol::Resp3, &mut out);
@@ -241,6 +338,18 @@ mod tests {
             out.push(b'x');
             proptest::prop_assert_eq!(Reply::decode(&out), None, "bytes left over");
         }
+    }
+
+    #[test]
+    fn no_more_is_written_than_enough_and_the_rest_of_one() {
+        let reply = Reply::Array(vec![Reply::Integer(1), Reply::Integer(2)]);
+        let mut writing = Writing::new(reply, Protocol::Resp2);
+        let mut out = Vec::new();
+        for told in ["*2\r\n", "*2\r\n:1\r\n", "*2\r\n:1\r\n:2\r\n"] {
+            assert!(writing.write(told.len(), &mut out).is_continue());
+            assert_eq!(out, told.as_bytes());
+        }
+        assert!(writing.write(1, &mut out).is_break());
     }
 
     #[test]

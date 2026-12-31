@@ -200,7 +200,7 @@ impl Town {
             }
             other @ (Call::Begin
             | Call::Get { .. }
-            | Call::Latest(_)
+            | Call::Latest(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)

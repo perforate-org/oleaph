@@ -44,7 +44,7 @@ use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::Purpose;
 use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
+use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Quota, Span, Version, Window};
 
 use self::furnishing::furnish;
 use crate::remote::{Call, Parting, Reply};
@@ -273,7 +273,7 @@ impl Home {
             let begun = |at, _none| Reply::Begun { shard: own, at };
             return self.newest(&[], ask, begun).await;
         }
-        if let Call::Latest(keys) = call {
+        if let Call::Latest(keys, _) = call {
             return self.newest(&keys, ask, Reply::Values).await;
         }
         let Some(asked) = self.ask(call) else {
@@ -304,7 +304,7 @@ impl Home {
         let once: BTreeSet<&Vec<u8>> = keys.iter().collect();
         let owned = once.iter().map(|key| self.tenant.key(key));
         let asked = owned.chain([self.tenant.record()]).collect();
-        let reply = ask(Call::Latest(asked)).await?;
+        let reply = ask(Call::Latest(asked, Quota::MOST)).await?;
         let Reply::Values(at, mut values) = reply else {
             // The shard shows a guest of its members nothing of a space
             // it does not hold, no more than of one that is not the guest's.
@@ -394,7 +394,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         // `Home::call` places the others.
         Call::LatestRange(_)
         | Call::Begin
-        | Call::Latest(_)
+        | Call::Latest(..)
         | Call::Scan { .. }
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)

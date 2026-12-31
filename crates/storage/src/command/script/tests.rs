@@ -199,8 +199,9 @@ fn bounds_that_end_before_they_begin_do_not_decode() {
         .add_within("k", 1, Bounds::new(-1, 1).unwrap())
         .encode(&mut encoded)
         .unwrap();
-    // The least, then the most, end the add before the watch byte.
-    let most = encoded.len() - 1 - 8;
+    // The least, then the most, end the add before the watch byte and the
+    // quota.
+    let most = encoded.len() - 1 - 8 - 8;
     let least = most - 8;
     encoded[least..most].copy_from_slice(&5_i64.to_le_bytes());
     assert_eq!(
@@ -342,6 +343,7 @@ fn a_script_has_a_fixed_encoding() {
             &[7, 1, 0, 0, 0, b'l'],
             &[8, 1, 0, 0, 0, b'r'],
             &[0],
+            &(1_u64 << 30).to_le_bytes(),
         ]
         .concat(),
         "layout"
@@ -357,6 +359,7 @@ fn a_script_has_a_fixed_encoding() {
             &[1, 0, 0, 0, 1, 1, 0, 0, 0, b'g', 1][..],
             &7_u64.to_le_bytes(),
             &[2, 0, 0, 0, 1, 0, 0, 0, b'g', 1, 0, 0, 0, b'w'],
+            &(1_u64 << 30).to_le_bytes(),
         ]
         .concat(),
         "watch layout"
@@ -375,7 +378,7 @@ fn a_script_has_a_fixed_encoding() {
         Err(DecodeError::Tag(2)),
         "watch tag"
     );
-    for (at, tag) in [(4, 0), (4, 16), (16, 0), (16, 4), (17, 2), (18, 3)] {
+    for (at, tag) in [(4, 0), (4, 17), (16, 0), (16, 4), (17, 2), (18, 3)] {
         let mut bad = out.clone();
         if let Some(byte) = bad.get_mut(at) {
             *byte = tag;
@@ -408,6 +411,11 @@ fn renew() -> impl Strategy<Value = Renew> {
 }
 
 fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![3 => told(), 1 => told().prop_map(Op::whether)]
+}
+
+/// An operation that tells the value it finds, if it finds one.
+fn told() -> impl Strategy<Value = Op> {
     let key = || proptest::collection::vec(any::<u8>(), 0..6);
     let when = prop_oneof![Just(When::Always), Just(When::Absent), Just(When::Present)];
     prop_oneof![
