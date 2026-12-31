@@ -164,6 +164,15 @@ impl Preset {
         self
     }
 
+    /// It, where the column's own sequence counts by `now`, and comes with the catalog of `mark`.
+    pub(crate) const fn stepping(mut self, now: Steps, mark: Mark) -> Self {
+        if let Self::Number { steps, since, .. } = &mut self {
+            *steps = now;
+            *since = mark;
+        }
+        self
+    }
+
     /// It, where the column's own sequence is called `now`.
     pub(in crate::catalog::table) fn recalled(mut self, now: &Name) -> Self {
         if let Self::Number { called, .. } = &mut self {
