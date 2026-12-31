@@ -18,7 +18,8 @@ use oleaph_graph::{
     GraphRead, Neighbors, Tract, Vgp,
 };
 use oleaph_shard::{
-    Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId, Split,
+    Admission, Applied, Cutting, Manifest, Missing, Reading, Shard, ShardId, ShardState, SpaceId,
+    Split,
 };
 use oleaph_storage::group::beside;
 use oleaph_storage::{
@@ -287,11 +288,8 @@ fn a_span_and_its_partitions_change_hands() {
     };
     assert_eq!((by, deadline), (TxnId::new(1), EXPIRES));
     let batch = WriteBatch::new().put(key(3, b"later"), "x");
-    assert_eq!(
-        giver.state.admits(&batch),
-        oleaph_shard::Admission::Locked,
-        "nor on the fast path"
-    );
+    // Nor on the fast path.
+    assert_eq!(giver.state.admits(&batch), Admission::Locked);
     let grown = giver.apply(Command::Graph(Change::AddNode {
         vgp: Vgp::new(3),
         labels: Vec::new(),
@@ -315,9 +313,8 @@ fn a_span_and_its_partitions_change_hands() {
     let took = prepared(&taker.prepare(1, Way::Take, contents));
     let gave = prepared(&giver.prepare(1, Way::Give, contents));
     assert_eq!(giver.values().len(), 3_001, "read until it is given");
-    let Outcome::Decided(at) =
-        giver.decide(1, Decision::Commit(Moments::since(gave.max(took).next())))
-    else {
+    let moments = Moments::past(gave.max(took));
+    let Outcome::Decided(at) = giver.decide(1, Decision::Commit(moments)) else {
         panic!("the giver commits");
     };
     assert!(!giver.holds() && !taker.holds(), "between the two");

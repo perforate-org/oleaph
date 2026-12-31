@@ -4,8 +4,8 @@ use futures_util::FutureExt as _;
 use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Deadline, Decide, Decision, Digest, End, KvOp, Lifetime,
-    Moments, Outcome, Primary, Span, Stamp, TxnId, Version, WriteBatch,
+    Abort, AppName, Barred, Command, Deadline, Decide, Decision, Digest, End, Ends, KvOp, Moments,
+    Outcome, Primary, Span, Stamp, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -232,7 +232,7 @@ fn reads_see_the_shard_and_then_the_writes() {
     let put = KvOp::Put {
         key: b"a".to_vec(),
         value: b"1".to_vec(),
-        lifetime: Lifetime::Lasting,
+        ends: Ends::Never,
     };
     let delete = KvOp::Delete { key: b"z".to_vec() };
     let expected = [(ShardId::FIRST, vec![put]), (ShardId::new(2), vec![delete])];

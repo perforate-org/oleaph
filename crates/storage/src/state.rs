@@ -662,7 +662,10 @@ impl<M: Keys> KvStateOn<M> {
         }
         let author = committed.part().writer();
         let left = author.map(|by| (by.app().clone(), by.leaves().clone()));
+        // The same moment on every shard of the transaction, however late
+        // this one hears that it committed.
         let writes = committed.into_transaction().into_writes();
+        let writes = writes.counted_from(at.moment());
         let _written: Outcome = self.write(version, writes, noted)?;
         if let Some((app, left)) = left {
             let published = self.procedures.leave(left, (version, self.clock.now()));
@@ -892,11 +895,10 @@ impl<M: Keys> KvStateOn<M> {
         M: Medium,
     {
         match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => Ok(Some((key, Some(Stored::new(&value, lifetime).encode())))),
+            KvOp::Put { key, value, ends } => {
+                let lifetime = ends.counted_from(self.clock.now());
+                Ok(Some((key, Some(Stored::new(&value, lifetime).encode()))))
+            }
             KvOp::Delete { key } => {
                 let history = self.keys.versions(&key, Depth::last(self.version))?;
                 let holds = history.is_some_and(|history| history.value().is_some());

@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::ops::Bound::Unbounded;
+use std::time::Duration;
 
 use super::{KvState, Noted, Sure, reading, roundtrip, transaction};
 use crate::across::{Deadline, Moments, Primary, TxnId};
@@ -10,7 +11,7 @@ use crate::command::Command;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Decide, Decision, Part, Prepare};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
-use crate::lifetime::Lifetime;
+use crate::lifetime::{Ends, Lifetime};
 use crate::outcome::{Abort, Answer, Outcome};
 use crate::span::{SpaceId, Span};
 use crate::state::{Cut, Expired, Export};
@@ -423,4 +424,44 @@ fn a_part_told_that_its_transaction_committed_commits_though_a_value_expired_sin
     );
     let outcome = at(&mut state, 3, 30, Command::Decide(decide));
     assert!(matches!(outcome, Outcome::Decided(_)), "{outcome:?}");
+}
+
+/// A batch that writes `w`, for 20 milliseconds.
+fn briefly() -> WriteBatch {
+    let ends = Ends::After(Duration::from_millis(20));
+    WriteBatch::new().put_for("w", "1", ends)
+}
+
+/// How long the value `state` holds at `w` lives.
+fn lives(state: &KvState) -> Option<Lifetime> {
+    state.stored(b"w").sure().map(|(_, lifetime)| lifetime)
+}
+
+#[test]
+fn a_value_lives_so_long_after_the_moment_the_shard_writes_it_at() {
+    let mut state = living();
+    let _written = at(&mut state, 2, 15, Command::Kv(briefly()));
+    assert_eq!(lives(&state), Some(until(35)), "a batch");
+    let transaction = Transaction::new(Version::new(2), ReadSet::default(), briefly());
+    let _written = at(&mut state, 3, 19, Command::Txn(transaction));
+    assert_eq!(lives(&state), Some(until(39)), "a transaction");
+}
+
+/// A shard that hears late that a transaction committed gives its values the
+/// end that the others gave theirs.
+#[test]
+fn a_transaction_s_values_end_so_long_after_it_committed_on_every_shard() {
+    let transaction = Transaction::new(Version::new(1), ReadSet::default(), briefly());
+    let part = Part::new(SpaceId::DEFAULT, transaction);
+    let primary = Primary::new(SpaceId::DEFAULT, "w");
+    let deadline = Deadline::from_millis(1000);
+    let id = TxnId::new(7);
+    let prepare = Prepare::alone(id, primary.clone(), deadline, part).unwrap();
+    let committed = Decision::Committed(Deadline::from_millis(15));
+    let mut state = living();
+    let _prepared = at(&mut state, 2, 12, Command::Prepare(prepare));
+    let decide = Decide::new(id, primary, deadline, committed);
+    let told = at(&mut state, 3, 25, Command::Decide(decide));
+    assert!(matches!(told, Outcome::Decided(_)), "{told:?}");
+    assert_eq!(lives(&state), Some(until(35)));
 }

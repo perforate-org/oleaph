@@ -505,6 +505,16 @@ fn editions() -> impl Strategy<Value = Reply> {
     })
 }
 
+fn prepared() -> impl Strategy<Value = Reply> {
+    any::<[u64; 3]>().prop_map(|[at, first, end]| {
+        let moments = Moments::since(Deadline::from_millis(first));
+        Reply::Applied(Outcome::Prepared {
+            version: Version::new(at),
+            moments: moments.until(Deadline::from_millis(end)),
+        })
+    })
+}
+
 fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
@@ -550,12 +560,7 @@ fn reply() -> impl Strategy<Value = Reply> {
                     .collect()
             )
         ),
-        (any::<u64>(), any::<u64>()).prop_map(|(at, moment)| {
-            Reply::Applied(Outcome::Prepared {
-                version: Version::new(at),
-                moments: Moments::past(Deadline::from_millis(moment)),
-            })
-        }),
+        prepared(),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),
         Just(Reply::Misrouted(left())),

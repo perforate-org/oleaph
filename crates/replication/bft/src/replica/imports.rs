@@ -689,11 +689,7 @@ fn part(shard: &Shard, span: &Span, at: Version, batch: &WriteBatch) -> Result<P
     draft.note_range(start, end);
     for op in batch.ops() {
         match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => draft.put_for(key.clone(), value.clone(), *lifetime),
+            KvOp::Put { key, value, ends } => draft.put_for(key.clone(), value.clone(), *ends),
             KvOp::Delete { key } => draft.delete(key.clone()),
             // A seal writes nothing else.
             _ => return Err(Unimported::Unfit),

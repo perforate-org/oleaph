@@ -30,13 +30,8 @@ fn a_pick_draws_the_same_members_from_a_state_as_from_a_map() {
     let Ok(ran) = adds.run(Deadline::ZERO, &mut map);
     let (batch, _) = ran.unwrap();
     for op in batch.into_ops() {
-        if let KvOp::Put {
-            key,
-            value,
-            lifetime,
-        } = op
-        {
-            let _old = map.insert(key, (value, lifetime));
+        if let KvOp::Put { key, value, ends } = op {
+            let _old = map.insert(key, (value, ends.counted_from(Deadline::ZERO)));
         }
     }
     for seed in 0..8_u64 {
@@ -99,12 +94,8 @@ fn a_list_pushes_and_pops_on_a_state_as_on_a_map() {
         let (batch, expected) = ran.unwrap();
         for op in batch.into_ops() {
             match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => {
-                    let _old = map.insert(key, (value, lifetime));
+                KvOp::Put { key, value, ends } => {
+                    let _old = map.insert(key, (value, ends.counted_from(Deadline::ZERO)));
                 }
                 KvOp::Delete { key } => {
                     let _old = map.remove(&key);

@@ -55,8 +55,8 @@ use oleaph_meta::{Assurance, Mix};
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
-    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
-    Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Moments, Outcome, Outline,
+    Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, Ends, KeyValue,
+    KvOp, Leaving, Limit, Lock, LogEntry, Metered, Missing, Moments, Outcome, Outline,
     Part as Piece, PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version,
     Whole, Window, WriteBatch, run_apart,
 };
@@ -663,10 +663,10 @@ impl<S: Shards> Across<'_, S> {
         key: &[u8],
         value: impl Into<Vec<u8>>,
     ) -> Result<(), Error> {
-        self.put_in_for(space, key, value, Lifetime::Lasting).await
+        self.put_in_for(space, key, value, Ends::Never).await
     }
 
-    /// Sets `key` of `space` to `value`, living for `lifetime`, when
+    /// Sets `key` of `space` to `value`, which ends as `ends` says, when
     /// the transaction commits.
     ///
     /// # Errors
@@ -677,12 +677,9 @@ impl<S: Shards> Across<'_, S> {
         space: SpaceId,
         key: &[u8],
         value: impl Into<Vec<u8>>,
-        lifetime: Lifetime,
+        ends: impl Into<Ends>,
     ) -> Result<(), Error> {
-        self.part(space, key)
-            .await?
-            .draft
-            .put_for(key, value, lifetime);
+        self.part(space, key).await?.draft.put_for(key, value, ends);
         Ok(())
     }
 
@@ -1000,14 +997,8 @@ impl<S: Shards> Across<'_, S> {
     /// As [`Across::get_in`].
     pub async fn write_in(&mut self, space: SpaceId, writes: &WriteBatch) -> Result<(), Error> {
         for op in writes.ops() {
-            if let KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } = op
-            {
-                self.put_in_for(space, key, value.clone(), *lifetime)
-                    .await?;
+            if let KvOp::Put { key, value, ends } = op {
+                self.put_in_for(space, key, value.clone(), *ends).await?;
             } else {
                 self.delete_in(space, op.key()).await?;
             }

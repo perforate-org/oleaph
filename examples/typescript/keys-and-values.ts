@@ -9,6 +9,7 @@ type Player = { name: string; level: number };
 // tuple: scores lie by their season, and in it by their points.
 const players = defineMap("players", t.text, t.json<Player>());
 const coins = defineMap("coins", t.text, t.i64);
+const claims = defineMap("claims", t.text, t.bool);
 const scores = defineMap("scores", t.tuple(t.u32, t.u32, t.text), t.bool);
 
 const cluster = await join();
@@ -32,6 +33,19 @@ try {
   if (!(error instanceof OleaphError)) throw error;
   console.log(`not enough coins: ${error.code}`);
 }
+
+// A bonus once a day: the claim is gone after a day, and there is room for the next.
+const claimBonus = async () => {
+  try {
+    await db.insert(claims, "alice", true, { expiresIn: 24 * 60 * 60_000 });
+    console.log("here is the bonus of the day");
+  } catch (error) {
+    if (!(error instanceof OleaphError)) throw error;
+    console.log(`no more bonus today: ${error.code}`);
+  }
+};
+await claimBonus();
+await claimBonus();
 
 // Several writes, all or none.
 await db.write(

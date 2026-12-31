@@ -1791,12 +1791,8 @@ async fn stage<S: Shards>(
 ) -> Result<(), Error> {
     for op in batch.ops() {
         match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => {
-                txn.put_in_for(space, key, value.clone(), *lifetime).await?;
+            KvOp::Put { key, value, ends } => {
+                txn.put_in_for(space, key, value.clone(), *ends).await?;
             }
             KvOp::Delete { .. } | _ => txn.delete(op.key()).await?,
         }

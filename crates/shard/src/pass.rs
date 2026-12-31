@@ -74,6 +74,13 @@ impl ReapPass {
         }
     }
 
+    /// Whether something of a shard still at `version` has expired at `now`, by
+    /// what it saw: no command came since to tell the shard what time it is.
+    #[must_use]
+    pub fn is_due(&self, version: Version, now: Deadline) -> bool {
+        matches!(&self.0, Course::Whole(at, Some(until)) if *at == version && *until <= now)
+    }
+
     /// Looks at the next keys of `shard` in `kv`, for those that expired at
     /// `now`. Those the shard does not hold are swept, not reaped.
     ///
@@ -208,12 +215,18 @@ mod tests {
             ReapPass(Course::Whole(version, Some(Deadline::from_millis(90))))
         );
         let rests = |at, now| pass.rests(at, Deadline::from_millis(now));
+        let is_due = |at, now| pass.is_due(at, Deadline::from_millis(now));
+        let later = Version::new(version.get().strict_add(1));
+        assert!(!is_due(version, 89), "none expired");
+        assert!(is_due(version, 90), "one did");
+        assert!(!is_due(later, 90), "a write told the shard the time");
+        assert!(
+            !ReapPass::default().is_due(version, Deadline::MAX),
+            "not seen yet"
+        );
         assert!(rests(version, 89));
         assert!(!rests(version, 90), "one expired");
-        assert!(
-            !rests(Version::new(version.get().strict_add(1)), 1),
-            "one was written"
-        );
+        assert!(!rests(later, 1), "one was written");
         assert_eq!(half.look(pass.clone(), 89).pass, pass, "it stays so");
         // Then it begins again.
         assert_eq!(half.look(pass, 90).keys.len(), LOOKED.get());

@@ -2,8 +2,9 @@
 
 import asyncio
 from dataclasses import dataclass, replace
+from datetime import timedelta
 
-from oleaph import Batch, Map, Transaction, errors, t
+from oleaph import Batch, Map, Space, Transaction, errors, t
 
 from cluster import join
 
@@ -20,6 +21,7 @@ class Player:
 # tuple: scores lie by their season, and in it by their points.
 players = Map("players", t.text, t.json(Player))
 coins = Map("coins", t.text, t.i64)
+claims = Map("claims", t.text, t.bool)
 scores = Map("scores", t.tuple(t.u32, t.u32, t.text), t.bool)
 
 
@@ -38,6 +40,15 @@ async def pay(tx: Transaction) -> None:
         raise ValueError("not enough coins")
     tx.put(coins, "alice", (alice or 0) - PRICE)
     tx.put(coins, "bob", (bob or 0) + PRICE)
+
+
+async def claim_bonus(db: Space) -> None:
+    """Gives Alice the bonus of the day, unless it was claimed."""
+    try:
+        await db.insert(claims, "alice", True, expires_in=timedelta(days=1))
+        print("here is the bonus of the day")
+    except errors.AlreadyExistsError as error:
+        print(f"no more bonus today: {error.code}")
 
 
 async def main() -> None:
@@ -62,6 +73,11 @@ async def main() -> None:
             await db.add(coins, "alice", -500, min=0)
         except errors.OleaphError as error:
             print(f"not enough coins: {error.code}")
+
+        # A bonus once a day: the claim is gone after a day, and there is room
+        # for the next.
+        await claim_bonus(db)
+        await claim_bonus(db)
 
         # Several writes, all or none.
         await db.write(

@@ -270,7 +270,7 @@ impl<S: Shards + Send + 'static> Area<S> {
         let read = view.into_read()?;
         state.note(read, now);
         let (answer, batch) = ran?;
-        self.keep(state, &batch)?;
+        self.keep(state, &batch, now)?;
         Ok(answer)
     }
 
@@ -294,9 +294,13 @@ impl<S: Shards + Send + 'static> Area<S> {
         })
     }
 
-    /// Sends the writes of a command to the shard, or adds them to the turn.
-    fn keep(&self, state: &mut State, batch: &WriteBatch) -> Result<(), Error> {
-        let writes = batch.ops().iter().map(|write| self.placed.write(write));
+    /// Sends the writes of a command run `now` to the shard, or adds them to
+    /// the turn.
+    fn keep(&self, state: &mut State, batch: &WriteBatch, now: Deadline) -> Result<(), Error> {
+        let writes = batch
+            .ops()
+            .iter()
+            .map(|write| self.placed.write(write, now));
         let writes = writes.collect::<Result<BTreeMap<_, _>, _>>()?;
         if writes.is_empty() {
             return Ok(());
