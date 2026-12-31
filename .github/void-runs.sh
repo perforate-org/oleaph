@@ -137,16 +137,29 @@ if [ -z "$pulls" ]; then
   exit
 fi
 refs=("+refs/heads/$BASE:refs/void/base" "+refs/heads/gh-readonly-queue/$BASE/*:refs/void/queue/*")
+# A fetch fails for one ref that is not there, and GitHub can take hours to show
+# that of a new pull request: the others do not wait for it.
+shown="$(git ls-remote origin 'refs/pull/*/head' | cut -f2)"
 while read -r number _; do
-  refs+=("+refs/pull/$number/head:refs/void/pull/$number")
+  if grep -qxF "refs/pull/$number/head" <<< "$shown"; then
+    refs+=("+refs/pull/$number/head:refs/void/pull/$number")
+  fi
 done <<< "$pulls"
-git fetch --quiet --prune --no-tags origin "${refs[@]}"
+# GitHub turns a fetch away now and then.
+for pause in 5 20 0; do
+  if git fetch --quiet --prune --no-tags origin "${refs[@]}"; then
+    break
+  elif ((pause == 0)); then
+    exit 1
+  fi
+  sleep "$pause"
+done
 live="$(runs queued pending in_progress)"
 cancelled="$(runs cancelled)"
 
 while read -r number head; do
-  # Pushed to since: the run on that push looks at it.
-  if [ "$(git rev-parse "refs/void/pull/$number")" != "$head" ]; then
+  # Pushed to since, or not shown yet: a later run looks at it.
+  if [ "$(git rev-parse --quiet --verify "refs/void/pull/$number")" != "$head" ]; then
     continue
   fi
   running="$(on_head "$head" "$live")"
