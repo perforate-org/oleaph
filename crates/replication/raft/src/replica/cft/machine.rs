@@ -13,10 +13,12 @@ use std::collections::BTreeMap;
 use std::io;
 use std::mem;
 use std::ops::Bound;
+use std::path::Path;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
+    Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Sprout, Stage,
+    Term,
 };
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Swap;
@@ -24,11 +26,12 @@ use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
 };
+use oleaph_wal::disk;
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
-use crate::keys::{empty, keys_at, paged_at, restrata, sow_pages};
-use crate::layout::Home;
+use crate::keys::{empty, keys_at, paged_at, restrata};
+use crate::layout::{Home, Layout, Origin, Planted, Sown};
 use crate::snapshot::codec::Meta;
 use crate::snapshot::codec::cut;
 use crate::snapshot::staging::Staging;
@@ -43,7 +46,7 @@ pub use self::herald::Herald;
 pub(crate) use self::herald::Heralds;
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
-pub(crate) use self::nursery::{Ground, Nursery};
+use self::nursery::{InPages, Start};
 use super::order::Logged;
 use super::pledge::Pledge;
 
@@ -164,6 +167,9 @@ impl Meta for Held {
     }
 }
 
+/// Where splits keep the first states of the shards they make.
+pub(crate) type Nursery = nursery::Nursery<ShardMachine>;
+
 /// One replica's state of one shard. Clones share it: the replica reads
 /// it while its node applies to it. Reads share the lock, so a long one,
 /// a range, holds up no other read.
@@ -188,6 +194,21 @@ struct Inner {
     /// The term of the entries from the next one it applies on, if it has
     /// been told since the last.
     entering: Option<Term>,
+    /// Where its pages are, if it has any.
+    lies: Lies,
+    /// Held while its pages are checkpointed, or their directory moves: a
+    /// checkpoint writes its files outside the state's lock, one at a time.
+    checkpointing: Arc<Mutex<()>>,
+}
+
+/// Where the directory of a replica's pages is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lies {
+    /// In the replica's home.
+    AtHome,
+    /// Not there yet: a split made them, and no checkpoint holds them, or the
+    /// store did not plant the one that does.
+    Away(Sown),
 }
 
 /// What a copy of a shard's state is of: see [`ShardMachine::picture`].
@@ -223,9 +244,19 @@ struct Stored {
     at: Index,
     /// What that says.
     imprint: Imprint,
+    home: Home,
 }
 
 impl Stored {
+    /// Takes the seed of `shard`, now written, as the image it opened on,
+    /// unless it stored one of its own meanwhile.
+    fn seed(&self, shard: ShardId) -> Result<()> {
+        if self.home.is_unseeded() {
+            let _planted = self.home.plant(shard)?;
+        }
+        Ok(())
+    }
+
     /// Stores `drafted`, the image that holds the log up to `at` and says
     /// `imprint`, in place of the one it stores, unless that one is newer:
     /// an image taken outside the state's lock may come after a leader's.
@@ -238,6 +269,7 @@ impl Stored {
             return Ok(Imaged::Overtaken);
         }
         let pieces = self.dir.put(drafted)?;
+        self.home.seeded().map_err(Error::into_io)?;
         (self.at, self.imprint) = (at, imprint);
         Ok(Imaged::At(at, pieces))
     }
@@ -246,6 +278,7 @@ impl Stored {
     /// up to `at` and says `imprint` takes its place.
     fn remove(&mut self, at: Index, imprint: Imprint) -> Result<()> {
         self.dir.remove()?;
+        self.home.seeded()?;
         if self.at <= at {
             (self.at, self.imprint) = (at, imprint);
         }
@@ -256,6 +289,74 @@ impl Stored {
 impl AsMut<ShardStateOn<AnyMedium>> for Inner {
     fn as_mut(&mut self) -> &mut ShardStateOn<AnyMedium> {
         &mut self.state
+    }
+}
+
+/// Where a replica's state opens: its home, the nursery where its splits
+/// keep the first states of the shards they make, and the heralds that
+/// pass on what its apps publish.
+#[derive(Debug, Clone)]
+pub(crate) struct Ground {
+    home: Home,
+    nursery: Nursery,
+    heralds: Heralds,
+}
+
+impl Ground {
+    /// The ground of a replica at `home`, whose splits keep their new
+    /// shards' first states in `nursery`, and whose apps publish through
+    /// `heralds`.
+    pub(crate) const fn new(home: Home, nursery: Nursery, heralds: Heralds) -> Self {
+        Self {
+            home,
+            nursery,
+            heralds,
+        }
+    }
+
+    /// Where the replica lives.
+    pub(crate) const fn home(&self) -> &Home {
+        &self.home
+    }
+
+    /// What the replica of `shard` does at once when it first opens on its
+    /// seed (see [`Nursery::sprout`]).
+    pub(crate) fn sprout(&self, shard: ShardId) -> Sprout {
+        self.nursery.sprout(shard)
+    }
+
+    /// Its home, nursery and heralds.
+    fn into_parts(self) -> (Home, Nursery, Heralds) {
+        (self.home, self.nursery, self.heralds)
+    }
+}
+
+impl InPages for ShardMachine {
+    fn sow(&self) -> io::Result<()> {
+        let elsewhere = || {
+            let inner = self.0.read();
+            inner.lies == Lies::AtHome || inner.home.holds_state()
+        };
+        if elsewhere() {
+            return Ok(());
+        }
+        self.checkpoint()
+            .map(drop)
+            .or_else(|error| if elsewhere() { Ok(()) } else { Err(error) })
+    }
+
+    fn plant(&self) -> Result<Planted> {
+        let checkpointing = Arc::clone(&self.0.read().checkpointing);
+        let _held = checkpointing.lock();
+        if self.0.read().lies != Lies::Away(Sown::Seed) {
+            return Ok(Planted::Held);
+        }
+        self.move_home(Sown::Seed)?;
+        Ok(Planted::Moved)
+    }
+
+    fn is_at_home(&self) -> bool {
+        self.0.read().lies == Lies::AtHome
     }
 }
 
@@ -271,38 +372,65 @@ impl ShardMachine {
         let (home, nursery, heralds) = ground.into_parts();
         home.settle_pages()?;
         let snapshots = SnapshotDir::open(&home.snapshot())?;
-        if home.pages().is_dir() {
-            // The one in memory does not keep its keys in pages.
-            nursery.forget(shard);
-        }
         // The journal starts after the first state for good, so a machine
-        // opens on the one in memory only once its seed is this home's
-        // snapshot: mail may open it before the seed is written.
-        let nursed = home.holds_snapshot().then(|| nursery.take(shard)).flatten();
-        let (held, state) = match nursed {
-            Some(start) => start,
-            None => stored(&home, &snapshots, shard)?,
+        // opens on the one kept for it only once its seed is this home's
+        // state, or the home says that it is to be: mail may open it
+        // before.
+        let (held, state) = match nursery.take_for(shard, &home) {
+            Some(Start::InPages(machine)) => {
+                machine.0.write().announcing = Announcing::through(heralds);
+                return Ok(machine);
+            }
+            Some(Start::InMemory(first)) => *first,
+            None if home.lacks_state() => return Err(Error::NoReplica { shard }),
+            None => {
+                home.seeded()?;
+                stored(&home, &snapshots, shard)?
+            }
         };
+        let machine = Self::new((held, state), home, nursery, Lies::AtHome);
+        machine.0.write().announcing = Announcing::through(heralds);
+        Ok(machine)
+    }
+
+    /// The machine whose state is `state` and lies where `lies` says, of a
+    /// replica at `home`.
+    fn new(
+        (held, state): (Held, ShardStateOn<AnyMedium>),
+        home: Home,
+        nursery: Nursery,
+        lies: Lies,
+    ) -> Self {
         let snapshots = Arc::new(Mutex::new(Stored {
-            dir: snapshots,
+            dir: SnapshotDir::at(home.snapshot()),
             at: held.applied,
             imprint: Imprint::of(&state),
+            home: home.clone(),
         }));
-        Ok(Self(Arc::new(RwLock::new(Inner {
+        Self(Arc::new(RwLock::new(Inner {
             state,
             held,
             home,
             nursery,
             snapshots,
             feeds: Feeds::default(),
-            announcing: Announcing::through(heralds),
+            announcing: Announcing::through(Heralds::default()),
             entering: None,
-        }))))
+            lies,
+            checkpointing: Arc::default(),
+        })))
     }
 
     /// Where its splits keep the first states of the shards they make.
     pub(crate) fn nursery(&self) -> Nursery {
         self.0.read().nursery.clone()
+    }
+
+    /// Its shard, and where that shard's splits keep the first states of the
+    /// shards they make.
+    fn splits(&self) -> (ShardId, Nursery) {
+        let inner = self.0.read();
+        (inner.state.shard().id(), inner.nursery.clone())
     }
 
     /// Runs `read` against the state as this replica has applied it.
@@ -400,6 +528,91 @@ impl ShardMachine {
         Ok(ShardStateOn::shed_graph(|| self.0.write(), (swap, room))?)
     }
 
+    /// Moves its pages from where they are `still` into its home. The caller
+    /// holds `checkpointing`.
+    fn move_home(&self, still: Sown) -> Result<()> {
+        let (shard, layout) = self.place();
+        layout.plant_pages(shard, still, |from, to| self.rename(from, to, Lies::AtHome))
+    }
+
+    /// Moves its pages once a checkpoint of them is whole: into its home if
+    /// its replica opened, or else to where the store plants them from. The
+    /// caller holds `checkpointing`.
+    fn settle(&self) -> Result<()> {
+        let (lies, opened) = {
+            let inner = self.0.read();
+            (inner.lies, inner.home.is_unseeded())
+        };
+        match lies {
+            Lies::Away(still) if opened => self.move_home(still),
+            Lies::Away(Sown::Scratch) => {
+                let (shard, layout) = self.place();
+                layout.sow_pages(shard, |from, to| {
+                    self.rename(from, to, Lies::Away(Sown::Seed))
+                })
+            }
+            Lies::Away(Sown::Seed) | Lies::AtHome => Ok(()),
+        }
+    }
+
+    /// Moves the directory of its pages, which is then where `lies` says.
+    fn rename(&self, from: &Path, to: &Path, lies: Lies) -> io::Result<()> {
+        let mut inner = self.0.write();
+        disk::rename(from, to)?;
+        inner.state.moved(from, to);
+        inner.lies = lies;
+        drop(inner);
+        Ok(())
+    }
+
+    /// Its shard, and the layout its home is in.
+    fn place(&self) -> (ShardId, Layout) {
+        let inner = self.0.read();
+        (inner.state.shard().id(), inner.home.layout().clone())
+    }
+
+    /// Checkpoints its pages: what the state says then, and the state, or its
+    /// chunks where it has no pages after all.
+    ///
+    /// The log up to there may go once it is taken, and that makes the seeds
+    /// of its splits again after a crash: they are written first.
+    fn checkpoint(&self) -> io::Result<((Held, Imprint), Taken)> {
+        let (shard, nursery) = self.splits();
+        let checkpointing = Arc::clone(&self.0.read().checkpointing);
+        loop {
+            nursery.sown_through(shard, Index::new(u64::MAX))?;
+            let _held = checkpointing.lock();
+            let cut = ShardStateOn::cut(
+                || self.0.write(),
+                |inner: &Inner| {
+                    let (held, meta) = meta_of(&inner.held);
+                    let sown = nursery.is_sown_through(shard, held.applied);
+                    sown.then(|| ((held, Imprint::of(&inner.state)), meta))
+                },
+            )
+            .map_err(|error| Error::from(error).into_io())?;
+            // Another split came first where there is none.
+            if let Some(taken) = cut {
+                self.settle().map_err(Error::into_io)?;
+                return Ok(taken);
+            }
+        }
+    }
+
+    /// Takes the seed of its shard, now written, as the state on its disk,
+    /// if it opened before that was.
+    pub(crate) fn seed(&self) -> Result<()> {
+        if self.0.read().lies == Lies::Away(Sown::Seed) {
+            let _planted = self.plant()?;
+            return Ok(());
+        }
+        let (shard, snapshots) = {
+            let inner = self.0.read();
+            (inner.state.shard().id(), Arc::clone(&inner.snapshots))
+        };
+        snapshots.lock().seed(shard)
+    }
+
     /// What the state on its disk says, which it opens on again.
     pub(crate) fn imprint(&self) -> Imprint {
         let snapshots = Arc::clone(&self.0.read().snapshots);
@@ -434,7 +647,8 @@ impl ShardMachine {
     ) -> io::Result<Imaged<ShardImage>> {
         // The log this image stands in for sows the seeds of its splits
         // again when it applies again: they must be in place first.
-        self.nursery().sown_through(held.applied)?;
+        let (shard, nursery) = self.splits();
+        nursery.sown_through(shard, held.applied)?;
         let snapshots = Arc::clone(&self.0.read().snapshots);
         let dir = snapshots.lock().dir.clone();
         let drafted = dir.draft(held, chunks)?;
@@ -569,35 +783,42 @@ impl Inner {
             Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
-        let scratch = self
-            .home
-            .pages()
-            .is_dir()
-            .then(|| layout.seed_scratch(split.right()))
-            .transpose()?;
-        let into = match &scratch {
-            Some(dir) => paged_at(dir)?,
-            None => AnyMedium::default(),
-        };
-        let (halves, right) = match self.state.split(split, into).map_err(Error::Medium)? {
-            Ok(split) => split,
+        let paged = self.state.has_pages();
+        let parted = self.state.split_onto(split, || {
+            if !paged {
+                return Ok(AnyMedium::default());
+            }
+            // Its scratch is that half's until its seed is written.
+            if self.nursery.sowing(split.right()) {
+                return Err(Error::from(io::Error::other(
+                    "the shard's first state is still being written",
+                )));
+            }
+            paged_at(&layout.seed_scratch(split.right())?)
+        })?;
+        let (halves, right) = match parted {
+            Ok(halved) => halved,
             Err(unsplit) => return Ok(unsplit.into()),
         };
-        if scratch.is_some() {
-            sow_pages(right, &seed)?;
-            layout.sow_pages(halves.right().id())?;
+        let id = halves.right().id();
+        let origin = Origin::new(halves.left().id(), index);
+        let start = if right.has_pages() {
+            let lies = Lies::Away(Sown::Scratch);
+            let nursery = self.nursery.clone();
+            let machine = ShardMachine::new((seed, right), layout.home(id), nursery, lies);
+            Start::InPages(machine)
         } else {
-            let id = halves.right().id();
-            self.nursery
-                .sow(&self.home, id, index, (seed, right))
-                .map_err(Error::from)?;
-        }
+            Start::InMemory(Box::new((seed, right)))
+        };
+        self.nursery
+            .sow(&self.home, id, origin, start)
+            .map_err(Error::from)?;
         Ok(Applied::Split(halves))
     }
 
     /// Takes the pages staged in `dir`, whose checkpoint is `held`, in
     /// place of its own.
-    fn take_staged(&mut self, held: &Held, dir: &std::path::Path) -> Result<()> {
+    fn take_staged(&mut self, held: &Held, dir: &Path) -> Result<()> {
         if dir != self.home.incoming() {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
@@ -605,6 +826,7 @@ impl Inner {
         self.feeds.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
+        self.lies = Lies::AtHome;
         let (opened, state, _) = ShardStateOn::open(
             keys_at(&self.home)?,
             (Held::default(), empty(shard)),
@@ -615,7 +837,10 @@ impl Inner {
         self.state = state;
         let mut stored = self.snapshots.lock();
         if &opened != held {
-            return Err(stored.dir.damaged(SnapshotDamage::MetaMismatch));
+            return Err(Error::Snapshot {
+                path: self.home.pages(),
+                damage: SnapshotDamage::MetaMismatch,
+            });
         }
         self.held = opened;
         stored.remove(held.applied, Imprint::of(&self.state))
@@ -646,12 +871,8 @@ fn stored(
     snapshots: &SnapshotDir,
     shard: ShardId,
 ) -> Result<(Held, ShardStateOn<AnyMedium>)> {
-    let start = match snapshots.load()? {
-        Some(bytes) => bytes
-            .decode::<Held>()
-            .map_err(|damage| snapshots.damaged(damage))?,
-        None => (Held::default(), empty(shard)),
-    };
+    let start = snapshots.load()?;
+    let start = start.unwrap_or_else(|| (Held::default(), empty(shard)));
     let (held, state, _) =
         ShardStateOn::open(keys_at(home)?, start, Held::read, checkpointed).map_err(Error::from)?;
     Ok((held, state))
@@ -716,6 +937,25 @@ impl Machine for ShardMachine {
         self.0.read().held.applied
     }
 
+    fn noted(&self) -> io::Result<Index> {
+        let (shard, layout) = {
+            let inner = self.0.read();
+            (inner.state.shard().id(), inner.home.layout().clone())
+        };
+        layout.split_through(shard).map_err(Error::into_io)
+    }
+
+    fn retained(&mut self, through: Index) {
+        let (shard, nursery) = self.splits();
+        nursery.retained(shard, through);
+    }
+
+    fn relinquish(&mut self) -> io::Result<()> {
+        // Its log makes the seeds of its splits again until they are there.
+        let (shard, nursery) = self.splits();
+        nursery.sown_through(shard, Index::new(u64::MAX))
+    }
+
     fn image(&mut self, at: Index) -> io::Result<ShardImage> {
         let Imaged::At(_, image) = self.hold(at)?.take()? else {
             return Err(io::Error::other("a newer image was kept meanwhile"));
@@ -750,7 +990,7 @@ impl Machine for ShardMachine {
 
     fn stage(&mut self) -> io::Result<ShardStage> {
         let inner = self.0.read();
-        let taking = if inner.home.pages().is_dir() {
+        let taking = if inner.state.has_pages() {
             Taking::IntoPages(inner.home.incoming())
         } else {
             Taking::InMemory(Vec::new())
@@ -821,19 +1061,12 @@ impl Imaging for ShardImaging {
         if let Some(Frozen { state, held }) = shared {
             return machine.store_image((&held, Imprint::of(&state)), cut(&state));
         }
-        // A split while it cuts starts it again, after the split.
-        let says = |inner: &Inner| {
-            let (held, meta) = meta_of(&inner.held);
-            ((held, Imprint::of(&inner.state)), meta)
-        };
-        let ((held, imprint), taken) = ShardStateOn::cut(|| machine.0.write(), says)
-            .map_err(|error| Error::from(error).into_io())?;
+        let ((held, imprint), taken) = machine.checkpoint()?;
         match taken {
             Taken::Chunks(chunks) => {
                 machine.store_image((&held, imprint), chunks.into_iter().map(Ok))
             }
             Taken::Checkpoint(checkpoint) => {
-                machine.nursery().sown_through(held.applied)?;
                 // The pages hold it durably: a stored image is older.
                 let snapshots = Arc::clone(&machine.0.read().snapshots);
                 snapshots

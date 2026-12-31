@@ -8,7 +8,7 @@ use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
-use oleaph_pages::{PAGE, Pages};
+use oleaph_pages::{Install, PAGE, Pages};
 use oleaph_tree::{Change, Life, Removed, Stored, Tally, Tree, TreeError, Value};
 use proptest::prelude::*;
 
@@ -106,7 +106,9 @@ fn ops() -> impl Strategy<Value = Vec<Op>> {
 fn reopen(tree: Tree, dir: &Path) -> Tree {
     let mut pages = tree.into_pages().unwrap();
     let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
-    pages.install(written).unwrap();
+    pages
+        .adopt(pages.installing(Install::Checkpoint(written)).unwrap())
+        .unwrap();
     drop(pages);
     Tree::open(Pages::open(dir).unwrap()).unwrap()
 }
@@ -311,7 +313,8 @@ proptest! {
                     for gone in model.keys() {
                         let _removed = tree.remove(gone).unwrap();
                     }
-                    tree.take_over(copy).unwrap();
+                    let was = tree.take_over(copy).unwrap();
+                    prop_assert_eq!(was.get(&key).unwrap(), None, "as it was");
                     let _was = dead.remove(&key);
                     let _old = model.insert(key, value);
                 }
@@ -366,7 +369,9 @@ fn removed_pages_are_used_again() {
         let end = *first.get_or_insert_with(|| pages.end());
         assert_eq!(pages.end(), end, "no new pages");
         let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
-        pages.install(written).unwrap();
+        pages
+            .adopt(pages.installing(Install::Checkpoint(written)).unwrap())
+            .unwrap();
         tree = Tree::open(pages).unwrap();
         for key in &keys {
             assert_eq!(tree.remove(key).unwrap(), Removed::Removed);
@@ -616,7 +621,9 @@ proptest! {
                 Op::TakeOver { key, value } => {
                     let mut copy = tree.share();
                     let _stored = copy.insert(&key, &value).unwrap();
-                    tree.take_over(copy).unwrap();
+                    let was = tree.take_over(copy).unwrap();
+                    let read = was.get(&key).unwrap();
+                    prop_assert_eq!(read.as_ref(), model.get(&key), "as it was");
                     let _old = model.insert(key, value);
                 }
                 Op::Range { .. } | Op::Bury { .. } | Op::Reopen | Op::Split { .. } => {
@@ -673,7 +680,9 @@ fn a_checkpoint_from_before_the_tree_holds_none() {
     let dir = tempfile::tempdir().unwrap();
     let mut pages = Pages::open(dir.path()).unwrap();
     let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
-    pages.install(written).unwrap();
+    pages
+        .adopt(pages.installing(Install::Checkpoint(written)).unwrap())
+        .unwrap();
     let tree = Tree::open(pages).unwrap();
     assert!(tree.checkpointed_tree().unwrap().is_none());
 }
@@ -697,4 +706,55 @@ fn a_tree_keeps_as_many_pages_in_memory_as_it_may() {
     tree.cache_at_most(2 * page);
     assert_eq!(tree.cached(), 2 * page);
     assert_eq!(read(&tree), 2 * page, "no more from then on");
+}
+
+#[test]
+fn the_files_of_many_checkpoints_are_merged_into_few() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    for n in 0..24 {
+        let _new = tree.insert(&spread_key(n), &spread_value(n)).unwrap();
+        checkpoint(&mut tree);
+    }
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert!(files < 10, "24 checkpoints in {files} files");
+}
+
+#[test]
+fn a_checkpoint_that_was_given_up_is_followed_by_one_with_all_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tree = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    assert_eq!(tree.checkpointed(), None, "none yet");
+    let _first = tree.insert(b"first", b"1").unwrap();
+    let given_up = tree.checkpoints().freeze(b"one".to_vec()).unwrap();
+    drop(given_up.unwrap());
+    let again = tree.checkpoints().freeze(b"two".to_vec()).unwrap();
+    assert!(again.is_none(), "one at a time");
+    tree.checkpoints().thaw();
+    let _second = tree.insert(b"second", b"2").unwrap();
+    checkpoint(&mut tree);
+    let meta = 2_u64.to_le_bytes();
+    assert_eq!(tree.checkpointed(), Some(&meta[..]), "the meta given");
+    drop(tree);
+    let reopened = Tree::open(Pages::open(dir.path()).unwrap()).unwrap();
+    assert_eq!(reopened.checkpointed(), Some(&meta[..]));
+    assert_eq!(reopened.get(b"first").unwrap().as_deref(), Some(&b"1"[..]));
+    assert_eq!(reopened.get(b"second").unwrap().as_deref(), Some(&b"2"[..]));
+}
+
+#[test]
+fn a_store_whose_directory_moved_is_checkpointed_where_it_is_now() {
+    let root = tempfile::tempdir().unwrap();
+    let (from, to) = (root.path().join("from"), root.path().join("to"));
+    let mut tree = Tree::open(Pages::open(&from).unwrap()).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    tree.checkpoints().moved(&from, &to);
+    let _new = tree.insert(b"key", b"value").unwrap();
+    checkpoint(&mut tree);
+    assert!(!from.exists(), "nothing is written where it was");
+    let reopened = Tree::open(Pages::open(&to).unwrap()).unwrap();
+    assert_eq!(
+        reopened.get(b"key").unwrap().as_deref(),
+        Some(&b"value"[..])
+    );
 }
