@@ -1113,7 +1113,7 @@ fn a_call_that_only_reads_burns_more_where_only_its_caller_waits() {
         let call = runs(Access::Read);
         super::answering::unwritten_call(
             state,
-            oleaph_storage::Searched::NONE,
+            &super::answering::Beside::default(),
             &call,
             Deadline::ZERO,
         )
@@ -1167,7 +1167,7 @@ fn a_call_that_only_reads_is_answered_beside_a_prepared_transaction() {
         let on_the_state = replica.read(move |state| {
             super::answering::unwritten_call(
                 state,
-                oleaph_storage::Searched::NONE,
+                &super::answering::Beside::default(),
                 &call,
                 Deadline::ZERO,
             )

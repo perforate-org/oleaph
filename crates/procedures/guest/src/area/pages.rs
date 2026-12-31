@@ -223,10 +223,14 @@ impl Pages {
     }
 }
 
-/// Forgets every page.
+/// What `run` answers as an instance of its own, which knows no page at first
+/// and whose pages no other knows.
 #[cfg(any(test, feature = "testing"))]
-pub(crate) fn forget() {
-    READ.with_borrow_mut(|read| *read = Read::new());
+pub(crate) fn apart<T>(run: impl FnOnce() -> T) -> T {
+    let before = READ.replace(Read::new());
+    let ran = run();
+    drop(READ.replace(before));
+    ran
 }
 
 #[cfg(test)]

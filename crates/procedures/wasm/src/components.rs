@@ -6,6 +6,7 @@ mod compiler;
 pub(crate) mod depth;
 mod parted;
 mod sections;
+mod working;
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
@@ -18,6 +19,7 @@ use wasmtime::{Engine, Module};
 
 use wasmtime_wasi_http::p2::bindings::ProxyPre;
 
+use crate::host::results::{self, App};
 use crate::host::{Host, Procedures, ProceduresPre, charge_log};
 use crate::web::{self, Visitor};
 use cache::Named;
@@ -118,7 +120,7 @@ struct Apart {
 /// procedures, and of an HTTP handler.
 #[derive(Clone)]
 pub(crate) struct Linked {
-    procedures: Option<Procedural>,
+    procedures: Option<Arc<Procedural>>,
     web: Option<ProxyPre<Visitor>>,
     /// How often each may ask it for something, once it said that.
     limits: Arc<OnceLock<Rules>>,
@@ -138,8 +140,14 @@ pub(crate) enum Procedural {
 
 impl Linked {
     /// Its procedures, if it exports them.
-    pub(crate) const fn procedures(&self) -> Option<&Procedural> {
-        self.procedures.as_ref()
+    pub(crate) fn procedures(&self) -> Option<&Procedural> {
+        self.procedures.as_deref()
+    }
+
+    /// The same, as what works out the results of the app.
+    pub(crate) fn app(&self) -> Option<Arc<dyn App<Host>>> {
+        let app: Arc<dyn App<Host>> = Arc::<Procedural>::clone(self.procedures.as_ref()?);
+        Some(app)
     }
 
     /// How often each may ask it for something: empty until it said that.
@@ -167,7 +175,8 @@ impl Linkers {
         // Adding the world's imports to an empty linker defines each once.
         let defined =
             Procedures::add_to_linker::<Host, HasSelf<Host>>(&mut procedures, |host| host)
-                .and_then(|()| charge_log(&mut procedures));
+                .and_then(|()| charge_log(&mut procedures))
+                .and_then(|()| results::link(&mut procedures));
         debug_assert!(
             defined.is_ok(),
             "the world's imports are defined once, then the log again"
@@ -218,7 +227,7 @@ impl Linkers {
         match (procedures, web) {
             (Err(error), Err(_)) => Err(error),
             (procedures, web) => Ok(Linked {
-                procedures: procedures.ok(),
+                procedures: procedures.ok().map(Arc::new),
                 web: web.ok(),
                 limits: Arc::default(),
                 image: bytes(component.image_range()),

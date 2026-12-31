@@ -7,6 +7,8 @@ use oleaph_crypto::Principal;
 use oleaph_logs::{Limits, Logs, Owner, Place, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
+#[path = "apps/cached.rs"]
+mod cached;
 #[path = "apps/committee.rs"]
 mod committee;
 #[path = "apps/disuse.rs"]

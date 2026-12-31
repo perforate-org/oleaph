@@ -22,7 +22,6 @@
 mod admit;
 mod cards;
 mod components;
-mod heap;
 mod host;
 mod limits;
 mod mailbox;
@@ -143,7 +142,8 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
+        let host =
+            Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
         let fuel = body.fuel().get();
         let printed = host.printed().clone();
         let errands = (&mailbox, &mut *session);
@@ -189,7 +189,8 @@ impl Wasm {
         };
         let _slot = self.slots.take(&body);
         let mailbox = Mailbox::default();
-        let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
+        let host =
+            Host::new(mailbox.clone(), (session.now(), call.caller()), &body).of(linked.app());
         let printed = host.printed().clone();
         let visitor = Visitor::new(host, call.args());
         let errands = (&mailbox, call, &mut *session);
@@ -465,6 +466,8 @@ enum Refused {
     Unanswered,
     /// The response's body held more than its shard lets it.
     TooLarge,
+    /// A result was asked for within too many others.
+    Within,
 }
 
 impl Refused {
@@ -485,6 +488,7 @@ impl Refused {
             Self::Waited => "ERR the handler waited on the clock, which stands still in a call",
             Self::Unanswered => "ERR the handler gave no whole response",
             Self::TooLarge => "ERR the handler's response is too large",
+            Self::Within => "ERR too many results are worked out within each other",
         }
     }
 }

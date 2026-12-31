@@ -26,6 +26,7 @@ use oleaph_watches::{
     Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
 };
 
+use super::beside::Beside;
 use super::{as_of, query};
 use crate::remote::as_of::{put_sights, read_sights};
 use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, Sight, TOLD, failed, millis, put_count};
@@ -499,7 +500,10 @@ async fn kept(
     let reply = match read {
         Read::Looks(asked) => as_of::lead(replica, &asked, Some(&recorder)).await,
         // The node that asks checked who calls, as for any call of an app.
-        Read::App(_, call) => query::lead(replica, index, (moment, *call), &recorder).await,
+        Read::App(_, call) => {
+            let beside = Beside::of(replica, index).noted_by(&recorder);
+            query::lead(replica, beside, (moment, *call)).await
+        }
     };
     let findings = match found(reply) {
         Ok(findings) => findings,

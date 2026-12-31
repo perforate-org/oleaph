@@ -322,6 +322,8 @@ module results {
   // ------------------------------------------------------------------
 
   /// A call is given what the function comes to on what the call sees.
+  //= docs/app-data.md#cache
+  //# it is never older than what the function would return now
   val exact: bool = Calls.forall(c => match stage.get(c) {
     | Got(g) => g.value == truth(g.what, g.sees)
     | _ => true

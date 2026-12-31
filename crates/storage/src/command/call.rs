@@ -750,6 +750,22 @@ impl Call {
         self
     }
 
+    /// The call as part of it sees it that only reads, whatever the rest may do:
+    /// it reaches the same keys, and is given nothing.
+    #[must_use]
+    pub fn reading(&self) -> Self {
+        Self {
+            target: self.target.clone(),
+            keys: self.keys.clone(),
+            beyond: self.beyond.clone(),
+            args: Vec::new(),
+            body: None,
+            callee: self.callee.clone(),
+            access: Access::Read,
+            reach: self.reach.clone(),
+        }
+    }
+
     /// Whether it may write.
     #[must_use]
     pub const fn access(&self) -> Access {

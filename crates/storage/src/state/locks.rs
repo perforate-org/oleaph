@@ -378,6 +378,12 @@ impl Locks {
         !self.prepared.is_empty()
     }
 
+    /// Whether nothing is in the way of any read: no transaction is prepared and
+    /// not decided yet, and no span held still.
+    pub(super) fn is_clear(&self) -> bool {
+        !self.is_locked() && self.shut(None).next().is_none()
+    }
+
     /// Whether `id` is prepared and not decided yet.
     pub(super) fn is_prepared(&self, id: TxnId) -> bool {
         self.prepared(id).is_some()

@@ -30,6 +30,7 @@ pub(crate) mod quota;
 pub(crate) mod scout;
 pub(crate) mod seek;
 mod session;
+pub(crate) mod worked;
 
 use std::collections::BTreeSet;
 use std::time::Duration;

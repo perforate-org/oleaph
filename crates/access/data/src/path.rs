@@ -11,7 +11,8 @@
 
 use std::borrow::Cow;
 
-use crate::key::{Key, KeyPart as _, KeyReader, put_escaped};
+use crate::error::Malformed;
+use crate::key::{Key, KeyPart, KeyReader, put_escaped};
 use crate::map::{Map, PLOT};
 use crate::value::Value;
 
@@ -160,6 +161,24 @@ impl Path {
         self.bytes.push(step.tag());
         put_escaped(named, &mut self.bytes);
         self
+    }
+}
+
+/// A path is part of a key too: of what is kept for the structure that lies
+/// there.
+impl KeyPart for Path {
+    fn put(&self, out: &mut Vec<u8>) {
+        put_escaped(&self.bytes, out);
+    }
+
+    fn read(reader: &mut KeyReader<'_>) -> Result<Self, Malformed> {
+        let bytes = Vec::<u8>::read(reader)?;
+        let outside = in_a_plot(&bytes).map_or(bytes.as_slice(), |(_, rest)| rest);
+        if outside.first() == Some(&SCOPE) {
+            Ok(Self { bytes })
+        } else {
+            Err(Malformed::Outside)
+        }
     }
 }
 

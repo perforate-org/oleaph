@@ -86,6 +86,11 @@ impl<'held, H: Holding + ?Sized> Overlay<'held, H> {
         self.toll.0
     }
 
+    /// Has moved as much as `toll` says, and no more.
+    pub(super) const fn reset_toll(&mut self, toll: u64) {
+        self.toll.0 = toll;
+    }
+
     /// What `key` holds now.
     pub(super) fn held(&mut self, key: &[u8]) -> Result<Option<Held>, H::Error> {
         let held = match self.written.get(key) {

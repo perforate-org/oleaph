@@ -4,8 +4,9 @@
 //! The handler runs as a procedure does, on every replica alike, so the
 //! world it sees holds still:
 //!
-//! - its clocks read the moment the call runs at, and a wait on the
-//!   monotonic clock that has not passed fails the call ([`Waited`]);
+//! - its wall clock reads the moment the call runs at, from which its monotonic
+//!   one counts; both stand still, and a wait on the monotonic clock that has
+//!   not passed fails the call ([`Waited`]);
 //! - `wasi:random` is seeded from the call, the same on every replica,
 //!   so it is no source of secrets;
 //! - it may not send HTTP requests itself (it asks for them as outcalls),
@@ -24,8 +25,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
 use oleaph_storage::{Bodies, Call, Calling, Digest, Header, Incoming, Response};
-use rand::SeedableRng as _;
 use rand::rngs::StdRng;
+use rand::{SeedableRng as _, TryRng};
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Engine, ResourceLimiter, Store, StoreContextMut};
 use wasmtime_wasi::clocks::{
@@ -43,6 +44,8 @@ use wasmtime_wasi_http::{
 };
 
 use crate::host::printed::Stream;
+use crate::host::results;
+use crate::host::standing::{Own, Standing};
 use crate::host::{Host, Hosting, Procedures, charge_log};
 use crate::mailbox::Mailbox;
 use crate::{Ran, Refused, done};
@@ -106,6 +109,7 @@ pub(crate) fn linker(engine: &Engine) -> Linker<Visitor> {
 fn link(linker: &mut Linker<Visitor>) -> wasmtime::Result<()> {
     Procedures::add_to_linker::<Visitor, HasSelf<Host>>(linker, |visitor| &mut visitor.host)?;
     charge_log(linker)?;
+    results::link(linker)?;
     wasmtime_wasi::p2::add_to_linker_async(linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(linker)?;
     let _shadowing = linker.allow_shadowing(true);
@@ -186,9 +190,32 @@ fn denied(
 #[error("the handler waited on the clock")]
 pub(crate) struct Waited;
 
-/// A clock that reads one moment, in nanoseconds since the Unix epoch.
-#[derive(Debug, Clone, Copy)]
-struct Frozen(u64);
+/// A clock that reads one moment, in nanoseconds since the Unix epoch, and
+/// notes that someone asked for it.
+#[derive(Debug, Clone)]
+struct Frozen(u64, Standing);
+
+/// Draws from `T`, and notes that someone did.
+struct Drawn<T>(T, Standing);
+
+impl<T: TryRng> TryRng for Drawn<T> {
+    type Error = T::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_next_u32()
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_next_u64()
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), T::Error> {
+        self.1.asked(Own::Chance);
+        self.0.try_fill_bytes(dst)
+    }
+}
 
 impl HostWallClock for Frozen {
     fn resolution(&self) -> std::time::Duration {
@@ -196,6 +223,7 @@ impl HostWallClock for Frozen {
     }
 
     fn now(&self) -> std::time::Duration {
+        self.1.asked(Own::Time);
         std::time::Duration::from_nanos(self.0)
     }
 }
@@ -205,8 +233,10 @@ impl HostMonotonicClock for Frozen {
         1_000_000
     }
 
+    /// It counts from when the call runs, and stands still with it. So it says
+    /// nothing of what time it is, and a runtime may ask it as it starts.
     fn now(&self) -> u64 {
-        self.0
+        0
     }
 }
 
@@ -243,12 +273,14 @@ impl Visitor {
     pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
         let nanos = host.moment().nanos();
         let seed = seed(args, nanos);
+        let clock = Frozen(nanos, host.standing().clone());
+        let drawn = |from| Drawn(StdRng::from_seed(from), host.standing().clone());
         let mut wasi = WasiCtx::builder();
         let _built = wasi
-            .wall_clock(Frozen(nanos))
-            .monotonic_clock(Frozen(nanos))
-            .secure_random(StdRng::from_seed(seed))
-            .insecure_random(StdRng::from_seed(seed.map(|byte| !byte)))
+            .wall_clock(clock.clone())
+            .monotonic_clock(clock)
+            .secure_random(drawn(seed))
+            .insecure_random(drawn(seed.map(|byte| !byte)))
             .insecure_random_seed(u128::from_le_bytes(
                 seed.first_chunk().copied().unwrap_or_default(),
             ))

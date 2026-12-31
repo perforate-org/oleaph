@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use oleaph_graph::{Spot, Spots};
 use oleaph_storage::{Deadline, Witness};
@@ -51,9 +52,18 @@ impl Reads {
         &self.spots
     }
 
-    /// About how many bytes it takes.
-    pub(crate) fn size(&self) -> usize {
-        self.keys.size().saturating_add(self.spots.size())
+    /// Adds all that `other` looked at.
+    pub(crate) fn add(&mut self, other: &Self) {
+        self.keys.add(&other.keys);
+        self.spots.add(&other.spots);
+    }
+
+    /// About how many bytes it takes, in the indexes too.
+    pub(crate) fn room(&self) -> usize {
+        let count = self.keys.len().saturating_add(self.spots.len());
+        let entries = count.saturating_mul(64);
+        let size = self.keys.size().saturating_add(self.spots.size());
+        entries.saturating_add(size.saturating_mul(2))
     }
 }
 
@@ -69,6 +79,21 @@ pub struct Recorded {
     pub reads: Reads,
     /// When the first of what was found goes by itself, if some does.
     pub until: Option<Deadline>,
+}
+
+impl Recorded {
+    /// Adds what was read for something else, which this is made of.
+    pub(crate) fn add(&mut self, reads: &Reads, until: Option<Deadline>) {
+        self.reads.add(reads);
+        if let Some(until) = until {
+            self.expires(until);
+        }
+    }
+
+    fn expires(&mut self, deadline: Deadline) {
+        let first = self.until.map_or(deadline, |until| until.min(deadline));
+        self.until = Some(first);
+    }
 }
 
 impl Recorder {
@@ -93,8 +118,76 @@ impl Witness for Recorder {
     }
 
     fn expires(&self, deadline: Deadline) {
-        let until = &mut self.0.lock().until;
-        *until = Some(until.map_or(deadline, |until| until.min(deadline)));
+        self.0.lock().expires(deadline);
+    }
+}
+
+/// Notes what is read for each of the results that a call works out, one within
+/// another, and for whoever wants to know what all of the call reads.
+#[derive(Debug, Default)]
+pub(crate) struct Layers {
+    whole: Option<Arc<Recorder>>,
+    /// What was read for each result so far, the innermost last.
+    within: Mutex<Vec<Recorded>>,
+}
+
+impl Layers {
+    /// Those of a call of which `whole` notes all.
+    pub(crate) fn new(whole: Option<Arc<Recorder>>) -> Self {
+        Self {
+            whole,
+            within: Mutex::default(),
+        }
+    }
+
+    /// Whether what is read now is for no result.
+    pub(crate) fn is_outside(&self) -> bool {
+        self.within.lock().is_empty()
+    }
+
+    /// What is read from now on is for a result within the last.
+    pub(crate) fn begin(&self) {
+        self.within.lock().push(Recorded::default());
+    }
+
+    /// What was read for the last result, which that around it is made of too.
+    pub(crate) fn end(&self) -> Recorded {
+        let ended = self.within.lock().pop().unwrap_or_default();
+        self.found(&ended.reads, ended.until);
+        ended
+    }
+
+    /// Notes that a result was found that `reads` were made for, and that
+    /// stands until `until`.
+    pub(crate) fn found(&self, reads: &Reads, until: Option<Deadline>) {
+        self.note(|recorded| recorded.add(reads, until));
+    }
+
+    fn note(&self, note: impl FnOnce(&mut Recorded)) {
+        let mut within = self.within.lock();
+        if let Some(last) = within.last_mut() {
+            note(last);
+        } else if let Some(whole) = &self.whole {
+            note(&mut whole.0.lock());
+        }
+    }
+}
+
+impl Witness for Layers {
+    fn key(&self, key: &[u8]) {
+        self.note(|recorded| recorded.reads.key(key));
+    }
+
+    fn keys(&self, start: Bound<&[u8]>, end: Bound<&[u8]>) {
+        self.note(|recorded| recorded.reads.keys(start, end));
+    }
+
+    fn spots(&self, spots: Spots) {
+        self.note(|recorded| recorded.reads.spots(&spots));
+    }
+
+    fn expires(&self, deadline: Deadline) {
+        self.note(|recorded| recorded.expires(deadline));
     }
 }
 
@@ -129,6 +222,15 @@ impl<P: Place> Looked<P> {
     fn place(&mut self, place: P) {
         if !self.has(&place) && self.places.insert(place) {
             self.bound();
+        }
+    }
+
+    fn add(&mut self, other: &Self) {
+        for place in &other.places {
+            self.place(place.clone());
+        }
+        for stretch in other.stretches() {
+            self.stretch(stretch);
         }
     }
 

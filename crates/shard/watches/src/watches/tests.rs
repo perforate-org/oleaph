@@ -3,8 +3,6 @@ use std::ops::Bound;
 use std::sync::Arc;
 use std::time::Duration;
 
-use lara_graph::NodeId;
-use oleaph_graph::{GlobalVertexId, GraphRead, Spot, Vgp};
 use oleaph_storage::{Deadline, Span, Version};
 use proptest::collection::vec;
 use proptest::prelude::*;
@@ -15,7 +13,7 @@ use super::{
 };
 use crate::reads::Reads;
 use crate::stretch::Stretch;
-use crate::tests::{key, span};
+use crate::tests::{key, labels, span};
 
 const NODE: Holder = Holder::new(7);
 
@@ -57,7 +55,7 @@ fn heard(watches: &Watches, reign: Reign, heard: u64) -> Vec<(u64, u64)> {
 
 /// How many bytes `watches` takes, and how many watches there are.
 fn kept(watches: &Watches) -> (usize, usize) {
-    let inner = watches.0.lock();
+    let inner = watches.inner.lock();
     (inner.size, inner.watches.len())
 }
 
@@ -140,10 +138,10 @@ fn a_holder_that_is_silent_is_forgotten() {
     assert_eq!(placed, Placed::Watching);
     assert_eq!(watches.hold(NODE, at(patience - 1)), first);
     write(&watches, 2 * patience - 2, &["b"]);
-    assert_eq!(watches.0.lock().watches.len(), 1);
+    assert_eq!(watches.inner.lock().watches.len(), 1);
     write(&watches, 2 * patience, &["b"]);
     assert!(watches.noting(Version::new(9)).is_none(), "no one is left");
-    assert_eq!(watches.0.lock().watches.len(), 0);
+    assert_eq!(watches.inner.lock().watches.len(), 0);
     let next = watches.hold(NODE, at(2 * patience));
     assert_ne!(next, first);
     let late = watches.place((NODE, first), (Number::new(2), of(&["a"])), &newest(0));
@@ -167,7 +165,7 @@ async fn who_waits_is_rung() {
     watches.lose();
     bell.notified().await;
     assert_ne!(watches.hold(NODE, at(0)), reign);
-    assert_eq!(watches.0.lock().watches.len(), 0);
+    assert_eq!(watches.inner.lock().watches.len(), 0);
 }
 
 #[test]
@@ -235,21 +233,19 @@ fn note(watches: &Watches, version: u64, changes: impl FnOnce(&mut Noting<'_>)) 
 fn a_change_of_the_graph_is_told() {
     let watches = Watches::default();
     let reign = watches.hold(NODE, at(0));
-    let vertex = |node| GlobalVertexId::new(Vgp::new(1), NodeId::new(node));
-    let labels = |node| GraphRead::Labels(vertex(node));
     for node in [1, 2] {
         let mut reads = Reads::default();
-        reads.spots(&Spot::read_by(&labels(node)).unwrap());
+        reads.spots(&labels(node));
         let number = Number::new(node.into());
         let placed = watches.place((NODE, reign), (number, reads), &newest(0));
         assert_eq!(placed, Placed::Watching);
     }
     note(&watches, 1, |noting| {
-        noting.spots(&Spot::read_by(&labels(2)).unwrap());
+        noting.spots(&labels(2));
     });
     assert_eq!(heard(&watches, reign, 0), [(2, 1)]);
     let mut late = Reads::default();
-    late.spots(&Spot::read_by(&labels(2)).unwrap());
+    late.spots(&labels(2));
     let seen = Seen::new(Version::new(0), Version::new(0), |_| false);
     let placed = watches.place((NODE, reign), (Number::new(3), late), &seen);
     assert_eq!(placed, Placed::Changed);

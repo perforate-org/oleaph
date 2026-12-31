@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Bound;
+use std::sync::Arc;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::Order;
@@ -17,6 +18,7 @@ use super::holding::{Entries, Holding, Unread};
 use super::overlay::Overlay;
 use super::quota::Quota;
 use super::seek::{Hit, Searched, Seek};
+use super::worked::{Recalled, Worked};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
 use crate::command::body::Access;
@@ -50,6 +52,10 @@ pub struct Session<'held, H: ?Sized> {
     beside: Beside,
     /// The index of the shard, where the call may search it.
     index: &'held Searched,
+    /// Where results of the call are kept, if anywhere.
+    worked: &'held Worked,
+    /// The toll before each result that the call works out now.
+    tolls: Vec<u64>,
 }
 
 impl<H: ?Sized> std::fmt::Debug for Session<'_, H> {
@@ -73,6 +79,8 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
             graph: None,
             beside: Beside::NONE,
             index: &Searched::NONE,
+            worked: &Worked::NOWHERE,
+            tolls: Vec::new(),
         }
     }
 
@@ -82,6 +90,41 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     #[must_use]
     pub fn seek(&self, seek: &Seek) -> Option<Vec<Hit>> {
         self.index.seek(seek)
+    }
+
+    /// The same, whose results `worked` keeps.
+    #[must_use]
+    pub(crate) fn keeping(self, worked: &'held Worked) -> Self {
+        Self { worked, ..self }
+    }
+
+    /// The result that is kept for `question`, or that the call is to work it
+    /// out now.
+    #[must_use]
+    pub fn recall(&mut self, question: &[u8]) -> Recalled {
+        let Some(working) = self.worked.working() else {
+            return Recalled::Nowhere;
+        };
+        if let Some(result) = working.recall(question) {
+            return Recalled::Kept(result);
+        }
+        self.tolls.push(self.keys.toll());
+        Recalled::Begun
+    }
+
+    /// Ends the work on the result for `question`, which [began](Recalled::Begun)
+    /// last: `worked` is the result, and the fuel that was burned for it, or
+    /// `None` when there is none to keep. What the session moved meanwhile is no
+    /// part of its [`toll`](Session::toll).
+    pub fn end_work(&mut self, question: &[u8], worked: Option<(Arc<[u8]>, u64)>) {
+        let moved = self.keys.toll();
+        let before = self.tolls.pop().unwrap_or(moved);
+        self.keys.reset_toll(before);
+        let moved = moved.saturating_sub(before);
+        let worked = worked.map(|(result, burned)| (result, burned.saturating_add(moved)));
+        if let Some(working) = self.worked.working() {
+            working.end(question, worked);
+        }
     }
 
     /// The session, which reaches `graph` too, as `access` says, and searches

@@ -6,7 +6,8 @@ A node keeps the results of the functions that an app names (`Cache`), and gives
 calls. It drops a result as soon as something that the function read changes. A function may use the
 result of another one.
 
-There is no code yet: this model comes first. It is [`results.qnt`](results.qnt).
+The model is [`results.qnt`](results.qnt), and the code that it is of is in
+[`oleaph-watches`](../../crates/shard/watches/src/lib.rs).
 
 ## What it checks
 
@@ -28,6 +29,9 @@ There is no code yet: this model comes first. It is [`results.qnt`](results.qnt)
 - A result that was made from another one notes what that came to, not what that read. Whoever asks
   for it asks for the other first, and compares. If the other comes to the same as before, the
   result stands.
+- A call that asks for a result that another one is working out may wait for it. It is given what
+  that comes to only if it sees the same version, and what is kept otherwise. The model knows no such
+  wait: there the second call works it out itself, on the same version, and comes to the same.
 - A replica that is sent a whole state does not learn what changed. It drops everything.
 - Each version of the app has its own results.
 

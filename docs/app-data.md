@@ -13,6 +13,7 @@ name and the types of what it holds, and reads and writes it like a collection o
 | [`Limit`](#limit) | how often something may be done | comments of one user |
 | [`Volume`](#volume) | bytes you lay out yourself | the file of a library |
 | [your own](#a-type-of-your-own) | what you build of these | a ranking |
+| [`Cache`](#cache) | what a function that reads comes to, in memory | the ten best of a game |
 | [graph](queries.md) | nodes, edges and their properties | who follows whom |
 
 Everything a call writes applies together, or not at all when it fails.
@@ -312,6 +313,41 @@ called. `scope.set`, `scope.cell`, `scope.journal`, `scope.queue`, `scope.limit`
 The first argument, `"ranking"`, is part of where the data lies. Change it when the parts come to
 mean something else, and the new type starts empty.
 
+## Cache
+
+A `Cache` keeps what a function comes to in the memory of the node, and drops it when anything that
+the function read changes. So it is never older than what the function would return now, and an app
+has nothing to invalidate:
+
+```ts
+const top = defineCache("top", t.json<Row[]>(), (game: string) =>
+  db.range(scores, { prefix: [game], reverse: true, limit: 1000 }).map(toRow),
+);
+
+top.get("chess"); // worked out once, and again after a score of chess changes
+```
+
+In Rust, a `Cache` is a constant that the app names in `Procedures::caches`. See
+[`Cache`](../crates/procedures/guest/src/kept/cache.rs), whose documentation has an example.
+
+- Results are kept for calls that only read, such as a `GET`. In a call that writes, the function
+  runs each time.
+- The function only reads. What it returns may depend on its arguments and on data alone: it fails
+  if it asks for the time, for who called or for something random. Give it those as arguments.
+- It runs in an instance of the app of its own, so it sees no variable that the call has set.
+- Use one where the function reads much more than it returns, a hundred values or more, and is
+  asked more often than they change. A single value is read as fast without.
+- How fast an answer comes tells whether somebody asked the same before. Do not give a secret as an
+  argument.
+
+A type of your own declares its caches with `scope.cache("top", type, work)`, which returns the
+function to call. In Rust, give the cache the `Scope` as its argument.
+
+For one query to the graph, [`db.cached`](queries.md#answers-that-are-kept) needs no function.
+
+A node keeps up to 64 MiB of results for each shard, and up to 1 MiB of one. A larger one is worked
+out each time.
+
 ## What to use for…
 
 | You want | Use |
@@ -321,6 +357,7 @@ mean something else, and the new type starts empty.
 | the same, where one can be edited or deleted | a map by time or by number, and `range` with `reverse` |
 | jobs in the order they came | a `Queue` |
 | the most urgent job next | a map by `[priority, id]`, and `popFirst` |
+| a sum, a count or a ranking of many values, read often | a `Cache` |
 | so many requests of one user, and no more | a `Limit` |
 | a session, a lock or a code sent by mail | a map, and `expiresIn` |
 
