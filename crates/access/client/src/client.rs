@@ -1967,11 +1967,9 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
 
     fn searchable(&self, space: SpaceId) -> Option<Searchable> {
         let known = self.known.lock();
-        let declared = known.searchable.get(&space).copied();
-        let mapped = known.maps.contains_key(&space);
-        drop(known);
         // Every space this client knows is not searchable unless declared.
-        declared.or_else(|| mapped.then_some(Searchable::Not))
+        let unless = || known.maps.contains_key(&space).then_some(Searchable::Not);
+        known.searchable.get(&space).copied().or_else(unless)
     }
 
     /// Asks the judges in turn, from one after the last a search asked, so
