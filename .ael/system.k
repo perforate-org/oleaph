@@ -334,6 +334,11 @@ ael.Component("js") {
     statement = "Write an app's HTTP handler (Hono) and procedures in JavaScript with the typed maps of the data layout, built into a component of the same worlds a Rust app exports by ComponentizeJS."
 }
 
+ael.Component("go") {
+    title = "Apps in Go"
+    statement = "Write an app's HTTP handler in Go on net/http with the typed maps of the data layout. The standard toolchain builds it, with a linker changed so that the standard library is the same in every app, its main run once at the build."
+}
+
 ael.Component("sdk") {
     title = "Typed data API"
     statement = "Maps of typed keys and values over the client, each operation in as few round trips as it allows."
@@ -572,6 +577,7 @@ impl.Bind(ref.component("words")) { owns = [impl.glob("crates/search/words/**")]
 impl.Bind(ref.component("judge")) { owns = [impl.glob("crates/search/judge/**")] }
 impl.Bind(ref.component("procedure")) { owns = [impl.glob("crates/procedures/guest/**"), impl.glob("crates/procedures/engine/**")] }
 impl.Bind(ref.component("js")) { owns = [impl.glob("crates/procedures/js/**")] }
+impl.Bind(ref.component("go")) { owns = [impl.glob("crates/procedures/go/**")] }
 impl.Bind(ref.component("gql")) { owns = [impl.glob("crates/access/gql/**")] }
 impl.Bind(ref.component("system")) { owns = [impl.glob("crates/access/system/**")] }
 impl.Bind(ref.component("grants")) { owns = [impl.glob("crates/access/gql/grants/**")] }

@@ -24,7 +24,7 @@ use std::task::{Context, Poll, Wake, Waker};
 
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body as _, Bytes, Frame};
-use oleaph_storage::{Bodies, Call, Calling, Digest, Header, Incoming, Response};
+use oleaph_storage::{Bodies, Call, Calling, Deadline, Digest, Header, Incoming, Response};
 use rand::rngs::StdRng;
 use rand::{SeedableRng as _, TryRng};
 use wasmtime::component::{HasData, HasSelf, Linker, Resource, ResourceTable};
@@ -267,12 +267,11 @@ impl WasiHttpHooks for Sealed {
 }
 
 impl Visitor {
-    /// A handler's store data for a call with `args`, its host's `host`:
-    /// WASI that reads the call's moment and draws randomness seeded from
-    /// the call, and that writes what it prints where the host says.
-    pub(crate) fn new(host: Host, args: &[Vec<u8>]) -> Self {
+    /// A handler's store data for a call, its host's `host`: WASI that reads
+    /// the call's moment and draws randomness from `seed`, that of the call
+    /// ([`seed`]), and that writes what it prints where the host says.
+    pub(crate) fn new(host: Host, seed: [u8; 32]) -> Self {
         let nanos = host.moment().nanos();
-        let seed = seed(args, nanos);
         let clock = Frozen(nanos, host.standing().clone());
         let drawn = |from| Drawn(StdRng::from_seed(from), host.standing().clone());
         let mut wasi = WasiCtx::builder();
@@ -302,15 +301,16 @@ impl Visitor {
     }
 }
 
-/// The seed of the randomness of a call with `args`: the same on every
-/// replica, and another for each request and moment.
-fn seed(args: &[Vec<u8>], nanos: u64) -> [u8; 32] {
-    let digest = Digest::of(&[&args.concat()[..], &nanos.to_le_bytes()].concat());
-    let mut seed = [0; 32];
-    for (to, from) in seed.iter_mut().zip(digest.bytes().iter().cycle()) {
-        *to = *from;
-    }
-    seed
+/// What sets the seed of a call's randomness apart from its other draws.
+const SEEDED: &str = "oleaph 2026-12 randomness of a handler";
+
+/// The seed of the randomness of `call`, run at `now`: the same on every
+/// replica, and another for each call, as each has a number of its own, and
+/// for each moment.
+pub(crate) fn seed(call: &Call, now: Deadline) -> [u8; 32] {
+    let drawn = call.draws(now).ok();
+    let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
+    blake3::derive_key(SEEDED, drawn)
 }
 
 /// The request `incoming` asks a handler, as hyper has it: `None` when a

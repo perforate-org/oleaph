@@ -12,13 +12,12 @@
 use std::sync::Arc;
 
 use oleaph_storage::Recalled;
-use wasmparser::BinaryReader;
 use wasmtime::component::{
     Component, ComponentExportIndex, ComponentType, InstancePre, Lift, Linker, Lower,
 };
 use wasmtime::{AsContextMut as _, Store, StoreContextMut};
 
-use super::sections::sections;
+use super::sections::{named, sections};
 use crate::host::results::Work;
 use crate::host::{Host, Hosting, pay};
 use crate::web::Visitor;
@@ -35,13 +34,7 @@ const QUESTION: u8 = 0;
 
 /// The engine the app `body` carries, if it does.
 pub(crate) fn carried(body: &[u8]) -> Option<&[u8]> {
-    let mut sections = sections(body)?.into_iter();
-    sections.find_map(|section| {
-        let mut held = BinaryReader::new(section.custom()?, 0);
-        let named = held.read_string().ok()? == SECTION;
-        let rest = held.bytes_remaining();
-        named.then(|| held.read_bytes(rest).ok()).flatten()
-    })
+    named(&sections(body)?, SECTION)
 }
 
 /// What kind of failure left a query without an answer, by the names of the
@@ -354,7 +347,7 @@ mod tests {
         };
         let store = Store::new(&engine, host());
         assert_eq!(twice(store, &linkers.procedures, &app), b"1 a\n2 b");
-        let visited = Store::new(&engine, Visitor::new(host(), &[]));
+        let visited = Store::new(&engine, Visitor::new(host(), [0; 32]));
         assert_eq!(twice(visited, &linkers.visitors, &app), b"1 a\n2 b");
     }
 

@@ -41,7 +41,8 @@ npx oleaph-js build app.ts app.wasm
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
-  the call, `fetch` is refused (send an outcall with `db.callOut`,
+  the call, its number and its moment, so that no two calls draw the same
+  though whoever knows these can work out what one draws, `fetch` is refused (send an outcall with `db.callOut`,
   or ask a daemon with `db.callDaemon`), and a
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:

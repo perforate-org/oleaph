@@ -1426,6 +1426,9 @@ impl<'shards, S: Shards> Direct<'shards, S> {
     /// replied. A transaction that a write to a key it read came before
     /// runs again, on the new value; and one that another took the number of a
     /// vertex from, with its vertices elsewhere.
+    ///
+    /// No one shard gives it its place among the others, so here it is
+    /// [told apart](oleaph_storage::Call::told_apart), once for every run.
     async fn run_across(
         self,
         space: SpaceId,
@@ -1435,6 +1438,14 @@ impl<'shards, S: Shards> Direct<'shards, S> {
             return Err(Error::Failed(
                 "the keys the call may touch lie on more than one shard".to_owned(),
             ));
+        };
+        let told;
+        let call = if call.is_like_another() {
+            let hash = self.shards.next_txn().get().to_le_bytes();
+            told = call.clone().told_apart(hash);
+            &told
+        } else {
+            call
         };
         let kept = || {
             let installed = self.shards.installed(space, app);
