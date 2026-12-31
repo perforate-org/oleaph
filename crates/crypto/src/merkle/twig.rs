@@ -136,6 +136,22 @@ impl Twig {
         Some((hash, ways))
     }
 
+    /// Builds something of the tree over `twigs`, side by side in the order
+    /// of their keys, from its twigs up: `each` makes that of a twig, and
+    /// `join` that of a branch from those of its two sides. `None` when there
+    /// are none, or two beside one another tell of one key.
+    pub fn climb<T>(
+        twigs: &[Self],
+        mut each: impl FnMut(&Self) -> T,
+        mut join: impl FnMut(T, T) -> T,
+    ) -> Option<T> {
+        let parts = twigs.iter().map(|twig| {
+            let ends = (twig.first.as_slice(), twig.last.as_slice());
+            (ends, each(twig))
+        });
+        grow(parts, |_, left, right| join(left, right))
+    }
+
     /// The root of the tree that `twigs` are all of, side by side in the
     /// order of their keys: that of an empty one for none, and `None` when
     /// two beside one another tell of one key.
@@ -401,6 +417,24 @@ mod tests {
             let mut told: Vec<_> = within.into_iter().map(|(of, _)| of).collect();
             told.sort_by_key(by_ends);
             prop_assert_eq!(told, all);
+        }
+
+        /// What is built over the twigs of a tree goes by its branches.
+        #[test]
+        fn a_tree_is_climbed_by_its_branches(leaves in leaves(), most in 2_usize..12) {
+            let twigs = Twig::bundle(&singles(&leaves), most);
+            let ends = |twig: &Twig| (twig.first().to_vec(), twig.last().to_vec());
+            let mut parted = Vec::new();
+            let whole = Twig::climb(&twigs, ends, |left, right| {
+                parted.push((left.1, right.0));
+                (left.0, right.1)
+            });
+            let (first, last) = (leaves.first().unwrap(), leaves.last().unwrap());
+            prop_assert_eq!(whole, Some((first.0.clone(), last.0.clone())));
+            prop_assert_eq!(parted.len().saturating_add(1), twigs.len());
+            let at = crate::merkle::parting(&leaves, |(key, _)| key);
+            let top = at.map(|at| (leaves[at.saturating_sub(1)].0.clone(), leaves[at].0.clone()));
+            prop_assert_eq!(parted.last().cloned(), top, "the top joins last");
         }
 
         /// However a tree is cut, its twigs make its root, and the way to

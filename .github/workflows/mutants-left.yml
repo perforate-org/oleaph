@@ -1,0 +1,36 @@
+name: mutants left
+
+# Tells a new pull request of the mutants that its branch left before:
+# .github/after-merge/remind.sh says why.
+on:
+  pull_request:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  remind:
+    name: tell of the mutants that the branch left
+    # The token of a fork's pull request, or of Dependabot's, may not comment.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      # Who opened it gets to watch it a moment later, and is told only of
+      # comments from then on.
+      - run: sleep 90
+      - run: .github/after-merge/remind.sh "$NUMBER" "$BRANCH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          BRANCH: ${{ github.head_ref }}

@@ -1,10 +1,11 @@
 //! Keeping keys through a restart: layers over their fields, each of what
 //! changed since the one before.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::ops::Bound;
+use std::sync::{Arc, OnceLock};
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::{CowMap, Mark};
@@ -64,15 +65,17 @@ fn alike(layers: &[Layer], tier: u32) -> Option<NonZeroUsize> {
     NonZeroUsize::new(alike.count()).filter(|alike| alike.saturating_add(1).get() >= FANOUT)
 }
 
+/// The layers there are once one more is written: nothing until then.
+type Coming = Arc<OnceLock<Vec<Layer>>>;
+
 /// The layers there are to go by.
 #[derive(Debug, Clone, Default)]
 enum Held {
     /// None: the next is to hold every key in memory.
     #[default]
     None,
-    /// Those of the layer being written, once it is added: it is the one
-    /// started at this turn.
-    Writing(u64),
+    /// Those there are once the one started last is written.
+    Writing(Coming),
     /// These, oldest first.
     Layers(Vec<Layer>),
 }
@@ -83,11 +86,17 @@ pub(super) struct Layers {
     held: Held,
     /// How many layers were started.
     turn: u64,
+    /// The turn of the first that those started since go over, each over the
+    /// one before.
+    first: u64,
+    /// The layers started that were not added yet, by their turns, each with
+    /// the fields it goes over: what is kept once it is written names those.
+    started: VecDeque<(u64, Fields)>,
     /// The keys that changed since the last was started.
     fresh: CowMap<Mark>,
     /// The fields that are no longer of the state nor of its layers, whose
-    /// files are still there.
-    left: Vec<FieldId>,
+    /// files are still there: several layers may name one.
+    left: BTreeSet<FieldId>,
 }
 
 impl Layers {
@@ -107,7 +116,7 @@ impl Layers {
         let lane = |fresh| Self {
             held: match self.held {
                 Held::None => Held::None,
-                Held::Writing(_) | Held::Layers(_) => Held::Writing(self.turn),
+                Held::Writing(_) | Held::Layers(_) => Held::Writing(Coming::default()),
             },
             fresh,
             ..Self::default()
@@ -144,41 +153,38 @@ impl Layers {
         (fields, tallies): (&Fields, &Tallies),
         changed: &CowMap<Versions>,
     ) -> Shelving {
-        let fresh = std::mem::take(&mut self.fresh);
         self.turn = self.turn.saturating_add(1);
-        let held = std::mem::replace(&mut self.held, Held::Writing(self.turn));
-        let most = count(changed.len()).saturating_mul(DEPTH);
-        let whole = |layers: &Vec<Layer>| {
-            let keys = layers.iter().map(|layer| layer.keys).sum::<u64>();
-            keys.saturating_add(count(fresh.len())) > most
-        };
-        let (under, (over, tier), taken) = match held {
-            Held::Layers(mut held) if !whole(&held) => {
-                let over = youngest(&mut held);
-                (held, over, Taken::Keys(fresh))
-            }
-            Held::Layers(held) => (Vec::new(), (held, BASE), Taken::All),
-            Held::None | Held::Writing(_) => (Vec::new(), (Vec::new(), BASE), Taken::All),
-        };
+        let coming = Coming::default();
+        let held = Held::Writing(Coming::clone(&coming));
+        let before = std::mem::replace(&mut self.held, held);
+        if matches!(before, Held::None) {
+            self.first = self.turn;
+        }
+        self.started.push_back((self.turn, fields.clone()));
         Shelving {
             turn: self.turn,
             fields: fields.clone(),
             tallies: tallies.clone(),
             changed: changed.clone(),
-            under,
-            over,
-            taken,
-            tier,
+            fresh: std::mem::take(&mut self.fresh),
+            before,
+            coming,
         }
     }
 
-    /// Adds the layer that was written, unless another was started or they
-    /// [ended](Self::end) since.
+    /// Adds the layer that was written, unless they [ended](Self::end) since.
+    /// If another was started, that goes over it: they are to be written, and
+    /// added, in turn.
     pub(super) fn add(&mut self, shelved: &Shelved) {
-        if matches!(self.held, Held::Writing(turn) if turn == shelved.turn) {
-            self.held = Held::Layers(shelved.layers.clone());
-        } else {
-            self.left.extend(shelved.shelf.layered());
+        self.started.retain(|(turn, _)| *turn > shelved.turn);
+        match &self.held {
+            Held::Writing(_) if shelved.turn == self.turn => {
+                self.held = Held::Layers(shelved.layers.clone());
+            }
+            Held::Writing(_) if shelved.turn >= self.first => {}
+            Held::Writing(_) | Held::Layers(_) | Held::None => {
+                self.left.extend(shelved.shelf.layered());
+            }
         }
         self.left.extend(&shelved.over);
     }
@@ -189,18 +195,28 @@ impl Layers {
         self.left.extend(ids);
     }
 
-    /// Takes the files of what is no longer needed, but by one of `kept`,
-    /// out of the directory of `fields`: none while a layer is being
-    /// written, which may need others.
+    /// Takes the files of what is no longer needed, but by one of `kept` or a
+    /// layer being written, out of the directory of `fields`.
     pub(super) fn clear(&mut self, fields: &Fields, kept: &[&Shelf]) -> Result<(), FieldError> {
-        if !matches!(self.held, Held::Layers(_)) {
+        // Those started before the others [ended](Self::end) go over each
+        // other's still.
+        let mut started = self.started.iter();
+        if started.next().is_some_and(|(turn, _)| *turn < self.first) || self.is_ended() {
             return Ok(());
         }
-        let needed: BTreeSet<_> = kept.iter().flat_map(|shelf| shelf.ids()).collect();
+        // A layer goes over none that the one before it took the place of.
+        let writing = self.started.iter().flat_map(|(_, over)| over.ids());
+        let kept = kept.iter().flat_map(|shelf| shelf.ids());
+        let needed: BTreeSet<_> = kept.chain(writing).collect();
         let left = std::mem::take(&mut self.left);
-        let (still, gone): (Vec<_>, Vec<_>) = left.into_iter().partition(|id| needed.contains(id));
+        let (still, gone): (_, BTreeSet<_>) = left.into_iter().partition(|id| needed.contains(id));
         self.left = still;
-        fields.remove(&gone)
+        fields.remove(&gone.into_iter().collect::<Vec<_>>())
+    }
+
+    /// Whether the next layer goes over none.
+    const fn is_ended(&self) -> bool {
+        matches!(self.held, Held::None)
     }
 
     /// The layers that `shelf` names over `fields`, and what the keys held
@@ -280,6 +296,17 @@ pub struct Shelving {
     fields: Fields,
     tallies: Tallies,
     changed: CowMap<Versions>,
+    /// The keys that changed since the layer before was started.
+    fresh: CowMap<Mark>,
+    /// The layers before.
+    before: Held,
+    /// Where it tells the next which there are with it.
+    coming: Coming,
+}
+
+/// How a layer goes by those before it.
+#[derive(Debug)]
+struct Plan {
     /// The layers it goes over, and those it takes the place of.
     under: Vec<Layer>,
     over: Vec<Layer>,
@@ -287,14 +314,71 @@ pub struct Shelving {
     tier: u32,
 }
 
+impl Plan {
+    /// That of one of the keys `fresh`, over the layers `before`, where
+    /// `changed` keys are in memory: as many as it is to hold without any
+    /// before.
+    fn new(before: Held, fresh: CowMap<Mark>, changed: usize) -> Self {
+        let layers = match before {
+            Held::Layers(layers) => layers,
+            // One that was not written is of no use, and nor is what changed
+            // since: this one holds all that it did.
+            Held::Writing(coming) => coming.get().cloned().unwrap_or_default(),
+            Held::None => Vec::new(),
+        };
+        let most = count(changed).saturating_mul(DEPTH);
+        let keys = layers.iter().map(|layer| layer.keys).sum::<u64>();
+        if layers.is_empty() || keys.saturating_add(count(fresh.len())) > most {
+            return Self {
+                under: Vec::new(),
+                over: layers,
+                taken: Taken::All,
+                tier: BASE,
+            };
+        }
+        let mut under = layers;
+        let (over, tier) = youngest(&mut under);
+        Self {
+            under,
+            over,
+            taken: Taken::Keys(fresh),
+            tier,
+        }
+    }
+}
+
+/// About how many bytes the keys labelled `first` to `last` take: those in
+/// `fields`, and those `changed` since.
+pub(super) fn extent(
+    fields: Option<&Fields>,
+    changed: &CowMap<Versions>,
+    (first, last): (&[u8], &[u8]),
+) -> u64 {
+    let (from, to) = (key_of(first), key_of(last));
+    let from = from.map_or(Bound::Unbounded, Bound::Included);
+    let to = to.map_or(Bound::Unbounded, Bound::Included);
+    let changed = changed.weigh(from, to).bytes();
+    changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
+}
+
 impl Shelving {
-    /// Writes the layer, and has it on the disk.
+    /// What [`Housing::extent`](super::Housing::extent) says of the keys it
+    /// writes: of those there were as it was set apart, however they change
+    /// meanwhile.
+    #[must_use]
+    pub fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
+        extent(Some(&self.fields), &self.changed, (first, last))
+    }
+
+    /// Writes the layer, and has it on the disk: after the one set apart
+    /// before it, if that is to be written, which it goes over then.
     ///
     /// # Errors
     ///
     /// When a file cannot be read or written: nothing is changed.
     pub fn write(self) -> Result<Shelved, PagedError> {
-        let mut layers = self.under;
+        let plan = Plan::new(self.before, self.fresh, self.changed.len());
+        let mut layers = plan.under;
         let mut keys = 0_u64;
         let mut failed = None;
         let mut take = |leaf: Result<_, PagedError>| {
@@ -303,14 +387,14 @@ impl Shelving {
         };
         let mut fields = self.fields.beside(&[], Naming::WHOLE)?;
         let merging = fields.merging(0..0);
-        let merged = match self.taken {
+        let merged = match plan.taken {
             Taken::All => {
                 let all = self.changed.range(Bound::Unbounded, Bound::Unbounded);
                 let leaves = all.map(|(key, versions)| leaf(key, &versions.whole()));
                 merging.write(leaves.map_while(&mut take))
             }
             Taken::Keys(mut fresh) => {
-                let over = self.over.iter();
+                let over = plan.over.iter();
                 for leaf in over.flat_map(|layer| layer.fields.leaves(Bound::Unbounded)) {
                     let (label, _) = leaf?;
                     let key = key_of(&label).ok_or(FieldError::Order)?;
@@ -328,8 +412,9 @@ impl Shelving {
             return Err(error);
         }
         fields.install(&merged)?;
-        let tier = self.tier;
+        let tier = plan.tier;
         layers.push(Layer { fields, keys, tier });
+        let _first = self.coming.set(layers.clone());
         let named = Shelf {
             fields: self.fields.names().collect(),
             tallies: self.tallies,
@@ -343,7 +428,7 @@ impl Shelving {
             fields: self.fields,
             shelf: named,
             layers,
-            over: ids(&self.over).into_iter().flatten().collect(),
+            over: ids(&plan.over).into_iter().flatten().collect(),
         })
     }
 }

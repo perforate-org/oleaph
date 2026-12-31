@@ -8,6 +8,12 @@ use oleaph_storage::{End, Span};
 
 use crate::remote::{Call, Sought, Status};
 
+/// Whether a member that proves the answer to `call` waits with it until there
+/// is one.
+pub(crate) const fn is_waited_for(call: &Call) -> bool {
+    matches!(call, Call::Txn(..) | Call::Deliver(..))
+}
+
 /// The claim whose proof answers `call`, if one does.
 pub(crate) fn claim(call: &Call) -> Option<Claim> {
     Some(match call {
@@ -103,6 +109,10 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Imported(_) | Settled::Asked(_) => Status::Imported,
         Settled::Drafted(_, part) => Status::Drafted(part),
         Settled::Unimported(unimported) => Status::Unimported(unimported),
+        // Nothing is settled: the block that held it was made by a clock that
+        // was behind, as after most members were cut off, and another that
+        // holds it may apply it yet, until it expires.
+        Settled::Untimely => Status::Pending,
         Settled::Applied(_)
         | Settled::Garbled
         | Settled::Exhausted
@@ -112,7 +122,6 @@ pub(crate) fn told(settled: Settled) -> Status {
         | Settled::Carried
         | Settled::Ticked
         | Settled::Refused(_)
-        | Settled::Untimely
         | Settled::Forged(_)
         | _ => Status::Unapplied,
     }
@@ -130,11 +139,11 @@ mod tests {
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Applied, Shard};
     use oleaph_storage::{
-        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Span, TxnId, Version,
-        Window, WriteBatch,
+        Abort, Barred, Command, End, Limit, MessageId, Outcome, PartDigest, Quota, Span, TxnId,
+        Version, Window, WriteBatch,
     };
 
-    use super::{claim, one, status, told};
+    use super::{claim, is_waited_for, one, status, told};
     use crate::remote::{Call, Progress, Status};
 
     fn key(seed: u8) -> SigningKey {
@@ -193,6 +202,17 @@ mod tests {
     }
 
     #[test]
+    fn only_what_another_shard_did_is_waited_for() {
+        let txn = Call::Txn(TxnId::new(5), Progress::Prepared);
+        for call in [txn, Call::Deliver(BTreeSet::new(), Vec::new())] {
+            assert!(is_waited_for(&call), "{call:?}");
+        }
+        for call in [Call::Begin, Call::Latest(Vec::new(), Quota::MOST)] {
+            assert!(!is_waited_for(&call), "{call:?}");
+        }
+    }
+
+    #[test]
     fn a_client_is_told_what_became_of_its_ingress() {
         let committed = Outcome::Committed(Version::new(3));
         let shard = Shard::first();
@@ -216,7 +236,7 @@ mod tests {
                 Settled::Ungrounded(Ungrounded::Undecided),
                 Status::Ungrounded,
             ),
-            (Settled::Untimely, Status::Unapplied),
+            (Settled::Untimely, Status::Pending),
             (Settled::Garbled, Status::Unapplied),
             (
                 Settled::Disallowed(Disallowed::new("not by these rules")),

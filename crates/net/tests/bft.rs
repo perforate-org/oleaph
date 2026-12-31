@@ -212,9 +212,14 @@ fn started(
     .unwrap();
     let caller = secret(id).signing_key(KeyPurpose::Caller);
     let (births, born) = mpsc::unbounded_channel();
-    let replica = Wiring::new(endpoint.transport(), SHARD, caller, Tidings::new(births))
-        .unwrap()
-        .start(member, charter, PACE);
+    let replica = Wiring::new(
+        endpoint.transport(),
+        SHARD,
+        caller,
+        Tidings::new(Arc::new(births)),
+    )
+    .unwrap()
+    .start(member, charter, PACE);
     let replicas = Replicas::default();
     let taken = replicas.insert(SHARD, Arc::clone(&replica)).unwrap();
     assert_eq!(taken, Taken::New, "a replica of a shard it served none of");
@@ -921,5 +926,6 @@ async fn splits() {
         assert_eq!(birth.from(), SHARD, "member {id}");
         assert_eq!(birth.parted().shard(), SPLIT, "member {id}");
         assert!(birth.parted().vouchers().is_some(), "member {id}");
+        birth.parted().tell(oleaph_bft::Fate::Kept);
     }
 }
