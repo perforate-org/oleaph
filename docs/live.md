@@ -86,8 +86,9 @@ Making an answer anew burns the [fuel](apps.md#limit-how-much-fuel-each-may-burn
 it. When none is left, the answer waits until there is some.
 
 An answer that is costly to make is made anew less often: after it kept a core busy for 10 ms it rests
-for 90, and never for longer than a minute. When one change concerns many answers, each also rests
-for as long as they took together, which leaves about half of the node to all else.
+for 90, and never for longer than a minute. However many answers a node keeps up to date, making them
+anew takes about half of it at most, in the long run. While writes that concern many of them go on,
+clients hear less often of them instead.
 
 ## Without the package
 

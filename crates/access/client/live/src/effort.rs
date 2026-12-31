@@ -14,6 +14,11 @@ const REST: u32 = 9;
 /// The longest that is.
 const MOST_REST: Duration = Duration::from_secs(60);
 
+/// What part of the machine goes at most into answers that are made anew, in
+/// the long run: one of so many. The rest is left to all else, such as the
+/// writes that they are made anew for.
+const PART: u32 = 2;
+
 /// All that are being answered. They share the cores evenly, as far as can be
 /// told from here.
 #[derive(Debug)]
@@ -31,6 +36,9 @@ struct Shared {
     /// the start.
     had: Duration,
     at: Deadline,
+    /// When the part of the machine that answers may have will have made up
+    /// for all that they took so far.
+    settled: Deadline,
 }
 
 impl Shared {
@@ -40,6 +48,13 @@ impl Shared {
         let share = passed.saturating_mul(cores) / self.count.max(cores).max(1);
         self.had = self.had.saturating_add(share);
         self.at = self.at.max(now);
+    }
+
+    /// One took `own` by `now`. When what all took is made up for.
+    fn settle(&mut self, own: Duration, now: Deadline, cores: u32) -> Deadline {
+        let length = own.saturating_mul(PART) / cores.max(1);
+        self.settled = self.settled.max(now).after(length);
+        self.settled
     }
 }
 
@@ -52,6 +67,7 @@ impl Efforts {
                 count: 0,
                 had: Duration::ZERO,
                 at: Deadline::from_nanos(0),
+                settled: Deadline::from_nanos(0),
             }),
         }
     }
@@ -80,16 +96,18 @@ pub(crate) struct Effort<'efforts> {
 
 impl Effort<'_> {
     /// It ended `now`: when the question may be asked again. That is by what
-    /// it took itself, not by how long it waited for others. But it rests for
-    /// as long as they took together, so that however many there are, they
-    /// leave half of the machine to all else.
+    /// it took itself, not by how long it waited for others. But however many
+    /// questions there are, they take no more than their part of the machine
+    /// together: one is asked again only once what all took is made up for.
     pub(crate) fn rested(self, now: Deadline) -> Deadline {
+        let cores = self.efforts.cores;
         let mut shared = self.efforts.shared.lock();
-        shared.pass(now, self.efforts.cores);
+        shared.pass(now, cores);
         let own = shared.had.saturating_sub(self.before);
+        let settled = shared.settle(own, now, cores);
         drop(shared);
-        let rest = own.saturating_mul(REST).max(now.since(self.begun));
-        now.after(rest.min(MOST_REST))
+        let rested = now.after(own.saturating_mul(REST));
+        rested.max(settled).min(now.after(MOST_REST))
     }
 }
 
@@ -144,10 +162,16 @@ mod tests {
     }
 
     #[test]
-    fn a_crowd_rests_for_as_long_as_it_took_together() {
-        let efforts = on(1);
-        let mut all: Vec<_> = (0..100).map(|_| efforts.begin(at(0))).collect();
-        assert_eq!(all.pop().unwrap().rested(at(1_000)), at(2_000));
+    fn a_crowd_takes_half_of_the_machine() {
+        let efforts = on(2);
+        let all: Vec<_> = (0..100).map(|_| efforts.begin(at(0))).collect();
+        let rested: Vec<_> = all.into_iter().map(|one| one.rested(at(1_000))).collect();
+        // 20 ms each, and 2 s in all, of which one core does a second's worth
+        // a second.
+        assert_eq!(rested.first(), Some(&at(1_180)), "its own rest is longer");
+        assert_eq!(rested.last(), Some(&at(3_000)));
+        // What was made up for is not held against those who come later.
+        assert_eq!(efforts.begin(at(9_000)).rested(at(9_010)), at(9_100));
     }
 
     #[test]
