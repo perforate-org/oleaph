@@ -11,6 +11,16 @@ use crate::shards::pauses::{Pauses, pauses};
 /// The most steps in a row after which it has come no further.
 pub(super) const MOST_STEPS: usize = 256;
 
+/// How long to wait before a step.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Pause(Duration);
+
+impl Pause {
+    pub(super) const fn length(self) -> Duration {
+        self.0
+    }
+}
+
 /// How long a client goes on while it comes no further. However many steps
 /// it takes in all, it begins anew whenever it came further, so that what is
 /// large is not given up halfway.
@@ -44,11 +54,11 @@ impl<T: Clone + PartialEq> Patience<T> {
     /// How long to wait before the next step, after one that did something at
     /// version `at`, or nothing: not at all after the first. `None` once it is
     /// to give up.
-    pub(super) fn next(&mut self, at: Option<&Version>) -> Option<Duration> {
+    pub(super) fn next(&mut self, at: Option<&Version>) -> Option<Pause> {
         let _step = self.steps.next()?;
         match at {
-            Some(_) => Some(Duration::ZERO),
-            None => self.pauses.next(),
+            Some(_) => Some(Pause(Duration::ZERO)),
+            None => self.pauses.next().map(Pause),
         }
     }
 }
@@ -60,7 +70,7 @@ mod tests {
 
     use oleaph_storage::Version;
 
-    use super::{MOST_STEPS, Patience};
+    use super::{MOST_STEPS, Patience, Pause};
     use crate::shards::pauses::{FIRST_PAUSE, pauses};
 
     /// How many steps follow, each after one that did something at `at`.
@@ -89,8 +99,10 @@ mod tests {
         let mut patience = Patience::new();
         for far in 0..2 * MOST_STEPS {
             patience.sees(&far);
-            assert_eq!(patience.next(None), Some(FIRST_PAUSE));
-            assert_eq!(patience.next(Some(&Version::ZERO)), Some(Duration::ZERO));
+            let waits = patience.next(None).map(Pause::length);
+            assert_eq!(waits, Some(FIRST_PAUSE));
+            let goes_on = patience.next(Some(&Version::ZERO)).map(Pause::length);
+            assert_eq!(goes_on, Some(Duration::ZERO));
         }
     }
 }

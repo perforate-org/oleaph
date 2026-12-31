@@ -870,6 +870,23 @@ fn a_client_tells_the_spaces_it_knows_of_the_shards_they_share() {
 }
 
 #[test]
+fn a_client_learns_where_a_space_was_and_goes_to_where_it_is() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = client(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    let left = || {
+        let left = ready(ann.lodging().left(&name("shop"), 0)).unwrap();
+        left.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(left(), [], "it never moved");
+    ready(steward(&town).lodging().rehouse(&name("shop"), WEST)).unwrap();
+    assert_eq!(ann.home(shop), Some((EAST, SHOP)), "none told it");
+    assert_eq!(left(), [EAST]);
+    assert_eq!(ann.home(shop), Some((WEST, SHOP)));
+}
+
+#[test]
 fn a_client_follows_a_space_that_moves() {
     let town = Town::new();
     shares(&town, WEST);

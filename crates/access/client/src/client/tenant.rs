@@ -1254,7 +1254,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 }
                 None => None,
             };
-            self.waited(&mut patience, at.as_ref()).await?;
+            let pause = patience.next(at.as_ref()).ok_or(Unopened::Pending)?;
+            self.client.pause(pause.length()).await;
         }
     }
 
@@ -1279,7 +1280,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Err(why) if why != Unopened::Taken => return Err(why),
                 _ => None,
             };
-            self.waited(&mut patience, at.as_ref()).await?;
+            let pause = patience.next(at.as_ref()).ok_or(Unopened::Pending)?;
+            self.client.pause(pause.length()).await;
         }
     }
 
@@ -1391,19 +1393,6 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let shown = shown?;
         let reply = self.client.submit(shard, command, Some(&shown));
         committed(&reply.await?)
-    }
-
-    /// Waits before the next step as long as `patience` says, after one that
-    /// did something at version `at`, or nothing: once that has no more, what
-    /// it waits for is told pending.
-    async fn waited<T: Clone + PartialEq>(
-        &self,
-        patience: &mut Patience<T>,
-        at: Option<&Version>,
-    ) -> Result<(), Unopened> {
-        let pause = patience.next(at).ok_or(Unopened::Pending)?;
-        self.client.pause(pause).await;
-        Ok(())
     }
 
     /// How many errands `shard` ran, at version `at` or now; `None` when its
