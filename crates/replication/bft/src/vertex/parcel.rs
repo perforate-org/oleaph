@@ -178,14 +178,14 @@ mod tests {
 
     #[test]
     fn a_header_tells_parcels_apart() {
-        let one = Parcel::new(&vec![1; Batch::LIMIT + 1]).unwrap();
-        let other = Parcel::new(&vec![2; Batch::LIMIT + 1]).unwrap();
-        let longer = Parcel::new(&vec![1; Batch::LIMIT + 2]).unwrap();
+        let one = Parcel::new(&vec![1; (Batch::LIMIT >> 2) + 1]).unwrap();
+        let other = Parcel::new(&vec![2; (Batch::LIMIT >> 2) + 1]).unwrap();
+        let longer = Parcel::new(&vec![1; (Batch::LIMIT >> 2) + 2]).unwrap();
         assert_eq!(one.payload(), Payload::External(one.named()));
         assert_ne!(one.named().digest(), other.named().digest());
         assert_ne!(one.named().digest(), longer.named().digest());
         assert_eq!(one.named().size() + 1, longer.named().size());
-        let again = Parcel::new(&vec![1; Batch::LIMIT + 1]).unwrap();
+        let again = Parcel::new(&vec![1; (Batch::LIMIT >> 2) + 1]).unwrap();
         assert_eq!(one.named(), again.named());
     }
 

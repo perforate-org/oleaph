@@ -141,6 +141,6 @@ pub use state::{
     PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past, Record, Refresh,
     Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves,
     Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut,
-    Unlisted, Unshown, Versions, View, Written, fits_in_area,
+    Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

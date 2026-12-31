@@ -75,7 +75,7 @@ impl<'shard> Sketch<'shard> {
 
 /// Stops a call that reaches for a partition a shard of `keys` does not
 /// hold.
-fn held(keys: &Spans, mut vgps: impl Iterator<Item = Vgp>) -> Result<(), Abort> {
+pub(crate) fn held(keys: &Spans, mut vgps: impl Iterator<Item = Vgp>) -> Result<(), Abort> {
     if vgps.all(|vgp| holds_partition(keys, vgp)) {
         Ok(())
     } else {
@@ -85,7 +85,7 @@ fn held(keys: &Spans, mut vgps: impl Iterator<Item = Vgp>) -> Result<(), Abort> 
 
 /// The vertices with `label` of every partition, unless a shard of `keys`
 /// holds not all of them.
-fn every_held(keys: &Spans, label: Option<NodeLabel>) -> Result<Roster, Abort> {
+pub(crate) fn every_held(keys: &Spans, label: Option<NodeLabel>) -> Result<Roster, Abort> {
     let every = roster(label);
     if holds_partitions(keys, &every.partitions()) {
         Ok(every)

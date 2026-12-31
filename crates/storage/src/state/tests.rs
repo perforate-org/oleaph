@@ -1651,6 +1651,7 @@ mod leading;
 mod members;
 mod usage;
 mod walked;
+mod witness;
 
 #[test]
 fn a_clear_removes_what_the_state_holds_of_its_members() {

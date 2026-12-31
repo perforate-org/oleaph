@@ -113,6 +113,35 @@ fn a_split_reads_the_keys_of_one_stretch() {
 }
 
 #[test]
+fn a_split_reads_none_of_the_keys_that_count_nothing() {
+    let mut keys = Memory::default();
+    let version = Version::new(1);
+    let mut put = |key: &str| {
+        let value = |kept: &mut Versions| kept.write(version, Some(b"v".as_slice().into()));
+        keys.write(key.as_bytes(), version, value).sure();
+    };
+    for key in 0..100_u8 {
+        for beside in ["aa/", "key/", "z/"] {
+            put(&format!("{beside}{key:03}"));
+        }
+    }
+    put("app/shop/k");
+    let keys = Walked::from(keys);
+    for at in ["aa/050", "key/050", "z/050"] {
+        let mut left = Charges::of(&keys, version).sure();
+        assert_eq!(keys.steps(), 1, "the shop's key");
+        let (right, _) = left
+            .split_off(at.as_bytes(), &keys, version)
+            .sure()
+            .unwrap();
+        assert!(keys.steps() <= 1, "of those before {at}");
+        let has = |charges: &Charges| charges.areas().map(|areas| areas.len());
+        let halves = if at < "app/" { [0, 1] } else { [1, 0] };
+        assert_eq!([has(&left), has(&right)], halves.map(Some), "at {at}");
+    }
+}
+
+#[test]
 fn charges_are_as_they_were_written_down() {
     let (keys, charges) = many(&["cart"]);
     let through = |charges: &Charges| {

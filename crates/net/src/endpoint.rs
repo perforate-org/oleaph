@@ -86,7 +86,7 @@ const FIRST_WINDOW: u64 = 1_048_576;
 /// How much of one stream may be under way before its reader took any of it:
 /// 16 MiB, the longest burst of blocks a member sends another. QUIC's usual,
 /// 1.25 MB, is what a path of 100 ms there and back carries at 100 Mbit/s: a
-/// member sends its blocks, of up to 1 MiB each, to another on one stream,
+/// member sends its blocks, of up to 4 MiB each, to another on one stream,
 /// and members on two continents would wait for each other's word with the
 /// path all but empty.
 const STREAM_WINDOW: quinn::VarInt = quinn::VarInt::from_u32(16 << 20);
@@ -895,6 +895,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 if let oleaph_client::Call::Await { keys, within } = call {
                     awaited(&replica, keys, within).await
                 } else {
+                    if let oleaph_client::Call::Live(asked) = &call
+                        && let Some(within) = asked.within()
+                    {
+                        let stirred = asked.stirred(&replica);
+                        let within = within.min(MOST_AWAIT);
+                        let _stirred = tokio::time::timeout(within, stirred).await;
+                    }
                     let searching = serving.searching.get();
                     let index = searching.map(|searching| searching.index(shard));
                     oleaph_client::answer_indexed(&replica, index.unwrap_or_default(), call).await
