@@ -60,12 +60,9 @@ pub enum Target {
 pub struct Call {
     target: Target,
     keys: Vec<Vec<u8>>,
-    /// What a call of an app declares besides its keys in the app's
-    /// area, if anything: boxed, as few calls do.
+    /// Its number, and what a call of an app declares besides its keys in the
+    /// app's area, if anything: boxed, as it is large.
     beyond: Option<Box<Beyond>>,
-    /// The number of the request it is made for, if whoever made it gave it
-    /// one.
-    request: Option<RequestId>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
     callee: Callee,
@@ -75,7 +72,8 @@ pub struct Call {
     reach: Option<(Vec<u8>, End)>,
 }
 
-/// What a call of an app declares besides its keys in the app's area.
+/// The number of a call, and what one of an app declares besides its keys in
+/// the app's area.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Beyond {
     /// The area of the shard its app is of, if it is not the shard's own.
@@ -90,6 +88,9 @@ struct Beyond {
     cause: Option<Cause>,
     /// Who made it.
     caller: Caller,
+    /// The number of the request it is made for, if whoever made it gave it
+    /// one.
+    request: Option<RequestId>,
     /// Whom it is of, where the version it runs depends on that, if anyone
     /// said.
     person: Option<Person>,
@@ -124,7 +125,6 @@ impl Call {
             target,
             keys,
             beyond: None,
-            request: None,
             args,
             body: None,
             callee: Callee::Script,
@@ -370,8 +370,8 @@ impl Call {
     /// The call, made for the request of the number `request`: what is kept of
     /// the call of an app for people to read names it.
     #[must_use]
-    pub const fn numbered(mut self, request: RequestId) -> Self {
-        self.request = Some(request);
+    pub fn numbered(mut self, request: RequestId) -> Self {
+        self.beyond.get_or_insert_default().request = Some(request);
         self
     }
 
@@ -457,7 +457,7 @@ impl Call {
         let delivered = self
             .delivery()
             .map(|delivery| RequestId::from(delivery.id()));
-        delivered.or(self.request)
+        delivered.or_else(|| self.beyond.as_ref().and_then(|beyond| beyond.request))
     }
 
     /// The number of the request it is made for as it runs at `now`, made of
@@ -1090,7 +1090,7 @@ impl Call {
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
         }
-        put_request(self.request, out);
+        put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
         match &self.body {
             None => out.push(WITHOUT_BODY),
             Some(body) => {
@@ -1149,6 +1149,7 @@ impl Call {
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
+                request: None,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
                 from: None,
@@ -1156,7 +1157,10 @@ impl Call {
         } else {
             Beyond::default()
         };
-        let request = read_request(reader)?;
+        let beyond = Beyond {
+            request: read_request(reader)?,
+            ..beyond
+        };
         let beyond = (beyond != Beyond::default()).then(|| Box::new(beyond));
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
@@ -1190,7 +1194,6 @@ impl Call {
         }
         let mut call = Self {
             beyond,
-            request,
             body,
             callee,
             access,
