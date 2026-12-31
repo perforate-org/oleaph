@@ -125,6 +125,8 @@ fn a_handler_burns_what_it_writes_too() {
     let text = "x".repeat(1 << 20);
     let incoming = Incoming::new(Method::Post, "/notes/1/1", Vec::new(), text.into_bytes());
     let call = Call::web(shard.app.clone(), &incoming).unwrap();
+    // Each run draws the same, or its hash maps would burn another amount.
+    let call = call.told_apart([1; 16]);
     // The second write reads what the first left.
     let _first = shard.call(&call, Fuel::DEFAULT.get());
     let (kept, burned) = shard.call(&call, Fuel::DEFAULT.get());

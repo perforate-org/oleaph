@@ -458,6 +458,11 @@ impl IngressId {
         &self.0
     }
 
+    /// The first 16 of its bytes.
+    pub(crate) fn start(&self) -> [u8; 16] {
+        self.0.first_chunk().copied().unwrap_or_default()
+    }
+
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self(reader.read()?))
     }
