@@ -7,16 +7,13 @@ import (
 )
 
 // ArgumentOf is how a procedure is given, or returns, a value of type t: as [ValueOf] lays it out, but
-// a bool as "true" or "false", and bytes as they are, as no format is kept of them.
+// a bool as "true" or "false".
 func ArgumentOf(t reflect.Type) Value {
-	switch held := ValueOf(t).(type) {
-	case boolValue:
+	held := ValueOf(t)
+	if _, is := held.(boolValue); is {
 		return boolArgument{}
-	case bytesValue:
-		return bytesArgument{}
-	default:
-		return held
 	}
+	return held
 }
 
 type boolArgument struct{}
@@ -30,15 +27,6 @@ func (boolArgument) Take(from []byte, v reflect.Value) error {
 		return errMalformed
 	}
 	v.SetBool(from[0] == 't')
-	return nil
-}
-
-type bytesArgument struct{}
-
-func (bytesArgument) Put(v reflect.Value) ([]byte, error) { return v.Bytes(), nil }
-
-func (bytesArgument) Take(from []byte, v reflect.Value) error {
-	v.SetBytes(from)
 	return nil
 }
 

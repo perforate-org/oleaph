@@ -35,4 +35,11 @@ type Database interface {
 	Send(errand Errand)
 	// Caller is who the call is from.
 	Caller() Caller
+	// Ask is what the graph answers to a frame of the package query, as eyes see it, or a [*GraphError].
+	Ask(frame []byte, eyes Eyes) ([]byte, error)
+	// Search is the best passages of the values of a range, one of each value at most.
+	Search(query string, start, end []byte, limit uint32) []Hit
+	// Writing is the format that the app is to write its data in, and whether that is not its newest.
+	Writing() (format uint32, older bool)
+	Objects
 }

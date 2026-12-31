@@ -52,7 +52,7 @@ const (
 
 var (
 	procedures = map[string]Procedure{}
-	cards      []Card
+	cards      []func() Card
 )
 
 // Declare has calls of name run procedure.
@@ -64,10 +64,19 @@ func Declare(name string, procedure Procedure) {
 }
 
 // Describe has the card be told.
-func Describe(card Card) { cards = append(cards, card) }
+func Describe(card Card) { DescribeLast(func() Card { return card }) }
+
+// DescribeLast has the card be told that card makes once main ended.
+func DescribeLast(card func() Card) { cards = append(cards, card) }
 
 // Cards is those of all procedures that have one.
-func Cards() []Card { return cards }
+func Cards() []Card {
+	told := make([]Card, len(cards))
+	for i, card := range cards {
+		told[i] = card()
+	}
+	return told
+}
 
 // OfShard has only the shard call procedure: with a timer, or what an errand came to. Anyone may name a
 // procedure, so without it they could make up what a server answered. Another app of the space still can:

@@ -185,7 +185,10 @@ jobs:
       - name: Install the pinned toolchain
         run: |
           rustup toolchain install
-          rustup target add wasm32-wasip1
+          rustup target add wasm32-wasip1 wasm32-unknown-unknown
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: wasm-tools
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: release
@@ -214,7 +217,7 @@ jobs:
       - name: Build the Go apps the tests call
         run: crates/procedures/wasm/tests/go-guest/build.sh
       - run: cargo clippy -p oleaph-wasm --all-targets --features go-guest --locked
-      - run: cargo test -p oleaph-wasm --release --features go-guest --test go --locked
+      - run: cargo test -p oleaph-wasm --release --features go-guest --test go --test go_space --locked
         # Tests, quicker to build than what ships.
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
@@ -247,7 +250,7 @@ jobs:
           name: go-apps
           path: ${{ runner.temp }}/x86
       - run: cp "$RUNNER_TEMP"/x86/crates/procedures/wasm/tests/go-*.wasm crates/procedures/wasm/tests/
-      - run: cargo test -p oleaph-wasm --release --features go-guest --test go --locked
+      - run: cargo test -p oleaph-wasm --release --features go-guest --test go --test go_space --locked
         # Tests, quicker to build than what ships.
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"

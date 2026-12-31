@@ -10,6 +10,8 @@ import (
 
 // Memory is a database of one process, which answers as a shard does.
 type Memory struct {
+	// Older is the format that the app is to write, unless it is 0: then it is the newest.
+	Older uint32
 	// held is in the order of the keys, those that have expired among them.
 	held []lasting
 	// undo is what puts back what the call wrote, the last written last.
@@ -18,6 +20,8 @@ type Memory struct {
 	call *moment
 	// errands is those of the calls that are over, and of the one under way.
 	errands []Errand
+	// buckets is the buckets that were made, by their names.
+	buckets map[string]bucketed
 }
 
 // A lasting entry is there until the moment ends, if that is not [Lasts].

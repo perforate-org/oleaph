@@ -108,10 +108,11 @@ impl Shard {
                 }
             },
         );
-        match applied.unwrap_or_else(|never| match never {}) {
-            Outcome::Called { reply, burned, .. } => (reply, burned),
-            outcome => panic!("not called: {outcome:?}"),
-        }
+        let outcome = applied.unwrap_or_else(|never| match never {});
+        let Outcome::Called { reply, burned, .. } = outcome else {
+            panic!("not called: {outcome:?}");
+        };
+        (reply, burned)
     }
 
     /// The procedure `name` as the app's space has it called.
@@ -220,11 +221,11 @@ fn each_type_keeps_what_a_call_gives_it() {
 }
 
 /// No server answers what is asked.
-fn nobody(_: &Request) -> Result<Response, Unanswered> {
+const fn nobody(_: &Request) -> Result<Response, Unanswered> {
     Err(Unanswered::Failed)
 }
 
-fn done() -> Interpreted {
+const fn done() -> Interpreted {
     Interpreted::Replied(Vec::new())
 }
 
@@ -275,7 +276,7 @@ fn a_reply_takes_what_a_server_answers() {
     };
     let _sent = shard.post("/pay?order=o1", "");
     assert_eq!(shard.settle(1_000, server), [done()]);
-    let _sent = shard.post("/pay?order=o2", "");
+    let _again = shard.post("/pay?order=o2", "");
     assert_eq!(shard.settle(1_000, |_| Err(Unanswered::TimedOut)), [done()]);
     let said = "o1 402 1200 text/plain\no2 oleaph: no answer came in time\n";
     assert_eq!(shard.logged(), said);

@@ -38,7 +38,7 @@ there: whoever asks them is told `oleaph.ErrRefused`.
 It is not published yet. Until then, build it once and point your module at it:
 
 ```sh
-crates/procedures/go/build.sh          # needs Rust with the target wasm32-wasip1, and Go
+crates/procedures/go/build.sh          # needs Rust with the targets wasm32-wasip1 and wasm32-unknown-unknown, wasm-tools, and Go
 go mod edit -replace github.com/perforate-org/oleaph-go=<oleaph>/crates/procedures/go
 go get -tool github.com/perforate-org/oleaph-go/cmd/oleaph-go
 go mod tidy
@@ -175,9 +175,73 @@ it a `MaxAge` too if it shows the time. With `Tags: []string{"item:" + id}` it i
 A node has the page drawn from a request without the visitor's cookies and headers, so none is shown to
 another visitor, and keeps none that sets a cookie.
 
-## Not there yet
+## The graph, in GQL and SQL
 
-GQL and SQL, search, Oleaph Storage, setup, changes of the data's format, and limits on requests.
+```go
+type Person struct {
+    Name string
+    Age  *int // NULL is nil
+}
+
+people, err := oleaph.GQL[Person](
+    "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name, p.age AS age",
+    oleaph.Params{"age": 30},
+)
+names, err := oleaph.SQL[string]("SELECT name FROM person WHERE age > $1", 30)
+```
+
+The space grants the app its graph, with `read-graph` or `write-graph`. A row is a struct, whose fields
+are the columns by name, or the type of the only column. In a call that writes, a query may change the
+graph, and that applies with the call's other writes. `oleaph.ForCaller.GQL` sees only what whoever
+[signed](../../../docs/apps.md#who-calls) the call [may see](../../../docs/queries.md#permissions).
+
+Unlike the reads of a map, these return an `error`, an `*oleaph.GraphError`: whether there is an answer
+depends on the data. `errors.Is(err, oleaph.ErrAlreadyExists)` tells one from another.
+
+An app that asks the graph carries the engine that answers. It adds 13 MB, which a node keeps once for all
+such apps.
+
+## Search
+
+```go
+for _, hit := range notes.Search("green tea", 20) { … } // hit.Key, hit.Text
+```
+
+It finds passages of the values of a map, the best first, by their words and what they mean. It is for
+calls that only read, in a space that is [searchable](../../../docs/search.md).
+
+## Files
+
+```go
+var covers = oleaph.NewBucket("covers") // granted with write:objects/
+
+covers.Create()                                    // in the setup
+covers.Put("tea.png", oleaph.Upload{Body: image, ContentType: "image/png"})
+covers.Vouch(id, oleaph.Voucher{Prefix: "u/ann/", Access: oleaph.ToWrite, Until: soon})
+```
+
+A bucket is files in [Oleaph Storage](../../../docs/storage.md). A call puts and reads files of up to
+16 KiB. For larger ones it vouches for a page, which then puts or reads them itself, and
+`covers.Open(key, until)` lets anyone read one.
+
+## Setup, changes of the data, and limits
+
+`main` also says how the app is [set up](../../../docs/apps.md#set-an-app-up-once) (`oleaph.Setup`), what
+[changed in its data](../../../docs/apps.md#change-the-data-an-app-keeps) (`oleaph.Migrate`), and
+[how often each may ask it](../../../docs/apps.md#limit-how-often-each-may-ask)
+(`oleaph.LimitRequests`, `oleaph.LimitFuel`).
+
+A test writes data as an older version did, and has it migrated:
+
+```go
+oleaphtest.Before(2, func() { customers.Put("ann", Customer{Name: "Ann Lee"}) })
+oleaphtest.Migrate(t)
+```
+
+## In `go run` and `go test`
+
+Buckets are in memory, and a search finds the values that have a word of the query as it is written.
+There is no graph: a query returns an error.
 
 ## Building
 

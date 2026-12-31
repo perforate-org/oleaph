@@ -48,4 +48,10 @@
 //   - [Sockets] is told what happens on WebSockets, and [Publish] sends to those that listen.
 //
 // [Query] and [Update] declare what others call by name.
+//
+// # The rest of the space
+//
+// [GQL] and [SQL] ask the graph of the space, [Map.Search] its search index, and a [Bucket] is files in
+// Oleaph Storage. An app says in main how it is set up ([Setup]), what changed in its data ([Migrate]) and
+// how often each may ask it ([LimitRequests]).
 package oleaph

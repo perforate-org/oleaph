@@ -9,6 +9,10 @@ world app {
   import oleaph:db/caller@0.1.0;
   import oleaph:db/outcalls@0.1.0;
   import oleaph:db/channels@0.1.0;
+  import oleaph:db/gql@0.1.0;
+  import oleaph:db/search@0.1.0;
+  import oleaph:db/objects@0.1.0;
+  import oleaph:db/formats@0.1.0;
   use oleaph:db/cards@0.1.0.{card};
   export wasi:http/incoming-handler@0.2.8;
   export call: func(name: string, prefixes: list<list<u8>>, args: list<list<u8>>) -> result<list<u8>, list<u8>>;
