@@ -378,6 +378,30 @@ fn what_a_component_exports_past_the_main_module_moves_with_it() {
 }
 
 #[test]
+fn a_component_that_hands_its_main_module_on_does_not_part() {
+    use wasm_encoder::ComponentExportKind::Module as OfModule;
+    let mut given = wasm_encoder::ComponentInstanceSection::new();
+    given.instantiate(0, [("main", OfModule, 0)]);
+    let mut gathered = wasm_encoder::ComponentInstanceSection::new();
+    gathered.export_items([("main", OfModule, 0)]);
+    let mut exported = wasm_encoder::ComponentExportSection::new();
+    exported.export("main", OfModule, 0, None);
+    assert!(parts_with(&wasm_encoder::ComponentExportSection::new()));
+    assert!(!parts_with(&given));
+    assert!(!parts_with(&gathered));
+    assert!(!parts_with(&exported));
+}
+
+/// Whether a component that parts but for `section` does with it at its end.
+fn parts_with(section: &impl wasm_encoder::ComponentSection) -> bool {
+    let mut built = Component::new();
+    built.section(&ModuleSection(&main(Made::Parting)));
+    built.section(&wasm_encoder::NestedComponentSection(&Component::new()));
+    built.section(section);
+    Parted::of(&built.finish()).is_some()
+}
+
+#[test]
 fn the_same_code_with_other_data_or_names_is_named_alike() {
     let one = Parted::of(&component(Made::Parting)).unwrap();
     let mut other = main(Made::Parting);
