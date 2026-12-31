@@ -14,7 +14,8 @@ use std::sync::Arc;
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
     Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting,
-    Renaming, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, apart, recalls,
+    Renaming, Room, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, apart,
+    recalls,
 };
 use oleaph_storage::group;
 
@@ -193,9 +194,11 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
         }
     }
 
-    /// That of `graph`, of which nothing is changed, whose catalog is `own`.
-    pub(crate) fn begun(graph: Numbering<'a, 'shards, S>, own: Own) -> Self {
-        let written = Draft::of(&graph, own.latest()).into_written();
+    /// That of `graph`, of which nothing is changed, whose catalog is `own`, and
+    /// which takes its memory of `room`.
+    pub(crate) fn begun(graph: Numbering<'a, 'shards, S>, own: Own, room: &Room) -> Self {
+        let draft = Draft::of(&graph, own.latest()).in_room(room);
+        let written = draft.into_written();
         Self::new(graph, (written, own, Counts::default()))
     }
 
@@ -217,7 +220,8 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
             written,
             own,
         } = self;
-        let draft = Draft::resumed(&graph, written).by(own.latest());
+        let mut draft = Draft::resumed(&graph, written).by(own.latest());
+        let _staying = draft.staying();
         let concluded = apart(|| draft.conclude()).await;
         let mut changes = concluded.map_err(|broken| own.told(broken))?;
         let counts = graph.counts();

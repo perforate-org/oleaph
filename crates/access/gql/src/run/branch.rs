@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 
-use super::{Broken, within_bounds};
 use crate::plan::{Slot, Unmatched};
 use crate::row::Row;
+use crate::run::facts::gathered::{Excess, Gathered};
 
 /// `rows`, each marked in `mark` with its place among them.
 pub(super) fn mark(mark: Slot, rows: &[Row]) -> Vec<Row> {
@@ -102,17 +102,20 @@ impl Marked {
 
     /// Each row of this with each of `right` that came of the same row,
     /// whose `fills` it takes.
-    pub(super) fn pair<E>(self, right: &Self, fills: &[Slot]) -> Result<Vec<Row>, Broken<E>> {
+    pub(super) fn pair(
+        self,
+        mut out: Gathered<Row>,
+        right: &Self,
+        fills: &[Slot],
+    ) -> Result<Vec<Row>, Excess> {
         let mut others: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for row in &right.rows {
             others.entry(right.origin(row)).or_default().push(row);
         }
-        let mut out = Vec::new();
         for row in &self.rows {
             let beside = others.get(&self.origin(row)).into_iter().flatten();
-            out.extend(beside.map(|other| filled(row, fills, other)));
-            out = within_bounds(out)?;
+            out.add(beside.map(|other| filled(row, fills, other)))?;
         }
-        Ok(out)
+        Ok(out.done())
     }
 }

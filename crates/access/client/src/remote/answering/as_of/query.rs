@@ -6,7 +6,7 @@ use futures_util::FutureExt as _;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_gql::{
     Apart, Carried, Distance, Effort, Graph, Listing, Mark, Page, Paged, Posed, Question, RecordOf,
-    Stretch, Told,
+    Room, Stretch, Told,
 };
 use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 use oleaph_shard::Source;
@@ -34,13 +34,18 @@ pub(super) enum Begun {
 }
 
 /// The answer to the question that `bytes` are in `part`, if a turn is
-/// enough for that.
-pub(super) fn begin<M: Keys>(part: &Part<'_, M>, bytes: &[u8]) -> Result<Begun, Blind<M::Error>> {
+/// enough for that. It takes its memory of `room`.
+pub(super) fn begin<M: Keys>(
+    part: &Part<'_, M>,
+    bytes: &[u8],
+    room: Room,
+) -> Result<Begun, Blind<M::Error>> {
     let question = Question::decode(bytes).map_err(|error| unfit(&error))?;
     if !part.holds_graph() {
         return Err(Blind::Elsewhere);
     }
     let posed = Posed::new(question).map_err(|error| unfit(&error))?;
+    let posed = posed.in_room(room);
     Ok(match answer(part, &posed, Some(MOST_AT_ONCE))? {
         Told::Answered(carried) => Begun::Answered(sight(&carried)?),
         Told::TooMuch => Begun::Long(Arc::new(posed)),

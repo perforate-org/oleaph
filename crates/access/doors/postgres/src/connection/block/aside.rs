@@ -107,7 +107,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
 
     /// The answer of the space to the query `text`, wherever it reads.
     async fn queried(&mut self, text: &Text, parameters: &Parameters) -> Result<Answer, Refusal> {
-        let (text, given) = match self.block.temporary.look(text) {
+        let (text, given) = match self.block.temporary.look(text)? {
             Some(looked) => self.showing(text, &looked, parameters).await?,
             None => (text.clone(), Cow::Borrowed(parameters)),
         };
@@ -232,7 +232,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let made = looked.own().iter().filter_map(Named::whole);
         let made = made.filter(|name| catalog.is_none_or(|held| held.rows_called(name).is_none()));
         let made: Vec<_> = made.collect();
-        let answer = match Parsed::of(text) {
+        let answer = match Parsed::in_room(text, &self.block.temporary.room()) {
             Err(Unfit::Defining(defining)) => {
                 self.define((text, &defining), looked, parameters).await?
             }
@@ -341,7 +341,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let reading = shown.reading(query.as_str().trim());
         let rows = self.queried(&query.saying(reading), parameters).await?;
         let _made = self.own(declaring, parameters).await?;
-        let looked = self.block.temporary.look(&filling);
+        let looked = self.block.temporary.look(&filling)?;
         let Some(fed) = looked.as_ref().and_then(Looked::adds) else {
             return Err(unsupported());
         };
@@ -366,7 +366,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
             columns.push(said.iter().map(|column| unnumbered(column)).collect());
         }
         let declaring = likened.declaring(&columns);
-        let looked = self.block.temporary.look(&declaring);
+        let looked = self.block.temporary.look(&declaring)?;
         let looked = looked.ok_or_else(unsupported)?;
         let _made = self.declare(declaring, &looked, parameters).await?;
         for (of, queries) in more {
@@ -397,7 +397,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         parameters: &Parameters,
     ) -> Result<Vec<String>, Refusal> {
         let reads = query.saying(format!("SELECT * FROM {of}"));
-        let answer = if self.block.temporary.look(&reads).is_some() {
+        let answer = if self.block.temporary.look(&reads)?.is_some() {
             self.found(Temporary::before(query), parameters).await?
         } else {
             self.shared((Verb::Select, &query, Asks::Session), parameters)

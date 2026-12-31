@@ -25,9 +25,10 @@ use crate::plan::searched::{Part, Search};
 use crate::plan::{Along, Asked as OfEdge, Chosen, Landing, Once, Reach, Told};
 use crate::row::element::{Edge, Element, Walk};
 use crate::row::{Held, Row};
+use crate::run::Broken;
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::{MOST_ROWS, is_within_bounds};
 use crate::run::graph::Graph;
-use crate::run::{Broken, MOST_ROWS, is_within_bounds, within_bounds};
 
 /// The search from one vertex.
 type One = Parted<GlobalVertexId, Edge, Shown>;
@@ -74,6 +75,7 @@ pub(in crate::run) async fn search<G: Graph>(
         Parted::new(shape.iter().copied(), sought.coming(once(search.once())))
     });
     let mut searches: Vec<_> = searches.collect();
+    let mut lease = known.facts().lease();
     while !searches.iter().all(Parted::is_over) {
         let wanted = asked(&searches, Parted::wanted);
         let doubted = asked(&searches, Parted::doubted);
@@ -84,22 +86,24 @@ pub(in crate::run) async fn search<G: Graph>(
             one.found(leads, ends.remove(&of).unwrap_or_default());
         }
         let held = searches.iter().map(Parted::held);
-        if !is_within_bounds(held.fold(0, usize::saturating_add)) {
+        let held = held.fold(0, usize::saturating_add);
+        if !is_within_bounds(held) {
             return Err(Broken::TooMany);
         }
+        lease.hold(held.saturating_mul(size_of::<(Place, Edge)>()))?;
     }
-    let mut found = Vec::new();
+    let mut found = known.facts().gather();
     for (origin, paths) in origins.iter().zip(&searches) {
         for (row, aim) in &origin.rows {
             let ends = aim.map_or_else(|| paths.reached(), |aim| vec![aim]);
             for end in ends {
                 let ways = paths.ways(end, MOST_ROWS.saturating_add(1)).into_iter();
                 let taken = ways.map(|way| taken(search, row, (origin.start, &way)));
-                found.extend(taken);
-                found = within_bounds(found)?;
+                found.add(taken)?;
             }
         }
     }
+    let found = found.done();
     if found.is_empty() {
         let near: BTreeSet<_> = origins.iter().map(|origin| origin.start.vgp()).collect();
         for part in search.parts() {
