@@ -9,7 +9,6 @@ use super::{Cluster, Crashes, Draws, Handovers, Memory, committed_at_1000, deliv
 use crate::core::{Core, Event, ReadError, Standing, Time, Witnessed, Witnesses};
 use crate::log::Payload;
 use crate::log::{Fast, FastId, Testimony};
-use crate::members::superquorum;
 use crate::message::{Answer, Message};
 use crate::position::{Incarnation, Index, Term};
 
@@ -631,15 +630,15 @@ fn change(cluster: &mut Cluster, voters: &[u64]) {
         for id in [1, 2] {
             cluster.sync(node(id));
         }
-        let step = cluster.replicas.get_mut(&node(1)).unwrap().core.settle();
-        cluster.carry(node(1), step);
+        let settled = cluster.replicas.get_mut(&node(1)).unwrap().core.settle();
+        cluster.carry(node(1), settled);
     }
 }
 
 /// Whose records n1 says count.
 fn named(cluster: &Cluster) -> Option<Vec<(NodeId, u64)>> {
     let witnesses = cluster.replicas[&node(1)].core.witnesses()?;
-    assert_eq!(witnesses.needed() + 1, superquorum(3), "of three voters");
+    assert_eq!(witnesses.needed(), 2, "of three voters");
     let voters = witnesses.voters().iter();
     Some(voters.map(|(id, heard)| (*id, heard.get())).collect())
 }
