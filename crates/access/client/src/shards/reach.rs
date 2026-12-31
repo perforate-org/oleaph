@@ -100,7 +100,7 @@ impl Unheard {
 /// Why none did: what the first that cannot talk to the client says.
 pub(crate) async fn mapped(
     (reach, time): (&impl Reach, &impl Time),
-    peers: BTreeMap<NodeId, Peer>,
+    peers: impl IntoIterator<Item = (NodeId, Peer)>,
     patience: Duration,
 ) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
     let mut unheard = Unheard::Silent;

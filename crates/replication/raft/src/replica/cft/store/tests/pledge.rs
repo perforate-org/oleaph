@@ -225,9 +225,34 @@ fn a_shard_split_off_starts_past_what_was_answered() {
         let _halves = store.split(ShardId::FIRST, b"m", right).await.unwrap();
         let new = leader(&stores, right).await;
         put(&new, "z", "two").await;
-        assert_eq!(clock(&new), PLEDGED.next());
-        assert_eq!(as_of(&new, PLEDGED, "z").await, Ok(Some("one".into())));
+        assert_eq!(clock(&new), NOW.next(), "short of what was pledged");
+        assert_eq!(as_of(&new, NOW, "z").await, Ok(Some("one".into())));
         drop((led, new));
+        stop(stores);
+    });
+}
+
+/// The leader answers nothing past the moment it stamped a split with before
+/// it applied it: the right half writes from that moment on.
+#[test]
+fn a_leader_that_splits_answers_nothing_later_until_it_did() {
+    SimRuntime::with_seed(25).block_on(async {
+        let root = tempfile::tempdir().unwrap();
+        let stores = founded(&root, &Posts::default()).await;
+        let led = leader(&stores, ShardId::FIRST).await;
+        put(&led, "z", "one").await;
+        assert_eq!(as_of(&led, NOW, "z").await, Ok(Some("one".into())));
+        let store = stores.iter().find(|store| store.id() == led.id()).unwrap();
+        let split = store.split(ShardId::FIRST, b"m", ShardId::new(7));
+        let asked = async {
+            let pledged = led.pledge(NOW.next()).await.unwrap();
+            assert_eq!(pledged, NOW.next());
+            led.read(|state| state.shard().keys().contains(b"z")).await
+        };
+        let (halves, holds) = futures_util::future::join(split, asked).await;
+        assert!(halves.is_ok(), "{halves:?}");
+        assert!(!holds.unwrap(), "the right half has it by then");
+        drop(led);
         stop(stores);
     });
 }

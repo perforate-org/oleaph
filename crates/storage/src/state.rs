@@ -1754,26 +1754,6 @@ impl<M: Keys> KvStateOn<M> {
         self.transit.encode(out)
     }
 
-    /// Writes what follows from the keys but takes reading them to find: a
-    /// checkpoint holds it beside the head, for [`Self::remember`].
-    ///
-    /// # Errors
-    ///
-    /// When `out` fails.
-    pub fn encode_found(&self, out: &mut impl Write) -> io::Result<()> {
-        self.charges.encode(out)
-    }
-
-    /// Reads what [`Self::encode_found`] wrote of a state that held the same.
-    ///
-    /// # Errors
-    ///
-    /// When it does not decode.
-    pub fn remember(&mut self, found: &mut Reader<'_>) -> Result<(), DecodeError> {
-        self.charges = Charges::decode(found)?;
-        Ok(())
-    }
-
     /// The state whose head [`KvState::encode_head`] wrote, over `keys`
     /// as they are: a medium that kept them through a restart, as of that
     /// head.

@@ -887,11 +887,12 @@ fn a_leader_named_that_the_client_cannot_reach_is_skipped() {
 
 #[test]
 fn a_misrouted_reply_makes_the_client_learn_the_shards() {
-    let nodes = Nodes::new(&[(1, Node::Moved)], registry(&halves()));
-    let client = client(nodes, &[1]);
+    let behaviour = [(1, Node::Follows(Some(node(2)))), (2, Node::Moved)];
+    let client = client(Nodes::new(&behaviour, registry(&halves())), &[1, 2]);
     let reply = begin(&client, ShardId::FIRST);
     assert_eq!(reply, Some(Reply::Misrouted(Shard::first())), "misrouted");
-    assert_eq!(client.reach.maps(), 1, "learned afresh");
+    let last = client.reach.asked.lock().last().cloned();
+    assert_eq!(last, Some((node(2), Request::Map)), "of who split it");
     assert_eq!(
         client.locate(SpaceId::DEFAULT, b"z"),
         Some(ShardId::new(2)),
