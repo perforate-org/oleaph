@@ -347,12 +347,23 @@ impl Past {
         seen: (u64, impl Fn(u64) -> bool),
     ) -> Vec<GlobalVertexId> {
         let differs = self.differing(roster, seen);
-        let mut listed = graph.list(roster, |vertex| !differs.contains_key(&vertex));
-        let then = |(vertex, standing)| (standing == Standing::Listed).then_some(vertex);
-        listed.extend(differs.into_iter().filter_map(then));
-        listed.sort_unstable();
-        listed.truncate(roster.most());
-        listed
+        let listed = graph.list(roster, |vertex| !differs.contains_key(&vertex));
+        paged(roster, listed, differs)
+    }
+
+    /// The vertices of those [`Past::list`] finds that have an edge. An edge
+    /// that was added or removed since may count or not, and a vertex whose
+    /// labels were changed since counts whether it has any or none.
+    #[must_use]
+    pub fn tied(
+        &self,
+        graph: &Partitions,
+        roster: &Roster,
+        seen: (u64, impl Fn(u64) -> bool),
+    ) -> Vec<GlobalVertexId> {
+        let differs = self.differing(roster, seen);
+        let listed = graph.tied(roster, |vertex| !differs.contains_key(&vertex));
+        paged(roster, listed, differs)
     }
 
     /// The vertices that carried `label`, as [`Past::list`] finds them, but
@@ -612,6 +623,20 @@ fn undo_labels<'a>(unseen: impl DoubleEndedIterator<Item = &'a Done>, labels: &m
         }
     }
     *labels = was.into_iter().collect();
+}
+
+/// The first that `roster` asks for of `listed` and of those that differ, as far as
+/// it found them.
+fn paged(
+    roster: &Roster,
+    mut listed: Vec<GlobalVertexId>,
+    differs: BTreeMap<GlobalVertexId, Standing>,
+) -> Vec<GlobalVertexId> {
+    let then = |(vertex, standing)| (standing == Standing::Listed).then_some(vertex);
+    listed.extend(differs.into_iter().filter_map(then));
+    listed.sort_unstable();
+    listed.truncate(roster.most());
+    listed
 }
 
 #[cfg(test)]

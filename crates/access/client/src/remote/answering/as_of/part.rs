@@ -169,6 +169,11 @@ impl<'s, M: Keys> Part<'s, M> {
         Ok(self.state.vertices_as_of(self.moment, roster)?)
     }
 
+    /// The vertices that `roster` lists which have an edge.
+    pub(super) fn tied(&self, roster: &Roster) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
+        Ok(self.state.tied_as_of(self.moment, roster)?)
+    }
+
     /// The vertices with `label`, but for some of those that have a value that
     /// one of `bounds` rules out.
     pub(super) fn list_sifted(

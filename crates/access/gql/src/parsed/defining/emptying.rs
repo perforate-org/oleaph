@@ -118,8 +118,8 @@ mod tests {
         assert_eq!(gone(anew), (all, 1));
         let owned = counting(&catalog, "CREATE SEQUENCE its OWNED BY person.age");
         let owned = counting(&owned, "CREATE SEQUENCE alone");
-        let (catalog, its) = (&owned, owned.sequence("its").unwrap());
-        let TableChange::Empty(_, restarted) = emptied(catalog, anew) else {
+        let its = owned.sequence("its").unwrap();
+        let TableChange::Empty(_, restarted) = emptied(&owned, anew) else {
             panic!("{anew} empties nothing");
         };
         assert_eq!(restarted.len(), 2);

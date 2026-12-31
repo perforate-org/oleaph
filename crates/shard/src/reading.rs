@@ -314,6 +314,25 @@ impl<'s, M> Reading<'s, M> {
         Ok(self.past.list(self.graph, roster, (view.at().get(), sees)))
     }
 
+    /// The vertices of those [`Self::vertices_as_of`] finds that have an edge, as
+    /// [`Past::tied`] tells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::graph_as_of`]'s outer error.
+    pub fn tied_as_of(
+        self,
+        moment: Deadline,
+        roster: &Roster,
+    ) -> Result<Vec<GlobalVertexId>, Unsettled>
+    where
+        M: Keys,
+    {
+        let view = self.graph_view(moment)?;
+        let sees = |version| view.sees(Version::new(version));
+        Ok(self.past.tied(self.graph, roster, (view.at().get(), sees)))
+    }
+
     /// The vertices that carried `label` as of `moment`, but for some of those
     /// that had a value that one of `bounds` rules out, as [`Past::sifted`]
     /// tells.

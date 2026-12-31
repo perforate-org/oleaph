@@ -320,6 +320,12 @@ pub(super) fn degree_in<M: Memory>(view: View<'_, M>, of: &Neighbors) -> Result<
     Ok(view.graph().degree(node, of.label(), of.direction()))
 }
 
+/// Whether `vertex` lives in `view` and has an edge there.
+pub(super) fn is_tied<M: Memory>(view: View<'_, M>, vertex: GlobalVertexId) -> bool {
+    let here = view.here(vertex);
+    here.is_ok_and(|here| !edges::kinds(view.graph(), here.node()).is_empty())
+}
+
 /// Some of the edges of the vertex `here` in `view`, its tract's: `most`
 /// of them, or all it has, each once.
 fn incident<M: Memory>(view: View<'_, M>, here: Here, most: usize) -> Result<Vec<Ends>, Error> {

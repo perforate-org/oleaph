@@ -60,7 +60,7 @@ async fn labeled<G: Graph>(
 }
 
 /// Whether an edge would be left behind by one of `vertices`, or of those that are
-/// written, once the labels of `going` are discarded in `catalog` as well: one that
+/// written or got an edge, once the labels of `going` are discarded in `catalog` as well: one that
 /// goes with none of them, nor with what it is at.
 pub(crate) async fn is_tied<G: Graph>(
     known: &mut Known<'_, G>,
@@ -75,6 +75,7 @@ pub(crate) async fn is_tied<G: Graph>(
             all.extend(known.facts().vertices(Some(*label), vertices.to_vec()));
         }
     }
+    all.extend(known.facts().changing().0);
     let such: Vec<_> = all.into_iter().collect();
     labeled(known, &such).await?;
     let lost = lost(known, &gone, &such).collect();

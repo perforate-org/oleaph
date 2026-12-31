@@ -41,6 +41,15 @@ const IN_A_GO: usize = 4096;
 /// What a roster of a shard listed.
 type Listed = (Roster, Vec<GlobalVertexId>);
 
+/// Which vertices to look at.
+#[derive(Debug, Clone, Copy)]
+enum Whom {
+    /// Each.
+    All,
+    /// Those that have an edge.
+    Tied,
+}
+
 /// What one transaction does for an index.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Work<'w> {
@@ -148,7 +157,7 @@ impl<S: Shards> Site for Live<'_, S> {
         let mut greatest = Greatest::new();
         let mut left = vec![roster::<S>(rows)];
         while !left.is_empty() {
-            let (pages, rest) = self.page(&left).await?;
+            let (pages, rest) = self.page(&left, Whom::All).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
             let ends = match rows {
                 Rows::Nodes(_) => Vec::new(),
@@ -189,7 +198,7 @@ impl<S: Shards> Site for Live<'_, S> {
         };
         let mut left = vec![Snapshot::<S>::roster(label)];
         while !left.is_empty() {
-            let (pages, rest) = self.page(&left).await?;
+            let (pages, rest) = self.page(&left, Whom::All).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
             for some in vertices.chunks(IN_A_GO) {
                 let edges = self.edges(carriers, some).await?;
@@ -355,7 +364,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let nodes = of.1.iter().filter(|rows| matches!(rows, Rows::Nodes(_)));
         let mut left: Vec<_> = nodes.map(|rows| roster::<S>(*rows)).collect();
         while !left.is_empty() {
-            let (pages, rest) = self.page(&left).await?;
+            let (pages, rest) = self.page(&left, Whom::Tied).await?;
             let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
             let mut tries = Tries::default();
             loop {
@@ -398,7 +407,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
         let mut most = Some(pace.most());
         for (mut left, of) in [(nodes, None), (everywhere, Some(&*edges))] {
             while let (false, Some(some)) = (left.is_empty(), most) {
-                let (pages, rest) = self.page(&left).await?;
+                let (pages, rest) = self.page(&left, Whom::All).await?;
                 let mut vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
                 most = some.checked_sub(vertices.len());
                 vertices.truncate(some);
@@ -468,12 +477,20 @@ impl<'shards, S: Shards> Live<'shards, S> {
         }
     }
 
-    /// The next vertices that `left` list, and what lists the others.
-    async fn page(&self, left: &[Roster]) -> Result<(Vec<Listed>, Vec<Roster>), Unanswered> {
+    /// The next vertices of `whom` that `left` list, and what lists the others.
+    async fn page(
+        &self,
+        left: &[Roster],
+        whom: Whom,
+    ) -> Result<(Vec<Listed>, Vec<Roster>), Unanswered> {
         let mut tries = Tries::default();
         loop {
             let graph = Snapshot::now(self.shards, self.space);
-            match graph.page(left).await {
+            let page = match whom {
+                Whom::All => graph.page(left).await,
+                Whom::Tied => graph.tied(left).await,
+            };
+            match page {
                 Ok(page) => return Ok(page),
                 Err(error) => tries.again(self.shards, error.into()).await?,
             }
