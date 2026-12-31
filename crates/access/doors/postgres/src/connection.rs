@@ -23,7 +23,7 @@ use leaph_sql::{Discarded, Held, Outcome as Asking, Session, SetOf, Tending, Ver
 use oleaph_client::Shards;
 use oleaph_doors::Load;
 use oleaph_gql::{Answer, Asks, numbered};
-use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
+use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Room, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
@@ -110,6 +110,7 @@ impl<'a, S: Shards> Connection<'a, S> {
     #[must_use]
     pub(crate) fn counted_by(mut self, load: &Load) -> Self {
         self.load = load.another();
+        self.block = self.block.in_room(&Room::sharing(load.another()));
         self
     }
 

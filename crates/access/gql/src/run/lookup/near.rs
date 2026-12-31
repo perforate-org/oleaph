@@ -12,11 +12,11 @@ use crate::catalog::index::readable::Readable;
 use crate::plan::{Along, Hop, Lookup, Taken};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::Broken;
 use crate::run::eval::known::Known;
 use crate::run::facts::changed::is_new;
 use crate::run::graph::{Graph, Page};
 use crate::run::lookup::walk::{self, by_edge};
-use crate::run::{Broken, within_bounds};
 
 /// Entries of an index by where they were looked for, and how many of them.
 pub(super) struct Held(BTreeMap<(Stretch, u32), Vec<Entry>>);
@@ -59,7 +59,7 @@ pub(in crate::run) async fn near<G: Graph>(
         looks.push((row, vertex, place));
     }
     let held = held(known, index, pages).await?;
-    let (mut found, mut others) = (Vec::new(), Vec::new());
+    let (mut found, mut others) = (known.facts().gather(), Vec::new());
     for (row, vertex, place) in looks {
         let stretch = match place {
             Where::Nowhere => continue,
@@ -77,11 +77,10 @@ pub(in crate::run) async fn near<G: Graph>(
         let edges = known.facts().told_edges(label, told).into_iter();
         // One that was written may be another vertex's.
         let edges = edges.filter(|edge| takes(hop, *edge, vertex));
-        found.extend(edges.flat_map(|edge| by_edge(hop, row, edge)));
-        found = within_bounds(found)?;
+        found.add(edges.flat_map(|edge| by_edge(hop, row, edge)))?;
     }
-    found.extend(walk::hop(known, hop, &others).await?);
-    Ok(found)
+    found.add(walk::hop(known, hop, &others).await?)?;
+    Ok(found.done())
 }
 
 /// The page of `most` entries in `stretch`, which are of the edges of

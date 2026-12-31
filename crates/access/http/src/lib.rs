@@ -353,8 +353,8 @@ use oleaph_crypto::{Principal, Trust};
 use oleaph_doors::Load;
 use oleaph_edge::{Arriving, Asker, Entrance};
 use oleaph_logs::RequestId;
-use oleaph_query::Unanswered;
 use oleaph_query::json::Request as Query;
+use oleaph_query::{Room, Unanswered};
 use oleaph_shard::SpaceId;
 pub use oleaph_storage::MOST_AHEAD;
 use oleaph_storage::{
@@ -590,12 +590,13 @@ pub trait Apps: Send + Sync + 'static {
     /// when nobody did: what they may not see is not there, and it changes the
     /// graph only as they were granted to, and once, however often what was
     /// signed comes. What is logged of it has the number of the request it is
-    /// `asked` with.
+    /// `asked` with. The memory for it is of `room`.
     fn query(
         &self,
         space: SpaceId,
         signed: Option<(Principal, Delivery)>,
         asked: (Query, Option<RequestId>),
+        room: Room,
     ) -> impl Future<Output = Result<oleaph_query::Answer, Unanswered>> + Send;
 }
 
@@ -708,7 +709,7 @@ async fn answered<A: Apps>(
         }
     }
     let read = read(apps, &parts, (arriving, bodies)).await;
-    let (body, signing, _load) = match read {
+    let (body, signing, load) = match read {
         Ok(read) => read,
         Err(refused) => return Ok(refused.into_response()),
     };
@@ -753,7 +754,7 @@ async fn answered<A: Apps>(
         return Ok(response);
     }
     let answer = match Asked::new(&parts.method, &parts.uri, body) {
-        Ok(asked) => called((apps, &tab), (asked, &parts.headers), signing).await,
+        Ok(asked) => called((apps, &tab, &load), (asked, &parts.headers), signing).await,
         Err(unasked) => Answer::unasked(unasked),
     };
     Ok(answer.into_response())
@@ -856,9 +857,9 @@ fn moving(hosting: Option<&Hosting>, visit: &Visit, parts: &Parts) -> Option<Str
 
 /// The answer to `asked` that `apps` gives, by a request with `headers`: a
 /// call is made by whoever `signing` says signed the request, if anyone, and
-/// what it burns is put on `tab`.
+/// what it burns is put on `tab`. What it holds counts as what `load` does.
 async fn called(
-    (apps, tab): (&impl Apps, &Tab),
+    (apps, tab, load): (&impl Apps, &Tab, &Load),
     (asked, headers): (Asked, &HeaderMap),
     signing: Option<Signing>,
 ) -> Answer {
@@ -905,7 +906,8 @@ async fn called(
                 match signing.map(|signing| signing.identity()).transpose() {
                     Ok(signed) => {
                         let number = asked::numbered::drawn(apps.now());
-                        let answer = apps.query(id, signed, (request, number));
+                        let room = Room::sharing(load.another());
+                        let answer = apps.query(id, signed, (request, number), room);
                         Answer::queried(answer.await).numbered(number)
                     }
                     Err(unasked) => Answer::unasked(unasked),

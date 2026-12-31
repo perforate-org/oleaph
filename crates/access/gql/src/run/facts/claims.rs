@@ -87,6 +87,12 @@ impl Claims {
         self.written.extend(owners);
     }
 
+    /// Forgets who has what of those that are `gone`.
+    pub(super) fn forget(&mut self, gone: &BTreeSet<Owner>) {
+        self.written.retain(|owner| !gone.contains(owner));
+        self.held.retain(|_, owner| !gone.contains(owner));
+    }
+
     /// What was written came to have that only one may since this was last asked,
     /// where nothing else that was written has it.
     ///
@@ -125,5 +131,49 @@ impl Claims {
             came.extend(is_new.then_some(place));
         }
         Ok(came)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use lara_graph::NodeLabel;
+    use leaph_gql::Value;
+    use oleaph_data::{PropertyId, Record};
+    use oleaph_graph::GlobalVertexId;
+
+    use super::Claims;
+    use crate::catalog::index::entry::Seen;
+    use crate::catalog::index::{Indexes, Purpose, Sharing};
+    use crate::row::element::Owner;
+    use crate::run::change::reckon::Reckoner;
+
+    #[test]
+    fn those_that_are_gone_have_nothing_and_the_others_what_they_had() {
+        let (label, property) = (NodeLabel::new(0x8000), PropertyId::new(0x8000));
+        let name = "i".parse().unwrap();
+        let made = Indexes::default().with(
+            (&name, Purpose::Asked),
+            (label.into(), property),
+            Sharing::One,
+        );
+        let (indexes, id) = made.unwrap();
+        let building = indexes.building(id).unwrap().unwrap();
+        let held = [1, 2].map(|number| {
+            let value = Value::Int64(number).to_binary_bytes().unwrap();
+            let record = Record::of([(property, value)]).unwrap();
+            let place = building.place(Seen::Node(&[label], &record), &Reckoner::default());
+            let vertex = GlobalVertexId::from_bits(number.unsigned_abs()).unwrap();
+            (place.unwrap().unwrap(), Owner::Node(vertex))
+        });
+        let [(_, gone), (_, stays)] = held;
+        let mut claims = Claims {
+            written: BTreeSet::from([gone, stays]),
+            held: held.into(),
+        };
+        claims.forget(&BTreeSet::from([gone]));
+        assert_eq!(claims.written, BTreeSet::from([stays]));
+        assert_eq!(claims.held.into_values().collect::<Vec<_>>(), [stays]);
     }
 }

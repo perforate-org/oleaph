@@ -26,6 +26,7 @@ use crate::catalog::index::entry::Stretch;
 use crate::plan::Step;
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::graph::{Graph, Listing, Page, Paged, RecordOf, Scored, Scoring};
 use crate::run::group::wanted::{Kept, Wanted};
 use crate::run::{Broken, Run, Within, within_bounds};
@@ -290,7 +291,7 @@ impl<G: Parted> Trip<'_, G> {
         let after = self.steps.get(at.saturating_add(self.alone(at))..);
         let wanted = Wanted::by(after.unwrap_or_default());
         let mut at_once = wanted.at_once();
-        let mut done = Kept::new(wanted);
+        let mut done = Kept::new(wanted, run.gather());
         let mut afar = Afar::default();
         while let [_, ..] = ahead.as_slice() {
             if done.is_met() {
@@ -320,6 +321,7 @@ impl<G: Parted> Trip<'_, G> {
                 ahead.extend(found.map(|row| Placed::new(next, row)));
             }
             ahead = within_bounds(ahead)?;
+            let _fits = run.take(Weigh::weigh_all(ahead.iter().map(|placed| &placed.row)))?;
         }
         Ok(done.finish())
     }

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::iter;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use futures_util::FutureExt as _;
 use lara_graph::{NodeId, NodeLabel};
@@ -12,7 +12,7 @@ use oleaph_graph::{
     Applied, Ask, Change, Ends, GlobalVertexId, GraphRead, Partitions, Refusal, SharedMemory, Vgp,
 };
 
-use super::column::Column;
+use super::column::{Beside, Column};
 use super::{Batch, Effort, Inner, Once, Taking, batched};
 use crate::catalog::index::entry::Stretch;
 use crate::catalog::mark::Mark;
@@ -23,6 +23,7 @@ use crate::parsed::Parsed;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::plan::{Slot, Step};
 use crate::row::{Held, Row};
+use crate::run::facts::gathered::weight::Weigh as _;
 use crate::run::graph::{Distance, Graph, Listing, Page, Paged, RecordOf};
 use crate::run::{Broken, Run};
 
@@ -376,4 +377,37 @@ fn who_is_led_nowhere_learns_of_newer_numbers() {
         let _rows = rows.now_or_never().unwrap().unwrap();
         assert_eq!(run.mark(), Some(small.mark), "{text}");
     }
+}
+
+#[test]
+fn rows_weigh_what_each_of_their_columns_does() {
+    let vertices = [1, 2, 1].map(|bits| GlobalVertexId::from_bits(bits).unwrap());
+    let nodes = Arc::new(Column::Nodes(vertices.to_vec().into()));
+    let text = Held::from(Value::from("x".repeat(1000)));
+    let long = text.weight();
+    let columns = [
+        (Arc::clone(&nodes), 3 * size_of::<GlobalVertexId>()),
+        (Arc::new(Column::Counts(vec![7; 3])), 3 * size_of::<u64>()),
+        (Arc::new(Column::Mixed(vec![text; 3])), 3 * long),
+    ];
+    let every = [0, 1, 2];
+    let mut all = Batch::empty(3);
+    let (mut slot, mut sum) = (Slot::FIRST, 0);
+    for (column, weight) in columns {
+        let mut one = Batch::empty(3);
+        one.put(Slot::FIRST, Arc::clone(&column));
+        assert_eq!([one.weight(), one.weight_at(&every)], [weight; 2]);
+        assert_eq!(3 * one.weight_at(&[1]), weight);
+        // Once for each vertex, and for each row when they are taken apart.
+        let each = Arc::new(column.at(&[0, 1]));
+        let nodes = Arc::clone(&nodes);
+        one.put(Slot::FIRST, Column::Beside(Beside { nodes, each }));
+        assert_eq!(
+            [3 * one.weight(), one.weight_at(&every)],
+            [2 * weight, weight]
+        );
+        all.put(slot, column);
+        (slot, sum) = (slot.next(), sum + weight);
+    }
+    assert_eq!([all.weight(), all.weight_at(&every)], [sum; 2]);
 }

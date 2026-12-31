@@ -36,7 +36,13 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
   `OOM`. A statement of PostgreSQL that finds more rows than there is room for fails with `53200`,
   unless it has changed something for good.
 - **So does what a connection keeps between its requests**: the commands of a `MULTI`, the channels
-  that it listens on, prepared statements, cursors, and the rows of a `COPY` that are on the way.
+  that it listens on, prepared statements, cursors, temporary tables, and the rows of a `COPY` that
+  are on the way.
+- **What a query holds while it runs counts too**: its rows, what it read, and what its transaction
+  changed so far. One query holds at most 512 MiB, and so does one transaction. One that finds no
+  room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. What a node
+  works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
+  of it.
 - **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
   of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP. Between
   requests a Redis or PostgreSQL client may say nothing for as long as it likes.

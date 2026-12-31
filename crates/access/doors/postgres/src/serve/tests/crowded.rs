@@ -1,8 +1,12 @@
 //! What clients get of a server that has little room left.
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
+use futures_util::future::join;
 use oleaph_doors::{Load, Store};
+use oleaph_raft::rt::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
 
 use super::client::{Asks, Client, over};
 
@@ -18,6 +22,26 @@ fn left(store: &Store) -> usize {
     let mut load = Load::within(store, None);
     let mut steps = (0..=1_usize << 9).rev().map(|step| step << 10);
     steps.find(|most| load.hold(*most).is_ok()).unwrap()
+}
+
+/// Takes all of `store` that others may, a little at a time, once a query holds
+/// much of it.
+async fn crowd(store: &Store) -> Vec<Load> {
+    for _ in 0..100_000 {
+        if left(store) < (1 << 19) - 100_000 {
+            break;
+        }
+        SimRuntime::sleep(Duration::from_micros(20)).await;
+    }
+    let mut others = Vec::new();
+    for _ in 0..64 {
+        let mut load = Load::within(store, None);
+        if load.hold(1 << 13).is_err() {
+            break;
+        }
+        others.push(load);
+    }
+    others
 }
 
 /// `count` letters.
@@ -79,7 +103,7 @@ fn a_client_keeps_as_many_statements_as_there_is_room_for() {
         }
         let kept = told
             .iter()
-            .take_while(|told| *told == "parsed, idle")
+            .take_while(|answer| *answer == "parsed, idle")
             .count();
         assert!((3..=5).contains(&kept), "{kept} of a hundred thousand each");
         assert_eq!(told[kept], "error 53200, idle");
@@ -104,28 +128,33 @@ fn a_client_has_as_many_rows_waiting_as_there_is_room_for() {
         let mut client = Client::within(server, load).await;
         let rows = |count| format!("SELECT repeat('x', {count}) AS a");
         let sent = |count| format!("gives [a:25], (<{count}>), SELECT 1, idle");
-        assert_eq!(short(&client.sql(&rows(400_000)).await), sent(400_000));
+        assert_eq!(short(&client.sql(&rows(100_000)).await), sent(100_000));
         assert_eq!(client.sql(&rows(600_000)).await, "error 53200, idle");
 
         // Those of a portal count until they are sent, or it is forgotten.
         let bound = |name: &str| {
-            let asks = Asks::default().parse("", &rows(200_000), &[]);
+            let asks = Asks::default().parse("", &rows(100_000), &[]);
             asks.bind((name, ""), &[])
         };
         assert_eq!(client.sql("BEGIN").await, "BEGIN, within");
         let asks = bound("a").execute("a", 0).sync();
-        let told = "parsed, bound, (<200000>), SELECT 1, within";
+        let told = "parsed, bound, (<100000>), SELECT 1, within";
         assert_eq!(short(&client.told(asks).await), told);
         assert!(left(&store) > 500_000, "it was sent");
-        for name in ["b", "c"] {
-            let cursor = format!("DECLARE {name} CURSOR FOR {}", rows(200_000));
-            assert_eq!(client.sql(&cursor).await, "DECLARE CURSOR, within");
+        let mut answers = Vec::new();
+        for name in "bcdefghi".chars() {
+            let cursor = format!("DECLARE {name} CURSOR FOR {}", rows(100_000));
+            answers.push(client.sql(&cursor).await);
         }
-        let cursor = format!("DECLARE d CURSOR FOR {}", rows(200_000));
-        assert_eq!(client.sql(&cursor).await, "error 53200, failed");
+        let declared = answers
+            .iter()
+            .take_while(|answer| *answer == "DECLARE CURSOR, within");
+        let declared = declared.count();
+        assert!((2..7).contains(&declared), "{answers:?}");
+        assert_eq!(answers[declared], "error 53200, failed");
         assert_eq!(client.sql("ROLLBACK").await, "ROLLBACK, idle");
         assert!(left(&store) > 500_000);
-        assert_eq!(short(&client.sql(&rows(400_000)).await), sent(400_000));
+        assert_eq!(short(&client.sql(&rows(100_000)).await), sent(100_000));
     });
 }
 
@@ -135,23 +164,24 @@ fn a_client_has_as_many_rows_waiting_as_there_is_room_for() {
 #[test]
 fn a_change_that_is_made_is_told_of_however_little_room_there_is() {
     over(4, async |server| {
-        let (_store, load) = megabyte();
+        let (store, load) = megabyte();
         let mut client = Client::within(server, load).await;
         let made = client.sql("CREATE TABLE t (k INT PRIMARY KEY, v TEXT)");
         assert_eq!(made.await, "CREATE TABLE, idle");
         let add =
-            |key| format!("INSERT INTO t VALUES ({key}, repeat('x', 600000)) RETURNING v AS a");
-        let told = "gives [a:25], (<600000>), INSERT 0 1, idle";
-        assert_eq!(short(&client.sql(&add(1)).await), told);
-        let copied = client.sql(&format!("COPY ({}) TO STDOUT", add(3))).await;
+            |key| format!("INSERT INTO t VALUES ({key}, repeat('x', 150000)) RETURNING v AS a");
+        let told = "gives [a:25], (<150000>), INSERT 0 1, idle";
+        let (first, others) = join(client.sql(&add(1)), crowd(&store)).await;
+        assert_eq!(short(&first), told);
+        drop(others);
+        let copy = format!("COPY ({}) TO STDOUT", add(3));
+        let (copied, crowding) = join(client.sql(&copy), crowd(&store)).await;
         assert!(copied.ends_with("all, COPY 1, idle"), "{}", short(&copied));
-        // One that others came with is not made yet, and is not then.
-        let both = client.sql(&format!("{}; SELECT 1", add(2))).await;
-        assert_eq!(both, "error 53200, idle");
+        // One that finds no room before that is not made.
+        assert_eq!(client.sql(&add(2)).await, "error 53200, idle");
+        drop(crowding);
         let count = client.sql("SELECT count(*) AS a FROM t").await;
         assert_eq!(count, "gives [a:20], (2), SELECT 1, idle");
-        let out = client.sql("COPY t (v) TO STDOUT").await;
-        assert_eq!(out, "error 53200, idle");
     });
 }
 
@@ -165,17 +195,88 @@ fn rows_of_a_copy_that_find_no_room_are_not_added() {
         // Pieces of a line, of which `count` come.
         let rows = |count| {
             let asks = Asks::default().query("COPY t FROM STDIN");
-            let pieces = std::iter::repeat_n(letters(60_000), count);
+            let pieces = std::iter::repeat_n(letters(30_000), count);
             pieces.fold(asks, Asks::copied).copied_all()
         };
         let fit = client.told(rows(2)).await;
         assert!(fit.ends_with("COPY 1, idle"), "{fit}");
-        let unfit = client.told(rows(4)).await;
+        let unfit = client.told(rows(8)).await;
         assert!(unfit.ends_with("error 53200, idle"), "{unfit}");
-        let crowded = client.told_amid(rows(9)).await;
+        let crowded = client.told_amid(rows(18)).await;
         assert!(crowded.ends_with("error 53200, idle"), "{crowded}");
         // The next pieces find no room either, before they are looked at.
         assert_eq!(client.until(b'Z').await, "error 53200, left");
         assert_eq!(left(&store), 1 << 19);
+    });
+}
+
+//= docs/protection.md#memory-for-requests
+//# **What a query holds while it runs counts too**: its rows, what it
+//# read, and what its transaction changed so far.
+//= docs/protection.md#memory-for-requests
+//# One that finds no room fails with `53200` over PostgreSQL and `503`
+//# over HTTP, and the others go on.
+#[test]
+fn what_a_query_holds_while_it_runs_finds_room_or_it_fails() {
+    over(6, async |server| {
+        let (store, load) = megabyte();
+        let mut client = Client::within(server, load).await;
+        // What is drawn is drawn here, and by no shard for it.
+        let drawn = "SELECT random() AS r FROM generate_series(1";
+        let counted = |rows| format!("SELECT count(r) AS a FROM ({drawn}, {rows})) AS q");
+        let told = "gives [a:20], (1000), SELECT 1, idle";
+        assert_eq!(client.sql(&counted(1000)).await, told);
+        assert_eq!(client.sql(&counted(100_000)).await, "error 53200, idle");
+        assert_eq!(left(&store), 1 << 19, "it left all");
+        assert_eq!(client.sql(&counted(1000)).await, told);
+
+        // What a transaction changed counts until that is over.
+        let made = client.sql("CREATE TABLE t (k INT PRIMARY KEY, v TEXT)");
+        assert_eq!(made.await, "CREATE TABLE, idle");
+        assert_eq!(client.sql("BEGIN").await, "BEGIN, within");
+        let mut answers = Vec::new();
+        for key in 0..32 {
+            let add = format!("INSERT INTO t VALUES ({key}, '{}')", letters(30_000));
+            answers.push(client.sql(&add).await);
+        }
+        let added = answers
+            .iter()
+            .take_while(|answer| *answer == "INSERT 0 1, within");
+        let added = added.count();
+        assert!((3..32).contains(&added), "{answers:?}");
+        assert_eq!(answers[added], "error 53200, failed");
+        assert_eq!(client.sql("ROLLBACK").await, "ROLLBACK, idle");
+        assert!(left(&store) > 500_000, "it left all");
+    });
+}
+
+//= docs/protection.md#memory-for-requests
+//# **So does what a connection keeps between its requests**
+#[test]
+fn what_temporary_tables_hold_finds_room_or_is_not_added() {
+    over(7, async |server| {
+        let (store, load) = megabyte();
+        let mut client = Client::within(server, load).await;
+        let made = client.sql("CREATE TEMP TABLE t (v TEXT)").await;
+        assert_eq!(made, "CREATE TABLE, idle");
+        let add = |many| format!("INSERT INTO t VALUES ('{}')", letters(many));
+        assert_eq!(client.sql(&add(20_000)).await, "INSERT 0 1, idle");
+        assert_eq!(client.sql(&add(150_000)).await, "error 53200, idle");
+        let count = client.sql("SELECT count(*) AS a FROM t").await;
+        assert_eq!(count, "gives [a:20], (1), SELECT 1, idle");
+        let mut answers = Vec::new();
+        for _ in 0..32 {
+            answers.push(client.sql(&add(20_000)).await);
+        }
+        let added = answers
+            .iter()
+            .take_while(|answer| *answer == "INSERT 0 1, idle");
+        let added = added.count();
+        assert!((3..32).contains(&added), "{answers:?}");
+        assert_eq!(answers[added], "error 53200, idle");
+        assert!(left(&store) < (1 << 19) - 50_000, "they are kept");
+        assert_eq!(client.sql("DROP TABLE t").await, "DROP TABLE, idle");
+        assert_eq!(client.sql("CREATE TEMP TABLE t (v TEXT)").await, made);
+        assert_eq!(client.sql(&add(20_000)).await, "INSERT 0 1, idle");
     });
 }

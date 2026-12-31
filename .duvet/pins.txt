@@ -17,6 +17,7 @@ cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_a
 9b6c7718aa596a31 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 7201c3d6c674555c crates/access/client/src/direct/tests/queries.rs an_app_s_call_that_only_reads_is_answered_at_an_agreed_version
 8c24037290aa0683 crates/access/client/src/direct/tests/queries.rs an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone
+8f69160d5e6eba51 crates/access/client/src/remote/answering/as_of.rs one_space_takes_half_of_what_there_is_for_all_of_them
 3354b65353874827 crates/access/client/src/signed.rs a_signed_write_speaks_for_its_key_in_its_shard_alone
 b2ab155e6951b2f8 crates/access/doors/postgres/src/connection/locks/tests.rs one_who_falls_silent_loses_its_locks_for_good
 a00d057ad19f2ff8 crates/access/doors/postgres/src/pass/tests.rs a_key_that_a_quantum_computer_breaks_lets_nobody_in
@@ -31,10 +32,12 @@ b5735d672b004aa5 crates/access/doors/postgres/src/serve/tests.rs tables_are_decl
 6c79e5008ac5b05b crates/access/doors/postgres/src/serve/tests/copying.rs edges_come_between_the_rows_that_they_name
 31a6c734b3ffe9f6 crates/access/doors/postgres/src/serve/tests/copying.rs rows_come_in_as_lines_all_or_none
 73c67c63aa633335 crates/access/doors/postgres/src/serve/tests/copying.rs rows_keep_the_numbers_that_they_come_with
-ba9ae0199a43cd52 crates/access/doors/postgres/src/serve/tests/crowded.rs a_change_that_is_made_is_told_of_however_little_room_there_is
-2a8c1b1c2c3e30ad crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_has_as_many_rows_waiting_as_there_is_room_for
-1a1f4b1576298c91 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_keeps_as_many_statements_as_there_is_room_for
+c014539ae3f33348 crates/access/doors/postgres/src/serve/tests/crowded.rs a_change_that_is_made_is_told_of_however_little_room_there_is
+e98274d72fd238c4 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_has_as_many_rows_waiting_as_there_is_room_for
+75aa2a3cc6b14154 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_keeps_as_many_statements_as_there_is_room_for
 528948dded6ff978 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_that_sends_more_than_there_is_room_for_is_told_and_left
+d832b217e3b1adb1 crates/access/doors/postgres/src/serve/tests/crowded.rs what_a_query_holds_while_it_runs_finds_room_or_it_fails
+5e3bd52c0bfc4e30 crates/access/doors/postgres/src/serve/tests/crowded.rs what_temporary_tables_hold_finds_room_or_is_not_added
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
 820759033dc9d012 crates/access/doors/postgres/src/serve/tests/guarded.rs a_pass_is_taken_over_what_is_encrypted
 f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reader_changes_nothing
@@ -295,6 +298,7 @@ ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_a
 bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_file_that_is_not_what_it_says
 617cdd42d46046fa crates/host/shares/src/lib.rs one_may_hold_as_much_as_it_leaves
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
+04e83eb000655965 crates/host/shares/src/room.rs one_takes_half_a_gibibyte_at_most
 4dd0b666c6d8bffb crates/host/turns/src/line/tests.rs a_crowd_at_one_does_not_keep_another_waiting
 70ffda270806edff crates/host/turns/src/line/tests.rs a_crowd_from_one_place_does_not_keep_those_from_others_waiting
 5fd79068de342798 crates/host/turns/src/line/tests.rs turns_are_shared_by_how_long_they_took

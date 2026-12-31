@@ -199,7 +199,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 return Err(anew());
             }
             SoFar::Asked(before) => Draft::resumed(&graph, before.written),
-            SoFar::Begun(timed) => begun(hand.draft(&graph), timed).await?,
+            SoFar::Begun(timed) => {
+                begun(hand.draft(&graph).in_room(&self.access.room()), timed).await?
+            }
         };
         let mut answer = None;
         for edit in &edits {
@@ -237,7 +239,11 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             SoFar::Asked(before) => before.written,
             SoFar::Begun(timed) => {
                 let graph = self.access.numbering(&self.basis);
-                let draft = begun(Draft::of(&graph, own.latest()), timed).await?;
+                let draft = begun(
+                    Draft::of(&graph, own.latest()).in_room(&self.access.room()),
+                    timed,
+                )
+                .await?;
                 draft.into_written()
             }
         };
@@ -463,7 +469,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 let _latest = self.access.catalog(space).await?;
                 let hand = self.access.hand(space, &grants);
                 let graph = self.access.numbering(&self.basis);
-                let written = begun(hand.draft(&graph), timed).await?.into_written();
+                let written = begun(hand.draft(&graph).in_room(&self.access.room()), timed)
+                    .await?
+                    .into_written();
                 let edits = Edits {
                     written,
                     names: Names::Shared(hand),
@@ -659,7 +667,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         let space = self.basis.space();
         match names {
             Names::Shared(hand) => {
-                let draft = Draft::resumed(&graph, written);
+                let mut draft = Draft::resumed(&graph, written);
+                let _staying = draft.staying();
                 let editor = Editor::new(&self.access);
                 let concluded = editor.conclude(space, draft, &hand);
                 let changes = Box::pin(concluded).await??;

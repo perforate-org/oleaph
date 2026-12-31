@@ -13,6 +13,7 @@ use crate::catalog::system::Untold;
 use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
 use crate::run::graph::Untellable;
+use oleaph_shares::Full;
 
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -149,6 +150,9 @@ pub enum Fault {
     /// A label or a property by a number that is to have a name first.
     #[error("no name goes by the number of a label or a property")]
     Unnamed,
+    /// More than there is memory for.
+    #[error("the query takes more memory than there is for it")]
+    Crowded,
     /// Something that whoever asks for it has no permit to do.
     #[error("no permit to {0} this")]
     Forbidden(Act),
@@ -164,6 +168,12 @@ pub enum Fault {
     /// asked for it does not see enough of that to be told why.
     #[error("this does not go with something that you have no permit to see")]
     Unfitting,
+}
+
+impl From<Full> for Fault {
+    fn from(_: Full) -> Self {
+        Self::Crowded
+    }
 }
 
 /// The number that `sequence` ends at.

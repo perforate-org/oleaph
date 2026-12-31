@@ -11,12 +11,14 @@ use super::{accumulator, add};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::window::Window;
 use crate::row::Row;
+use crate::run::Broken;
 use crate::run::eval::Sight;
 use crate::run::eval::function;
 use crate::run::eval::known::Known;
+use crate::run::facts::gathered::weight::Weigh;
+use crate::run::facts::gathered::{Excess, Gathered, MOST_ROWS};
 use crate::run::fault::Fault;
 use crate::run::graph::Graph;
-use crate::run::{Broken, MOST_ROWS};
 
 /// Rows as they are seen.
 struct Seen<'a> {
@@ -58,7 +60,7 @@ pub(in crate::run) async fn window<G: Graph>(
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
     match known.settle(|sight| made(sight, window, rows)).await {
-        Ok(parts) => Ok(filled(window, &parts, rows)),
+        Ok(parts) => Ok(filled(known.facts().gather(), window, &parts, rows)?),
         Err(Broken::Fault(Fault::Window(WindowError::TooMany))) => Err(Broken::TooMany),
         Err(why) => Err(why),
     }
@@ -67,7 +69,8 @@ pub(in crate::run) async fn window<G: Graph>(
 /// What `window` makes of `rows`, part by part.
 fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>, Fault> {
     let of = |exprs: &mut dyn Iterator<Item = &Expr>, row| {
-        let values = exprs.map(|expr| Ok(function::comparable(sight.eval(expr, row)?)));
+        let values =
+            exprs.map(|expr| Ok(sight.keeping(function::comparable(sight.eval(expr, row)?))?));
         values.collect::<Result<Vec<_>, Fault>>()
     };
     let keys = rows.iter().map(|row| {
@@ -89,7 +92,9 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
         let made = window.made.iter();
         let values = made.map(|(_, made)| {
             let function = (&made.function, &made.frame);
-            part.values(&seen, function, &mut left)
+            let values = part.values(&seen, function, &mut left)?;
+            sight.making(Weigh::weigh_all(&values))?;
+            Ok::<_, Fault>(values)
         });
         let values = values.collect::<Result<_, _>>()?;
         Ok((part, values))
@@ -99,16 +104,20 @@ fn made(sight: &Sight<'_>, window: &Window, rows: &[Row]) -> Result<Vec<Parted>,
 
 /// Those of `rows` that are in `parts`, in their order, with what `window`
 /// made of them.
-fn filled(window: &Window, parts: &[Parted], rows: &[Row]) -> Vec<Row> {
-    let mut filled = Vec::with_capacity(rows.len());
+fn filled(
+    mut filled: Gathered<Row>,
+    window: &Window,
+    parts: &[Parted],
+    rows: &[Row],
+) -> Result<Vec<Row>, Excess> {
     for (part, made) in parts {
         for (place, row) in part.rows().iter().enumerate() {
             let mut row = rows.get(*row).cloned().unwrap_or_default();
             for ((slot, _), values) in window.made.iter().zip(made) {
                 row.put(*slot, values.get(place).cloned().unwrap_or(Value::Null));
             }
-            filled.push(row);
+            filled.push(row)?;
         }
     }
-    filled
+    Ok(filled.done())
 }

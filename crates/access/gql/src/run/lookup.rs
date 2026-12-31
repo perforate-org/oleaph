@@ -19,11 +19,12 @@ use oleaph_graph::GlobalVertexId;
 
 pub(super) use self::closing::{MOST_FOR_EACH, ends};
 use self::walk::by_edge;
+use super::Broken;
 use super::eval::function;
 use super::eval::known::Known;
 use super::facts::Facts;
+use super::fault::Fault;
 use super::graph::Graph;
-use super::{Broken, within_bounds};
 use crate::catalog::index::entry::{Shelf, Sought, Stretch};
 use crate::plan::{Hop, Listed, Lookup, Slot, Taken, Untold};
 use crate::row::Row;
@@ -85,8 +86,8 @@ async fn compared<G: Graph>(
         let of = |row| {
             let by = lookup.by.iter().map(|(_, value)| value);
             let values = lookup.alike.iter().chain(by);
-            let values = values.map(|value| sight.eval(value, row));
-            let values: Vec<_> = values.collect::<Result<_, _>>()?;
+            let values = values.map(|value| Ok(sight.keeping(sight.eval(value, row)?)?));
+            let values: Vec<_> = values.collect::<Result<_, Fault>>()?;
             function::known(&values)?;
             Ok(values)
         };
@@ -177,17 +178,16 @@ pub(super) async fn lookup<G: Graph>(
     } else {
         Vec::new()
     };
-    let mut found = Vec::new();
+    let mut found = known.facts().gather();
     for (row, some) in rows.iter().zip(told.each()) {
         if untold == Untold::Later && some.is_none_or(|some| some.len() > 1) {
-            found.push(row.clone());
+            found.push(row.clone())?;
             continue;
         }
         let some = some.unwrap_or(&all).iter();
-        found.extend(some.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
-        found = within_bounds(found)?;
+        found.add(some.map(|vertex| row.with([(slot, Element::Node(*vertex))])))?;
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// A row for each way that `hop` takes an edge that `lookup` finds for one of
@@ -205,16 +205,15 @@ pub(super) async fn along<G: Graph>(
     let index = &lookup.index;
     let read = |facts: &Facts, entries: &Entries| facts.told_edges(label, index.edges(entries));
     let told = Told::of(known, lookup, rows, read).await?;
-    let (mut found, mut others) = (Vec::new(), Vec::new());
+    let (mut found, mut others) = (known.facts().gather(), Vec::new());
     for (row, some) in rows.iter().zip(told.each()) {
         let Some(edges) = some else {
             others.push(row.clone());
             continue;
         };
-        found.extend(edges.iter().flat_map(|edge| by_edge(hop, row, *edge)));
-        found = within_bounds(found)?;
+        found.add(edges.iter().flat_map(|edge| by_edge(hop, row, *edge)))?;
     }
-    Ok((found, others))
+    Ok((found.done(), others))
 }
 
 /// How many vertices with `label` there are, or how many at all without one, in

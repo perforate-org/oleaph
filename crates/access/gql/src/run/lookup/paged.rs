@@ -21,11 +21,11 @@ use crate::plan::expr::{Expr, Order, is_down};
 use crate::plan::{Hop, Lookup, Paging, Slot};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::Broken;
 use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::graph::Graph;
 use crate::run::lookup::walk::{self, by_edge};
-use crate::run::{Broken, within_bounds};
 
 /// The most entries of one vertex that are read at once.
 const MOST: u32 = 1 << 10;
@@ -232,13 +232,13 @@ pub(in crate::run) async fn paged<G: Graph>(
     let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
     let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));
     let nulls = nulls(known, hop, lookup, bare).await?;
-    let mut found = Vec::new();
+    let mut found = known.facts().gather();
     for turn in &turns {
         let entries = read_of(turn);
         let edges = index
             .edges(entries)
             .map(|edge| Edge::new(edge.ends, edge.number));
-        found.extend(edges.flat_map(|edge| by_edge(hop, &turn.row, edge)));
+        found.add(edges.flat_map(|edge| by_edge(hop, &turn.row, edge)))?;
         if let Some(rest) = turn.rest(entries)
             && let Some(last) = found.last_mut()
         {
@@ -247,11 +247,10 @@ pub(in crate::run) async fn paged<G: Graph>(
         if turn.has_nulls(entries) {
             let nulls = turn.shelf.nulls().and_then(|lie| nulls.get(&lie));
             let others = nulls.into_iter().flatten();
-            found.extend(others.flat_map(|edge| by_edge(hop, &turn.row, *edge)));
+            found.add(others.flat_map(|edge| by_edge(hop, &turn.row, *edge)))?;
         }
-        found = within_bounds(found)?;
     }
-    Ok(found)
+    Ok(found.done())
 }
 
 /// The edges that `hop` takes for each of `turns` and that have no value where

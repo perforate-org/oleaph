@@ -98,7 +98,7 @@ impl<S: Shards> Look<'_, '_, S> {
         (query, parameters): (&Parsed, &BTreeMap<String, Value>),
     ) -> Result<Answer, Unanswered> {
         let sight = Sight::new(allowed.map(Cow::Borrowed), Arc::clone(&self.catalog));
-        let query = Query::new(query, sight.names(), parameters)?;
+        let query = Query::new(query, sight.names(), parameters)?.in_room(self.access.room());
         let (space, moment) = self.at;
         let graph = Moment::at(self.access.shards(), space, moment);
         let answer = Box::pin(self.access.run((space, &graph), &query, &sight)).await?;

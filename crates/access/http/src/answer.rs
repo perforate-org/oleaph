@@ -590,6 +590,7 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
             StatusCode::FORBIDDEN
         }
+        Unanswered::Broken(Broken::Fault(Fault::Crowded)) => StatusCode::SERVICE_UNAVAILABLE,
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany)
         | Unanswered::Breach { .. }
         | Unanswered::Taken(_) => StatusCode::UNPROCESSABLE_ENTITY,

@@ -51,10 +51,12 @@ use crate::plan::{Landing, Slot, Step, Walks};
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
 use crate::run::facts::changed::is_new;
+use crate::run::facts::gathered::is_within_bounds;
+use crate::run::facts::gathered::weight::Weigh;
 use crate::run::graph::{Graph, Page};
 use crate::run::group::Alike;
 use crate::run::group::wanted::Wanted;
-use crate::run::{Broken, Run, is_within_bounds};
+use crate::run::{Broken, Run};
 use crate::spread::apart::Apart;
 use crate::spread::asked::Asked;
 use crate::spread::carried::{Carried, Mark, Placed, Standing};
@@ -63,6 +65,7 @@ use crate::spread::list::Place;
 use crate::spread::question::{Posed, Question};
 use crate::spread::tallied::Tallied;
 use crate::spread::viewed::{Known, Viewed};
+use oleaph_shares::{Lease, Room};
 
 /// What a row waits for that `broken` stopped. All but what this part of
 /// the graph does not have is for whoever reads all of it to say.
@@ -174,6 +177,10 @@ const FEW: usize = 256;
 const MOST_TOGETHER: usize = 1 << 7;
 const MOST_MADE: usize = 1 << 13;
 
+/// Rows are counted again once more than one in so many bytes of them are of
+/// rows that are gone.
+const GONE: usize = 4;
+
 /// Rows that take a step together.
 struct Together {
     /// The step.
@@ -237,6 +244,9 @@ struct Way {
     unseen: usize,
     /// How many rows each made of a step when some last took it.
     made: BTreeMap<u32, usize>,
+    /// What they all take, and those that they were made of since that was last
+    /// counted.
+    lease: Lease,
 }
 
 impl Way {
@@ -260,7 +270,43 @@ impl Way {
             unseen: rows.len(),
             made: BTreeMap::new(),
             ahead: rows,
+            lease: Lease::default(),
         }
+    }
+
+    /// Counts what the rows take by `lease` from now on.
+    fn count(&mut self, lease: Lease) {
+        let came = self.came.iter().map(|(_, placed)| placed);
+        let rows = self.done.iter().chain(came).chain(&self.ahead);
+        let rows = Weigh::weigh_all(rows.map(|placed| &placed.row));
+        let bytes = rows.saturating_add(Weigh::weigh_all(self.alike.values()));
+        self.lease = lease;
+        self.lease.owe(bytes);
+    }
+
+    /// Has the rows ahead take their next steps where there is room for them: with
+    /// whoever sees all of the graph, who fails if there is none.
+    fn hand_back(&mut self, steps: &[Step]) {
+        for placed in std::mem::take(&mut self.ahead).into_iter().rev() {
+            match (placed.next(steps), placed.owes) {
+                (Some(_), _) => self.came.push((Standing::Whole, placed)),
+                (None, None) => self.done(placed, steps),
+                (None, Some(_)) => self.came.push((Standing::Left, placed)),
+            }
+        }
+        self.unseen = 0;
+    }
+
+    /// Whether there is room for the rows. Those that others were made of are counted
+    /// with them, until that is too much and they are a good part of it.
+    fn is_roomy(&mut self) -> bool {
+        if self.lease.settle().is_ok() {
+            return true;
+        }
+        let before = self.lease.bytes();
+        self.count(self.lease.beside());
+        let gone = before.saturating_sub(self.lease.bytes());
+        gone > before.checked_div(GONE).unwrap_or_default() && self.lease.settle().is_ok()
     }
 
     /// Takes the rows through `steps` as far as `graph` leads, and pauses
@@ -278,7 +324,12 @@ impl Way {
         G: Graph<Error = Apart<E>>,
     {
         let graph = source.0.graph();
+        self.count(source.0.lease());
         while is_within_bounds(self.held()) {
+            if !self.is_roomy() {
+                self.hand_back(steps);
+                return Ok(Stage::Over);
+            }
             if most == 0 {
                 return Ok(Stage::Paused);
             }
@@ -421,6 +472,8 @@ impl Way {
     /// Has the rows `found` go on before the others: how many they are.
     fn came_to(&mut self, found: Vec<Placed>) -> usize {
         let made = found.len();
+        self.lease
+            .owe(Weigh::weigh_all(found.iter().map(|placed| &placed.row)));
         self.ahead.extend(found.into_iter().rev());
         made
     }
@@ -711,6 +764,8 @@ struct Trail {
     /// What those are told that the rows go on to.
     briefing: Briefing,
     way: Way,
+    /// The memory for it.
+    room: Room,
 }
 
 impl Trail {
@@ -727,7 +782,8 @@ impl Trail {
     {
         let run = || {
             let run = Run::new(graph, self.layouts.clone()).given(self.given.clone());
-            run.hearing(Arc::clone(&self.afar))
+            let run = run.hearing(Arc::clone(&self.afar));
+            run.in_room(&self.room)
         };
         let stage = self.way.go((run(), doubted), &self.steps, most).await?;
         self.way.brief(&run(), &mut self.briefing).await?;
@@ -775,9 +831,18 @@ impl Going {
                 details: None,
                 afar: Arc::new(afar),
                 way: Way::new(rows, Unmoved::Torn),
+                room: Room::default(),
             },
             read: 0,
         })
+    }
+
+    /// The same, which takes its memory of `room`. Rows that find none stop, and
+    /// are handed back as they are.
+    #[must_use]
+    pub fn in_room(self, room: Room) -> Self {
+        let trail = Trail { room, ..self.trail };
+        Self { trail, ..self }
     }
 
     /// Takes each row as far as `graph`, a part of the whole, leads, and
@@ -860,6 +925,7 @@ mod tests {
     use crate::row::Row;
     use crate::run::Run;
     use crate::spread::{Apart, Nowhere};
+    use oleaph_shares::Room;
 
     fn placed(held: i64) -> Placed {
         Placed::new(3, Row::of([(Slot::FIRST, Value::Int64(held))]))
@@ -888,6 +954,76 @@ mod tests {
     }
 
     #[test]
+    fn rows_that_find_no_room_are_handed_back_for_whoever_sees_all() {
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let long = Placed::new(
+            0,
+            Row::of([(Slot::FIRST, Value::from("x".repeat(200_000)))]),
+        );
+        let over = Placed {
+            step: 1,
+            ..long.clone()
+        };
+        let owing = Placed {
+            owes: GlobalVertexId::from_bits(7),
+            ..over.clone()
+        };
+        let steps = [Step::Filter(Vec::new())];
+        let came = |most| {
+            let run = Run::new(&nowhere, Layouts::default()).in_room(&Room::for_most(most));
+            let rows = vec![long.clone(), over.clone(), owing.clone()];
+            let Ok(carried) = advance(run, &steps, rows).now_or_never().unwrap();
+            carried.into_rows()
+        };
+        let back = [
+            (Standing::Done, over.clone()),
+            (Standing::Whole, long.clone()),
+            (Standing::Left, owing.clone()),
+        ];
+        assert_eq!(came(400_000), back);
+        let waits = Standing::Wanting(owing.owes.unwrap().vgp());
+        let there = [
+            (Standing::Done, over.clone()),
+            (Standing::Done, over.clone()),
+            (waits, owing.clone()),
+        ];
+        assert_eq!(came(2_000_000), there);
+    }
+
+    #[test]
+    fn rows_that_are_gone_do_not_count_for_long() {
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let long = Placed::new(
+            0,
+            Row::of([(Slot::FIRST, Value::from("x".repeat(200_000)))]),
+        );
+        // Each makes a row as long as it is, of which one alone is held then.
+        let steps = [const { Step::Filter(Vec::new()) }; 20];
+        let run = Run::new(&nowhere, Layouts::default()).in_room(&Room::for_most(900_000));
+        let Ok(carried) = advance(run, &steps, vec![long]).now_or_never().unwrap();
+        let rows = carried.into_rows();
+        let came: Vec<_> = rows.iter().map(|(waits, row)| (*waits, row.step)).collect();
+        assert_eq!(came, [(Standing::Done, 20)]);
+    }
+
+    #[test]
+    fn rows_are_handed_back_unless_a_good_part_of_them_is_gone() {
+        let nowhere = Nowhere::<Infallible>(PhantomData);
+        let long = Row::of([(Slot::FIRST, Value::from("x".repeat(200_000)))]);
+        let steps = [const { Step::Filter(Vec::new()) }; 9];
+        // There is room for them, and not for one more. When the first took a step, a
+        // quarter of what there was is gone.
+        let run = Run::new(&nowhere, Layouts::default()).in_room(&Room::for_most(700_000));
+        // At steps of their own, they take these one by one.
+        let three = [0, 3, 6].map(|step| Placed::new(step, long.clone()));
+        let Ok(carried) = advance(run, &steps, three.into()).now_or_never().unwrap();
+        let rows = carried.into_rows();
+        let came = rows.iter().map(|(waits, row)| (*waits, row.step));
+        let back = [1, 3, 6].map(|step| (Standing::Whole, step));
+        assert_eq!(came.collect::<Vec<_>>(), back);
+    }
+
+    #[test]
     fn where_rows_came_to_is_told_with_the_mark_met_on_the_way() {
         let mark = Mark::decode(Some(&3_u64.to_le_bytes())).unwrap();
         let going = Going {
@@ -903,9 +1039,12 @@ mod tests {
                 afar: Arc::default(),
                 briefing: Briefing::default(),
                 way: Way::new(Vec::new(), Unmoved::Torn),
+                room: Room::default(),
             },
             read: 0,
         };
+        let going = going.in_room(Room::for_most(1 << 20));
+        assert!(going.trail.room.take(1 << 21).is_err(), "it has no more");
         assert_eq!(going.finish().indexes(), Some(mark));
     }
 

@@ -32,12 +32,14 @@ use self::values::{Told, columns_of, fits, or_apart, places_of};
 use super::eval::function;
 use super::graph::Graph;
 use super::group::wanted;
-use super::{Broken, Run, Within, is_within_bounds, lookup};
+use super::{Broken, Run, Within, lookup};
 use crate::plan::expr::{Expr, Order};
 use crate::plan::lower::narrow::live_after;
 use crate::plan::ranked::first_of;
 use crate::plan::{Listed, Reach, Repeats, Slot, Step};
 use crate::row::{Held, Row};
+use crate::run::facts::gathered::is_within_bounds;
+use crate::run::facts::gathered::weight::Weigh;
 
 /// How much a query may take: how many rows its steps take and make, all
 /// counted together.
@@ -102,6 +104,8 @@ pub(crate) fn batched<'a, G: Graph>(
     effort: &'a Effort,
 ) -> BoxFuture<'a, Result<Vec<Row>, Broken<G::Error>>> {
     Box::pin(async move {
+        let _began = run.take(Weigh::weigh_all(&began))?;
+        let mut lease = run.lease();
         let mut rows = Batch::of(began.clone());
         let mut ahead = steps;
         while let [step, after @ ..] = ahead {
@@ -116,6 +120,8 @@ pub(crate) fn batched<'a, G: Graph>(
             } else {
                 return Err(Broken::TooMuch);
             };
+            lease.hold(rows.weight())?;
+            run.settled()?;
             effort.spend(rows.len())?;
             ahead = after;
         }
@@ -211,10 +217,15 @@ impl<G: Graph> Taking<'_, '_, G> {
             return Ok(None);
         }
         let listed = lookup::vertices(&mut self.0.known, listed.label()).await;
-        Ok(or_apart(listed)?.map(|vertices| {
+        Ok(or_apart(listed)?.and_then(|vertices| {
+            // Each has what the one row has.
+            let _led = self
+                .0
+                .take(rows.weight().saturating_mul(vertices.len()))
+                .ok()?;
             let mut rows = rows.at(&vec![0; vertices.len()]);
             rows.put(slot, Column::Nodes(vertices.into()));
-            rows
+            Some(rows)
         }))
     }
 

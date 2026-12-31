@@ -1,6 +1,7 @@
 //! Graphs held in memory.
 
 pub(crate) mod asked;
+mod crowded;
 mod defined;
 mod edited;
 mod gathered;

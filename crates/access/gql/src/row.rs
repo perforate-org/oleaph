@@ -118,6 +118,11 @@ impl Row {
         held.filter(|(_, held)| **held != Held::NOTHING)
     }
 
+    /// What each of its places holds, in order.
+    pub(crate) fn places(&self) -> impl Iterator<Item = &Held> {
+        self.0.iter()
+    }
+
     /// Puts `value` in `slot`.
     pub(crate) fn put(&mut self, slot: Slot, value: impl Into<Held>) {
         let length = self.0.len().max(slot.next().get());

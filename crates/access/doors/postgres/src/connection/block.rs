@@ -14,7 +14,9 @@ use std::time::Duration;
 use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence, Whose};
-use oleaph_query::{Denial, Path, Queries, Saved, Text, Timing, Transaction, Unanswered, Value};
+use oleaph_query::{
+    Denial, Path, Queries, Room, Saved, Text, Timing, Transaction, Unanswered, Value,
+};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 
@@ -157,6 +159,16 @@ impl<'a, S: Shards> Block<'a, S> {
             listens,
             temporary: Temporary::default(),
             memory: Memory::default(),
+        }
+    }
+
+    /// The same, whose queries take their memory of what `room` does, and so do its
+    /// temporary tables.
+    pub(super) fn in_room(self, room: &Room) -> Self {
+        Self {
+            queries: self.queries.in_room(room.clone()),
+            temporary: Temporary::in_room(room.clone()),
+            ..self
         }
     }
 

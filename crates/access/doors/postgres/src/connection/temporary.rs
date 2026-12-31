@@ -16,7 +16,7 @@ use std::time::Duration;
 use leaph_gql::ast::Enumeration;
 use leaph_sql::OnCommit;
 use oleaph_gql::{Answer, Explained, Parsed, Rows, Sequence, Shape};
-use oleaph_query::{Catalog, Name, Queries, Saved, TEMPORARY, Text, Transaction, Value};
+use oleaph_query::{Catalog, Name, Queries, Room, Saved, TEMPORARY, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 
 pub(super) use self::looked::{Looked, Named, Side};
@@ -31,6 +31,8 @@ static NOWHERE: Nowhere = Nowhere;
 #[derive(Debug, Default)]
 pub(super) struct Temporary {
     held: Option<Box<Held>>,
+    /// What they take their memory of.
+    room: Room,
 }
 
 /// Tables, and where they can go back to.
@@ -47,9 +49,10 @@ struct Held {
 type Ends = BTreeMap<Rows, OnCommit>;
 
 impl Held {
-    /// None.
-    async fn new() -> Result<Self, Refusal> {
-        let mut tables = Queries::new(&NOWHERE).begin(SpaceId::DEFAULT);
+    /// None, which take their memory of what `room` does.
+    async fn new(room: Room) -> Result<Self, Refusal> {
+        let queries = Queries::new(&NOWHERE).in_room(room);
+        let mut tables = queries.begin(SpaceId::DEFAULT);
         if let Ok(schema) = Name::new(TEMPORARY) {
             tables.house(&schema).await?;
         }
@@ -100,6 +103,11 @@ impl Held {
 }
 
 impl Temporary {
+    /// None, which are to take their memory of what `room` does.
+    pub(super) const fn in_room(room: Room) -> Self {
+        Self { held: None, room }
+    }
+
     /// What there is, if anything was made.
     pub(super) fn catalog(&self) -> Option<&Catalog> {
         self.held.as_ref()?.tables.own()
@@ -123,7 +131,7 @@ impl Temporary {
     pub(super) async fn begin(&mut self, level: usize, since: Duration) -> Result<(), Refusal> {
         let held = match self.held.take() {
             Some(held) => held,
-            None => Box::new(Held::new().await?),
+            None => Box::new(Held::new(self.room.clone()).await?),
         };
         let held = self.held.insert(held);
         held.tables.stand_at(since);
