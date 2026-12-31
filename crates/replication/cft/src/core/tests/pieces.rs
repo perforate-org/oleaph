@@ -360,6 +360,20 @@ fn a_leader_goes_on_after_what_a_follower_took_aside() {
     );
 }
 
+/// A follower that took all there is aside is sent nothing for it: each empty
+/// append would have it answer again.
+#[test]
+fn a_leader_sends_nothing_to_a_follower_that_took_it_all() {
+    let mut cluster = behind(4);
+    let at = Time::from_millis(1000);
+    answer(&mut cluster, Answer::Lacks(Index::new(2)), at);
+    let all = sent(&mut cluster);
+    assert_eq!(entries(&all), 4);
+    let last = all.last().unwrap().last();
+    answer(&mut cluster, Answer::Took(last), at);
+    assert_eq!(sent(&mut cluster), []);
+}
+
 /// Entries before its log's start a follower cannot compare: a piece of
 /// those tells it nothing of what it holds.
 #[test]
