@@ -1232,8 +1232,8 @@ impl<H: Host> Replica<H> {
         Err(untaken(&settled))
     }
 
-    /// Submits `succession`, the word of the committee the shard's terms
-    /// believe of the registry they follow that its epoch ended, and waits
+    /// Submits `succession`, the word of a committee the shard's terms believe
+    /// that its epoch ended ([`Terms::heeded`]), and waits
     /// until a height holds it: the epoch of the committee they believe
     /// then.
     ///

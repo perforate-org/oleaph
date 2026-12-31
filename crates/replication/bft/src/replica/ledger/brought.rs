@@ -185,7 +185,7 @@ pub(super) fn amended(terms: &mut Terms, bytes: &[u8], vouchers: &Vouchers) -> S
     })
 }
 
-/// What becomes of the succession of the registry that `bytes` hold.
+/// What becomes of the succession of another shard that `bytes` hold.
 pub(super) fn succeeded(terms: &mut Terms, bytes: &[u8]) -> Settled {
     let mut reader = Reader::new(bytes);
     let succession =

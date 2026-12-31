@@ -65,8 +65,8 @@ pub enum Order {
     /// takes once they check against the registry's committee.
     List(Vec<u8>),
     /// The bytes of a [`Succession`](crate::Succession) of the registry the
-    /// shard's terms follow: how the epoch of the committee they believe of
-    /// it ended. The ledger takes it once that committee's closings check,
+    /// shard's terms follow, or of any peer if they follow none: how the epoch
+    /// of the committee they believe of it ended. The ledger takes it once that committee's closings check,
     /// and believes the next from then on.
     Succeed(Vec<u8>),
     /// One member's endorsement of a committee change. The core gathers

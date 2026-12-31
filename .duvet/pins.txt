@@ -462,7 +462,7 @@ d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_dep
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
-f945998c76bb9c2b crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
+68d56877b6c11a11 crates/node/tests/console/ledger.rs a_ledger_whose_files_are_damaged_keeps_no_other_from_anything
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is_a_keeper_until_it_is_dismissed
@@ -558,6 +558,7 @@ d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_
 14078837ec1a281a crates/replication/bft/src/replica/ledger/tests.rs only_a_writer_writes_and_a_forgery_leaves_no_trace
 6e4fd284712718ab crates/replication/bft/src/replica/ledger/tests/filed.rs no_one_can_tell_where_a_ledger_keeps_its_keys
 6d95a074e5dc7aeb crates/replication/bft/src/replica/ledger/tests/replays.rs what_is_signed_for_one_cluster_applies_in_no_other
+9f0a69dbdd6601a9 crates/replication/bft/src/replica/listing.rs a_shard_without_a_registry_believes_whom_its_peers_committees_handed_them_to
 6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_is_told_what_one_more_than_the_faults_say_alike
 bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together

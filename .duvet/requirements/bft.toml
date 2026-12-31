@@ -86,6 +86,10 @@ target = "docs/bft.md#change-the-committee"
 quote = "A new member starts with the same charter and catches up from the others."
 
 [[spec]]
+target = "docs/bft.md#change-the-committee"
+quote = "Shards that [believe this one](commands.md#committees) learn of the change by themselves."
+
+[[spec]]
 target = "docs/bft.md#the-registry"
 quote = "It checks each record it reads by one member's proof, or by `f + 1` members that agree."
 

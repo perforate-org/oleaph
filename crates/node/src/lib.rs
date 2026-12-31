@@ -1348,13 +1348,17 @@ async fn desk(
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
-/// Has each shard follow its registry, and finds the shards node `me`
+/// Has each shard follow its registry, or else the shards it believes, and finds the shards node `me`
 /// should hold a replica of that came of those and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
-    for shard in committees.keys() {
-        drop(follow::follow(net, &committees, *shard).await);
+    for (shard, replica) in &committees {
+        if replica.terms().following().is_some() {
+            drop(follow::follow(net, &committees, *shard).await);
+        } else {
+            follow::heed(net, &committees, replica).await;
+        }
         missed.extend(lineage::missed(net, &committees, *shard, me).await);
     }
     missed

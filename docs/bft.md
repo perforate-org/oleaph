@@ -144,6 +144,9 @@ member 1 127.0.0.1:7001 <transport key> <vote key> alice
 whole new committee. No more members than the faults it survives may keep their old vote key. A new
 member starts with the same charter and catches up from the others.
 
+Shards that [believe this one](commands.md#committees) learn of the change by themselves. That takes
+some ten seconds, and transactions that span both wait until then.
+
 ## The registry
 
 Setups with several committees keep one more `bft` shard, the registry, which records operators,
