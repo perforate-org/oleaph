@@ -8,6 +8,11 @@
 //!                                whose newest checkpoint is its snapshot
 //! <root>/shards/<id>/pages.new/  a snapshot it is sent, put in pages
 //! <root>/shards/<id>/pages.old/  the pages that one took the place of
+//! <root>/shards/<id>/sown/       while its log does not name yet the seed it
+//!                                was planted with
+//! <root>/shards/<id>/damaged/    a state that did not read, until the replica
+//!                                holds all that its shard does again
+//! <root>/ran/<id>/               once its replica ran on a state of its own
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
 //!                                until the store plants it
 //! <root>/seeds/<id>/pages/       or, when the shard split kept its keys in
@@ -28,10 +33,17 @@
 //! durably, it opens on that, and `<root>/shards/<id>/unseeded/<by>-<index>/`
 //! names the split until a state of its own is there. After a crash before
 //! that, it has a log and no state: it stays closed until the split applies
-//! again, which it does as the replica of the shard that split starts. Seeded pages are not copied: they are
-//! forked from the splitting shard's, and planted by moving them into
-//! the new shard's home. They are checkpointed beside the seed and only
-//! then moved in its place, so a seed in pages is always whole.
+//! again, which it does as the replica of the shard that split starts.
+//!
+//! Seeded pages are not copied: they are forked from the splitting shard's,
+//! and planted by moving them into the new shard's home. They are
+//! checkpointed beside the seed and only then moved in its place, so a seed
+//! in pages is always whole.
+//!
+//! A home that a replica never ran in says that it is just sown until the
+//! replica's log names its first state: one without a log and without that
+//! word lost its log. `<root>/ran/<id>/` tells the same of a home that is
+//! gone as a whole.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -42,7 +54,8 @@ use std::sync::Arc;
 use oleaph_cft::Index;
 use oleaph_shard::{ShardId, ShardStateOn};
 use oleaph_storage::Medium;
-use oleaph_wal::{disk, sync_dir};
+use oleaph_wal::sync_dir;
+use oleaph_wal::{disk, loss};
 use parking_lot::Mutex;
 
 use crate::error::Result;
@@ -53,9 +66,13 @@ use crate::snapshot::{FILE, SnapshotDir};
 
 const SHARDS: &str = "shards";
 const SEEDS: &str = "seeds";
+const RAN: &str = "ran";
 const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
 const LEFT: &str = "left";
+const SOWN: &str = "sown";
+const DAMAGED: &str = "damaged";
+const FORFEIT: &str = "forfeit";
 const UNSEEDED: &str = "unseeded";
 const PAGES: &str = "pages";
 /// Pages a snapshot is received into, until they take the place of
@@ -150,8 +167,8 @@ impl Layout {
             root: root.to_path_buf(),
             sown: Arc::default(),
         };
-        for dir in [layout.root.join(SHARDS), layout.root.join(SEEDS)] {
-            disk::create_dir_all(&dir)?;
+        for dir in [SHARDS, SEEDS, RAN] {
+            disk::create_dir_all(&layout.root.join(dir))?;
         }
         let left = ids(&layout.root.join(SEEDS))?;
         layout.sown.lock().extend(left);
@@ -192,6 +209,22 @@ impl Layout {
             }
         }
         Ok(through)
+    }
+
+    /// Notes, durably, that the node's replica of `id` ran on a state of its
+    /// own: it may have voted, and counted.
+    pub(crate) fn ran(&self, id: ShardId) -> Result<()> {
+        if !self.has_run(id) {
+            let ran = self.root.join(RAN);
+            disk::create_dir_all(&ran.join(id.get().to_string()))?;
+            sync_dir(&ran)?;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Layout::ran`] was noted of `id`.
+    pub(crate) fn has_run(&self, id: ShardId) -> bool {
+        self.root.join(RAN).join(id.get().to_string()).is_dir()
     }
 
     /// Whether the node holds nothing yet: no shard has a home, and no
@@ -288,6 +321,7 @@ impl Layout {
             home.seeded()?;
             return Ok(Planted::Held);
         }
+        home.sow()?;
         let seed = self.seed_dir(id);
         let snapshot = home.snapshot();
         disk::rename(&seed.join(FILE), &snapshot.join(FILE))?;
@@ -309,6 +343,7 @@ impl Layout {
         let home = self.home(id);
         disk::create_dir_all(&home.dir)?;
         remove(&home.pages())?;
+        home.sow()?;
         let seed = self.seed_dir(id);
         let from = match still {
             Sown::Scratch => seed.join(SCRATCH),
@@ -367,6 +402,12 @@ impl Home {
         self.dir.join(PAGES)
     }
 
+    /// Whether a page of the replica's was found not to read as it was
+    /// written, since it opened or before.
+    pub(crate) fn is_spoilt(&self) -> Result<bool> {
+        Ok(loss::is_spoilt(&self.pages())?)
+    }
+
     /// Makes the replica's pages, empty, for it to keep its keys in from
     /// now on: it keeps them in memory alone until now, so any there are
     /// left over and go.
@@ -388,6 +429,8 @@ impl Home {
             self.dir.join(OUTGOING),
             self.pages(),
             self.snapshot(),
+            self.dir.join(SOWN),
+            self.dir.join(DAMAGED),
             self.dir.join(UNSEEDED),
         ] {
             remove(&state)?;
@@ -416,14 +459,103 @@ impl Home {
         Ok(())
     }
 
+    /// Says that the replica's log does not name yet the first state it is
+    /// given, unless it may have run on that already, unseeded.
+    fn sow(&self) -> Result<()> {
+        if self.is_unseeded() {
+            return Ok(());
+        }
+        disk::create_dir_all(&self.dir.join(SOWN))?;
+        sync_dir(&self.dir)?;
+        Ok(())
+    }
+
     /// Has the replica open, durably, on the first state that the split
     /// `origin` made, whose seed is not planted yet: its log starts after a
     /// state that is not there.
     pub(crate) fn unseeded(&self, origin: Origin) -> Result<()> {
+        self.sow()?;
         let unseeded = self.dir.join(UNSEEDED);
         disk::create_dir_all(&unseeded.join(origin.name()))?;
         sync_dir(&unseeded)?;
         sync_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Whether the replica was given a first state that its log may not name
+    /// yet.
+    pub(crate) fn is_sown(&self) -> bool {
+        self.dir.join(SOWN).is_dir()
+    }
+
+    /// Takes back [`Home::is_sown`]: the replica's log names its first
+    /// state.
+    pub(crate) fn sprouted(&self) -> Result<()> {
+        if self.is_sown() {
+            remove(&self.dir.join(SOWN))?;
+            sync_dir(&self.dir)?;
+        }
+        Ok(())
+    }
+
+    /// Notes that the replica is to go on without what its disk lost, from
+    /// when it next opens.
+    pub(crate) fn forfeit(&self) -> Result<()> {
+        disk::create_dir_all(&self.dir.join(FORFEIT))?;
+        Ok(())
+    }
+
+    /// Whether [`Home::forfeit`] was called, and [`Home::forfeited`] not yet.
+    pub(crate) fn is_forfeit(&self) -> bool {
+        self.dir.join(FORFEIT).is_dir()
+    }
+
+    /// Takes back [`Home::forfeit`]: the replica's log says so.
+    pub(crate) fn forfeited(&self) -> Result<()> {
+        remove(&self.dir.join(FORFEIT))?;
+        sync_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Sets the replica's state aside, whole as it is, for one who looks
+    /// into what became of it: the replica, which does not run, starts
+    /// without one. One set aside before goes. A replica that kept its
+    /// keys in pages will again.
+    pub(crate) fn set_aside(&self) -> Result<()> {
+        let paged = self.pages().is_dir();
+        let mut states = Vec::new();
+        for state in [self.snapshot(), self.pages()] {
+            if state.is_dir() && fs::read_dir(&state)?.next().is_some() {
+                states.push(state);
+            }
+        }
+        if states.is_empty() {
+            return Ok(());
+        }
+        let damaged = self.dir.join(DAMAGED);
+        remove(&damaged)?;
+        disk::create_dir_all(&damaged)?;
+        for state in states {
+            if let Some(name) = state.file_name() {
+                disk::rename(&state, &damaged.join(name))?;
+            }
+        }
+        sync_dir(&damaged)?;
+        if paged {
+            disk::create_dir_all(&self.pages())?;
+        }
+        sync_dir(&self.dir)?;
+        Ok(())
+    }
+
+    /// Removes the state set aside, if one was: the replica holds all that
+    /// its shard does again.
+    pub(crate) fn mended(&self) -> Result<()> {
+        let damaged = self.dir.join(DAMAGED);
+        if damaged.is_dir() {
+            remove(&damaged)?;
+            sync_dir(&self.dir)?;
+        }
         Ok(())
     }
 

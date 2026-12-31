@@ -54,6 +54,8 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
   requests a Redis or PostgreSQL client may say nothing for as long as it likes.
 - **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
   it is too long, one to a space that is not there, and one whose signature expired.
+- **[Answers that are followed](live.md) count too**, once for all who share one. An answer that
+  finds no room comes as a `503`, and is tried again.
 - **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the
   node keeps nothing, so that it gets to read the answer.
 

@@ -21,7 +21,7 @@ use oleaph_net::BftReplica;
 use oleaph_shard::ShardId;
 use oleaph_storage::Span;
 
-use super::endorse::{Unendorsed, read};
+use super::endorse::{Unendorsed, gather, read};
 use crate::charter::Committees;
 use crate::{Net, client};
 
@@ -92,6 +92,8 @@ async fn consent(replica: &BftReplica, wanted: Wanted) -> Result<(), Unendorsed>
         return Err(Unendorsed::Stranger(here));
     }
     replica.renew(Tenure::Founder(wanted.round())).await?;
+    // One that posts none in time has no vote in the new shard at first.
+    gather(|| replica.knows_founders(wanted.shard(), wanted.round())).await;
     let Some(founding) = replica.founding(wanted.shard(), wanted.round()) else {
         return Ok(());
     };

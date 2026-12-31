@@ -5,6 +5,7 @@ pub(crate) mod limits;
 pub(crate) mod meets;
 pub(crate) mod pauses;
 pub(crate) mod reach;
+pub(crate) mod silent;
 pub(crate) mod time;
 pub(crate) mod turns;
 pub(crate) mod untold;
@@ -532,6 +533,7 @@ impl Error {
             | Reply::Face(..)
             | Reply::Editions(..)
             | Reply::Rollout(_)
+            | Reply::Told(_)
             | Reply::Readiness(_)
             | Reply::Parted(_)
             | Reply::Noted(_)

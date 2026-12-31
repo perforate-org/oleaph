@@ -45,6 +45,7 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         | Call::Face(_)
         | Call::Editions(_)
         | Call::Rollout(_)
+        | Call::Live(_)
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Publish(_)

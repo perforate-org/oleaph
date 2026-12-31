@@ -49,12 +49,16 @@ pub(crate) enum Refusal {
 impl Refusal {
     /// The response that says so, and when to ask again.
     pub(crate) fn into_response(self) -> Response<Full<Bytes>> {
-        let answer = match self {
+        self.into_answer().into_response()
+    }
+
+    /// The answer that does.
+    pub(crate) fn into_answer(self) -> Answer {
+        match self {
             Self::Often(spent) => Answer::too_often(spent.again()),
             Self::Unreadable => Answer::unlimited(),
             Self::Paused(again) => Answer::paused(again),
-        };
-        answer.into_response()
+        }
     }
 }
 

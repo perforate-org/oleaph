@@ -230,6 +230,13 @@ impl Strip {
         to.map_or(0, |to| self.field.extent(from..=to))
     }
 
+    /// About how many bytes its plots take in the file.
+    pub(crate) fn size(&self) -> u64 {
+        let shown = self.shown();
+        let last = shown.end.checked_sub(1).filter(|last| shown.start <= *last);
+        last.map_or(0, |last| self.field.extent(shown.start..=last))
+    }
+
     /// What it holds under `key`.
     pub(crate) fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, FieldError> {
         let plot = self.field.plot(key);

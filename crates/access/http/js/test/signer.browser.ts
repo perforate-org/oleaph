@@ -36,7 +36,7 @@ before(async () => {
   const executablePath = process.env["CHROME_BIN"];
   browser = await chromium.launch(executablePath === undefined ? {} : { executablePath });
   computer = await InternetComputer.start();
-  node = await Node.start(computer.rootKey);
+  node = await Node.start("--http-callers", "classical", "--http-ic-root-key", computer.rootKey);
 });
 
 after(async () => {

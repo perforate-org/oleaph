@@ -45,6 +45,13 @@
 //! none does. A faulty member may so draw the others to a split at a key
 //! that halves the state unevenly; the larger half splits again once it
 //! is above the ceiling.
+//!
+//! The members vote in the new shard with keys drawn for it, which each
+//! posts through the blocks first. A split may name one that posted none,
+//! but then that member has no vote in the new shard until its committee
+//! hands over, and the shard stops if one more fails. So the members wait
+//! for the keys of all, and split without only a shard that grew a quarter
+//! above the ceiling meanwhile, or that an import waits for.
 
 use std::time::Duration;
 
@@ -55,13 +62,20 @@ use oleaph_meta::global::{Refusal, Standby};
 use oleaph_net::{BftReplica, Quic, Wall};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Span, Window};
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 
 use crate::charter::Committees;
 use crate::{Net, client};
 
 /// How often the node looks for members to replace and shards to split.
 pub const EVERY: Duration = Duration::from_secs(10);
+
+/// How long the members have to post their keys for a new shard once one did:
+/// those that run post theirs as soon as they apply the first one's.
+const POSTING: Duration = Duration::from_secs(5);
+
+/// How often a member that waits for the others' keys looks for them.
+const LOOKING: Duration = Duration::from_millis(50);
 
 /// Why a member did not endorse the replacement of another, a split of its
 /// shard, or a handover of its keys.
@@ -205,9 +219,15 @@ pub async fn divide(
     if !replica.outgrows(ceiling) {
         return Ok(None);
     }
-    // The members vote with other keys in the shard the split makes.
+    // The members vote with other keys in the shard the split makes: one
+    // that posted none has no vote there. While one is away, the shard grows
+    // a little first, as it may be back soon, or another seated in its place.
     let span = replica.read(|state| state.shard().epoch()).await?;
     replica.renew(Tenure::Heir(span)).await?;
+    if !replica.is_split_due(ceiling) {
+        return Ok(None);
+    }
+    gather(|| replica.knows_heirs(ceiling)).await;
     let Some(division) = replica.division(ceiling) else {
         return Ok(None);
     };
@@ -217,6 +237,18 @@ pub async fn divide(
     }
     replica.reshape(split).await?;
     Ok(Some(division))
+}
+
+/// Waits until this node `knows` the keys the members of a new shard vote
+/// with there, but for no longer than [`POSTING`]: each is to have a vote, and
+/// enough posted theirs for a split before the last member heard of it.
+pub(super) async fn gather(mut knows: impl FnMut() -> bool + Send) {
+    let all = async {
+        while !knows() {
+            sleep(LOOKING).await;
+        }
+    };
+    let _all_or_late = timeout(POSTING, all).await;
 }
 
 /// The keys of `registry` in `spans`, as proofs that its committee, as
@@ -274,4 +306,27 @@ pub(super) async fn prove(
         .await?;
     let entries = open(&listed)?;
     Some((listed, entries))
+}
+
+#[cfg(test)]
+mod tests {
+    use tokio::time::Instant;
+
+    use super::{LOOKING, POSTING, gather};
+
+    #[tokio::test(start_paused = true)]
+    async fn it_waits_for_the_keys_and_no_longer_than_they_have() {
+        let began = Instant::now();
+        let mut looks = 0_u8;
+        gather(|| {
+            looks += 1;
+            looks == 3
+        })
+        .await;
+        assert_eq!(began.elapsed(), 2 * LOOKING, "it looks again and again");
+        gather(|| true).await;
+        assert_eq!(began.elapsed(), 2 * LOOKING, "it has them");
+        gather(|| false).await;
+        assert_eq!(began.elapsed(), 2 * LOOKING + POSTING, "one is away");
+    }
 }

@@ -16,14 +16,16 @@ use oleaph_consensus::Replicated;
 use oleaph_meta::Left;
 use oleaph_rates::Rules;
 use oleaph_rollout::Rollout;
-use oleaph_shard::Reading;
+use oleaph_shard::{Glance, Reading};
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
-    Face, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads, Searched, Shown,
-    Stamp, Uncatalogued, Unreadable, Version,
+    Face, Graphing, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads,
+    Searched, Shown, Stamp, Uncatalogued, Unreadable, Unsettled, Version, View,
 };
+use oleaph_watches::Recorder;
 
-use super::{answering, held_apart, logs, told};
+use super::as_of::{noted, waiting};
+use super::{answering, failed, held_apart, logs, told};
 use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
 use crate::remote::{put_sender, read_sender};
@@ -240,12 +242,7 @@ impl Query {
         held_apart(
             (replica, whose),
             move |held| asked.call.fits(held),
-            |outcome: Option<Outcome>| {
-                outcome.map_or_else(
-                    || Reply::Failed("a call that only reads asks for nothing".to_owned()),
-                    Reply::Applied,
-                )
-            },
+            replied,
             move |state| {
                 let opened = state.kv().opened(&query.call, state.shard().keys());
                 query.run(state, index, &opened)
@@ -262,36 +259,113 @@ impl Query {
         index: Searched,
         call: &oleaph_storage::Call,
     ) -> Result<Result<Option<Outcome>, Unreadable>, M::Error> {
-        let (kv, mut look) = (state.kv(), state.look(self.at));
-        let mut view = match kv.view(self.at) {
+        let view = match state.kv().view(self.at) {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
-        let now = self.now.max(view.moment());
-        let kept = match kv.resolve(call, now)? {
-            Ok(kept) => answering(state, index, kept, call),
-            Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
-        };
-        let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
-            Ok(ran) => ran,
-            Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
-        };
-        let (logged, burned) = (ran.logged().cloned(), ran.burned());
-        let (reply, _nothing, asked, stopped) = ran.into_parts();
-        Ok(Ok(match stopped {
-            Some(abort) => Some(Outcome::Aborted(abort)),
-            None if asked.is_empty() => {
-                kv.answered((call, &kept), &reply, now);
-                logs(state, call, logged);
-                Some(Outcome::Called {
-                    at: Stamp::new(self.at, now),
-                    reply,
-                    burned,
-                })
-            }
-            None => None,
-        }))
+        let seen = (view, state.look(self.at));
+        ran((state, index), call, seen, self.now).map(Ok)
     }
+}
+
+/// What `call`, told that it is `now` or later, comes to on the keys of `view`
+/// and the graph of `look`, both of `state`: `None` when it asks for outcalls
+/// or publishes, which only a command does.
+fn ran<M: Medium>(
+    (state, index): (Reading<'_, M>, Searched),
+    call: &oleaph_storage::Call,
+    (mut view, mut look): (View<'_, M>, impl Graphing + Send),
+    now: Deadline,
+) -> Result<Option<Outcome>, M::Error> {
+    let (kv, at) = (state.kv(), view.at());
+    let now = now.max(view.moment());
+    let kept = match kv.resolve(call, now)? {
+        Ok(kept) => answering(state, index, kept, call),
+        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
+    };
+    let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
+        Ok(ran) => ran,
+        Err(abort) => return Ok(Some(Outcome::Aborted(abort))),
+    };
+    let (logged, burned) = (ran.logged().cloned(), ran.burned());
+    let (reply, _nothing, asked, stopped) = ran.into_parts();
+    Ok(match stopped {
+        Some(abort) => Some(Outcome::Aborted(abort)),
+        None if asked.is_empty() => {
+            kv.answered((call, &kept), &reply, now);
+            logs(state, call, logged);
+            Some(Outcome::Called {
+                at: Stamp::new(at, now),
+                reply,
+                burned,
+            })
+        }
+        None => None,
+    })
+}
+
+/// The reply to a call that only reads and came to `outcome`: `None` is no
+/// outcome of such a call.
+fn replied(outcome: Option<Outcome>) -> Reply {
+    outcome.map_or_else(
+        || Reply::Failed("a call that only reads asks for nothing".to_owned()),
+        Reply::Applied,
+    )
+}
+
+/// The answer of `replica`, which leads its shard, to `call` of an app, which
+/// only reads, as of the moment and told that it is then: when only the
+/// shard's clock is short of the moment, it pledges that nothing more commits
+/// by then. The call may search `index`, and `recorder` notes what it looks at.
+pub(super) async fn lead(
+    replica: &impl Replicated,
+    index: Searched,
+    (moment, call): (Deadline, oleaph_storage::Call),
+    recorder: &Arc<Recorder>,
+) -> Reply {
+    let call = Arc::new(call);
+    let asked = |pledged| {
+        let asked = (moment, Arc::clone(&call));
+        as_of(
+            replica,
+            index.clone(),
+            asked,
+            (pledged, Arc::clone(recorder)),
+        )
+    };
+    let reply = asked(Deadline::ZERO).await;
+    if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
+        return reply;
+    }
+    match replica.pledge(moment).await {
+        Ok(pledged) => asked(pledged).await,
+        Err(error) => failed(error),
+    }
+}
+
+/// The same, of a replica that pledged that nothing more commits by `pledged`.
+async fn as_of(
+    replica: &impl Replicated,
+    index: Searched,
+    (moment, call): (Deadline, Arc<oleaph_storage::Call>),
+    (pledged, recorder): (Deadline, Arc<Recorder>),
+) -> Reply {
+    let whose = call.whose(replica.shard().space().get());
+    let read = replica.read_apart(whose, move |state| {
+        let held = state.shard().keys();
+        if !call.fits(held) {
+            return Ok(Reply::Misrouted(state.shard().clone()));
+        }
+        let state = noted(state.pledged(pledged), Some(&recorder));
+        let view = match state.as_of(moment) {
+            Ok(view) => view,
+            Err(unsettled) => return Ok(waiting(state, moment, unsettled)),
+        };
+        let opened = state.kv().opened(&call, held);
+        let seen = (view, Glance::new(state, moment));
+        ran((state, index), &opened, seen, moment).map(replied)
+    });
+    told(read.await)
 }
 
 /// Whether `call` tells who made it, or that no one says: a caller named

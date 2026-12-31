@@ -24,9 +24,10 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
+    Abort, AnyMedium, Command, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
 };
 use oleaph_wal::disk;
+use oleaph_watches::{Noting, Watches};
 use parking_lot::{Mutex, RwLock};
 
 use crate::error::{Error, Result, SnapshotDamage};
@@ -61,8 +62,8 @@ mod nursery;
 /// a shard, where its log starts.
 ///
 /// ```text
-/// held = applied u64 | count u32 (node u64 | peer)* | 0 | gates
-///      | applied u64 | count u32 (node u64 | peer)* | 1 | base | gates
+/// held   = applied u64 | count u32 (node u64 | peer)* | origin | gates
+/// origin = 0 | 1 base | 2 base shard u64     (none, founded, split of a shard)
 /// ```
 ///
 /// `gates` are the writes on the fast path it applied ([`Gates`]).
@@ -73,15 +74,26 @@ pub(crate) struct Held {
     /// The first state of a shard, which a split or a founding sowed,
     /// starts its log after this base, which names its first members. A
     /// replica with an empty journal starts from it.
-    founding: Option<Base>,
+    founding: Option<(Base, Birth)>,
     /// The writes on the fast path it applied, by gateway.
     gates: Gates,
     /// How far its leaders may answer past the shard's clock.
     pledge: Pledge,
 }
 
+/// How a shard began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Birth {
+    /// One replica started it, and brings it to the others.
+    Founded,
+    /// This shard split, and each of its replicas starts one of the new
+    /// shard.
+    Split(ShardId),
+}
+
 const UNFOUNDED: u8 = 0;
 const FOUNDED: u8 = 1;
+const SPLIT: u8 = 2;
 
 /// How many slots, and how many keys, one look for [`Following::Words`] goes
 /// through: no command applies meanwhile.
@@ -99,16 +111,20 @@ impl Held {
         Self {
             applied: index,
             peers,
-            founding: Some(Base::new(last, Some((index, members)))),
+            founding: Some((Base::new(last, Some((index, members))), Birth::Founded)),
             gates: Gates::new(),
             pledge: Pledge::new(),
         }
     }
 
-    /// As the first state of a shard that a split made of one whose leaders
-    /// may answer as `pledge` says.
-    fn split_off(self, pledge: Pledge) -> Self {
-        Self { pledge, ..self }
+    /// As the first state of a shard that a split made of `parent`, whose
+    /// leaders may answer as `pledge` says.
+    fn split_off(self, parent: ShardId, pledge: Pledge) -> Self {
+        Self {
+            founding: self.founding.map(|(base, _)| (base, Birth::Split(parent))),
+            pledge,
+            ..self
+        }
     }
 
     /// How far the state holds the log, the writes on the fast path it
@@ -129,11 +145,17 @@ impl Meta for Held {
         }
         match &self.founding {
             None => out.push(UNFOUNDED),
-            Some(base) => {
-                out.push(FOUNDED);
+            Some((base, birth)) => {
+                out.push(match birth {
+                    Birth::Founded => FOUNDED,
+                    Birth::Split(_) => SPLIT,
+                });
                 // A base names at most the members a log holds, which an
                 // entry held before.
                 let _encoded = base.encode(out);
+                if let Birth::Split(parent) = birth {
+                    out.extend_from_slice(&parent.get().to_le_bytes());
+                }
             }
         }
         self.gates.put(out);
@@ -151,7 +173,11 @@ impl Meta for Held {
         }
         let founding = match reader.read::<u8>()? {
             UNFOUNDED => None,
-            FOUNDED => Some(Base::decode(reader)?),
+            FOUNDED => Some((Base::decode(reader)?, Birth::Founded)),
+            SPLIT => Some((
+                Base::decode(reader)?,
+                Birth::Split(ShardId::new(reader.read()?)),
+            )),
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
@@ -186,6 +212,8 @@ struct Inner {
     snapshots: Arc<Mutex<Stored>>,
     /// The keys it changed, while something follows them.
     feeds: Feeds,
+    /// What it watches for the nodes that keep answers up to date.
+    watches: Arc<Watches>,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -411,6 +439,7 @@ impl ShardMachine {
             nursery,
             snapshots,
             feeds: Feeds::default(),
+            watches: Arc::default(),
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
@@ -421,6 +450,11 @@ impl ShardMachine {
     /// Where its splits keep the first states of the shards they make.
     pub(crate) fn nursery(&self) -> Nursery {
         self.0.read().nursery.clone()
+    }
+
+    /// What it watches for the nodes that keep answers up to date.
+    pub(crate) fn watches(&self) -> Arc<Watches> {
+        Arc::clone(&self.0.read().watches)
     }
 
     /// Its shard, and where that shard's splits keep the first states of the
@@ -628,9 +662,9 @@ impl ShardMachine {
         self.0.read().held.peers.clone()
     }
 
-    /// Where the log of a shard whose first state it holds starts, until
-    /// it applies an entry.
-    pub(crate) fn founding(&self) -> Option<Base> {
+    /// Where the log of a shard whose first state it holds starts, and how
+    /// the shard began, until it applies an entry.
+    pub(crate) fn founding(&self) -> Option<(Base, Birth)> {
         self.0.read().held.founding.clone()
     }
 
@@ -746,16 +780,7 @@ impl Inner {
         let unchanged = Applied::Data(Outcome::Committed(self.state.kv().version()));
         let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
-            Logged::Command(moment, command) => {
-                let moment = self.held.pledge.applies_at(moment);
-                let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
-                self.state
-                    .apply_noting(Version::new(index.get()), moment, command, |noted| {
-                        feeds.noted(noted);
-                        announcing.noted(noted);
-                    })
-                    .map_err(Error::Medium)?
-            }
+            Logged::Command(moment, command) => self.command(index, moment, command)?,
             Logged::Split(moment, split, members) => {
                 self.split((index, moment), &split, members)?
             }
@@ -771,6 +796,52 @@ impl Inner {
         Ok(applied)
     }
 
+    /// Applies `command` at `index`, which was logged at `moment`.
+    fn command(&mut self, index: Index, moment: Deadline, command: Command) -> Result<Applied> {
+        let (version, before) = (Version::new(index.get()), self.state.kv().version());
+        let moment = self.held.pledge.applies_at(moment);
+        let watches = Arc::clone(&self.watches);
+        self.noted(
+            (version, moment),
+            command,
+            (watches.noting(version), before),
+        )
+    }
+
+    /// Applies `command` as `version` at `moment`, after `before`: `noting`
+    /// notes what it changes, if any of it is watched.
+    fn noted(
+        &mut self,
+        (version, moment): (Version, Deadline),
+        command: Command,
+        (mut noting, before): (Option<Noting<'_>>, Version),
+    ) -> Result<Applied> {
+        let is_install = matches!(command, Command::Install(_));
+        let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
+        let applied = self
+            .state
+            .apply_noting(version, moment, command, |noted| {
+                feeds.noted(noted);
+                announcing.noted(noted);
+                if let Some(noting) = &mut noting {
+                    noting.noted(noted);
+                }
+            })
+            .map_err(Error::Medium)?;
+        if let Some(noting) = noting {
+            // What an app answers changes with the app, and nothing noted tells.
+            let touched = self.state.touched(before).filter(|_| !is_install);
+            noting.settle(touched, self.state.kv().made_at());
+        }
+        Ok(applied)
+    }
+
+    /// Has whoever follows the changes start over: the state is replaced.
+    fn lose(&mut self) {
+        self.feeds.lose();
+        self.watches.lose();
+    }
+
     /// Splits the shard at `index`, an entry its leader stamped with
     /// `moment`, and sows the right half: its state as
     /// of that entry, whose log starts there with `members`, reached at
@@ -783,9 +854,9 @@ impl Inner {
         members: Members,
     ) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
-        self.feeds.lose();
+        self.lose();
         let seed = Held::founding(index, members, self.held.peers.clone())
-            .split_off(self.held.pledge.parted(moment));
+            .split_off(self.state.shard().id(), self.held.pledge.parted(moment));
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let paged = self.state.has_pages();
@@ -828,7 +899,7 @@ impl Inner {
             return Err(Error::from(io::Error::other("pages staged elsewhere")));
         }
         let shard = self.state.shard().id();
-        self.feeds.lose();
+        self.lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         self.lies = Lies::AtHome;
@@ -854,7 +925,7 @@ impl Inner {
     /// Takes `state` in place of the applied one, on the medium the
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
-        self.feeds.lose();
+        self.lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,

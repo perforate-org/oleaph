@@ -558,11 +558,14 @@ fn a_damaged_long_content_is_not_given() {
     let at = bytes.windows(600).position(|run| run == [3; 600]).unwrap();
     bytes[at + 599] = 4;
     std::fs::write(&path, bytes).unwrap();
+    let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
+    assert!(!spoilt(), "nobody read it");
     let leaves: Vec<_> = state.fields.leaves(Bound::Unbounded).collect();
     assert!(
         matches!(leaves[..], [Err(FieldError::Damaged { .. })]),
         "{leaves:?}"
     );
+    assert!(spoilt(), "who opens it next is told");
     assert!(state.fields.get(&[3]).is_err());
     assert_eq!(state.fields.get(&[2]).unwrap(), Some(vec![2; 600]));
     assert_eq!(

@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_shard::ShardId;
 
+use crate::remote::Reply;
+
 /// The nodes that answered for the shards.
 #[derive(Debug, Default)]
 pub(super) struct Leaders {
@@ -24,6 +26,14 @@ impl Leaders {
     pub(super) fn answered(&mut self, shard: ShardId, node: NodeId) {
         let _previous: Option<NodeId> = self.of.insert(shard, node);
         self.last = Some(node);
+    }
+
+    /// Learns from `reply`, about `shard`, who leads it, if it names one.
+    pub(super) fn heard(&mut self, shard: ShardId, reply: Reply) -> Reply {
+        if let Reply::Discarded(Some(leader)) = reply {
+            let _previous: Option<NodeId> = self.of.insert(shard, leader);
+        }
+        reply
     }
 
     /// Forgets that `node` answered for `shard`, if it did last.
@@ -52,6 +62,7 @@ mod tests {
     use oleaph_shard::ShardId;
 
     use super::Leaders;
+    use crate::remote::Reply;
 
     #[test]
     fn the_one_that_answered_last_is_asked_first() {
@@ -74,5 +85,18 @@ mod tests {
         leaders.forget(one, NodeId::new(2));
         assert_eq!(leaders.of(one), None);
         assert_eq!(leaders.of(other), Some(NodeId::new(3)));
+    }
+
+    #[test]
+    fn one_that_another_names_is_asked_next_and_did_not_answer_yet() {
+        let shard = ShardId::new(1);
+        let mut leaders = Leaders::default();
+        let named = Reply::Discarded(Some(NodeId::new(2)));
+        assert_eq!(leaders.heard(shard, named.clone()), named);
+        assert_eq!(leaders.of(shard), Some(NodeId::new(2)));
+        let unnamed = leaders.heard(shard, Reply::Discarded(None));
+        assert_eq!(unnamed, Reply::Discarded(None));
+        assert_eq!(leaders.of(shard), Some(NodeId::new(2)), "none was named");
+        assert_eq!(leaders.last, None);
     }
 }

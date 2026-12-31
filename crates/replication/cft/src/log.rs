@@ -445,11 +445,41 @@ impl Log {
         self.term_at(index).map(|term| Position::new(index, term))
     }
 
-    /// Whether the log holds an entry at `position`: before its start,
-    /// where the entries are committed, it holds any that the leader of a
-    /// later term sends.
+    /// Whether the log holds an entry at `position`. Before its start, where
+    /// the entries are committed, it holds any but one of a later term than
+    /// the last of those, as the terms in a log only grow.
     pub(crate) fn holds(&self, position: Position) -> bool {
-        position.index() < self.start() || self.term_at(position.index()) == Some(position.term())
+        if position.index() < self.start() {
+            position.term() <= self.start.term()
+        } else {
+            self.term_at(position.index()) == Some(position.term())
+        }
+    }
+
+    /// Whether `entries`, which follow the first `prev` entries of a
+    /// leader's log, name another entry than the log has among its first
+    /// `commit`.
+    ///
+    /// Of those before its start it knows only that no term is later than
+    /// the last one's. That is enough, as an append runs to the end of the
+    /// leader's log, which ends in an entry of the leader's term: if the
+    /// leader appended the start's last entry itself, their logs are the
+    /// same up to it, and if not, an entry of a later term is among those
+    /// it sent. [`Self::holds`] tells for an append of none.
+    pub(crate) fn contradicts(&self, prev: Index, entries: &[Entry], commit: Index) -> bool {
+        let start = self.start();
+        let committed = commit.max(start);
+        let indexes = std::iter::successors(prev.next(), |index| index.next());
+        indexes
+            .zip(entries)
+            .take_while(|(index, _)| *index <= committed)
+            .any(|(index, entry)| {
+                if index < start {
+                    entry.term > self.start.term()
+                } else {
+                    self.term_at(index) != Some(entry.term)
+                }
+            })
     }
 
     /// The entries after the first `after`, of those in memory.
@@ -941,8 +971,12 @@ mod tests {
         );
         assert_eq!(held.term_at(Index::new(1)), None, "nothing inside it");
         assert!(
-            held.holds(Position::new(Index::new(1), Term::new(9))),
-            "a committed entry inside it is held, whatever is said of it"
+            held.holds(Position::new(Index::new(1), Term::new(1))),
+            "a committed entry inside it is held"
+        );
+        assert!(
+            !held.holds(Position::new(Index::new(1), Term::new(9))),
+            "but none of a later term than its end"
         );
         assert!(
             !held.holds(Position::new(Index::new(2), Term::new(9))),
@@ -1008,6 +1042,23 @@ mod tests {
             "already held"
         );
         assert_eq!(held.last_index(), Index::new(2), "both entries stay");
+    }
+
+    #[test]
+    fn what_differs_from_a_committed_entry_contradicts_the_log() {
+        let mut held = log(&[entry(1, 1), entry(2, 2), entry(2, 3), entry(2, 4)]);
+        let _base = held.compact(Index::new(2)).unwrap();
+        let contradicts =
+            |prev, entries: &[Entry]| held.contradicts(Index::new(prev), entries, Index::new(3));
+        assert!(contradicts(0, &[entry(3, 9)]), "before the end of the base");
+        assert!(contradicts(1, &[entry(1, 9)]), "at its end");
+        assert!(contradicts(2, &[entry(3, 9)]), "after it");
+        assert!(!contradicts(3, &[entry(3, 9)]), "it knows of no commit");
+        assert!(
+            !contradicts(0, &[entry(1, 1), entry(2, 2), entry(2, 3), entry(3, 9)]),
+            "all that is committed is the same"
+        );
+        assert!(!contradicts(1, &[]), "nothing");
     }
 
     #[test]

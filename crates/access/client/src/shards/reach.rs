@@ -1,21 +1,29 @@
 //! How a client reaches the nodes, and what it learns when none answers.
 
 use std::collections::BTreeMap;
-use std::future::Future;
+use std::future::{Future, pending};
 use std::io;
 use std::net::SocketAddr;
+use std::pin::pin;
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use futures_util::future::{Either, select};
+use futures_util::stream::FuturesUnordered;
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_meta::Registry;
 
 use crate::remote::{Reply, Request};
+use crate::shards::limits::once;
 use crate::shards::time::Time;
 
 /// How many times more the nodes are asked where the shards are while none
 /// answers: those of a cluster that just started have no leader to ask for a
 /// moment.
 const AGAIN: u32 = 20;
+
+/// How long a node is silent before the next is asked where the shards are.
+const SOON: Duration = Duration::from_millis(100);
 
 /// How long until they are asked again.
 const PAUSE: Duration = Duration::from_millis(250);
@@ -38,13 +46,28 @@ pub trait Reach: Sync {
     ) -> impl Future<Output = io::Result<Reply>> + Send;
 }
 
-/// Why one member asked gave no reply.
+/// Why one node asked gave no reply.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Missed {
     /// It could not be reached, or its connection broke.
     Unanswered,
     /// It did not answer in time.
     Late,
+}
+
+/// Makes `request` on the member `id`, reached at `peer`, once: its reply, or
+/// why there is none.
+pub(crate) async fn answered(
+    (reach, time): (&impl Reach, &impl Time),
+    (id, peer): (NodeId, &Peer),
+    request: &Request,
+) -> Result<Reply, Missed> {
+    let reply = reach.reach(id, peer, request);
+    match time.within(once(request), reply).await {
+        Some(Ok(reply)) => Ok(reply),
+        Some(Err(_)) => Err(Missed::Unanswered),
+        None => Err(Missed::Late),
+    }
 }
 
 /// Why a client and a node that is there cannot talk: trying again, or
@@ -102,31 +125,52 @@ impl Unheard {
 
 /// Asks one of `peers` after another where the shards are, each for
 /// `patience`, until one answers: with the registry, and where the nodes
-/// are.
+/// are. While one is silent for [`SOON`] the next is asked beside it, as one
+/// that is gone would have all wait for it.
 ///
 /// # Errors
 ///
 /// Why none did: what the first that cannot talk to the client says.
 pub(crate) async fn mapped(
     (reach, time): (&impl Reach, &impl Time),
-    peers: impl IntoIterator<Item = (NodeId, Peer)>,
+    peers: impl IntoIterator<Item = (NodeId, Peer), IntoIter: ExactSizeIterator>,
     patience: Duration,
 ) -> Result<(Registry, BTreeMap<NodeId, Peer>), Unheard> {
     let mut unheard = Unheard::Silent;
-    for (id, peer) in peers {
-        let answer = time.within(patience, reach.reach(id, &peer, &Request::Map));
-        match answer.await {
+    let mut left = peers.into_iter();
+    let mut asked = FuturesUnordered::new();
+    loop {
+        if let Some((id, peer)) = left.next() {
+            asked.push(async move {
+                let answer = reach.reach(id, &peer, &Request::Map);
+                let answer = time.within(patience, answer).await;
+                (peer.addr(), answer)
+            });
+        } else if asked.is_empty() {
+            return Err(unheard);
+        }
+        let others = left.len();
+        let paused = pin!(async {
+            if others == 0 {
+                pending::<()>().await;
+            }
+            time.pause(SOON).await;
+        });
+        let Either::Left((Some((addr, answer)), _paused)) = select(asked.next(), paused).await
+        else {
+            continue;
+        };
+        match answer {
             Some(Ok(Reply::Map {
                 registry,
                 peers: all,
             })) => return Ok((*registry, all)),
             Some(Err(error)) if unheard == Unheard::Silent => {
-                unheard = Unheard::telling(peer.addr(), &error);
+                unheard = Unheard::telling(addr, &error);
             }
             Some(Ok(_) | Err(_)) | None => {}
         }
     }
-    Err(unheard)
 }
 
 /// As [`mapped`], asking up to [`AGAIN`] times more, [`PAUSE`] apart, while

@@ -1,0 +1,200 @@
+//! What a node that keeps answers up to date and a leader say to each other.
+
+use std::time::Duration;
+
+use futures_util::FutureExt as _;
+use oleaph_consensus::Route;
+use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
+use oleaph_storage::{
+    Access, Command, Deadline, Delivery, End, Interpreted, MessageId, Outcome, Span, Version,
+};
+use oleaph_watches::{Heard, Holder, Number, Placed, Reign, Word};
+use proptest::prelude::*;
+
+use super::wire::{looking, sight};
+use super::{Fake, NOW, ask, with_app};
+use crate::fixture::call;
+use crate::remote::{
+    AsOf, Call, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Request, Told, What,
+};
+
+fn moment() -> impl Strategy<Value = Deadline> {
+    any::<u64>().prop_map(Deadline::from_nanos)
+}
+
+fn read() -> impl Strategy<Value = Read> {
+    prop_oneof![
+        looking().prop_map(Read::Looks),
+        (moment(), "[a-z]{0,4}").prop_map(|(moment, key)| {
+            let call = call("get", &[&key]).with_access(Access::Read);
+            Read::app(moment, call).unwrap()
+        }),
+    ]
+}
+
+fn heed() -> impl Strategy<Value = Heed> {
+    let left = proptest::collection::vec(any::<u64>().prop_map(Number::new), 0..4);
+    let within = any::<u32>().prop_map(|millis| Duration::from_millis(millis.into()));
+    (any::<(u64, u64)>(), moment(), within, left).prop_map(
+        |((reign, heard), past, within, left)| {
+            let heard = (Reign::new(reign), Heard::new(heard));
+            Heed::new(heard, past).waiting(within).leaving(left)
+        },
+    )
+}
+
+fn live() -> impl Strategy<Value = Live> {
+    let holder = || any::<u128>().prop_map(Holder::new);
+    prop_oneof![
+        (holder(), any::<u64>(), read()).prop_map(|(holder, number, read)| Live::read(
+            holder,
+            Number::new(number),
+            read
+        )),
+        (holder(), heed()).prop_map(|(holder, heed)| Live::heed(holder, heed)),
+    ]
+}
+
+fn findings() -> impl Strategy<Value = Findings> {
+    let sights = proptest::collection::vec(sight(), 0..4);
+    prop_oneof![
+        sights.prop_map(Findings::Sights),
+        any::<u64>().prop_map(|at| Findings::Outcome(Outcome::Committed(Version::new(at)))),
+    ]
+}
+
+fn told() -> impl Strategy<Value = Told> {
+    let placed = [Placed::Watching, Placed::Changed, Placed::Full];
+    let kept = (
+        prop::sample::select(placed.to_vec()),
+        prop::option::of(moment()),
+        findings(),
+    );
+    let kept = kept.prop_map(|(at, until, findings)| {
+        What::Kept(Kept {
+            placed: at,
+            until,
+            findings,
+        })
+    });
+    let word = (any::<u64>(), moment());
+    let word = word.prop_map(|(number, moment)| Word::new(Number::new(number), moment));
+    let words = proptest::collection::vec(word, 0..4);
+    let changes = (words, any::<u64>(), moment()).prop_map(|(words, heard, quiet)| {
+        What::Changes(Changes {
+            words,
+            heard: Heard::new(heard),
+            quiet,
+        })
+    });
+    let what = prop_oneof![kept, changes];
+    (any::<u64>(), what).prop_map(|(reign, what)| Told::new(Reign::new(reign), what))
+}
+
+proptest! {
+    #[test]
+    fn what_is_asked_of_a_leader_that_watches_reads_back(live in live()) {
+        let request = Request::Shard(ShardId::new(3), Call::Live(Box::new(live)));
+        prop_assert_eq!(Request::decode(&request.encode().unwrap()).unwrap(), request);
+    }
+
+    #[test]
+    fn what_a_leader_that_watches_tells_reads_back(told in told()) {
+        let reply = Reply::Told(Box::new(told));
+        prop_assert_eq!(Reply::decode(&reply.encode().unwrap()).unwrap(), reply);
+    }
+}
+
+#[test]
+fn only_a_call_that_reads_and_may_run_again_is_kept_up_to_date() {
+    let asked = |call| Read::app(Deadline::ZERO, call).is_some();
+    let reads = call("get", &["a"]).with_access(Access::Read);
+    assert!(asked(reads.clone()));
+    assert!(!asked(call("get", &["a"])), "it may write");
+    assert!(!asked(reads.clone().with_body(b"x".to_vec())), "a body");
+    let once = reads.delivering(Delivery::new(MessageId::new([1; 20]), Deadline::ZERO));
+    assert!(!asked(once), "it is answered once");
+}
+
+const HOLDER: Holder = Holder::new(7);
+
+#[test]
+fn a_question_gives_so_many_watches_up_and_no_more() {
+    let reads_back = |count: usize| {
+        let left = (1..).map(Number::new).take(count).collect();
+        let heed = Heed::new((Reign::new(1), Heard::new(0)), Deadline::ZERO).leaving(left);
+        let call = Call::Live(Box::new(Live::heed(HOLDER, heed)));
+        let request = Request::Shard(ShardId::new(3), call);
+        Request::decode(&request.encode().unwrap()).is_ok_and(|read| read == request)
+    };
+    assert!(reads_back(MOST_LEFT));
+    assert!(!reads_back(MOST_LEFT + 1));
+}
+
+/// A read as of `millis` by the app's procedure `get` of the key `a` it has.
+fn app_read(millis: u64) -> Read {
+    let call = call("get", &["app/shop/a"]).with_access(Access::Read);
+    Read::app(Deadline::from_millis(millis), call).unwrap()
+}
+
+#[test]
+fn only_a_read_by_an_app_runs_one() {
+    let runs = |live| Call::Live(Box::new(live)).runs_an_app();
+    assert!(runs(Live::read(HOLDER, Number::new(1), app_read(1))));
+    let looks = Read::Looks(AsOf::new(Deadline::ZERO, Vec::new()));
+    assert!(!runs(Live::read(HOLDER, Number::new(1), looks)));
+    let heed = Heed::new((Reign::new(1), Heard::new(0)), Deadline::ZERO);
+    assert!(!runs(Live::heed(HOLDER, heed)));
+}
+
+#[test]
+fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
+    let replica = with_app(Fake::whole(Route::Here), b"shop").watching();
+    replica.tick(NOW + 5);
+    let _wrote = replica.apply(Command::Call(call("put", &["app/shop/a"])));
+    // Nothing more commits before this.
+    replica.tick(NOW + 100);
+    let asked = |millis| {
+        let live = Live::read(HOLDER, Number::new(millis), app_read(millis));
+        Call::Live(Box::new(live))
+    };
+    for (millis, value) in [(NOW, ""), (NOW + 50, "1")] {
+        let Reply::Told(told) = ask(&replica, asked(millis)) else {
+            panic!("told as of {millis}");
+        };
+        let (_, What::Kept(kept)) = told.into_parts() else {
+            panic!("what a read comes to");
+        };
+        let Findings::Outcome(Outcome::Called { reply, .. }) = kept.findings else {
+            panic!("{:?}", kept.findings);
+        };
+        let expected = format!("{value}@{millis}").into_bytes();
+        assert_eq!(reply, Interpreted::Replied(expected));
+    }
+    let late = ask(&replica, asked(NOW + 200));
+    assert!(matches!(late, Reply::Unsettled(_)), "{late:?}");
+
+    // Without the keys of the app.
+    let span = Span::new("m", End::Unbounded).unwrap();
+    let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1));
+    let elsewhere = Fake::of(shard, Route::Here).watching();
+    let refused = ask(&elsewhere, asked(NOW));
+    assert!(matches!(refused, Reply::Misrouted(_)), "{refused:?}");
+}
+
+#[test]
+fn who_heard_of_another_reign_is_told_at_once() {
+    let replica = Fake::whole(Route::Here).watching();
+    let stirred = |reign| {
+        let heed = Heed::new((reign, Heard::new(0)), Deadline::ZERO);
+        let live = Live::heed(HOLDER, heed.waiting(Duration::from_secs(1)));
+        live.stirred(&replica).now_or_never().is_some()
+    };
+    assert!(stirred(Reign::new(0)));
+    let heed = Heed::new((Reign::new(0), Heard::new(0)), Deadline::ZERO);
+    let Reply::Told(told) = ask(&replica, Call::Live(Box::new(Live::heed(HOLDER, heed)))) else {
+        panic!("told");
+    };
+    let (reign, _) = told.into_parts();
+    assert!(!stirred(reign), "nothing changed");
+}

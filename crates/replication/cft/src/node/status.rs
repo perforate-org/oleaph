@@ -27,6 +27,7 @@ pub struct Status {
     matched: BTreeMap<NodeId, Index>,
     keeping: Keeping,
     recall: Recall,
+    renewed: Index,
 }
 
 impl Status {
@@ -48,6 +49,7 @@ impl Status {
             matched: core.matched(),
             keeping: core.keeping(),
             recall: core.recall(),
+            renewed: core.hard().renewed(),
         }
     }
 
@@ -123,6 +125,15 @@ impl Status {
     #[must_use]
     pub const fn recall(&self) -> Recall {
         self.recall
+    }
+
+    /// Whether it applies the entry at `index` for the first time, as far
+    /// as its journal tells: its disk lost nothing since it held that entry.
+    /// What it does as it applies one it may have applied before, it may
+    /// have done before.
+    #[must_use]
+    pub const fn first_applies(&self, index: Index) -> bool {
+        matches!(self.recall, Recall::Whole | Recall::Forgetful) && self.renewed.get() < index.get()
     }
 
     /// The part `node` plays among the members its log's last change

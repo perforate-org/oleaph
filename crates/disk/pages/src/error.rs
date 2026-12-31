@@ -1,9 +1,10 @@
 //! Why the page store failed.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use oleaph_codec::DecodeError;
+use oleaph_wal::loss;
 
 use crate::PageId;
 
@@ -48,4 +49,25 @@ pub enum PagesError {
     /// The space to fork into was checkpointed already.
     #[error("the space to fork into holds a checkpoint of its own")]
     Taken,
+}
+
+impl PagesError {
+    /// Has whoever opens the file at `path` next know that a read of it
+    /// failed so, if the disk lost a part of it.
+    pub(crate) fn note(&self, path: &Path) {
+        if self.is_loss() {
+            loss::spoil(path);
+        }
+    }
+
+    /// Whether the disk lost what was written to it, as far as this tells.
+    #[must_use]
+    pub fn is_loss(&self) -> bool {
+        match self {
+            Self::Io(error) => loss::unread(error),
+            Self::Current(error) | Self::Header { error, .. } => loss::misread(*error),
+            Self::Damaged { .. } => true,
+            Self::Stale | Self::Unmatched { .. } | Self::Taken => false,
+        }
+    }
 }

@@ -572,9 +572,8 @@ impl State {
                 .set()
                 .unwrap()
                 .map(|pair| {
-                    let mut pair = pair.tuple().unwrap();
-                    let p = text(pair.next().unwrap());
-                    (p, Proposed::read(pair.next().unwrap()))
+                    let (p, proposed) = pair.pair().unwrap();
+                    (text(p), Proposed::read(proposed))
                 })
                 .collect(),
             followed: nats(var("followed")),
