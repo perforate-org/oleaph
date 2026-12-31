@@ -2,6 +2,7 @@
 //! committee lies and others are cut off now and then. Neither a value that no
 //! one wrote nor a change kept quiet shows in an answer.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -78,7 +79,7 @@ fn run(seed: u64) -> (Lie, usize) {
             space: committee.space(),
             ran: Arc::default(),
         };
-        let keeper = Arc::new(Keeper::new(node, source).unwrap());
+        let keeper = Arc::new(Keeper::new(node, source, NonZeroUsize::MIN).unwrap());
         let last = AtomicU64::new(0);
         let listening = std::pin::pin!(keeper.listen());
         let disturbing = async {
