@@ -25,7 +25,6 @@ use crate::apart::{Apart, Closing};
 use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
-pub mod loss;
 pub mod power_loss;
 mod scratch;
 mod sheet;

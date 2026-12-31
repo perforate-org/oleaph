@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use self::marks::Marks;
+use self::segment::{Format, Header, Purged, Segment, Shrunk, Spare};
 use crate::bytes::len_u64;
 use crate::error::{Corruption, Error, InvalidFrame, Result};
 use crate::frame::{self, Decoded, Payload, Salt, SyncMark};
@@ -16,11 +18,12 @@ use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
 use crate::disk::{self, Appender, sync_dir};
-use crate::marks::Marks;
 use crate::seal::{
     Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
 };
-use crate::segment::{self, Format, Header, Purged, Segment, Shrunk, Spare};
+
+mod marks;
+mod segment;
 
 /// How a log is laid out.
 #[derive(Debug, Clone, PartialEq, Eq)]

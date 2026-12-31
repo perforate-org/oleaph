@@ -19,6 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use super::marks::Marks;
 use crate::at::At as _;
 use crate::bytes;
 use crate::checksum::crc32c;
@@ -26,7 +27,6 @@ use crate::disk::{self, Appender, sync_dir};
 use crate::error::{Corruption, Error, Result};
 use crate::frame::{self, Decoded, Salt, SyncMark};
 use crate::lsn::{Lsn, LsnFiles};
-use crate::marks::Marks;
 use crate::seal::{self, Digest, Sealing};
 
 /// Size of the fixed part of the header in bytes.

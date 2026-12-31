@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
-use oleaph_wal::disk::{self, loss};
-use oleaph_wal::{Apart, At as _};
+use oleaph_wal::{Apart, At as _, disk, loss};
 
 use crate::FieldError;
 use crate::bounds::Bounds;

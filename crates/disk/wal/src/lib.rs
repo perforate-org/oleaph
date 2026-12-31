@@ -70,10 +70,9 @@ pub mod disk;
 mod error;
 mod frame;
 mod log;
+pub mod loss;
 mod lsn;
-mod marks;
 mod seal;
-mod segment;
 
 pub use apart::{Apart, drop_apart};
 pub use at::At;

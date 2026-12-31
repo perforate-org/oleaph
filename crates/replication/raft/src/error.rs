@@ -7,7 +7,7 @@ use oleaph_codec::DecodeError;
 use oleaph_shard::{Shard, ShardId, Unheld, Unopened};
 use oleaph_storage::{PagedError, PagesError, TreeError};
 use oleaph_wal::Lsn;
-use oleaph_wal::disk::loss;
+use oleaph_wal::loss;
 
 use crate::types::{NodeId, Progress};
 
