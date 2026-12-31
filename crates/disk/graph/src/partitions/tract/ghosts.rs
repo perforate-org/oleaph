@@ -11,10 +11,10 @@
 //! (linear hashing: Litwin, 1980), so that no change moves more than a
 //! table's nodes, however many there are.
 
-use std::hash::BuildHasher as _;
+use std::hash::{BuildHasher as _, RandomState};
 use std::sync::Arc;
 
-use hashbrown::{DefaultHashBuilder, HashTable};
+use hashbrown::HashTable;
 use lara_graph::NodeId;
 
 use crate::id::{GlobalVertexId, number};
@@ -48,7 +48,7 @@ pub(super) struct Ghosts {
     tables: usize,
     /// How many nodes there are.
     count: usize,
-    hasher: DefaultHashBuilder,
+    hasher: RandomState,
 }
 
 /// The one of `tables` tables that what has `hash` is in.
@@ -71,7 +71,7 @@ const fn place(at: usize) -> (usize, usize) {
 }
 
 /// The hash of what `node` stands for, as `vertices` say.
-fn hash_of(hasher: &DefaultHashBuilder, node: NodeId, vertices: &Dense<GlobalVertexId>) -> u64 {
+fn hash_of(hasher: &RandomState, node: NodeId, vertices: &Dense<GlobalVertexId>) -> u64 {
     let vertex = vertices.get(number(node));
     vertex.map_or(0, |vertex| hasher.hash_one(vertex.to_bits()))
 }
