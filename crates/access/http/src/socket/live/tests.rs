@@ -365,7 +365,8 @@ async fn a_client_hears_that_the_server_is_there() {
 }
 
 //= docs/live.md#who-asks
-//# A page of another origin may connect, but its cookies count for nothing
+//# A page of another origin may connect, but its cookies count for nothing,
+//# so another site cannot read what a person sees.
 #[test]
 fn a_page_of_another_origin_brings_nobody() {
     let left = |headers: &[(&str, &str)]| {
@@ -428,6 +429,8 @@ fn what_opened_the_connection_is_not_of_what_is_asked() {
     assert_eq!(left, ["cookie"]);
 }
 
+//= docs/live.md#limits
+//# | the size of an answer | 1 MiB | `413` |
 #[tokio::test]
 async fn an_answer_that_is_too_long_says_so() {
     let answer = |length| Answer::object(StatusCode::OK, Vec::new(), vec![b'a'; length]);

@@ -207,6 +207,11 @@ fn run(seed: u64) -> (usize, u64) {
     })
 }
 
+//= docs/live.md#what-it-promises
+//# **No change is missed.**
+//= docs/live.md#what-it-promises
+//# All answers of a connection are of the same moment, as if they had been
+//# read at once.
 #[test]
 fn a_listener_has_the_answers_as_of_the_moment_it_is_told_of() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();

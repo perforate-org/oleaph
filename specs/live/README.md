@@ -32,6 +32,9 @@ The leader's part is the crate [`watches`](../../crates/watches/src/lib.rs), and
   may still commit after it.
 - The grants are read as the data are. To revoke one is a change like any other.
 
+- When the leader is another, the node of the model may ask it to watch what the former one did. The
+  code reads again instead, which the model lets a node do at any time.
+
 ## What it leaves out
 
 - How a shard reads as of a moment, which is in [`snapshot`](../snapshot/README.md).

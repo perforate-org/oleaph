@@ -427,6 +427,9 @@ module live {
 
   /// What the client is shown is what each query answers, all as of one
   /// moment, with the grants of that moment.
+  //= docs/live.md#what-it-promises
+  //# All answers of a connection are of the same moment, as if they had been
+  //# read at once.
   val shownIsTrue: bool = shown.at != Never implies
     Queries.forall(q => shown.says.get(q) == truth(q, shown.at).says)
 
@@ -450,6 +453,8 @@ module live {
     }
   }
 
+  //= docs/live.md#what-it-promises
+  //# **No change is missed.**
   /// No change is missed: where nothing is on its way to or from the node,
   /// what it holds is what the shards hold.
   val noneMissed: bool = Queries.forall(q => isSettled(q) implies

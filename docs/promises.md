@@ -411,6 +411,23 @@ below are covered so far.
 | Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
 
+## [Live answers](live.md)
+
+| Promise | Backed by |
+| --- | --- |
+| **No change is missed.** | Model: [`noneMissed`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| The leaders of the shards that hold them tell the node of the first change to any of it, and the node makes the answer anew. | Test: [`a_change_is_told_once_until_it_is_heard`](../crates/watches/src/watches/tests.rs) |
+| All answers of a connection are of the same moment, as if they had been read at once. | Model: [`shownIsTrue`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| One that would be the same as before is not sent. | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/live.rs) |
+| so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/live.rs) |
+| A client is told every few seconds that its answers still stand. | Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/live.rs) |
+| A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/live.rs) |
+| A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
+| A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
+| When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
+| | answers that one connection follows | 100 | the next is refused | | Test: [`a_client_follows_a_hundred_at_most`](../crates/access/http/src/socket/live/tests.rs) |
+| | the size of an answer | 1 MiB | `413` | | Test: [`an_answer_that_is_too_long_says_so`](../crates/access/http/src/socket/live/tests.rs) |
+
 ## [PostgreSQL clients](postgresql.md)
 
 | Promise | Backed by |

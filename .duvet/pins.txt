@@ -128,6 +128,11 @@ fda43b125a45edfe crates/access/http/src/calls/outcall/tests.rs only_places_named
 028bd6db71b9622c crates/access/http/src/pages/tests.rs a_page_kept_is_served_until_what_it_shows_changes
 51b77feb9eb88ed0 crates/access/http/src/pages/tests.rs a_page_on_disk_outlasts_the_server
 5d4177ac6a9c0b43 crates/access/http/src/pages/tests.rs whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it
+47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
+fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
+3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
+6d7cecba7148bb29 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
+31664b1f49b15a9f crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
 e6a332abb4528e2d crates/access/http/src/tests.rs a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one
 59ff16588a56eb8d crates/access/http/src/tests.rs that_a_signature_does_not_hold_goes_on_record
@@ -212,6 +217,7 @@ b4344cca8dc6c7df crates/checks/sim/tests/sim/layout/placement.rs a_replica_moves
 99e847247ac4327c crates/checks/sim/tests/sim/layout/spaces.rs a_transaction_spans_spaces_alike_in_assurance
 352233bc89a3b3b1 crates/checks/sim/tests/sim/layout/splits.rs a_node_that_missed_the_split_comes_to_hold_both_halves
 0c051f9516ba0a72 crates/checks/sim/tests/sim/layout/splits.rs both_halves_keep_their_keys_and_take_writes
+300a8b010817ab13 crates/checks/sim/tests/sim/live.rs a_listener_has_the_answers_as_of_the_moment_it_is_told_of
 3358fb22e819e03a crates/checks/sim/tests/sim/locks.rs decisions_long_past_their_deadline_are_forgotten
 956ed71476703c51 crates/checks/sim/tests/sim/locks.rs whoever_runs_into_a_lock_past_its_deadline_resolves_it
 ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_write_survives_a_full_cluster_restart
@@ -454,6 +460,9 @@ d41dedbad7765807 crates/node/tests/console/doors/jobs.rs a_linked_repository_dep
 c84aa051728a0dfe crates/node/tests/console/doors/redis.rs a_redis_client_selects_a_space_by_its_number
 9beab1b4595fc01a crates/node/tests/console/lasting.rs a_bft_space_comes_back_from_copies_of_its_archive
 885366ba6818d1cc crates/node/tests/console/lasting.rs a_cluster_comes_back_from_copies_of_its_archive
+c47ab595f3623a12 crates/node/tests/console/live.rs a_client_is_told_every_few_seconds_that_its_answers_stand
+f53183c0c80caa07 crates/node/tests/console/live.rs a_statement_that_writes_is_not_followed
+3c2dcb92770f1ce3 crates/node/tests/console/live.rs what_a_client_follows_is_sent_again_whenever_it_is_another
 a7516de178e35cc7 crates/node/tests/console/nodes.rs a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained
 16b3d5d4139a0f21 crates/node/tests/console/nodes.rs a_node_splits_a_shard_that_outgrows_its_ceiling
 eb8132528768a75f crates/node/tests/console/objects.rs a_node_that_offers_room_is_a_keeper_until_it_is_dismissed
@@ -652,6 +661,7 @@ b7da9e5683cfb29a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_k
 ef5b14dca84dc07a crates/storage/src/state/tests.rs a_transaction_aborts_when_a_key_it_read_changed
 5c61044e826c5ad1 crates/storage/tests/logged.rs a_request_leaves_its_path_without_its_query
 aedf2690b4a2234b crates/storage/tests/two_phase.rs behind_the_fence_nothing_is_prepared_or_decided_and_decisions_are_forgotten
+8eb963ab386737c8 crates/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 7ce6fdf484f50f60 lean/Dag/Theorems.lean agreement
 dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete
 b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
@@ -681,6 +691,8 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 981c014c97348121 specs/leaving/leaving.qnt soon
 98b7b33eedb1b1c3 specs/letters/letters.qnt atMostOnce
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
+d151c8ad86c0bfaa specs/live/live.qnt noneMissed
+dc7676d2611fb8e6 specs/live/live.qnt shownIsTrue
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
 7c316025349fcf1b specs/mailbox/mailbox.qnt inOrder

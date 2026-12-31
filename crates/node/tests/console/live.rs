@@ -66,6 +66,10 @@ fn say(socket: &mut TcpStream, message: &Value) {
 
 const COUNT: &str = r#"{"query": "MATCH (n:Note) RETURN count(*) AS n"}"#;
 
+//= docs/live.md#what-it-promises
+//# so a `REVOKE` takes effect on answers that are followed too
+//= docs/live.md#what-it-promises
+//# One that would be the same as before is not sent.
 #[test]
 fn what_a_client_follows_is_sent_again_whenever_it_is_another() {
     let dir = tempfile::tempdir().unwrap();
@@ -160,6 +164,8 @@ fn the_same_comes_as_server_sent_events() {
     drop(console.quit());
 }
 
+//= docs/live.md#what-it-promises
+//# A client is told every few seconds that its answers still stand.
 #[test]
 fn a_client_is_told_every_few_seconds_that_its_answers_stand() {
     let dir = tempfile::tempdir().unwrap();
@@ -175,5 +181,24 @@ fn a_client_is_told_every_few_seconds_that_its_answers_stand() {
         let still = next();
         assert!(still.get("moment").is_some(), "{still}");
     }
+    drop(console.quit());
+}
+
+//= docs/live.md#what-can-be-followed
+//# A statement that writes is refused.
+#[test]
+fn a_statement_that_writes_is_not_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut console, addr) = served(dir.path());
+    let mut socket = websocket_with(&addr, "/_live", "");
+    let insert = r#"{"query": "INSERT (:Note)"}"#;
+    say(
+        &mut socket,
+        &json!({"follow": "n", "method": "POST", "path": "/default/_gql", "body": insert}),
+    );
+    let told = told(|| serde_json::from_str(&heard(&mut socket)).unwrap());
+    assert_eq!(told[0]["status"], 400, "{told:?}");
+    let count = "gql default MATCH (n:Note) RETURN count(*) AS n";
+    drop(ask_for(&mut console, count, 1, "0"));
     drop(console.quit());
 }

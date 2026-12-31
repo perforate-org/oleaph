@@ -59,6 +59,9 @@ fn kept(watches: &Watches) -> (usize, usize) {
     (inner.size, inner.watches.len())
 }
 
+//= docs/live.md#what-it-promises
+//# The leaders of the shards that hold them tell the node of the first change
+//# to any of it, and the node makes the answer anew.
 #[test]
 fn a_change_is_told_once_until_it_is_heard() {
     let watches = Watches::default();
