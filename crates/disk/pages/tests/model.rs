@@ -715,8 +715,7 @@ fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
     let dir = tempfile::tempdir().unwrap();
     let mut pages = Pages::open(dir.path()).unwrap();
     pages.write(PageId::new(1)).unwrap()[5] = 9;
-    let written = pages.freeze(Vec::new()).unwrap().write().unwrap();
-    pages.install(written).unwrap();
+    checkpoint(&mut pages);
     drop(pages);
     let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
     assert_eq!(
