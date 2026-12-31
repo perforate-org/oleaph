@@ -176,7 +176,7 @@ pub enum Piece {
     Field(Vec<u8>),
     /// That this is a member of the set.
     Member(Vec<u8>),
-    /// The score of this member of the sorted set ([`Score::decode`]).
+    /// The score of this member of the sorted set ([`oleaph_storage::Score::decode`]).
     Scored(Vec<u8>),
     /// The value at this place of the list: the others lie before and after it
     /// as their places do.
