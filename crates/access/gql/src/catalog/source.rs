@@ -107,7 +107,7 @@ struct Said {
     written: String,
     /// The columns that it reads, by the names that they are variables by.
     reads: Vec<(Name, PropertyId)>,
-    /// The enumerated types that it names.
+    /// The types of the space that it names.
     types: Vec<Name>,
 }
 
@@ -123,7 +123,7 @@ impl Clause {
         }))
     }
 
-    /// It, which names the enumerated types `types`.
+    /// It, which names the types `types`.
     pub(crate) fn typed(self, types: Vec<Name>) -> Self {
         self.but(|said| said.types = types)
     }
@@ -133,15 +133,29 @@ impl Clause {
         self.clone().but(|said| said.written = written)
     }
 
+    /// It, where the one column that it reads is that for `property`.
+    pub(in crate::catalog) fn moved(&self, property: PropertyId) -> Self {
+        self.clone().but(|said| {
+            for (_, read) in &mut said.reads {
+                *read = property;
+            }
+        })
+    }
+
     /// It, once `change` is made to it.
     fn but(mut self, change: impl FnOnce(&mut Said)) -> Self {
         change(Arc::make_mut(&mut self.0));
         self
     }
 
-    /// Whether it names the enumerated type called `name`.
+    /// The types that it names.
+    pub(crate) fn types(&self) -> &[Name] {
+        &self.0.types
+    }
+
+    /// Whether it names the type called `name`.
     pub(in crate::catalog) fn is_typed_by(&self, name: &Name) -> bool {
-        self.0.types.iter().any(|of| of.is_same(name))
+        self.types().iter().any(|of| of.is_same(name))
     }
 
     /// It in SQL, as it was declared.

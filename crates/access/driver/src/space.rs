@@ -12,6 +12,8 @@ use oleaph_storage::{Deadline, KeyValue, Window};
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
 use crate::link::{Joined, Link};
+use crate::stop::Stop;
+use crate::transaction::Transaction;
 
 /// About how many bytes of keys and values a page holds.
 const PAGE: u64 = 1 << 20;
@@ -60,12 +62,13 @@ impl Space {
         })
     }
 
-    /// The entries the window of the frame `asked` asks for, as a frame.
-    pub fn range(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    /// The entries the window of the frame `asked` asks for, as a frame, unless
+    /// `stop` comes first.
+    pub fn range(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
         let window = frame::window(asked);
         self.answer(move |here, joined| async move {
             let direct = Direct::new(joined.client());
-            let entries = direct.window(here, &window?).await?;
+            let entries = stop.or(direct.window(here, &window?), || true).await?;
             Ok(Some(frame::entries(&entries)?))
         })
     }
@@ -104,13 +107,14 @@ impl Space {
         })
     }
 
-    /// What the statement of the frame `asked` comes to, as a frame.
-    pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    /// What the statement of the frame `asked` comes to, as a frame, unless
+    /// `stop` comes first to one that changes nothing.
+    pub fn query(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
         let asked = Statement::decode(asked);
         self.answer(move |here, joined| async move {
             let asked = asked?;
             let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = queries.answer(here, &asked);
+            let answer = Box::pin(stop.or(queries.answer(here, &asked), || asked.only_reads()));
             Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
         })
     }
@@ -127,6 +131,15 @@ impl Space {
             space: self.clone(),
             moment: now.moment(),
         })
+    }
+
+    /// A transaction of the space.
+    ///
+    /// # Errors
+    ///
+    /// When the cluster was left.
+    pub fn transact(&self) -> Result<Transaction, Failure> {
+        Ok(Transaction::new(self.link.joined()?, self.id))
     }
 
     /// What `key` holds, to write to it while it still does.
@@ -174,9 +187,9 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// What the statement of the frame `asked` finds, as a frame. One that
-    /// changes the graph fails.
-    pub fn query(&self, asked: &[u8]) -> impl Future<Output = Answer> + Send + use<> {
+    /// What the statement of the frame `asked` finds, as a frame, unless `stop`
+    /// comes first. One that changes the graph fails.
+    pub fn query(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
         let (moment, asked) = (self.moment, Statement::decode(asked));
         self.space.answer(move |here, joined| async move {
             let asked = asked?;
@@ -185,7 +198,8 @@ impl Snapshot {
                 let queries = queries.within(within);
                 Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
             });
-            Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
+            let answer = stop.or(answer, || true).await?;
+            Ok(Some(oleaph_query::frame::answer(&answer)?))
         })
     }
 }

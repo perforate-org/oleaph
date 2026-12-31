@@ -5,8 +5,9 @@
 //! and a name that points inside a private network, at this machine or
 //! at another reserved address is refused, so that an app cannot reach
 //! what the node can but the world cannot: only a place named by its
-//! address may be such an address. Each request carries its
-//! [`OutcallId`] as its `Idempotency-Key`: a new leader may send it again.
+//! address may be such an address, and not even that where the space is not of
+//! those who run the node ([`Allowed`]). Each request carries a name of its
+//! own as its `Idempotency-Key`: a new leader may send it again.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
@@ -18,13 +19,77 @@ use hyper::header::{HOST, HeaderName, HeaderValue};
 use hyper::{Method as Verb, Request, Uri};
 use hyper_util::rt::TokioIo;
 use oleaph_storage::{
-    Destination, Destinations, Fetched, Header, Method, OutcallId, Request as Asked, Response,
-    Unanswered,
+    Destinations, Fetched, Header, Method, Request as Asked, Response, Unanswered,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::rustls::pki_types::ServerName;
+
+/// Where the apps of a space may call out to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Allowed {
+    places: Destinations,
+    by: By,
+}
+
+/// Who named the places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum By {
+    /// Those who run the node: they may name a place inside their network.
+    Host,
+    /// Anyone, who has a space on it.
+    Guest,
+}
+
+impl Allowed {
+    /// `places`, which those who run the node named.
+    #[must_use]
+    pub const fn by_host(places: Destinations) -> Self {
+        Self {
+            places,
+            by: By::Host,
+        }
+    }
+
+    /// `places`, which someone named who shares the node with others: of these
+    /// only what the world reaches, at the port of a web server.
+    #[must_use]
+    pub const fn by_guest(places: Destinations) -> Self {
+        Self {
+            places,
+            by: By::Guest,
+        }
+    }
+
+    /// The address to call `host` on `port` at: the first it resolves to, if one
+    /// of the places admits it.
+    async fn vetted(&self, host: &str, port: u16) -> Result<SocketAddr, Unanswered> {
+        let destination = self.places.admitting(host, port);
+        let destination = destination.ok_or(Unanswered::Forbidden)?;
+        let named = match self.by {
+            By::Host => destination.address(),
+            By::Guest if is_of_the_web(port) => None,
+            By::Guest => return Err(Unanswered::Forbidden),
+        };
+        let bare = host.trim_start_matches('[').trim_end_matches(']');
+        let mut found = tokio::net::lookup_host((bare, port))
+            .await
+            .map_err(|_| Unanswered::Failed)?;
+        let addr = found.next().ok_or(Unanswered::Failed)?;
+        if is_public(addr.ip()) || named == Some(addr.ip()) {
+            Ok(addr)
+        } else {
+            Err(Unanswered::Forbidden)
+        }
+    }
+}
+
+/// Whether web servers listen on `port`: not those of mail and the like, which
+/// lie below 1024 with theirs.
+const fn is_of_the_web(port: u16) -> bool {
+    matches!(port, 80 | 443 | 1024..)
+}
 
 /// Sends outcalls: see the module docs.
 #[derive(Clone)]
@@ -61,30 +126,29 @@ impl Sender {
         })
     }
 
-    /// Sends `outcall`, the outcall `id`, if `allowed` names where it
-    /// goes: what came back.
+    /// Sends `outcall`, which no other has the `name` of, if `allowed` names
+    /// where it goes: what came back.
     ///
     /// # Errors
     ///
     /// Why nothing came back: [`Unanswered::Forbidden`] when `allowed`
-    /// does not name the place or it lies inside a private network,
+    /// does not name the place or does not let it lie inside a private network,
     /// [`Unanswered::TimedOut`], [`Unanswered::TooLarge`] when the body
     /// is longer than the outcall's limit, and [`Unanswered::Failed`]
     /// otherwise.
-    pub async fn send(&self, id: OutcallId, outcall: &Asked, allowed: &Destinations) -> Fetched {
-        tokio::time::timeout(self.patience, self.fetch(id, outcall, allowed))
+    pub async fn send(&self, name: &str, outcall: &Asked, allowed: &Allowed) -> Fetched {
+        tokio::time::timeout(self.patience, self.fetch(name, outcall, allowed))
             .await
             .unwrap_or(Err(Unanswered::TimedOut))
     }
 
-    async fn fetch(&self, id: OutcallId, outcall: &Asked, allowed: &Destinations) -> Fetched {
+    async fn fetch(&self, key: &str, outcall: &Asked, allowed: &Allowed) -> Fetched {
         let uri: Uri = outcall.url().parse().map_err(|_| Unanswered::Failed)?;
         let secure = Secure::of(&uri).ok_or(Unanswered::Failed)?;
         let host = uri.host().ok_or(Unanswered::Failed)?;
         let port = uri.port_u16().unwrap_or_else(|| secure.port());
-        let destination = allowed.admitting(host, port).ok_or(Unanswered::Forbidden)?;
-        let addr = vetted(host, port, destination).await?;
-        let request = request(id, outcall, &uri)?;
+        let addr = allowed.vetted(host, port).await?;
+        let request = request(key, outcall, &uri)?;
         let stream = TcpStream::connect(addr)
             .await
             .map_err(|_| Unanswered::Failed)?;
@@ -135,34 +199,17 @@ impl Secure {
     }
 }
 
-/// The address to call `host` on `port` at, which `destination` admits:
-/// the first it resolves to, unless that lies inside a private network
-/// and `destination` does not name it as an address.
-async fn vetted(
-    host: &str,
-    port: u16,
-    destination: &Destination,
-) -> Result<SocketAddr, Unanswered> {
-    let bare = host.trim_start_matches('[').trim_end_matches(']');
-    let mut found = tokio::net::lookup_host((bare, port))
-        .await
-        .map_err(|_| Unanswered::Failed)?;
-    let addr = found.next().ok_or(Unanswered::Failed)?;
-    if is_public(addr.ip()) || destination.address() == Some(addr.ip()) {
-        Ok(addr)
-    } else {
-        Err(Unanswered::Forbidden)
-    }
-}
-
 /// Whether `ip` is an address the world reaches: not this machine, a
 /// private or shared network, a link, or a reserved block.
 #[must_use]
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            let [first, second, ..] = v4.octets();
+            let [first, second, third, _] = v4.octets();
             let shared = first == 100 && (64..128).contains(&second);
+            // Some clouds tell a machine about itself at one of these.
+            let assigned = [first, second, third] == [192, 0, 0];
+            let of_benchmarks = first == 198 && matches!(second, 18 | 19);
             let reserved = first == 0 || first >= 240;
             !(v4.is_loopback()
                 || v4.is_private()
@@ -171,6 +218,8 @@ pub fn is_public(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || v4.is_multicast()
                 || shared
+                || assigned
+                || of_benchmarks
                 || reserved)
         }
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or_else(
@@ -178,6 +227,11 @@ pub fn is_public(ip: IpAddr) -> bool {
                 let [first, ..] = v6.segments();
                 let unique_local = first & 0xFE00 == 0xFC00;
                 let link_local = first & 0xFFC0 == 0xFE80;
+                // A gateway makes an IPv4 address of what these end in.
+                if let [0x64, 0xFF9B, .., high, low] = v6.segments() {
+                    let [[a, b], [c, d]] = [high, low].map(u16::to_be_bytes);
+                    return is_public(IpAddr::from([a, b, c, d]));
+                }
                 !(v6.is_loopback()
                     || v6.is_unspecified()
                     || v6.is_multicast()
@@ -190,7 +244,7 @@ pub fn is_public(ip: IpAddr) -> bool {
 }
 
 /// The request `outcall` asks for, to `uri`.
-fn request(id: OutcallId, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Bytes>>, Unanswered> {
+fn request(key: &str, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Bytes>>, Unanswered> {
     let failed = |_| Unanswered::Failed;
     let target = uri.path_and_query().map_or("/", |target| target.as_str());
     let authority = uri.authority().ok_or(Unanswered::Failed)?.as_str();
@@ -198,7 +252,7 @@ fn request(id: OutcallId, outcall: &Asked, uri: &Uri) -> Result<Request<Full<Byt
         .method(verb(outcall.method()).ok_or(Unanswered::Failed)?)
         .uri(target)
         .header(HOST, authority)
-        .header("idempotency-key", id.to_string());
+        .header("idempotency-key", key);
     for (name, value) in outcall.headers() {
         let name = HeaderName::from_bytes(name.as_bytes()).map_err(|_| Unanswered::Failed)?;
         let value = HeaderValue::from_bytes(value).map_err(|_| Unanswered::Failed)?;

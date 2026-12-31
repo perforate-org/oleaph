@@ -1,0 +1,91 @@
+name: mutants after the merge
+
+# Tests the mutants of what was merged into main. Pull requests do not wait for
+# it: their mutants took half of the runners' time that pull requests did
+# (December 2026), again for every push, and what they find is a test that is
+# missing, which can follow. A mutant that no test catches becomes an issue,
+# told to the author of the pull request that brought it.
+on:
+  push:
+    branches: [main]
+
+# One at a time, of ten shards at most, for the rest of the runners to stay with
+# the pull requests. Of the runs that wait, GitHub keeps the last: it takes the
+# changes of those it dropped along (plan.sh), in one go.
+concurrency:
+  group: after-merge
+
+permissions: {}
+
+jobs:
+  plan:
+    name: what was merged since
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      since: ${{ steps.plan.outputs.since }}
+      again: ${{ steps.plan.outputs.again }}
+      shards: ${{ steps.plan.outputs.shards }}
+      crates: ${{ steps.plan.outputs.crates }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
+        with:
+          tool: cargo-mutants
+      - id: plan
+        run: |
+          .github/after-merge/plan.sh "$RUNNER_TEMP/mutants.json" > plan.txt
+          cat plan.txt
+          cat plan.txt >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: mutants
+          path: ${{ runner.temp }}/mutants.json
+
+  mutants:
+    name: mutants
+    needs: plan
+    if: needs.plan.outputs.shards != '[]'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/mutants.yml
+    with:
+      since: ${{ needs.plan.outputs.since }}
+      shards: ${{ needs.plan.outputs.shards }}
+      crates: ${{ needs.plan.outputs.crates }}
+
+  tell:
+    # plan.sh knows by this job, under this name, whether a run got to its end.
+    name: tell of the mutants left
+    needs: [plan, mutants]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: ${{ runner.temp }}/results
+      - run: .github/after-merge/tell.sh "$RUNNER_TEMP/results/mutants/mutants.json" "$RUNNER_TEMP/results"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          SINCE: ${{ needs.plan.outputs.since }}
+          AGAIN: ${{ needs.plan.outputs.again }}
+          SHARDS: ${{ needs.plan.outputs.shards }}
+          CRATES: ${{ needs.plan.outputs.crates }}

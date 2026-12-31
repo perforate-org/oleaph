@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Carrying, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged, RecordOf, Scored,
-    Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
+    Beginning, Carrying, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged, RecordOf,
+    Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Shard, SpaceId};
@@ -421,6 +421,12 @@ impl<S: Shards> Graph for Basis<'_, S> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
         let entries = self.graph.indexed(stretches).await?;
+        self.noted.lock().entries(&entries)?;
+        entries.listing()
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Error> {
+        let entries = self.graph.beginnings(beginnings).await?;
         self.noted.lock().entries(&entries)?;
         entries.listing()
     }

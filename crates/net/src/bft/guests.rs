@@ -9,7 +9,8 @@
 //! keep the others out.
 //!
 //! A guest asks only what the shards of the node's committees show one
-//! ([`oleaph_client::admit_guest`]).
+//! ([`oleaph_client::admit_guest`]), and for what the apps logged that it looks
+//! after.
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -32,6 +33,7 @@ use tokio::time::timeout;
 use crate::Wall;
 use crate::bft::Replicas;
 use crate::connection::Channel;
+use crate::given::{Asker, Logging, logged};
 
 /// How many bytes a guest may have sent on a connection that the node did
 /// not read yet. Everyone's connection starts so, until the node knows whose
@@ -55,6 +57,10 @@ const ROOM: usize = 512 << 20;
 /// How many of those the guests from one place do: more than a space
 /// holds, all of which one answer may tell.
 const ROOM_EACH: usize = 64 << 20;
+
+/// The longest question of a guest for what an app logged, with its word on whom
+/// it speaks for: what it looks for is compared with all that is there.
+const QUESTION: usize = 64 << 10;
 
 /// How many connections the guests from one place have.
 const SEATS_EACH: usize = 32;
@@ -213,6 +219,23 @@ struct Asked {
     room: Option<Room>,
 }
 
+/// What of a node answers its guests.
+#[derive(Debug)]
+pub(crate) struct Hosting {
+    committees: Replicas,
+    logging: Option<Arc<dyn Logging>>,
+}
+
+impl Hosting {
+    /// The replicas of `committees`, and what finds what their apps logged.
+    pub(crate) const fn new(committees: Replicas, logging: Option<Arc<dyn Logging>>) -> Self {
+        Self {
+            committees,
+            logging,
+        }
+    }
+}
+
 /// Who a guest is: the connection's key, and whom it showed it speaks for.
 #[derive(Debug)]
 pub(crate) struct Guest {
@@ -223,27 +246,27 @@ pub(crate) struct Guest {
 }
 
 impl Guest {
-    /// Reads one request on `recv` and answers it on `send`, from the
-    /// replicas of `committees`. One that takes too much, or too long, is
+    /// Reads one request on `recv` and answers it on `send`, by what is
+    /// `hosting` it. One that takes too much, or too long, is
     /// not answered.
     pub(crate) async fn host(
         self: Arc<Self>,
         send: quinn::SendStream,
         recv: quinn::RecvStream,
-        committees: Replicas,
+        hosting: Hosting,
     ) {
-        let _late = timeout(PATIENCE, self.hosted(send, recv, &committees)).await;
+        let _late = timeout(PATIENCE, self.hosted(send, recv, &hosting)).await;
     }
 
     async fn hosted(
         &self,
         mut send: quinn::SendStream,
         recv: quinn::RecvStream,
-        committees: &Replicas,
+        hosting: &Hosting,
     ) -> Option<()> {
         self.visit.count(Act::Request);
         let asked = self.request(recv).await?;
-        let reply = self.answer(&asked.bytes, committees).await?;
+        let reply = self.answer(&asked.bytes, hosting).await?;
         drop(asked);
         let _told = self.visit.room_now(reply.len())?;
         send.write_chunk(reply.into()).await.ok()?;
@@ -275,7 +298,7 @@ impl Guest {
 
     /// The answer to the request of `bytes`, as it encodes: none to what is
     /// no request.
-    async fn answer(&self, bytes: &[u8], committees: &Replicas) -> Option<Vec<u8>> {
+    async fn answer(&self, bytes: &[u8], hosting: &Hosting) -> Option<Vec<u8>> {
         let turn = Arc::clone(&self.visit.guests.turns).acquire_owned();
         let turn = turn.await.ok()?;
         let request = match Channel::split(bytes)? {
@@ -285,6 +308,12 @@ impl Guest {
                 request
             }
             (Channel::Client, request) => request,
+            (Channel::Logs, question) if question.len() <= QUESTION => {
+                let who = |word: &[u8]| self.asker(word);
+                let told = logged(hosting.logging.clone(), question, who).await;
+                drop(turn);
+                return Some(told);
+            }
             _ => return None,
         };
         let Request::Shard(shard, call) = Request::decode(request).ok()? else {
@@ -294,7 +323,7 @@ impl Guest {
         };
         let chain = self.chain.lock().clone();
         let submits = matches!(call, Call::Submit(_));
-        let reply = match committees.admit(shard, chain.as_deref(), call) {
+        let reply = match hosting.committees.admit(shard, chain.as_deref(), call) {
             Ok((replica, Admitted::Waits(call))) => {
                 drop(turn);
                 oleaph_client::answer_bft(&replica, call, &Wall).await
@@ -317,6 +346,11 @@ impl Guest {
         reply.encode().ok()
     }
 
+    /// Who asks for logs with `word` on whom it speaks for.
+    fn asker(&self, word: &[u8]) -> Asker {
+        Asker::Client(Arc::clone(&self.key), spoken_for(word, &self.key))
+    }
+
     /// Takes the word of `introduction` for whom the guest speaks for, if it
     /// is of the key it holds.
     fn meet(&self, introduction: Introduction) {
@@ -332,6 +366,13 @@ pub(crate) fn introduced(bytes: &[u8]) -> Option<(Introduction, &[u8])> {
     let mut reader = Reader::new(bytes);
     let introduction = Introduction::decode(&mut reader).ok()?;
     Some((introduction, reader.rest()))
+}
+
+/// The chain that `word`, an introduction of the holder of `key`, shows, if it
+/// is one.
+pub(crate) fn spoken_for(word: &[u8], key: &VerifyingKey) -> Option<Box<Chain>> {
+    let (shown, _) = introduced(word)?;
+    shown.of(key).map(Box::new)
 }
 
 #[cfg(test)]

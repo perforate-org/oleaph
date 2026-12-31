@@ -4,13 +4,15 @@ use std::collections::BTreeSet;
 
 use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_sql::catalog::{Namespace, tables};
-use leaph_sql::{Naming, Parsed, Place, Placed, SqlError, View, Views};
+use leaph_sql::schema::Nullability;
+use leaph_sql::{Domain, Naming, Parsed, Place, Placed, SqlError, View, Views};
 
 use super::said;
 use super::shape::Asks;
 use super::text::{Language, Text};
 use crate::catalog::Catalog;
 use crate::catalog::name::{Name, PUBLIC, Path, TEMPORARY};
+use crate::catalog::table::Need;
 use crate::catalog::table::view::Virtual;
 
 /// The views and the enumerated types of a catalog, for a statement that looks for
@@ -106,6 +108,24 @@ impl Views for Named<'_> {
         found.map(|(_, of)| of.says().clone())
     }
 
+    fn domain(&self, name: &str) -> Option<Domain> {
+        let name = Name::new(name).ok()?;
+        let domains = self.catalog.domains();
+        let (called, there) = domains.get(&name)?;
+        let chain = domains.chain(called);
+        let is_needed = chain.iter().any(|one| one.need() == Need::Required);
+        let nullability = if is_needed {
+            Nullability::NotNull
+        } else {
+            Nullability::Nullable
+        };
+        let domain = Domain::new(called.to_string(), there.kind().clone(), nullability);
+        let checks = chain.iter().flat_map(|one| one.checks());
+        Some(checks.fold(domain, |domain, check| {
+            domain.checking(check.name().to_string(), check.written().to_owned())
+        }))
+    }
+
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
         let Some(schema) = schema else {
             let found = self.found(name, naming);
@@ -128,7 +148,7 @@ impl Views for Named<'_> {
     }
 }
 
-/// Any enumerated type, and nothing of it, for a statement.
+/// Any enumerated type and any domain, and nothing of it, for a statement.
 struct Unknown<'a>(&'a Text);
 
 impl Views for Unknown<'_> {
@@ -138,6 +158,15 @@ impl Views for Unknown<'_> {
 
     fn enumeration(&self, name: &str) -> Option<Enumeration> {
         Some(Enumeration::new(name.to_owned(), Vec::new()))
+    }
+
+    fn domain(&self, name: &str) -> Option<Domain> {
+        let kind = ValueType::String {
+            min_length: None,
+            max_length: None,
+        };
+        let name = name.to_owned();
+        Some(Domain::new(name, kind, Nullability::Nullable))
     }
 
     fn placed(&self, schema: Option<&str>, name: &str, naming: Naming) -> Place {
@@ -232,6 +261,12 @@ pub(crate) fn sources(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().tables(), path)
 }
 
+/// Whether `text`, which reads as `parsed`, may name a view of `catalog`.
+pub(super) fn has_views(text: &Text, parsed: &Parsed, catalog: &Catalog) -> bool {
+    let sources = sources(parsed, text.path());
+    sources.iter().any(|name| catalog.view(name).is_some())
+}
+
 /// What `parsed` names that is to be an enumerated type, wherever in `path` that is.
 pub(crate) fn types(parsed: &Parsed, path: &Path) -> BTreeSet<Name> {
     placed(parsed.mentions().types(), path)
@@ -291,7 +326,7 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::catalog::name::{Name, Path, TEMPORARY};
     use crate::catalog::numbers::Named as Numbered;
-    use crate::catalog::table::tests::{counting, done, indexed};
+    use crate::catalog::table::alteration::tests::{counting, done, indexed};
     use crate::catalog::table::view::{Instead, Virtual};
 
     #[test]

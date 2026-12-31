@@ -203,7 +203,7 @@ async fn digested(replica: &impl Replicated, span: &Span) -> Reply {
 }
 
 /// What `replica` did with `command`.
-async fn propose(replica: &impl Replicated, command: Command) -> Reply {
+pub(crate) async fn propose(replica: &impl Replicated, command: Command) -> Reply {
     match replica.propose(command).await {
         Ok(outcome) => Reply::Applied(outcome),
         Err(error) => failed(error),
@@ -325,8 +325,8 @@ fn answering<M>(
 /// Logs `logged`, what `call` leaves when `state` answers it.
 fn logs<M>(state: Reading<'_, M>, call: &oleaph_storage::Call, logged: Option<LogEntry>) {
     if let (Some(app), Some(entry)) = (call.app_name(), logged) {
-        let shard = state.shard();
-        oleaph_storage::log(shard.space(), shard.id().get(), app, entry);
+        let on = (state.shard().space(), state.shard().id().get());
+        oleaph_storage::log(on, (call.place(), app), entry);
     }
 }
 

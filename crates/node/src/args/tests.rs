@@ -1533,6 +1533,18 @@ fn a_line_names_the_key_to_show() {
         "key"
     );
     assert_eq!(
+        parse(args("key n1 --secret")),
+        Ok(Invocation::Secret("n1".into())),
+        "key"
+    );
+    assert_eq!(
+        parse(args("key n1 --url db:7000")),
+        Ok(Invocation::Url("n1".into(), "db:7000".parse().unwrap())),
+        "key"
+    );
+    let nowhere = parse(args("key n1 --url db")).unwrap_err().to_string();
+    assert!(nowhere.contains("--url"), "{nowhere}");
+    assert_eq!(
         parse(args("key n1 --enrolment")),
         Ok(Invocation::Key("n1".into(), KeyPurpose::Enrolment)),
         "enrolment key"

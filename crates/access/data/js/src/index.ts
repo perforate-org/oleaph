@@ -12,6 +12,7 @@ export { mark, split } from "./format.ts";
 export { DecodeError } from "./decode-error.ts";
 export { whole } from "./integer.ts";
 export { NodeId } from "./node.ts";
+export type { StandardSchema } from "./schema.ts";
 export { IntegerLayout, type ValueLayout } from "./value.ts";
 export { Decimal } from "./query/decimal.ts";
 export { Float } from "./query/float.ts";

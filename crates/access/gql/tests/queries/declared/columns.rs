@@ -1,6 +1,10 @@
 //! Columns of nodes that are stored inline: the graph has them where it can,
 //! and nobody who asks sees whether it could.
 
+mod computed;
+mod domains;
+mod inline;
+
 use std::collections::BTreeMap;
 
 use oleaph_gql::{Broken, Fault, Sharing, Value};

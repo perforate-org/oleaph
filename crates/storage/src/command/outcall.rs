@@ -312,13 +312,26 @@ impl Outcall {
         }
     }
 
+    /// The request, if it goes to the web.
+    pub(crate) const fn request(&self) -> Option<&Request> {
+        match &self.to {
+            Recipient::Web(request) => Some(request),
+            Recipient::App(_) | Recipient::Daemon(_) | Recipient::Later(_) => None,
+        }
+    }
+
+    /// The message, if it is one to an app.
+    const fn message(&self) -> Option<&Message> {
+        match &self.to {
+            Recipient::App(message) => Some(message),
+            Recipient::Web(_) | Recipient::Daemon(_) | Recipient::Later(_) => None,
+        }
+    }
+
     /// How it is delivered and its call's parts, as
     /// [`Message::delivering`] says, if it is a message to an app.
     fn delivering(&self) -> Option<(Delivery, Handing)> {
-        match &self.to {
-            Recipient::App(message) => message.delivering(),
-            Recipient::Web(_) | Recipient::Daemon(_) | Recipient::Later(_) => None,
-        }
+        self.message()?.delivering()
     }
 
     /// The mail, if it goes to a daemon.
@@ -915,6 +928,11 @@ impl Sent {
     /// app that a shard keeps.
     pub(crate) fn delivering(&self) -> Option<(Delivery, Handing)> {
         self.outcall.delivering()
+    }
+
+    /// The parts of the call that it is a message for, if it is one to an app.
+    pub(crate) fn message(&self) -> Option<Handing> {
+        self.outcall.message().map(Message::parts)
     }
 
     /// What a call of its handler is, given nothing: its app, the

@@ -3,7 +3,7 @@
 # Of 90 failed runs of ci.yml in December 2026, 72 had a mutant that no test
 # caught and 14 had deslop-please's findings, which a machine at hand finds in
 # minutes and a round of CI in twenty-five or more. It does not stand in for
-# CI: that runs every check, on every pull request, whatever this said.
+# CI: that runs every check, whatever this said, the mutants once merged.
 #
 # Usage: .github/before-push.sh [BASE]
 #
@@ -89,8 +89,8 @@ tests_and_mutants() {
   if [ "$status" -ne 0 ]; then
     echo "-- left by the tests of their own packages:"
     cat "$left/missed.txt" "$left/timeout.txt"
-    echo "-- CI tests these against the whole workspace's, some ten minutes each,"
-    echo "-- and fails on those that no other package's tests catch either"
+    echo "-- after the merge, CI tests these against the whole workspace's, and opens"
+    echo "-- an issue for those that no other package's tests catch either"
   fi
   return "$status"
 }

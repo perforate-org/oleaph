@@ -49,7 +49,7 @@ tell() {
   ' | while IFS=$'\t' read -r number marker with; do
     echo "#$number conflicts with $with"
     gh api --silent "repos/$GITHUB_REPOSITORY/issues/$number/comments" -f body="$marker
-**Merge conflict**: this pull request conflicts with $with. GitHub starts no CI for it and does not merge it until its branch takes in what it conflicts with."
+**Merge conflict**: this pull request conflicts with $with. GitHub starts no CI for it and does not merge it until its branch takes in what it conflicts with. Where that is another pull request, wait until it is in and merge the base branch, not the other's."
   done
 }
 

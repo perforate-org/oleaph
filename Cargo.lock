@@ -2319,12 +2319,12 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 [[package]]
 name = "leaph-decimal"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 
 [[package]]
 name = "leaph-gql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "ethnum",
  "half",
@@ -2341,7 +2341,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-eval"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "base64 0.23.1",
  "half",
@@ -2356,12 +2356,12 @@ dependencies = [
 [[package]]
 name = "leaph-gql-keywords"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 
 [[package]]
 name = "leaph-gql-macros"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "leaph-gql-keywords",
  "proc-macro2",
@@ -2372,7 +2372,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-planner"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "leaph-gql",
  "rapidhash",
@@ -2381,7 +2381,7 @@ dependencies = [
 [[package]]
 name = "leaph-gql-value"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "ethnum",
  "half",
@@ -2396,7 +2396,7 @@ dependencies = [
 [[package]]
 name = "leaph-sql"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
  "leaph-decimal",
  "leaph-gql",
@@ -2407,8 +2407,10 @@ dependencies = [
 [[package]]
 name = "leaph-tsearch"
 version = "0.0.1"
-source = "git+https://github.com/perforate-org/leaph?rev=3828d82fec7995591261b2a3a052f4e37c97c6b5#3828d82fec7995591261b2a3a052f4e37c97c6b5"
+source = "git+https://github.com/perforate-org/leaph?rev=aba7ec541f9b403cbfa7ce8c06095dc04bad6593#aba7ec541f9b403cbfa7ce8c06095dc04bad6593"
 dependencies = [
+ "rust-stemmers 1.3.0",
+ "rust-stemmers 2.0.0",
  "thiserror",
 ]
 
@@ -3380,6 +3382,7 @@ dependencies = [
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
@@ -3623,7 +3626,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-wal",
  "proptest",
- "rust-stemmers",
+ "rust-stemmers 1.3.0",
  "serde_json",
  "sextant-index",
  "tempfile",
@@ -3676,12 +3679,15 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-raft",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
+ "proptest",
  "tempfile",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -3910,6 +3916,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "lenticel-runner",
+ "libmimalloc-sys",
  "mimalloc",
  "oleaph-acme",
  "oleaph-allowance",
@@ -5342,6 +5349,12 @@ dependencies = [
  "serde",
  "serde_derive",
 ]
+
+[[package]]
+name = "rust-stemmers"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c2d16936dc8f41e2a0790d07ee4fb88f08c0204e0071d56e728eed93afcd4d3f"
 
 [[package]]
 name = "rustc-demangle"

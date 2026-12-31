@@ -10,6 +10,7 @@
 //! ```text
 //! 0x05, nine times | moment, 8 bytes | number, 8 bytes    empty
 //! 0x06, nine times | number, 8 bytes                      moment, 8 bytes
+//! 0x07, nine times | number, 8 bytes                      empty
 //! ```
 //!
 //! Both numbers and moments are high byte first. The first byte repeats so
@@ -20,13 +21,17 @@
 //! shard list it anew at the end of the height. So one that comes brings its
 //! timers, one that went is not looked at any more, and one that is taken off
 //! the list as nothing is left of what was paid for it is back once more is.
+//!
+//! The last names each space listed whose apps await an answer of the web, so
+//! that the members that are to send the requests need not look in every one.
 
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::time::Duration;
 
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, End, FieldedState, Outcome, Timer, WriteBatch,
+    Abort, Barred, Command, Deadline, End, FieldedState, Inquiry, Outcome, Replied, Timer,
+    WriteBatch,
 };
 
 use super::{Residence, Standing, Tenant};
@@ -39,6 +44,10 @@ const LISTED: [u8; 9] = [0x05; 9];
 
 /// What the keys that tell where each space is in the list start with.
 const PLACED: [u8; 9] = [0x06; 9];
+
+/// What the keys that name the spaces whose apps await an answer of the web
+/// start with.
+const ASKING: [u8; 9] = [0x07; 9];
 
 /// The most timers that one height fires, however little they burn: the rest
 /// wait for the next.
@@ -104,24 +113,31 @@ impl Appointment {
             None => (due, None),
             Some(timer) => {
                 let (key, length) = (timer.key().to_vec(), timer.length());
-                let call = timer.into_call().map(Command::Call);
-                let admitted = match &call {
-                    Some(call) => ledger.admit(call, length)?,
+                let task = timer.into_command(now);
+                let admitted = match &task {
+                    Some((call, _letter)) => ledger.admit(call, length)?,
                     None => Ok(()),
                 };
                 match admitted {
-                    Ok(()) => (then, Some((key, call))),
+                    Ok(()) => (then, Some((key, task))),
                     Err(again) => (again, None),
                 }
             }
         };
-        let (batch, call) = match gone {
-            Some((key, call)) => (WriteBatch::new().delete(key), call),
+        let (batch, task) = match gone {
+            Some((key, task)) => (WriteBatch::new().delete(key), task),
             None => (WriteBatch::new(), None),
         };
         let batch = meet(ledger.held(), (tenant, at), batch)?;
         ledger.write_down(batch)?;
-        call.map_or(Ok(()), |call| ledger.call(tenant, call))
+        let Some((call, letter)) = task else {
+            return Ok(());
+        };
+        let reply = ledger.call(tenant, call)?;
+        if let Some(letter) = letter {
+            let _told = ledger.call(tenant, letter.answered(reply))?;
+        }
+        Ok(())
     }
 }
 
@@ -158,12 +174,13 @@ pub(crate) trait Fires {
     /// When this member failed.
     fn write_down(&mut self, batch: WriteBatch) -> Result<(), Fault>;
 
-    /// Makes `call`, of an app of `tenant`, and counts what it burned.
+    /// Makes `call`, of an app of `tenant`, counts what it burned, and returns
+    /// what to tell whoever sent it as a message.
     ///
     /// # Errors
     ///
     /// When this member failed.
-    fn call(&mut self, tenant: Tenant, call: Command) -> Result<(), Fault>;
+    fn call(&mut self, tenant: Tenant, call: Command) -> Result<Replied, Fault>;
 }
 
 /// Has `ledger` fire the timers that are due at `now`, the first first, as many
@@ -211,8 +228,46 @@ fn meet(
     })
 }
 
-/// `batch`, which also lists each of `tenants` as its timers and its record in
-/// `kv` have it.
+/// The spaces of the shard whose state is `kv` with apps that await an answer
+/// of the web.
+///
+/// # Errors
+///
+/// When `kv` cannot be read.
+pub(crate) fn asking(kv: &FieldedState) -> Result<Vec<Tenant>, Fault> {
+    let past = End::past_prefix(&ASKING);
+    let mut tenants = Vec::new();
+    for entry in kv.range(Bound::Included(&ASKING), past.bound()) {
+        let (key, _empty) = entry?;
+        let number = key.strip_prefix(&ASKING).map(<[u8; 8]>::try_from);
+        let number = number.and_then(Result::ok).map(u64::from_be_bytes);
+        tenants.extend(number.map(Tenant::new));
+    }
+    Ok(tenants)
+}
+
+/// `batch`, which also has the shard whose state is `kv` name `tenant` among
+/// those [`asking`], or not, as it `asks`.
+///
+/// # Errors
+///
+/// When `kv` cannot be read.
+fn name(
+    kv: &FieldedState,
+    (tenant, asks): (Tenant, Option<Inquiry>),
+    batch: WriteBatch,
+) -> Result<WriteBatch, Fault> {
+    let key = [ASKING.as_slice(), &tenant.get().to_be_bytes()].concat();
+    let named = kv.get(&key)?.is_some();
+    Ok(match asks {
+        Some(_) if !named => batch.put(key, []),
+        None if named => batch.delete(key),
+        Some(_) | None => batch,
+    })
+}
+
+/// `batch`, which also lists each of `tenants` as its timers, what its apps
+/// asked the web and its record in `kv` have it.
 ///
 /// # Errors
 ///
@@ -227,13 +282,16 @@ pub(super) fn list(
         let tenancy = Undone::apart(Residence::tenancy(kv, *tenant))?
             .ok()
             .flatten();
-        let at = if tenancy.is_some_and(|kept| kept.standing() != Standing::Ended) {
-            let first = kv.timers(&tenant.prefix(), 1)?;
-            first.first().map(Timer::due)
+        let area = tenant.prefix();
+        let (at, asks) = if tenancy.is_some_and(|kept| kept.standing() != Standing::Ended) {
+            let first = kv.timers(&area, 1)?;
+            let asked = kv.requests(&area, 1)?;
+            (first.first().map(Timer::due), asked.into_iter().next())
         } else {
-            None
+            (None, None)
         };
-        meet(kv, (*tenant, at), batch)
+        let batch = meet(kv, (*tenant, at), batch)?;
+        name(kv, (*tenant, asks), batch)
     })
 }
 

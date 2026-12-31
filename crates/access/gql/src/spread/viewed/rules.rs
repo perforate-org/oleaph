@@ -16,7 +16,8 @@ use crate::catalog::index::{Carriers, Indexes};
 use crate::catalog::permit::condition::{Comparison, Heading, Kept};
 use crate::catalog::permit::rule::{Fact, Lead, Rule, RuleId, Rules, Way};
 use crate::plan::expr::{Expr, Function, Labels, Property};
-use crate::plan::{Along, Hop, Landing, Lookup, Reach, Slot, Step, Taken, Untold};
+use crate::plan::looking::{self, Alike, Lookup};
+use crate::plan::{Along, Hop, Landing, Reach, Slot, Step, Taken, Untold};
 use crate::row::Row;
 use crate::row::element::{Element, Owner};
 use crate::run::facts::Facts;
@@ -321,7 +322,7 @@ impl Look {
         let mut slot = START;
         for any in sought {
             slot = slot.next();
-            alike.push(Expr::Bound(slot));
+            alike.push(Alike::This(Expr::Bound(slot)));
             let with = |row: &Row| -> Vec<_> {
                 let any = any.iter();
                 any.map(|kept| row.with([(slot, kept.value())])).collect()
@@ -332,7 +333,14 @@ impl Look {
         let step = Step::Lookup(
             START,
             label,
-            Lookup { index, alike, by },
+            Lookup {
+                index,
+                ways: vec![looking::Way {
+                    alike,
+                    by,
+                    holding: Vec::new(),
+                }],
+            },
             Untold::Everywhere,
         );
         Some(Self { step, rows })
