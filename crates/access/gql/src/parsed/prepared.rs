@@ -19,11 +19,13 @@ use leaph_gql::type_check::types::{Type, infer_literal};
 use self::handed::Handed;
 use crate::plan::column::ResultColumn;
 use crate::plan::given::NOW;
-use crate::plan::lower::Lowered;
+use crate::plan::lower::{Lowered, Purpose};
 
-/// A query that only reads, planned by the names in one catalog.
+/// A query, planned by the names in one catalog.
 #[derive(Debug)]
 pub(crate) struct Prepared {
+    /// What it was planned for.
+    pub purpose: Purpose,
     /// Its plan.
     pub lowered: Lowered,
     /// The columns of its answer.
@@ -35,16 +37,17 @@ pub(crate) struct Prepared {
 }
 
 impl Prepared {
-    /// The query that `lowered`, which returns `columns`, is for `parameters` such as
-    /// these, by the `names` in it.
+    /// The query that `lowered`, which returns `columns`, is for `purpose` and
+    /// `parameters` such as these, by the `names` in it.
     pub(super) fn new(
-        (lowered, columns): (Lowered, Vec<ResultColumn>),
+        (purpose, (lowered, columns)): (Purpose, (Lowered, Vec<ResultColumn>)),
         names: Handed,
         parameters: &BTreeMap<String, Value>,
     ) -> Self {
         let kinds = parameters.iter();
         let kinds = kinds.map(|(name, value)| (name.clone(), infer_literal(value)));
         Self {
+            purpose,
             lowered,
             columns,
             names: Arc::new(names),
@@ -52,11 +55,12 @@ impl Prepared {
         }
     }
 
-    /// Whether it is the plan for `parameters` too.
-    pub(super) fn fits(&self, parameters: &BTreeMap<String, Value>) -> bool {
+    /// Whether it is the plan for `purpose` and `parameters` too.
+    pub(super) fn fits(&self, purpose: Purpose, parameters: &BTreeMap<String, Value>) -> bool {
         let mut kinds = self.kinds.iter().zip(parameters);
         let mut settled = self.lowered.settled.iter();
-        self.kinds.len() == parameters.len()
+        self.purpose == purpose
+            && self.kinds.len() == parameters.len()
             && settled.all(|(name, value)| parameters.get(name) == value.as_ref())
             && kinds.all(|((name, kind), (given, value))| {
                 name == given && *kind == infer_literal(value)
@@ -80,6 +84,7 @@ mod tests {
     use crate::catalog::Catalog;
     use crate::parsed::Parsed;
     use crate::plan::given::{NOW, USER, ZONE};
+    use crate::plan::lower::Purpose;
 
     /// The plan of `text`, in GQL, for the parameters `given`.
     fn plan(text: &str, given: &[(&str, Value)]) -> Arc<Prepared> {
@@ -141,5 +146,34 @@ mod tests {
             &now,
             &[(NOW, Value::ZonedDateTime(1, 0, 0))]
         ));
+    }
+
+    /// The plan of the change `text`, in GQL, for the parameters `given`.
+    fn change(text: &str, catalog: &Catalog, given: &[(&str, Value)]) -> Arc<Prepared> {
+        let given = given.iter();
+        let given: BTreeMap<_, _> = given
+            .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .collect();
+        let parsed = Parsed::gql(text).unwrap();
+        let purpose = Purpose::Change(parsed.ending());
+        parsed.prepared_for(purpose, catalog, &given).unwrap()
+    }
+
+    #[test]
+    fn the_plan_of_a_change_is_for_all_values_of_a_kind() {
+        let catalog = Catalog::default();
+        let text = "MATCH (kept) WHERE kept.x = $x REMOVE kept.y";
+        let one = change(text, &catalog, &[("x", Value::Int64(1))]);
+        let other = change(text, &catalog, &[("x", Value::Int64(2))]);
+        assert!(Arc::ptr_eq(&one, &other));
+    }
+
+    #[test]
+    fn a_query_that_only_reads_has_another_plan_among_changes() {
+        let asked = "MATCH (kept) RETURN kept.purpose";
+        let read = plan(asked, &[]);
+        let change = change(asked, &Catalog::default(), &[]);
+        assert!(!Arc::ptr_eq(&read, &change));
+        assert!(Arc::ptr_eq(&read, &plan(asked, &[])));
     }
 }
