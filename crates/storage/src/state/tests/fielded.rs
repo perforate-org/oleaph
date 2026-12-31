@@ -1014,6 +1014,7 @@ fn what_a_layer_goes_over_stays_until_it_is_written() {
     let _shelf = pair.shelve(next);
     assert_eq!(files(), 1, "the one of all keys");
     let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    let _next = pair.fielded.shelving().unwrap();
     pair.fielded.tidy(&[]).unwrap();
     assert_eq!(files(), 0, "the next is to hold them all");
 }

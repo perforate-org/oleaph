@@ -12,6 +12,8 @@ use std::path::Path;
 use std::sync::LazyLock;
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
+#[cfg(test)]
+use std::time::Duration;
 
 use oleaph_hands::give_way;
 
@@ -143,13 +145,21 @@ impl Drop for Apart {
     }
 }
 
+/// Whether `is` comes to hold before long, as what the thread that closes
+/// files does.
+#[cfg(test)]
+pub(crate) fn is_soon(is: impl Fn() -> bool) -> bool {
+    // Nothing ever comes: it waits as long as is given each time.
+    let (_quiet, never) = channel::<()>();
+    let mut each = (0..2_000).map(|_| never.recv_timeout(Duration::from_millis(5)));
+    each.any(|_late| is())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs::{self, File};
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
 
-    use super::{Apart, CUT, Closing, cuts, free};
+    use super::{Apart, CUT, Closing, cuts, free, is_soon};
     use crate::At as _;
 
     #[test]
@@ -161,15 +171,9 @@ mod tests {
         assert_eq!(more, [2 * CUT, CUT, 0]);
     }
 
-    /// Waits until the file that `watch` has open is empty.
-    fn emptied(watch: &File) {
-        // Nothing ever comes: it waits as long as is given each time.
-        let (_quiet, never) = channel::<()>();
-        let is_empty = (0..2_000).any(|_| {
-            let _late = never.recv_timeout(Duration::from_millis(5));
-            watch.metadata().unwrap().len() == 0
-        });
-        assert!(is_empty, "it was not freed");
+    /// Whether the file that `watch` has open is empty soon.
+    fn is_emptied(watch: &File) -> bool {
+        is_soon(|| watch.metadata().is_ok_and(|held| held.len() == 0))
     }
 
     #[test]
@@ -189,10 +193,10 @@ mod tests {
         let named = Apart::open(&other).unwrap();
         fs::remove_file(&other).unwrap();
         drop(named);
-        emptied(&after);
+        assert!(is_emptied(&after));
         assert_eq!(watch.metadata().unwrap().len(), 4, "the last has it");
         drop(last);
-        emptied(&watch);
+        assert!(is_emptied(&watch));
     }
 
     #[test]

@@ -23,9 +23,9 @@ fn large() -> Ledger {
 
 /// How many subtrees of its keys `ledger` would look up to keep its state.
 fn looked_up(ledger: &Ledger) -> usize {
-    let asked = Cell::new(0);
+    let asked = Cell::new(0_usize);
     let _twigs = ledger.tree.keys(|_, _| {
-        asked.set(asked.get() + 1);
+        asked.set(asked.get().saturating_add(1_usize));
         true
     });
     asked.get()

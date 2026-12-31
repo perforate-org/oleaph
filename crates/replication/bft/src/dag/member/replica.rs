@@ -94,7 +94,7 @@ pub trait Host: Send + Sync {
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::issue_of`].
     ///
-    /// The node [tells](Parted::tell) once it has the shard on disk: until then
+    /// The node [tells](crate::Parted::tell) once it has the shard on disk: until then
     /// the replica keeps on disk what makes it again, and takes no state of
     /// after the split for its own.
     ///

@@ -546,7 +546,7 @@ fn a_member_told_to_wait_goes_on_once_the_state_before_is_on_disk() {
         .unwrap();
     assert!(applier.next(Until::Committed).unwrap().is_some());
     // Nobody listens any more if it waited.
-    drop(went_on.send(()));
+    let _gone = went_on.send(());
     assert!(!writes.join().unwrap(), "it went on before");
 }
 

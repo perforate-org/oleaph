@@ -95,8 +95,8 @@ pub(super) struct Layers {
     /// The keys that changed since the last was started.
     fresh: CowMap<Mark>,
     /// The fields that are no longer of the state nor of its layers, whose
-    /// files are still there.
-    left: Vec<FieldId>,
+    /// files are still there: several layers may name one.
+    left: BTreeSet<FieldId>,
 }
 
 impl Layers {
@@ -209,9 +209,9 @@ impl Layers {
         let kept = kept.iter().flat_map(|shelf| shelf.ids());
         let needed: BTreeSet<_> = kept.chain(writing).collect();
         let left = std::mem::take(&mut self.left);
-        let (still, gone): (Vec<_>, Vec<_>) = left.into_iter().partition(|id| needed.contains(id));
+        let (still, gone): (_, BTreeSet<_>) = left.into_iter().partition(|id| needed.contains(id));
         self.left = still;
-        fields.remove(&gone)
+        fields.remove(&gone.into_iter().collect::<Vec<_>>())
     }
 
     /// Whether the next layer goes over none.

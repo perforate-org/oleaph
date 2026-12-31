@@ -59,11 +59,12 @@ impl Scratch {
 #[cfg(test)]
 mod tests {
     use super::Scratch;
+    use crate::apart::is_soon;
 
     #[test]
     fn it_gives_back_what_was_added() {
         let dir = tempfile::tempdir().unwrap();
-        let mut scratch = Scratch::within(dir.path()).unwrap();
+        let scratch = Scratch::within(dir.path()).unwrap();
         assert_eq!(scratch.add(b"one").unwrap(), 0);
         assert_eq!(scratch.add(b"three").unwrap(), 3);
         assert_eq!(scratch.read(3, 5).unwrap(), b"three");
@@ -74,7 +75,7 @@ mod tests {
         if cfg!(not(windows)) {
             assert_eq!(names(), 0, "it has no name");
         }
-        drop(scratch.file.0.take());
-        assert_eq!(names(), 0, "it is gone");
+        drop(scratch);
+        assert!(is_soon(|| names() == 0), "it is gone");
     }
 }

@@ -216,9 +216,11 @@ fn a_member_asks_back_whoever_asks_of_its_epoch_and_said_nothing_yet() {
     let now = table.now();
     let _asks = table.members[0].beat(now).unwrap();
     let beat = table.members[3].beat(now).unwrap();
-    let nonce = beat.sends().iter().find_map(|(_, message)| match message {
-        Message::Asks(_, nonce) => Some(*nonce),
-        _ => None,
+    let nonce = beat.sends().iter().find_map(|(_, message)| {
+        let Message::Asks(_, nonce) = message else {
+            return None;
+        };
+        Some(*nonce)
     });
     let mut asked_back = |from: u64, epoch: u64| {
         let ask = Message::Asks(Epoch::new(epoch), nonce.unwrap());
