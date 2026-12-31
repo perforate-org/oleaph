@@ -6,7 +6,7 @@ use oleaph_shard::{ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{End, KeyValue, Limit, Order, Span, Version, Window};
 
 use super::super::Direct;
-use super::{Scripted, begun, misrouted, stretch};
+use super::{Scripted, begun, misrouted, most, stretch};
 use crate::remote::{Call, Reply};
 use crate::shards::Error;
 use crate::shards::pauses::TRIES;
@@ -27,7 +27,7 @@ fn a_range_on_a_cft_shard_is_one_call() {
     let entries = vec![(b"f:a".to_vec(), b"1".to_vec())];
     let shards = Scripted::new([Reply::Entries(entries.clone())]);
     assert_eq!(range(&shards), Ok(entries));
-    assert_eq!(*shards.calls.lock(), [Call::LatestRange(members().into())]);
+    assert_eq!(*shards.calls.lock(), [Call::LatestRange(most(members()))]);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn a_range_on_a_byzantine_shard_is_read_at_the_version_begun() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                window: members().into(),
+                window: most(members()),
             }
         ]
     );

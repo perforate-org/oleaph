@@ -26,6 +26,7 @@ mod holding;
 pub(crate) mod library;
 mod members;
 mod overlay;
+pub(crate) mod quota;
 pub(crate) mod scout;
 pub(crate) mod seek;
 mod session;
@@ -45,6 +46,7 @@ pub use self::members::{Act, Member, Members};
 use self::members::{Head, Presence};
 use self::members::{list, pick, scores};
 use self::overlay::Overlay;
+pub use self::quota::{Quota, Within};
 pub use self::session::Session;
 use crate::across::Deadline;
 use crate::command::txn::{ReadSet, WriteBatch};
@@ -69,6 +71,7 @@ const OP_EXPIRE_MEMBERS: u8 = 12;
 const OP_SCORE: u8 = 13;
 const OP_PICK: u8 = 14;
 const OP_LIST: u8 = 15;
+const OP_WHETHER: u8 = 16;
 
 const WATCH_NONE: u8 = 0;
 const WATCH_SOME: u8 = 1;
@@ -422,9 +425,33 @@ pub enum Op {
         /// What it does to it.
         edit: Edit,
     },
+    /// Does as another, and answers 1 or 0 in place of a value: whether it
+    /// found one. Made by [`Op::whether`].
+    Whether(Box<Self>),
 }
 
 impl Op {
+    /// The same, but it only tells whether it found a value
+    /// ([`Op::Whether`]).
+    #[must_use]
+    pub fn whether(self) -> Self {
+        if matches!(self, Self::Whether(_)) {
+            self
+        } else {
+            Self::Whether(Box::new(self))
+        }
+    }
+
+    /// What it does, whatever it answers.
+    #[must_use]
+    pub fn plain(&self) -> &Self {
+        if let Self::Whether(op) = self {
+            op.plain()
+        } else {
+            self
+        }
+    }
+
     /// The key it acts on.
     #[must_use]
     pub fn key(&self) -> &[u8] {
@@ -438,6 +465,7 @@ impl Op {
             | Self::Lifetime { key }
             | Self::Reap { key }
             | Self::Refuse { key } => key,
+            Self::Whether(op) => op.key(),
             Self::Member { member, .. } => member.key(),
             Self::Score { scored, .. } => scored.key(),
             Self::Clear { members }
@@ -460,6 +488,7 @@ impl Op {
             | Self::Lifetime { key }
             | Self::Reap { key }
             | Self::Refuse { key } => *key = area.key(key),
+            Self::Whether(op) => **op = op.under(area),
             Self::Member { member, .. } => *member = member.under(area),
             Self::Score { scored, .. } => *scored = scored.under(area),
             Self::Clear { members }
@@ -477,16 +506,17 @@ impl Op {
 
     /// Whether it changes nothing.
     #[must_use]
-    pub const fn only_reads(&self) -> bool {
+    pub fn only_reads(&self) -> bool {
         matches!(
-            self,
+            self.plain(),
             Self::Get { .. } | Self::Lifetime { .. } | Self::Refuse { .. }
         )
     }
 
     /// Whether it gives no key or member a value or a lifetime.
-    pub(crate) const fn only_removes(&self) -> bool {
+    pub(crate) fn only_removes(&self) -> bool {
         match self {
+            Self::Whether(op) => op.only_removes(),
             Self::Get { .. }
             | Self::Take { .. }
             | Self::Lifetime { .. }
@@ -514,7 +544,7 @@ impl Op {
 
     /// The members whose keys it may read or remove all of.
     pub(crate) fn clears(&self) -> impl Iterator<Item = &Members> {
-        let (one, other) = match self {
+        let (one, other) = match self.plain() {
             Self::Member { member, .. } => (Some(member.members()), None),
             Self::Score { scored, .. } => (Some(scored.members()), None),
             Self::Clear { members }
@@ -529,7 +559,8 @@ impl Op {
             | Self::Expire { .. }
             | Self::Lifetime { .. }
             | Self::Reap { .. }
-            | Self::Refuse { .. } => (None, None),
+            | Self::Refuse { .. }
+            | Self::Whether(_) => (None, None),
         };
         one.into_iter().chain(other)
     }
@@ -537,6 +568,8 @@ impl Op {
 
 /// Operations on one shard's keys, run in order as the shard applies the
 /// command: see the module docs.
+///
+/// It runs only if its answers fit its [`Quota`].
 ///
 /// ```
 /// use oleaph_storage::{Script, When};
@@ -548,6 +581,7 @@ impl Op {
 pub struct Script {
     ops: Vec<Op>,
     watch: Option<Watch>,
+    quota: Quota,
 }
 
 /// Keys a [`Script`] watched, and the version a read of them saw: the
@@ -594,7 +628,17 @@ impl Script {
         Self {
             ops: Vec::new(),
             watch: None,
+            quota: Quota::MOST,
         }
+    }
+
+    /// Runs only if its answers carry no more than `quota` of values: else
+    /// it writes nothing, and tells how much they would
+    /// ([`Failure::TooMuch`]).
+    #[must_use]
+    pub const fn within(mut self, quota: Quota) -> Self {
+        self.quota = quota;
+        self
     }
 
     /// Runs only if a read of `watch`'s keys at its version still stands,
@@ -641,6 +685,15 @@ impl Script {
     #[must_use]
     pub fn get(self, key: impl Into<Vec<u8>>) -> Self {
         self.then(Op::Get { key: key.into() })
+    }
+
+    /// About how many bytes it holds.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        let mut encoded = Vec::new();
+        // One too long to encode is too long for anything.
+        self.encode(&mut encoded)
+            .map_or(usize::MAX, |()| encoded.len())
     }
 
     /// Adds a write of `value` to `key`, lasting, when it holds what
@@ -713,7 +766,7 @@ impl Script {
     /// The same, on the keys of `area`.
     pub(crate) fn under(&self, area: &Prefix) -> Self {
         let ops = self.ops().iter().map(|op| op.under(area));
-        let placed = ops.fold(Self::new(), Self::then);
+        let placed = ops.fold(Self::new().within(self.quota), Self::then);
         match self.watch() {
             Some(watch) => {
                 let keys = watch.keys().iter().map(|key| area.key(key));
@@ -753,7 +806,7 @@ impl Script {
     ) -> Result<Ran, H::Error> {
         let mut session = Session::new(now, holding);
         Ok(session
-            .steps(&self.ops)?
+            .steps(&self.ops, self.quota)?
             .map(|answers| (session.into_batch(), answers)))
     }
 
@@ -768,15 +821,22 @@ impl Script {
     /// rest), keyed by the member's key; clear 10 with `head | prefix`,
     /// keyed by the head; refuse 11; expire members 12; score 13; pick 14
     /// with `seed u64 | count u64`, keyed by the head; list 15 with the
-    /// edit as [`Edit`] writes it, keyed by the head. Keys and values are length
+    /// edit as [`Edit`] writes it, keyed by the head; whether 16, before
+    /// another. Keys and values are length
     /// prefixed, and an end is `0` for
     /// never, `1 | deadline u64`, or `2 | millis u64` after the moment.
     /// Then the watch: `0` for none, or `1 | at u64 | count u32 | key*`.
+    /// Then the quota, a `u64`.
     pub(crate) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
         let count = u32::try_from(self.ops.len()).map_err(|_| Error::BatchTooLarge)?;
         out.extend_from_slice(&count.to_le_bytes());
         for op in &self.ops {
-            match op {
+            if matches!(op, Op::Whether(_)) {
+                out.push(OP_WHETHER);
+            }
+            match op.plain() {
+                // Never what one is plainly.
+                Op::Whether(_) => {}
                 Op::Get { key } => put_key(out, OP_GET, key)?,
                 Op::Put {
                     key,
@@ -856,6 +916,7 @@ impl Script {
                 }
             }
         }
+        out.extend_from_slice(&self.quota.bytes().to_le_bytes());
         Ok(())
     }
 
@@ -863,9 +924,14 @@ impl Script {
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut ops = Vec::new();
         for _ in 0..reader.read::<u32>()? {
-            let tag = reader.read::<u8>()?;
+            let first = reader.read::<u8>()?;
+            let tag = if first == OP_WHETHER {
+                reader.read()?
+            } else {
+                first
+            };
             let key = reader.bytes()?.to_vec();
-            ops.push(match tag {
+            let op = match tag {
                 OP_GET => Op::Get { key },
                 OP_PUT => {
                     let when = read_when(reader)?;
@@ -926,6 +992,11 @@ impl Script {
                     edit: Edit::decode(reader)?,
                 },
                 other => return Err(DecodeError::Tag(other)),
+            };
+            ops.push(if first == OP_WHETHER {
+                op.whether()
+            } else {
+                op
             });
         }
         let watch = match reader.read::<u8>()? {
@@ -940,7 +1011,8 @@ impl Script {
             }
             other => return Err(DecodeError::Tag(other)),
         };
-        Ok(Self { ops, watch })
+        let quota = Quota::of(reader.read()?);
+        Ok(Self { ops, watch, quota })
     }
 }
 
@@ -1114,6 +1186,7 @@ fn ran<H: Holding + ?Sized>(
     now: Deadline,
 ) -> Result<Result<Answer, Failure>, H::Error> {
     let answer = match op {
+        Op::Whether(op) => return Ok(ran(op, keys, now)?.map(Answer::whether)),
         Op::Member { member, act } => return member_ran(member, act, keys, now),
         Op::Score { scored, mark } => return scores::ran(scored, *mark, keys, now),
         Op::Pick {

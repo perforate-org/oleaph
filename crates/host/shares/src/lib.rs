@@ -170,6 +170,18 @@ pub struct Load<K: Ord + Copy> {
 }
 
 impl<K: Ord + Copy> Load<K> {
+    /// How many it holds.
+    #[must_use]
+    pub const fn held(&self) -> usize {
+        self.held
+    }
+
+    /// Nothing yet, for the same one, of the same store.
+    #[must_use]
+    pub fn another(&self) -> Self {
+        self.store.load(self.whom, self.portion)
+    }
+
     /// Holds `many` from now on, instead of what it held.
     ///
     /// # Errors
@@ -245,6 +257,19 @@ mod tests {
         assert_eq!(one.hold(450), Ok(()), "it keeps what it has");
         one.hold(200).unwrap();
         assert_eq!(most(&mut one), 300);
+    }
+
+    #[test]
+    fn another_load_is_of_the_same_one() {
+        let store = Store::of(900);
+        let mut one = store.load(1, Portion::Half);
+        one.hold(200).unwrap();
+        let mut another = one.another();
+        assert_eq!((one.held(), another.held()), (200, 0));
+        assert_eq!(most(&mut another), 100, "a third in all");
+        assert_eq!((one.held(), another.held()), (200, 100));
+        drop(one);
+        assert_eq!(most(&mut another), 300);
     }
 
     #[test]

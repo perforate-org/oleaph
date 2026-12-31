@@ -574,8 +574,8 @@ impl Copied {
                 assert!(!edges.any(|(ends, _)| at(*ends)), "its edges went first");
             }
             Deed::Linked(ends, value) => {
-                assert!(self.vertices.contains_key(&ends.from()));
-                assert!(self.vertices.contains_key(&ends.to()));
+                assert!(self.vertices.contains_key(&ends.from()), "where from");
+                assert!(self.vertices.contains_key(&ends.to()), "where to");
                 self.edges.push((ends, value));
             }
             Deed::Unlinked(ends, value) => {
@@ -596,23 +596,23 @@ impl Copied {
                 assert!(graph.node_labels(*vertex).is_err(), "{vertex} is gone");
                 continue;
             };
-            let held: BTreeSet<_> = graph.node_labels(*vertex).unwrap().into_iter().collect();
-            assert_eq!(labels, &held);
+            let labeled: BTreeSet<_> = graph.node_labels(*vertex).unwrap().into_iter().collect();
+            assert_eq!(labels, &labeled, "{vertex}");
             for property in 0..2 {
-                let held = graph.property(*vertex, AnyProperty::new(property));
-                assert_eq!(held, Ok(values.get(&property).copied()));
+                let value = graph.property(*vertex, AnyProperty::new(property));
+                assert_eq!(value, Ok(values.get(&property).copied()), "{vertex}");
             }
             for label in (0..3).map(EdgeLabel::new) {
                 let read = EdgesDirected::new(Neighbors::new(*vertex, label, Direction::Outgoing));
-                let held = EdgesDirected::found(graph.read(&read.read()).unwrap()).unwrap();
+                let found = EdgesDirected::found(graph.read(&read.read()).unwrap()).unwrap();
                 let here = self
                     .edges
                     .iter()
                     .filter(|(ends, _)| ends.from() == *vertex && ends.label() == label);
                 let mut here: Vec<_> = here.map(|(ends, value)| (ends.to(), *value)).collect();
-                edges += here.len();
+                edges = here.len().saturating_add(edges);
                 here.sort_unstable();
-                assert_eq!(sorted(Ok(held)), Ok(here));
+                assert_eq!(sorted(Ok(found)), Ok(here), "{vertex}");
             }
         }
         assert_eq!(edges, self.edges.len(), "each of a vertex there is");

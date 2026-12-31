@@ -6,11 +6,11 @@ use leaph_gql::Value;
 use oleaph_data::Record;
 use oleaph_graph::Row;
 
+use super::Catalog;
 use super::columns::Cell;
 use super::name::Name;
 use super::numbers::as_named;
 use super::table::Rows;
-use super::{Catalog, layout};
 
 /// Reads what a graph has by the names of a catalog.
 #[derive(Debug, Clone, Copy)]
@@ -54,7 +54,7 @@ impl<'c> Spelled<'c> {
     /// no name is for, is bytes.
     #[must_use]
     pub fn vertex(self, row: &Row, record: Record) -> Properties {
-        let layouts: layout::Layouts = self.0.layouts();
+        let layouts = self.0.layouts();
         let (mut cells, mut others) = (Vec::new(), Vec::new());
         for (column, value) in &row.values {
             let cell = Cell::new(*column, *value);
@@ -102,7 +102,7 @@ mod tests {
         let by = Spelled::by(&catalog);
         let label = catalog.edge_label(&name("KNOWS")).unwrap();
         let vertex = |bits| GlobalVertexId::from_bits(bits).unwrap();
-        let ends = |label| Ends::new(vertex(1), label, vertex(2));
+        let ends = |of| Ends::new(vertex(1), of, vertex(2));
         let value = EdgeValue::of(&7_u64).unwrap();
         assert_eq!(Bond::of(ends(label), None), Bond::Bare(ends(label)));
         let numbered = ends(Form::Numbered.label(label).unwrap());
@@ -127,7 +127,8 @@ mod tests {
         let record = Record::of([(age, bytes)]).unwrap();
         let row = |values| Row::new(GlobalVertexId::from_bits(1).unwrap(), Vec::new(), values);
         let known = (name("age"), Value::Int64(42));
-        assert_eq!(by.vertex(&row(Vec::new()), record.clone()), [known.clone()]);
+        let alone = by.vertex(&row(Vec::new()), record.clone());
+        assert_eq!(alone, std::slice::from_ref(&known));
         let own = PropertyValue::of(&[1_u8, 2]).unwrap();
         let kept = by.vertex(&row(vec![(AnyProperty::new(9), own)]), record);
         assert_eq!(kept, [known, (Name::numbered(9), Value::Bytes(vec![1, 2]))]);

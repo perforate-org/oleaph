@@ -231,7 +231,7 @@ pub trait Replicated: FastPath + Watched + Send + Sync {
     /// # Errors
     ///
     /// When what it kept cannot be read.
-    fn history(&self, _time: (Deadline, Deadline), _pledged: Deadline) -> Result<History> {
+    fn changed(&self, _time: (Deadline, Deadline), _pledged: Deadline) -> Result<History> {
         Ok(History::Unkept)
     }
 
@@ -343,8 +343,8 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
         T::pledge(self, moment)
     }
 
-    fn history(&self, time: (Deadline, Deadline), pledged: Deadline) -> Result<History> {
-        T::history(self, time, pledged)
+    fn changed(&self, time: (Deadline, Deadline), pledged: Deadline) -> Result<History> {
+        T::changed(self, time, pledged)
     }
 
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {

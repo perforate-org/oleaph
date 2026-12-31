@@ -120,9 +120,23 @@ pub(crate) const INSTALLED: &[u8] = b"app.";
 /// The key of what the bodies of those apps are made of, right after it.
 pub(crate) const MADE_OF: &[u8] = b"app.parts";
 
+/// The key of who may put versions of those apps without a writer's key.
+pub(crate) const PUBLISHERS: &[u8] = b"app.publishers";
+
+/// The key of how far the new versions of those apps are that some people get
+/// first.
+pub(crate) const ROLLOUTS: &[u8] = b"app.rollouts";
+
+/// What the keys that tell which versions those apps were given begin with.
+pub(crate) const HISTORY: &[u8] = b"app.history/";
+
 /// What the keys that say which messages those apps took begin with
 /// ([`Receipts`](crate::command::kept::Receipts)).
 pub(crate) const TAKEN: &[u8] = b"app.took/";
+
+/// What the keys that say which calls of daemons those apps ran begin with
+/// ([`Turns`](crate::command::kept::Turns)).
+pub(crate) const HEARD: &[u8] = b"app.heard/";
 
 /// What the keys of the timers that those apps set begin with
 /// ([`Timer`](crate::Timer)).
@@ -132,10 +146,21 @@ pub(crate) const TIMERS: &[u8] = b"app.timers/";
 /// ([`Inquiry`](crate::Inquiry)).
 pub(crate) const ASKED: &[u8] = b"app.asked/";
 
+/// What the keys of the mails that those apps sent daemons, and await answers
+/// to, begin with ([`Posting`](crate::Posting)).
+pub(crate) const MAILS: &[u8] = b"app.mails/";
+
+/// What the keys that say which mail to a daemon was the last begin with,
+/// before the daemon's name.
+pub(crate) const MAILED: &[u8] = b"app.mailed/";
+
 /// Whether the shard alone writes `key`, one of an area, of its apps as a whole.
 pub(crate) fn is_of_all_apps(key: &[u8]) -> bool {
     let starts = |with: &[u8]| key.starts_with(with);
-    [INSTALLED, MADE_OF].contains(&key) || [TAKEN, TIMERS, ASKED].into_iter().any(starts)
+    [INSTALLED, MADE_OF, PUBLISHERS, ROLLOUTS].contains(&key)
+        || [HISTORY, TAKEN, HEARD, TIMERS, ASKED, MAILS, MAILED]
+            .into_iter()
+            .any(starts)
 }
 
 /// What ends the key that says that an app's setup ran, in place of the `/`
@@ -559,7 +584,7 @@ pub fn edge_record(from: GlobalVertexId, number: u64) -> Vec<u8> {
 }
 
 /// `vertex`, as the keys beside a graph name it.
-fn node(vertex: GlobalVertexId) -> NodeId {
+const fn node(vertex: GlobalVertexId) -> NodeId {
     let [_, _, _, _, node @ ..] = vertex.to_bits().to_be_bytes();
     NodeId::new(vertex.vgp().get(), u32::from_be_bytes(node))
 }
@@ -866,7 +891,13 @@ mod tests {
 
     #[test]
     fn what_apps_alone_may_write_is_near_them() {
-        for key in ["app.", "app.parts", "app/shop", "app/shop/x"] {
+        for key in [
+            "app.",
+            "app.parts",
+            "app.rollouts",
+            "app/shop",
+            "app/shop/x",
+        ] {
             assert!(is_near_apps(key.as_bytes()), "{key}");
         }
         for key in ["", "app", "apple", "x/app/shop/x"] {

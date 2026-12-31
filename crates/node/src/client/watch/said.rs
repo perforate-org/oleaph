@@ -41,9 +41,16 @@ pub(crate) struct Gathered {
     /// How many calls each node that kept not all of them passed over.
     dropped: BTreeMap<NodeId, u64>,
     silence: Silence,
+    /// Why there may be more that nobody was asked for.
+    lack: Option<String>,
 }
 
 impl Gathered {
+    /// Notes `why` there may be more that nobody was asked for, if there may.
+    pub(super) fn lack(&mut self, why: Option<String>) {
+        self.lack = why;
+    }
+
     /// Takes in what `node` told, or why it told nothing.
     pub(super) fn take(&mut self, node: NodeId, told: Result<Logged, Untold>) {
         match told {
@@ -159,7 +166,8 @@ impl Gathered {
         let dropped = self.dropped.iter().map(|(node, count)| {
             format!("{node} kept no logs of {count} calls: more was logged than it keeps up with")
         });
-        dropped.chain(self.silence.lines()).collect()
+        let lines = dropped.chain(self.silence.lines());
+        lines.chain(self.lack.clone()).collect()
     }
 }
 
@@ -243,6 +251,14 @@ mod tests {
             gathered.keep(NodeId::new(node), &shop(), entries.to_vec());
         }
         gathered
+    }
+
+    #[test]
+    fn where_nobody_was_asked_is_told_of() {
+        let mut gathered = gathered(&[&[call(0, "a")]]);
+        assert_eq!(gathered.missing(), Vec::<String>::new());
+        gathered.lack(Some("where shop was before is not known".to_owned()));
+        assert_eq!(gathered.missing(), ["where shop was before is not known"]);
     }
 
     #[test]

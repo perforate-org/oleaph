@@ -9,8 +9,8 @@ use oleaph_shard::{Reading, Source};
 use oleaph_storage::group::holds_partition;
 use oleaph_storage::{
     Abort, Access, Command, Cut, Deadline, Export, Graphing as _, Interpreted, Kept, Keys,
-    KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span,
-    Spans, Stamp, Unreadable, Version, Window,
+    KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Quota, Script, Searched, Sought,
+    Span, Spans, Stamp, Unreadable, Version, Window,
 };
 use oleaph_turns::Whose;
 
@@ -56,7 +56,8 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Get { at, key } => get(replica, at, &key).await,
         // Here the leader looks once; a node that serves clients keeps
         // the caller waiting, and looks again as the shard is written.
-        Call::Latest(keys) | Call::Await { keys, .. } => latest(replica, &keys).await,
+        Call::Latest(keys, quota) => latest(replica, &keys, quota).await,
+        Call::Await { keys, .. } => latest(replica, &keys, Quota::MOST).await,
         Call::LatestRange(window) => latest_range(replica, &window).await,
         Call::LatestRanking(ranking) => latest_ranking(replica, &ranking).await,
         Call::LatestSlice(span, slicing) => latest_slice(replica, &span, &slicing).await,
@@ -137,7 +138,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
@@ -374,7 +375,7 @@ pub(super) fn unwritten_call<M: Medium>(
                             && (sketch.touched().is_read_only()
                                 || matches!(reply, Interpreted::Failed(_))) =>
                     {
-                        kv.answered(call, &reply, moment.max(kv.now()));
+                        kv.answered((call, &kept), &reply, moment.max(kv.now()));
                         logs(state, call, logged);
                         Some(Outcome::Called {
                             at: Stamp::new(kv.version(), kv.now()),
@@ -392,22 +393,27 @@ pub(super) fn unwritten_call<M: Medium>(
 
 /// The answer to [`Call::Latest`] of `keys`: the newest version the
 /// replica applied, and what each key holds at it.
-async fn latest(replica: &impl Replicated, keys: &[Vec<u8>]) -> Reply {
+async fn latest(replica: &impl Replicated, keys: &[Vec<u8>], quota: Quota) -> Reply {
     let holds = |held: &Spans| keys.iter().all(|key| held.contains(key));
     glanced(
         replica,
         (holds, Sought::Keys(keys)),
-        |(at, values)| Reply::Values(at, values),
+        |(at, values)| match values {
+            Ok(values) => Reply::Values(at, values),
+            Err(failure) => Reply::Refused(Abort::Failed(failure)),
+        },
         |state| {
             let kv = state.kv();
             // The leader's clock: nothing applied since the newest
             // version, so the read may judge deadlines by it.
             let latest = kv.latest_by(replica.moment());
-            let values = keys
-                .iter()
-                .map(|key| Ok(latest.get(key)?.as_deref().map(<[u8]>::to_vec)))
-                .collect::<Result<_, _>>()?;
-            Ok(Ok::<_, Unreadable>((kv.version(), values)))
+            let mut values = quota.gather();
+            for key in keys {
+                let value = latest.get(key)?;
+                let value = value.as_deref();
+                values.add(value.map_or(0, <[u8]>::len), || value.map(<[u8]>::to_vec));
+            }
+            Ok(Ok::<_, Unreadable>((kv.version(), values.all())))
         },
     )
     .await

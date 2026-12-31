@@ -50,8 +50,8 @@ fn held(wal: &Wal, lsns: impl IntoIterator<Item = u64>) -> Vec<Option<Vec<u8>>> 
 }
 
 /// The records of `wal` from `lsn` on, read in a row.
-fn from(wal: &Wal, lsn: u64) -> Vec<(u64, Vec<u8>)> {
-    let records = wal.view().records(Lsn::new(lsn));
+fn from(wal: &Wal, first: u64) -> Vec<(u64, Vec<u8>)> {
+    let records = wal.view().records(Lsn::new(first));
     let records = records.map(Result::unwrap);
     records.map(|(lsn, payload)| (lsn.get(), payload)).collect()
 }
@@ -91,7 +91,7 @@ fn each_reads_back(integrity: &Integrity) {
         matches!(gone, Some(Err(Error::Io(_)))),
         "gone with the log's"
     );
-    assert_eq!(from(&again, 0).len(), usize::try_from(202 - first).unwrap());
+    assert_eq!(from(&again, 0).len(), (first..=201).count(), "all it keeps");
     assert_eq!(
         held(&again, [first, 150]),
         [first, 150].map(|lsn| Some(payload(lsn))),

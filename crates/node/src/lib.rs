@@ -110,7 +110,7 @@ pub enum NodeError {
     Trail(#[from] oleaph_trail::Error),
     /// A space keeps not what it changes.
     #[error("{0} does not keep what it changes: `changes {0} kept` in the console has it do so")]
-    Unrecorded(oleaph_meta::SpaceName),
+    Unfollowable(oleaph_meta::SpaceName),
     /// What a space changed by a moment is kept no more.
     #[error("what changed by {0} is kept no more: start without --from, with a new copy")]
     Forgotten(args::archival::moment::Moment),

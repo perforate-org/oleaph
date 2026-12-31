@@ -418,20 +418,15 @@ pub struct Witnesses {
 }
 
 impl Witnesses {
-    /// The write `id`, to go to `replicas`, with none given up on.
+    /// The write `id`, to go to `replicas`, once its gateway had `given_up` on
+    /// others.
     #[must_use]
-    pub fn new(id: FastId, replicas: BTreeSet<NodeId>) -> Self {
+    pub const fn new(id: FastId, replicas: BTreeSet<NodeId>, given_up: GivenUp) -> Self {
         Self {
             id,
-            given_up: GivenUp::default(),
+            given_up,
             replicas,
         }
-    }
-
-    /// The write, sent once its gateway had `given_up` on others.
-    #[must_use]
-    pub fn giving_up(self, given_up: GivenUp) -> Self {
-        Self { given_up, ..self }
     }
 
     /// Its id.
@@ -597,11 +592,11 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::{FastId, NodeId};
+    use oleaph_consensus::{FastId, GivenUp, NodeId};
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Deadline, Settling, Stale, TxnId, Version};
+    use oleaph_storage::{Abort, Deadline, Quota, Settling, Stale, TxnId, Version};
     use parking_lot::Mutex;
 
     use super::untold::Untold;
@@ -635,7 +630,11 @@ mod tests {
     }
 
     fn witnesses() -> Witnesses {
-        Witnesses::new(FastId::new(9, 1), BTreeSet::from([NodeId::new(2)]))
+        Witnesses::new(
+            FastId::new(9, 1),
+            BTreeSet::from([NodeId::new(2)]),
+            GivenUp::default(),
+        )
     }
 
     impl Shards for Noted {
@@ -728,7 +727,7 @@ mod tests {
     fn shared_shards_are_the_shards_they_share() {
         let noted = Arc::new(Noted(Mutex::default(), Untold::new(Err)));
         let (space, shard) = (SpaceId::DEFAULT, ShardId::FIRST);
-        let call = || Call::Latest(Vec::new());
+        let call = || Call::Latest(Vec::new(), Quota::MOST);
         assert_eq!(noted.locate(space, b"k"), Some(ShardId::new(3)));
         let located = noted.located(space, b"k").map(|held| held.id());
         assert_eq!(located, Some(ShardId::new(3)));

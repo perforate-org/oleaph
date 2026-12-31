@@ -37,14 +37,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
 use oleaph_bft::{Awaited, Credits, Deposit, Entries, Errand, Grounds, Residence, Tenancy, Tenant};
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_meta::SpaceName;
 use oleaph_meta::global::Standing;
 use oleaph_meta::tenants::founding::Purpose;
 use oleaph_meta::tenants::{Ask, Listed, Naming, Phase, Sought, Tenants, standings};
 use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
-use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Span, Version, Window};
+use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Quota, Span, Version, Window};
 
 use self::furnishing::furnish;
 use crate::remote::{Call, Parting, Reply, Told as LiveTold};
@@ -278,7 +278,7 @@ impl Home {
             let begun = |at, _none| Reply::Begun { shard: own, at };
             return self.newest(&[], ask, begun).await;
         }
-        if let Call::Latest(keys) = call {
+        if let Call::Latest(keys, _) = call {
             return self.newest(&keys, ask, Reply::Values).await;
         }
         let Some(asked) = self.ask(call) else {
@@ -309,7 +309,7 @@ impl Home {
         let once: BTreeSet<&Vec<u8>> = keys.iter().collect();
         let owned = once.iter().map(|key| self.tenant.key(key));
         let asked = owned.chain([self.tenant.record()]).collect();
-        let reply = ask(Call::Latest(asked)).await?;
+        let reply = ask(Call::Latest(asked, Quota::MOST)).await?;
         let Reply::Values(at, mut values) = reply else {
             // The shard shows a guest of its members nothing of a space
             // it does not hold, no more than of one that is not the guest's.
@@ -391,16 +391,18 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         Call::Propose(command) => Call::Propose(command.under(prefix)?),
         Call::Query(query) => Call::Query(Box::new(query.within(prefix)?)),
         Call::Live(live) => Call::Live(Box::new(live.under(prefix)?)),
-        Call::Face(_) | Call::Editions(_) | Call::Parting(Parting::Lacking { .. }) => {
-            Call::Within(prefix.clone(), Box::new(call))
-        }
+        Call::Face(_)
+        | Call::Editions(_)
+        | Call::Parting(Parting::Lacking { .. })
+        | Call::Rollout(_)
+        | Call::Publish(_) => Call::Within(prefix.clone(), Box::new(call)),
         // Of a body, whoever's it is.
         Call::Parting(Parting::Held(_)) | Call::Readiness(_) => call,
         // The first reads the newest of a crash fault tolerant shard, and
         // `Home::call` places the others.
         Call::LatestRange(_)
         | Call::Begin
-        | Call::Latest(_)
+        | Call::Latest(..)
         | Call::Scan { .. }
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -419,7 +421,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Deliver(..)
         | Call::Grounded(..)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Search(_)
@@ -427,8 +429,6 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Route(_)
         | Call::Procedures
         | Call::Within(..)
-        | Call::Rollout(_)
-        | Call::Publish(_)
         | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Digests(_)
@@ -464,7 +464,9 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Parted(_)
         | Reply::Face(..)
         | Reply::Editions(..)
+        | Reply::Rollout(_)
         | Reply::Readiness(_)
+        | Reply::Noted(_)
         | Reply::Status(_)) => same,
         Reply::Begun { .. }
         | Reply::Values(..)
@@ -484,10 +486,8 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Found(..)
         | Reply::Worded(_)
         | Reply::Judged(_)
-        | Reply::Noted(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
-        | Reply::Rollout(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)
@@ -610,6 +610,9 @@ pub trait Lodges: Shards {
 
     /// Whether it believes a committee of `shard`.
     fn believes(&self, shard: ShardId) -> bool;
+
+    /// The nodes that keep `shard`, by a committee that it believes.
+    fn kept_by(&self, shard: ShardId) -> Option<BTreeMap<NodeId, Peer>>;
 
     /// Believes from now on that `shard` stands as `standing` says, unless it
     /// followed it further already.
@@ -782,10 +785,10 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         if let Some(Told::Sure(reply)) = told {
             return Some(reply);
         }
-        let directory = self.client.directory()?;
-        let at = self.client.begun(directory, None).await.ok()?;
-        let listed = self.listed((directory, &at), home.tenant).await.ok()?;
-        let Some(listed) = listed.filter(|listed| !matches!(listed.phase(), Phase::Erasing(_)))
+        let Some(listed) = self
+            .looked_for(home)
+            .await?
+            .filter(|listed| !matches!(listed.phase(), Phase::Erasing(_)))
         else {
             return Some(Reply::Failed("the space was erased".to_owned()));
         };
@@ -817,6 +820,26 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             }
             _ => Reply::Misrouted(own),
         })
+    }
+
+    /// What the directory says now of the space that `home` holds; `None` when
+    /// that cannot be told.
+    async fn looked_for(&self, home: Home) -> Option<Option<Listed>> {
+        let directory = self.client.directory()?;
+        let at = self.client.begun(directory, None).await.ok()?;
+        self.listed((directory, &at), home.tenant).await.ok()
+    }
+
+    /// Routes the space that `home` holds anew if the directory says that it is
+    /// on another shard: nothing changes when that cannot be told.
+    pub(super) async fn follow(&self, home: Home) {
+        let Some(Some(listed)) = self.looked_for(home).await else {
+            return;
+        };
+        let there = Home::new(home.tenant, listed.shard());
+        if there != home {
+            let _routed = self.client.house(listed.name(), there);
+        }
     }
 
     /// Routes the space named `name` from now on to the shard it shares,
@@ -1162,6 +1185,33 @@ impl<'client, C: Lodges> Lodging<'client, C> {
             }
         }
         Err(Unopened::Pending)
+    }
+
+    /// The shards that the space named `name`, which shares one, left within a
+    /// week before `second`, and who keeps each, of those that the directory
+    /// still tells where they stand. None, unless whoever asks may read the
+    /// space.
+    ///
+    /// # Errors
+    ///
+    /// [`Unopened`].
+    pub async fn left(
+        &self,
+        name: &SpaceName,
+        second: u64,
+    ) -> Result<BTreeMap<ShardId, BTreeMap<NodeId, Peer>>, Unopened> {
+        let directory = self.client.directory().ok_or(Unopened::Unanchored)?;
+        let (tenant, listed) = self.placed(name).await?;
+        let record = self.resides(listed.shard(), tenant, None).await?;
+        let tenancy = record.as_ref().and_then(Residence::whose);
+        let trace = tenancy.map(|tenancy| tenancy.trace().lately(second));
+        let at = self.client.begun(directory, None).await?;
+        let mut left = BTreeMap::new();
+        for shard in trace.into_iter().flatten() {
+            self.led_to((directory, &at), shard).await?;
+            left.extend(self.client.kept_by(shard).map(|peers| (shard, peers)));
+        }
+        Ok(left)
     }
 
     /// The number of the space named `name`, and what the directory says

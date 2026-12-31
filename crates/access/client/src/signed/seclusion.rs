@@ -8,7 +8,7 @@
 
 use oleaph_storage::{Installed, Span};
 
-use crate::remote::Call;
+use crate::remote::{Call, Publishing, Sought};
 
 /// What a call tells of what a shard holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl Tells {
         match call {
             Call::Certified(asked) => Self::of(asked),
             Call::Get { key, .. } => Self::Of(vec![Span::only(key)]),
-            Call::Latest(keys) => Self::Of(keys.iter().map(|key| Span::only(key)).collect()),
+            Call::Latest(keys, _) => Self::Of(keys.iter().map(|key| Span::only(key)).collect()),
             Call::Scan { window, .. } => Self::Of(vec![window.span().clone()]),
             Call::Listed(windows, _) => {
                 Self::Of(windows.iter().map(|window| window.span().clone()).collect())
@@ -36,6 +36,21 @@ impl Tells {
             // body whose digest the caller knows.
             Call::Within(area, asked) if matches!(**asked, Call::Editions(_)) => {
                 Self::Of(vec![Span::only(&Installed::key(area))])
+            }
+            // Who publishes them is, too. Those who know the number of one are told
+            // how it stands: its jobs ask, and so does a node for them. What they
+            // bring, the shard checks as it does what is signed.
+            Call::Within(area, asked)
+                if matches!(
+                    **asked,
+                    Call::Publish(Publishing::Publishers(None) | Publishing::History(_))
+                ) =>
+            {
+                Self::Of(vec![Span::only(&Installed::publishers(area))])
+            }
+            // So is how far a new version of one is.
+            Call::Within(area, asked) if matches!(**asked, Call::Rollout(_)) => {
+                Self::Of(vec![Span::only(&Installed::rollouts(area))])
             }
             Call::Query(query) if query.place().is_none() => Self::Any,
             // A guest hears of its own watches alone, of what it was told.
@@ -51,12 +66,16 @@ impl Tells {
             | Call::Watch { .. }
             | Call::Successions(_)
             | Call::Reshaped => Self::Of(Vec::new()),
+            // A daemon asks for what the apps of a space sent it.
+            Call::Mails(sought @ Sought::Area(..)) => sought
+                .window()
+                .map_or(Self::Any, |window| Self::Of(vec![window.span().clone()])),
             // A client of a space that shares its shard asks none of
             // these. Some read more keys than they name, and some have the
             // member work or sign for whoever asks.
             Call::Txn(..)
             | Call::Deliver(..)
-            | Call::Mails(..)
+            | Call::Mails(_)
             | Call::Grounded(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
@@ -105,9 +124,12 @@ impl Tells {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Access, Deadline, End, Limit, Order, Prefix, Span, Version, Window};
+    use oleaph_jobs::PublisherId;
+    use oleaph_storage::{
+        Access, Deadline, End, Installed, Limit, Order, Prefix, Quota, Span, Version, Window,
+    };
 
-    use super::{Call, Tells};
+    use super::{Call, Publishing, Tells};
     use crate::remote::Query;
 
     const AT: Version = Version::ZERO;
@@ -120,7 +142,7 @@ mod tests {
             key: b"a".to_vec(),
         };
         assert_eq!(Tells::of(&get), of(&[b"a"]));
-        let latest = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
+        let latest = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()], Quota::MOST);
         assert_eq!(Tells::of(&latest), of(&[b"a", b"b"]));
         assert_eq!(
             Tells::of(&Call::Certified(Box::new(latest))),
@@ -146,6 +168,29 @@ mod tests {
         assert_eq!(Tells::of(&Call::Query(Box::new(own))), Tells::Any);
         let housed = Call::Query(Box::new(housed));
         assert_eq!(Tells::of(&housed), Tells::Of(Vec::new()));
+    }
+
+    #[test]
+    fn a_guest_learns_of_the_publishers_it_knows_the_numbers_of() {
+        let area = Prefix::new(b"a");
+        let tells = |asked| {
+            let within = Call::Within(area.clone(), Box::new(Call::Publish(asked)));
+            Tells::of(&within)
+        };
+        let app = || "till".parse().unwrap();
+        let kept = Tells::Of(vec![Span::only(&Installed::publishers(&area))]);
+        for asked in [Publishing::Publishers(None), Publishing::History(app())] {
+            assert_eq!(tells(asked.clone()), kept, "{asked:?}");
+            assert_eq!(Tells::of(&Call::Publish(asked)), Tells::Any);
+        }
+        let rollout = Call::Within(area.clone(), Box::new(Call::Rollout(app())));
+        let steered = Tells::Of(vec![Span::only(&Installed::rollouts(&area))]);
+        assert_eq!(Tells::of(&rollout), steered, "how far one is");
+        let known = Publishing::Publishers(Some(PublisherId::new([1; 16])));
+        let brought = Publishing::Delivery(b"a step".to_vec());
+        for asked in [known, Publishing::Turn(app()), brought] {
+            assert_eq!(tells(asked.clone()), Tells::Of(Vec::new()), "{asked:?}");
+        }
     }
 
     #[test]

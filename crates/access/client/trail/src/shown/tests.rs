@@ -94,12 +94,12 @@ fn a_graph_is_told_by_its_names_in_an_order_to_do_it_in() {
         json!({"op": "delete", "node": {"id": 3}}),
     ];
     assert_eq!(shown(&acts), wanted);
-    let acts = [
+    let gone = [
         Act::Graph(Deed::Unlinked(numbered, seven)),
         put(beside(1, 7), aged(3)),
         Act::Removed(beside(1, 7)),
     ];
-    assert_eq!(shown(&acts), [edge("delete", None)]);
+    assert_eq!(shown(&gone), [edge("delete", None)]);
 }
 
 #[test]

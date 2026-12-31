@@ -45,7 +45,7 @@ impl History {
             let (shard, found) = look()?;
             let found = match found {
                 None => return Ok(Self::Unkept),
-                Some(Err(Forgotten(since))) => return Ok(Self::Forgotten(since)),
+                Some(Err(forgotten)) => return Ok(Self::Forgotten(forgotten.since())),
                 Some(Ok(found)) => found,
             };
             match found.read(MOST) {

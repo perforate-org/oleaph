@@ -99,11 +99,18 @@ impl State {
             let version = Version::new(u64::try_from(shard.entries.len()).unwrap());
             let entry = Entry::new(version, at(moment), vec![act.clone()]);
             shard.entries.push(entry);
-            shard.entries.sort_by_key(|entry| entry.moment);
+            shard.entries.sort_by_key(|held| held.moment);
         }
         if !on.is_empty() {
             let _new = self.done.insert(moment, on.len());
         }
+    }
+
+    /// What was done up to `moment`, and when what is prepared will be.
+    fn up_to(&self, moment: u64) -> (Vec<(u64, usize)>, Option<u64>) {
+        let done = self.done.range(..=moment).map(|(at, on)| (*at, *on));
+        let open = self.open.as_ref().map(|(_, due)| *due);
+        (done.collect(), open)
     }
 
     fn step(&mut self, step: &Step) {
@@ -123,9 +130,8 @@ impl State {
             Step::Decide => {
                 if let Some((on, moment)) = self.open.take() {
                     self.commit(&on, moment);
-                    for shard in self.shards.values_mut() {
-                        shard.prepared = None;
-                    }
+                    let shards = self.shards.values_mut();
+                    let _prepared: Vec<_> = shards.map(|shard| shard.prepared.take()).collect();
                 }
             }
             Step::Split(picked) => {
@@ -192,9 +198,9 @@ impl Shards for Space {
     }
 
     async fn refresh(&self) -> Vec<Shard> {
-        let state = self.0.lock();
-        let map = state.map.iter();
-        map.map(|(id, epoch)| named(*id, *epoch)).collect()
+        let map = self.0.lock().map.clone();
+        let shards = map.into_iter().map(|(id, epoch)| named(id, epoch));
+        shards.collect()
     }
 
     async fn call(&self, shard: ShardId, call: Call) -> Option<Reply> {
@@ -253,18 +259,17 @@ proptest! {
         let rest = std::iter::repeat_n(Step::Follow, 200);
         for step in steps.into_iter().chain(last).chain(rest) {
             space.0.lock().step(&step);
-            if let Step::Follow = step {
+            if matches!(step, Step::Follow) {
                 let now = space.now();
                 match follower.next(now).now_or_never().unwrap() {
                     Ok(moments) => told.extend(moments),
                     Err(error) => prop_assert!(matches!(error, Error::Unanswered(_))),
                 }
                 // Nothing up to there is missing already.
-                let state = space.0.lock();
                 let told_up_to = follower.told().nanos();
-                let done = state.done.range(..=told_up_to).map(|(at, on)| (*at, *on));
-                prop_assert_eq!(count(&told), done.collect::<Vec<_>>());
-                prop_assert!(state.open.as_ref().is_none_or(|(_, moment)| *moment > told_up_to));
+                let (done, open) = space.0.lock().up_to(told_up_to);
+                prop_assert_eq!(count(&told), done);
+                prop_assert!(open.is_none_or(|moment| moment > told_up_to));
             }
         }
         prop_assert_eq!(follower.told(), space.now());

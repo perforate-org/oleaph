@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::vec;
 
-use crate::At;
+use crate::At as _;
 use crate::bytes::len_u64;
 use crate::error::Result;
 use crate::frame::HEADER_LEN;
@@ -83,6 +83,17 @@ impl Reading {
         })
     }
 
+    /// The next record that is neither before `from` nor at `ends` or after.
+    fn next(&mut self, from: Lsn, ends: Lsn) -> Result<Option<(Lsn, Vec<u8>)>> {
+        while self.next.0 < ends {
+            let lsn = self.next.0;
+            if let Some(payload) = self.read(from)? {
+                return Ok(Some((lsn, payload)));
+            }
+        }
+        Ok(None)
+    }
+
     /// The next record's payload, or `None` when it is before `from`.
     fn read(&mut self, from: Lsn) -> Result<Option<Vec<u8>>> {
         let (lsn, at) = self.next;
@@ -123,19 +134,25 @@ impl Window {
     fn look(&mut self, at: u64, count: usize) -> Result<&[u8]> {
         if self.held.len() < self.passed.saturating_add(count) {
             self.held.resize(count.max(AT_ONCE), 0);
-            let mut read = 0;
-            while let Some(rest) = self.held.get_mut(read..).filter(|rest| !rest.is_empty()) {
-                let more = self.file.read_at(rest, at.saturating_add(len_u64(read)))?;
-                if more == 0 {
-                    break;
-                }
-                read = read.saturating_add(more);
-            }
+            let read = self.fill(at)?;
             self.held.truncate(read);
             self.passed = 0;
         }
         let ahead = self.held.get(self.passed..).unwrap_or_default();
         Ok(ahead.get(..count).unwrap_or(ahead))
+    }
+
+    /// Reads what the file holds from `at` on into all it holds: how much that
+    /// was.
+    fn fill(&mut self, at: u64) -> Result<usize> {
+        let mut read = 0;
+        while let Some(rest) = self.held.get_mut(read..).filter(|rest| !rest.is_empty()) {
+            match self.file.read_at(rest, at.saturating_add(len_u64(read)))? {
+                0 => break,
+                more => read = read.saturating_add(more),
+            }
+        }
+        Ok(read)
     }
 
     const fn pass(&mut self, count: usize) {
@@ -148,13 +165,10 @@ impl Records {
         loop {
             let ends = self.segments.as_slice().first();
             let ends = ends.map_or(self.end, Segment::first);
-            if let Some(reading) = &mut self.reading {
-                while reading.next.0 < ends {
-                    let lsn = reading.next.0;
-                    if let Some(payload) = reading.read(self.from)? {
-                        return Ok(Some((lsn, payload)));
-                    }
-                }
+            if let Some(reading) = &mut self.reading
+                && let Some(record) = reading.next(self.from, ends)?
+            {
+                return Ok(Some(record));
             }
             let Some(segment) = self.segments.next() else {
                 return Ok(None);

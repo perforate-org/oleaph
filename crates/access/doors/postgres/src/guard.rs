@@ -6,9 +6,8 @@ use oleaph_crypto::{Principal, Trust};
 use oleaph_storage::Deadline;
 use oleaph_tls::Tls;
 
-use crate::frame::Malformed;
 use crate::guests::{Guests, PUBLIC, Rights, User};
-use crate::line::Line;
+use crate::line::{Broken, Line};
 use crate::pass::Pass;
 use crate::privacy::Privacy;
 use crate::refusal::{Refusal, State};
@@ -114,11 +113,11 @@ impl Guard {
 
 /// Who gave `password`, to connect as `startup` says when it is `now`.
 fn holder(
-    password: Result<String, Malformed>,
+    password: Result<String, Broken>,
     startup: &Startup,
     now: Deadline,
 ) -> Result<Principal, TurnedAway> {
-    let password = password.map_err(|Malformed| {
+    let password = password.map_err(|_broken| {
         let said = "a password is expected here, and none that long";
         TurnedAway {
             refusal: Refusal::new(State::Protocol, said),

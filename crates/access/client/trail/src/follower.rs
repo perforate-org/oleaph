@@ -244,13 +244,12 @@ impl<S: Shards + Sync> Follower<S> {
         let until = until.unwrap_or(self.told);
         let mut moments: BTreeMap<Deadline, Vec<Act>> = BTreeMap::new();
         for part in self.parts.values_mut() {
-            let ahead = take(&mut part.ahead);
-            for entry in ahead {
-                if entry.moment <= until {
-                    moments.entry(entry.moment).or_default().extend(entry.acts);
-                } else {
-                    part.ahead.push_back(entry);
-                }
+            let (due, ahead) = take(&mut part.ahead)
+                .into_iter()
+                .partition(|entry| entry.moment <= until);
+            part.ahead = ahead;
+            for entry in due {
+                moments.entry(entry.moment).or_default().extend(entry.acts);
             }
         }
         self.told = until;

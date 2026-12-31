@@ -18,7 +18,7 @@ use crate::done::Done;
 use crate::{Error, Feed, Forgotten, Look};
 
 /// How long what a shard changed is kept, while there is room.
-const DAY: Duration = Duration::from_hours(24);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Keeps what each version changes, or does not.
 #[derive(Debug)]
@@ -144,7 +144,7 @@ impl Recorder {
         state: &ShardStateOn<M>,
         age: Age,
     ) -> Result<Option<&mut Feed>, Error> {
-        if let Kept::Unopened = self.kept {
+        if matches!(self.kept, Kept::Unopened) {
             self.kept = if state.kv().recording() == Recording::Changes {
                 Kept::Changes(Box::new(self.open(state, age)?))
             } else {

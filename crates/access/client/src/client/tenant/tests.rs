@@ -28,6 +28,7 @@ use oleaph_storage::{
 use parking_lot::Mutex;
 
 mod apps;
+mod mails;
 
 use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Sight, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
@@ -172,12 +173,18 @@ impl Town {
         status(ledger.status(IngressId::new(*ingress), Moment::new(*expiry)))
     }
 
+    /// The proof that `ledger` shows of what answers `call`.
+    fn proves(ledger: &Ledger, call: &Call) -> Reply {
+        claim(call).map_or(Reply::Uncertified, |claim| {
+            Reply::Certified(encoded(&certified(ledger, &claim, ATTESTED)))
+        })
+    }
+
     /// What `ledger` answers `call`.
     fn answer(ledger: &Ledger, call: &Call) -> Reply {
         match call {
-            Call::Certified(call) => claim(call).map_or(Reply::Uncertified, |claim| {
-                Reply::Certified(encoded(&certified(ledger, &claim, ATTESTED)))
-            }),
+            Call::Certified(call) => Self::proves(ledger, call),
+            mails @ Call::Mails(_) => Self::proves(ledger, mails),
             Call::Listed(windows, _) => {
                 // Another shard acts on them: it takes a quorum's word.
                 let proof = |window: &Window| {
@@ -202,7 +209,7 @@ impl Town {
             | Call::Readiness(_)) => apps::told(ledger, apps.clone()),
             other @ (Call::Begin
             | Call::Get { .. }
-            | Call::Latest(_)
+            | Call::Latest(..)
             | Call::LatestRange(_)
             | Call::LatestRanking(_)
             | Call::LatestIndexing(_)
@@ -219,7 +226,6 @@ impl Town {
             | Call::Submit(_)
             | Call::Txn(..)
             | Call::Deliver(..)
-            | Call::Mails(..)
             | Call::Grounded(..)
             | Call::Successions(_)
             | Call::Reshaped

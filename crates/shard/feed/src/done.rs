@@ -112,7 +112,7 @@ fn with<M: Keys>(
     let recorded: BTreeSet<GlobalVertexId> = recorded.collect();
     let changed = deeds.iter().filter_map(|deed| match deed {
         Deed::Changed(row) => Some(row.vertex),
-        _ => None,
+        Deed::Gone(_) | Deed::Linked(..) | Deed::Unlinked(..) | _ => None,
     });
     let changed: BTreeSet<GlobalVertexId> = changed.collect();
     for vertex in changed.difference(&recorded) {
@@ -161,7 +161,7 @@ impl Done {
     }
 
     /// That nobody knows all that was done up to `state`.
-    fn unknown<M: Keys>(state: &ShardStateOn<M>) -> Self {
+    const fn unknown<M: Keys>(state: &ShardStateOn<M>) -> Self {
         Self(Did::Unknown(state.kv().version()), state.kv().now())
     }
 

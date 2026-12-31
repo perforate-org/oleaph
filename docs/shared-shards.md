@@ -92,20 +92,42 @@ curl 'http://127.0.0.1:8080/shop/till/price?arg=apple'
   - The app is told `TimedOut` after a minute.
   - Each answer that a member gets costs 5 units, and 1 more for each KiB of it.
   - A request carries the same `Idempotency-Key` wherever its space moves.
-- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces cannot call the apps yet. An app cannot
-  [ask one](apps.md#ask-a-daemon) either: the call that does fails, and writes nothing.
-- [CI services](apps.md#let-a-ci-service-publish-an-app) cannot publish the apps yet.
 - What the space [changes](changes.md) is not kept, and `oleaph changes` cannot follow it yet.
+- [Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them
+  in. The replies to the message that a daemon works on count as stored, and may take 1 MiB, not the
+  16 MiB of elsewhere.
+- An app may [ask something of a daemon](daemons.md#requests-from-a-bft-space) of another space, once
+  the owner lets that in, and is told its response as elsewhere. Besides:
+  - A request counts as stored until it is answered, and waits for that like a timer. There is no
+    other limit to how many wait.
+  - A request that waits goes along when the space moves, and is answered once all the same.
+  - A daemon that the owner lets in no more gets none of them. The app is told `unknown` at once.
+- [A CI service, or a machine of your own](apps.md#let-a-ci-service-publish-an-app), may put versions
+  in place too, once the owner names it with `oleaph apps … --space shop publishers add till …`. A
+  publisher puts versions of one app of the space in place without the owner's key. Besides what holds
+  in other `bft` spaces:
+  - The jobs are jobs of GitHub Actions on github.com or GitLab CI on gitlab.com, not of a GitLab of
+    your own.
+  - Pull requests are not shown, and the app has no files in a bucket.
+  - A space has 16 publishers at most, which count as stored.
+  - A step that a CI job takes costs the space what the owner's own would.
+  - The publishers move with the space.
 - The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
   spaces, and nobody else does but the operator of a node, at its console. A node keeps up to 64 MiB
-  for all the apps of such a space together, and at most 64 KiB a second. After the space moved, the
-  logs from before are left on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows
-  those from after alone.
+  for all the apps of such a space together, and at most 64 KiB a second. When the space moves, what
+  its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs`
+  shows that too.
 - [`oleaph forward`](apps.md#send-the-logs-elsewhere) sends the logs of such a space on too. What was
   logged before the space moved and not sent by then is missing.
 - [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. The shard's
   members rewrite the data of an app that changed its format bit by bit, and each step costs what a
   call does. A step waits like a timer. A space that moves meanwhile goes on where it was.
+- [A new version can go to some people first](apps.md#give-a-new-version-to-some-people-first), and
+  its shard has it go on or back by itself, as in a shard of its own. How far it is moves with the
+  space, and counts as stored.
+- The space keeps the [history](apps.md#see-who-published-what) of its apps itself, the last 32
+  changes of each. It moves with the space, counts as stored, and `oleaph apps history <app>` shows
+  it to the owner.
 - `fuel`, `read-fuel` and `memory` can be lowered but not raised.
 
 ## Tag the names

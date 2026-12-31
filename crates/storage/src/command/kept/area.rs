@@ -8,15 +8,17 @@
 //! its name within the area, whatever apps others have.
 //!
 //! A call of one runs as a call of an app of the shard does, with this record
-//! in place of the shard's, and one that takes a message, sets a timer, sends
-//! a message to another of them or a request to the web says so in a key
-//! ([`Receipts`](receipts::Receipts), [`Asks`](asks::Asks)). It may not ask for mails to daemons, which
-//! a shard keeps until they are answered.
+//! in place of the shard's, and one that takes a message, answers a daemon,
+//! sets a timer, or sends a message to another of them, a request to the web or
+//! a mail to a daemon says so in a key ([`Receipts`](receipts::Receipts),
+//! [`Turns`](turns::Turns), [`Asks`](asks::Asks)).
 
 pub(crate) mod asks;
+pub(crate) mod mails;
 pub(crate) mod receipts;
 pub(crate) mod requests;
 pub(crate) mod timers;
+pub(crate) mod turns;
 
 use oleaph_codec::Reader;
 
@@ -24,7 +26,9 @@ use super::Procedures;
 use super::rewriting::Rewriting;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
-use crate::command::install::{Allowance, Destinations, Editions, Fuel, Install, Pauses, Reads};
+use crate::command::install::{
+    Allowance, Daemons, Destinations, Editions, Fuel, Install, Pauses, Reads,
+};
 use crate::command::script::{Members, Script};
 use crate::command::txn::{KvOp, WriteBatch};
 use crate::command::{Command, OfKeys};
@@ -54,6 +58,35 @@ impl Installed {
         area.key(group::MADE_OF)
     }
 
+    /// The key of who may put versions of the apps of `area` without the key of
+    /// one who writes to it, which its shard writes.
+    #[must_use]
+    pub fn publishers(area: &Prefix) -> Vec<u8> {
+        area.key(group::PUBLISHERS)
+    }
+
+    /// The key of how far the new versions of the apps of `area` are that some
+    /// people get first, which its shard writes.
+    #[must_use]
+    pub fn rollouts(area: &Prefix) -> Vec<u8> {
+        area.key(group::ROLLOUTS)
+    }
+
+    /// What the keys begin with that tell which versions the apps of `area` were
+    /// given, which its shard writes, before the name of the app.
+    #[must_use]
+    pub fn history(area: &Prefix) -> Vec<u8> {
+        area.key(group::HISTORY)
+    }
+
+    /// Whether `own`, a key of an area as it knows it, is one of those that say
+    /// who publishes and how far new versions are: the
+    /// members of its shard have to do with what they say.
+    #[must_use]
+    pub fn is_for_members(own: &[u8]) -> bool {
+        [group::PUBLISHERS, group::ROLLOUTS].contains(&own)
+    }
+
     /// What `record`, the value of [`Installed::key`], says of `area`: there
     /// are none without one, or where it is garbled, as no shard writes it.
     #[must_use]
@@ -64,6 +97,12 @@ impl Installed {
         apps.install(Install::Fuel(fuel));
         apps.area = Some(area.clone());
         Self(apps)
+    }
+
+    /// The same, where what they answer is noted among what the apps of `shard`
+    /// do, which they are on.
+    pub(crate) fn noting_as(self, shard: &Procedures) -> Self {
+        Self(self.0.noting_as(shard))
     }
 
     /// Each app, with the versions of it kept, in name order.
@@ -94,6 +133,12 @@ impl Installed {
         self.0.destinations()
     }
 
+    /// The daemons of other spaces that may call them.
+    #[must_use]
+    pub const fn outsiders(&self) -> &Daemons {
+        self.0.outsiders()
+    }
+
     /// How the calls of `app` that only read are answered.
     #[must_use]
     pub fn reads(&self, app: &AppName) -> Reads {
@@ -110,6 +155,10 @@ impl Installed {
     #[must_use]
     pub fn pauses_of(&self, app: &AppName) -> Pauses {
         self.0.pauses_of(app)
+    }
+
+    pub(crate) const fn procedures(&self) -> &Procedures {
+        &self.0
     }
 
     pub(crate) fn into_procedures(self) -> Procedures {

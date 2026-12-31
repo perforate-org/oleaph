@@ -12,7 +12,7 @@ use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Lifetime, Limit, Order,
-    Outcome, ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window,
+    Outcome, ParcelDigest, Prefix, Quota, Scout, Shown, Span, Stamp, Unsettled, Version, Window,
     WriteBatch,
 };
 use oleaph_turns::Sender;
@@ -29,7 +29,7 @@ use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
-use super::super::{Noted, Parted, Parting, Publishing};
+use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
 
 fn depth() -> impl Strategy<Value = Depth> {
@@ -154,10 +154,16 @@ fn deliver() -> impl Strategy<Value = Call> {
 
 fn mails() -> impl Strategy<Value = Call> {
     let place = proptest::option::of(any::<(u64, u32)>());
-    ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
+    let own = ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
         let id = |(at, index)| oleaph_storage::OutcallId::new(Version::new(at), index);
-        Call::Mails(daemon.parse().unwrap(), after.map(id))
-    })
+        Sought::Shard(daemon.parse().unwrap(), after.map(id))
+    });
+    let mail = proptest::option::of(any::<[u8; oleaph_storage::MailId::LEN]>());
+    let area = (bytes(), "[a-z0-9._-]{1,20}", mail).prop_map(|(area, daemon, after)| {
+        let after = after.map(oleaph_storage::MailId::from);
+        Sought::Area(Prefix::new(area), daemon.parse().unwrap(), after)
+    });
+    prop_oneof![own, area].prop_map(Call::Mails)
 }
 
 fn txn() -> impl Strategy<Value = Call> {
@@ -309,6 +315,21 @@ fn of_apps() -> impl Strategy<Value = Call> {
     ]
 }
 
+/// Reads of sorted sets and lists.
+fn sets_and_lists() -> impl Strategy<Value = Call> {
+    prop_oneof![
+        (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
+            oleaph_storage::Scores::new(head),
+            Ask::Rank(name)
+        ))),
+        (bytes(), any::<u64>()).prop_map(|(head, at)| Call::LatestIndexing(Indexing::new(
+            oleaph_storage::Members::new(head),
+            Place::Ahead(at),
+            Place::Behind(at)
+        ))),
+    ]
+}
+
 fn call() -> impl Strategy<Value = Call> {
     let read = prop_oneof![
         Just(Call::Begin),
@@ -333,7 +354,8 @@ fn call() -> impl Strategy<Value = Call> {
             at: Version::new(at),
             key
         }),
-        proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
+        (proptest::collection::vec(bytes(), 0..4), any::<u64>())
+            .prop_map(|(keys, quota)| Call::Latest(keys, Quota::of(quota))),
         (proptest::collection::vec(bytes(), 0..4), any::<u32>()).prop_map(|(keys, millis)| {
             Call::Await {
                 keys,
@@ -341,15 +363,7 @@ fn call() -> impl Strategy<Value = Call> {
             }
         }),
         window().prop_map(Call::LatestRange),
-        (bytes(), bytes()).prop_map(|(head, name)| Call::LatestRanking(Ranking::new(
-            oleaph_storage::Scores::new(head),
-            Ask::Rank(name)
-        ))),
-        (bytes(), any::<u64>()).prop_map(|(head, at)| Call::LatestIndexing(Indexing::new(
-            oleaph_storage::Members::new(head),
-            Place::Ahead(at),
-            Place::Behind(at)
-        ))),
+        sets_and_lists(),
         slices(),
         (partition(), any::<u32>(), any::<u16>()).prop_map(|(vgp, node, label)| {
             Call::LatestGraph(neighbors_of(
@@ -788,7 +802,7 @@ fn a_watch_watches_at_most_so_many_ingresses() {
 
 #[test]
 fn a_call_reads_at_most_so_many_latest_keys() {
-    let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
+    let latest = |count| Call::Latest(vec![b"k".to_vec(); count], Quota::MOST);
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), latest(count)),
         super::super::MOST_LATEST,
@@ -867,11 +881,13 @@ fn only_what_is_asked_of_apps_is_asked_of_an_area_s() {
     for asked in [
         face(),
         Call::Editions(crate::fixture::shop()),
+        Call::Rollout(crate::fixture::shop()),
         Call::Parting(Parting::Held(Digest::component(b"part"))),
         Call::Parting(Parting::Lacking {
             app: None,
             parts: Vec::new(),
         }),
+        Call::Publish(Publishing::Turn(crate::fixture::shop())),
     ] {
         let request = within(asked);
         assert_eq!(read(&request), Ok(request));

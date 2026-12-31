@@ -8,7 +8,7 @@
 use std::io;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_storage::{Members, Order};
+use oleaph_storage::{Members, Order, Quota};
 
 use super::ranking::{Sorted, held_of, spanning, window};
 use super::{Body, MOST_RANKED, Place};
@@ -25,6 +25,7 @@ pub struct Indexing {
     first: Place,
     last: Place,
     refused: Vec<Vec<u8>>,
+    quota: Quota,
 }
 
 /// What a [`Indexing`] found.
@@ -34,6 +35,8 @@ pub enum Indexed {
     /// A key it refuses holds a value: the name holds something other
     /// than a list.
     Refused(Vec<u8>),
+    /// The values of the window come to so many bytes, more than its quota.
+    TooMuch(u64),
     /// The values of the window, in list order: none when the list is
     /// empty or the window misses it.
     Window {
@@ -53,6 +56,7 @@ impl Indexing {
             first,
             last,
             refused: Vec::new(),
+            quota: Quota::MOST,
         }
     }
 
@@ -61,6 +65,13 @@ impl Indexing {
     #[must_use]
     pub fn refusing(mut self, keys: impl IntoIterator<Item = Vec<u8>>) -> Self {
         self.refused.extend(keys);
+        self
+    }
+
+    /// Values that fit `quota`, or none but how much there is.
+    #[must_use]
+    pub const fn within(mut self, quota: Quota) -> Self {
+        self.quota = quota;
         self
     }
 
@@ -103,11 +114,19 @@ impl Indexing {
             return Ok(Indexed::empty(length));
         };
         let take = to.saturating_sub(from).saturating_add(1).min(MOST_RANKED);
-        let mut values = Vec::new();
+        let mut values = self.quota.gather();
         for key in source.keys(start, &end, from, take)? {
-            values.extend(source.value(&key)?);
+            if let Some(value) = source.value(&key)? {
+                values.add(value.len(), || value);
+            }
         }
-        Ok(Indexed::Window { length, values })
+        let bytes = values.bytes();
+        Ok(values
+            .all()
+            .map_or(Indexed::TooMuch(bytes), |values| Indexed::Window {
+                length,
+                values,
+            }))
     }
 }
 
@@ -120,6 +139,7 @@ impl Body for Indexing {
             .try_for_each(|key| put_bytes(out, key))?;
         self.first.encode(out);
         self.last.encode(out);
+        out.extend_from_slice(&self.quota.bytes().to_le_bytes());
         Ok(())
     }
 
@@ -134,12 +154,14 @@ impl Body for Indexing {
             first: Place::decode(reader)?,
             last: Place::decode(reader)?,
             refused,
+            quota: Quota::of(reader.read()?),
         })
     }
 }
 
 const INDEXED_REFUSED: u8 = 1;
 const INDEXED_WINDOW: u8 = 2;
+const INDEXED_TOO_MUCH: u8 = 3;
 
 impl Indexed {
     /// No values of a list of `length`.
@@ -158,6 +180,10 @@ impl Body for Indexed {
                 out.push(INDEXED_REFUSED);
                 put_bytes(out, key)?;
             }
+            Self::TooMuch(bytes) => {
+                out.push(INDEXED_TOO_MUCH);
+                out.extend_from_slice(&bytes.to_le_bytes());
+            }
             Self::Window { length, values } => {
                 out.push(INDEXED_WINDOW);
                 out.extend_from_slice(&length.to_le_bytes());
@@ -171,6 +197,7 @@ impl Body for Indexed {
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read::<u8>()? {
             INDEXED_REFUSED => Self::Refused(reader.bytes()?.to_vec()),
+            INDEXED_TOO_MUCH => Self::TooMuch(reader.read()?),
             INDEXED_WINDOW => {
                 let length = reader.read()?;
                 let mut values = Vec::new();

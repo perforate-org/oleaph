@@ -23,7 +23,7 @@ use crate::replica::states::{Grown, undecodable};
 use crate::view::Height;
 
 /// About how many bytes a key in memory takes beside what
-/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
+/// [`Footprint`] counts: its leaf in the tree, a
 /// part of the branches above that, and what is left free around both.
 const BESIDE_KEY: u64 = 128;
 

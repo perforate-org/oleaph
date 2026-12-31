@@ -1222,7 +1222,7 @@ impl<C: Config> Replicated for Replica<C> {
         Ok(moment)
     }
 
-    fn history(
+    fn changed(
         &self,
         time: (Deadline, Deadline),
         pledged: Deadline,

@@ -51,6 +51,24 @@ struct Sum<'a> {
     keys: Vec<Json>,
 }
 
+impl<'a> Sum<'a> {
+    fn note(&mut self, deed: &'a Deed) {
+        match deed {
+            Deed::Changed(row) => {
+                let _older = self.nodes.insert(row.vertex, row);
+                let _was = self.gone.remove(&row.vertex);
+            }
+            Deed::Gone(vertex) => {
+                let _was = self.nodes.remove(vertex);
+                let _new = self.gone.insert(*vertex);
+            }
+            Deed::Linked(ends, value) => self.edges.push((Op::Put, *ends, *value)),
+            Deed::Unlinked(ends, value) => self.edges.push((Op::Delete, *ends, *value)),
+            _ => {}
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Put,
@@ -149,12 +167,12 @@ impl Shown {
     /// Goes by the names that the space has from this moment on.
     fn learn(&mut self, acts: &[Act]) {
         let catalog = group::catalog();
-        let learnt = acts.iter().filter_map(|act| match act {
+        let mut learnt = acts.iter().filter_map(|act| match act {
             Act::Put { key, value, .. } if *key == catalog => Catalog::decode(value).ok(),
-            _ => None,
+            Act::Put { .. } | Act::Removed(_) | Act::Graph(_) | _ => None,
         });
-        if let Some(catalog) = learnt.last() {
-            self.catalog = catalog;
+        if let Some(newest) = learnt.next_back() {
+            self.catalog = newest;
         }
     }
 
@@ -167,31 +185,22 @@ impl Shown {
                     value,
                     lifetime,
                 } => self.put(&mut sum, key, value, *lifetime),
-                Act::Removed(key) => {
-                    if let Some(edge) = group::recorded_edge(key) {
-                        let _was = sum.beside.remove(&edge);
-                    } else if let Some(vertex) = group::recorded(key) {
-                        let _was = sum.records.remove(&vertex);
-                    } else if !group::is_own(key) {
-                        sum.keys.extend(self.key(Op::Delete, key, None));
-                    }
-                }
-                Act::Graph(Deed::Changed(row)) => {
-                    let _was = sum.nodes.insert(row.vertex, row);
-                    let _was = sum.gone.remove(&row.vertex);
-                }
-                Act::Graph(Deed::Gone(vertex)) => {
-                    let _was = sum.nodes.remove(vertex);
-                    let _new = sum.gone.insert(*vertex);
-                }
-                Act::Graph(Deed::Linked(ends, value)) => sum.edges.push((Op::Put, *ends, *value)),
-                Act::Graph(Deed::Unlinked(ends, value)) => {
-                    sum.edges.push((Op::Delete, *ends, *value));
-                }
+                Act::Removed(key) => self.remove(&mut sum, key),
+                Act::Graph(deed) => sum.note(deed),
                 _ => {}
             }
         }
         sum
+    }
+
+    fn remove(&self, sum: &mut Sum<'_>, key: &[u8]) {
+        if let Some(edge) = group::recorded_edge(key) {
+            let _was = sum.beside.remove(&edge);
+        } else if let Some(vertex) = group::recorded(key) {
+            let _was = sum.records.remove(&vertex);
+        } else if !group::is_own(key) {
+            sum.keys.extend(self.key(Op::Delete, key, None));
+        }
     }
 
     fn put<'a>(&self, sum: &mut Sum<'a>, key: &[u8], value: &'a [u8], lifetime: Lifetime) {
@@ -246,7 +255,7 @@ impl Shown {
             // One that goes is known by its number.
             Bond::Numbered(_) if op == Op::Delete => None,
             Bond::Numbered(_) => Some(by.record(&record(record_of.unwrap_or_default()))),
-            Bond::Packed(ends, value) => {
+            Bond::Packed(_, value) => {
                 let carried = catalog.carried(ends.label(), value);
                 carried.map(|carried| by.record(&carried))
             }
@@ -326,7 +335,7 @@ fn piece_of(name: &[u8], piece: &Piece, held: Option<&[u8]>) -> Option<(Json, Op
         }
         // So that places sort as their texts do.
         Piece::Place(at) => ("list", Some(("place", format!("{at:020}").into())), value),
-        _ => return None,
+        Piece::Implied | _ => return None,
     };
     let known = [("key", text(name)), ("type", kind.into())];
     Some((object(known.into_iter().chain(part)), value))

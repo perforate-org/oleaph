@@ -32,7 +32,7 @@ fn act() -> impl Strategy<Value = Act> {
 fn history() -> impl Strategy<Value = History> {
     let acts = proptest::collection::vec(act(), 0..3);
     let entry = (any::<u64>(), moment(), acts);
-    let entry = entry.prop_map(|(at, moment, acts)| Entry::new(Version::new(at), moment, acts));
+    let entry = entry.prop_map(|(at, moment, done)| Entry::new(Version::new(at), moment, done));
     let entries = proptest::collection::vec(entry, 0..3);
     prop_oneof![
         Just(History::Unkept),

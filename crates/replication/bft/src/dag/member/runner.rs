@@ -397,8 +397,10 @@ impl Runner {
         let state = self.ledger.state();
         let closed = state.kv().closed_by(pledged);
         let time = (after, closed.min(until).max(after));
-        let mut recorder = self.recorder.lock();
-        let found = recorder.look((state, age(&self.ledger)), time)?;
+        let found = self
+            .recorder
+            .lock()
+            .look((state, age(&self.ledger)), time)?;
         Ok((state.shard().clone(), found))
     }
 

@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
+use oleaph_changes::Entry;
 use oleaph_crypto::{Algorithm, Chain, Principal, SigningKey};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, Barred, Call, Caller, Command, Curb, Deadline, Digest, Draft, Face, Finished, Fuel,
-    Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, ReadFuel, Recording,
-    RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
+    Abort, Barred, Call, Caller, Command, Curb, Deadline, Digest, Draft, Edition, Face, Finished,
+    Fuel, Grants, Heap, Install, Installed, KvState, Manifest, Op, Outcome, Packed, ReadFuel,
+    Recording, RequestHead, Script, SpaceId, Span, Version, Window, WriteBatch, Writers,
 };
 
 use super::{
@@ -21,7 +22,12 @@ use crate::replica::rules::makeup::Makeup;
 use crate::replica::{Grounds, Ledger, Settled};
 use crate::view::Time;
 
+mod daemons;
+mod history;
+mod mails;
+mod publishing;
 mod rewriting;
+mod rollouts;
 mod timers;
 mod web;
 
@@ -169,6 +175,25 @@ fn kept_by(ledger: &Ledger, tenant: Tenant, key: &[u8]) -> Option<Vec<u8>> {
     ledger.kv().get(&tenant.key(&key)).unwrap().map(Into::into)
 }
 
+/// What is told of the shop of `tenant`, the newest first: what was done, with
+/// which version, and by what kind of author.
+fn recounted(ledger: &Ledger, tenant: Tenant) -> Vec<(String, Edition, String)> {
+    let area = tenant.prefix();
+    let told = ledger.apps().history(ledger.kv(), (Some(&area), &shop()));
+    let entry = |entry: &Entry| {
+        let by = entry.by().to_string();
+        let kind = by.split(' ').next().unwrap_or_default().to_owned();
+        (entry.change().to_string(), entry.version(), kind)
+    };
+    told.unwrap().iter().map(entry).collect()
+}
+
+/// As [`recounted`] tells that `by` had the version `body` take the step `change`.
+fn entry_of(change: &str, body: &[u8], by: &str) -> (String, Edition, String) {
+    let version = Edition::of(Digest::component(body));
+    (change.to_owned(), version, by.to_owned())
+}
+
 fn tenancy(ledger: &Ledger, tenant: Tenant) -> Tenancy {
     Residence::tenancy(ledger.kv(), tenant).unwrap().unwrap()
 }
@@ -305,6 +330,7 @@ fn only_an_app_changes_what_it_keeps() {
         put(&own),
         put(&SHOP.key(b"app.")),
         put(&SHOP.key(b"app.parts")),
+        put(&SHOP.key(b"app.rollouts")),
         put(&SHOP.key(b"app/shop.")),
         Command::Txn(txn),
         script(Op::Take { key: own.clone() }),

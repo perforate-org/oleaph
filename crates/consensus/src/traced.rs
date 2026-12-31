@@ -34,6 +34,7 @@ impl Traced {
     }
 
     /// How many members told.
+    #[must_use]
     pub const fn heard(&self) -> usize {
         let knowing = self.changed.len().saturating_add(self.forgotten.len());
         knowing.saturating_add(self.unkept)
@@ -99,11 +100,7 @@ mod tests {
     fn knows(moments: &[u64], until: u64) -> History {
         let entries = moments.iter().map(|moment| {
             let key = moment.to_string().into_bytes();
-            Entry::new(
-                Version::new(*moment),
-                at(*moment),
-                vec![Act::Removed(key.into())],
-            )
+            Entry::new(Version::new(*moment), at(*moment), vec![Act::Removed(key)])
         });
         History::Changed {
             shard: shard(),

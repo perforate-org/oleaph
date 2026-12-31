@@ -57,9 +57,11 @@ impl Copy {
         for deed in edges {
             match deed {
                 Deed::Linked(ends, value) => {
-                    for end in [ends.from(), ends.to()] {
-                        assert!(self.rows.contains_key(&end), "{ends:?} wants both ends");
-                    }
+                    let has = |end| self.rows.contains_key(&end);
+                    assert!(
+                        has(ends.from()) && has(ends.to()),
+                        "{ends:?} wants both ends"
+                    );
                     let count = self.edges.entry((ends, value)).or_default();
                     *count = count.checked_add(1).unwrap();
                 }
@@ -67,7 +69,7 @@ impl Copy {
                     let count = self.edges.get_mut(&(ends, value)).expect("it was told of");
                     *count = count.checked_sub(1).unwrap();
                 }
-                other => panic!("{other:?}"),
+                other @ (Deed::Changed(_) | Deed::Gone(_) | _) => panic!("{other:?}"),
             }
         }
         self.edges.retain(|_, count| *count > 0);
@@ -136,19 +138,13 @@ impl<S: Shards + Sync> Other<S> {
                     let ends = Ends::new(from, EdgeLabel::new(label), to);
                     // The edges of a label all carry something, or none does.
                     let value = (label == 2).then(|| EdgeValue::of(&self.rng.below(9)).unwrap());
-                    self.change(value.map_or(Change::AddEdge(ends), |value| {
-                        Change::AddEdgeWithValue { ends, value }
-                    }))
-                    .await;
+                    self.change(link(ends, value)).await;
                     self.edges.push((ends, value));
                 }
             }
             9 => {
                 if let Some((ends, value)) = self.edges.pop() {
-                    self.change(value.map_or(Change::RemoveEdge(ends), |value| {
-                        Change::RemoveEdgeWithValue { ends, value }
-                    }))
-                    .await;
+                    self.change(unlink(ends, value)).await;
                 }
             }
             10 => {
@@ -172,6 +168,19 @@ impl<S: Shards + Sync> Other<S> {
     }
 }
 
+fn link(ends: Ends, value: Option<EdgeValue>) -> Change {
+    value.map_or(Change::AddEdge(ends), |value| Change::AddEdgeWithValue {
+        ends,
+        value,
+    })
+}
+
+fn unlink(ends: Ends, value: Option<EdgeValue>) -> Change {
+    value.map_or(Change::RemoveEdge(ends), |value| {
+        Change::RemoveEdgeWithValue { ends, value }
+    })
+}
+
 /// Has the shards of a new cluster keep what they change.
 async fn kept(seed: u64) -> Cluster {
     let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
@@ -188,6 +197,19 @@ async fn follow<S: Shards + Sync>(trail: &mut Trail<S>, copy: &mut Copy, until: 
     match trail.next(until).await {
         Ok(moments) => moments.into_iter().for_each(|moment| copy.follow(moment)),
         Err(error) => assert!(error.is_passing(), "{error}"),
+    }
+}
+
+/// Has `other` make `steps` changes, while `trail` tells `copy` of more.
+async fn changing<O: Shards + Sync, S: Shards + Sync>(
+    other: &mut Other<O>,
+    steps: usize,
+    trail: &mut Trail<S>,
+    copy: &mut Copy,
+) {
+    for _ in 0..steps {
+        Box::pin(other.step()).await;
+        follow(trail, copy, other.shards.now()).await;
     }
 }
 
@@ -218,13 +240,9 @@ fn a_copy_made_while_others_change_the_space_comes_to_what_it_holds() {
                 other.step().await;
             }
             let (mut trail, mut copy) = (all(&cluster), Copy::default());
-            for step in 0..60 {
-                other.step().await;
-                if step == 20 {
-                    assert_eq!(cluster.split(b"k15").await, Outcome::Acked);
-                }
-                follow(&mut trail, &mut copy, cluster.now()).await;
-            }
+            changing(&mut other, 20, &mut trail, &mut copy).await;
+            assert_eq!(cluster.split(b"k15").await, Outcome::Acked);
+            changing(&mut other, 40, &mut trail, &mut copy).await;
             caught_up(&mut trail, &mut copy, &cluster).await;
             let (mut again, mut whole) = (all(&cluster), Copy::default());
             caught_up(&mut again, &mut whole, &cluster).await;
@@ -270,13 +288,12 @@ fn a_member_that_lies_changes_nothing_of_what_a_committee_tells() {
             let (space, writer) = (committee.space(), committee.client(1));
             assert!(writer.learn().await);
             let recording = Install::Recording(Recording::Changes);
-            Controller::new(&writer)
-                .install(space, &recording)
-                .await
-                .unwrap();
+            let controller = Controller::new(&writer);
+            let installed = Box::pin(controller.install(space, &recording)).await;
+            installed.unwrap();
             let mut other = Other::new(seed, writer, space);
             for _ in 0..20 {
-                other.step().await;
+                Box::pin(other.step()).await;
             }
             let all = |origin| {
                 let client = committee.client(origin);
@@ -284,10 +301,7 @@ fn a_member_that_lies_changes_nothing_of_what_a_committee_tells() {
                 Trail::of_all(Follower::new(client, space, now))
             };
             let (mut trail, mut copy) = (all(2), Copy::default());
-            for _ in 0..20 {
-                other.step().await;
-                follow(&mut trail, &mut copy, other.shards.now()).await;
-            }
+            changing(&mut other, 20, &mut trail, &mut copy).await;
             caught_up(&mut trail, &mut copy, &other.shards).await;
             let (mut again, mut whole) = (all(3), Copy::default());
             caught_up(&mut again, &mut whole, &other.shards).await;

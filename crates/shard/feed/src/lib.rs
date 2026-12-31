@@ -252,7 +252,15 @@ impl Feed {
 /// after this moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("what a shard changed by {} is not kept any more", .0.nanos())]
-pub struct Forgotten(pub Deadline);
+pub struct Forgotten(Deadline);
+
+impl Forgotten {
+    /// The moment after which it holds all that committed.
+    #[must_use]
+    pub const fn since(self) -> Deadline {
+        self.0
+    }
+}
 
 /// Some records next to each other, to find one without reading all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -489,8 +489,8 @@ impl ShardMachine {
             let inner = self.0.read();
             let closed = inner.state.kv().closed_by(pledged);
             let time = (after, closed.min(until).max(after));
-            let mut recorder = inner.recorder.lock();
-            let found = recorder.look((&inner.state, inner.age()), time)?;
+            let state = (&inner.state, inner.age());
+            let found = inner.recorder.lock().look(state, time)?;
             Ok((inner.state.shard().clone(), found))
         })
     }
@@ -616,20 +616,19 @@ impl ShardMachine {
             nursery.sown_through(shard, Index::new(u64::MAX))?;
             let _held = checkpointing.lock();
             self.flush_changes()?;
-            let mut stored = Ok(());
+            let mut stored = Ok(None);
             let cut = ShardStateOn::cut(
                 || self.0.write(),
                 |inner: &Inner| {
                     let (held, meta) = meta_of(&inner.held);
                     let sown = nursery.is_sown_through(shard, held.applied);
-                    if sown {
-                        stored = inner.store_changes();
-                    }
-                    (sown && stored.is_ok()).then(|| ((held, Imprint::of(&inner.state)), meta))
+                    stored = sown.then(|| inner.store_changes()).transpose();
+                    matches!(stored, Ok(Some(())))
+                        .then(|| ((held, Imprint::of(&inner.state)), meta))
                 },
             )
             .map_err(|error| Error::from(error).into_io())?;
-            stored.map_err(Error::into_io)?;
+            let _changes = stored.map_err(Error::into_io)?;
             // Another split came first where there is none.
             if let Some(taken) = cut {
                 self.settle().map_err(Error::into_io)?;

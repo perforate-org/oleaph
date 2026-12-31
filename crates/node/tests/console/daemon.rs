@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::channel;
 
 use super::apps::{GUEST, committee_of_one, http, http_until, on_ledger, peer_of};
+use super::tenants::{free_door, hosting, lodge};
 use super::{ANSWER_TIMEOUT, Console, OLEAPH, ask_for, key_of, once};
 
 /// Shows how many of its variables hold the token, and what Node.js would
@@ -147,20 +148,67 @@ fn a_daemon_answers_apps_with_what_one_of_a_bft_space_says() {
     let joining = ["--peer", &peer, "--charter", &charter];
     let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve-space", "ledger"]);
     assert!(ledger(&["daemons", &format!("clerk={principal}")]), "in");
-    let answered = |node: &mut Console, space: &str, body: &str| {
-        let target = |rest: &str| format!("/{space}/shop/{rest}");
-        let mail = target(&format!("mail?key=k&arg=clerk&arg=/count&arg={body}"));
-        let _asked = http_until(node, (&addr, "POST", &mail), "HTTP/1.1 200 ");
-        let mut taken = String::new();
-        let _came = node.rounds_until("send", |_| {
-            let got = http(&addr, "POST", &target("take?key=k"), "");
-            taken = got.rsplit("\r\n").next().unwrap().to_owned();
-            !taken.is_empty()
-        });
-        taken
-    };
-    assert_eq!(answered(&mut console, "default", "one"), "ctx 201 one 2");
-    assert_eq!(answered(&mut console, "ledger", "two"), "ctx 201 two 4");
-    assert_eq!(answered(&mut console, "ledger", "three"), "ctx 201 three 6");
+    let addr = addr.as_str();
+    assert_eq!(
+        answered(&mut console, (addr, "default"), "one"),
+        "ctx 201 one 2"
+    );
+    assert_eq!(
+        answered(&mut console, (addr, "ledger"), "two"),
+        "ctx 201 two 4"
+    );
+    assert_eq!(
+        answered(&mut console, (addr, "ledger"), "three"),
+        "ctx 201 three 6"
+    );
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+/// What the app of a `space` that `node` serves hears of the clerk that it asks
+/// with `body`, once the clerk answered.
+fn answered(node: &mut Console, (addr, space): (&str, &str), body: &str) -> String {
+    let target = |rest: &str| format!("/{space}/shop/{rest}");
+    let mail = target(&format!("mail?key=k&arg=clerk&arg=/count&arg={body}"));
+    let _asked = http_until(node, (addr, "POST", &mail), "HTTP/1.1 200 ");
+    let mut taken = String::new();
+    let _came = node.rounds_until("send", |_| {
+        let got = http(addr, "POST", &target("take?key=k"), "");
+        got.rsplit("\r\n").next().unwrap().clone_into(&mut taken);
+        !taken.is_empty()
+    });
+    taken
+}
+
+//= docs/shared-shards.md#run-apps
+//# [Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them
+//# in.
+//= docs/shared-shards.md#run-apps
+//# An app may [ask something of a daemon](daemons.md#requests-from-a-bft-space) of another space, once
+//# the owner lets that in, and is told its response as elsewhere.
+#[test]
+fn a_daemon_calls_and_answers_an_app_of_a_space_that_shares_a_shard() {
+    let [node, afar] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let ours = afar.path();
+    let addr = free_door();
+    let more = ["--http", addr.as_str(), "--found"];
+    let lines = ("steward OWN", "1000 1000");
+    let (mut console, charters, _args) = hosting(node.path(), &[key_of(ours)], lines, &more);
+    assert_eq!(console.ask("tenant 90 share 91", 1), "ok", "shared");
+    assert!(lodge(ours, &charters[..1], &["open", "ledger"]).0, "opened");
+    let ledger = |rest: &[&str]| on_ledger(("apps", ours, &charters[0]), rest);
+    assert!(ledger(&["install", "shop", GUEST]).0, "installs");
+    let installing = format!("install default shop {GUEST}");
+    drop(ask_for(&mut console, &installing, 1, "ok"));
+
+    let peer = peer_of(&mut console, &key_of(node.path()));
+    let joining = ["--peer", &peer, "--charter", &charters[0]];
+    let (_clerk, principal) = Clerk::start(ours, &joining, &["--serve-space", "ledger"]);
+    let (is_in, told) = ledger(&["daemons", &format!("clerk={principal}")]);
+    assert!(is_in, "{told}");
+    let own = (addr.as_str(), "default");
+    assert_eq!(answered(&mut console, own, "one"), "ctx 201 one 2");
+    let sharing = (addr.as_str(), "ledger");
+    assert_eq!(answered(&mut console, sharing, "two"), "ctx 201 two 4");
+    assert_eq!(answered(&mut console, sharing, "three"), "ctx 201 three 6");
     assert!(console.quit().is_empty(), "nothing more");
 }

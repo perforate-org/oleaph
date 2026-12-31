@@ -27,16 +27,16 @@ impl Following {
             .spawn();
         let mut program = command.unwrap();
         let out = BufReader::new(program.stdout.take().unwrap());
-        let (says, lines) = channel();
+        let (says, heard) = channel();
         let _reading = thread::spawn(move || {
             let lines = out.lines().map_while(Result::ok);
-            for line in lines {
-                let Ok(()) = says.send(serde_json::from_str(&line).unwrap()) else {
-                    return;
-                };
-            }
+            let mut values = lines.map(|line| serde_json::from_str(&line).unwrap());
+            let _unheard = values.try_for_each(|value| says.send(value));
         });
-        Self { program, lines }
+        Self {
+            program,
+            lines: heard,
+        }
     }
 
     /// The next line that tells of a change, or says that the copy is whole.
@@ -113,9 +113,9 @@ fn whoever_follows_a_space_has_all_it_holds_and_then_what_changes() {
     assert_eq!(held.len(), 2, "{held:?}");
 
     does(&mut console, "put tea black");
-    let (first, changes) = following.changed();
+    let (first, blackened) = following.changed();
     let black = json!([{"op": "put", "key": "tea", "value": "black"}]);
-    assert_eq!(changes, black);
+    assert_eq!(blackened, black);
     assert!(whole < first, "{whole} {first}");
     drop(following);
 
@@ -123,12 +123,12 @@ fn whoever_follows_a_space_has_all_it_holds_and_then_what_changes() {
     does(&mut console, "gql default MATCH (p:Person) SET p.age = 30");
     does(&mut console, "gql default MATCH (p:Person) DETACH DELETE p");
     let again = Following::new(&joins, &["--from", &first]);
-    let (second, changes) = again.changed();
+    let (second, aged) = again.changed();
     let id = node.get("id").unwrap();
-    let node = json!({"id": id, "labels": ["Person"], "properties": {"age": 30, "name": "Ann"}});
-    assert_eq!(changes, json!([{"op": "put", "node": node}]));
-    let (third, changes) = again.changed();
-    assert_eq!(changes, json!([{"op": "delete", "node": {"id": id}}]));
+    let older = json!({"id": id, "labels": ["Person"], "properties": {"age": 30, "name": "Ann"}});
+    assert_eq!(aged, json!([{"op": "put", "node": older}]));
+    let (third, removed) = again.changed();
+    assert_eq!(removed, json!([{"op": "delete", "node": {"id": id}}]));
     assert!(first < second && second < third, "{first} {second} {third}");
     let anew = Following::new(&joins, &["--from", &whole]);
     assert_eq!(anew.changed(), (first, black), "as often as it is asked");

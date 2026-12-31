@@ -82,9 +82,11 @@ pub async fn tell(tracing: &Tracing) -> Result<(), NodeError> {
 /// Why the space called `name` can be followed no further.
 fn unfollowed(error: Error, name: &SpaceName) -> NodeError {
     match error {
-        Error::Unkept(_) => NodeError::Unrecorded(name.clone()),
+        Error::Unkept(_) => NodeError::Unfollowable(name.clone()),
         Error::Forgotten(moment) => NodeError::Forgotten(Moment::at(moment)),
-        other => other.into(),
+        Error::Unmapped(_) | Error::Unanswered(_) | Error::Unread(_) | Error::Failed(..) | _ => {
+            error.into()
+        }
     }
 }
 

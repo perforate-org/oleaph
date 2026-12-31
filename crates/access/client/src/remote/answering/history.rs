@@ -75,7 +75,7 @@ impl Since {
     }
 
     fn find(self, replica: &impl Replicated, pledged: Deadline) -> Result<History, Error> {
-        replica.history(self.time(), pledged)
+        replica.changed(self.time(), pledged)
     }
 }
 

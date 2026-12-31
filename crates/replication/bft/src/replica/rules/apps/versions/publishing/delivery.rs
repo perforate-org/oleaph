@@ -40,6 +40,48 @@ pub struct Commission {
 }
 
 impl Commission {
+    /// Writes `token | key | ask | manifest`.
+    pub(super) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        put_bytes(out, self.token.as_bytes())?;
+        match &self.key {
+            None => out.push(KEYLESS),
+            Some(key) => {
+                out.push(KEYED);
+                put_key(out, key.key())?;
+            }
+        }
+        put_ask(out, &self.ask)?;
+        match &self.manifest {
+            None => out.push(BARE),
+            Some(manifest) => {
+                out.push(LADEN);
+                manifest.encode(out).map_err(io::Error::other)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads what [`Commission::encode`] wrote off the front of `reader`.
+    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            token: text(reader)?.to_owned(),
+            key: match reader.read::<u8>()? {
+                KEYLESS => None,
+                KEYED => {
+                    let key = ResistantKey::new(read_key(reader)?);
+                    Some(Box::new(key.map_err(|_| DecodeError::Invalid)?))
+                }
+                other => return Err(DecodeError::Tag(other)),
+            },
+            ask: read_ask(reader)?,
+            manifest: match reader.read::<u8>()? {
+                BARE => None,
+                LADEN => Some(Manifest::decode(reader)?),
+                other => return Err(DecodeError::Tag(other)),
+            },
+        })
+    }
+
     /// What `ask` says, of the version that `manifest` lists, by `token` as
     /// its service, or the machine, signed it. A machine shows its own `key`.
     #[must_use]
@@ -75,7 +117,8 @@ impl Commission {
     }
 
     /// What the version is made of, if it is of one.
-    pub(super) const fn manifest(&self) -> Option<&Manifest> {
+    #[must_use]
+    pub const fn manifest(&self) -> Option<&Manifest> {
         self.manifest.as_ref()
     }
 }
@@ -138,29 +181,8 @@ impl Delivery {
         let mut out = Vec::new();
         match self {
             Self::Token(commission) => {
-                let Commission {
-                    token,
-                    key,
-                    ask,
-                    manifest,
-                } = &**commission;
                 out.push(TOKEN);
-                put_bytes(&mut out, token.as_bytes())?;
-                match key {
-                    None => out.push(KEYLESS),
-                    Some(key) => {
-                        out.push(KEYED);
-                        put_key(&mut out, key.key())?;
-                    }
-                }
-                put_ask(&mut out, ask)?;
-                match manifest {
-                    None => out.push(BARE),
-                    Some(manifest) => {
-                        out.push(LADEN);
-                        manifest.encode(&mut out).map_err(io::Error::other)?;
-                    }
-                }
+                commission.encode(&mut out)?;
             }
             Self::Part(pass, packed) => {
                 out.push(PART);
@@ -182,23 +204,7 @@ impl Delivery {
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
         let mut reader = Reader::new(bytes);
         let delivery = match reader.read::<u8>()? {
-            TOKEN => Self::Token(Box::new(Commission {
-                token: text(&mut reader)?.to_owned(),
-                key: match reader.read::<u8>()? {
-                    KEYLESS => None,
-                    KEYED => {
-                        let key = ResistantKey::new(read_key(&mut reader)?);
-                        Some(Box::new(key.map_err(|_| DecodeError::Invalid)?))
-                    }
-                    other => return Err(DecodeError::Tag(other)),
-                },
-                ask: read_ask(&mut reader)?,
-                manifest: match reader.read::<u8>()? {
-                    BARE => None,
-                    LADEN => Some(Manifest::decode(&mut reader)?),
-                    other => return Err(DecodeError::Tag(other)),
-                },
-            })),
+            TOKEN => Self::Token(Box::new(Commission::decode(&mut reader)?)),
             PART => Self::Part(Pass(reader.read()?), Packed::kept(reader.bytes()?)),
             TRIAL => Self::Trial(Pass(reader.read()?)),
             VERSION => Self::Version(Pass(reader.read()?)),

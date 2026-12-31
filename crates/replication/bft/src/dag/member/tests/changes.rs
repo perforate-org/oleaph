@@ -17,7 +17,7 @@ fn recording() -> Ledger {
 fn known(table: &Table, seat: usize, after: Deadline) -> History {
     let forever = Deadline::MAX;
     let holding = table.members[seat].holding();
-    holding.history((after, forever), forever).unwrap()
+    holding.changed((after, forever), forever).unwrap()
 }
 
 /// The keys that were written, as `history` tells.
@@ -26,9 +26,11 @@ fn keys(history: &History) -> Vec<Vec<u8>> {
         panic!("it knows: {history:?}");
     };
     let acts = changes.entries.iter().flat_map(|entry| &entry.acts);
-    let key = |act: &Act| match act {
-        Act::Put { key, .. } => key.clone(),
-        other => panic!("{other:?}"),
+    let key = |act: &Act| {
+        let Act::Put { key, .. } = act else {
+            panic!("only keys are written: {act:?}");
+        };
+        key.clone()
     };
     acts.map(key).collect()
 }

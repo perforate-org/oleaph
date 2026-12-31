@@ -128,7 +128,7 @@ impl Past {
     #[must_use]
     pub fn deeds(&self, graph: &Partitions, version: u64) -> Option<Vec<Deed>> {
         let kept = self.reaches(version).then_some(&self.kept)?;
-        let done: Vec<_> = kept.latest(version).collect();
+        let since: Vec<_> = kept.latest(version).collect();
         let mut touched = BTreeSet::new();
         // How many more there are of each edge.
         let mut edges: BTreeMap<_, i64> = BTreeMap::new();
@@ -137,7 +137,7 @@ impl Past {
             let more = more.or_default();
             *more = more.saturating_add(by);
         };
-        for (vertex, _, done) in done.into_iter().rev() {
+        for (vertex, _, done) in since.into_iter().rev() {
             match done {
                 Done::Vertex
                 | Done::Valued { .. }

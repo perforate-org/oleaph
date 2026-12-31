@@ -4,7 +4,7 @@ use oleaph_graph::{Deed, GlobalVertexId};
 use oleaph_storage::{Deadline, Lifetime, Version};
 use proptest::prelude::*;
 
-use super::{Act, Entry, FILES, Feed, Forgotten};
+use super::{Act, Entry, FILES, Feed, Look};
 
 fn moment(nanos: u64) -> Deadline {
     Deadline::from_nanos(nanos)
@@ -28,10 +28,14 @@ fn open_in(dir: &Path, (version, since): (u64, u64), size: u64) -> Feed {
 /// after; or since when it knows any.
 fn read(feed: &Feed, after: u64, until: u64, most: usize) -> Result<(Vec<u64>, u64), u64> {
     let look = feed.look(moment(after), moment(until));
-    let changes = look.map_err(|Forgotten(since)| since.nanos())?;
-    let changes = changes.read(most).unwrap();
+    let found = look.map_err(|forgotten| forgotten.since().nanos())?;
+    Ok(versions(found, most))
+}
+
+fn versions(look: Look, most: usize) -> (Vec<u64>, u64) {
+    let changes = look.read(most).unwrap();
     let versions = changes.entries.iter().map(|entry| entry.version.get());
-    Ok((versions.collect(), changes.until.nanos()))
+    (versions.collect(), changes.until.nanos())
 }
 
 #[test]
@@ -77,12 +81,12 @@ fn a_state_that_went_on_without_it_begins_it_anew() {
     // Nothing was changed from there to the third.
     feed.sync(Version::new(3), moment(6)).unwrap();
     drop(feed);
-    let feed = open(dir.path(), 3, 6);
-    assert_eq!(read(&feed, 0, 9, 99), Ok((vec![1], 9)));
-    drop(feed);
-    let feed = open(dir.path(), 4, 8);
-    assert_eq!(read(&feed, 7, 9, 99), Err(8), "what the fourth did is lost");
-    assert_eq!(read(&feed, 8, 9, 99), Ok((vec![], 9)));
+    let known = open(dir.path(), 3, 6);
+    assert_eq!(read(&known, 0, 9, 99), Ok((vec![1], 9)));
+    drop(known);
+    let anew = open(dir.path(), 4, 8);
+    assert_eq!(read(&anew, 7, 9, 99), Err(8), "what the fourth did is lost");
+    assert_eq!(read(&anew, 8, 9, 99), Ok((vec![], 9)));
 }
 
 #[test]
@@ -158,10 +162,11 @@ proptest! {
             let newest = u64::try_from(all.len()).unwrap();
             match step {
                 Step::Note(on, late) => {
-                    let clock = clock + on + 1;
-                    let at = clock.saturating_sub(late).max(1);
-                    all.push((clock, at));
-                    feed.note(entry(newest + 1, at), moment(clock)).unwrap();
+                    let ticked = clock.saturating_add(on).saturating_add(1);
+                    let at = ticked.saturating_sub(late).max(1);
+                    all.push((ticked, at));
+                    let entry = entry(newest.saturating_add(1), at);
+                    feed.note(entry, moment(ticked)).unwrap();
                 }
                 Step::Store => {
                     feed.sync(Version::new(newest), moment(clock)).unwrap();
@@ -170,8 +175,9 @@ proptest! {
                 Step::Crash => {
                     drop(feed);
                     feed = open_in(dir.path(), stored, size);
-                    for (version, (clock, at)) in (1..).zip(&all).skip(stored.0.try_into().unwrap()) {
-                        feed.note(entry(version, *at), moment(*clock)).unwrap();
+                    let noted = usize::try_from(stored.0).unwrap();
+                    for (version, (then, at)) in (1..).zip(&all).skip(noted) {
+                        feed.note(entry(version, *at), moment(*then)).unwrap();
                     }
                 }
                 Step::Forget(age) => {
@@ -184,7 +190,7 @@ proptest! {
         for (after, until, most) in asks {
             let until = until.max(after);
             let mut expected: Vec<_> = { (1_u64..).zip(&all) }
-                .filter(|(_, (_, at))| (after + 1..=until).contains(at))
+                .filter(|(_, (_, at))| after < *at && *at <= until)
                 .map(|(version, (_, at))| (*at, version))
                 .collect();
             expected.sort_unstable();

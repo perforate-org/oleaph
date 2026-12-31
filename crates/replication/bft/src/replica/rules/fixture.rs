@@ -40,6 +40,7 @@ use crate::view::Time;
 /// argument and makes the value of each key its others name one longer.
 ///
 /// Its setup keeps what it is told as `config`, and fails if that is `fails`.
+/// That of the body `thirsty` burns ten million.
 struct Shop;
 
 /// The bodies the interpreter was to make ready.
@@ -242,6 +243,9 @@ impl Interpret for Shop {
         session: &mut Calling<'_, '_>,
     ) -> Option<Interpreted> {
         if duty == Duty::Setup {
+            if body.bytes() == THIRSTY {
+                session.ran(10_000_000, Lines::NONE);
+            }
             let told = call.args().first().filter(|told| !told.is_empty())?;
             if told == b"fails" {
                 return Some(Interpreted::Failed(b"told to fail".to_vec()));
@@ -402,3 +406,87 @@ pub(crate) fn apply(ledger: &mut Ledger, order: Vec<u8>) -> Settled {
     let block = Tick::at(Time::new(view), vec![order]);
     ledger.apply(&block, &vouchers()).remove(0)
 }
+
+/// Jobs of a CI service, whose tokens the tests sign.
+pub(crate) mod jobs {
+    use std::sync::LazyLock;
+
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::rsa::{KeyPair, KeySize};
+    use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
+    use base64::Engine as _;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use oleaph_jobs::{
+        Ask, Contents, Grant, Issuer, Publisher, PublisherId, Right, ServiceKey, Source,
+    };
+    use oleaph_storage::Digest;
+
+    /// When the tests begin, in seconds since 1970.
+    pub(crate) const START: u64 = 1_800_000_000;
+    /// For how long their tokens hold, in seconds.
+    pub(crate) const HOLDS: u64 = 300;
+
+    static PAIR: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
+
+    pub(crate) fn modulus() -> Vec<u8> {
+        let der = PAIR.public_key().as_ref();
+        let rest = der.strip_suffix(&[2, 3, 1, 0, 1]).unwrap();
+        rest.last_chunk::<256>().unwrap().to_vec()
+    }
+
+    pub(crate) fn service_key(id: &str, modulus: Vec<u8>) -> ServiceKey {
+        ServiceKey::new(id.to_owned(), modulus).unwrap()
+    }
+
+    /// The jobs for pushes to the main branch of a repository.
+    pub(crate) fn jobs(grant: Grant) -> Publisher {
+        let workflow = ".github/workflows/deploy.yml".to_owned();
+        Publisher::new(Issuer::github(), 74, 65, workflow, grant).unwrap()
+    }
+
+    pub(crate) fn main() -> Source {
+        Source::Branch("main".to_owned())
+    }
+
+    /// What `publisher` asks for with `right` after `turn` changes: `body`.
+    pub(crate) fn ask(publisher: PublisherId, (right, turn): (Right, u64), body: &[u8]) -> Ask {
+        Ask::new(publisher, right, contents(body), turn)
+    }
+
+    /// What there is to ask for in the version `body`.
+    pub(crate) fn contents(body: &[u8]) -> Contents {
+        let body = Digest::component(body).bytes().try_into().unwrap();
+        Contents::new(body, [7; 32])
+    }
+
+    /// The token of a job that `id` tells from others, for a push to the main
+    /// branch, for `ask`: from `at` on, in seconds since 1970.
+    pub(crate) fn token(id: &str, ask: &Ask, at: u64) -> String {
+        let header = r#"{"alg":"RS256","kid":"k"}"#;
+        let claims = format!(
+            r#"{{"jti":"{id}","aud":"{}","iss":"{}","ref":"refs/heads/main","ref_type":"branch",
+            "event_name":"push","sha":"a","run_id":"9","actor_id":"1","repository":"octo/shop",
+            "repository_id":"74","repository_owner_id":"65",
+            "workflow_ref":"octo/shop/.github/workflows/deploy.yml@refs/heads/main",
+            "nbf":{at},"iat":{at},"exp":{}}}"#,
+            ask.audience(),
+            Issuer::github().url(),
+            at.saturating_add(HOLDS),
+        );
+        let [header, claims] = [header, &claims].map(|part| URL_SAFE_NO_PAD.encode(part));
+        let message = format!("{header}.{claims}");
+        let mut signature = vec![0; PAIR.public_modulus_len()];
+        let random = SystemRandom::new();
+        PAIR.sign(
+            &RSA_PKCS1_SHA256,
+            &random,
+            message.as_bytes(),
+            &mut signature,
+        )
+        .unwrap();
+        format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+    }
+}
+
+/// The body of a version of the app whose setup burns.
+const THIRSTY: &[u8] = b"thirsty";

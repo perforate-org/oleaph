@@ -65,15 +65,15 @@ fn heights() -> [Load; 4] {
 fn run(member: &Holding, loads: impl IntoIterator<Item = Load>) {
     for load in loads {
         let due = Due::new(load, Naming::Latest);
-        let _ran = member.run(due, None, |_by, _runner| {}, |_parted| {});
-        assert!(_ran.is_ok());
+        let ran = member.run(due, None, |_by, _runner| {}, |_parted| {});
+        assert!(ran.is_ok(), "{ran:?}");
     }
 }
 
 fn history(member: &Holding, after: u64) -> History {
     // The last height is closed: what comes next is later.
     let time = (moment(after), moment(1 << 20));
-    member.history(time, moment(4)).unwrap()
+    member.changed(time, moment(4)).unwrap()
 }
 
 fn moment(number: u64) -> Deadline {
@@ -88,9 +88,11 @@ fn told(history: History) -> Vec<(u64, u64, u64)> {
     let number = |bytes: Vec<u8>| u64::from_be_bytes(bytes.try_into().unwrap());
     let entries = changes.entries.into_iter().flat_map(|entry| {
         let height = (1..5).find(|height| moment(*height) == entry.moment);
-        entry.acts.into_iter().map(move |act| match act {
-            Act::Put { key, value, .. } => (height.unwrap(), number(key), number(value)),
-            other => panic!("{other:?}"),
+        entry.acts.into_iter().map(move |act| {
+            let Act::Put { key, value, .. } = act else {
+                panic!("only keys are written: {act:?}");
+            };
+            (height.unwrap(), number(key), number(value))
         })
     });
     entries.collect()

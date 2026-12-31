@@ -50,6 +50,14 @@ use crate::wire::{put_count, read_count};
 
 mod making;
 
+/// Whether a shard has something left to do for what it is brought.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Owed {
+    Something,
+    /// It did all that is asked.
+    Nothing,
+}
+
 /// The most bytes the parts no body installed is of hold together, packed:
 /// two bodies as large as one may be, if they do not pack.
 const LOOSE: usize = 134_217_728;
@@ -60,6 +68,10 @@ const LOOSE_OF_ONE: usize = LOOSE >> 2;
 /// How long a part that no body installed is of is kept, in nanoseconds of
 /// the ledger's clock: an hour.
 const LOOSE_FOR: u64 = 3_600_000_000_000;
+
+/// For how long a body that was begun on is not begun on again for whoever
+/// brings a version by a token, in nanoseconds: a minute.
+const BEGUN_FOR: u64 = 60_000_000_000;
 
 /// A part, which a checkpoint hands over once, as one chunk.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -315,6 +327,43 @@ impl Bodies {
             return Err(Disallowed::new("the version has no such part"));
         }
         self.admit((digest, packed), (None, now))
+    }
+
+    /// Whether `install`, which `manifest` is of, has something for these to do:
+    /// a part of it that they lack, or a body to begin on that they did not
+    /// just begin on. Any other install does.
+    ///
+    /// # Errors
+    ///
+    /// Why it is not taken.
+    pub(super) fn wants(
+        &self,
+        install: &Install,
+        manifest: &Manifest,
+        now: Time,
+    ) -> Result<Owed, Disallowed> {
+        let is_done = match install {
+            Install::Part(packed) => {
+                let digest = self.digest(packed)?;
+                if !manifest.parts().contains(&digest) {
+                    return Err(Disallowed::new("the version has no such part"));
+                }
+                self.parts.contains_key(&digest)
+            }
+            Install::Preparation(_) => {
+                let lately = until(now).get().saturating_sub(BEGUN_FOR);
+                let is_begun = |part| {
+                    let loose = self.loose.get(part);
+                    loose.is_some_and(|loose| loose.until.get() > lately)
+                };
+                manifest.parts().iter().all(is_begun)
+            }
+            Install::App { .. } | _ => false,
+        };
+        if is_done {
+            return Ok(Owed::Nothing);
+        }
+        self.weigh(install).map(|_weighed| Owed::Something)
     }
 
     /// Takes in a part, or keeps one it has for longer.

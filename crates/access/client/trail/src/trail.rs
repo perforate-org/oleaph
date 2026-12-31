@@ -66,7 +66,7 @@ impl Ahead {
             Act::Graph(Deed::Linked(ends, _) | Deed::Unlinked(ends, _)) => {
                 self.holds_edges(ends.from())
             }
-            _ => false,
+            Act::Graph(_) | _ => false,
         }
     }
 
@@ -243,12 +243,12 @@ impl<S: Shards + Sync> Trail<S> {
     async fn nodes(&self, vertices: &[GlobalVertexId]) -> Result<Vec<Act>, Error> {
         let snapshot = self.follower.snapshot();
         let of = vertices.iter().copied();
-        let labels: Vec<_> = of.clone().map(NodeLabels::new).collect();
-        let values: Vec<_> = of.clone().map(PropertiesOf::new).collect();
-        let labels = snapshot.read(&labels).await?;
-        let values = snapshot.read(&values).await?;
+        let labels_of: Vec<_> = of.clone().map(NodeLabels::new).collect();
+        let values_of: Vec<_> = of.clone().map(PropertiesOf::new).collect();
+        let labeled = snapshot.read(&labels_of).await?;
+        let valued = snapshot.read(&values_of).await?;
         let mut acts = self.records(of.clone().map(group::record)).await?;
-        for (vertex, (labels, values)) in of.zip(labels.into_iter().zip(values)) {
+        for (vertex, (labels, values)) in of.zip(labeled.into_iter().zip(valued)) {
             let row = Row::new(vertex, found(labels)?, found(values)?);
             acts.push(Act::Graph(Deed::Changed(Box::new(row))));
         }
@@ -276,9 +276,10 @@ impl<S: Shards + Sync> Trail<S> {
         for ((from, label), edges) in sides.iter().zip(snapshot.read(&along).await?) {
             for (to, value) in found(edges)? {
                 let ends = Ends::new(*from, *label, to);
-                if let Bond::Numbered(edge) = Bond::of(ends, value) {
-                    numbers.push(group::edge_record(*from, edge.number));
-                }
+                numbers.extend(match Bond::of(ends, value) {
+                    Bond::Numbered(edge) => Some(group::edge_record(*from, edge.number)),
+                    Bond::Bare(_) | Bond::Packed(..) | Bond::Valued(..) => None,
+                });
                 linked.push(Act::Graph(Deed::Linked(ends, value)));
             }
         }
