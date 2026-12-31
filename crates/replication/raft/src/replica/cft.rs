@@ -63,6 +63,7 @@ pub(crate) mod pledge;
 mod post;
 pub(crate) mod store;
 mod waiters;
+pub(crate) mod ward;
 
 /// How a node's replicas reach the others: through `transport`, at the
 /// peers `directory` knows, telling them that they are reached at `me`.

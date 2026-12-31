@@ -41,12 +41,13 @@ use oleaph_crypto::Trust;
 use oleaph_hands::Patience;
 use oleaph_shard::Shard;
 use oleaph_storage::{AppName, Deadline, LogEntry};
-use oleaph_wal::Options;
 
 use super::past::trail::Trail;
 use super::past::{Passed, Trailed};
 use super::picture::Picture;
-use super::sync::{Arrivals, Asked, Holders, Lack, Namer, Overdue, Stash, Supply, Taken, Transfer};
+use super::sync::{
+    Arrivals, Asked, Holders, Lack, Namer, Overdue, Stash, Staying, Supply, Taken, Transfer,
+};
 use super::{
     Applied, Attested, Base, Block, BlockId, Closing, Config, Core, Event, Given, Handover,
     Journal, Lane, Laned, Lean, Message, Presence, Reach, Reply, Round, Standing, Stay, Step,
@@ -62,21 +63,19 @@ use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
 pub use self::apart::Applying;
-use self::apart::{Applier, Audience, Nobody, Until};
+use self::apart::{Applier, Audience, Until};
 pub use self::archive::Attesting;
-use self::archive::{Archive, Lending, Word};
+use self::archive::{Lending, Word};
 pub use self::consents::Consent;
 use self::consents::{Consents, Posts};
 use self::eras::{Ahead, Eras, Tracks};
 pub use self::eras::{Course, OWN_TURNS, Track};
 pub use self::holding::Holding;
 pub use self::keyring::{Keyring, Voter};
-use self::opening::Opening;
+pub use self::restart::Restart;
 
 pub use self::replica::{Foreseen, Host, Parting, Replica, Txn};
-use self::runner::{Due, Leap, Load, Naming, Reached, Runner, Went};
-pub use self::staying::CHECKED_FOR;
-use self::staying::Staying;
+use self::runner::{Due, Leap, Load, Naming, Reached, Went};
 
 mod apart;
 mod archive;
@@ -84,10 +83,9 @@ mod consents;
 mod eras;
 mod holding;
 mod keyring;
-mod opening;
 mod replica;
+mod restart;
 mod runner;
-mod staying;
 
 /// Where a member keeps the blocks it writes down, in its directory.
 const BLOCKS: &str = "blocks";
@@ -397,120 +395,6 @@ pub struct Member {
 }
 
 impl Member {
-    /// The member `voter`, which keeps what it writes down in `dir`,
-    /// which it creates when there is none, with `ledger`, the state
-    /// before the first height or one the member's node kept: it starts
-    /// again with the blocks it wrote down, and with the state it kept
-    /// at its last checkpoint. It asks again for what does not come within `beat`.
-    ///
-    /// # Errors
-    ///
-    /// As [`Journal::open`], or when the state it kept cannot be read, or
-    /// the keys cannot be written: but not when its disk lost some of that
-    /// ([`Member::lost`]).
-    pub fn open(
-        dir: impl Into<PathBuf>,
-        options: Options,
-        mut voter: Voter,
-        ledger: Ledger,
-        beat: Duration,
-    ) -> oleaph_wal::Result<Self> {
-        let dir = dir.into();
-        let founded = voter.domain();
-        let eras = Eras::open(dir.join(ERAS))?;
-        let Opening {
-            config,
-            journal,
-            kept,
-            depot,
-            ledger,
-            consents,
-            shown,
-            lost,
-        } = Opening::new(&dir, &options, &mut voter, &ledger)?;
-        let keyring = voter.into_keyring();
-        // The consensus learns of the ledger it starts again with: it
-        // may commit no height again that would tell it.
-        let said = Applied::new(ledger.height(), ledger.attested());
-        let due = (ledger.height() > Height::ZERO)
-            .then(|| Event::Applied(Attested::new(said, Applied::NONE)));
-        let vouchers = config.vouchers().clone();
-        let left = |handover: &Handover| !handover.seats(config.node());
-        let retired = kept.handover().filter(|handover| left(handover));
-        let retired = retired.map(Handover::epoch);
-        let handover = kept.handover().cloned();
-        let closing = kept.closing().cloned();
-        let core = kept.clone().recover(config.clone());
-        let node = core.node();
-        let others = vouchers.committee().members();
-        let others: Vec<NodeId> = others.filter(|other| other.ne(&node)).collect();
-        // A member holds its own blocks and all they reach: what this
-        // one kept of each of the others, it need not show that one.
-        let mut reach = Reach::default();
-        let held = core.holds().into_iter();
-        let last = held.filter_map(|(author, round)| core.made(author, round).next());
-        for (_, block) in last.filter(|(_, block)| others.contains(&block.header().author())) {
-            reach.heard(&core, block.header().author(), block);
-        }
-        let (course, reached) = (ledger.course(), Reached::by(&ledger));
-        let (trust, keeping) = (ledger.trusted().clone(), ledger.keeping());
-        let archive = Archive::new(depot, shown);
-        let lending = Lending::new(archive.offered().cloned());
-        let runner = Runner::new(ledger, archive, consents, config.clone());
-        let holding = Holding::new(runner);
-        let at_once = (Applying::AtOnce, config.node());
-        let applier = Applier::new(at_once, holding.clone(), Arc::new(Nobody));
-        let mut member = Self {
-            founded,
-            others,
-            core,
-            journal,
-            course,
-            handed: (reached.applied().height(), reached.time()),
-            reached,
-            unshown: None,
-            lending,
-            trust,
-            applier,
-            holding,
-            vouchers,
-            reach,
-            stash: Stash::default(),
-            waits: Waits::default(),
-            pinned: Applied::NONE,
-            beat,
-            beaten: None,
-            turn: 0,
-            asked: Asked::default(),
-            overdue: Overdue::default(),
-            due: due.into_iter().collect(),
-            transfer: Transfer::new(dir.join(STATES)),
-            now: Time::ZERO,
-            retired,
-            handover,
-            ahead: Ahead::default(),
-            closing,
-            said: None,
-            staying: Staying::default(),
-            posts: Posts::default(),
-            keyring,
-            dir,
-            lost,
-            eras,
-            tracks: Tracks::default(),
-            trail: None,
-            config,
-        };
-        // It may have stopped once it went on to the epoch, before it
-        // settled on the state that starts from.
-        let began = member.handover.as_ref().map(Handover::succession);
-        let began = began.filter(|began| keeping == Some(began.state()));
-        if let Some(began) = began {
-            member.settle(Message::Succeeded(Box::new(began)))?;
-        }
-        Ok(member)
-    }
-
     /// The same member, which holds the heights it applies, up to `bytes`
     /// of them, until its node has a record of them
     /// ([`Replica::trailed`]).
@@ -562,6 +446,15 @@ impl Member {
     #[must_use]
     pub fn lost(&self) -> Option<&str> {
         self.lost.as_deref()
+    }
+
+    /// Why it does not vote in the committee it is in, if so: its disk lost
+    /// something ([`Member::lost`]), or the key the committee knows it by.
+    pub(super) fn mute(&self) -> Option<&str> {
+        let known = self.config.vouchers().committee().key(self.config.node());
+        let unknown = self.config.key().is_none() && known.is_some();
+        let keyless = unknown.then_some("the committee knows this node by a key it does not hold");
+        self.lost().or(keyless)
     }
 
     /// The member.
@@ -805,7 +698,7 @@ impl Member {
     pub fn handle(&mut self, now: Time, told: Told) -> oleaph_wal::Result<Done> {
         let mut done = Done::default();
         if self.retired.is_some() {
-            self.outlives(told, &mut done)?;
+            self.outlives(told, &mut done);
             return Ok(done);
         }
         self.tick(now);
@@ -950,7 +843,7 @@ impl Member {
 
     /// What a retired member does about `told`: it shows who decides now, and
     /// hands over the state it left them with, for none of them may have it.
-    fn outlives(&mut self, told: Told, done: &mut Done) -> io::Result<()> {
+    fn outlives(&mut self, told: Told, done: &mut Done) {
         let shown = match told {
             Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)),
             Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
@@ -964,12 +857,9 @@ impl Member {
             | Told::Expired(_)
             | Told::Given(_)
             | Told::Supplied(_)
-            | Told::Heard(..) => {
-                return Ok(());
-            }
+            | Told::Heard(..) => return,
         };
         done.shows(shown);
-        Ok(())
     }
 
     /// What shows the state the member settled on, if it did.
@@ -1792,7 +1682,7 @@ impl Member {
         let key = self.keyring.enter(handover.epoch(), known)?;
         self.config = handover.seat(self.config.clone(), key);
         if self.config.key().is_some() && self.lost.take().is_some() {
-            opening::discard(&self.dir);
+            restart::discard(&self.dir);
         }
         self.holding.enter(self.config.clone(), consents);
         self.applier.restart(self.handed.0);

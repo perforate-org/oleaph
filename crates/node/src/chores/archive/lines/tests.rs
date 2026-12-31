@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use oleaph_bft::dag::{Cadence, Config, Member, Unfounded, Voter};
+use oleaph_bft::dag::{Cadence, Config, Restart, Unfounded, Voter};
 use oleaph_bft::{Change, ChangeCertificate, Epoch, Height, Interval, Ledger, Tenure, Time};
 use oleaph_charter::Charter;
 use oleaph_consensus::{NodeId, Replicated as _};
@@ -71,13 +71,13 @@ impl Alone {
         let pace = charter.pace();
         let options = oleaph_wal::Options::default();
         let home = dir.path().join("bft");
-        let member = Member::open(
+        let member = Restart::new(
             home,
-            options,
+            &options,
             Voter::new(config, keyring),
-            founded(&charter),
-            pace.rank(),
+            &founded(&charter),
         )
+        .and_then(|restart| restart.member(pace.rank()))
         .unwrap()
         .trailing(u64::try_from(trail).unwrap());
         let (births, _none) = mpsc::unbounded_channel();

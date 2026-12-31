@@ -14,6 +14,7 @@ use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
+use super::ward::{Notice, Ward};
 use super::{Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
@@ -28,9 +29,6 @@ use crate::types::{NodeId, Peer, Recall};
 mod on_threads;
 #[cfg(test)]
 mod tests;
-mod ward;
-
-pub use self::ward::{Notice, Ward};
 
 /// A moment of `C`'s runtime.
 pub type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;

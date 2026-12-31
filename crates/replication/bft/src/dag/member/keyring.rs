@@ -180,7 +180,7 @@ impl Keyring {
 
     /// Whether it holds the key of an epoch it sits in.
     pub(super) const fn is_seated(&self) -> bool {
-        self.vault.held.seat.is_some()
+        self.vault.is_seated()
     }
 
     /// The key the member is to vote with in the epoch after the one it
@@ -403,6 +403,11 @@ impl Vault {
         let file = file(path)?;
         file.lock()?;
         Self::open(file)
+    }
+
+    /// Whether it holds the key of an epoch the member sits in.
+    const fn is_seated(&self) -> bool {
+        self.held.seat.is_some()
     }
 
     /// Whether the member went past `epoch`.

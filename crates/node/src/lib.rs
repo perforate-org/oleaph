@@ -223,12 +223,6 @@ pub enum NodeError {
     /// A split made a shard whose committee the registry did not list.
     #[error("the registry lists no committee of {0}, which a split made")]
     Unlisted(ShardId),
-    /// A charter names this node under a key it is not to vote with.
-    #[error(
-        "the charter of {0} names this node under another key than `oleaph key <dir> --vote` \
-         prints for the shard"
-    )]
-    Unseated(ShardId),
     /// A shard came of one this node runs no replica of.
     #[error("{0} came of {1}, which this node runs no replica of")]
     Orphan(ShardId, ShardId),

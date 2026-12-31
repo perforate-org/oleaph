@@ -110,6 +110,7 @@ impl<I> Default for Ward<I> {
 
 impl<I: Instant> Ward<I> {
     /// Why the replica of `shard` cannot be had now, if it cannot.
+    #[must_use]
     pub fn refuses(&self, shard: ShardId) -> Option<String> {
         if self.course == Course::Closed {
             return Some("the store is closed".to_owned());

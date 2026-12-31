@@ -44,10 +44,10 @@ fn disturbed(table: &mut Table, seat: usize, change: impl FnOnce(&Path)) {
     let node = table.members[seat].node().get();
     let spare = tempfile::tempdir().unwrap();
     let ledger = || keeping().every(crate::checkpoint::Interval::DEFAULT);
-    let spare = open(&spare, node, ledger(), table.shape);
+    let spare = open(&spare, node, &ledger(), table.shape);
     drop(std::mem::replace(&mut table.members[seat], spare).stop());
     change(table.dirs[seat].path());
-    table.members[seat] = open(&table.dirs[seat], node, ledger(), table.shape);
+    table.members[seat] = open(&table.dirs[seat], node, &ledger(), table.shape);
 }
 
 /// Forgets what shows the states in `dir` to others.

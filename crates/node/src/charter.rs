@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_allowance::Allowance;
-use oleaph_bft::dag::{Cadence, Config, Member, Voter};
+use oleaph_bft::dag::{Cadence, Config, Member, Restart, Voter};
 use oleaph_bft::{Epoch, KeysIn, Ledger, Pace, Vouchers, Writers};
 use oleaph_charter::{Charter, CharterError, Keeps, Problem};
 use oleaph_crypto::{Signature, Trust};
@@ -88,6 +88,20 @@ impl Hosting {
         }
     }
 
+    /// Checks that `charter` names the node by the transport key it holds.
+    fn check(&self, charter: &Charter) -> Result<(), CharterError> {
+        charter.check_transport(self.credentials.node(), self.credentials.transport())
+    }
+
+    /// As [`Seat::fits`], of the shard of `charter`.
+    fn fits(&self, charter: &Charter) -> io::Result<bool> {
+        let Some(key) = charter.first().committee().key(self.credentials.node()) else {
+            return Ok(true);
+        };
+        let keyring = self.credentials.votes().of(charter.shard())?;
+        keyring.fits(Epoch::FIRST, key)
+    }
+
     /// Starts the replica of the shard of `ledger`, with its journal in
     /// `dir`, deciding with the committee of `vouchers`, whose members are at
     /// `peers`.
@@ -104,7 +118,7 @@ impl Hosting {
             .led_by_all()
             .paced(Cadence::default());
         let ledger = ledger.within(self.allowance.share());
-        let member = open_member(dir, Voter::new(config, keyring), ledger, pace)?;
+        let member = open_member(dir, Voter::new(config, keyring), &ledger, pace)?;
         let member = trailing(member, self.trail);
         let (quic, tidings) = (self.quic.clone(), self.tidings.clone());
         let wiring = Wiring::new(quic, shard, self.credentials.caller().clone(), tidings)?;
@@ -129,8 +143,7 @@ impl Seat {
     ///
     /// When the charter names the node under another transport key.
     pub fn new(charter: Charter, path: PathBuf, hosting: Hosting) -> Result<Self, CharterError> {
-        let credentials = &hosting.credentials;
-        charter.check_transport(credentials.node(), credentials.transport())?;
+        hosting.check(&charter)?;
         let kin = Kin {
             keeps: charter.keeps().clone(),
             writers: charter.writers().clone(),
@@ -163,12 +176,7 @@ impl Seat {
     ///
     /// When the keys it votes with cannot be read, or its replica runs.
     pub fn fits(&self) -> io::Result<bool> {
-        let credentials = &self.kin.hosting.credentials;
-        let Some(key) = self.charter.first().committee().key(credentials.node()) else {
-            return Ok(true);
-        };
-        let keyring = credentials.votes().of(self.shard())?;
-        keyring.fits(Epoch::FIRST, key)
+        self.kin.hosting.fits(&self.charter)
     }
 
     /// Starts the node's replica of the shard, with its journal in `dir`. A
@@ -320,15 +328,15 @@ impl Kin {
 /// applies, so that it never stops to; one that ran before goes on from
 /// what it kept, and tells its node again of the shards the heights it
 /// applies anew split off.
-fn open_member(dir: &Path, voter: Voter, ledger: Ledger, pace: Pace) -> oleaph_wal::Result<Member> {
+fn open_member(
+    dir: &Path,
+    voter: Voter,
+    ledger: &Ledger,
+    pace: Pace,
+) -> oleaph_wal::Result<Member> {
     // @ael-label bft-journal-checksummed
-    Member::open(
-        dir,
-        oleaph_wal::Options::default(),
-        voter,
-        ledger,
-        pace.rank(),
-    )
+    Restart::new(dir, &oleaph_wal::Options::default(), voter, ledger)
+        .and_then(|restart| restart.member(pace.rank()))
 }
 
 /// `member`, which holds up to `trail` bytes of what it applied for the

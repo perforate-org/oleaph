@@ -40,8 +40,8 @@ use crate::dag::member::Ran;
 use crate::dag::member::apart::Audience as _;
 use crate::dag::member::tests::When;
 use crate::dag::{
-    Applying, BlockId, Config, Depth, Given, Lane, Laned, Member, Message, Parcel, Parting, Passed,
-    Round, Standing, Trailed, Voter, Weight, Words,
+    Applying, BlockId, Config, Depth, Given, Lane, Laned, Message, Parcel, Parting, Passed,
+    Restart, Round, Standing, Trailed, Voter, Weight, Words,
 };
 use crate::fixture::{
     caller, change_in, change_to, committee, ingress, kept, key, key_in, keyring, peers, shard,
@@ -175,7 +175,8 @@ fn open(dir: &TempDir, node: u64, net: &Arc<Net>, (kept, shape): Shape) -> Repli
     let config = shape(config);
     let ledger = kept(Ledger::new(ShardState::default()));
     let voter = Voter::new(config, keyring(dir.path(), node));
-    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT);
+    let member = Restart::new(dir.path(), &Options::default(), voter, &ledger)
+        .and_then(|restart| restart.member(BEAT));
     let member = member.unwrap();
     let bus = Bus {
         node: NodeId::new(node),
@@ -1845,7 +1846,9 @@ fn a_committee_of_one_runs_the_commands_it_is_given() {
     let config = Config::new(one, key(1), alone);
     let ledger = Ledger::new(ShardState::default());
     let voter = Voter::new(config, keyring(dir.path(), 1));
-    let member = Member::open(dir.path(), Options::default(), voter, ledger, BEAT).unwrap();
+    let member = Restart::new(dir.path(), &Options::default(), voter, &ledger)
+        .and_then(|restart| restart.member(BEAT))
+        .unwrap();
     let bus = Bus {
         node: one,
         key: caller(),

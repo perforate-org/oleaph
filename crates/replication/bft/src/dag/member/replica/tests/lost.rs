@@ -42,14 +42,16 @@ fn rotten_block(dir: &Path) {
 fn rotten_state(dir: &Path) {
     let states = files(&dir.join("states"), ".state");
     assert!(!states.is_empty());
-    states.iter().for_each(|state| rot(state, 40));
+    for state in &states {
+        rot(state, 40);
+    }
 }
 
 /// A state it kept is shorter.
 fn torn_state(dir: &Path) {
     for state in files(&dir.join("states"), ".state") {
         let bytes = fs::read(&state).unwrap();
-        fs::write(&state, &bytes[..bytes.len() / 2]).unwrap();
+        fs::write(&state, &bytes[..bytes.len().div_euclid(2)]).unwrap();
     }
 }
 
@@ -78,6 +80,7 @@ fn a_member_whose_disk_lost_something_votes_again_only_with_another_key() {
         let cluster = stopped.again(SHEDDING);
         let fourth = cluster.replica(4);
         assert!(fourth.lost().is_some());
+        assert_eq!(fourth.mute(), fourth.lost());
         assert!(cluster.dirs[3].path().join("damaged").exists());
 
         // It follows the others, and holds what they do.
@@ -111,8 +114,8 @@ fn a_member_whose_disk_lost_something_votes_again_only_with_another_key() {
         assert_eq!(fourth.epoch(), Epoch::new(1));
         assert_eq!(fourth.lost(), None, "it votes again");
         cluster.cut(&[3]);
-        let mut waited = cluster.put(1, put(41, "after", b"1"));
-        let became = cluster.settle(&mut waited, &[1, 2, 4]);
+        let mut after = cluster.put(1, put(41, "after", b"1"));
+        let became = cluster.settle(&mut after, &[1, 2, 4]);
         assert!(matches!(became, Settled::Applied(_)), "{became:?}");
     }
 }

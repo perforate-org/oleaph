@@ -471,6 +471,14 @@ impl<H: Host> Replica<H> {
         self.inner().member.lost().map(str::to_owned)
     }
 
+    /// Why the replica does not vote in the committee it is in, if so: its
+    /// disk lost something ([`Replica::lost`]), or the key the committee
+    /// knows it by.
+    #[must_use]
+    pub fn mute(&self) -> Option<String> {
+        self.inner().member.mute().map(str::to_owned)
+    }
+
     /// Whether the replica keeps up with the rounds the others make
     /// ([`Member::standing`]), and [`hears`](Replica::hears) of them in time:
     /// one behind holds what it is given until it catches up, so a client
