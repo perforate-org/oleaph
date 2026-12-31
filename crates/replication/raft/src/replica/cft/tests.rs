@@ -1144,6 +1144,35 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
     });
 }
 
+#[test]
+fn a_leader_that_heard_from_too_few_orders_a_write_on_the_fast_path_once() {
+    SimRuntime::with_seed(24).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in [1, 2] {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let (before, _) = leader.replicate(put("k")).await.unwrap();
+        let applied = FastPath::accept(
+            &*leader,
+            FastId::new(7, 1),
+            GivenUp::default(),
+            WriteBatch::new().put("a", "1"),
+            Wait::Appended,
+        )
+        .await;
+        assert!(
+            matches!(
+                applied,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Committed(_)))
+            ),
+            "without n3 it can name no witnesses, and answers once it applied: {applied:?}"
+        );
+        let (after, _) = leader.replicate(put("k")).await.unwrap();
+        assert_eq!(after.get() - before.get(), 2, "the log holds it once");
+    });
+}
+
 /// A shard's first state, which is a seed whose log starts at index 1, and
 /// the journal of the replica that was planted with it.
 struct Sprout {
