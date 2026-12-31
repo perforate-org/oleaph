@@ -809,6 +809,22 @@ fn what_has_a_label_besides_that_of_a_table_that_is_emptied_stays_without() {
 }
 
 #[test]
+fn a_table_takes_the_name_of_a_label_that_nothing_has() {
+    over(801, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE t (id INT PRIMARY KEY)").await;
+        asked.does("INSERT INTO t VALUES (1)").await;
+        asked.writes("INSERT (:loose {id: 2})").await;
+        let renames = "ALTER TABLE t RENAME TO loose";
+        asked.sql_fails(renames, "loose is not empty").await;
+        asked.writes("MATCH (n:loose) DELETE n").await;
+        asked.does(renames).await;
+        let labelled = "MATCH (n:loose) RETURN n.id";
+        assert_eq!(asked.gql(labelled).await, [[Value::Int32(1)]]);
+    });
+}
+
+#[test]
 fn the_sequence_of_a_column_is_called_as_it_was_first() {
     over(750, async |cluster| {
         let asked = Asked(cluster);
