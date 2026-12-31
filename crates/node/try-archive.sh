@@ -14,6 +14,11 @@ cleanup() {
   touch enough
   if [ -n "$node" ]; then wait "$node" || true; fi
   cd /
+  # Windows may hold on to a program for a moment after it ended.
+  for _ in {1..20}; do
+    if rm -rf -- "${room:?}" 2> /dev/null; then return; fi
+    sleep 0.5
+  done
   rm -rf -- "${room:?}"
 }
 trap cleanup EXIT
