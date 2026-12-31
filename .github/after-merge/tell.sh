@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Opens an issue for each merged pull request that brought mutants which no
-# test catches, and tells its author on a pull request, to add the tests. The issues that are open are those still to be done.
+# test catches, and tells its author on a pull request, to add the tests. The
+# issues that are open are those still to be done.
 #
 # Usage: .github/after-merge/tell.sh LIST DIRECTORY
 #
@@ -66,7 +67,7 @@ pull_request() {
 
 # The pull request to tell the author of the merged one $1 on, from the branch
 # $2: nobody watches one that is merged, so the one that is open from the same
-# branch, if there is one.
+# branch, if there is one. remind.sh tells the next one.
 watched() {
   gh api "$REPO/pulls?state=open&head=${GITHUB_REPOSITORY%/*}:$2&per_page=1" \
     --jq ".[0].number // $1"

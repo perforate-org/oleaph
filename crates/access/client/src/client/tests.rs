@@ -29,6 +29,8 @@ use crate::shards::reach::{Mismatch, Reach};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
+#[cfg(feature = "bft")]
+mod away;
 /// Of the writes a client signs and hands to a committee.
 mod kept;
 mod learning;
@@ -1173,56 +1175,6 @@ fn a_write_from_no_member_goes_to_the_members_in_turn() {
     assert_eq!(client.reach.calls(), [1, 2, 3, 4, 1]);
 }
 
-#[cfg(feature = "bft")]
-#[test]
-fn a_member_that_does_not_answer_soon_has_another_asked_beside_it() {
-    let client = committee(&[
-        (1, Node::Hangs),
-        (2, Node::says(value(1))),
-        (3, Node::says(value(1))),
-        (4, Node::says(value(1))),
-    ]);
-    let asked = || {
-        let before = client.reach.calls().len();
-        assert_eq!(agreed(&client, read()), Some(value(1)));
-        client.reach.calls().split_off(before)
-    };
-    assert_eq!(asked(), unproved(1, &[1, 2, 3]), "one more");
-    client.time.move_on(Duration::from_secs(3));
-    assert_eq!(asked(), unproved(2, &[1, 2, 3]), "is it back?");
-    assert_eq!(asked(), unproved(3, &[2, 3]), "it went away");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_client_that_asks_a_quorum_whether_it_sits_waits_for_no_member_that_went_away() {
-    let client = committee(&[
-        (1, Node::says(value(1))),
-        (2, Node::Hangs),
-        (3, Node::says(value(1))),
-        (4, Node::says(value(1))),
-    ]);
-    assert_eq!(agreed(&client, read()), Some(value(1)));
-    assert_eq!(client.reach.checked(), [1, 2, 3, 4], "the last beside it");
-}
-
-#[cfg(feature = "bft")]
-#[test]
-fn a_member_the_others_did_not_wait_for_is_missed_all_the_same() {
-    let client = committee(&[
-        (1, Node::says(value(1))),
-        (2, Node::Hangs),
-        (3, Node::says(value(1))),
-        (4, Node::says(value(1))),
-    ]);
-    *client.time.longest.lock() = Some(crate::signed::STATUS_PAUSE);
-    assert_eq!(agreed(&client, read()), Some(value(1)));
-    assert_eq!(client.reach.calls(), unproved(1, &[1, 2, 3]), "one more");
-    client.time.move_on(Duration::from_secs(3));
-    let is_away = |id| client.absent.away(NodeId::new(id), client.time.now());
-    assert_eq!([1, 2, 3].map(is_away), [false, true, false]);
-}
-
 //= docs/apps.md#let-one-node-answer-reads
 //# what a node tells of is at most 20 seconds behind what the committee vouches
 //# for
@@ -1310,13 +1262,17 @@ fn what_a_node_showed_once_stands_for_as_long_as_it_would_do_again() {
 #[cfg(feature = "bft")]
 #[test]
 fn a_client_reads_nothing_older_than_it_saw() {
-    let latest = |at| Reply::Values(Version::new(at), vec![None]);
-    let newest = || Call::Latest(vec![b"k".to_vec()], Quota::MOST);
-    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(latest(5)))).collect();
+    let begun = |at| Reply::Begun {
+        shard: ledger(),
+        at: Version::new(at),
+    };
+    let nodes: Vec<_> = (1..=4).map(|id| (id, Node::says(begun(5)))).collect();
     let client = committee(&nodes);
-    assert_eq!(agreed(&client, newest()), Some(latest(5)));
-    client.provers.lock().saw(ledger().id(), &latest(6));
-    assert_eq!(agreed(&client, newest()), None, "all behind");
+    assert_eq!(agreed(&client, Call::Begin), Some(begun(5)));
+    client.provers.lock().saw(ledger().id(), &begun(6));
+    assert_eq!(agreed(&client, Call::Begin), Some(begun(6)), "what it saw");
+    let newest = Call::Latest(vec![b"k".to_vec()], Quota::MOST);
+    assert_eq!(agreed(&client, newest), Some(begun(6)), "and reads at that");
 }
 
 //= docs/bft.md#the-registry
