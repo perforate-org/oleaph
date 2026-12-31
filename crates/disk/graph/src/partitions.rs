@@ -10,7 +10,6 @@ use lara_graph::{Direction, EdgeLabel, Graph, NodeId, NodeLabel, Property};
 pub(crate) mod apart;
 pub(crate) mod chunks;
 pub(crate) mod draft;
-pub(crate) mod gathered;
 pub(crate) mod memory;
 pub(crate) mod reads;
 pub(crate) mod removal;
