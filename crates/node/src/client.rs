@@ -40,7 +40,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
-use oleaph_http::{Channels, Door, Handed, Views};
+use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
 use oleaph_logs::RequestId;
 use oleaph_meta::Gateway as Served;
@@ -345,13 +345,19 @@ impl Web {
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
+        let live = {
+            let statements = Arc::clone(&serving.statements);
+            let known = move || Known::counting(Arc::clone(&statements));
+            Live::of(Arc::clone(&client), known)?
+        };
         let apps = Arc::new(Apps::new(client, serving));
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(entrance, apps, pages) => {}
+                () = broadcasting.serve(entrance, apps, (pages, live.clone())) => {}
+                () = live.listen() => {}
                 () = changing => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
@@ -1176,9 +1182,15 @@ impl Broadcasting {
 
     /// Answers the HTTP requests of whoever comes in by `entrance` with
     /// the calls they ask `apps` for, their `WebSockets` on its channels, and
-    /// their pages kept as `pages` says.
-    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
-        oleaph_http::serve_with(entrance, apps, (Arc::clone(&self.channels), pages)).await;
+    /// their pages kept as `pages` says, and with what `live` keeps up to date.
+    async fn serve(
+        &self,
+        entrance: Entrance,
+        apps: Arc<Apps>,
+        (pages, live): (oleaph_http::Keeping, Live),
+    ) {
+        let channels = Arc::clone(&self.channels);
+        oleaph_http::serve_with(entrance, apps, (channels, pages, Some(live))).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until

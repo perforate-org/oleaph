@@ -268,6 +268,10 @@ impl<K, A> Kept<K, A> {
         }
     }
 
+    pub(crate) const fn ask(&self) -> &K {
+        &self.ask
+    }
+
     fn newest(&self) -> Option<Arc<Run<A>>> {
         self.newest.lock().clone()
     }

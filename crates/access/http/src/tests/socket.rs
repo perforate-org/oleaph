@@ -434,7 +434,7 @@ async fn relayed(apps: &Arc<Echo>, relay: Arc<Toward>) -> (std::net::SocketAddr,
     drop(tokio::spawn(serve_with(
         Entrance::plain(listener),
         Arc::clone(apps),
-        (Arc::clone(&channels), Keeping::default()),
+        (Arc::clone(&channels), Keeping::default(), None),
     )));
     (addr, channels)
 }

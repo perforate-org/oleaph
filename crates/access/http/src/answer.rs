@@ -428,6 +428,21 @@ impl Answer {
         )
     }
 
+    /// The answer to a request to follow what cannot be, for `why`.
+    pub(crate) fn unfollowed(why: &str) -> Self {
+        Self::why(StatusCode::BAD_REQUEST, why.to_owned())
+    }
+
+    /// Whether it is one of an app's handler that points to an object
+    /// ([`POINTER`]).
+    pub(crate) fn points(&self) -> bool {
+        let Body::Visited(headers, _) = &self.body else {
+            return false;
+        };
+        let mut names = headers.iter().map(|(name, _)| name);
+        names.any(|name| name.eq_ignore_ascii_case(POINTER))
+    }
+
     /// The answer to a request that names no space there is, `name`.
     pub(crate) fn unnamed(name: &str) -> Self {
         Self::why(StatusCode::NOT_FOUND, format!("there is no space {name}"))

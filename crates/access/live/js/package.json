@@ -1,0 +1,20 @@
+{
+  "name": "@oleaph/live",
+  "version": "0.0.0",
+  "description": "Shows a web page the answers of Oleaph Apps, GQL and SQL again whenever they change",
+  "license": "MIT OR Apache-2.0",
+  "private": true,
+  "type": "module",
+  "exports": "./src/index.ts",
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^7"
+  }
+}

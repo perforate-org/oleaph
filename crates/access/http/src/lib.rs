@@ -340,7 +340,7 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use http_body_util::Full;
+use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::header::{HeaderMap, HeaderValue};
 use hyper::http::request::Parts;
@@ -372,6 +372,7 @@ use crate::pages::{Address, Pages};
 
 use crate::signed::{Claim, Signing};
 use crate::socket::Opening;
+use crate::socket::live::is_live;
 
 pub use answer::REQUEST;
 pub use answer::{EARLIER, PACKED, POINTER};
@@ -380,6 +381,7 @@ pub use calls::{Inside, Sender, Unmade, inside_host, is_public};
 pub use oleaph_web::PERSON;
 pub use pages::{Viewed, Views};
 pub use signed::{Forged, Signer, Witness, caller};
+pub use socket::live::Live;
 pub use socket::{Channels, ID as CONNECTION_ID, Relay, SIGNED, Speaking};
 
 /// The most bytes a message to a WebSocket may hold.
@@ -604,15 +606,17 @@ pub trait Apps: Send + Sync + 'static {
 /// dropped.
 pub async fn serve<A: Apps>(entrance: Entrance, apps: Arc<A>) {
     let channels = Arc::new(Channels::default());
-    serve_with(entrance, apps, (channels, Keeping::default())).await;
+    serve_with(entrance, apps, (channels, Keeping::default(), None)).await;
 }
 
-/// Serves as [`serve`] does, with the apps' `WebSockets` listening and
-/// publishing on `channels`, and the pages they draw kept as `keeping` says.
+/// Serves as [`serve`] does, with what a server is given besides.
+///
+/// The apps' `WebSockets` listen and publish on `channels`, and the pages they draw are kept as
+/// `keeping` says. Clients follow the answers that `live` keeps up to date, if it is there.
 pub async fn serve_with<A: Apps>(
     entrance: Entrance,
     apps: Arc<A>,
-    (channels, keeping): (Arc<Channels>, Keeping),
+    (channels, keeping, live): (Arc<Channels>, Keeping, Option<Live>),
 ) {
     let kept = Kept {
         channels,
@@ -621,9 +625,17 @@ pub async fn serve_with<A: Apps>(
         rates: Arc::default(),
     };
     let answered = move |request: Request<Arriving>| {
-        let taking = Taking::of(request.headers());
-        let answer = answer((Arc::clone(&apps), kept.clone()), request);
-        async move { Ok(taking.sent(answer.await?).await) }
+        let (apps, kept, live) = (Arc::clone(&apps), kept.clone(), live.clone());
+        async move {
+            if let Some(live) = live.filter(|_| is_live(request.uri())) {
+                let counting = (kept.rates, kept.domains);
+                let told = socket::live::answer((apps, &live), counting, request.into_parts());
+                return Ok(told.await);
+            }
+            let taking = Taking::of(request.headers());
+            let answer = answer((apps, kept), request).await?;
+            Ok(taking.sent(answer).await.map(BodyExt::boxed_unsync))
+        }
     };
     entrance.each(answered).await;
 }

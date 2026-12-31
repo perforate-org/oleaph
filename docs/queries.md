@@ -40,6 +40,8 @@ A [signed](apps.md) request may also [change what its signer was granted](#chang
 a `cft` space. Such a request takes effect once, however often it arrives. What nobody granted
 answers `403`.
 
+A page can [follow a query](live.md), and is sent its answer again whenever it changes.
+
 ## Shortest paths
 
 `ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that

@@ -38,8 +38,8 @@ use hyper::StatusCode;
 use hyper::header::HeaderMap;
 use tokio::sync::oneshot::Receiver;
 
-pub(crate) use self::address::Address;
 use self::address::Name;
+pub(crate) use self::address::{Address, origin};
 use self::folder::Folder;
 use self::habits::Habits;
 use self::page::{Drawn, Fit, Page, Reader};

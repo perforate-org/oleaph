@@ -66,10 +66,22 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
     }
 
     /// Follows `ask` from now on, as `name`: not the question that it was the
-    /// name of, if it was.
+    /// name of, if it was another.
     pub fn follow(&mut self, name: K, ask: Q::Ask) {
-        let kept = self.keeper.follow(ask, &self.listener);
-        let _former = self.follows.insert(name, Followed { kept, told: None });
+        let is_same = |followed: &Followed<_, _>| *followed.kept.ask() == ask;
+        if !self.follows.get(&name).is_some_and(is_same) {
+            let kept = self.keeper.follow(ask, &self.listener);
+            let _former = self.follows.insert(name, Followed { kept, told: None });
+        }
+    }
+
+    /// Follows `ask` from now on in place of the question that `name` is of:
+    /// the listener takes the two for one, and is told only of an answer that
+    /// is not equal to the last.
+    pub fn exchange(&mut self, name: &K, ask: Q::Ask) {
+        if let Some(followed) = self.follows.get_mut(name) {
+            followed.kept = self.keeper.follow(ask, &self.listener);
+        }
     }
 
     /// Follows `name` no longer.

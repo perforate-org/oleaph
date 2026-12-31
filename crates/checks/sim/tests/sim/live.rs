@@ -208,6 +208,5 @@ fn run(seed: u64) -> (usize, u64) {
 fn a_listener_has_the_answers_as_of_the_moment_it_is_told_of() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
     let runs = each_seed(&seeds, run).expect("every seed's run");
-    println!("{runs:?}");
     assert!(runs.iter().all(|(told, _)| *told > 5), "{runs:?}");
 }

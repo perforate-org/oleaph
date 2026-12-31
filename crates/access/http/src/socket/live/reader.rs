@@ -1,0 +1,365 @@
+//! What answers the questions that clients follow.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use base64::Engine as _;
+use http_body_util::BodyExt as _;
+use hyper::StatusCode;
+use hyper::body::Bytes;
+use hyper::header::{CACHE_CONTROL, RETRY_AFTER, SET_COOKIE, VARY};
+use oleaph_client::{Direct, Shards};
+use oleaph_live::{Ears, Found, Keeper, Listening, News, Session, Source, Unfound};
+use oleaph_query::{Known, Queries};
+use oleaph_storage::{Face, Reads};
+use serde::Serialize;
+
+use super::asks::{Ask, What};
+use crate::MOST_MESSAGE;
+use crate::answer::Answer;
+use crate::asked::numbered::numbered;
+
+/// How long an answer is good for that may rest on more than what the shards
+/// hold: on what time it is, for one.
+const AGES: Duration = Duration::from_secs(60);
+
+/// How long one is that says to ask again later.
+const LATER: Duration = Duration::from_secs(5);
+
+/// A client's name for a question.
+pub(super) type Name = String;
+
+/// What of some shards is kept up to date, for those who follow it: the
+/// connections of all servers that are given the same share the answers.
+#[derive(Clone)]
+pub struct Live(Arc<dyn Keeps>);
+
+impl Live {
+    /// What `shards` hold. What is counted of the queries, each of those
+    /// that `known` makes counts.
+    ///
+    /// # Errors
+    ///
+    /// When the system has nothing random to tell who listens by.
+    pub fn of<S>(shards: S, known: impl Fn() -> Known + Send + Sync + 'static) -> io::Result<Self>
+    where
+        S: Shards + Send + 'static,
+    {
+        let reader = Reader {
+            known: Box::new(known),
+        };
+        let keeper = Keeper::new(Ears::new(shards)?, reader);
+        Ok(Self(Arc::new(Keeping(Arc::new(keeper)))))
+    }
+
+    /// Hears what changes, for as long as it is polled: without it those who
+    /// follow hear of a change only when they look.
+    pub async fn listen(&self) {
+        self.0.listen().await;
+    }
+
+    /// The questions of one more client: none yet.
+    pub(super) fn session(&self) -> Box<dyn Follows> {
+        self.0.session()
+    }
+}
+
+impl fmt::Debug for Live {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Live").finish_non_exhaustive()
+    }
+}
+
+/// A future that borrows what it is of.
+type Later<'of, T> = Pin<Box<dyn Future<Output = T> + Send + 'of>>;
+
+/// A [`Keeper`], whatever its shards are.
+trait Keeps: Send + Sync {
+    fn listen(&self) -> Later<'_, ()>;
+    fn session(&self) -> Box<dyn Follows>;
+}
+
+struct Keeping<S: Shards + Send>(Arc<Keeper<S, Reader>>);
+
+impl<S: Shards + Send + 'static> Keeps for Keeping<S> {
+    fn listen(&self) -> Later<'_, ()> {
+        Box::pin(self.0.ears().listen())
+    }
+
+    fn session(&self) -> Box<dyn Follows> {
+        Box::new(Session::<S, Reader, Name>::new(Arc::clone(&self.0)))
+    }
+}
+
+/// A [`Session`], whatever its shards are.
+pub(super) trait Follows: Send {
+    /// See [`Session::follow`].
+    fn follow(&mut self, name: Name, ask: Ask);
+    /// See [`Session::exchange`].
+    fn exchange(&mut self, name: &Name, ask: Ask);
+    /// See [`Session::leave`].
+    fn leave(&mut self, name: &Name);
+    /// See [`Session::answer`].
+    fn answer(&self, name: &Name) -> Option<&Told>;
+    /// See [`Session::next`].
+    fn next(&mut self) -> Later<'_, News<Name>>;
+}
+
+impl<S: Shards + Send + 'static> Follows for Session<S, Reader, Name> {
+    fn follow(&mut self, name: Name, ask: Ask) {
+        Self::follow(self, name, ask);
+    }
+
+    fn exchange(&mut self, name: &Name, ask: Ask) {
+        Self::exchange(self, name, ask);
+    }
+
+    fn leave(&mut self, name: &Name) {
+        Self::leave(self, name);
+    }
+
+    fn answer(&self, name: &Name) -> Option<&Told> {
+        Self::answer(self, name)
+    }
+
+    fn next(&mut self) -> Later<'_, News<Name>> {
+        Box::pin(Self::next(self))
+    }
+}
+
+/// Answers questions as a server does the requests that they are.
+struct Reader {
+    known: Box<dyn Fn() -> Known + Send + Sync>,
+}
+
+impl<S: Shards + Send> Source<S> for Reader {
+    type Ask = Ask;
+    type Answer = Told;
+
+    async fn answer(&self, ask: &Ask, shards: &Listening<'_, S>) -> Result<Found<Told>, Unfound> {
+        // Whoever has no fuel left hears nothing more until they do.
+        ask.tab().left().map_err(|_spent| Unfound::new())?;
+        let (answer, ages) = match ask.what() {
+            What::Call(space, call, face) => {
+                let call = numbered(call.clone(), SystemTime::now());
+                let direct = Direct::new(shards);
+                let ran = direct.run_metered(*space, &call, Reads::Agreed).await;
+                // Its number is another each time, which is no other answer.
+                let called = (None, ran.map(|ran| ask.tab().put(ran)));
+                let answer = match face {
+                    Face::Handler => Answer::visited(called),
+                    Face::Procedures | _ => Answer::of(called),
+                };
+                (answer, Some(AGES))
+            }
+            What::Query(space, caller, query) => {
+                let queries = Queries::knowing(shards, Arc::new((self.known)()));
+                let queries = queries.by(*caller);
+                let text = query.text().clone();
+                let answered = queries.read(*space, text, query.parameters()).await;
+                let ages = answered.is_err().then_some(AGES);
+                (Answer::queried(answered), ages)
+            }
+        };
+        let told = Told::of(answer).await?;
+        let found = Found::new(told.0);
+        Ok(match (ages, told.1) {
+            (_, Fate::Later) => found.within(LATER),
+            (Some(ages), Fate::Stands) => found.within(ages),
+            (None, Fate::Stands) => found,
+        })
+    }
+}
+
+/// How long an answer stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Stands,
+    /// It says to ask again.
+    Later,
+}
+
+/// An answer, as a client is told it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Told {
+    status: StatusCode,
+    headers: BTreeMap<String, String>,
+    body: Bytes,
+    whose: Whose,
+}
+
+/// Whom an answer may be told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Whose {
+    /// Everybody who asks for the same.
+    Anyones,
+    /// Only whoever it was made for.
+    Theirs,
+}
+
+impl Told {
+    /// `answer`, and how long it stands.
+    ///
+    /// # Errors
+    ///
+    /// When it says that the shards did not answer for now.
+    async fn of(answer: Answer) -> Result<(Self, Fate), Unfound> {
+        if answer.points() {
+            let why = "an answer that points to an object is not followed";
+            return Ok((
+                Self::why(StatusCode::NOT_IMPLEMENTED, why).await,
+                Fate::Stands,
+            ));
+        }
+        let (told, fate) = Self::read(answer).await;
+        let is_passing = [
+            StatusCode::CONFLICT,
+            StatusCode::SERVICE_UNAVAILABLE,
+            StatusCode::GATEWAY_TIMEOUT,
+        ]
+        .contains(&told.status);
+        if is_passing && fate == Fate::Stands {
+            return Err(Unfound::new());
+        }
+        if told.body.len() > MOST_MESSAGE {
+            let why = "an answer that is followed has 1 MiB at most: ask for less at once";
+            return Ok((
+                Self::why(StatusCode::PAYLOAD_TOO_LARGE, why).await,
+                Fate::Stands,
+            ));
+        }
+        Ok((told, fate))
+    }
+
+    /// The answer of `status` that says `why` there is no other.
+    async fn why(status: StatusCode, why: &str) -> Self {
+        Self::read(Answer::why(status, why.to_owned())).await.0
+    }
+
+    async fn read(answer: Answer) -> (Self, Fate) {
+        let (parts, body) = answer.into_response().into_parts();
+        let body = match body.collect().await {
+            Ok(body) => body.to_bytes(),
+            Err(never) => match never {},
+        };
+        let fate = if parts.headers.contains_key(RETRY_AFTER) {
+            Fate::Later
+        } else {
+            Fate::Stands
+        };
+        let whose = whose(&parts.headers);
+        let mut headers = BTreeMap::<String, String>::new();
+        for (name, value) in &parts.headers {
+            // A page's scripts are not to see a cookie.
+            if name == SET_COOKIE || name == RETRY_AFTER {
+                continue;
+            }
+            let value = String::from_utf8_lossy(value.as_bytes());
+            let _several = headers
+                .entry(name.as_str().to_owned())
+                .and_modify(|all| {
+                    all.push_str(", ");
+                    all.push_str(&value);
+                })
+                .or_insert_with(|| value.clone().into_owned());
+        }
+        let status = parts.status;
+        let told = Self {
+            status,
+            headers,
+            body,
+            whose,
+        };
+        (told, fate)
+    }
+
+    pub(super) const fn whose(&self) -> Whose {
+        self.whose
+    }
+
+    /// What the client is told of the answer to `name`.
+    pub(super) fn line(&self, name: &str) -> String {
+        let body = std::str::from_utf8(&self.body).ok();
+        let encoded = || base64::engine::general_purpose::STANDARD.encode(&self.body);
+        let base64 = body.is_none().then(encoded);
+        let line = Line {
+            name,
+            status: self.status.as_u16(),
+            headers: &self.headers,
+            body,
+            base64,
+        };
+        // Strings and numbers are always JSON.
+        serde_json::to_string(&line).unwrap_or_default()
+    }
+}
+
+/// Whom the answer with `headers` may be told, as they say (RFC 9111).
+fn whose(headers: &hyper::HeaderMap) -> Whose {
+    let listed = |name| {
+        let values = headers.get_all(name).iter();
+        let values = values.flat_map(|value| value.to_str().unwrap_or("*").split(','));
+        values.map(|value| value.trim().to_ascii_lowercase())
+    };
+    let says = |word: &str| listed(CACHE_CONTROL).any(|said| said == word);
+    let is_anyones = says("public")
+        && !["private", "no-store"].into_iter().any(says)
+        && !headers.contains_key(SET_COOKIE)
+        && listed(VARY).all(|field| field.is_empty() || field == "accept-encoding");
+    if is_anyones {
+        Whose::Anyones
+    } else {
+        Whose::Theirs
+    }
+}
+
+#[derive(Serialize)]
+struct Line<'told> {
+    name: &'told str,
+    status: u16,
+    headers: &'told BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<&'told str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base64: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use hyper::HeaderMap;
+    use hyper::header::{HeaderName, HeaderValue};
+
+    use super::{Whose, whose};
+
+    #[test]
+    fn only_what_an_app_calls_public_is_anyones() {
+        let of = |headers: &[(&'static str, &'static str)]| {
+            let headers = headers.iter().map(|(name, value)| {
+                (
+                    HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                )
+            });
+            whose(&headers.collect::<HeaderMap>())
+        };
+        let public = ("cache-control", "max-age=5, Public");
+        assert_eq!(of(&[public]), Whose::Anyones);
+        assert_eq!(of(&[public, ("vary", "Accept-Encoding")]), Whose::Anyones);
+        for theirs in [
+            vec![],
+            vec![("cache-control", "max-age=5")],
+            vec![("cache-control", "public, private")],
+            vec![("cache-control", "public, no-store")],
+            vec![public, ("vary", "cookie")],
+            vec![public, ("vary", "accept-encoding, cookie")],
+            vec![public, ("set-cookie", "a=1")],
+        ] {
+            assert_eq!(of(&theirs), Whose::Theirs, "{theirs:?}");
+        }
+    }
+}

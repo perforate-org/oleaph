@@ -483,7 +483,7 @@ fn ranked(query: &str) -> Result<Quality, Unasked> {
 }
 
 /// The fields of a form's `query`, each name with its value decoded.
-fn form(query: &str) -> impl Iterator<Item = (&str, Result<String, Unasked>)> {
+pub(crate) fn form(query: &str) -> impl Iterator<Item = (&str, Result<String, Unasked>)> {
     query
         .split('&')
         .filter(|field| !field.is_empty())
