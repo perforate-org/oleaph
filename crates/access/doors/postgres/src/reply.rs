@@ -1,6 +1,6 @@
 //! What the server sends, as version 3 of the protocol lays it out.
 
-use std::{fmt, io};
+use std::io;
 
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
@@ -14,7 +14,7 @@ use crate::value::Filled;
 const ENOUGH: usize = 65_536;
 
 /// Messages to a client, one after another, as their bytes.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub(crate) struct Replies {
     /// Those that were not sent yet.
     bytes: Vec<u8>,
@@ -31,16 +31,6 @@ enum Out {
     Sent(Box<dyn AsyncWrite + Unpin + Send>),
     /// Nowhere: the client is gone, for this reason.
     Lost(io::ErrorKind),
-}
-
-impl fmt::Debug for Out {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Kept => "Kept",
-            Self::Sent(_) => "Sent",
-            Self::Lost(_) => "Lost",
-        })
-    }
 }
 
 /// What a connection is in the middle of.
@@ -370,7 +360,7 @@ fn short(count: usize) -> [u8; 2] {
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, Replies};
+    use super::{Column, ENOUGH, Replies};
     use crate::frame::Format;
     use crate::kind::{Kind, Scalar};
 
@@ -393,5 +383,17 @@ mod tests {
         let body = [vec![0, 2], column(b'a', 0), column(b'b', 1)].concat();
         let told = [&[b'T', 0, 0, 0, 46][..], &body].concat();
         assert_eq!(replies.take(), told);
+    }
+
+    #[tokio::test]
+    async fn replies_are_sent_once_they_are_enough() {
+        let (near, _far) = tokio::io::duplex(2 * ENOUGH);
+        let mut replies = Replies::to(near);
+        replies.bytes = vec![0; ENOUGH - 1];
+        replies.flow().await;
+        assert_eq!(replies.bytes.len(), ENOUGH - 1, "too few");
+        replies.bytes.push(0);
+        replies.flow().await;
+        assert!(replies.bytes.is_empty(), "sent");
     }
 }

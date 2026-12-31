@@ -336,6 +336,17 @@ mod tests {
     }
 
     #[test]
+    fn no_more_is_written_than_enough_and_the_rest_of_one() {
+        let reply = Reply::Array(vec![Reply::Integer(1), Reply::Integer(2)]);
+        let mut writing = Writing::new(reply, Protocol::Resp2);
+        let mut out = Vec::new();
+        for told in ["*2\r\n", "*2\r\n:1\r\n", "*2\r\n:1\r\n:2\r\n"] {
+            writing.write(told.len(), &mut out);
+            assert_eq!(out, told.as_bytes());
+        }
+    }
+
+    #[test]
     fn what_a_script_never_replies_does_not_read_back() {
         for bytes in [
             &b"%1\r\n"[..],

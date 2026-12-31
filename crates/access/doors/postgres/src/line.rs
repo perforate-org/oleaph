@@ -293,3 +293,70 @@ impl Line {
         Ok(NonZeroUsize::new(read).map_or(More::Over, |_| More::Some))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use oleaph_doors::{Amid, Load, Store};
+    use tokio::io::{AsyncWriteExt as _, DuplexStream};
+    use tokio::time::timeout;
+
+    use super::{Broken, FREE, Line, READ_SIZE};
+
+    /// A line whose client has room for `most` bytes, what tells where the
+    /// client is, and the client.
+    fn line(most: usize) -> (Line, Amid, DuplexStream) {
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let (load, amid) = (Load::within(&Store::of(2 * most), None), Amid::default());
+        (Line::new(near, (load, amid.clone())), amid, far)
+    }
+
+    /// A message of `length` bytes.
+    fn message(length: usize) -> Vec<u8> {
+        let body = u32::try_from(length - 1).unwrap().to_be_bytes();
+        let mut message = vec![b' '; length];
+        message[0] = b'Q';
+        message[1..5].copy_from_slice(&body);
+        message[length - 1] = 0;
+        message
+    }
+
+    #[tokio::test]
+    async fn a_client_is_amid_a_message_of_which_a_part_came() {
+        let (mut line, amid, mut far) = line(1 << 20);
+        let whole = message(100);
+        let waits = Duration::from_millis(20);
+        assert!(timeout(waits, line.messages()).await.is_err());
+        let between = format!("{:?}", Amid::default());
+        assert_eq!(format!("{amid:?}"), between, "nothing came");
+        far.write_all(&whole[..50]).await.unwrap();
+        assert!(timeout(waits, line.messages()).await.is_err());
+        assert_ne!(format!("{amid:?}"), between, "a part came");
+        far.write_all(&whole[50..]).await.unwrap();
+        assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+        assert_eq!(format!("{amid:?}"), between, "all came");
+    }
+
+    #[tokio::test]
+    async fn a_message_too_long_is_refused_before_all_of_it_came() {
+        let (mut line, _amid, mut far) = line(FREE);
+        let whole = message(10 * FREE);
+        far.write_all(&whole[..whole.len() - 1]).await.unwrap();
+        let came = line.messages().await.unwrap();
+        assert_eq!(came.broken, Some(Broken::Crowded));
+        assert!(came.messages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn room_for_a_long_message_is_let_go_after_it() {
+        for (length, left) in [(3 * READ_SIZE, 4 * READ_SIZE), (5 * READ_SIZE, READ_SIZE)] {
+            let (mut line, _amid, mut far) = line(1 << 20);
+            for length in [length, 10] {
+                far.write_all(&message(length)).await.unwrap();
+                assert_eq!(line.messages().await.unwrap().messages.len(), 1);
+            }
+            assert_eq!(line.arrived.capacity(), left, "after {length}");
+        }
+    }
+}

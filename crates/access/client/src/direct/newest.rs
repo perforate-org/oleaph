@@ -248,3 +248,24 @@ impl Found {
 pub(super) const fn unfit(failure: Failure) -> Error {
     Error::Refused(Abort::Failed(failure))
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::{Failure, Quota};
+
+    use super::{Found, unfit};
+
+    #[test]
+    fn what_fits_to_the_byte_is_found_and_a_byte_more_is_not() {
+        let value = Some(vec![0; 10]);
+        let weight = 2 * Quota::weigh(10);
+        let found = |bytes| {
+            let mut found = Found::none(2, Quota::of(bytes));
+            found.put(&[1], vec![value.clone()]);
+            found.put(&[0], vec![value.clone()]);
+            found.values()
+        };
+        assert_eq!(found(weight), Ok(vec![value.clone(), value.clone()]));
+        assert_eq!(found(weight - 1), Err(unfit(Failure::TooMuch(weight))));
+    }
+}

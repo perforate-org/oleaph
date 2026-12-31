@@ -282,3 +282,64 @@ pub(super) fn weighed(lengths: impl Iterator<Item = usize>) -> usize {
     });
     usize::try_from(bytes).unwrap_or(usize::MAX)
 }
+
+#[cfg(test)]
+mod tests {
+    use futures_util::FutureExt as _;
+    use oleaph_doors::{Load, Store};
+    use oleaph_storage::{Quota, WriteBatch};
+
+    use super::{FIRST, Fetch, Miss, NEAR, Reach, weighed};
+    use crate::keyspace::Keyspace as _;
+    use crate::keyspace::memory::Memory;
+
+    /// Keys of which `k` holds `length` bytes.
+    fn holding(length: usize) -> Memory {
+        let memory = Memory::default();
+        let batch = WriteBatch::new().put(b"k".to_vec(), vec![0; length]);
+        memory.write(batch).now_or_never().unwrap().unwrap();
+        memory
+    }
+
+    fn load() -> Load {
+        Load::within(&Store::of(8 * NEAR), None)
+    }
+
+    #[test]
+    fn what_is_found_is_held_beside_what_was() {
+        for length in [10, 2 * FIRST] {
+            let memory = holding(length);
+            let mut fetch = Fetch::new(&memory, load(), Reach::Far);
+            fetch.add(100).unwrap();
+            let found = fetch.get(b"k").now_or_never().unwrap().unwrap();
+            assert_eq!(found.map(|value| value.len()), Some(length));
+            let weight = weighed(std::iter::once(length));
+            assert!(weight >= length, "{weight}");
+            assert_eq!(fetch.held(), 100 + weight);
+            fetch.back_to(100);
+            assert_eq!(fetch.held(), 100);
+        }
+    }
+
+    #[test]
+    fn a_read_beside_others_may_need_only_so_much() {
+        let beside = usize::try_from(Quota::weigh(0)).unwrap();
+        for (length, reach, fits) in [
+            (2 * FIRST, Reach::Near, true),
+            (NEAR - beside, Reach::Near, true),
+            (NEAR - beside + 1, Reach::Near, false),
+            (NEAR - beside + 1, Reach::Far, true),
+        ] {
+            let memory = holding(length);
+            let mut fetch = Fetch::new(&memory, load(), reach);
+            let found = fetch.get(b"k").now_or_never().unwrap();
+            let found = found.map(|value| value.map(|value| value.len()));
+            let expected = if fits {
+                Ok(Some(length))
+            } else {
+                Err(Miss::Crowded)
+            };
+            assert_eq!(found, expected, "{length} as {reach:?}");
+        }
+    }
+}

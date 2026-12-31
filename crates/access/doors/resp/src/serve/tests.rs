@@ -46,6 +46,25 @@ fn ran(pieces: &[&[u8]]) -> (Vec<String>, After) {
 }
 
 #[test]
+fn only_the_rest_of_the_same_request_is_waited_for_no_longer() {
+    let (memory, server) = (Memory::default(), Server::default());
+    let short = Patience::default().after(Duration::from_secs(50), 0);
+    for (piece, left) in [
+        ("*1\r\n$4\r\nPI", short),
+        ("PING\r\n*1\r\n$4\r\nPI", Patience::default()),
+        ("\r\n", Patience::default()),
+    ] {
+        let mut connection = Connection::new(&memory, &server, 1);
+        let (mut arrived, mut patience) = (Reader::default(), short);
+        arrived.push(piece.as_bytes());
+        let mut told = Vec::new();
+        let ran = run(&mut connection, &mut arrived, &mut told, &mut patience);
+        assert_eq!(ran.now_or_never().unwrap().unwrap(), After::Open);
+        assert_eq!(patience, left, "{piece}");
+    }
+}
+
+#[test]
 fn requests_run_in_order_and_empty_lines_are_skipped() {
     let arrived = b"SET k v\r\n\r\n*2\r\n$3\r\nGET\r\n$1\r\nk\r\nPING\r\n";
     let (replies, after) = ran(&[arrived]);

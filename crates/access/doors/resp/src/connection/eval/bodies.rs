@@ -118,4 +118,21 @@ mod tests {
         assert!(bodies.get(long.0).is_some());
         assert_eq!((bodies.held.len(), bodies.used.len()), (1, 1));
     }
+
+    #[test]
+    fn as_many_are_kept_as_there_is_room_for() {
+        let mut bodies = Bodies::default();
+        let mut keep = |name: &[u8], length: usize| {
+            let digest = Digest::of(name);
+            bodies.keep(digest, vec![0; length].into());
+            digest
+        };
+        let first = keep(b"first", 100);
+        let second = keep(b"second", MOST - 100 - 2 * EACH);
+        assert!(bodies.get(second).is_some());
+        assert!(bodies.get(first).is_some(), "both fit to the byte");
+        bodies.keep(Digest::of(b"third"), Vec::new().into());
+        assert!(bodies.get(second).is_none(), "used the longest ago");
+        assert!(bodies.get(first).is_some());
+    }
 }

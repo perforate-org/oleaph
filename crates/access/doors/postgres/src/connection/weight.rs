@@ -56,10 +56,43 @@ fn of_value(value: &Value) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::fmt;
+
+    use leaph_gql::ExtensionValue;
+    use leaph_gql::types::PathElement;
     use oleaph_gql::Answer;
     use oleaph_query::Value;
 
     use super::{of_answer, of_value};
+
+    /// A value of a kind that the language does not know.
+    #[derive(Debug, Clone, PartialEq)]
+    struct Odd([u8; 40]);
+
+    impl fmt::Display for Odd {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("odd")
+        }
+    }
+
+    impl ExtensionValue for Odd {
+        fn type_name(&self) -> &'static str {
+            "ODD"
+        }
+
+        fn clone_box(&self) -> Box<dyn ExtensionValue> {
+            Box::new(self.clone())
+        }
+
+        fn eq_ext(&self, other: &dyn ExtensionValue) -> bool {
+            other.as_any().downcast_ref() == Some(self)
+        }
+
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
 
     #[test]
     fn a_value_weighs_what_it_holds_and_itself() {
@@ -72,6 +105,12 @@ mod tests {
             (text(100), 100),
             (Value::Bytes(vec![0; 7]), 7),
             (Value::List(vec![text(3), Value::Null]), 3 + 2 * bare),
+            (Value::Json("[1,2]".parse().unwrap()), 5),
+            (
+                Value::Path(vec![PathElement::Vertex(Vec::new().into()); 3]),
+                3 * size_of::<PathElement>(),
+            ),
+            (Value::Extension(Box::new(Odd([0; 40]))), 40),
             (record, 4 + size_of::<String>() + 5 + bare),
         ] {
             assert_eq!(of_value(&value), weight + bare, "{value}");

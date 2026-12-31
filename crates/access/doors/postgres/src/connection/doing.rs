@@ -21,7 +21,6 @@ use crate::reply::Replies;
 type Done<'d> = Pin<Box<dyn Future<Output = Result<(), Refusal>> + Send + 'd>>;
 
 /// A connection that does the steps of `DO`, all of them in one transaction.
-#[derive(Debug)]
 pub(super) struct Doing<'c, 'a, S> {
     connection: &'c mut Connection<'a, S>,
     replies: &'c mut Replies,

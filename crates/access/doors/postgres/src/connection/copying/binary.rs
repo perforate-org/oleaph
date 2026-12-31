@@ -189,3 +189,16 @@ pub(super) fn end(out: &mut Vec<u8>) {
 fn wrong(said: &str) -> Refusal {
     Refusal::new(State::Miscopied, said)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Rows;
+
+    #[test]
+    fn what_was_not_read_is_held() {
+        let mut rows = Rows::default();
+        rows.push(b"PGC");
+        rows.push(b"OPY");
+        assert_eq!(rows.held(), 6);
+    }
+}

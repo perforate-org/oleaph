@@ -143,11 +143,13 @@ fn a_change_that_is_made_is_told_of_however_little_room_there_is() {
             |key| format!("INSERT INTO t VALUES ({key}, repeat('x', 600000)) RETURNING v AS a");
         let told = "gives [a:25], (<600000>), INSERT 0 1, idle";
         assert_eq!(short(&client.sql(&add(1)).await), told);
+        let made = client.sql(&format!("COPY ({}) TO STDOUT", add(3))).await;
+        assert!(made.ends_with("all, COPY 1, idle"), "{}", short(&made));
         // One that others came with is not made yet, and is not then.
         let both = client.sql(&format!("{}; SELECT 1", add(2))).await;
         assert_eq!(both, "error 53200, idle");
         let count = client.sql("SELECT count(*) AS a FROM t").await;
-        assert_eq!(count, "gives [a:20], (1), SELECT 1, idle");
+        assert_eq!(count, "gives [a:20], (2), SELECT 1, idle");
         let out = client.sql("COPY t (v) TO STDOUT").await;
         assert_eq!(out, "error 53200, idle");
     });
