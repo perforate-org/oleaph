@@ -251,6 +251,7 @@ mod tests {
             let (id, index) = next.indexes().named(&name(called)).unwrap();
             assert_eq!(index.carriers(), of.carriers());
             assert_eq!(index.phase(), Phase::Ready);
+            assert!(index.since() > held.mark(), "none knew of it before");
             assert_ne!(held.index_called(&name(called), None), Some(id));
         }
         let kept = name("by_id");

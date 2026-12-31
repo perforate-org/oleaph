@@ -637,8 +637,14 @@ fn a_shard_lists_vertices_and_reads_keys_as_of_a_moment() {
     let half = Fake::new(Route::Here);
     half.tick(20);
     let alone = |look| Call::AsOf(AsOf::new(Deadline::from_millis(10), vec![look]));
-    let start = Look::Start("z".into());
-    for unheld in [Look::Value("z".into()), list(0, 9), count(0, 9), start] {
+    let (start, tied) = (Look::Start("z".into()), Look::Tied(roster(0, 9)));
+    for unheld in [
+        Look::Value("z".into()),
+        list(0, 9),
+        count(0, 9),
+        tied,
+        start,
+    ] {
         assert_eq!(
             ask(&half, alone(unheld)),
             Reply::Misrouted(left()),
