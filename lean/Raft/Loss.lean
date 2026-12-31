@@ -27,6 +27,36 @@ theorem graft_sent (w : World initial s) (l : Shape s v r) {m : Append V C} (sen
   rw [term] at h1 h2 h3
   rw [← graft_eq l.log (w.fits _) prev (Nat.le_add_right _ _) h3 (by rw [← h2, prevTerm]), ← h1]
 
+/-- An append of the leader of its term leaves a log as up to date as it was. -/
+theorem graft_grows (w : World initial s) (l : Shape s v r) {m : Append V C} (sent : Sent s m)
+    (term : m.term = r.term) (prev : m.prev ≤ r.log.length)
+    (prevTerm : m.prevTerm = lastTerm (r.log.take m.prev)) :
+    ∀ m', m' ≤ ending r.log → m' ≤ ending (graft r.log m.prev m.entries) := by
+  intro m' hm'
+  have own := sent.own
+  rw [term] at own
+  have hn := own.pos
+  rw [graft_sent w l sent term prev prevTerm]
+  generalize m.prev + m.entries.length = n at *
+  split
+  · exact hm'
+  · next hno =>
+    have h1 := l.logTerm
+    have h0 := own.2.1
+    have h9 := own.2.2
+    simp only [Mark.le_def, ending_term, ending_index, h9] at *
+    rcases Nat.lt_or_ge (lastTerm r.log) r.term with h2 | h2
+    · omega
+    · have h3 : lastTerm r.log = r.term := by omega
+      have h4 : r.log.length < n := by
+        rcases Nat.lt_or_ge r.log.length n with h4 | h4
+        · exact h4
+        · have hne : r.log ≠ [] := by rintro h5; rw [h5] at h4; simp at h4; omega
+          have h5 := l.log.last hne
+          rw [h3] at h5
+          exact (hno (prefix_of_le (List.take_prefix _ _) h5 (by simp; omega))).elim
+      simp only [List.length_take]; omega
+
 theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.apps) (to : m.to = v)
     (term : m.term = (s.rep v).term) (prev : m.prev ≤ (s.rep v).log.length)
     (prevTerm : m.prevTerm = lastTerm ((s.rep v).log.take m.prev))
@@ -92,23 +122,7 @@ theorem Inv.take (h : Inv initial s) (v : V) {m : Append V C} (sent : m ∈ s.ap
     have h2 := l.commitLe
     simp only [List.length_take] at h1; omega
   have grown : ∀ m', m' ≤ ending (s.rep v).log → m' ≤ ending g := by
-    intro m' hm'
-    rw [hg]; split
-    · exact hm'
-    · next hno =>
-      have h1 := l.logTerm
-      simp only [Mark.le_def, ending_term, ending_index, hLlast] at *
-      rcases Nat.lt_or_ge (lastTerm (s.rep v).log) (s.rep v).term with h2 | h2
-      · omega
-      · have h3 : lastTerm (s.rep v).log = (s.rep v).term := by omega
-        have h4 : (s.rep v).log.length < n := by
-          rcases Nat.lt_or_ge (s.rep v).log.length n with h4 | h4
-          · exact h4
-          · have hne : (s.rep v).log ≠ [] := by rintro h5; rw [h5] at h4; simp at h4; omega
-            have h5 := l.log.last hne
-            rw [h3] at h5
-            exact (hno (prefix_of_le (List.take_prefix _ _) h5 (by simp; omega))).elim
-        simp only [List.length_take]; omega
+    rw [← hgn]; exact graft_grows h.toWorld l.toShape M term prev prevTerm
   have fresh : (s.rep v).renamed m.name = (s.rep v).inc ∨ (s.rep v).vetted = true ∨
       (s.rep v).inc + 2 ≤ (s.rep v).renamed m.name := by
     unfold Replica.renamed
@@ -259,6 +273,29 @@ namespace Inv
 variable (h : Inv initial s) (v : V)
 include h
 
+/-- What `v` acknowledged before it lost something is of no later term than the
+leader's from whom it gets well. -/
+theorem lost {t n : Nat} (m : Mends s v (s.rep v) t n) : ∀ a ∈ s.acks, a.empty = false →
+    a.who = v → a.inc < (s.rep v).loss → a.term ≤ t := by
+  have l := h.each v
+  -- Without a disk that once lost all, the leader of `t` vouched for it.
+  intro a ha he hw hi
+  cases hv : (s.rep v).vetted
+  · obtain ⟨k, hk, c, hc, h1, h2, -⟩ := m.vouched hv
+    apply Classical.byContradiction
+    intro h3
+    have told := h.told a ha he
+    obtain ⟨e, he', h4⟩ := told.led
+    have h5 := h.safe c hc e he' (by omega)
+    unfold State.Safe at h5
+    rw [h2] at h5
+    simp only at h5
+    have h6 := told.won e he' h4
+    rw [hw] at h6
+    have := l.ackLife a ha he hw (by omega)
+    rw [hv] at this; simp at this
+  · exact m.vetted hv a ha he hw hi
+
 theorem heal (due : 0 < (s.rep v).healing)
     (held : (s.rep v).log.take (s.rep v).healing <+: (s.rep v).disk) :
     Inv initial (s.put v { s.rep v with memory := .whole, healing := 0, vetted := true }) := by
@@ -277,25 +314,7 @@ theorem heal (due : 0 < (s.rep v).healing)
     rw [h3] at h1 h2; exact .inl ⟨h1, h2⟩
   have below : ∀ m' : Mark, m' ≤ ⟨t, n⟩ → (s.rep v).Past m' := fun m' h1 =>
     here.imp (fun h2 => ⟨Mark.trans h1 h2.1, Mark.trans h1 h2.2⟩) (Mark.trans h1)
-  -- Without a disk that once lost all, the leader of `t` vouched for it.
-  have terms : ∀ a ∈ s.acks, a.empty = false → a.who = v → a.inc < (s.rep v).loss →
-      a.term ≤ t := by
-    intro a ha he hw hi
-    cases hv : (s.rep v).vetted
-    · obtain ⟨k, hk, c, hc, h1, h2, -⟩ := m.vouched hv
-      apply Classical.byContradiction
-      intro h3
-      have told := h.told a ha he
-      obtain ⟨e, he', h4⟩ := told.led
-      have h5 := h.safe c hc e he' (by omega)
-      unfold State.Safe at h5
-      rw [h2] at h5
-      simp only at h5
-      have h6 := told.won e he' h4
-      rw [hw] at h6
-      have := l.ackLife a ha he hw (by omega)
-      rw [hv] at this; simp at this
-    · exact m.vetted hv a ha he hw hi
+  have terms := h.lost v m
   refine h.calm v (l.vet ?_ ?_ ?_) (fun h => ⟨h, rfl, rfl⟩) (by simp) (fun h1 h2 _ _ => ⟨h1, h2⟩)
   · intro a ha he hw
     rcases Nat.lt_or_ge a.inc (s.rep v).loss with h1 | h1

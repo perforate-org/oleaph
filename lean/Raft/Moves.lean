@@ -8,6 +8,11 @@ namespace Raft
 variable {V C : Type} [DecidableEq V] {initial : List V} {s : State V C} {v : V}
   {r r' : Replica V C}
 
+theorem State.Own.pos {t i : Nat} (h : s.Own t i) : 0 < i := by
+  rcases Nat.eq_zero_or_pos i with rfl | h0
+  · have := h.2.2; have := h.1; simp at *; omega
+  · exact h0
+
 theorem State.Committed.of_prefix {a b : Log V C} (h : s.Committed b) (hp : a <+: b) :
     s.Committed a :=
   h.imp hp.trans fun ⟨c, hc, h1, h2⟩ => ⟨c, hc, h1, hp.trans h2⟩

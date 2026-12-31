@@ -16,11 +16,6 @@ structure Goes (s s' : State V C) : Prop extends Grows s s' where
   over : ∀ q ∈ s.reqs, ¬ s.Live q → ¬ s'.Live q
   fresh : ∀ e ∈ s'.elections, e ∈ s.elections ∨ ¬ s.Led e.req.term
 
-theorem State.Own.pos {t i : Nat} (h : s.Own t i) : 0 < i := by
-  rcases Nat.eq_zero_or_pos i with rfl | h0
-  · have := h.2.2; have := h.1; simp at *; omega
-  · exact h0
-
 namespace Goes
 variable (g : Goes s s')
 include g
