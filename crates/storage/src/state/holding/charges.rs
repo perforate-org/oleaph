@@ -1,0 +1,171 @@
+//! What the keys of a state count against each app, stretch by stretch: so
+//! that a split tells what each half counts by reading the keys of one.
+
+use std::io::{self, Write};
+use std::ops::Bound;
+
+use oleaph_codec::{DecodeError, Reader};
+
+use crate::command::kept::usage::charge::OBJECTS;
+use crate::command::kept::usage::{Recount, charged};
+use crate::group::APPS;
+use crate::span::End;
+use crate::state::medium::Areas;
+use crate::state::medium::tallies::{Cutting, Tallies, Tally};
+use crate::state::{Depth, History, Keys, Version};
+
+/// How many bytes the keys of a stretch count at most, unless it is of one
+/// key: a split reads one, and a checkpoint holds a line for each.
+///
+/// So few in tests that a few short keys are of several.
+const MOST: u64 = if cfg!(test) { 48 } else { 256 << 10 };
+
+/// What the keys of a state count, stretch by stretch, of those that count
+/// anything.
+///
+/// It follows from the keys, and is no part of the state; a checkpoint holds
+/// it [beside](Self::encode), as finding it again reads them.
+#[derive(Debug, Clone, Default)]
+pub(in crate::state) enum Charges {
+    /// Not known yet: a split has to read all that may count.
+    #[default]
+    Unknown,
+    /// The medium keeps them.
+    Apart,
+    /// The state does.
+    Here(Tallies),
+}
+
+/// What `key`, which holds `history`, counts.
+fn tally(key: &[u8], history: &History<'_>) -> Tally {
+    Tally::charged(history.value().and_then(|value| charged(key, value)))
+}
+
+impl Charges {
+    /// Those of `keys`, which holds none yet, for their state to keep, unless
+    /// the medium does.
+    pub(in crate::state) fn none<K: Keys>(keys: &K) -> Self {
+        if keys.areas().is_some() {
+            Self::Apart
+        } else {
+            Self::Here(Tallies::default().of_at_most(MOST))
+        }
+    }
+
+    /// What they come to for each app, unless they are not known here.
+    #[cfg(test)]
+    pub(in crate::state) fn areas(&self) -> Option<Areas> {
+        match self {
+            Self::Unknown | Self::Apart => None,
+            Self::Here(tallies) => Some(tallies.areas()),
+        }
+    }
+
+    /// Those of `keys`, none newer than `newest`, for their state to keep,
+    /// unless the medium does: it reads all that may count.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(in crate::state) fn of<K: Keys>(keys: &K, newest: Version) -> Result<Self, K::Error> {
+        if keys.areas().is_some() {
+            return Ok(Self::Apart);
+        }
+        let held = [APPS, OBJECTS].into_iter().flat_map(|prefix| {
+            let past = End::past_prefix(prefix);
+            keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest))
+        });
+        let told = held.map(|record| {
+            record.map(|(key, history)| {
+                let tally = tally(&key, &history);
+                (key, tally)
+            })
+        });
+        Ok(Self::Here(Tallies::of(told, MOST)?))
+    }
+
+    /// Counts that `changed`, a key of `keys`, changed as `recount` says, if it did.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(in crate::state) fn wrote<K: Keys>(
+        &mut self,
+        (changed, recount): (&[u8], Option<Recount>),
+        keys: &K,
+        newest: Version,
+    ) -> Result<(), K::Error> {
+        let (Self::Here(tallies), Some(recount)) = (self, recount) else {
+            return Ok(());
+        };
+        let [before, now] = recount.into_parts().map(Tally::charged);
+        let Some(crowded) = tallies.shift(changed, before, now) else {
+            return Ok(());
+        };
+        let after = tallies.after(crowded.start());
+        let end = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
+        let within = keys.range(Bound::Included(crowded.start()), end, Depth::last(newest));
+        let middle = Cutting::Middle(&crowded);
+        if let Some(cut) = middle.of(within, |key, history| tally(key, &history))? {
+            tallies.cut(cut);
+        }
+        Ok(())
+    }
+
+    /// Hands on those of the keys at or after `at` of `keys`, which holds
+    /// them all still, with what they count against each app.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(in crate::state) fn split_off<K: Keys>(
+        &mut self,
+        at: &[u8],
+        keys: &K,
+        newest: Version,
+    ) -> Result<Option<(Self, Areas)>, K::Error> {
+        if matches!(self, Self::Unknown) {
+            *self = Self::of(keys, newest)?;
+        }
+        let Self::Here(tallies) = self else {
+            return Ok(None);
+        };
+        if let Some(start) = tallies.within(at) {
+            let before = keys.range(
+                Bound::Included(&start),
+                Bound::Excluded(at),
+                Depth::last(newest),
+            );
+            let cut = Cutting::Key(at).of(before, |key, history| tally(key, &history))?;
+            if let Some(cut) = cut {
+                tallies.cut(cut);
+            }
+        }
+        let right = tallies.split_off(at);
+        let areas = right.areas();
+        Ok(Some((Self::Here(right), areas)))
+    }
+
+    /// Writes them: `2 u8 |` then as [`Tallies::encode`] does, `1 u8` when the
+    /// medium keeps them, or `0 u8` when they are not known.
+    pub(in crate::state) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        match self {
+            Self::Unknown => out.write_all(&[0]),
+            Self::Apart => out.write_all(&[1]),
+            Self::Here(tallies) => {
+                out.write_all(&[2])?;
+                tallies.encode(out)
+            }
+        }
+    }
+
+    /// Reads what [`Charges::encode`] wrote.
+    pub(in crate::state) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            0 => Ok(Self::Unknown),
+            1 => Ok(Self::Apart),
+            2 => Ok(Self::Here(Tallies::decode(reader)?.of_at_most(MOST))),
+            tag => Err(DecodeError::Tag(tag)),
+        }
+    }
+}

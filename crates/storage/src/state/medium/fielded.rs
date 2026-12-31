@@ -20,12 +20,12 @@ pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
 use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
-use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::read;
 use super::sweeping::sweep_in_batches;
+use super::tallies::{self, Crowded, Cutting, Tallies, Tally};
 use super::{
     Areas, DueKey, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
-    areas_of_all, first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
+    first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
 };
 use crate::command::txn::is_ordered;
 use crate::state::medium::leaf::named;
@@ -38,7 +38,8 @@ mod layers;
 mod mending;
 mod range;
 mod stock;
-mod tallies;
+#[cfg(test)]
+mod stretches;
 
 /// Keys kept in [`Fields`], a tree over the state among them: each key's
 /// [`Versions`] as [`Versions::encode`] writes them, under its
@@ -288,7 +289,11 @@ impl Fielded {
     /// The tallies of its keys, all in memory.
     fn tallied(&self) -> Tallies {
         let held = self.changed.0.range(Bound::Unbounded, Bound::Unbounded);
-        Tallies::of(held.map(|(key, versions)| (key, versions.whole())))
+        Tallies::of(
+            held.map(|(key, versions)| Ok((key, Tally::of(key, &versions.whole())))),
+            tallies::MOST,
+        )
+        .sure()
     }
 
     /// Makes two of a stretch of its keys that weighs too much, unless it is of
@@ -328,7 +333,10 @@ impl Fielded {
         cutting: &Cutting<'_>,
         (start, end): (Bound<&[u8]>, Bound<&[u8]>),
     ) -> Result<(), PagedError> {
-        let cut = cutting.of(self.range(start, end, Depth::whole(Version::new(u64::MAX))))?;
+        let cut = cutting.of(
+            self.range(start, end, Depth::whole(Version::new(u64::MAX))),
+            |key, history| Tally::of(key, &history.into_versions()),
+        )?;
         if let Some((kept, cut)) = self.kept.as_mut().zip(cut) {
             kept.tallies.cut(cut);
         }
@@ -624,11 +632,8 @@ impl Keys for Fielded {
         reaching_from(self, (from, before), bytes, newest)
     }
 
-    fn areas(&self, newest: Version) -> Result<Areas, PagedError> {
-        let Some(kept) = &self.kept else {
-            return areas_of_all(self, newest);
-        };
-        Ok(kept.tallies.areas())
+    fn areas(&self) -> Option<Areas> {
+        Some(self.kept.as_ref()?.tallies.areas())
     }
 }
 

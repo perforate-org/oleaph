@@ -46,8 +46,10 @@ const SHARD: ShardId = ShardId::new(40);
 /// The client's seed.
 const CLIENT: u64 = 9;
 
-/// How many guests' connections a node takes.
-const GUESTS: NonZeroU32 = NonZeroU32::new(2).unwrap();
+/// How many guests' connections a node takes: more than any test opens that
+/// does not mean to run out of them, as one closed counts until the node hears
+/// of it.
+const GUESTS: NonZeroU32 = NonZeroU32::new(8).unwrap();
 
 fn secret(id: u64) -> NodeSecret {
     NodeSecret::from_seed([u8::try_from(id).unwrap(); 32])
@@ -527,7 +529,15 @@ async fn hosted() {
 
     // Two are here already: she, and who she was.
     let begin = Request::Shard(SHARD, Call::Begin);
-    let late = guest(CLIENT + 2).reach(NodeId::new(2), &peer, &begin).await;
+    let more: Vec<_> = (2..GUESTS.get())
+        .map(|at| guest(CLIENT + u64::from(at)))
+        .collect();
+    for other in &more {
+        let taken = other.reach(NodeId::new(2), &peer, &begin).await;
+        assert_eq!(taken.unwrap(), unallowed, "there is a seat left");
+    }
+    let one_more = guest(CLIENT + u64::from(GUESTS.get()));
+    let late = one_more.reach(NodeId::new(2), &peer, &begin).await;
     assert!(late.is_err(), "{late:?}");
     let known = ask(&client(), &nodes, 2, latest("his")).await;
     assert!(matches!(known, Reply::Values(..)), "{known:?}");

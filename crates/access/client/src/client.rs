@@ -34,9 +34,10 @@ use self::anchor::{Anchor, Checks, Following};
 use self::batch::{Batching, Joined, Turn, yielded};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
-use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
-#[cfg(feature = "bft")]
-use self::signs::{Signs, proposed};
+use self::hand::{
+    Absent, Budget, Hearing, Keepers, Signs, Usual, Write, hand_on, proposed, settle,
+};
+use self::leaders::Leaders;
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
@@ -81,10 +82,9 @@ pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
+mod leaders;
 #[cfg(feature = "bft")]
 mod serving;
-#[cfg(feature = "bft")]
-mod signs;
 #[cfg(feature = "bft")]
 mod tenant;
 #[cfg(feature = "bft")]
@@ -616,7 +616,11 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// [`Unheard::Mismatched`] when a node is there and cannot talk to this
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
-        self.learn_from(self.peers()).await
+        let peers = {
+            let known = self.known.lock();
+            known.leaders.first(&known.peers)
+        };
+        self.learn_from(peers).await
     }
 
     /// What keeps a node that this client knows of from talking to it, a
@@ -646,7 +650,7 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// Asks one of `peers` after another where the shards are and which
     /// spaces there are, until one answers, or why none did.
-    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
+    async fn learn_from(&self, peers: Vec<(NodeId, Peer)>) -> Result<(), Unheard> {
         let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
         let (registry, all) = asked.await?;
         self.adopt(registry, all);
@@ -882,7 +886,8 @@ impl<R: Reach, T: Time> Client<R, T> {
                 region: Some(region),
                 ..
             } => {
-                if self.learn_from(region.entries().clone()).await.is_err() {
+                let peers = region.entries().clone().into_iter().collect();
+                if self.learn_from(peers).await.is_err() {
                     return None;
                 }
                 (self.space(name)? == space).then_some(space)
@@ -1739,6 +1744,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {
+                // The next call on the shard would wait for it first.
                 self.known.lock().leaders.forget(shard, id);
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));

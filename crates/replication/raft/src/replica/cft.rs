@@ -498,9 +498,15 @@ impl<C: Config> Replica<C> {
         // others, which vote at once: this one leads the split.
         let nursery = self.machine.nursery();
         nursery.stand(right);
-        let ordered = self
-            .order(&Order::Split(proposal, members), Effect::Reshapes)
-            .await;
+        let started = Instant::now();
+        let order = |moment| {
+            let order = Order::Split(moment, proposal, members).encode()?;
+            Ok(self.handle.fence(order))
+        };
+        let ordered = match self.at_a_stamp(None, order) {
+            Ok(ticket) => self.ordered(ticket, started).await,
+            Err(error) => Err(error),
+        };
         if !matches!(ordered, Ok((_, Applied::Split(_)))) {
             nursery.sit(right);
         }
@@ -514,15 +520,11 @@ impl<C: Config> Replica<C> {
         }
     }
 
-    /// Replicates `order`, which has `effect`, and waits until this
+    /// Replicates `order`, which reshapes nothing, and waits until this
     /// replica applied it, counting how long it took in its commits.
-    async fn order(&self, order: &Order, effect: Effect) -> Result<(Index, Applied)> {
+    async fn order(&self, order: &Order) -> Result<(Index, Applied)> {
         let started = Instant::now();
-        let encoded = order.encode()?;
-        let ticket = match effect {
-            Effect::Writes => self.handle.propose(encoded),
-            Effect::Reshapes => self.handle.fence(encoded),
-        };
+        let ticket = self.handle.propose(order.encode()?);
         self.synced();
         self.ordered(ticket, started).await
     }
@@ -806,7 +808,7 @@ impl<C: Config> Replica<C> {
     /// [`Error::NotLeader`] when this replica does not lead, and
     /// [`Error::Raft`] while another change is under way.
     pub async fn add_learner(&self, id: NodeId, peer: Peer) -> Result<u64> {
-        let (met, _) = self.order(&Order::Meet(id, peer), Effect::Writes).await?;
+        let (met, _) = self.order(&Order::Meet(id, peer)).await?;
         let settled = self.settled_members();
         if settled.is_some_and(|all| all.peer(id).is_some() && !all.votes(id)) {
             return Ok(met.get());
