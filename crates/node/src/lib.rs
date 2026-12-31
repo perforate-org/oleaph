@@ -435,7 +435,7 @@ pub(crate) const fn speak_wasm(_dir: &Path) -> Result<(), NodeError> {
 
 /// Runs what this node is built to run in this process's states, keeping
 /// what it compiles under `dir`.
-fn speak(dir: &Path) -> Result<(), NodeError> {
+pub(crate) fn speak(dir: &Path) -> Result<(), NodeError> {
     speak_lua();
     speak_wasm(dir)
 }

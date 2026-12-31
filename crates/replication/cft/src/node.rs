@@ -48,7 +48,7 @@ use oleaph_wal::Protection;
 
 use crate::core::{
     ChangeError, Config, Core, Event, FoundError, HandError, NotLeader, Proposed, Request,
-    Snapshot, Sprout, Step, Time, Until, Witnessed, Write, WriteId,
+    Snapshot, Sprout, Step, Time, Until, Witnessed, Witnesses, Write, WriteId,
 };
 use crate::image::{Assembled, Assembly, Held, Imaged, Named, Transfer};
 use crate::journal::{Journal, JournalError, Record, Recovered};
@@ -82,7 +82,7 @@ mod trail;
 
 /// What became of a proposed command or change of members, where a
 /// command's machine gives `O` for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Outcome<O = ()> {
     /// The command committed at this index, and the machine applied it,
@@ -106,6 +106,10 @@ pub enum Outcome<O = ()> {
     /// The leader appended the command at this place in its log, in its
     /// term, in memory: see [`Handle::append`].
     Appended(Position),
+    /// The leader's disk holds the write on the fast path at this place in
+    /// its log, in its term, and the write is done once enough of these
+    /// recorded it: see [`Handle::accept`].
+    Held(Position, Witnesses),
     /// A read may go to the machine: when it was asked, this replica led
     /// and no other leader could have committed anything, and its machine
     /// has applied the log up to this index, which holds every write
@@ -229,12 +233,13 @@ impl<O> Handle<O> {
 
     /// As the leader, appends `fast`, a write on the fast path, which the
     /// caller found would apply to the machine as it applied the log up to
-    /// `checked`, and records it as a witness in its term: it answers as
-    /// [`Handle::append`] does, once its disk holds the entry and the
-    /// record, if no change of members is under way. The write is done once it answered
-    /// [`Outcome::Appended`] and a superquorum of replicas, this one among
-    /// them, witnessed it in the term it names (see [`Handle::witness`]);
-    /// otherwise once it applied.
+    /// `checked`, and records it as a witness in its term. Once its disk
+    /// holds the entry and the record it answers [`Outcome::Held`], if
+    /// nothing between `checked` and the entry could change what the write
+    /// does (see [`Handle::append`]) and it can tell whose records count
+    /// (see [`Core::witnesses`]): the write is done once enough of those
+    /// witnessed it in the term it names (see [`Handle::witness`]).
+    /// Otherwise it answers as [`Handle::propose`], once it applied it.
     pub fn accept(&self, fast: Fast, checked: Index) -> Ticket<Outcome<O>> {
         let (answer, ticket) = answer::channel(self.0.lookout());
         self.0
@@ -627,10 +632,12 @@ impl std::fmt::Debug for Pace {
 }
 
 impl Pace {
-    /// Tells the replica its clock's time. Call it every
-    /// [`Config::pulse`] or so, as a node's ticker does.
-    pub fn tick(&self) {
-        self.0.tick();
+    /// Tells the replica its clock's time. Returns how long to wait before
+    /// the next call, [`Config::pulse`] at most, or `None` once the replica
+    /// stopped.
+    #[must_use = "a replica told the time later than this may lead or stand late"]
+    pub fn tick(&self) -> Option<Duration> {
+        self.0.tick()
     }
 
     /// Syncs every write the replica queued, and tells its core.
@@ -647,7 +654,7 @@ impl Pace {
 
 /// What a [`Pace`] reaches, whatever the link and machine.
 trait Paced: Send + Sync {
-    fn tick(&self);
+    fn tick(&self) -> Option<Duration>;
     fn sync(&self);
     fn crash(&self);
 }
@@ -1152,8 +1159,14 @@ impl<L: Link, M: Machine> Inbox<M::Output> for Shared<L, M> {
 }
 
 impl<L: Link, M: Machine> Paced for Shared<L, M> {
-    fn tick(&self) {
-        self.work(Driver::tick);
+    fn tick(&self) -> Option<Duration> {
+        let mut pause = None;
+        self.work(|driver| {
+            driver.tick()?;
+            pause = Some(driver.core.pause());
+            Ok(())
+        });
+        pause
     }
 
     fn sync(&self) {
@@ -1360,7 +1373,7 @@ impl<L: Link, M: Machine> Driver<L, M> {
     fn witness(&mut self, fast: Fast, answer: Answer<Witnessed>) -> Result<(), Stopped> {
         let witnessed = self.core.witness(fast.clone());
         match witnessed {
-            Witnessed::Recorded(term) => {
+            Witnessed::Recorded { term, .. } => {
                 self.disk
                     .witness(Testimony::new(fast, term), witnessed, answer)
             }
@@ -1433,11 +1446,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     answer.send(Outcome::Appended(Position::new(index, term)));
                     continue;
                 }
-                // A change of members under way could leave too few of
-                // the voters the writer counts to take it back.
                 Awaits::Held(answer, checked)
-                    if self.settled(term, checked)
-                        && Status::of(&self.core, self.applied).settled() =>
+                    if self.settled(term, checked) && self.core.witnesses().is_some() =>
                 {
                     let _earlier = self.holding.insert(index, (term, answer));
                     continue;
@@ -1546,7 +1556,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
     }
 
     /// Answers the writes on the fast path its disk now holds, with their
-    /// records, as appended.
+    /// records, and says whose records of them count, as it knows now. If it
+    /// cannot tell any more, their writers wait until it applied them.
     fn release(&mut self) {
         let durable = self.core.durable();
         while let Some(entry) = self.holding.first_entry() {
@@ -1555,8 +1566,13 @@ impl<L: Link, M: Machine> Driver<L, M> {
                 return;
             }
             let (term, answer) = entry.remove();
-            self.reads.appended(term, at);
-            answer.send(Outcome::Appended(Position::new(at, term)));
+            let witnesses = self.core.witnesses().filter(|_| self.core.term() == term);
+            if let Some(witnesses) = witnesses {
+                self.reads.appended(term, at);
+                answer.send(Outcome::Held(Position::new(at, term), witnesses));
+            } else {
+                let _earlier = self.waiting.insert(at, (term, answer));
+            }
         }
     }
 
@@ -1851,6 +1867,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// entry of `term` committed there, which gave `output` if it was a
     /// command.
     fn decide(&mut self, index: Index, term: Term, mut output: Option<M::Output>) {
+        // The disks of the others may hold a write before its own does.
+        let later = index.next().map(|next| self.holding.split_off(&next));
+        let done = std::mem::replace(&mut self.holding, later.unwrap_or_default());
+        self.waiting.extend(done);
         while let Some(entry) = self.waiting.first_entry() {
             let at = *entry.key();
             if at > index {
@@ -1909,8 +1929,9 @@ impl Fence {
 
 /// The ticker's thread, until `bell` rings or hangs up.
 fn tick<L: Link, M: Machine>(bell: &Receiver<()>, pulse: Duration, shared: &Shared<L, M>) {
-    while bell.recv_timeout(pulse) == Err(RecvTimeoutError::Timeout) {
-        shared.work(Driver::tick);
+    let mut pause = pulse;
+    while bell.recv_timeout(pause) == Err(RecvTimeoutError::Timeout) {
+        pause = shared.tick().unwrap_or(pulse);
         oleaph_idle::tidy();
     }
 }

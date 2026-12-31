@@ -202,6 +202,8 @@ pub async fn rewind(rewinding: &Rewinding) -> Result<String, NodeError> {
     if *charter.keeps() == Keeps::Registry {
         return Err(Unwound::Registry(own).into());
     }
+    // What the shard did comes to what its committee signed only once its apps run again.
+    crate::speak(rewinding.to())?;
     let ledger = founding::ledger(&charter, founding::state(&charter, path)?)?;
     let mut archives = Vec::new();
     for place in rewinding.from() {

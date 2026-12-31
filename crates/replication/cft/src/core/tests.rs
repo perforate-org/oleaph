@@ -15,6 +15,7 @@ use crate::members::Members;
 use crate::message::{Answer, Append, Ask, Disk, Message, Plea, Verdict, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
+mod electing;
 mod fast;
 mod handover;
 mod leaving;
@@ -61,7 +62,7 @@ struct Draws(u64);
 
 impl Draws {
     fn next(&mut self) -> u64 {
-        self.0 = super::xorshift(self.0.max(1));
+        self.0 = super::config::xorshift(self.0.max(1));
         self.0
     }
 
@@ -1182,12 +1183,12 @@ fn the_deadline_fires_once_reached() {
 #[test]
 fn draws_are_xorshift64() {
     assert_eq!(
-        super::xorshift(1),
+        super::config::xorshift(1),
         1_082_269_761,
         "Marsaglia's first draw from 1"
     );
     assert_eq!(
-        super::xorshift(1_082_269_761),
+        super::config::xorshift(1_082_269_761),
         1_152_992_998_833_853_505,
         "and the second, whose shifted bits overlap"
     );

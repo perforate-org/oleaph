@@ -14,11 +14,17 @@
 //! term, and a replica forgets its records of earlier terms, of writes
 //! never done.
 //!
+//! A replica that lost its disk lost its records too, though it told a
+//! writer of them. So the leader names, with its answer, the incarnation in
+//! which it last heard from each other voter, and the writer counts no
+//! record of another ([`Witnesses`]).
+//!
 //! A replica tells the leader of a record it held for long, of a write
 //! its log does not hold, as one whose writer reached the witnesses but
 //! not the leader may be: the leader drops the write, which never
 //! applies from then on, and the replicas forget their records once the
-//! drop commits. `specs/curp/curp.qnt` models it.
+//! drop commits. `specs/curp` models it, and `lean/Raft/Theorems.lean`
+//! proves that no write that is done is lost.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,8 +32,8 @@ use oleaph_consensus::NodeId;
 
 use crate::log::{Fast, FastId, Testimony};
 use crate::members::Members;
-use crate::message::MOST_UNHEARD;
-use crate::position::{Term, Time};
+use crate::message::{Disk, MOST_UNHEARD};
+use crate::position::{Incarnation, Term, Time};
 
 #[cfg(test)]
 mod tests;
@@ -36,14 +42,49 @@ mod tests;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Witnessed {
-    /// It holds a record of the write, made in this term.
-    Recorded(Term),
+    /// It holds a record of the write.
+    Recorded {
+        /// The term it made the record in.
+        term: Term,
+        /// The incarnation it holds the record in.
+        incarnation: Incarnation,
+    },
     /// It holds another write that touches one of its keys.
     Clashes(FastId),
     /// It leads: the write goes to it as the leader, which appends it.
     Leads,
     /// It votes in no group, so its record would count for nothing.
     Outside,
+}
+
+/// Whose records of a write on the fast path the writer counts, beside the
+/// leader's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Witnesses {
+    voters: BTreeMap<NodeId, Incarnation>,
+    needed: usize,
+}
+
+impl Witnesses {
+    /// `needed` of `voters`, if there are as many.
+    pub(crate) fn of(voters: BTreeMap<NodeId, Incarnation>, needed: usize) -> Option<Self> {
+        (voters.len() >= needed).then_some(Self { voters, needed })
+    }
+
+    /// The other voters that acknowledged the leader in its term, and in
+    /// which incarnation: a record that one holds in another does not count,
+    /// as it may be lost already.
+    #[must_use]
+    pub const fn voters(&self) -> &BTreeMap<NodeId, Incarnation> {
+        &self.voters
+    }
+
+    /// How many of them must have recorded the write in the leader's term
+    /// for it to be done.
+    #[must_use]
+    pub const fn needed(&self) -> usize {
+        self.needed
+    }
 }
 
 /// The records a replica holds, by write and by key, and since when it
@@ -56,16 +97,17 @@ pub(crate) struct Pool {
 
 impl Pool {
     /// Records `fast` in `term` at `now`, unless another write it holds
-    /// touches one of its keys. A write it holds already keeps its record.
-    pub(crate) fn witness(&mut self, fast: Fast, term: Term, now: Time) -> Witnessed {
+    /// touches one of its keys: the term of its record, or that write. A
+    /// write it holds already keeps its record.
+    pub(crate) fn witness(&mut self, fast: Fast, term: Term, now: Time) -> Result<Term, FastId> {
         if let Some((held, _)) = self.records.get(&fast.id()) {
-            return Witnessed::Recorded(held.term());
+            return Ok(held.term());
         }
         if let Some(other) = fast.keys().iter().find_map(|key| self.keys.get(key)) {
-            return Witnessed::Clashes(*other);
+            return Err(*other);
         }
         self.put(fast, term, now);
-        Witnessed::Recorded(term)
+        Ok(term)
     }
 
     /// Records `fast` in `term` at `now` whatever else it holds, as the
@@ -162,8 +204,13 @@ pub(crate) struct Gathered {
 }
 
 impl Gathered {
-    /// Takes `records` from `voter`.
-    pub(crate) fn take(&mut self, voter: NodeId, records: Vec<Testimony>) {
+    /// Takes `records` from `voter`. One whose disk lost something may have
+    /// lost records with it, and others may lack in its place, so its records
+    /// say nothing of whether enough of the voters made them.
+    pub(crate) fn take(&mut self, (voter, disk): (NodeId, Disk), records: Vec<Testimony>) {
+        if disk == Disk::Lost {
+            return;
+        }
         let held = self.by.entry(voter).or_default();
         for record in records {
             let (fast, _term) = record.into_parts();

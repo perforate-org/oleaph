@@ -101,6 +101,7 @@ if runs mutants; then
     "a waiting follower ignores the replica handed the lead|s/ or m\.handed,/,/"
     "a replica that dropped its log votes as if it never had one|s/    covers\(endTerm, endIndex, s\.ended\.term, s\.ended\.index\),\n//"
     "a replica that dropped its log stands on less|s/and \{\n    regained\(s\),/and {/"
+    "a state takes the place of its log, which forgets where it ended|s/base: n, ended: ended \}/base: n }/"
     "a replica drops its log and forgets where it ended|s/    ended: ending\(s\),/    ended: s.ended,/"
     "a snapshot in place of a log forgets where that ended|s/healing: 0, ended: ending\(s\) \}/healing: 0 }/"
     "a replica that comes back goes on with its old log|s/if \(back > s\.left\)/if (false)/"

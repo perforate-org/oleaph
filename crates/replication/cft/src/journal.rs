@@ -496,6 +496,14 @@ impl Recovered {
         Index::new(self.base.last().index().get().saturating_add(count))
     }
 
+    /// Where the log ends, with the term of what it ends in.
+    #[must_use]
+    pub fn ending(&self) -> Position {
+        let start = self.base.last();
+        let entry = self.entries.last();
+        entry.map_or(start, |entry| Position::new(self.last(), entry.term()))
+    }
+
     /// Whether the log holds the entry at `at`, or its snapshot stands for it.
     #[must_use]
     pub fn holds(&self, at: Position) -> bool {

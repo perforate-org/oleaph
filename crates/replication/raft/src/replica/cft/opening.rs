@@ -3,8 +3,8 @@
 use std::collections::BTreeSet;
 
 use oleaph_cft::{
-    Config, Hard, Incarnation, Index, Journal, Left, Payload, Recall, Recovered, Sprout, Start,
-    recover_journal,
+    Config, Hard, Incarnation, Index, Journal, Keeping, Left, Payload, Recall, Recovered, Sprout,
+    Start, recover_journal,
 };
 use oleaph_shard::ShardId;
 use oleaph_wal::{Integrity, Keyring};
@@ -274,6 +274,10 @@ pub(super) fn founded(
 /// with the power. All of that committed. Were the log to go on from its own
 /// end, the shard could commit other entries there, which this replica would
 /// take for those it applied.
+///
+/// What it acknowledged of the log that goes binds its votes still, as when
+/// it takes a leader's snapshot. One that kept its log loose starts in a new
+/// incarnation, where nothing that it said before counts.
 pub(super) fn catch_up(
     (journal, recovered): (&mut Journal, &mut Recovered),
     machine: &ShardMachine,
@@ -281,6 +285,9 @@ pub(super) fn catch_up(
     let base = machine.base();
     if recovered.last() == Index::ZERO || recovered.holds(base.last()) {
         return Ok(());
+    }
+    if recovered.hard.keeping() == Keeping::Synced {
+        recovered.hard = recovered.hard.gave_up(recovered.ending());
     }
     recovered.base = base;
     recovered.entries = Vec::new();

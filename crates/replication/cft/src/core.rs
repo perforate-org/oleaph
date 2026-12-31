@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 
+use self::config::Waits;
 pub use self::config::{Config, Patience};
 use self::disk::Disk;
 pub use self::disk::WriteId;
@@ -26,14 +27,15 @@ use self::peers::{Ack, Emptied, Peers, Told};
 use self::poll::Poll;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
 use self::role::{Handing, Role, Wait};
+pub use self::role::{Sprout, Standing};
 pub use self::step::{
     Ballot, Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Until, Write,
 };
-pub use self::witness::Witnessed;
 use self::witness::{Gathered, Pool};
+pub use self::witness::{Witnessed, Witnesses};
 use crate::log::{Base, Entry, Log, Merged, Payload};
 use crate::log::{Fast, FastId, Testimony};
-use crate::members::Members;
+use crate::members::{Members, superquorum};
 use crate::message::{self, Answer, Append, Ask, Message, Plea, Verdict, Voice};
 pub use crate::position::Time;
 use crate::position::{Incarnation, Index, Position, Term};
@@ -53,32 +55,6 @@ pub enum Event {
     },
     /// The disk holds every write up to this one.
     Synced(WriteId),
-}
-
-/// What a replica that starts from the seed of a new shard, for the
-/// first time, does at once (see [`Core::sprout`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Sprout {
-    /// It votes at once.
-    Votes,
-    /// It votes, and stands for election, at once: the replica on the
-    /// node that led the shard the new one split from.
-    Stands,
-}
-
-/// Which part a replica plays in its term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Standing {
-    /// It follows the leader of its term, once it hears from one.
-    Follower,
-    /// It asks whether the voters would vote for it in the next term.
-    PreCandidate,
-    /// It asks for votes.
-    Candidate,
-    /// It leads its term.
-    Leader,
 }
 
 /// Where [`Core::propose`] put a batch of commands.
@@ -236,7 +212,7 @@ pub struct Core {
     /// When it last knew of a leader, itself or another.
     led: Time,
     deadline: Time,
-    draws: u64,
+    waits: Waits,
 }
 
 impl Core {
@@ -266,14 +242,13 @@ impl Core {
         };
         let hard = hard.restarted();
         let disk = Disk::new(log.last_index());
-        let draws = config.seed();
-        let members = Members::none();
+        let waits = Waits::new(config.seed());
         let commit = log.start();
         let mut core = Self {
             config,
             hard,
             log,
-            members,
+            members: Members::none(),
             changed: Index::ZERO,
             disk,
             tightening: None,
@@ -284,7 +259,7 @@ impl Core {
             now: Time::default(),
             led: Time::default(),
             deadline: Time::default(),
-            draws,
+            waits,
         };
         core.rebase();
         core.wait();
@@ -322,12 +297,7 @@ impl Core {
     /// The part it plays in its term.
     #[must_use]
     pub const fn standing(&self) -> Standing {
-        match self.role {
-            Role::Follower { .. } => Standing::Follower,
-            Role::PreCandidate { .. } => Standing::PreCandidate,
-            Role::Candidate { .. } => Standing::Candidate,
-            Role::Leader { .. } => Standing::Leader,
-        }
+        self.role.standing()
     }
 
     /// The leader of its term, once known.
@@ -651,7 +621,33 @@ impl Core {
         if !self.members.votes(self.config.me()) {
             return Witnessed::Outside;
         }
-        self.pool.witness(fast, self.hard.term(), self.now)
+        match self.pool.witness(fast, self.hard.term(), self.now) {
+            Ok(term) => Witnessed::Recorded {
+                term,
+                incarnation: self.hard.incarnation(),
+            },
+            Err(other) => Witnessed::Clashes(other),
+        }
+    }
+
+    /// As the leader, whose records make a write on the fast path that its
+    /// disk holds done. `None` when it cannot tell, and the write is done
+    /// only once it commits: while a change of the members is under way or
+    /// no entry of its term is committed, when it hands its lead over or
+    /// votes no more itself, and when it heard from too few of the others in
+    /// its term.
+    #[must_use]
+    pub fn witnesses(&self) -> Option<Witnesses> {
+        let me = self.config.me();
+        let Role::Leader { peers, .. } = &self.role else {
+            return None;
+        };
+        if !self.settled() || self.members.is_joint() || !self.members.votes(me) {
+            return None;
+        }
+        let heard = peers.holding(&self.members);
+        let needed = superquorum(self.members.voters().count()).saturating_sub(1);
+        Witnesses::of(heard, needed)
     }
 
     /// Takes back the records of writes on the fast path its disk held,
@@ -958,7 +954,7 @@ impl Core {
         };
         self.role = Role::follower(None, wait);
         self.commit = Index::ZERO;
-        self.pool = Pool::default();
+        // It keeps its records: it lost nothing, and says so with its votes.
         self.healing = None;
         self.log.reset(Base::default());
         self.disk.reset(Index::ZERO);
@@ -1230,10 +1226,21 @@ impl Core {
         }
     }
 
+    /// How long until it next does something by itself, or a pulse if that
+    /// is sooner. A driver that tells it the time then, and not only every
+    /// pulse, keeps the waits of the replicas as far apart as they drew
+    /// them.
+    pub(crate) fn pause(&self) -> std::time::Duration {
+        let left = self
+            .deadline
+            .as_millis()
+            .saturating_sub(self.now.as_millis());
+        std::time::Duration::from_millis(left.max(1)).min(self.config.pulse())
+    }
+
     /// Sets the deadline to a fresh draw of the patience.
     fn wait(&mut self) {
-        self.draws = xorshift(self.draws.max(1));
-        let patience = self.config.patience().drawn(self.draws);
+        let patience = self.waits.draw(self.config.patience());
         self.deadline = self.now.after(patience);
     }
 
@@ -1244,7 +1251,7 @@ impl Core {
     /// Asks the voters whether they would vote for it in the next term,
     /// which it stands in once a quorum would.
     fn ask(&mut self, step: &mut Step) {
-        let Some(term) = self.hard.term().next() else {
+        let Some(ask) = self.question() else {
             return;
         };
         let me = self.config.me();
@@ -1252,11 +1259,17 @@ impl Core {
             poll: Poll::asked(me, self.hard.recall()),
         };
         self.wait();
-        let ask = Ask::new(term, self.log.last(), self.plea(), self.hard.incarnation());
         for voter in self.members.voters().filter(|voter| *voter != me) {
             step.send(voter, Message::PreVote(ask));
         }
         self.count_pre(step);
+    }
+
+    /// What it asks as a pre-candidate, unless no term is left.
+    fn question(&self) -> Option<Ask> {
+        let term = self.hard.term().next()?;
+        let own = self.hard.incarnation();
+        Some(Ask::new(term, self.log.last(), self.plea(), own))
     }
 
     /// What it asks a quorum for.
@@ -1305,6 +1318,15 @@ impl Core {
             asked: ask.incarnation(),
         };
         step.send(from, answer);
+        // One that asks has stopped waiting for its leader. It refused
+        // before if it was asked, and it cannot win with less in its log:
+        // asked again now, it grants.
+        if let Role::PreCandidate { .. } = self.role
+            && !self.reached(ask.last())
+            && let Some(own) = self.question()
+        {
+            step.send(from, Message::PreVote(own));
+        }
     }
 
     /// Whether it may vote: it neither leads nor waits for a leader.
@@ -1347,7 +1369,7 @@ impl Core {
         let own = self.hard.incarnation();
         self.hard = self.hard.voted(term, Some(Ballot::new(me, own)));
         let mut gathered = Gathered::default();
-        gathered.take(me, self.pool.testimony());
+        gathered.take((me, self.hard.recall().disk()), self.pool.testimony());
         let asked = std::mem::replace(
             &mut self.role,
             Role::Candidate {
@@ -1470,13 +1492,33 @@ impl Core {
         (term, verdict, testimony): (Term, Verdict, Vec<Testimony>),
         step: &mut Step,
     ) {
-        if term != self.hard.term() || !matches!(verdict, Verdict::Granted(_)) {
+        if term != self.hard.term() {
             return;
         }
+        let Verdict::Granted(disk) = verdict else {
+            self.refused(from, verdict);
+            return;
+        };
         if let Role::Candidate { poll, gathered, .. } = &mut self.role {
             poll.take(from, verdict);
-            gathered.take(from, testimony);
+            gathered.take((from, disk), testimony);
             self.count(step);
+        }
+    }
+
+    /// Counts a voter that refused its vote. Once no quorum is left that
+    /// may elect it, it asks for the next term soon, and not only as long
+    /// after as a follower waits: if nobody won this one, the shard has no
+    /// leader. The draw keeps those that split the votes from doing so
+    /// again, and leaves a winner the time to be heard from.
+    fn refused(&mut self, from: NodeId, verdict: Verdict) {
+        let Role::Candidate { poll, .. } = &mut self.role else {
+            return;
+        };
+        poll.take(from, verdict);
+        if poll.failed(&self.members) {
+            let soon = self.waits.draw(self.config.again());
+            self.deadline = self.deadline.min(self.now.after(soon));
         }
     }
 
@@ -1952,13 +1994,4 @@ impl Core {
             self.commit_to(quorum);
         }
     }
-}
-
-/// Marsaglia's xorshift64 with shifts 13, 7 and 17: enough to spread the
-/// replicas' waits apart. `x` must not be 0, which maps to itself.
-const fn xorshift(mut x: u64) -> u64 {
-    x ^= x.wrapping_shl(13);
-    x ^= x.wrapping_shr(7);
-    x ^= x.wrapping_shl(17);
-    x
 }

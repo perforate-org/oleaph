@@ -678,17 +678,16 @@ pub enum Reply {
     Digests(Vec<ParcelDigest>),
     /// The answer to [`Call::Accept`] while the write is not applied yet:
     /// the leader holds it durably at `index` of its log, in `term`, and
-    /// these are its voters, at most 256, `needed` of whom, the leader
-    /// among them, must record it.
+    /// `needed` of these `witnesses`, at most 256, must record it.
     Appended {
         /// The leader's term.
         term: u64,
         /// Where it went.
         index: u64,
-        /// The leader's voters.
-        voters: BTreeSet<NodeId>,
-        /// How many records make it done: at least one, at most every
-        /// voter's.
+        /// The other voters whose records count, each in its incarnation.
+        witnesses: BTreeMap<NodeId, u64>,
+        /// How many of their records make it done: every one's at most, and
+        /// none where the leader votes alone.
         needed: usize,
     },
     /// The answer to [`Call::Witness`].
@@ -696,6 +695,12 @@ pub enum Reply {
 }
 
 impl Request {
+    /// Whether it is not to be made again when it is not known whether it
+    /// was carried out.
+    pub(crate) const fn is_once(&self) -> bool {
+        matches!(self, Self::Shard(_, call) if !call.is_repeatable())
+    }
+
     /// Encodes the request.
     ///
     /// # Errors
@@ -1326,9 +1331,9 @@ impl Reply {
             Self::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
-            } => put_appended(&mut out, (*term, *index), voters, *needed)?,
+            } => put_appended(&mut out, (*term, *index), witnesses, *needed)?,
             Self::Witnessed(witnessed) => put_witnessed(&mut out, *witnessed),
         }
         Ok(out)
@@ -1429,11 +1434,7 @@ impl Reply {
             }),
             DIGESTED => Self::Digests(read_digests(&mut reader)?),
             APPENDED => read_appended(&mut reader)?,
-            WITNESSED => Self::Witnessed(match reader.read::<u8>()? {
-                NONE => Witnessed::Declined,
-                SOME => Witnessed::Recorded(reader.read()?),
-                other => return Err(DecodeError::Tag(other)),
-            }),
+            WITNESSED => Self::Witnessed(read_witnessed(&mut reader)?),
             other => return Err(DecodeError::Tag(other)),
         };
         reader.finish()?;
@@ -1654,25 +1655,27 @@ fn read_fast(reader: &mut Reader<'_>) -> Result<(FastId, WriteBatch), DecodeErro
 }
 
 /// Writes an answer that the leader appended a write at `index` in
-/// `term`, with `voters`: a tag, `term u64 index u64 count u32 voter u64*`.
+/// `term`, with whose records of it count: a tag, `term u64 index u64
+/// count u32 (voter u64 incarnation u64)* needed u32`.
 fn put_appended(
     out: &mut Vec<u8>,
     (term, index): (u64, u64),
-    voters: &BTreeSet<NodeId>,
+    witnesses: &BTreeMap<NodeId, u64>,
     needed: usize,
 ) -> io::Result<()> {
     out.push(APPENDED);
     out.extend_from_slice(&term.to_le_bytes());
     out.extend_from_slice(&index.to_le_bytes());
-    put_count(out, voters.len())?;
-    for voter in voters {
+    put_count(out, witnesses.len())?;
+    for (voter, incarnation) in witnesses {
         out.extend_from_slice(&voter.get().to_le_bytes());
+        out.extend_from_slice(&incarnation.to_le_bytes());
     }
     put_count(out, needed)
 }
 
 /// Reads what [`put_appended`] wrote after its tag: each voter once, at
-/// most [`MOST_VOTERS`], and from one to every voter's records needed.
+/// most [`MOST_VOTERS`], and no more records needed than there are voters.
 fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     let term = reader.read()?;
     let index = reader.read()?;
@@ -1680,20 +1683,21 @@ fn read_appended(reader: &mut Reader<'_>) -> Result<Reply, DecodeError> {
     if usize::try_from(count).map_or(true, |count| count > MOST_VOTERS) {
         return Err(DecodeError::Invalid);
     }
-    let mut voters = BTreeSet::new();
+    let mut witnesses = BTreeMap::new();
     for _ in 0..count {
-        if !voters.insert(NodeId::new(reader.read()?)) {
+        let voter = NodeId::new(reader.read()?);
+        if witnesses.insert(voter, reader.read()?).is_some() {
             return Err(DecodeError::Invalid);
         }
     }
     let needed = usize::try_from(reader.read::<u32>()?).map_err(|_| DecodeError::Invalid)?;
-    if needed == 0 || needed > voters.len() {
+    if needed > witnesses.len() {
         return Err(DecodeError::Invalid);
     }
     Ok(Reply::Appended {
         term,
         index,
-        voters,
+        witnesses,
         needed,
     })
 }
@@ -1712,15 +1716,28 @@ fn put_parcel(out: &mut Vec<u8>, parcel: Option<&Parcel>) -> io::Result<()> {
 }
 
 /// Writes `witnessed`: a tag, none or some, then the term it was
-/// recorded in.
+/// recorded in and the witness's incarnation.
 fn put_witnessed(out: &mut Vec<u8>, witnessed: Witnessed) {
     out.push(WITNESSED);
     match witnessed {
-        Witnessed::Recorded(term) => {
+        Witnessed::Recorded { term, incarnation } => {
             out.push(SOME);
             out.extend_from_slice(&term.to_le_bytes());
+            out.extend_from_slice(&incarnation.to_le_bytes());
         }
         Witnessed::Declined | _ => out.push(NONE),
+    }
+}
+
+/// Reads what [`put_witnessed`] wrote after its tag.
+fn read_witnessed(reader: &mut Reader<'_>) -> Result<Witnessed, DecodeError> {
+    match reader.read::<u8>()? {
+        NONE => Ok(Witnessed::Declined),
+        SOME => Ok(Witnessed::Recorded {
+            term: reader.read()?,
+            incarnation: reader.read()?,
+        }),
+        other => Err(DecodeError::Tag(other)),
     }
 }
 

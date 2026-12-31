@@ -934,13 +934,20 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
         }
         let leader = cluster.leader().await;
         let _first = leader.replicate(put("k")).await.unwrap();
+        // Whose records count, the leader can tell once they acknowledged its
+        // log, which one of them may do after the write is committed.
+        for node in 1..=3 {
+            while leader.behind(id(node)).is_some_and(|behind| behind > 0) {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let term = leader.core().unwrap().term().get();
         let batch = WriteBatch::new().put("a", "1");
         let write = FastId::new(7, 1);
         let Ok(Accepted::Appended {
             term: appended,
             index,
-            voters,
+            witnesses,
             needed,
         }) = FastPath::accept(
             &*leader,
@@ -954,14 +961,22 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
             panic!("the leader appends it");
         };
         assert_eq!(appended, term, "in its term");
-        assert_eq!(voters, (1..=3).map(id).collect(), "among its voters");
-        assert_eq!(needed, 3, "all three of them");
         let others: Vec<u64> = (1..=3).filter(|&node| node != leader.id().get()).collect();
+        assert_eq!(
+            witnesses.keys().copied().collect::<Vec<_>>(),
+            others.iter().map(|&node| id(node)).collect::<Vec<_>>(),
+            "among the others"
+        );
+        assert_eq!(needed, 2, "both of them");
         for &node in &others {
             let witnessed = FastPath::witness(&*cluster.replica(node), write, batch.clone()).await;
             assert!(
-                matches!(witnessed, Ok(Witnessed::Recorded(at)) if at == term),
-                "n{node} records it in the leader's term: {witnessed:?}"
+                matches!(
+                    witnessed,
+                    Ok(Witnessed::Recorded { term: at, incarnation })
+                        if at == term && witnesses.get(&id(node)) == Some(&incarnation)
+                ),
+                "n{node} records it in the leader's term, as the leader knows it: {witnessed:?}"
             );
         }
         let led = FastPath::witness(&*leader, FastId::new(7, 2), batch.clone()).await;
@@ -1071,7 +1086,7 @@ fn a_witness_declines_a_write_that_clashes_or_expires() {
         let witness = cluster.replica(follower);
         let batch = WriteBatch::new().put("a", "1");
         let first = FastPath::witness(&*witness, FastId::new(7, 1), batch.clone()).await;
-        assert!(matches!(first, Ok(Witnessed::Recorded(_))), "{first:?}");
+        assert!(matches!(first, Ok(Witnessed::Recorded { .. })), "{first:?}");
         let clash = FastPath::witness(&*witness, FastId::new(8, 1), batch).await;
         assert!(
             matches!(clash, Ok(Witnessed::Declined)),
@@ -1118,6 +1133,35 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
             ),
             "it applies and aborts: {applied:?}"
         );
+    });
+}
+
+#[test]
+fn a_leader_that_heard_from_too_few_orders_a_write_on_the_fast_path_once() {
+    SimRuntime::with_seed(24).block_on(async {
+        let cluster = Cluster::founded(&[1, 2, 3]);
+        for node in [1, 2] {
+            let _started = cluster.start(node);
+        }
+        let leader = cluster.leader().await;
+        let (before, _) = leader.replicate(put("k")).await.unwrap();
+        let applied = FastPath::accept(
+            &*leader,
+            FastId::new(7, 1),
+            GivenUp::default(),
+            WriteBatch::new().put("a", "1"),
+            Wait::Appended,
+        )
+        .await;
+        assert!(
+            matches!(
+                applied,
+                Ok(Accepted::Applied(oleaph_storage::Outcome::Committed(_)))
+            ),
+            "without n3 it can name no witnesses, and answers once it applied: {applied:?}"
+        );
+        let (after, _) = leader.replicate(put("k")).await.unwrap();
+        assert_eq!(after.get() - before.get(), 2, "the log holds it once");
     });
 }
 
@@ -1250,7 +1294,9 @@ fn a_log_that_lacks_what_its_state_holds_goes_on_after_that() {
         let (before, after) = caught_up(lacks);
         assert_eq!(after.base, base, "the state stands for it");
         assert_eq!(after.entries, [], "all of it");
-        assert_eq!(after.hard, before.hard);
+        let given_up = before.hard.gave_up(before.ending());
+        assert_eq!(after.hard, given_up, "it votes as if it held that log");
+        assert_eq!(after.hard.ended(), before.ending());
     }
     for holds in [(3, 2), (5, 2)] {
         let (before, after) = caught_up(holds);

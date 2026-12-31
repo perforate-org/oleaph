@@ -1322,9 +1322,14 @@ impl Cluster {
     }
 
     /// Submits `op` to every shard whose membership holds `id`, or whose
-    /// membership is not known.
+    /// membership is not known. Submits nothing while the registry lacks a
+    /// shard, as right after a split: that one may hold `id` too, and would
+    /// go on counting on it.
     async fn holding(&self, id: NodeId, op: impl Fn(ShardId) -> Op) -> Outcome {
         self.learn().await;
+        if !self.is_whole().await {
+            return Outcome::Rejected;
+        }
         let memberships = self.memberships();
         let held = self.groups().into_iter().filter(|shard| {
             memberships
@@ -1332,6 +1337,14 @@ impl Cluster {
                 .is_none_or(|membership| membership.peer(id).is_some())
         });
         self.each(held.collect(), op).await
+    }
+
+    /// Whether the registry has a shard for every key of every space.
+    async fn is_whole(&self) -> bool {
+        self.registry().await.is_some_and(|registry| {
+            let mut spaces = registry.spaces();
+            spaces.all(|(_, space)| registry.map(space.id()).is_some())
+        })
     }
 
     /// Submits `op` to each of `shards` in turn: `Acked` when each

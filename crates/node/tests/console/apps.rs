@@ -24,6 +24,10 @@ use super::{
 mod calls;
 #[path = "apps/deploying.rs"]
 mod deploying;
+#[path = "apps/four.rs"]
+mod four;
+#[path = "apps/go.rs"]
+mod go;
 #[path = "apps/ledger.rs"]
 mod ledger;
 #[path = "apps/live.rs"]
@@ -40,6 +44,7 @@ mod searching;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};
+pub(super) use self::four::{Four, shard_of};
 pub(super) use self::migrations::{unchanged, waits_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and

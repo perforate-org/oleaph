@@ -68,7 +68,9 @@ fn seeds() -> Vec<u64> {
 ///   what was committed, and sent no snapshot to those that lacked one.
 /// - 705: with logs synced every so often, a power loss left a state on the disk
 ///   that held more than its log, which then went on with other entries.
-const REGRESSIONS: [u64; 5] = [16, 62, 205, 484, 705];
+/// - 232: a node left right after a split, before the registry held the new
+///   shard, which counted on it for good.
+const REGRESSIONS: [u64; 6] = [16, 62, 205, 232, 484, 705];
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {

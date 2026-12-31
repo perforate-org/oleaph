@@ -17,8 +17,9 @@ name and the types of what it holds, and reads and writes it like a collection o
 
 Everything a call writes applies together, or not at all when it fails.
 
-The same data can be used from JavaScript and from Rust: both lay it out in the same bytes.
-In JavaScript, import from `@oleaph/app`. In Rust, use the crate
+The same data can be used from JavaScript, Rust and Go: all lay it out in the same bytes.
+In JavaScript, import from `@oleaph/app`. In Go, import
+[`github.com/perforate-org/oleaph-go`](../crates/procedures/go). In Rust, use the crate
 [`oleaph-procedure`](../crates/procedures/guest), where `update` is `call.update()` in a procedure
 and `handling()` in an HTTP handler.
 
@@ -42,12 +43,27 @@ update.range(&users, &("a".to_owned().."b".to_owned()), 20)?;
 update.remove(&users, &id)?;
 ```
 
+```go
+var users = oleaph.NewMap[string, User]("users")
+
+users.Put("ann", User{Name: "Ann"})
+user, ok := users.Get("ann")
+for id, user := range users.From("a") {
+    // … in order, until you break
+}
+users.Delete("ann")
+```
+
 `t.json<User>()` takes what it reads to be a `User`. `t.json(schema)` checks it against a schema of
 Zod, Valibot, ArkType or another library of [Standard Schema](https://standardschema.dev): what the
 schema refuses is neither written nor read.
 
 In Rust, a struct can be a value once it implements
 [`Value`](../crates/access/data/src/value.rs), which says its bytes.
+
+In Go, a struct is a value as `encoding/json/v2` writes it, and a struct of simple fields can be a
+key. Reads and writes return no `error`: what can go wrong is a mistake of the app, such as a write
+in a `GET`, and that ends the call.
 
 A map is sorted by its keys, so it also gives its two ends and clears a part of itself:
 
@@ -56,6 +72,9 @@ A map is sorted by its keys, so it also gives its two ends and clears a part of 
 | `db.first(map)`, `db.last(map)` | `first`, `last` | reads the first or last entry |
 | `db.popFirst(map)`, `db.popLast(map)` | `pop_first`, `pop_last` | removes it, and returns it |
 | `db.deleteRange(map, { prefix: [room] })` | `remove_range(&map, &bounds, limit)` | removes a range, and returns how many entries there were |
+
+In Go, `for … range` with `All`, `Backward`, `From`, `Before` and `Under` reads from either end or
+from the middle, a few entries at a time. `Clear` and `ClearUnder` remove a part.
 
 A call has a [limit](apps.md#limits) on how much it does. Give `deleteRange` a `limit` where there
 may be many thousands of entries, and call again until it returns less than that.
@@ -70,7 +89,7 @@ db.putMany(users, [["ann", { name: "Ann" }], ["bob", { name: "Bob" }]]);
 db.getMany(users, ["ann", "cat"]); // [{ name: "Ann" }, undefined]
 ```
 
-In Rust, a loop is as fast.
+In Rust and Go, a loop is as fast.
 
 ### Values that expire
 
@@ -80,6 +99,10 @@ db.put(sessions, id, user, { expiresIn: 30 * 60_000 }); // half an hour
 
 ```rust
 update.put_expiring(&sessions, &id, &user, Duration::from_secs(30 * 60))?;
+```
+
+```go
+sessions.Put(id, user, oleaph.ExpiresIn(30*time.Minute))
 ```
 
 After that time the key holds nothing, and the database frees the space.
@@ -104,8 +127,19 @@ likes.of(&post).remove(update, &user)?;
 likes.of(&post).range(update, &.., 20)?;
 ```
 
+```go
+var likes = oleaph.NewSet[string]("likes")
+
+likes.Of(post).Add(user) // true if they did not like it before
+likes.Of(post).Has(user)
+likes.Of(post).Delete(user)
+for user := range likes.Of(post).All() {
+}
+```
+
 `of` picks one of many: here, each post has a set of its own. The key may be text, an integer or
-bytes, or several of them (`of(year, month)`, or `of(&(year, month))` in Rust). There is nothing to
+bytes, or several of them (`of(year, month)`, `of(&(year, month))` in Rust, `Of(year).Of(month)` in
+Go). There is nothing to
 create first, and an empty one takes no space.
 
 ## Cell
@@ -126,6 +160,17 @@ let views = Cell::<i64>::named("views");
 settings.set(update, &Settings { theme: Theme::Dark })?;
 settings.get(update)?;
 views.of(&page).add(update, 1)?;
+```
+
+```go
+var (
+    settings = oleaph.NewCell[Settings]("settings")
+    views    = oleaph.NewCounter("views") // a cell of an int64
+)
+
+settings.Set(Settings{Theme: "dark"})
+now, ok := settings.Get()
+views.Of(page).Add(1) // the sum
 ```
 
 Each `set` writes the whole value, so keep it small, 64 KiB at most as a guide. Put a long list in
@@ -157,13 +202,25 @@ messages.of(&room).last(update, 50)?;
 messages.of(&room).range(update, &(seen + 1..), 100)?;
 ```
 
+```go
+var messages = oleaph.NewJournal[Message]("messages", oleaph.MaxLength(10_000))
+
+number := messages.Of(room).Append(message)
+message, ok := messages.Of(room).Get(number)
+for number, message := range messages.Of(room).Last(50) {
+}
+for number, message := range messages.Of(room).From(seen + 1) {
+}
+```
+
 - The first record is number 0. A number is never used again, so a reader that saw number 120 goes
   on from 121, whatever was removed since.
 - A record cannot be changed or removed by itself. Where that is needed, use a map.
 - It keeps every record, or the last `maxLength` (`max_len`), or each for `maxAge` milliseconds
   (`max_age`, a `Duration`). `clear` removes them all, and
   `delete` (`remove`) the numbers too, so that nothing is left.
-- To add many, `appendMany` (`extend` in Rust) is much faster than `append` for each.
+- To add many, `appendMany` (`extend` in Rust, `Append` of them all in Go) is much faster than
+  `append` for each.
 
 ## Queue
 
@@ -185,8 +242,17 @@ if waiting.len(update)? >= 2 {
 }
 ```
 
+```go
+var waiting = oleaph.NewQueue[string]("waiting")
+
+waiting.Of(game).Push(player)
+if waiting.Of(game).Len() >= 2 {
+    start(waiting.Of(game).PopN(2))
+}
+```
+
 `peek` returns the first value and leaves it there, `pop` takes it, and `clear` empties the queue.
-`pushMany` (`extend` in Rust) adds many at once.
+`pushMany` (`extend` in Rust, `Push` of them all in Go) adds many at once.
 
 Values leave in the order they came. For the most urgent first, or to take one out of the middle,
 use a map and `popFirst`.
@@ -219,14 +285,24 @@ match comments.of(&user).take(update)? {
 }
 ```
 
+```go
+var comments = oleaph.NewLimit("comments", 20, 10*time.Second)
+
+if taken := comments.Of(user).Take(); !taken.OK {
+    w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(taken.RetryAfter.Seconds()))))
+    http.Error(w, "too many comments", http.StatusTooManyRequests)
+    return
+}
+```
+
 - It never lets more than `times` through in any stretch of `per`, whichever nodes the requests
   reach.
 - A take that is refused writes nothing and counts for nothing.
 - Each take is a write, so it needs a request that may write: not a `GET`. A take also applies or not
   together with the rest of the call. To turn away those who ask too often before the app runs, see
   [how often each may ask](apps.md#limit-how-often-each-may-ask).
-- `take(count)` (`take_many`) takes several at once, `left` says how many it would let through now,
-  and `clear` forgets what was taken.
+- `take(count)` (`take_many` in Rust, `TakeN` in Go) takes several at once, `left` says how many it
+  would let through now, and `clear` forgets what was taken.
 - Up to 64 times, each is let through again exactly `per` after it was taken. A larger limit keeps
   them in 64 parts, so it may let one through late, by up to a 64th of `per`.
 
@@ -262,20 +338,32 @@ let mut hello = [0; 5];
 text.read(update, 100, &mut hello)?;
 ```
 
-| JavaScript | Rust | Does |
-| --- | --- | --- |
-| `size` | `size` | how many pages there are |
-| `grow(pages)` | `grow` | adds pages of zeros at the end, and returns how many there were |
-| `read(offset, length)` | `read` | reads bytes, across pages too |
-| `write(offset, bytes)` | `write` | writes bytes, across pages too |
-| `dropBefore(page)` | `drop_before` | frees the pages before one; the others keep their places |
+```go
+var text = oleaph.NewVolume("text") // an io.ReaderAt and an io.WriterAt
 
-A read or a write past the end fails: `RangeError`, or `Error::OutOfBounds` in Rust.
+if text.Pages() == 0 {
+    text.Grow(1)
+}
+text.WriteAt([]byte("hello"), 100)
+hello := make([]byte, 5)
+text.ReadAt(hello, 100)
+```
+
+| JavaScript | Rust | Go | Does |
+| --- | --- | --- | --- |
+| `size` | `size` | `Pages` | how many pages there are |
+| `grow(pages)` | `grow` | `Grow` | adds pages of zeros at the end, and returns how many there were |
+| `read(offset, length)` | `read` | `ReadAt` | reads bytes, across pages too |
+| `write(offset, bytes)` | `write` | `WriteAt` | writes bytes, across pages too |
+| `dropBefore(page)` | `drop_before` | `DropBefore` | frees the pages before one; the others keep their places |
+
+A read or a write past the end fails: `RangeError`, or `Error::OutOfBounds` in Rust. In Go, a read
+past the end returns `io.EOF`, and a write past it ends the call.
 
 - A page is read from the database once in a call, so reading it again costs little.
 - The database keeps a page up to its last byte that is not zero. A page of zeros takes no space.
 - A volume may be larger than one shard. What a call must do on one shard goes in one plot:
-  `text.inPlot(…)`, `in_plot` in Rust.
+  `text.inPlot(…)`, `in_plot` in Rust, `InPlot` in Go.
 
 ## A type of your own
 
@@ -302,6 +390,32 @@ game.of(room).set("ann", 10n); // each room has its own
 game.of(room).top(10);
 ```
 
+```go
+type place struct {
+    Score uint64
+    Name  string
+}
+
+type Ranking struct {
+    scores oleaph.Map[string, uint64]
+    order  oleaph.Set[place]
+}
+
+var game = oleaph.NewType("ranking", func(s oleaph.Scope) Ranking {
+    return Ranking{s.Map[string, uint64]("scores"), s.Set[place]("order")}
+}).Named("game")
+
+func (r Ranking) Set(name string, score uint64) {
+    if old, ok := r.scores.Get(name); ok {
+        r.order.Delete(place{old, name})
+    }
+    r.scores.Put(name, score)
+    r.order.Add(place{score, name})
+}
+
+game.Of(room).Set("ann", 10)
+```
+
 In Rust, implement [`Structure`](../crates/procedures/guest/src/kept/scope.rs), whose documentation
 has the same example.
 
@@ -326,8 +440,9 @@ mean something else, and the new type starts empty.
 
 ## Test without a node
 
-Both languages have a database in memory that takes the node's place in tests. Its clock stands
-still until the test moves it, so what expires can be tested without waiting.
+Each language has a database in memory that takes the node's place in tests. Its clock stands
+still until the test moves it, so what expires can be tested without waiting. In Go, run such a test
+in a bubble of [`testing/synctest`](https://pkg.go.dev/testing/synctest), whose clock it goes by.
 
 ```ts
 // likes.test.ts: node --import @oleaph/app/testing --test
@@ -351,6 +466,17 @@ fn one_likes_a_post_once() {
     let mut like = || db.update(|update| likes().of("post").insert(update, &"ann".to_owned()));
     assert!(like().unwrap());
     assert!(!like().unwrap());
+}
+```
+
+```go
+import "github.com/perforate-org/oleaph-go/oleaphtest"
+
+func TestOneLikesAPostOnce(t *testing.T) {
+    oleaphtest.Empty(t)
+    if !likes.Of("post").Add("ann") || likes.Of("post").Add("ann") {
+        t.Error("ann likes it twice")
+    }
 }
 ```
 

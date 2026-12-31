@@ -14,7 +14,7 @@ use oleaph_wal::Options;
 use super::{Post, Record, Wire, node};
 use crate::core::{Config, Patience, Time};
 use crate::journal::Journal;
-use crate::log::Payload;
+use crate::log::{Fast, FastId, Payload};
 use crate::members::Part;
 use crate::node::{Clock, Handle, Node, Outcome, Pace, Start, Trail, Trailed};
 use crate::position::Index;
@@ -79,10 +79,17 @@ impl Paced {
     /// One turn: the clock moves a pulse, every replica looks at it and
     /// syncs its disk, and every message sent so far arrives.
     fn turn(&mut self) {
+        self.turn_but_for(&[]);
+    }
+
+    /// One turn, in which the disks of `slow` sync nothing.
+    fn turn_but_for(&mut self, slow: &[NodeId]) {
         self.clock.pass(5);
-        for (_, pace) in self.nodes.values() {
-            pace.tick();
-            pace.sync();
+        for (id, (_, pace)) in &self.nodes {
+            let _next = pace.tick();
+            if !slow.contains(id) {
+                pace.sync();
+            }
         }
         let posts: Vec<Post> = self.posts.try_iter().collect();
         for (to, from, mail) in posts {
@@ -523,15 +530,17 @@ fn a_follower_refuses_a_write_to_append() {
 fn a_paced_witness_answers_once_its_record_is_synced() {
     let mut paced = Paced::new(3);
     let _applied = led(&mut paced);
-    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
     let term = paced.handle(2).status().unwrap().term();
     let ticket = paced.handle(2).witness(fast.clone());
-    assert_eq!(
-        ticket.try_take(),
-        Some(crate::core::Witnessed::Recorded(term)),
+    assert!(
+        matches!(
+            ticket.try_take(),
+            Some(crate::core::Witnessed::Recorded { term: of, .. }) if of == term
+        ),
         "its disk synced the record before it answered"
     );
-    let clash = crate::log::Fast::new(crate::log::FastId::new(1, 2), [b"k".to_vec()], vec![2]);
+    let clash = Fast::new(FastId::new(1, 2), [b"k".to_vec()], vec![2]);
     assert_eq!(
         paced.handle(2).witness(clash).try_take(),
         Some(crate::core::Witnessed::Clashes(fast.id())),
@@ -550,7 +559,7 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
         )));
     // Its pace syncs once at once, then not for an hour.
     take(&paced);
-    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
     let accepted = paced.handle(1).accept(fast.clone(), applied);
     take(&paced);
     assert!(
@@ -560,8 +569,8 @@ fn a_leader_answers_a_write_on_the_fast_path_once_its_disk_holds_it_and_its_reco
     paced.handle(1).keep(crate::node::Syncs::EachWrite);
     take(&paced);
     let term = paced.handle(1).status().unwrap().term();
-    let Some(Outcome::Appended(place)) = accepted.try_take() else {
-        panic!("not answered as appended once synced");
+    let Some(Outcome::Held(place, _)) = accepted.try_take() else {
+        panic!("not answered once synced");
     };
     assert_eq!(place.term(), term, "in its term");
     let (started, _) = paced.nodes.remove(&node(1)).unwrap();
@@ -583,12 +592,12 @@ fn a_leader_answers_a_write_on_the_fast_path_once_applied_while_its_members_chan
         .handle(1)
         .change(voters, std::iter::once(node(4)).collect());
     take(&paced);
-    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
     let accepted = paced.handle(1).accept(fast, applied);
     take(&paced);
     assert!(
         accepted.try_take().is_none(),
-        "not answered as appended while the change is under way"
+        "not answered while the change is under way"
     );
     assert!(
         matches!(paced.until(&accepted, 200), Some(Outcome::Applied(..))),
@@ -602,7 +611,7 @@ fn a_write_on_the_fast_path_checked_before_the_leaders_term_began_waits_until_it
     let _applied = led(&mut paced);
     let first = paced.handle(1).status().unwrap().led_from().unwrap();
     let before = Index::new(first.get() - 1);
-    let fast = crate::log::Fast::new(crate::log::FastId::new(1, 1), [b"k".to_vec()], vec![1]);
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], vec![1]);
     let accepted = paced.handle(1).accept(fast, before);
     take(&paced);
     assert!(accepted.try_take().is_none(), "not answered as appended");
@@ -641,7 +650,7 @@ fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
     let turned = |paced: &Pace, turns: usize| {
         for _ in 0..turns {
             clock.pass(5);
-            paced.tick();
+            let _next = paced.tick();
             paced.sync();
         }
     };
@@ -659,4 +668,47 @@ fn a_trail_holds_what_a_replica_applied_and_applied_before_it_started() {
     let (again, _pace, retold) = trailing(dir.path(), machine, clock);
     assert_eq!(payloads(&retold, Index::ZERO), held, "from its journal");
     again.stop().unwrap();
+}
+
+/// A shard of three led by n1, which has just appended a write on the fast
+/// path that its disk does not hold: the shard, and the write's ticket.
+fn unheld() -> (Paced, crate::node::Ticket<Outcome>) {
+    let mut paced = Paced::new(3);
+    let founding = paced.handle(1).found((1..=3).map(node).collect());
+    assert!(paced.until(&founding, 200).is_some(), "founded");
+    for _ in 0..4 {
+        paced.turn();
+    }
+    let applied = paced.handle(1).status().unwrap().applied();
+    let fast = Fast::new(FastId::new(1, 1), [b"k".to_vec()], b"k".to_vec());
+    let written = paced.handle(1).accept(fast, applied);
+    assert_eq!(written.try_take(), None, "its disk does not hold it");
+    (paced, written)
+}
+
+#[test]
+fn a_write_on_the_fast_path_waits_until_it_applies_once_its_leader_cannot_name_witnesses() {
+    let (mut paced, written) = unheld();
+    let changed = paced
+        .handle(1)
+        .change([1, 2].map(node).into(), BTreeSet::new());
+    let outcome = paced.until(&written, 200);
+    assert!(
+        matches!(outcome, Some(Outcome::Applied(..))),
+        "its members change: {outcome:?}"
+    );
+    assert!(paced.until(&changed, 200).is_some(), "the change goes on");
+}
+
+#[test]
+fn a_write_on_the_fast_path_is_done_once_the_others_hold_it() {
+    let (mut paced, written) = unheld();
+    for _ in 0..4 {
+        paced.turn_but_for(&[node(1)]);
+    }
+    let outcome = written.try_take();
+    assert!(
+        matches!(outcome, Some(Outcome::Applied(..))),
+        "whatever its leader's disk holds: {outcome:?}"
+    );
 }

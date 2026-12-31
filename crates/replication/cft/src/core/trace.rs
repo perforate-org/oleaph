@@ -552,6 +552,10 @@ impl Driven {
         if self.disk.get(last) == self.core.entry(applied) {
             return;
         }
+        if self.hard.keeping() == Keeping::Synced {
+            let left = base_of(&self.disk).last();
+            self.hard = self.hard.gave_up(left);
+        }
         let start = self.base.last().index();
         self.disk.truncate(start.since(Index::ZERO));
         let after = (0..applied.since(start)).map(|at| start.plus(at.saturating_add(1)).unwrap());

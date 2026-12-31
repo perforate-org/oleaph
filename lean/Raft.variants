@@ -1,0 +1,106 @@
+Raft/Protocol|a majority of half|s{Prop := g\.length < 2 \*}{Prop := g.length ≤ 2 *}
+Raft/Protocol|a joint change asks a quorum of the new members alone|s{Majority m\.old h ∧ Majority m\.new h}{Majority m.new h ∧ Majority m.new h}
+Raft/Protocol|a revival needs no sound voter of the old members|s{Blocks m\.old h ∧ Blocks m\.new h}{Blocks m.new h ∧ Blocks m.new h}
+Raft/Protocol|some short of what every quorum has|s{g\.length ≤ 2 \* g\.countP h}{g.length ≤ 2 * g.countP h + 1}
+Raft/Protocol|votes twice in a term|s{\(once : \(s\.rep v\)\.voted = none [^\n]*}{(once : True)}
+Raft/Protocol|votes twice in a term for a candidate that lost its disk in between|s{voted = some \(r\.who, r\.inc\)\)\n}{voted.map (·.1) = some r.who)\n}
+Raft/Protocol|votes for a candidate whose log is behind|s{\(current : [^\n]*?log\) \(recent}{(current : True) (recent}
+Raft/Protocol|votes for one whose log is behind the one it dropped|s{\(recent : [^\n]*}{(recent : True)}
+Raft/Protocol|votes for a revival that it said so for before it lost its disk again|s{\(named : r\.revive = true → [^\n]*}{(named : True)}
+Raft/Protocol|takes any candidate for one that founds the shard|s{invited = true → r\.founding = true ∧}{invited = true → True ∧}
+Raft/Protocol|takes an old invitation to the founding|s{memory = \.empty ∧\n        r\.named v = \(s\.rep v\)\.inc\)}{memory = .empty ∧\n        True)}
+Raft/Protocol|votes though it lost what it held|s{\(may : \(s\.rep v\)\.memory = \.whole [^\n]*?\) :}{(may : True) :}
+Raft/Protocol|does not say with its vote that it lost something|s{\(s\.rep v\)\.memory\.lost && !invited}{false}
+Raft/Protocol|a revival without the vote of every voter|s{ ∧ ∀ v, \(members r\.log\)\.Voter v → [^\n]*}{}
+Raft/Protocol|a revival with no voter that lost nothing|s{\(members r\.log\)\.blocked \(sound bs\) ∧ }{}
+Raft/Protocol|counts the votes for another candidacy|s{\(∀ b ∈ bs, b\.req = r\) ∧}{(∀ b ∈ bs, b.req.term = r.term) ∧}
+Raft/Protocol|stands before it holds as much as it dropped|s{\(regained : [^\n]*}{(regained : True)}
+Raft/Protocol|stands for a normal election though it lost something|s{\(whole : \(s\.rep v\)\.memory\.lost = true → r\.revive = true\)}{(whole : True)}
+Raft/Protocol|counts votes that it asked for before it lost its disk|s{      \(inc : \(s\.rep v\)\.inc = r\.inc\) }{      (inc : True) }
+Raft/Protocol|changes the members before the last change is committed|s{x\.isChange = true →\n          p\.length < \(s\.rep v\)\.commit}{x.isChange = true →\n          True}
+Raft/Protocol|changes the members before an entry of its own term is committed|s{        lastTerm \(\(s\.rep v\)\.log\.take \(s\.rep v\)\.commit\) = \(s\.rep v\)\.term ∧\n}{        True ∧\n}
+Raft/Protocol|goes to new members at once, with no joint change|s{        m\.old = \(members \(s\.rep v\)\.log\)\.new ∧}{        True ∧}
+Raft/Protocol|names an incarnation that it never heard of|s{\(name : ∀ k, m\.name = some k → s\.Names m\.term m\.to k\)}{(name : True)}
+Raft/Protocol|names one that it heard was empty|s{a\.inc = k ∧ a\.empty = false}{a.inc = k ∧ True}
+Raft/Protocol|sends another log than it has|s{\(entries : m\.entries = [^\n]*?drop m\.prev\)}{(entries : True)}
+Raft/Protocol|tells of a commit that it does not know|s{\(commit : m\.commit ≤ [^\n]*}{(commit : True)}
+Raft/Protocol|takes entries that do not follow its log|s{(\| take \(v(?:(?!keeps).)*?)\(prevTerm : m\.prevTerm = lastTerm [^\n]*}{$1(prevTerm : True)}s
+Raft/Protocol|a late append cuts what is committed|s{\(keeps : [^\n]*\n[^\n]*commit\)\n}{(keeps : True)\n}
+Raft/Protocol|takes the append of another term|s{\(term : m\.term = \(s\.rep v\)\.term\) \(prev : m\.prev ≤}{(term : True) (prev : m.prev ≤}
+Raft/Protocol|an empty one takes the incarnation that a leader named|s{then k \+ 1 else k}{then k else k}
+Raft/Protocol|is whole by an append that names another incarnation|s{ ∧ m\.name = some r\.inc then m\.prev}{ ∧ True then m.prev}
+Raft/Protocol|is whole by a piece of the leader's log|s{if m\.whole = true ∧ m\.name}{if True ∧ m.name}
+Raft/Protocol|calls a piece of its log all of it|s{\(whole : m\.whole = true → n = [^\n]*?length\)}{(whole : True)}
+Raft/Protocol|sends a piece that ends among the writes that it takes back|s{      \(sealed : Sealed \(\(s\.rep v\)\.log\.take n\)\)\n}{      (sealed : True)\n}
+Raft/Protocol|a piece cuts its log, with no entry of the leader's own|s{\(later : m\.last = [^\n]*?m\.entries\) :}{(later : True) :}
+Raft/Protocol|is whole though the log it had to hold was cut|s{else if 0 < r\.healing ∧ log\.take r\.healing = r\.log\.take r\.healing}{else if 0 < r.healing}
+Raft/Protocol|is whole before its disk holds what it lacked|s{\(held : \(s\.rep v\)\.log\.take \(s\.rep v\)\.healing <\+: \(s\.rep v\)\.disk\)}{(held : True)}
+Raft/Protocol|a revival makes the leader whole|s{role := \.leader, healing := 0\n}{role := .leader, memory := .whole, healing := 0\n}
+Raft/Protocol|a leader that lost everything is whole though nobody vouched for it|s{\(may : \(s\.rep v\)\.memory = \.damaged ∨ .*?c\.upto = n\)}{(may : True)}s
+Raft/Protocol|acknowledges what its disk does not hold|s{\(held : \(s\.rep v\)\.log\.take j <\+: \(s\.rep v\)\.disk\)}{(held : True)}
+Raft/Protocol|acknowledges what the leader did not send|s{\(has : \(s\.rep v\)\.role = \.leader ∨ j ≤ \(s\.rep v\)\.verified\)}{(has : True)}
+Raft/Protocol|does not say that it is empty|s{decide \(\(s\.rep v\)\.memory = \.empty\), s\.certs}{false, s.certs}
+Raft/Protocol|commits an entry of an earlier term|s{(commit \(v : V\) \(n : Nat\) .*?)\(own : [^\n]*?term\)}{$1(own : True)}s
+Raft/Protocol|commits what no quorum holds|s{\(quorum : \(members \(s\.rep v\)\.log\)\.quorum G\)}{(quorum : True)}
+Raft/Protocol|counts the acknowledgements of an earlier term|s{(commit \(v : V\) \(n : Nat\) .*?)a\.term = \(s\.rep v\)\.term ∧}{$1True ∧}s
+Raft/Protocol|counts the acknowledgements of the empty|s{(commit \(v : V\) \(n : Nat\) .*?)a\.empty = false}{$1True}s
+Raft/Protocol|vouches by an entry from before it heard of the incarnation|s{\(since : k ≤ [^\n]*}{(since : True)}
+Raft/Protocol|vouches with fewer than some of every quorum|s{\(blocks : \(members \(s\.rep v\)\.log\)\.blocked B\)}{(blocks : True)}
+Raft/Protocol|sends a snapshot of more than is committed|s{\(known : n ≤ \(s\.rep v\)\.commit\)}{(known : True)}
+Raft/Protocol|forgets where its log ended when a snapshot takes its place|s{    ended := r\.ended\.max \(ending r\.log\), verified}{    ended := r.ended, verified}
+Raft/Protocol|forgets where its log ended when its state takes its place|s{ended := r\.ended\.max \(ending r\.disk\)}{ended := r.ended}
+Raft/Protocol|its state ends among the writes that a leader takes back|s{(\| land \(v : V\) \(n : Nat\) )\(sealed : [^\n]*\) :}{$1(sealed : True) :}
+Raft/Protocol|forgets where the log it dropped ended|s{    ended := r\.ended\.max \(ending r\.log\) \}}{    ended := r.ended \}}
+Raft/Protocol|takes the next incarnation when its disk loses entries|s{(damage \(v : V\)[^\n]*?)inc \+ 2 ≤ j}{$1inc + 1 ≤ j}
+Raft/Protocol|takes the next incarnation when its disk loses everything|s{(wipe \(v : V\)[^\n]*?)inc \+ 2 ≤ j}{$1inc + 1 ≤ j}
+Raft/Protocol|an empty one takes the next incarnation when it drops its log|s{r\.inc \+ 2 ≤ j ∨ \(r\.inc < j ∧ [^\n]*}{r.inc + 1 ≤ j}
+Raft/Protocol|does not notice that its disk lost entries|s{then \.empty else \.damaged}{then .empty else r.memory}
+Raft/Protocol|comes back in its term with less than it held of it|s{\(term : lastTerm \(\(s\.rep v\)\.disk\.take n\) ≤ t\)}{(term : True)}
+Raft/Protocol|starts from its seed again after it lost its disk|s{barred := r\.barred \|\| sown}{barred := false}
+Raft/Protocol|starts from a seed after the shard was founded otherwise|s{\(start : s\.sown = true ∨ s\.Unfounded\)}{(start : True)}
+Raft/Protocol|founds the shard again|s{\(unfounded : s\.Unfounded\)}{(unfounded : True)}
+Raft/Protocol|founds a shard that starts from seeds|s{\(seedless : s\.sown = false\)}{(seedless : True)}
+Raft/Protocol|sends its log while it founds the shard|s{(send \(v : V\).*?)\(founded : [^\n]*?founding\)}{$1(founded : True)}s
+Raft/Protocol|sends a snapshot that ends among the writes that a leader takes back|s{commit\) \(sealed : Sealed \(\(s\.rep v\)\.log\.take n\)\)}{commit) (sealed : True)}
+Raft/Protocol|a disk loses a part of a record|s{ \(sealed : Sealed \(\(s\.rep v\)\.disk\.take n\)\) :}{ (sealed : True) :}
+Raft/Protocol|a disk loses a part of a record, and the vote|s{ \(sealed : Sealed \(\(s\.rep v\)\.disk\.take n\)\)\n}{ (sealed : True)\n}
+Raft/Fast|a write is done with one voter fewer|s{\(n \+ n / 2\) / 2 \+ 1}{(n + n / 2) / 2}
+Raft/Fast|takes a write back with one voter fewer|s{superquorum n - n / 2}{superquorum n - n / 2 - 1}
+Raft/Fast|takes a write back only with one voter more|s{superquorum n - n / 2}{superquorum n - n / 2 + 1}
+Raft/Fast|counts the notes of a voter that lost something|s{ && !b\.vote\.hurt}{}
+Raft/Fast|asks for the notes of the old members alone|s{ ∨\n  recovers \(members r\.log\)\.new[^\n]*}{}
+Raft/Fast|asks for the notes of the new members alone|s{  recovers \(members r\.log\)\.old[^\n]* ∨\n}{}
+Raft/Fast|takes back nothing|s{  back : ∀ w, Enough e\.req bs w → .*?\n    ∃ [^\n]*}{  back : True}s
+Raft/Fast|takes back what too few noted|s{ ∧ Enough e\.req bs w\n}{\n}
+Raft/Fast|takes back by votes that did not elect it|s{own : ∀ x ∈ bs, x\.vote ∈ e\.ballots}{own : True}
+Raft/Fast|elects by votes whose notes it did not see|s{all : ∀ b ∈ e\.ballots, [^\n]*}{all : True}
+Raft/Fast|loses notes and does not count it as a loss|s{\(same : [^\n]*}{(same : True)}
+Raft/Fast|notes a write that clashes with one it holds|s{\(free : [^\n]*?w\) :}{(free : True) :}
+Raft/Fast|notes a write that nobody sent|s{(\| note \(v : V\) \(w : W\)) \(sent : [^\n]*}{$1 (sent : True)}
+Raft/Fast|tells of a note that it does not hold|s{\(held : n ∈ s\.pool v\)}{(held : True)}
+Raft/Fast|the leader notes a write that nobody sent|s{(\| record \(v : V\) \(w : W\)) \(sent : [^\n]*?s\.sent\)}{$1 (sent : True)}
+Raft/Fast|a follower notes a write that clashes|s{(\| record [^\n]*?)\(role : [^\n]*}{$1(role : True)}
+Raft/Fast|the leader notes a write before it appends one of its term|s{(\| record .*?)\(own : [^\n]*}{$1(own : True)}s
+Raft/Fast|the leader notes a write that its disk does not hold|s{(\| record .*?)\(held : [^\n]*?disk\)}{$1(held : True)}s
+Raft/Fast|forgets a note though its disk does not hold what became of it|s{(\| forget .*?)\(held : [^\n]*?disk\)}{$1(held : True)}s
+Raft/Fast|forgets a note by what an earlier leader sent|s{\(since : n\.term ≤ t\)}{(since : True)}
+Raft/Fast|forgets a note by what no leader of its term sent|s{\(from_ : [^\n]*}{(from_ : True)}
+Raft/Fast|forgets a note though nothing became of the write|s{\(settled : Settles .*?e\.term\)}{(settled : True)}s
+Raft/Fast|forgets a note by the blank of the leader of its term|s{\.blank ∧ n\.term < e\.term}{.blank ∧ n.term ≤ e.term}
+Raft/Fast|forgets other notes too|s{\(rest : [^\n]*?\) :}{(rest : True) :}
+Raft/Fast|answers though it leads no more|s{(\| offer .*?)\(role : [^\n]*?leader\)}{$1(role : True)}s
+Raft/Fast|answers for a write that the log dropped before|s{\(undropped : [^\n]*}{(undropped : True)}
+Raft/Fast|answers before its disk holds the entry|s{(\| offer .*?)\(held : .*?o\.index\)}{$1(held : True)}s
+Raft/Fast|says that more is committed than is|s{\(known : o\.known = [^\n]*}{(known : True)}
+Raft/Fast|answers before it committed an entry of its term|s{\(began : [^\n]*}{(began : True)}
+Raft/Fast|answers with other voters than the members|s{\(old : \(members [^\n]*}{(old : True)}
+Raft/Fast|answers while the members change|s{\(new : \(members [^\n]*}{(new : True)}
+Raft/Fast|answers while a change of the members is not committed|s{\(calm : .*?o\.known\)}{(calm : True)}s
+Raft/Fast|names itself as another voter|s{some k → u ≠ o\.who ∧}{some k → True ∧}
+Raft/Fast|names a voter that did not acknowledge it|s{\(∃ a ∈ s\.base\.acks, a\.empty = false ∧ a\.who = u ∧ a\.term = o\.term ∧ a\.inc = k\) ∧}{True ∧}
+Raft/Fast|names a voter that acknowledged it when empty|s{\(∃ a ∈ s\.base\.acks, a\.empty = false ∧ a\.who = u}{(∃ a ∈ s.base.acks, True ∧ a.who = u}
+Raft/Fast|names a voter by what it acknowledged in an earlier term|s{a\.who = u ∧ a\.term = o\.term ∧ a\.inc = k}{a.who = u ∧ True ∧ a.inc = k}
+Raft/Fast|names an incarnation though it named a later one to the voter|s{        ∀ m ∈ s\.base\.apps, [^\n]*?k\)}{        True)}
+Raft/Fast|the writer counts a note of any incarnation|s{∃ k, d\.offer\.names u = some k ∧\n}{∃ k,\n}
+Raft/Fast|the writer counts a note of any term|s{⟨u, d\.offer\.write, d\.offer\.term, k⟩ ∈ s\.noted}{∃ t, ⟨u, d.offer.write, t, k⟩ ∈ s.noted}
+Raft/Fast|the leader appends a write that nobody sent|s{      \(writes : ∀ t, ∀ e ∈ b\.led t.*?s\.sent\) :}{      (writes : True) :}s

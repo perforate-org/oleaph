@@ -516,6 +516,20 @@ fn editions() -> impl Strategy<Value = Reply> {
     })
 }
 
+fn appended() -> impl Strategy<Value = Reply> {
+    (
+        any::<(u64, u64)>(),
+        proptest::collection::btree_map(any::<u64>().prop_map(NodeId::new), any::<u64>(), 0..4),
+        any::<prop::sample::Index>(),
+    )
+        .prop_map(|((term, index), witnesses, needed)| Reply::Appended {
+            term,
+            index,
+            needed: needed.index(witnesses.len().checked_add(1).unwrap()),
+            witnesses,
+        })
+}
+
 fn prepared() -> impl Strategy<Value = Reply> {
     any::<[u64; 3]>().prop_map(|[at, first, end]| {
         let moments = Moments::since(Deadline::from_millis(first));
@@ -605,19 +619,11 @@ pub(super) fn reply() -> impl Strategy<Value = Reply> {
         proptest::collection::vec(any::<[u8; 32]>(), 0..3).prop_map(|digests| {
             Reply::Digests(digests.into_iter().map(ParcelDigest::new).collect())
         }),
-        (
-            any::<(u64, u64)>(),
-            proptest::collection::btree_set(any::<u64>(), 1..4),
-            any::<prop::sample::Index>()
-        )
-            .prop_map(|((term, index), voters, needed)| Reply::Appended {
-                term,
-                index,
-                needed: needed.index(voters.len()).checked_add(1).unwrap(),
-                voters: voters.into_iter().map(NodeId::new).collect(),
-            }),
-        proptest::option::of(any::<u64>()).prop_map(|term| {
-            Reply::Witnessed(term.map_or(Witnessed::Declined, Witnessed::Recorded))
+        appended(),
+        proptest::option::of(any::<(u64, u64)>()).prop_map(|recorded| {
+            Reply::Witnessed(recorded.map_or(Witnessed::Declined, |(term, incarnation)| {
+                Witnessed::Recorded { term, incarnation }
+            }))
         }),
         any::<[u8; 32]>().prop_map(|hash| Reply::Held(ChunkName::from_bytes(hash))),
         proptest::collection::vec(chunk().prop_map(Share::Whole), 0..3).prop_map(Reply::Shares),
@@ -720,7 +726,7 @@ fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
     let appended = |voters: std::ops::Range<u64>| Reply::Appended {
         term: 1,
         index: 2,
-        voters: voters.map(NodeId::new).collect(),
+        witnesses: voters.map(|voter| (NodeId::new(voter), 7)).collect(),
         needed: 1,
     };
     let most = appended(0..256);
@@ -733,7 +739,7 @@ fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
         "one too many"
     );
     let mut twice = appended(0..2).encode().unwrap();
-    let last = twice.len().checked_sub(12).unwrap();
+    let last = twice.len().checked_sub(20).unwrap();
     drop(twice.splice(last..last.checked_add(8).unwrap(), 0_u64.to_le_bytes()));
     assert_eq!(
         Reply::decode(&twice),
@@ -749,13 +755,23 @@ fn an_answer_that_a_write_was_appended_names_each_voter_once_and_so_many() {
     let every = Reply::Appended {
         term: 1,
         index: 2,
-        voters: (0..3).map(NodeId::new).collect(),
+        witnesses: (0..3).map(|voter| (NodeId::new(voter), 7)).collect(),
         needed: 3,
     };
     assert_eq!(needing(3), Ok(every), "every voter's record");
     let invalid = Err(oleaph_codec::DecodeError::Invalid);
     assert_eq!(needing(4), invalid, "more records than voters");
-    assert_eq!(needing(0), invalid, "none");
+    let alone = Reply::Appended {
+        term: 1,
+        index: 2,
+        witnesses: BTreeMap::new(),
+        needed: 0,
+    };
+    assert_eq!(
+        Reply::decode(&alone.encode().unwrap()),
+        Ok(alone),
+        "none, of a leader that votes alone"
+    );
 }
 
 /// Asserts that a request holding `most` of something decodes, and one
