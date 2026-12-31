@@ -18,8 +18,8 @@ use futures_util::future::join_all;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Among, Carried, Fragment, Mark, Page, Population, Question, Scored, Scoring, Sequence, Stretch,
-    Uuids,
+    Among, Beginning, Carried, Fragment, Mark, Page, Population, Question, Scored, Scoring,
+    Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{
     Ask, Common, Finding, GlobalVertexId, GraphRead, Neighbors, Refusal, Roster, Step, Vgp,
@@ -563,6 +563,17 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// As [`Snapshot::read`].
     pub(super) async fn indexed(&self, stretches: &[Stretch]) -> Result<Entries, Error> {
         self.sweep([Mark::read_key()].into(), Sweeping::of(stretches))
+            .await
+    }
+
+    /// The first of what the shards hold of the indexes in each of `beginnings`, in
+    /// their order.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub(super) async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Entries, Error> {
+        self.sweep([Mark::read_key()].into(), Sweeping::beginnings(beginnings))
             .await
     }
 

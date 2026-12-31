@@ -42,6 +42,10 @@ update.range(&users, &("a".to_owned().."b".to_owned()), 20)?;
 update.remove(&users, &id)?;
 ```
 
+`t.json<User>()` takes what it reads to be a `User`. `t.json(schema)` checks it against a schema of
+Zod, Valibot, ArkType or another library of [Standard Schema](https://standardschema.dev): what the
+schema refuses is neither written nor read.
+
 In Rust, a struct can be a value once it implements
 [`Value`](../crates/access/data/src/value.rs), which says its bytes.
 

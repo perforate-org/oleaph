@@ -25,7 +25,8 @@ export const users = defineMap("users", t.text, t.json<User>());
 | `t.bool` | `boolean` | yes | yes |
 | `t.u8` `u16` `u32`, `t.i8` `i16` `i32` | `number` | yes | yes |
 | `t.u64` `u128`, `t.i64` `i128` | `bigint` | yes | yes |
-| `t.json<T>()` | `T` | no | yes |
+| `t.json(schema)` | what a schema of Zod, Valibot or the like gives | no | yes |
+| `t.json<T>()` | `T`, unchecked | no | yes |
 | `t.tuple(...)` | a tuple | yes | no |
 | `t.nodeId` | `NodeId` | yes | no |
 | `t.raw` | `Uint8Array` | whole keys only | no |
@@ -39,7 +40,7 @@ on.
 `as` checks and types them, by the same `t` and a few types that only a query's
 values have: `t.number`, `t.bigint`, `t.decimal`, `t.plainDate`,
 `t.plainTime`, `t.plainDateTime`, `t.instant`, `t.zonedDateTime`,
-`t.zonedTime`, `t.duration`, `t.date`, `t.uuid`, `t.inet`, `t.cidr`, `t.json<T>()`,
+`t.zonedTime`, `t.duration`, `t.date`, `t.uuid`, `t.inet`, `t.cidr`, `t.json(schema)`,
 `t.node`, `t.edge`, `t.path`, `t.list(...)`, `t.record(...)`, `t.nullable(...)` and
 `t.any`. A value of another type fails as a `DecodeError`. A `Decimal` has at
 least the digits after the point that its column is declared with: 2.5 is

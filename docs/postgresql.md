@@ -148,6 +148,7 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
 - `WHERE`, `HEADER`, `DELIMITER`, `NULL`, `QUOTE`, `ESCAPE` and the `FORCE_` options are there.
   `ON_ERROR`, `DEFAULT` and encodings other than UTF-8 are not.
 - `src` and `dst` of an edge table are given as the primary keys of the rows at the ends.
+- A column that is worked out from others (`GENERATED ALWAYS AS (…)`) is neither sent nor taken.
 - Files on the server are not read or written.
 
 ## pg_dump

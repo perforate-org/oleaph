@@ -438,3 +438,32 @@ fn a_permit_without_a_condition_makes_any_other_idle() {
     let sold = "MATCH ()-[b:BY]->() RETURN b.no";
     assert_eq!(numbers(&held, &sales.concat(), sold), [1, 2, 3]);
 }
+
+#[test]
+fn an_index_of_contents_tells_only_of_what_is_seen() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE note (no BIGINT PRIMARY KEY, owner TEXT, tags TEXT[])");
+    asked.does("CREATE INDEX ON note USING gin (tags)");
+    // Of the first few entries of each tag, all are hidden.
+    asked.changes(
+        "INSERT INTO note SELECT n, CASE WHEN n > 990 THEN 'ada' ELSE 'bob' END, \
+         ARRAY['a', 'b', 'c' || n % 2] FROM generate_series(1, 1000) AS s (n)",
+    );
+    let own = "MATCH ON NODES note FOR (n:note) WHERE n.owner = MSG_CALLER()";
+    let read = "READ ON NODES note {no, tags}";
+    for (said, who, wanted) in [
+        (&[own, read][..], "ada", 5),
+        (&[own, read], "cyd", 0),
+        (&["MATCH ON NODES note", read], "cyd", 500),
+        (
+            &["MATCH ON NODES note", "READ ON NODES note {no}"],
+            "cyd",
+            0,
+        ),
+    ] {
+        let allowed = granted(said, Some(who));
+        let text = "SELECT no FROM note WHERE tags @> '{a,b,c1}'";
+        let found = sql(asked.held(), &allowed, text).map_or(0, |rows| rows.len());
+        assert_eq!(found, wanted, "{said:?} {who}");
+    }
+}

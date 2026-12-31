@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use oleaph_client::{Client, Unheard};
+use oleaph_client::Client;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_query::Known;
 use oleaph_sdk::Db;
@@ -36,7 +36,7 @@ impl Joined {
     pub(crate) async fn explained<T>(&self, came: Result<T, Failure>) -> Result<T, Failure> {
         let unanswered = |failure: &Failure| failure.is_unanswered();
         if came.as_ref().is_err_and(unanswered)
-            && let Err(why @ Unheard::Mismatched { .. }) = self.client.try_learn().await
+            && let Some(why) = self.client.barred().await
         {
             return Err(oleaph_join::Error::from(why).into());
         }

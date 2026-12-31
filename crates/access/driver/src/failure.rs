@@ -5,6 +5,7 @@ use std::io;
 
 use oleaph_client::{Error as ClientError, Mismatch, Unheard};
 use oleaph_codec::DecodeError;
+use oleaph_data::{KeyPart as _, KeyReader};
 use oleaph_join::Error as JoinError;
 use oleaph_query::{
     Broken, Cause, Error as CatalogError, Misread, Missing, Unanswered, Undeclared, Ungranted,
@@ -164,8 +165,59 @@ impl From<ClientError> for Failure {
             | ClientError::Unheld { .. }
             | _ => Code::Internal,
         };
-        Self::new(code, &error)
+        Self::new(code, &named(&error))
     }
+}
+
+/// What `error` says, with the key that it is about spelled as the program
+/// wrote it.
+fn named(error: &ClientError) -> String {
+    let said = error.to_string();
+    let ClientError::Refused(abort) = error else {
+        return said;
+    };
+    match key_of(abort).and_then(|key| Some((key, parts(key)?))) {
+        Some((key, parts)) => said.replace(&format!("`{}`", key.escape_ascii()), &parts),
+        None => said,
+    }
+}
+
+/// The key that kept a transaction from being made, if one did.
+fn key_of(abort: &Abort) -> Option<&[u8]> {
+    if let Abort::Failed(
+        Held::NotInteger(key)
+        | Held::Overflow(key)
+        | Held::OutOfBounds(key)
+        | Held::Taken(key)
+        | Held::NotANumber(key),
+    )
+    | Abort::Conflict { key, .. }
+    | Abort::Locked { key, .. }
+    | Abort::Expiring(key) = abort
+    {
+        Some(key)
+    } else {
+        None
+    }
+}
+
+/// `key` as its parts, the name of its map first: `("scores", "alice", \x01)`.
+/// The bytes do not say of what types the parts are, so from the first that is
+/// no text on they stay bytes. `None` when it does not start with a text.
+fn parts(key: &[u8]) -> Option<String> {
+    let mut rest = KeyReader::new(key);
+    let mut parts = vec![format!("{:?}", String::read(&mut rest).ok()?)];
+    while !rest.is_done() {
+        let mut ahead = rest.clone();
+        if let Ok(text) = String::read(&mut ahead) {
+            parts.push(format!("{text:?}"));
+            rest = ahead;
+        } else {
+            parts.push(rest.rest().escape_ascii().to_string());
+            break;
+        }
+    }
+    Some(format!("({})", parts.join(", ")))
 }
 
 impl From<Cause> for Code {
@@ -220,7 +272,9 @@ impl From<CatalogError> for Failure {
                 Undeclared::Occupied(_)
                 | Undeclared::Needed(_)
                 | Undeclared::Referred(..)
-                | Undeclared::Computing(_),
+                | Undeclared::Computing(_)
+                | Undeclared::Typed(..)
+                | Undeclared::Confined(_),
             ) => Code::ConstraintViolation,
             CatalogError::Unindexed(_) | CatalogError::Undeclared(_) => Code::InvalidArgument,
             CatalogError::Malformed(_) | CatalogError::Encode(_) | _ => Code::Internal,
@@ -288,8 +342,7 @@ impl From<io::Error> for Failure {
 mod tests {
     use oleaph_client::{Error as ClientError, Mismatch, Unheard};
     use oleaph_codec::DecodeError;
-    use oleaph_crypto::{KeyPurpose, NodeSecret};
-    use oleaph_data::PropertyId;
+    use oleaph_data::{Key as _, PropertyId};
     use oleaph_graph::{Refusal, Vgp};
     use oleaph_join::Error as JoinError;
     use oleaph_query::{
@@ -314,6 +367,38 @@ mod tests {
                 .filter_map(|rest| rest.split('"').next())
                 .collect();
             assert_eq!(listed, named, "each after `{before}`");
+        }
+    }
+
+    #[test]
+    fn a_key_is_told_by_its_parts() {
+        let refused = |key: Vec<u8>| {
+            Failure::from(ClientError::Refused(Abort::Failed(Held::Taken(key)))).message
+        };
+        let mut key = Vec::new();
+        ("coins".to_owned(), "al\"ice".to_owned()).encode(&mut key);
+        let text = r#"refused: ("coins", "al\"ice") holds a value already"#;
+        assert_eq!(refused(key.clone()), text);
+        1_i64.encode(&mut key);
+        let number = r#"refused: ("coins", "al\"ice", \x80\x00\x00\x00\x00\x00\x00\x01) holds a value already"#;
+        assert_eq!(refused(key), number);
+        let raw = "refused: `raw` holds a value already";
+        assert_eq!(refused(b"raw".to_vec()), raw, "of no map");
+    }
+
+    #[test]
+    fn every_abort_that_names_a_key_tells_it_by_its_parts() {
+        let mut key = Vec::new();
+        ("coins".to_owned(), "alice".to_owned()).encode(&mut key);
+        for abort in [
+            Abort::Failed(Held::NotInteger(key.clone())),
+            Abort::Failed(Held::Overflow(key.clone())),
+            Abort::Failed(Held::OutOfBounds(key.clone())),
+            Abort::Failed(Held::NotANumber(key.clone())),
+            Abort::Expiring(key.clone()),
+        ] {
+            let told = Failure::from(ClientError::Refused(abort)).message;
+            assert!(told.contains(r#"("coins", "alice")"#), "{told}");
         }
     }
 
@@ -466,23 +551,19 @@ mod tests {
     }
 
     fn mismatched(why: Mismatch) -> JoinError {
-        let (node, peer) = oleaph_join::peer(&format!(
-            "3=127.0.0.1:7001,{}",
-            NodeSecret::from_seed([1; 32]).public_key(KeyPurpose::Transport)
-        ))
-        .unwrap();
-        Unheard::Mismatched { node, peer, why }.into()
+        let addr = "127.0.0.1:7001".parse().unwrap();
+        Unheard::Mismatched { addr, why }.into()
+    }
+
+    #[test]
+    fn a_node_that_a_client_cannot_talk_to_is_named() {
+        let said = Failure::from(mismatched(Mismatch::Stranger)).message;
+        let expected = "the node at 127.0.0.1:7001 does not let this client's key in";
+        assert_eq!(said, expected);
     }
 
     //= docs/install.md#which-versions-go-together
     //# Otherwise a client fails with `incompatible-release`.
-    #[test]
-    fn a_node_that_a_client_cannot_talk_to_is_named() {
-        let said = Failure::from(mismatched(Mismatch::Stranger)).message;
-        let expected = "node 3 at 127.0.0.1:7001 does not let this client's key in";
-        assert_eq!(said, expected);
-    }
-
     #[test]
     fn what_joining_says_names_its_kind() {
         for (error, code) in [
@@ -500,6 +581,7 @@ mod tests {
                 Code::MissingCharter,
             ),
             (JoinError::Aimless("a".into()), Code::InvalidArgument),
+            (JoinError::Nowhere, Code::InvalidArgument),
         ] {
             assert_eq!(Failure::from(error).code, code, "{code:?}");
         }

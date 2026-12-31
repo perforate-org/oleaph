@@ -375,6 +375,21 @@ fn an_index_of_words_includes_what_tells_texts_apart() {
     assert_eq!(named(&asked), ["p_pkey", "p_says_by_id_idx"]);
 }
 
+#[test]
+fn an_index_of_values_includes_others_in_name_only() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE p (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, more JSONB)");
+    asked.sql_fails("CREATE INDEX ON p (a) INCLUDE (nobody)", "nobody");
+    asked.does("CREATE UNIQUE INDEX ON p (a) INCLUDE (b, more, a) WHERE b > 'c'");
+    assert_eq!(named(&asked), ["p_pkey", "p_a_b_more_a1_idx"]);
+    asked.does("ALTER TABLE p ALTER COLUMN more TYPE TEXT");
+    assert_eq!(named(&asked), ["p_pkey", "p_a_b_more_a1_idx"]);
+    asked.does("ALTER TABLE p DROP COLUMN more");
+    assert_eq!(named(&asked), ["p_pkey"], "it goes with what it includes");
+    asked.does("CREATE INDEX ON p (lower(b), upper(b), lower(b || 'x'))");
+    assert_eq!(named(&asked), ["p_pkey", "p_lower_upper_lower1_idx"]);
+}
+
 const VALUES: [&str; 5] = ["NULL", "0", "1", "2", "3"];
 
 /// What a query wants of `a`, `b` and `c`, and in what order.

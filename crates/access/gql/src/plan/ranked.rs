@@ -17,7 +17,7 @@ use super::early::mentions;
 use super::expr::reads;
 use super::expr::{Expr, Order, is_down};
 use super::{
-    Along, Best, Hop, Leading, Listed, Lookup, Paging, Repeats, Score, Slot, Step, Worded,
+    Along, Best, Hop, Leading, Listed, Lookup, Paging, Reading, Repeats, Score, Slot, Step, Worded,
 };
 use crate::catalog::Catalog;
 use crate::catalog::index::readable::Readable;
@@ -75,7 +75,7 @@ struct Ranked {
     /// The place of the hop among the steps, and that of the sort.
     hop: usize,
     sort: usize,
-    lookup: Lookup,
+    reading: Reading,
     order: Order,
     most: usize,
 }
@@ -101,10 +101,15 @@ struct Found {
     others: Option<Listed>,
 }
 
-/// The look into `index` that finds as much as `lookup`, if there is one, and
+/// What to read of `index` for as much as `lookup` finds, if there is one, and
 /// all of it in the order of the values under `key`; `None` where another index
 /// is the better help, for it leaves edges out that this does not.
-fn turned(index: Readable, lookup: Option<&Lookup>, key: PropertyId) -> Option<Lookup> {
+fn turned(index: Readable, lookup: Option<&Lookup>, key: PropertyId) -> Option<Reading> {
+    let lookup = match lookup {
+        Some(lookup) => Some(lookup.reading()?),
+        None => None,
+    };
+    let lookup = lookup.as_ref();
     let (known, by) = lookup.map_or_else(Default::default, |lookup| {
         let parts = lookup.index.by().parts();
         let known: Vec<_> = parts.zip(&lookup.alike).collect();
@@ -124,7 +129,7 @@ fn turned(index: Readable, lookup: Option<&Lookup>, key: PropertyId) -> Option<L
         value.map(|(_, value)| (*value).clone())
     });
     let alike = first.collect::<Option<Vec<_>>>()?;
-    Some(Lookup { index, alike, by })
+    Some(Reading { index, alike, by })
 }
 
 impl Ranks<'_> {
@@ -158,7 +163,7 @@ impl Ranks<'_> {
             if !step.is_by_row() || matches!(step, Step::Alike { .. }) {
                 return None;
             }
-            if let Some(lookup) = self.ordered(step, &key) {
+            if let Some(reading) = self.ordered(step, &key) {
                 // From all vertices, more would be read of the index than
                 // there are edges to leave out.
                 let is_scan = |earlier: &Step| matches!(earlier, Step::Scan(..));
@@ -166,7 +171,7 @@ impl Ranks<'_> {
                 return (!is_wide).then_some(Ranked {
                     hop: at,
                     sort,
-                    lookup,
+                    reading,
                     order: *order,
                     most,
                 });
@@ -224,9 +229,9 @@ impl Ranks<'_> {
         }
     }
 
-    /// The look into an index that has the edges `step` takes in the order of
+    /// What to read of an index that has the edges `step` takes in the order of
     /// `key`, if that is a property of theirs.
-    fn ordered(&self, step: &Step, key: &Expr) -> Option<Lookup> {
+    fn ordered(&self, step: &Step, key: &Expr) -> Option<Reading> {
         let (hop, by) = if let Step::Near(hop, lookup) = step {
             (hop, Some(lookup))
         } else if let Step::Hop(hop) = step {
@@ -257,7 +262,7 @@ impl Ranks<'_> {
             rest,
         };
         let known = self.known(&hop, &mut inner);
-        let page = Step::Page(hop, ranked.lookup, paging);
+        let page = Step::Page(hop, ranked.reading, paging);
         let more: Vec<_> = std::iter::once(page).chain(known).collect();
         steps.extend(more.iter().cloned());
         steps.push(Step::Leading(Box::new(Leading {

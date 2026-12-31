@@ -44,10 +44,11 @@ use crate::catalog::system::Lore;
 use crate::plan::change::{Drawing, Merge};
 use crate::plan::expr::{Expr, Fold, Order};
 use crate::plan::given::Given;
+use crate::plan::looking::{self, Lookup};
 use crate::plan::ranked::first_of;
 use crate::plan::{
-    Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Lookup, Repeats, Sets,
-    Slot, Step, Unmatched, Unnested,
+    Around, Aside, Beside, Branch, Fixpoint, Hop, Landing, Leading, Listed, Repeats, Sets, Slot,
+    Step, Unmatched, Unnested,
 };
 use crate::row::element::{Element, Walk};
 use crate::row::{Held, Row};
@@ -320,7 +321,7 @@ impl<'run, G: Graph> Run<'run, G> {
         match step {
             Step::Scan(slot, listed) => apart(|| self.scan(*slot, *listed, &rows)).await,
             Step::Census(listed, times) => apart(|| self.census(*times, *listed, &rows)).await,
-            Step::Seek(slot, id) => apart(|| self.seek(*slot, id, rows.into_owned())).await,
+            Step::Seek(slot, ids) => apart(|| self.seek(*slot, ids, rows.into_owned())).await,
             Step::Lookup(slot, label, lookup, untold) => {
                 let (of, by) = ((*slot, *label), (lookup, *untold));
                 apart(|| lookup::lookup(&mut self.known, of, by, &rows)).await
@@ -750,25 +751,32 @@ impl<'run, G: Graph> Run<'run, G> {
         ))
     }
 
-    /// Those of `rows` for which there is a vertex of the id `id`, with it.
+    /// A row for each vertex of one of `ids` for each of `rows`, with it.
     async fn seek(
         &mut self,
         slot: Slot,
-        id: &Expr,
+        ids: &looking::Alike,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let found = self
             .known
             .settle(|sight| {
-                rows.iter()
-                    .map(|row| sight.vertex(&sight.eval(id, row)?))
-                    .collect::<Result<Vec<_>, _>>()
+                let of = |row| {
+                    let told = lookup::values(ids, |id| sight.eval(id, row))?;
+                    let vertices = told.iter().map(|id| sight.vertex(id));
+                    // One that is told twice is one.
+                    vertices.collect::<Result<BTreeSet<_>, _>>()
+                };
+                rows.iter().map(of).collect::<Result<Vec<_>, _>>()
             })
             .await?;
-        let rows = rows.into_iter().zip(found);
-        Ok(rows
-            .filter_map(|(row, vertex)| Some(row.with([(slot, Element::Node(vertex?))])))
-            .collect())
+        let mut all = Vec::new();
+        for (row, vertices) in rows.iter().zip(found) {
+            let vertices = vertices.into_iter().flatten();
+            all.extend(vertices.map(|vertex| row.with([(slot, Element::Node(vertex))])));
+            all = within_bounds(all)?;
+        }
+        Ok(all)
     }
 
     /// Rows of `columns` alone, for `rows`.

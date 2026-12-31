@@ -6,6 +6,7 @@
 
 import { DecodeError } from "./decode-error.ts";
 import { whole } from "./integer.ts";
+import { checked, type StandardSchema } from "./schema.ts";
 
 /** How values lie as bytes. */
 export interface ValueLayout<T> {
@@ -126,3 +127,24 @@ export const json: ValueLayout<unknown> = {
     }
   },
 };
+
+/** What JSON can say and `schema` lets pass, as its text. */
+export function checkedJson<T>(schema: StandardSchema<T>): ValueLayout<T> {
+  const fromBytes = (value: Uint8Array) => checked(schema, json.fromBytes(value));
+  return {
+    toBytes(value) {
+      const said = json.toBytes(value);
+      try {
+        // As it will be read: a schema may make another value of what it is given.
+        fromBytes(said);
+      } catch (error) {
+        if (error instanceof DecodeError) {
+          throw new TypeError(`its schema refuses the value: ${error.message}`, { cause: error.cause });
+        }
+        throw error;
+      }
+      return said;
+    },
+    fromBytes,
+  };
+}
