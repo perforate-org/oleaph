@@ -43,12 +43,16 @@ wasmtime-wasi-http.workspace = true
 # which tests/js-guest/build.sh and tests/js-node/build.sh build with
 # Node.js and the JS SDK.
 js-guest = []
+# Runs tests/go.rs against the apps of tests/go-guest, which its build.sh builds
+# with Go and the Go SDK.
+go-guest = []
 
 [dev-dependencies]
 base64.workspace = true
 tempfile.workspace = true
 oleaph-shard.workspace = true
 serde_json.workspace = true
+wat.workspace = true
 criterion.workspace = true
 
 [[bench]]
