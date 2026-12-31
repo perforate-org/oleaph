@@ -87,8 +87,8 @@ fn a_client_keeps_as_many_statements_as_there_is_room_for() {
         let closed = client.told(Asks::default().close("Ss0").sync()).await;
         assert_eq!(closed, "closed, idle");
         assert!(left(&store) > full + 40_000, "one is let go");
-        let told = client.told(Asks::default().parse("t", &sql, &[]).sync());
-        assert_eq!(told.await, "parsed, idle", "which leaves room for one");
+        let more = client.told(Asks::default().parse("t", &sql, &[]).sync());
+        assert_eq!(more.await, "parsed, idle", "which leaves room for one");
         assert_eq!(client.sql("DISCARD ALL").await, "DISCARD ALL, idle");
         assert!(left(&store) > 500_000);
     });
