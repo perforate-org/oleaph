@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use super::{Clues, extent, labeled};
 use crate::plan::early::mentions;
-use crate::plan::{Along, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
+use crate::plan::{Along, Asked, Hop, Landing, Listed, Lookup, Reach, Slot, Step, Taken};
 
 /// What a pattern begins with.
 #[derive(Debug)]
@@ -120,7 +120,7 @@ fn length(steps: &[Step]) -> usize {
     let is_part = |step: &&Step| {
         matches!(
             step,
-            Step::Hop(_) | Step::Filter(_) | Step::DistinctEdges(_)
+            Step::Hop(_) | Step::Filter(_) | Step::DistinctEdges(_) | Step::DistinctNodes(..)
         )
     };
     steps.iter().take_while(is_part).count()
@@ -196,6 +196,7 @@ fn fills(step: &Step) -> Vec<Slot> {
     fills.extend(hop.edge.and_then(Landing::filled));
     if let Some(walks) = hop.reach.walks() {
         fills.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+        fills.extend(walks.asked.iter().flat_map(Asked::places));
     }
     fills
 }

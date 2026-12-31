@@ -48,7 +48,7 @@ pub(super) fn may(
         holders.filter(|holder| holder.name().is_none_or(|name| name == who))
     };
     match table.shape() {
-        Shape::Table(..) => {}
+        Shape::Table(..) | Shape::Kept(..) => {}
         Shape::Sequence(sequence) => {
             // To take its numbers is all that anyone else may do with it.
             let counted = sequence.of().and_then(|at| numbered(schema, at));

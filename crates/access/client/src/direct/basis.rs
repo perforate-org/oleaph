@@ -339,8 +339,6 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             let sites = (self.shards, self.space);
             let unknown = match placed.with(&newcomers, sites, (drawn, settling))? {
                 Ok(all) => {
-                    let added = changes.added.iter().map(|added| added.vertex);
-                    let all = all.unbroken(added)?;
                     let numbers = all.numbers().clone();
                     *self.placed.lock() = all;
                     return Ok(numbers);

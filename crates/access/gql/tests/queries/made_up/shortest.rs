@@ -24,10 +24,10 @@ enum Kept {
 impl Display for Kept {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Any => f.write_str("ANY SHORTEST"),
-            Self::All => f.write_str("ALL SHORTEST"),
-            Self::First(most) => write!(f, "SHORTEST {most}"),
-            Self::Lengths(most) => write!(f, "SHORTEST {most} GROUP"),
+            Self::Any => f.write_str("ANY SHORTEST TRAIL"),
+            Self::All => f.write_str("ALL SHORTEST TRAIL"),
+            Self::First(most) => write!(f, "SHORTEST {most} TRAIL"),
+            Self::Lengths(most) => write!(f, "SHORTEST {most} TRAIL GROUP"),
         }
     }
 }
@@ -146,17 +146,12 @@ fn asked() -> impl Strategy<Value = Asked> {
     let bound = prop::sample::select(vec![Bound::Most, Bound::None]);
     let condition = option::of(conditions(2));
     (kept, [node(), node()], leap, bound, condition).prop_map(
-        |(kept, labels, leap, bound, condition)| {
-            // Others need a most.
-            let is_plain =
-                matches!(kept, Kept::Any | Kept::All) && matches!(leap.times, Some((0 | 1, _)));
-            Asked {
-                kept,
-                labels,
-                leap,
-                bound: if is_plain { bound } else { Bound::Most },
-                condition,
-            }
+        |(kept, labels, leap, bound, condition)| Asked {
+            kept,
+            labels,
+            leap,
+            bound,
+            condition,
         },
     )
 }

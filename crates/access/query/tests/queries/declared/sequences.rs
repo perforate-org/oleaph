@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use oleaph_gql::Memory;
+use oleaph_gql::{Memory, Whose};
 use oleaph_query::{Queries, Text, Value};
 use oleaph_raft::rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
@@ -361,8 +361,12 @@ fn an_answer_says_which_numbers_it_took() {
         ] {
             let none = BTreeMap::new();
             let answer = queries.ask(HERE, Text::sql(text), &none).await;
-            memory.keep(answer.unwrap().recalled());
-            let has = (memory.current(&of_s), memory.current(&of_t), memory.last());
+            memory.keep(answer.unwrap().recalled(), Whose::Shared);
+            let has = (
+                memory.current(&of_s, Whose::Shared),
+                memory.current(&of_t, Whose::Shared),
+                memory.last(),
+            );
             assert_eq!(has, wanted, "{text}");
         }
     });

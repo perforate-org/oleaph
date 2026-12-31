@@ -8,6 +8,7 @@ import { Decimal } from "./decimal.ts";
 import { Float } from "./float.ts";
 import { Json, putDocument, readDocument } from "./json.ts";
 import { isTemporal, type TemporalValue } from "./named.ts";
+import { Cidr, Inet, readBlock } from "./network.ts";
 import { Tag } from "./tag.ts";
 import { putDate, putTemporal, readTemporal } from "./temporal.ts";
 import { Uuid } from "./uuid.ts";
@@ -29,6 +30,8 @@ export type QueryValue =
   | Decimal
   | TemporalValue
   | Uuid
+  | Inet
+  | Cidr
   | readonly QueryValue[]
   | { readonly [field: string]: QueryValue };
 
@@ -50,6 +53,8 @@ export type QueryParameter =
   | Float
   | TemporalValue
   | Uuid
+  | Inet
+  | Cidr
   | Json
   | readonly QueryParameter[]
   | { readonly [field: string]: QueryParameter };
@@ -101,7 +106,10 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
     return putDecimal(out, value);
   }
   if (value instanceof Uuid) {
-    return value.toBytes().reduce<Writer>((laid, byte) => laid.byte(byte), out.byte(Tag.uuid));
+    return putBytes(out.byte(Tag.uuid), value.toBytes());
+  }
+  if (value instanceof Inet || value instanceof Cidr) {
+    return putBytes(out.byte(value instanceof Inet ? Tag.inet : Tag.cidr), value.toBytes());
   }
   if (value instanceof Json) {
     return putDocument(out.byte(Tag.json), value.value);
@@ -111,6 +119,10 @@ function putObject(out: Writer, value: Extract<QueryParameter, object>): Writer 
   }
   return putRecord(out, value as { readonly [field: string]: QueryParameter });
 }
+
+/** Lays out `bytes` as they are, of which there are as many as their tag says. */
+const putBytes = (out: Writer, bytes: Uint8Array): Writer =>
+  bytes.reduce<Writer>((laid, byte) => laid.byte(byte), out);
 
 /** Tells a list by its type as well: `Array.isArray` knows no readonly one. */
 const isList = (value: object): value is readonly QueryParameter[] => Array.isArray(value);
@@ -218,6 +230,10 @@ export function readValue(read: Reader): QueryValue {
       return read.bytes().slice();
     case Tag.uuid:
       return Uuid.fromBytes(Uint8Array.from({ length: 16 }, () => read.byte()));
+    case Tag.inet:
+      return new Inet(...readBlock(() => read.byte()));
+    case Tag.cidr:
+      return new Cidr(...readBlock(() => read.byte()));
     case Tag.json:
       return readDocument(read);
     case Tag.list:

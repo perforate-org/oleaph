@@ -1,7 +1,7 @@
 //! What connections say of what is declared.
 
-use super::client::{Client, over};
-use super::follow;
+use super::super::client::{Client, over};
+use super::super::follow;
 
 #[test]
 fn a_comment_is_said_within_a_transaction_or_not_at_all() {

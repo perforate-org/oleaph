@@ -68,7 +68,8 @@ class QueryResult:
             result.into(Person)
 
         A field may be ``bool``, ``int``, ``float``, ``str``, ``bytes``,
-        ``Decimal``, ``UUID``, one of ``datetime`` or of ``oleaph.temporal``,
+        ``Decimal``, ``UUID``, an interface or a network of ``ipaddress``,
+        one of ``datetime`` or of ``oleaph.temporal``,
         ``NodeId``, ``Node``, ``Edge``, ``Path``, a ``list`` or ``dict`` of
         them, another dataclass for a record, or a union. One named by a word
         of Python's own ends in ``_``, as ``from_``. It fails as ``DecodeError`` when there is no

@@ -30,7 +30,6 @@ b5735d672b004aa5 crates/access/doors/postgres/src/serve/tests.rs tables_are_decl
 6c79e5008ac5b05b crates/access/doors/postgres/src/serve/tests/copying.rs edges_come_between_the_rows_that_they_name
 31a6c734b3ffe9f6 crates/access/doors/postgres/src/serve/tests/copying.rs rows_come_in_as_lines_all_or_none
 73c67c63aa633335 crates/access/doors/postgres/src/serve/tests/copying.rs rows_keep_the_numbers_that_they_come_with
-69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/enums.rs labels_go_as_texts
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
 820759033dc9d012 crates/access/doors/postgres/src/serve/tests/guarded.rs a_pass_is_taken_over_what_is_encrypted
 f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reader_changes_nothing
@@ -42,6 +41,7 @@ d919bdb427b16731 crates/access/doors/postgres/src/serve/tests/guarded.rs who_loo
 ec66cdfe32069e77 crates/access/doors/postgres/src/serve/tests/locks.rs what_began_with_a_lock_that_is_gone_is_not_done
 92f67c19d6875935 crates/access/doors/postgres/src/serve/tests/locks.rs who_waits_too_long_is_told_so
 88f0c100417f10ac crates/access/doors/postgres/src/serve/tests/numbers.rs a_transaction_that_is_undone_gives_no_number_back
+69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/tables/enums.rs labels_go_as_texts
 eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_command_fails_the_whole_transaction
 9f63db409085e55d crates/access/doors/resp/src/connection/tests.rs an_add_out_of_bounds_fails_the_whole_transaction
 41de0b50766e668d crates/access/doors/resp/src/connection/tests.rs an_add_within_bounds_spends_only_what_is_there

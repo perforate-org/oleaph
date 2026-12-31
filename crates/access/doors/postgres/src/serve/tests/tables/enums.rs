@@ -1,7 +1,7 @@
 //! Labels, as clients have them.
 
-use super::client::{Asks, Client, over};
-use super::follow;
+use super::super::client::{Asks, Client, over};
+use super::super::follow;
 
 //= docs/tables.md#enumerated-types
 //# PostgreSQL's clients are told that the values are texts.

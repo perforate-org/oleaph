@@ -275,6 +275,51 @@ fn a_dump_finds_what_is_there() {
 }
 
 #[test]
+fn a_materialized_view_is_told_of_as_postgresql_does() {
+    over(163, async |server| {
+        let mut client = Client::of(server).await;
+        fill(&mut client).await;
+        let script = [
+            (
+                "CREATE MATERIALIZED VIEW m AS SELECT k FROM t",
+                "SELECT 2, idle",
+            ),
+            (
+                "CREATE MATERIALIZED VIEW n AS SELECT k FROM m WITH NO DATA",
+                "CREATE MATERIALIZED VIEW, idle",
+            ),
+            ("SELECT * FROM n", "error 55000, idle"),
+            ("INSERT INTO m VALUES (3)", "error 42809, idle"),
+            ("DROP TABLE m", "error 42809, idle"),
+            ("DROP MATERIALIZED VIEW m", "error 2BP01, idle"),
+            ("INSERT INTO t VALUES (3, 'x')", "INSERT 0 1, idle"),
+            (
+                "REFRESH MATERIALIZED VIEW m; REFRESH MATERIALIZED VIEW CONCURRENTLY n",
+                "REFRESH MATERIALIZED VIEW, REFRESH MATERIALIZED VIEW, idle",
+            ),
+            (
+                "SELECT count(*) FROM n",
+                "gives [count:20], (3), SELECT 1, idle",
+            ),
+            (
+                "BEGIN; ALTER MATERIALIZED VIEW n RENAME TO o; DROP MATERIALIZED VIEW o; COMMIT",
+                "BEGIN, ALTER MATERIALIZED VIEW, DROP MATERIALIZED VIEW, COMMIT, idle",
+            ),
+            (
+                "SELECT matviewname, ispopulated FROM pg_matviews",
+                "gives [matviewname:19 ispopulated:16], (m t), SELECT 1, idle",
+            ),
+            ("CREATE TEMP TABLE own (a INT)", "CREATE TABLE, idle"),
+            (
+                "CREATE MATERIALIZED VIEW x AS SELECT a FROM own",
+                "error 42P01, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
+    });
+}
+
+#[test]
 fn a_table_is_made_of_the_rows_of_a_query_that_takes_something() {
     over(143, async |server| {
         let mut client = Client::of(server).await;

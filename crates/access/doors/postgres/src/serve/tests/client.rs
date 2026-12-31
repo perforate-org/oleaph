@@ -1,10 +1,12 @@
 //! A client, and what it is told in words.
 
 use std::collections::BTreeMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Direct;
+use oleaph_doors::Ends;
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
@@ -202,6 +204,12 @@ pub(super) struct Client {
     key: Vec<u8>,
 }
 
+/// Where every client is, and the server.
+const ENDS: Ends = Ends {
+    client: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7)), 4000),
+    server: SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)), 5432),
+};
+
 impl Client {
     /// One that said nothing yet, to a server that lets anyone in.
     pub(super) fn dialed(server: &'static Server) -> Self {
@@ -222,7 +230,9 @@ impl Client {
                 from: [192, 0, 2, 1].into(),
             };
             // What goes wrong here ends the connection, as the client sees.
-            if let Ok(Some((line, connection))) = Box::pin(meets.begin(far, privacy)).await {
+            if let Ok(Some((line, connection))) =
+                Box::pin(meets.begin(far, (privacy, Some(ENDS)))).await
+            {
                 Box::pin(serve_one(line, connection)).await.unwrap();
             }
         }));

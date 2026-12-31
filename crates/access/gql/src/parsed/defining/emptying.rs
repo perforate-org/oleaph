@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use leaph_sql::schema::{Numbering, Truncate};
 
-use super::{TableChange, Unmade, dependents, name};
+use super::{TableChange, Unmade, dependents, is_changed_by_hand, name};
 use crate::catalog::Catalog;
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::parsed::indexing::Dependents;
@@ -19,7 +19,9 @@ pub(super) fn made(truncate: &Truncate, catalog: &Catalog) -> Result<TableChange
         let table = name(table)?;
         let rows = catalog.rows_called(&table);
         let rows = rows.filter(|rows| catalog.table(*rows).is_some());
-        let _new = emptied.insert(rows.ok_or(Undeclared::Missing(table))?);
+        let rows = rows.ok_or(Undeclared::Missing(table))?;
+        is_changed_by_hand(rows, catalog)?;
+        let _new = emptied.insert(rows);
     }
     let goes_too = dependents(truncate.dependents()) == Dependents::Go;
     while let Some((rows, why)) = needing(&emptied, catalog) {
