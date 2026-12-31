@@ -6,8 +6,8 @@ use std::sync::Arc;
 use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue,
-    UnaryOp, ValueType,
+    AggregateFunc, BinaryOp, CmpOp, ListQuantifier, NormalForm, StringPredicateKind, TrimSpec,
+    TruthValue, UnaryOp, ValueType,
 };
 use leaph_gql::json::JsonFunction;
 use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
@@ -130,6 +130,18 @@ pub(crate) enum Function {
     ByteLength,
     /// `CARDINALITY`.
     Cardinality,
+    /// `TRIM` of a list, of so many of its last entries.
+    Shorten,
+    /// `list[index]`.
+    Entry,
+    /// `list[from..to]`.
+    Slice,
+    /// `NORMALIZE`.
+    Normalize(NormalForm),
+    /// `IS NORMALIZED`.
+    IsNormalized(NormalForm),
+    /// `PATH`: the walk that its elements make up.
+    Walk,
     /// `PATH_LENGTH`.
     PathLength,
     /// `ELEMENTS`.

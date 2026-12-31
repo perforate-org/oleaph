@@ -39,6 +39,7 @@ fn wanted(slot: Slot, steps: &[Step]) -> Vec<Closing> {
                 | Step::Filter(_)
                 | Step::Let(..)
                 | Step::DistinctEdges(_)
+                | Step::DistinctNodes(..)
                 | Step::Alike { .. }
         )
     };
@@ -85,7 +86,7 @@ mod tests {
     use lara_graph::EdgeLabel;
 
     use super::{Closing, Hop, Landing, Reach, Slot, Step, Taken, closing};
-    use crate::plan::{Along, Branch, Repeats, Walks};
+    use crate::plan::{Along, Branch, Chosen, Once, Told, Walks};
 
     const LABEL: EdgeLabel = EdgeLabel::new(1);
 
@@ -115,14 +116,17 @@ mod tests {
     }
 
     fn many() -> Reach {
-        Reach::Many(Walks {
+        Reach::Many(Box::new(Walks {
             least: 1,
             most: None,
-            edges: Repeats::Dropped,
+            once: Once::Edges,
+            chosen: Chosen::All,
+            asked: Vec::new(),
+            told: Told::Each,
             near: None,
             far: None,
             walk: None,
-        })
+        }))
     }
 
     /// What each hop of `steps` is told.

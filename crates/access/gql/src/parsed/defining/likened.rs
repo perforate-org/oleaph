@@ -55,13 +55,16 @@ impl<'a> Likened<'a> {
         self.saying(&self.table.declaring(&columns))
     }
 
-    /// The queries whose rows are the statements that say the rest of it once it is
-    /// there.
+    /// The tables that it is to be like, each as it is written and with the queries whose
+    /// rows are the statements that say the rest of it once it is there.
     #[must_use]
-    pub fn more(&self) -> Vec<Text> {
+    pub fn more(&self) -> Vec<(&'a str, Vec<Text>)> {
         let table = self.table.written();
-        let more = self.table.likes().flat_map(|like| more(table, like));
-        more.map(|query| self.saying(&query)).collect()
+        let more = self.table.likes().map(|like| {
+            let queries = more(table, like).map(|query| self.saying(&query));
+            (like.written(), queries.collect())
+        });
+        more.collect()
     }
 }
 

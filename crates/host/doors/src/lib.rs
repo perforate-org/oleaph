@@ -30,7 +30,7 @@ pub mod senders;
 
 use std::io;
 use std::mem::MaybeUninit;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::LazyLock;
@@ -210,6 +210,16 @@ pub struct Guest {
     place: Place,
 }
 
+/// The addresses of a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_structs, reason = "a connection has two ends")]
+pub struct Ends {
+    /// Where the client is.
+    pub client: SocketAddr,
+    /// Where it came to.
+    pub server: SocketAddr,
+}
+
 impl Guest {
     /// Whether it comes from this machine, so that nobody on a network reads
     /// what it says. One that something here passes on does too.
@@ -237,6 +247,16 @@ impl Guest {
     #[must_use]
     pub fn amid(&self) -> Amid {
         self.hearing.amid()
+    }
+
+    /// The addresses that it came from and to: `None` once it is gone.
+    #[must_use]
+    pub fn ends(&self) -> Option<Ends> {
+        let canonical = |at: SocketAddr| SocketAddr::new(at.ip().to_canonical(), at.port());
+        Some(Ends {
+            client: canonical(self.stream.peer_addr().ok()?),
+            server: canonical(self.stream.local_addr().ok()?),
+        })
     }
 }
 

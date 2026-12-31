@@ -1,8 +1,9 @@
 //! What the views of `pg_catalog` show of what is declared, and of the
 //! connection.
 
-use oleaph_gql::{Sheet, Value};
+use oleaph_gql::{Openness, Sheet, Value};
 
+use super::DATABASE;
 use super::system::{company, views};
 use crate::cell::Cell as _;
 use crate::said::Naming;
@@ -11,6 +12,22 @@ use crate::schema::index::Index;
 use crate::schema::relation::{Relation, Shape};
 use crate::schema::roles::{OWNER, Roles};
 use crate::session::Session;
+
+/// The row of `pg_matviews` for `relation`, if it has one.
+fn kept(relation: &Relation, schema: &Schema, roles: &Roles) -> Option<[(&'static str, Value); 6]> {
+    let Shape::Kept(_, _, view, openness) = relation.shape() else {
+        return None;
+    };
+    let (indexes, _) = company(relation, schema);
+    Some([
+        ("schemaname", relation.home().name().cell()),
+        ("matviewname", relation.name().cell()),
+        ("matviewowner", roles.owner().cell()),
+        ("hasindexes", indexes.cell()),
+        ("ispopulated", (*openness != Openness::Blank).cell()),
+        ("definition", view.definition().cell()),
+    ])
+}
 
 /// The rows of `view`, if it is one of these.
 pub(super) fn rows(
@@ -67,7 +84,7 @@ pub(super) fn rows(
                     ];
                     Some(names.into_iter().chain(sequence.told()))
                 }
-                Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Index(_) => None,
             });
             rows.collect()
         }
@@ -80,6 +97,11 @@ pub(super) fn rows(
                     ("definition", shown.definition().cell()),
                 ]
             });
+            rows.collect()
+        }
+        "pg_matviews" => {
+            let relations = schema.declared().iter();
+            let rows = relations.filter_map(|relation| kept(relation, schema, roles));
             rows.collect()
         }
         "pg_policies" => {
@@ -95,6 +117,12 @@ pub(super) fn rows(
             });
             rows.collect()
         }
+        "pg_stat_activity" => {
+            let user = roles.user();
+            let row = session.active((roles.named(user), user));
+            let row = row.map(|row| row.into_iter().chain([("datid", DATABASE.cell())]));
+            row.into_iter().collect()
+        }
         "pg_settings" => session.settings().map(set).collect(),
         _ => return None,
     })
@@ -108,7 +136,7 @@ fn indexes(schema: &Schema) -> impl Iterator<Item = (&Relation, &Index, &str)> {
             let table = schema.relation(index.table())?;
             Some((relation, index, table.name()))
         }
-        Shape::Table(..) | Shape::View(_) | Shape::Sequence(_) => None,
+        Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Sequence(_) => None,
     })
 }
 
@@ -138,7 +166,7 @@ fn tabled(table: &Relation, schema: &Schema, roles: &Roles) -> [(&'static str, V
 /// The tables among `relations`, as what counts how they are used has them.
 /// Nobody counts, so that is all.
 fn counted<'s>(relations: impl Iterator<Item = &'s Relation>) -> Sheet {
-    let tables = relations.filter(|relation| matches!(relation.shape(), Shape::Table(..)));
+    let tables = relations.filter(|relation| relation.types().is_some());
     let rows = tables.map(|table| -> [(&'static str, Value); 3] {
         let id = table.id();
         [

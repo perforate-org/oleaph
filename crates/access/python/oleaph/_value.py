@@ -10,6 +10,16 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import astuple
 from decimal import Decimal
 from enum import IntEnum
+from ipaddress import (
+    IPv4Address,
+    IPv4Interface,
+    IPv4Network,
+    IPv6Address,
+    IPv6Interface,
+    IPv6Network,
+    ip_interface,
+    ip_network,
+)
 from struct import Struct
 from typing import Any, NamedTuple, cast
 from uuid import UUID
@@ -20,6 +30,9 @@ from ._json import Json, decode_document, encode_document
 from .errors import DecodeError
 from .temporal import PythonTemporal, Temporal
 
+type _Interface = IPv4Interface | IPv6Interface
+type _Network = IPv4Network | IPv6Network
+
 type QueryValue = (
     None
     | bool
@@ -29,12 +42,15 @@ type QueryValue = (
     | bytes
     | Decimal
     | UUID
+    | _Interface
+    | _Network
     | Temporal
     | list[QueryValue]
     | dict[str, QueryValue]
 )
 """A value in the result of a query: a list, or a record as a ``dict``, holds more.
-A JSON document is what ``json.loads`` makes of it.
+A JSON document is what ``json.loads`` makes of it, and an ``INET`` an interface
+of ``ipaddress``, which has a network.
 """
 
 type QueryParameter = (
@@ -46,6 +62,9 @@ type QueryParameter = (
     | bytes
     | Decimal
     | UUID
+    | IPv4Address
+    | IPv6Address
+    | _Network
     | Json
     | Temporal
     | PythonTemporal
@@ -95,6 +114,8 @@ class _Tag(IntEnum):
     ZONED_DATETIME = 37
     UUID = 38
     JSON = 39
+    INET = 40
+    CIDR = 41
 
 
 _FLOAT = Struct("<d")
@@ -203,7 +224,14 @@ def encode_value(value: QueryParameter) -> bytes:
             return BYTE.pack(_Tag.BYTES) + sized(bytes(value))
         case Decimal():
             return _encode_decimal(value)
-        case UUID() | Json():
+        case (
+            UUID()
+            | Json()
+            | IPv4Address()
+            | IPv6Address()
+            | IPv4Network()
+            | IPv6Network()
+        ):
             return _encode_whole(value)
         case datetime.date() | datetime.time() | datetime.timedelta():
             return _encode_temporal(temporal.of(value))
@@ -216,10 +244,24 @@ def encode_value(value: QueryParameter) -> bytes:
             return _encode_temporal(value)
 
 
-def _encode_whole(value: UUID | Json) -> bytes:
+def _encode_whole(
+    value: UUID | Json | IPv4Address | IPv6Address | _Network,
+) -> bytes:
     if isinstance(value, UUID):
         return BYTE.pack(_Tag.UUID) + value.bytes
-    return BYTE.pack(_Tag.JSON) + sized(encode_document(value))
+    if isinstance(value, Json):
+        return BYTE.pack(_Tag.JSON) + sized(encode_document(value))
+    return _encode_block(value)
+
+
+def _encode_block(value: IPv4Address | IPv6Address | _Network) -> bytes:
+    if isinstance(value, IPv4Network | IPv6Network):
+        address, bits, tag = value.network_address, value.prefixlen, _Tag.CIDR
+    else:
+        address, bits, tag = value, ip_interface(value).network.prefixlen, _Tag.INET
+    if isinstance(address, IPv6Address) and address.scope_id is not None:
+        raise ValueError(f"{value} is of one machine, and a query knows no such")
+    return bytes((tag, bits, value.version)) + address.packed
 
 
 def encode_record(fields: Mapping[str, QueryParameter]) -> bytes:
@@ -319,6 +361,16 @@ def padded(value: QueryValue, scale: int) -> QueryValue:
     return Decimal((sign, digits + (0,) * more, -scale)) if more > 0 else value
 
 
+_LENGTHS = {4: 4, 6: 16}
+"""How many bytes an address of each version has."""
+
+
+def _decode_block(read: Reader) -> tuple[bytes, int]:
+    """An address, and how many of its bits name its network."""
+    bits, version = read.raw(2)
+    return bytes(read.raw(_LENGTHS[version])), bits
+
+
 def _decode_record(read: Reader) -> dict[str, QueryValue]:
     count = read.one(UNSIGNED)
     return {read.text(): decode_value(read) for _ in range(count)}
@@ -349,6 +401,8 @@ _DECODE: dict[int, Callable[[Reader], QueryValue]] = {
     _Tag.TEXT: Reader.text,
     _Tag.BYTES: Reader.bytes,
     _Tag.UUID: lambda read: UUID(bytes=read.raw(16)),
+    _Tag.INET: lambda read: ip_interface(_decode_block(read)),
+    _Tag.CIDR: lambda read: ip_network(_decode_block(read)),
     _Tag.JSON: lambda read: cast("QueryValue", decode_document(read)),
     _Tag.LIST: lambda read: read.many(decode_value),
     _Tag.RECORD: _decode_record,

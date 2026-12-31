@@ -11,7 +11,6 @@ use crate::object::Oid;
 use crate::rows::functions;
 use crate::schema::Schema;
 use crate::schema::enumerated::{Enumerated, Labels};
-use crate::schema::relation::Shape;
 
 /// What kind of object is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,11 +127,8 @@ impl Asked {
                 if let Some(id) = labels(place, (name, text), schema) {
                     return Some(id);
                 }
-                let table = schema.named(place, name)?;
-                match *table.shape() {
-                    Shape::Table(row, _) => Some(row),
-                    Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
-                }
+                let (row, _) = schema.named(place, name)?.types()?;
+                Some(row)
             }),
             Self::Function => {
                 let found = functions().find(|(known, _)| *known == name);
@@ -177,12 +173,10 @@ pub(super) fn typed(id: Oid, modifier: Option<i32>, schema: &Schema) -> Option<S
         schema
             .declared()
             .iter()
-            .find_map(|table| match *table.shape() {
-                Shape::Table(row, _) if row == id => Some(super::spoken(table, schema)),
-                Shape::Table(_, rows) if rows == id => {
-                    Some(format!("{}[]", super::spoken(table, schema)))
-                }
-                Shape::Table(..) | Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
+            .find_map(|table| match table.types()? {
+                (row, _) if row == id => Some(super::spoken(table, schema)),
+                (_, rows) if rows == id => Some(format!("{}[]", super::spoken(table, schema))),
+                _ => None,
             })
     })
 }

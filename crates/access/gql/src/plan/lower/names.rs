@@ -313,6 +313,11 @@ impl Scope {
         }
     }
 
+    /// Leaves the places be that `within`, a scope within this one, gave out.
+    pub(super) const fn pass(&mut self, within: &Self) {
+        self.next = within.next;
+    }
+
     /// Sees the variables that `within`, a scope within this one, came to.
     pub(super) fn adopt(&mut self, within: Self) {
         self.names = within.names;

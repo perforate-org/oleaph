@@ -2,13 +2,11 @@
 
 mod broken;
 mod client;
-mod comments;
 mod copying;
 mod crowded;
 mod cursors;
 mod documented;
 mod doing;
-mod enums;
 mod explained;
 mod guarded;
 mod locks;
@@ -16,8 +14,22 @@ mod notices;
 mod numbers;
 mod prepared;
 mod schemas;
+mod tables;
+
+use std::time::Duration;
+
+use oleaph_raft::rt::AsyncRuntime as _;
+use openraft_rt_sim::SimRuntime;
 
 use self::client::{Asks, Client, over};
+
+#[test]
+fn the_number_of_a_connection_is_never_below_zero() {
+    for random in [0, 1, 0x7fff_ffff, 0x8000_0000, u32::MAX] {
+        assert!(i32::try_from(super::process(random)).is_ok(), "{random}");
+    }
+    assert_ne!(super::process(2), super::process(u32::MAX));
+}
 
 /// Has `client` make a table `t (k, v)` that holds one and two.
 async fn fill(client: &mut Client) {
@@ -1051,6 +1063,60 @@ fn what_takes_too_long_is_stopped_by_another_connection() {
         late.cancel(client.key()).await;
         let told = client.sql("SELECT count(*) AS c FROM t").await;
         assert_eq!(told, "gives [c:20], (2), SELECT 1, idle");
+    });
+}
+
+#[test]
+fn a_connection_sees_itself_among_what_is_going_on() {
+    over(97, async |server| {
+        let mut client = Client::of(server).await;
+        let key = client.key().first_chunk().copied().unwrap();
+        let number = i32::from_be_bytes(key);
+        assert!(number >= 0, "{number}");
+        let own = format!("gives [pid:23], ({number}), SELECT 1, idle");
+        assert_eq!(client.sql("SELECT pg_backend_pid() AS pid").await, own);
+        assert_eq!(client.sql("SELECT pid FROM pg_stat_activity").await, own);
+        let being = [
+            (
+                "SELECT inet_client_addr() AS c, inet_client_port() AS cp, \
+                 inet_server_addr() AS s, inet_server_port() AS sp",
+                "gives [c:869 cp:23 s:869 sp:23], (192.0.2.7 4000 192.0.2.1 5432), SELECT 1, idle",
+            ),
+            (
+                "SET application_name = 'shop'",
+                "application_name = shop, SET, idle",
+            ),
+            (
+                "SELECT datname, usename, application_name AS app, client_addr AS at, \
+                 client_port AS port, state, backend_type AS kind, query LIKE 'SELECT datn%' AS q \
+                 FROM pg_stat_activity",
+                "gives [datname:19 usename:19 app:25 at:869 port:23 state:25 kind:25 q:16], \
+                 (default me shop 192.0.2.7 4000 active client backend t), SELECT 1, idle",
+            ),
+            ("BEGIN", "BEGIN, within"),
+        ];
+        let _other = Client::of(server).await;
+        SimRuntime::sleep(Duration::from_secs(1)).await;
+        follow(&mut client, &being).await;
+        SimRuntime::sleep(Duration::from_secs(1)).await;
+        let script = [
+            (
+                "SELECT backend_start < xact_start AS a, xact_start < query_start AS b, \
+                 state_change = query_start AS c FROM pg_stat_activity",
+                "gives [a:16 b:16 c:16], (t t t), SELECT 1, within",
+            ),
+            ("COMMIT", "COMMIT, idle"),
+            (
+                "SELECT xact_start = query_start AS a FROM pg_stat_activity",
+                "gives [a:16], (t), SELECT 1, idle",
+            ),
+            // Nobody hears of others.
+            (
+                "SELECT count(*) AS c FROM pg_stat_activity WHERE pid <> pg_backend_pid()",
+                "gives [c:20], (0), SELECT 1, idle",
+            ),
+        ];
+        follow(&mut client, &script).await;
     });
 }
 

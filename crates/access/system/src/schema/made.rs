@@ -2,6 +2,8 @@
 
 mod shown;
 
+use std::collections::BTreeMap;
+
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Action, Actions, By, Carriers, Catalog, Checked, Column as Declared, Condition, Direction, End,
@@ -82,6 +84,22 @@ pub(super) fn made(ground: Ground<'_>) -> (Vec<Relation>, Vec<Constraint>) {
         };
         constraints.extend(table.constraints());
         relations.extend(made);
+    }
+    let filled = catalog.standing().filter_map(|(rows, table)| {
+        let id = Source {
+            ground,
+            rows,
+            table,
+        }
+        .id()?;
+        let view = shown::filling((rows, table), ground, &relations)?;
+        Some((id, (view, table.openness())))
+    });
+    let mut filled: BTreeMap<_, _> = filled.collect();
+    for relation in &mut relations {
+        if let Some((view, openness)) = filled.remove(&relation.id()) {
+            relation.keep(view, openness);
+        }
     }
     let separate = catalog.separate();
     relations.extend(separate.filter_map(|(name, of)| counting(ground, name, of)));

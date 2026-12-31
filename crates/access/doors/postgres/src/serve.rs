@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use oleaph_client::Shards;
 use oleaph_doors::senders::{Act, Senders};
-use oleaph_doors::{Amid, Door, Load, Network};
+use oleaph_doors::{Amid, Door, Ends, Load, Network};
 use oleaph_query::Known;
 use oleaph_shard::SpaceId;
 use tokio::net::TcpListener;
@@ -66,6 +66,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
             } else {
                 Privacy::Open
             };
+            let ends = stream.ends();
             let meets = Meets {
                 network: stream.network(),
                 load: Load::from(stream.network()),
@@ -76,7 +77,7 @@ pub async fn serve<D: Databases>(listener: TcpListener, databases: Arc<D>, guard
                 from: stream.origin(),
             };
             // A client that goes away is no fault of the server's.
-            let begun = tokio::time::timeout(PATIENCE, meets.begin(stream, privacy)).await;
+            let begun = tokio::time::timeout(PATIENCE, meets.begin(stream, (privacy, ends))).await;
             if let Ok(Ok(Some((line, connection)))) = begun {
                 let _gone = serve_one(line, connection).await;
             }
@@ -101,17 +102,18 @@ struct Meets<'a, D> {
 }
 
 impl<'a, D: Databases> Meets<'a, D> {
-    /// The connection of the client on `stream`, of such `privacy`, once it
+    /// The connection of the client on `stream`, of such `privacy` and with
+    /// these `ends`, once it
     /// has begun; `None` when it is over by then.
     async fn begin(
         &self,
         stream: impl Duplex + 'static,
-        mut privacy: Privacy,
+        (mut privacy, ends): (Privacy, Option<Ends>),
     ) -> io::Result<Option<(Line, Connection<'a, D::Shards>)>> {
         let mut line = Line::new(stream, (self.load.another(), self.amid.clone()));
         let mut replies = Replies::default();
         let mut tls = self.guard.tls();
-        let (minor, startup) = loop {
+        let (minor, mut startup) = loop {
             if let Some(certified) = tls
                 && line.is_encrypting().await?
             {
@@ -138,6 +140,7 @@ impl<'a, D: Databases> Meets<'a, D> {
                 }
             }
         };
+        startup.ends = ends;
         if minor > 0 || !startup.unknown.is_empty() {
             replies.negotiate(0, &startup.unknown);
             line.send(&mut replies).await?;
@@ -164,7 +167,7 @@ impl<'a, D: Databases> Meets<'a, D> {
         let known = Arc::clone(self.databases.known());
         let asked = (shards, known, Arc::clone(self.databases.channels()));
         let entry = self.running.enter(Key {
-            process: getrandom::u32().map_err(io::Error::other)?,
+            process: process(getrandom::u32().map_err(io::Error::other)?),
             secret: getrandom::u32().map_err(io::Error::other)?,
         });
         let mut connection =
@@ -251,6 +254,12 @@ async fn answer<S: Shards>(line: Line, connection: &mut Connection<'_, S>) -> io
             (After::Close, _) => return Ok(replies),
         }
     }
+}
+
+/// The number of a connection, of `random`. Clients take it for one with a sign, and
+/// `PostgreSQL` has none below zero.
+const fn process(random: u32) -> u32 {
+    random >> 1
 }
 
 #[cfg(test)]

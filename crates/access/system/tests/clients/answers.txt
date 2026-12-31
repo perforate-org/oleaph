@@ -289,10 +289,14 @@ oidvector | b | 30 | 1013 | - | - | -
 _oidvector | b | 1013 | 0 | - | - | -
 json | b | 114 | 199 | - | - | -
 _json | b | 199 | 0 | - | - | -
+cidr | b | 650 | 651 | - | - | -
+_cidr | b | 651 | 0 | - | - | -
 float4 | b | 700 | 1021 | - | - | -
 _float4 | b | 1021 | 0 | - | - | -
 float8 | b | 701 | 1022 | - | - | -
 _float8 | b | 1022 | 0 | - | - | -
+inet | b | 869 | 1041 | - | - | -
+_inet | b | 1041 | 0 | - | - | -
 bpchar | b | 1042 | 1014 | - | - | -
 _bpchar | b | 1014 | 0 | - | - | -
 varchar | b | 1043 | 1015 | - | - | -
@@ -471,8 +475,11 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 30 | oidvector | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 26 | 1013 | oidvectorin | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
 114 | json | 11 | 10 | -1 | false | b | U | false | true | , | 0 | - | 0 | 199 | json_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 199 | _json | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 114 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+650 | cidr | 11 | 10 | -1 | false | b | I | false | true | , | 0 | - | 0 | 651 | cidr_in | - | - | - | - | - | - | i | m | false | 0 | -1 | 0 | 0 | - | - | -
+651 | _cidr | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 650 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 700 | float4 | 11 | 10 | 4 | true | b | N | false | true | , | 0 | - | 0 | 1021 | float4in | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
 701 | float8 | 11 | 10 | 8 | true | b | N | true | true | , | 0 | - | 0 | 1022 | float8in | - | - | - | - | - | - | d | p | false | 0 | -1 | 0 | 0 | - | - | -
+869 | inet | 11 | 10 | -1 | false | b | I | true | true | , | 0 | - | 0 | 1041 | inet_in | - | - | - | - | - | - | i | m | false | 0 | -1 | 0 | 0 | - | - | -
 1000 | _bool | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 16 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 1001 | _bytea | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 17 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 1002 | _char | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 18 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
@@ -489,6 +496,7 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 1021 | _float4 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 700 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 1022 | _float8 | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 701 | 0 | array_in | - | - | - | - | - | - | d | x | false | 0 | -1 | 0 | 0 | - | - | -
 1028 | _oid | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 26 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
+1041 | _inet | 11 | 10 | -1 | false | b | A | false | true | , | 0 | - | 869 | 0 | array_in | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 0 | - | - | -
 1042 | bpchar | 11 | 10 | -1 | false | b | S | false | true | , | 0 | - | 0 | 1014 | bpcharin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
 1043 | varchar | 11 | 10 | -1 | false | b | S | false | true | , | 0 | - | 0 | 1015 | varcharin | - | - | - | - | - | - | i | x | false | 0 | -1 | 0 | 100 | - | - | -
 1082 | date | 11 | 10 | 4 | true | b | D | false | true | , | 0 | - | 0 | 1182 | date_in | - | - | - | - | - | - | i | p | false | 0 | -1 | 0 | 0 | - | - | -
@@ -535,6 +543,7 @@ id | false | CREATE UNIQUE INDEX person_pkey ON public.person USING btree (id)
 10004 | 403 | bpchar_ops | 11 | 10 | 426 | 1042 | true | 0
 10006 | 403 | bytea_ops | 11 | 10 | 428 | 17 | true | 0
 10012 | 403 | float4_ops | 11 | 10 | 1970 | 700 | true | 0
+10015 | 403 | inet_ops | 11 | 10 | 1974 | 869 | true | 0
 10022 | 403 | interval_ops | 11 | 10 | 1982 | 1186 | true | 0
 10028 | 403 | name_ops | 11 | 10 | 1994 | 19 | true | 0
 10038 | 403 | time_ops | 11 | 10 | 1996 | 1083 | true | 0
@@ -569,6 +578,7 @@ default_table_access_method | heap | - | - | - | - | user | string | default | -
 321 | json_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | json_in | - | - | - | -
 460 | int8in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | int8in | - | - | - | -
 750 | array_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | array_in | - | - | - | -
+910 | inet_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | inet_in | - | - | - | -
 1044 | bpcharin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | bpcharin | - | - | - | -
 1046 | varcharin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | varcharin | - | - | - | -
 1084 | date_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | date_in | - | - | - | -
@@ -578,6 +588,7 @@ default_table_access_method | heap | - | - | - | - | user | string | default | -
 1242 | boolin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | boolin | - | - | - | -
 1244 | byteain | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | byteain | - | - | - | -
 1245 | charin | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | charin | - | - | - | -
+1267 | cidr_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | cidr_in | - | - | - | -
 1312 | timestamp_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | timestamp_in | - | - | - | -
 1350 | timetz_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | timetz_in | - | - | - | -
 1701 | numeric_in | 11 | 10 | - | - | - | - | - | f | false | false | true | false | i | s | - | - | - | - | - | - | - | - | - | numeric_in | - | - | - | -
@@ -827,10 +838,14 @@ ann
 1247 | 1013 | _oidvector | 11 | - | {=U/ann,ann=U/ann} | 10 | 30 | 0 |   | b | true | true
 1247 | 114 | json | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 199 | _json | 11 | - | {=U/ann,ann=U/ann} | 10 | 114 | 0 |   | b | true | true
+1247 | 650 | cidr | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 651 | _cidr | 11 | - | {=U/ann,ann=U/ann} | 10 | 650 | 0 |   | b | true | true
 1247 | 700 | float4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 1021 | _float4 | 11 | - | {=U/ann,ann=U/ann} | 10 | 700 | 0 |   | b | true | true
 1247 | 701 | float8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 1022 | _float8 | 11 | - | {=U/ann,ann=U/ann} | 10 | 701 | 0 |   | b | true | true
+1247 | 869 | inet | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
+1247 | 1041 | _inet | 11 | - | {=U/ann,ann=U/ann} | 10 | 869 | 0 |   | b | true | true
 1247 | 1042 | bpchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
 1247 | 1014 | _bpchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 1042 | 0 |   | b | true | true
 1247 | 1043 | varchar | 11 | - | {=U/ann,ann=U/ann} | 10 | 0 | 0 |   | b | true | false
@@ -889,6 +904,7 @@ ann
 2616 | 10041 | 403 | timetz_ops | 11 | 10
 2616 | 3125 | 403 | numeric_ops | 11 | 10
 2616 | 10065 | 403 | uuid_ops | 11 | 10
+2616 | 10015 | 403 | inet_ops | 11 | 10
 2616 | 10000 | 403 | array_ops | 11 | 10
 2616 | 3126 | 403 | text_ops | 11 | 10
 2616 | 10088 | 403 | jsonb_ops | 11 | 10

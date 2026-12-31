@@ -8,7 +8,8 @@ the vertex must get exactly that number, and nobody else may.
 
 The app takes the next free number. The shard accepts the part only if that number is still the next
 one, and then reserves it. On commit the reserved number becomes the vertex. On abort it is given up
-and never used again.
+and never used again. A vertex that the app removes again before it commits is added and removed with
+the commit, if another comes after it in its partition: that has the number it was told, too.
 
 The code is `Apart::grow` and `Partitions` in `crates/disk/graph`, and `Sketch::takes` in
 `crates/shard`. The model is [`numbers.qnt`](numbers.qnt).

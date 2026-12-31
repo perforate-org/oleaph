@@ -422,7 +422,10 @@ impl Portal {
             Done::Data(verb @ (Verb::Select | Verb::Update | Verb::Delete | Verb::Merge)) => {
                 format!("{verb} {count}")
             }
-            Done::Data(Verb::CreateTableAs(Filling::Queried)) => format!("SELECT {count}"),
+            Done::Data(
+                Verb::CreateTableAs(Filling::Queried)
+                | Verb::CreateMaterializedView(Filling::Queried),
+            ) => format!("SELECT {count}"),
             Done::Data(verb) => verb.to_string(),
         });
         if self.life == Life::Bound {

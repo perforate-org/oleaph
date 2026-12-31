@@ -10,12 +10,13 @@ use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, 
 use oleaph_client::Shards;
 use oleaph_doors::Load;
 use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, labels};
-use oleaph_query::{Path, Queries, Text, Transaction, Unanswered, Value};
+use oleaph_query::{Path, Queries, Text, Transaction, Value};
 use oleaph_shard::SpaceId;
 use oleaph_system::Labelled;
 
 use super::copying::Copying;
 use super::explain::{self, Explaining};
+use super::temporary::{Looked, Named, Shown, Side, Temporary};
 use super::weight::keep;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, meant, precision};
@@ -152,6 +153,8 @@ impl Data {
 #[derive(Debug)]
 pub(super) struct Tables<'b, 'a, S> {
     of: Over<'b, 'a, S>,
+    /// Those of the connection.
+    temporary: &'b Temporary,
     path: Path,
 }
 
@@ -165,9 +168,13 @@ pub(super) enum Over<'b, 'a, S> {
 }
 
 impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
-    /// Those of `of`, looked for in `path`.
-    pub(super) const fn new(of: Over<'b, 'a, S>, path: Path) -> Self {
-        Self { of, path }
+    /// The `temporary` ones and those of `of`, looked for in `path`.
+    pub(super) const fn new((of, temporary): (Over<'b, 'a, S>, &'b Temporary), path: Path) -> Self {
+        Self {
+            of,
+            temporary,
+            path,
+        }
     }
 
     /// `text`, whose rows are counted, where its names are looked for so.
@@ -175,12 +182,75 @@ impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
         Text::counted(text).within(self.path.clone())
     }
 
-    /// What `parsed` takes and gives over them.
-    async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        match &self.of {
-            Over::Of(client, space) => client.shape(*space, parsed).await,
-            Over::Within(transaction) => transaction.shape(parsed).await,
+    /// What `parsed` takes and gives over those that are of `side`.
+    async fn shape(&self, parsed: &Parsed, side: Side) -> Result<Shape, Refusal> {
+        Ok(match &self.of {
+            _ if side == Side::Own => self.temporary.shape(parsed).await?,
+            Over::Of(client, space) => client.shape(*space, parsed).await?,
+            Over::Within(transaction) => transaction.shape(parsed).await?,
+        })
+    }
+
+    /// What `text`, which reads as `parsed`, takes and gives over them.
+    async fn shape_of(&self, text: &Text, parsed: &Parsed) -> Result<Shape, Refusal> {
+        let Some(looked) = self.temporary.look(text) else {
+            return self.shape(parsed, Side::Shared).await;
+        };
+        let (text, _) = self.shown(text, &looked).await?;
+        self.shape(&Parsed::of(&text)?, looked.side()).await
+    }
+
+    /// What the query `text` takes and gives.
+    pub(super) async fn told(&self, text: &Text) -> Result<Shape, Refusal> {
+        self.shape_of(text, &Parsed::of(text)?).await
+    }
+
+    /// The columns of what the query `text` gives.
+    pub(super) async fn gives(&self, text: &Text) -> Result<Vec<leaph_sql::Column>, Refusal> {
+        Ok(self.told(text).await?.columns)
+    }
+
+    /// A value of each enumerated type that a statement names, of which this was `looked` up,
+    /// if it names any.
+    pub(super) async fn types(&self, looked: &Looked) -> Result<Option<Shown>, Refusal> {
+        let types = looked
+            .types()
+            .map(|named| format!("NULL::{}", named.spelt()));
+        let types = types.collect::<Vec<_>>();
+        if types.is_empty() {
+            return Ok(None);
         }
+        let query = self.read(format!("SELECT {}", types.join(", ")));
+        let shape = self.shape(&Parsed::of(&query)?, Side::Shared).await?;
+        Ok(Some(Shown::new(0, &shape.columns)))
+    }
+
+    /// `text`, of which this was `looked` up, as it is asked where it is done, and the
+    /// tables that it is shown there.
+    pub(super) async fn shown<'l>(
+        &self,
+        text: &Text,
+        looked: &'l Looked,
+    ) -> Result<(Text, Vec<(&'l Named, Shown)>), Refusal> {
+        let (mut text, elsewhere) = match looked.side() {
+            Side::Shared | Side::Both => (text.clone(), Side::Own),
+            Side::Own => (Temporary::before(text.clone()), Side::Shared),
+        };
+        looked.is_of_one_side()?;
+        if elsewhere == Side::Shared
+            && let Some(types) = self.types(looked).await?
+        {
+            text = types.known(text);
+        }
+        let mut all = Vec::new();
+        for (place, named) in looked.shown().enumerate() {
+            let rows = self.read(format!("SELECT * FROM {}", named.spelt()));
+            let shape = self.shape(&Parsed::of(&rows)?, elsewhere).await?;
+            let shown = Shown::new(place, &shape.columns);
+            text = shown.beside(text, named);
+            all.push((named, shown));
+        }
+        Ok((text, all))
     }
 }
 
@@ -316,7 +386,7 @@ impl Prepared {
             Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
         };
-        let shape = tables.shape(&parsed).await?;
+        let shape = tables.shape_of(&text, &parsed).await?;
         // They have numbers, and one that is left out is of no known type.
         let numbers = shape.parameters.keys();
         let numbers = numbers.map(|name| name.parse::<u16>().ok().filter(|number| *number > 0));

@@ -1,6 +1,9 @@
 //! Values in binary, each type as its `send` and `recv` of `PostgreSQL` have
 //! it. All integers are big-endian.
 
+use std::net::IpAddr;
+
+use leaph_gql::value::network::Network;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Value, store};
 
@@ -16,6 +19,9 @@ const EPOCH_MICROS: i64 = 10_957 * DAY_MICROS;
 
 /// The version of how a `jsonb` lies, a byte before its text.
 const JSONB: u8 = 1;
+
+/// What an address of IPv4 begins with, and one of IPv6.
+const FAMILIES: [u8; 2] = [2, 3];
 
 const DAY_MICROS: i64 = 86_400 * SECOND_MICROS;
 const SECOND_MICROS: i64 = 1_000_000;
@@ -90,6 +96,8 @@ fn one(scalar: Scalar, value: &Value, out: &mut Vec<u8>) -> Option<()> {
         Value::Float64(number) => put(&number.to_be_bytes()),
         Value::Decimal(number) => numeric::write(&number.to_string(), out)?,
         Value::Uuid(uuid) => put(&uuid.into_bytes()),
+        Value::Inet(address) => put(&addressed(address, 0)),
+        Value::Cidr(network) => put(&addressed(network, 1)),
         Value::Text(text) => put(text.as_bytes()),
         Value::Date(days) => put(&days.checked_sub(EPOCH)?.to_be_bytes()),
         Value::LocalTime(nanos) => put(&micros(nanos)?.to_be_bytes()),
@@ -189,6 +197,11 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
         // They lie as arrays do.
         Scalar::Int2Vector | Scalar::ObjectVector => listed(bytes)?,
         Scalar::Uuid => Value::Uuid(Uuid::from_bytes(bytes.try_into().ok()?)),
+        Scalar::Inet => Value::Inet(address(bytes)?),
+        Scalar::Cidr => {
+            let network = address(bytes)?;
+            (network.network() == network).then_some(Value::Cidr(network))?
+        }
         Scalar::Json => from_json(&text()?)?,
         Scalar::Jsonb => match bytes.split_first()? {
             (&JSONB, spelt) => from_json(str::from_utf8(spelt).ok()?)?,
@@ -225,6 +238,30 @@ fn value(scalar: Scalar, bytes: &[u8]) -> Option<Value> {
             Value::Duration(months, micros.checked_mul(1000)?)
         }
     })
+}
+
+/// `address`, and whether it `is_block`, as a client reads it: `family u8 | bits
+/// u8 | is block u8 | length u8 | address`.
+fn addressed(address: Network, is_block: u8) -> Vec<u8> {
+    let [four, six] = FAMILIES;
+    let head = |family, length| [family, address.bits(), is_block, length];
+    match address.address() {
+        IpAddr::V4(of) => [&head(four, 4)[..], &of.octets()].concat(),
+        IpAddr::V6(of) => [&head(six, 16)[..], &of.octets()].concat(),
+    }
+}
+
+/// The address that `bytes` are, as [`addressed`] has it. Whether a client says
+/// that it is a network is not looked at, as `PostgreSQL` does not.
+fn address(bytes: &[u8]) -> Option<Network> {
+    let [four, six] = FAMILIES;
+    let ([family, bits, _, length], address) = bytes.split_first_chunk()?;
+    let address = match (*family, *length) {
+        (family, 4) if family == four => IpAddr::from(<[u8; 4]>::try_from(address).ok()?),
+        (family, 16) if family == six => IpAddr::from(<[u8; 16]>::try_from(address).ok()?),
+        _ => return None,
+    };
+    Network::new(address, *bits)
 }
 
 /// The integer at the start of `bytes`, and what follows it.
