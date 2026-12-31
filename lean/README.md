@@ -231,7 +231,7 @@ It does four things:
 ## Changing a rule
 
 Change `Protocol.lean` with `dag.qnt` and the code, and `Epochs.lean` with `tenure.qnt`. If the
-proofs still pass, add a variant to `Dag.variants` that breaks the new rule. A change to when members wait
-or who leads changes `Live.lean` and `pace.qnt`, and one to how they consent to a change of the committee
-`Consent.lean` and `consent.qnt`. If they fail, the change
-may be unsafe: look for a run in which two members disagree before you repair the proof.
+proofs still pass, add a variant to `Dag.variants` that breaks the new rule. A change to when
+members wait or who leads changes `Live.lean` and `pace.qnt`, and one to how they consent to a
+change of the committee `Consent.lean` and `consent.qnt`. If they fail, the change may be unsafe:
+look for a run in which two members disagree before you repair the proof.
