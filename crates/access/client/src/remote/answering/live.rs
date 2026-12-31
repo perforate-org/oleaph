@@ -4,12 +4,13 @@
 //! ```text
 //! asked   = u128(holder) (1 u64(number) read | 2 heed)
 //! read    = 1 as-of | 2 u64(moment) bytes(command)
-//! heed    = u64(reign) u64(heard) u64(past) u64(within, ms)
+//! heed    = u64(reign) u64(heard) (1 u64(past) | 2 u64(past)) u64(within, ms)
 //!           count u32 u64(number)*
 //! told    = u64(reign) (1 kept findings | 2 heard)
 //! kept    = (1 watching | 2 changed | 3 full) (0 | 1 u64(until))
 //! findings = 1 count u32 sight* | 2 outcome
-//! heard   = u64(heard) u64(quiet) count u32 (u64(number) u64(moment))*
+//! heard   = u64(heard) u64(quiet) (1 u64(version) | 2 u64(moment))
+//!           count u32 (u64(number) u64(moment))*
 //! ```
 //!
 //! The leader watches what a read looked at, and tells of the first change of
@@ -23,7 +24,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::Replicated;
 #[cfg(feature = "bft")]
 use oleaph_storage::Prefix;
-use oleaph_storage::{Access, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled};
+use oleaph_storage::{Access, Command, Deadline, KvStateOn, Outcome, Searched, Unsettled, Version};
 use oleaph_watches::{
     Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
 };
@@ -37,6 +38,12 @@ const HEED: u8 = 2;
 
 const LOOKS: u8 = 1;
 const APP: u8 = 2;
+
+const PAST: u8 = 1;
+const APPLIED: u8 = 2;
+
+const THROUGH: u8 = 1;
+const OPEN: u8 = 2;
 
 const WATCHING: u8 = 1;
 const CHANGED: u8 = 2;
@@ -139,14 +146,55 @@ impl Read {
     }
 }
 
+/// Up to where a [`Heed`] asks for every change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Until {
+    /// Up to this moment: nothing commits at it any more once that is told.
+    Moment(Deadline),
+    /// All that applied where it is asked, as it is asked: on a leader, all
+    /// that was answered by then, but for what a transaction does of whose end
+    /// it did not hear. Those that began by this moment, or by the time there
+    /// if that is not given, are told of ([`Applied::Open`]).
+    Applied(Option<Deadline>),
+}
+
+impl Until {
+    fn encode(self, out: &mut Vec<u8>) {
+        match self {
+            Self::Moment(past) => {
+                out.push(PAST);
+                put_moment(out, past);
+            }
+            Self::Applied(past) => {
+                out.push(APPLIED);
+                put_moment(out, past.unwrap_or(Deadline::ZERO));
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            PAST => Ok(Self::Moment(Deadline::from_nanos(reader.read()?))),
+            APPLIED => {
+                let past = Deadline::from_nanos(reader.read()?);
+                Ok(Self::Applied(
+                    Some(past).filter(|past| *past != Deadline::ZERO),
+                ))
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
 /// A question for what changed of what is watched.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Heed {
     /// Whose words it heard last, and how many of them.
     pub heard: (Reign, Heard),
-    /// The moment up to which, at least, it wants to know of every change.
-    pub past: Deadline,
+    /// Of which changes, at least, it wants to know.
+    pub until: Until,
     /// How long it waits for a change, if there is none yet.
     pub within: Duration,
     /// What the leader need not watch any longer, at most [`MOST_LEFT`].
@@ -157,9 +205,20 @@ impl Heed {
     /// Of every change up to `past` that is not `heard`: at once.
     #[must_use]
     pub const fn new(heard: (Reign, Heard), past: Deadline) -> Self {
+        Self::of(heard, Until::Moment(past))
+    }
+
+    /// Of every change that applied and is not `heard`: at once. Whether
+    /// transactions that began by `past` ended is told too.
+    #[must_use]
+    pub const fn applied(heard: (Reign, Heard), past: Option<Deadline>) -> Self {
+        Self::of(heard, Until::Applied(past))
+    }
+
+    const fn of(heard: (Reign, Heard), until: Until) -> Self {
         Self {
             heard,
-            past,
+            until,
             within: Duration::ZERO,
             left: Vec::new(),
         }
@@ -181,7 +240,7 @@ impl Heed {
         let (reign, heard) = self.heard;
         put_u64(out, reign.get());
         put_u64(out, heard.get());
-        put_moment(out, self.past);
+        self.until.encode(out);
         put_u64(out, millis(self.within));
         put_count(out, self.left.len())?;
         self.left
@@ -192,7 +251,7 @@ impl Heed {
 
     fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let heard = (Reign::new(reader.read()?), Heard::new(reader.read()?));
-        let past = Deadline::from_nanos(reader.read()?);
+        let until = Until::decode(reader)?;
         let within = Duration::from_millis(reader.read()?);
         let count = reader.read::<u32>()?;
         if usize::try_from(count).map_or(true, |count| count > MOST_LEFT) {
@@ -200,7 +259,7 @@ impl Heed {
         }
         let left = (0..count).map(|_| Ok(Number::new(reader.read()?)));
         let left = left.collect::<Result<_, DecodeError>>()?;
-        Ok(Self::new(heard, past).waiting(within).leaving(left))
+        Ok(Self::of(heard, until).waiting(within).leaving(left))
     }
 }
 
@@ -443,6 +502,20 @@ pub struct Changes {
     pub heard: Heard,
     /// The moment up to which these are all.
     pub quiet: Deadline,
+    /// What applied where they are told: the changes of all that are among
+    /// them.
+    pub applied: Applied,
+}
+
+/// What applied on a replica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Applied {
+    /// All up to this version.
+    Through(Version),
+    /// A transaction that began by this moment may have committed, and the
+    /// shard has not heard so far.
+    Open(Deadline),
 }
 
 impl Changes {
@@ -453,7 +526,14 @@ impl Changes {
             words,
             heard,
             quiet,
+            applied: Applied::Through(Version::ZERO),
         }
+    }
+
+    /// The same, told once so much `applied`.
+    #[must_use]
+    pub fn once(self, applied: Applied) -> Self {
+        Self { applied, ..self }
     }
 }
 
@@ -464,7 +544,7 @@ impl Told {
         Self { reign, what }
     }
 
-    /// `words`, which are all up to `quiet`.
+    /// `words`, which are all up to `quiet`, told once so much `applied`.
     fn changes(
         Words {
             reign,
@@ -472,13 +552,9 @@ impl Told {
             heard,
             ..
         }: Words,
-        quiet: Deadline,
+        (quiet, applied): (Deadline, Applied),
     ) -> Self {
-        let changes = Changes {
-            words,
-            heard,
-            quiet,
-        };
+        let changes = Changes::new(words, heard, quiet).once(applied);
         Self::new(reign, What::Changes(changes))
     }
 
@@ -552,6 +628,16 @@ impl Told {
                 out.push(HEED);
                 put_u64(out, changes.heard.get());
                 put_moment(out, changes.quiet);
+                match changes.applied {
+                    Applied::Through(version) => {
+                        out.push(THROUGH);
+                        put_u64(out, version.get());
+                    }
+                    Applied::Open(moment) => {
+                        out.push(OPEN);
+                        put_moment(out, moment);
+                    }
+                }
                 put_count(out, changes.words.len())?;
                 for word in &changes.words {
                     put_u64(out, word.number.get());
@@ -587,16 +673,17 @@ impl Told {
             HEED => {
                 let heard = Heard::new(reader.read()?);
                 let quiet = Deadline::from_nanos(reader.read()?);
+                let applied = match reader.read::<u8>()? {
+                    THROUGH => Applied::Through(Version::new(reader.read()?)),
+                    OPEN => Applied::Open(Deadline::from_nanos(reader.read()?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
                 let mut words = Vec::new();
                 for _ in 0..reader.read::<u32>()? {
                     let number = Number::new(reader.read()?);
                     words.push(Word::new(number, Deadline::from_nanos(reader.read()?)));
                 }
-                What::Changes(Changes {
-                    words,
-                    heard,
-                    quiet,
-                })
+                What::Changes(Changes::new(words, heard, quiet).once(applied))
             }
             other => return Err(DecodeError::Tag(other)),
         };
@@ -683,19 +770,31 @@ async fn heeded(
     heed: &Heed,
 ) -> Reply {
     watches.leave(holder, &heed.left);
-    let past = heed.past.max(replica.moment());
-    let pledged = match replica.pledge(past).await {
-        Ok(pledged) => pledged,
-        Err(error) => return failed(error),
+    let (past, pledged) = match heed.until {
+        Until::Moment(past) => {
+            let past = past.max(replica.moment());
+            match replica.pledge(past).await {
+                Ok(pledged) => (past, pledged),
+                Err(error) => return failed(error),
+            }
+        }
+        Until::Applied(past) => (past.unwrap_or_else(|| replica.moment()), Deadline::ZERO),
     };
-    // The words are read after the moment is closed: they are all by then.
+    // The words are read after the moment is closed: they are all by then. They
+    // are also all of what applied, as a read finds it.
     let told = replica.read(|state| {
         let quiet = match state.pledged(pledged).as_of(past) {
             Ok(_) => past,
             Err(Unsettled::Open { closed }) => closed,
             Err(Unsettled::Forgotten | _) => Deadline::ZERO,
         };
-        Told::changes(watches.words(holder, heed.heard, replica.moment()), quiet)
+        // But for the clock, only a transaction holds the moment open.
+        let applied = match state.pledged(past).as_of(past) {
+            Err(Unsettled::Open { .. }) => Applied::Open(past),
+            Ok(_) | Err(_) => Applied::Through(KvStateOn::version(state.kv())),
+        };
+        let words = watches.words(holder, heed.heard, replica.moment());
+        Told::changes(words, (quiet, applied))
     });
     told.await
         .map_or_else(failed, |told| Reply::Told(Box::new(told)))

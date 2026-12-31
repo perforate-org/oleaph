@@ -1,5 +1,7 @@
 //! The scenarios of `specs/pages/pages.qnt`, and what a page kept says.
 
+mod watched;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -361,7 +363,7 @@ async fn settle() {
 /// Pages that keep the shop's, which has drawn it twice: for the first
 /// visitor, and to keep.
 async fn kept() -> (Arc<Pages>, Arc<Shop>) {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     let _own = get(&pages, &shop, &[]).await;
     settle().await;
     assert_eq!(shop.counts(), (2, 0));
@@ -408,7 +410,7 @@ async fn a_page_kept_is_served_until_what_it_shows_changes() {
 //# What it burns to draw one again counts for whoever asked when it was due.
 #[tokio::test(start_paused = true)]
 async fn whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it() {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     let (rates, app) = (Arc::<Rates>::default(), "shop".parse().unwrap());
     // Each may have it drawn twice, and once more with what is left.
     let most = format!("{}fuel 86400000 address /*", 2 * BURNS + 5);
@@ -435,7 +437,7 @@ async fn whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it() {
 
 #[tokio::test(start_paused = true)]
 async fn a_page_kept_shows_nothing_of_who_asked_first() {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     let sent = [
         ("host", "shop.example"),
         ("cookie", "ann"),
@@ -551,7 +553,7 @@ async fn a_view_that_comes_during_a_drawing_is_served_what_it_left_if_that_holds
 /// Pages the first visitor of which was answered, while the page to keep is
 /// still to be drawn, and one more visitor comes and waits for it.
 async fn waited(says_later: Option<&[(&'static str, &str)]>) -> (Arc<Shop>, Got) {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     Shop::hold(&shop.draws);
     shop.draws.add_permits(1);
     let own = get(&pages, &shop, &[("cookie", "ann")]).await;
@@ -663,7 +665,7 @@ async fn a_page_kept_stands_in_while_drawing_fails() {
         got(RENEWED, "6 by 1 for all")
     );
     // With none kept, the visitor is told.
-    let empty = Arc::new(Pages::new(Keeping::default()));
+    let empty = Arc::new(Pages::new(Keeping::default(), None));
     shop.respond(500);
     assert_eq!(
         get(&empty, &shop, &[]).await,
@@ -698,7 +700,7 @@ async fn views_are_counted_by_how_they_were_answered() {
 
 #[tokio::test(start_paused = true)]
 async fn a_page_is_drawn_again_once_it_is_old() {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     shop.say(&[(CDN_CACHE_CONTROL, "max-age=60, stale-while-revalidate=30")]);
     let _own = get(&pages, &shop, &[]).await;
     settle().await;
@@ -760,7 +762,7 @@ async fn read(
     says: &[(&'static str, &str)],
     asked: &[&str],
 ) -> Vec<(BTreeMap<String, String>, Vec<u8>)> {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     shop.state.lock().more = more.to_owned();
     let long = [(CDN_CACHE_CONTROL, "max-age=60")];
     shop.say(&[&long, says].concat());
@@ -833,7 +835,7 @@ async fn a_page_is_left_as_it_is_if_it_is_short_or_the_app_says_so() {
 
 #[tokio::test(start_paused = true)]
 async fn a_page_takes_the_room_of_what_is_kept_of_it() {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     shop.state.lock().more = "a".repeat(100_000);
     for _ in 0..2 {
         let _served = get(&pages, &shop, &[]).await;
@@ -845,7 +847,7 @@ async fn a_page_takes_the_room_of_what_is_kept_of_it() {
 #[tokio::test(start_paused = true)]
 async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
     let kept = |says: Vec<(&'static str, &'static str)>, status| async move {
-        let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+        let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
         shop.say(&says);
         shop.respond(status);
         let (_, served, _) = get(&pages, &shop, &[]).await;
@@ -895,7 +897,7 @@ async fn a_page_is_kept_only_if_the_app_says_so_and_it_is_for_all() {
 /// through.
 async fn on_disk(dir: &TempDir, memory: usize, disk: usize) -> Arc<Pages> {
     let keeping = Keeping::in_memory(memory).on_disk(dir.path().join("pages"), disk);
-    let pages = Arc::new(Pages::new(keeping));
+    let pages = Arc::new(Pages::new(keeping, None));
     let folder = Arc::clone(pages.folder.as_ref().unwrap());
     tokio::task::spawn_blocking(move || folder.look())
         .await
@@ -982,7 +984,7 @@ async fn drawn(shop: &Shop) -> Arc<Page> {
             .await
             .map(Metered::into_reply),
     ));
-    match Drawn::of(answer).packed() {
+    match Drawn::of(answer, None).packed() {
         Drawn::Page(page) => page,
         other @ (Drawn::Passing(_) | Drawn::Failed(_)) => panic!("{other:?}"),
     }
@@ -1332,7 +1334,7 @@ async fn get_as(pages: &Arc<Pages>, shop: &Arc<Shop>, name: &str) -> (String, St
 
 #[tokio::test(start_paused = true)]
 async fn each_gets_pages_of_the_version_they_get() {
-    let (pages, shop) = (Arc::new(Pages::new(Keeping::default())), Shop::new());
+    let (pages, shop) = (Arc::new(Pages::new(Keeping::default(), None)), Shop::new());
     shop.widen(Some((2, "50%")));
     let candidate = shop.state.lock().candidate.unwrap();
     let names: Vec<String> = (0..32).map(|name| name.to_string()).collect();

@@ -6,13 +6,13 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use oleaph_client::{
-    AsOf, Attended, Call, Changes, Findings, Heed, Kept, Live, Look, Read, Reply, Request, Shards,
-    Sight, Told, Trusting, Voice, What,
+    Applied, AsOf, Attended, Call, Changes, Findings, Heed, Kept, Live, Look, Read, Reply, Request,
+    Shards, Sight, Told, Trusting, Voice, What,
 };
 use oleaph_consensus::NodeId;
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
-use oleaph_storage::{Deadline, Reads, TxnId};
+use oleaph_storage::{Deadline, Reads, TxnId, Version};
 use oleaph_watches::{Heard, Number, Placed, Reign, Word};
 use parking_lot::Mutex;
 
@@ -31,6 +31,8 @@ struct Committee {
     /// What the member that is asked for changes tells, if anything.
     tells: Mutex<Vec<(u64, Changes)>>,
     doubted: Mutex<BTreeSet<NodeId>>,
+    /// What the shard reached, as whoever asks knows.
+    floor: Version,
 }
 
 fn at(millis: u64) -> Deadline {
@@ -58,6 +60,7 @@ impl Committee {
             asked: asked.to_vec(),
             tells: Mutex::default(),
             doubted: Mutex::default(),
+            floor: Version::new(3),
         }
     }
 
@@ -84,6 +87,10 @@ impl Shards for Committee {
 
     async fn call(&self, _shard: ShardId, _call: Call) -> Option<Reply> {
         None
+    }
+
+    fn floor(&self, _shard: ShardId) -> Version {
+        self.floor
     }
 
     fn now(&self) -> Deadline {
@@ -267,4 +274,33 @@ fn what_nobody_reads_any_more_is_watched_by_nobody() {
     assert_eq!(left(1), heed().leaving(vec![second, first]));
     assert_eq!(left(2), heed().leaving(vec![first]));
     assert_eq!(left(3), heed());
+}
+
+#[test]
+fn it_remains_once_each_who_watches_says_so_and_knows_as_much() {
+    let ears = Ears::new().unwrap();
+    let committee = Committee::of(&[1, 2]);
+    let watch = read(&ears, &committee, 10);
+    let remains = || finish(ears.remains(&committee, &watch));
+    let at_version = |version| quiet(0).once(Applied::Through(Version::new(version)));
+    committee.tell(1, at_version(3));
+    committee.tell(2, at_version(4));
+    assert!(remains());
+    committee.tell(2, at_version(2));
+    assert!(!remains(), "one is behind");
+    assert_eq!(watch.standing(at(10)), Standing::Stands, "and may catch up");
+    committee.tell(2, changed(0, 25));
+    assert!(!remains());
+}
+
+#[test]
+fn what_a_member_that_does_not_answer_watches_is_over_at_once() {
+    let ears = Ears::new().unwrap();
+    let committee = Committee::of(&[1, 2]);
+    let watch = read(&ears, &committee, 10);
+    committee.tell(1, quiet(0).once(Applied::Through(Version::new(3))));
+    assert!(!finish(ears.remains(&committee, &watch)));
+    assert_eq!(watch.standing(at(20)), Standing::Over);
+    let _other = read(&ears, &committee, 20);
+    assert_eq!(*committee.doubted.lock(), BTreeSet::from([NodeId::new(2)]));
 }

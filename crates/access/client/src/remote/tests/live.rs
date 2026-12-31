@@ -15,7 +15,8 @@ use super::wire::{looking, sight};
 use super::{Fake, NOW, ask, with_app};
 use crate::fixture::call;
 use crate::remote::{
-    AsOf, Call, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Request, Told, What,
+    Applied, AsOf, Call, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Reply, Request,
+    Told, Until, What,
 };
 
 fn moment() -> impl Strategy<Value = Deadline> {
@@ -35,12 +36,19 @@ fn read() -> impl Strategy<Value = Read> {
 fn heed() -> impl Strategy<Value = Heed> {
     let left = proptest::collection::vec(any::<u64>().prop_map(Number::new), 0..4);
     let within = any::<u32>().prop_map(|millis| Duration::from_millis(millis.into()));
-    (any::<(u64, u64)>(), moment(), within, left).prop_map(
-        |((reign, heard), past, within, left)| {
-            let heard = (Reign::new(reign), Heard::new(heard));
-            Heed::new(heard, past).waiting(within).leaving(left)
-        },
-    )
+    let past = prop_oneof![
+        moment().prop_map(Until::Moment),
+        (1..).prop_map(|nanos| Until::Applied(Some(Deadline::from_nanos(nanos)))),
+        Just(Until::Applied(None)),
+    ];
+    (any::<(u64, u64)>(), past, within, left).prop_map(|((reign, heard), until, within, left)| {
+        let heard = (Reign::new(reign), Heard::new(heard));
+        let heed = match until {
+            Until::Moment(past) => Heed::new(heard, past),
+            Until::Applied(past) => Heed::applied(heard, past),
+        };
+        heed.waiting(within).leaving(left)
+    })
 }
 
 fn live() -> impl Strategy<Value = Live> {
@@ -80,12 +88,14 @@ fn told() -> impl Strategy<Value = Told> {
     let word = (any::<u64>(), moment());
     let word = word.prop_map(|(number, moment)| Word::new(Number::new(number), moment));
     let words = proptest::collection::vec(word, 0..4);
-    let changes = (words, any::<u64>(), moment()).prop_map(|(words, heard, quiet)| {
-        What::Changes(Changes {
-            words,
-            heard: Heard::new(heard),
-            quiet,
-        })
+    let applied = prop_oneof![
+        any::<u64>().prop_map(|at| Applied::Through(Version::new(at))),
+        moment().prop_map(Applied::Open),
+    ];
+    let changes = (words, any::<u64>(), moment(), applied);
+    let changes = changes.prop_map(|(words, heard, quiet, applied)| {
+        let changes = Changes::new(words, Heard::new(heard), quiet);
+        What::Changes(changes.once(applied))
     });
     let what = prop_oneof![kept, changes];
     (any::<u64>(), what).prop_map(|(reign, what)| Told::new(Reign::new(reign), what))

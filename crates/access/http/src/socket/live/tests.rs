@@ -12,7 +12,8 @@ use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use oleaph_edge::Asker;
 use oleaph_live::News;
-use oleaph_storage::{Caller, Deadline, Interpreted};
+use oleaph_shard::SpaceId;
+use oleaph_storage::{Call, Caller, Deadline, Interpreted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -20,10 +21,12 @@ use tokio::sync::Notify;
 use super::apart;
 use super::asks::{Ask, Said, What, bare};
 use super::following::Following;
-use super::reader::{Follows, Keeps, Later, Live, Name, Told};
+use super::reader::{Follows, Keeps, Live, Name, Told};
 use crate::Witness;
-use crate::answer::Answer;
+use crate::answer::{Answer, Called};
+use crate::asked::rates::Tab;
 use crate::tests::{Echo, signer_of, soon};
+use crate::watched::{Later, Remains, Watcher};
 
 /// What a session was asked for, by the name it is followed as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +65,16 @@ impl Script {
     fn tell(&self, news: Vec<(Name, Told)>) {
         self.0.lock().coming.push_back(news);
         self.1.notify_one();
+    }
+}
+
+impl Watcher for Script {
+    fn run<'of>(
+        &'of self,
+        _call: (SpaceId, Call),
+        _tab: &'of Tab,
+    ) -> Later<'of, (Called, Option<Arc<dyn Remains>>)> {
+        Box::pin(std::future::pending())
     }
 }
 

@@ -2,9 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
 use std::io;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -15,7 +13,7 @@ use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, RETRY_AFTER, SET_COOKIE, VARY};
 use oleaph_client::{Direct, Shards};
 use oleaph_doors::{Full, Load};
-use oleaph_live::{Found, Keeper, Listening, News, Session, Source, Unfound};
+use oleaph_live::{Found, Keeper, Listening, News, Once, Rest, Session, Source, Unfound};
 use oleaph_query::{Known, Queries};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Call, Face, Reads};
@@ -23,8 +21,10 @@ use serde::Serialize;
 
 use super::asks::{Ask, What};
 use crate::MOST_MESSAGE;
-use crate::answer::Answer;
+use crate::answer::{Answer, Called};
 use crate::asked::numbered::numbered;
+use crate::asked::rates::Tab;
+use crate::watched::{Later, Remains, Watcher};
 
 /// How long an answer is good for that may rest on more than what the shards
 /// hold: on what time it is, for one.
@@ -79,6 +79,12 @@ impl Live {
         self.0.listen().await;
     }
 
+    /// What runs calls whose answers are kept while what they read is so.
+    pub(crate) fn watcher(&self) -> Arc<dyn Watcher> {
+        let keeps = Arc::clone(&self.0);
+        keeps
+    }
+
     /// The questions of one more client: none yet.
     pub(super) fn session(&self) -> Box<dyn Follows> {
         self.0.session()
@@ -91,11 +97,8 @@ impl fmt::Debug for Live {
     }
 }
 
-/// A future that borrows what it is of.
-pub(super) type Later<'of, T> = Pin<Box<dyn Future<Output = T> + Send + 'of>>;
-
 /// A [`Keeper`], whatever its shards are.
-pub(super) trait Keeps: Send + Sync {
+pub(super) trait Keeps: Watcher {
     fn listen(&self) -> Later<'_, ()>;
     fn session(&self) -> Box<dyn Follows>;
 }
@@ -109,6 +112,48 @@ impl<S: Shards + Send + 'static> Keeps for Keeping<S> {
 
     fn session(&self) -> Box<dyn Follows> {
         Box::new(Session::<S, Reader, Name>::new(Arc::clone(&self.0)))
+    }
+}
+
+impl<S: Shards + Send + 'static> Watcher for Keeping<S> {
+    fn run<'of>(
+        &'of self,
+        (space, call): (SpaceId, Call),
+        tab: &'of Tab,
+    ) -> Later<'of, (Called, Option<Arc<dyn Remains>>)> {
+        Box::pin(async move {
+            let reads = self.0.source().reads.as_ref();
+            let running = Running {
+                space,
+                call,
+                tab,
+                reads,
+            };
+            let (called, rest) = self.0.once(&running).await;
+            let remains = rest.map(|rest| -> Arc<dyn Remains> {
+                let keeper = Arc::clone(&self.0);
+                Arc::new(Resting { keeper, rest })
+            });
+            (called, remains)
+        })
+    }
+}
+
+/// What a call read, on the shards of a keeper.
+struct Resting<S: Shards + Send> {
+    keeper: Arc<Keeper<S, Reader>>,
+    rest: Rest,
+}
+
+impl<S: Shards + Send> fmt::Debug for Resting<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Resting").field(&self.rest).finish()
+    }
+}
+
+impl<S: Shards + Send + 'static> Remains for Resting<S> {
+    fn remains(&self) -> Later<'_, bool> {
+        Box::pin(self.keeper.remains(&self.rest))
     }
 }
 
@@ -158,6 +203,30 @@ struct Reader {
     reads: Believing,
 }
 
+/// A call of an app of a space, and who pays for it.
+struct Running<'of> {
+    space: SpaceId,
+    call: Call,
+    tab: &'of Tab,
+    reads: &'of (dyn Fn(SpaceId, &Call) -> Reads + Send + Sync),
+}
+
+impl<S: Shards + Send> Once<S> for Running<'_> {
+    type Found = Called;
+
+    async fn read(&self, shards: &Listening<'_, S>) -> Called {
+        let call = numbered(self.call.clone(), SystemTime::now());
+        // Those who follow take turns with those who ask.
+        let call = call.sent_from(self.tab.sender());
+        let request = call.request();
+        let reads = (self.reads)(self.space, &call);
+        let ran = Direct::new(shards)
+            .run_metered(self.space, &call, reads)
+            .await;
+        (request, ran.map(|ran| self.tab.put(ran)))
+    }
+}
+
 impl<S: Shards + Send> Source<S> for Reader {
     type Ask = Ask;
     type Answer = Told;
@@ -167,14 +236,15 @@ impl<S: Shards + Send> Source<S> for Reader {
         ask.tab().left().map_err(|_spent| Unfound::new())?;
         let (answer, ages) = match ask.what() {
             What::Call(space, call, face) => {
-                let call = numbered(call.clone(), SystemTime::now());
-                // Those who follow take turns with those who ask.
-                let call = call.sent_from(ask.tab().sender());
-                let direct = Direct::new(shards);
-                let reads = (self.reads)(*space, &call);
-                let ran = direct.run_metered(*space, &call, reads).await;
+                let running = Running {
+                    space: *space,
+                    call: call.clone(),
+                    tab: ask.tab(),
+                    reads: self.reads.as_ref(),
+                };
+                let (_, ran) = running.read(shards).await;
                 // Its number is another each time, which is no other answer.
-                let called = (None, ran.map(|ran| ask.tab().put(ran)));
+                let called = (None, ran);
                 let answer = match face {
                     Face::Handler => Answer::visited(called),
                     Face::Procedures | _ => Answer::of(called),

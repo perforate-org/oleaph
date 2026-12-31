@@ -203,10 +203,6 @@ impl<R: Reach, T: Time> Seats for Client<R, T> {
         self.succeeded(shard, committee).await
     }
 
-    fn floor(&self, shard: ShardId) -> Version {
-        self.provers.lock().floor(shard)
-    }
-
     async fn learns(&self, shard: ShardId, reply: &Reply) {
         self.heard(shard, reply).await;
     }

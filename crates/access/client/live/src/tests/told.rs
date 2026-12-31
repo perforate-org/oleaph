@@ -1,6 +1,8 @@
 //! What a listener is told of a shard that a simulated cluster keeps, how soon,
 //! and how often its questions run for that.
 
+mod once;
+
 use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

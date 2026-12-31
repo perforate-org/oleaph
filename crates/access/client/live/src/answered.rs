@@ -17,6 +17,7 @@ use tokio::sync::Notify;
 use crate::ear::{Bell, Standing};
 use crate::ears::{Ears, Watch};
 use crate::listening::{Listening, Noted, Watched};
+use crate::rest::{Once, Rest};
 
 /// How long an answer is good for that rests on something nobody watches.
 const UNWATCHED: Duration = Duration::from_secs(5);
@@ -139,6 +140,30 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
     /// hears of that only as it follows one more question.
     pub async fn listen(&self) {
         self.ears.listen(&self.shards).await;
+    }
+
+    /// What answers the questions.
+    pub const fn source(&self) -> &Q {
+        &self.source
+    }
+
+    /// What `reads` reads now, and what that rests on, if a change of any of
+    /// it is told of and none was since.
+    pub async fn once<R: Once<S>>(&self, reads: &R) -> (R::Found, Option<Rest>) {
+        let bell = Arc::default();
+        let listening = Listening::new((&self.shards, &self.ears), self.now(), &bell);
+        let found = reads.read(&listening).await;
+        let Some(rest) = Rest::of(listening.into_noted()) else {
+            return (found, None);
+        };
+        let remains = self.remains(&rest).await;
+        (found, remains.then_some(rest))
+    }
+
+    /// Whether what `rest` is of still reads the same: whoever asks misses no
+    /// change that was answered before.
+    pub async fn remains(&self, rest: &Rest) -> bool {
+        rest.remains((&self.shards, &self.ears)).await
     }
 
     /// The time by the clock of the shards.

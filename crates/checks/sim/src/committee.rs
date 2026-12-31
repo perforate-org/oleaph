@@ -559,7 +559,8 @@ fn hush(reply: Reply) -> Reply {
         let what = match what {
             What::Changes(changes) => {
                 let quiet = changes.quiet.after(SILENCE);
-                What::Changes(Changes::new(Vec::new(), changes.heard, quiet))
+                let hushed = Changes::new(Vec::new(), changes.heard, quiet);
+                What::Changes(hushed.once(changes.applied))
             }
             // It watches it, it says.
             What::Kept(kept) => What::Kept(Kept::new(Placed::Watching, kept.until, kept.findings)),

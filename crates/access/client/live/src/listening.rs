@@ -227,6 +227,10 @@ impl<S: Shards> Shards for Listening<'_, S> {
         }
     }
 
+    fn floor(&self, shard: ShardId) -> Version {
+        self.shards.floor(shard)
+    }
+
     fn now(&self) -> Deadline {
         self.moment
     }

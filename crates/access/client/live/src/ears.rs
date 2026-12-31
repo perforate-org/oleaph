@@ -309,6 +309,39 @@ impl Ears {
         post.settle(moment, asks).await;
     }
 
+    /// Whether what `watch` looks at is what it was, by the word of all who
+    /// watch it, given once this is called: no change that was answered by
+    /// then is missed.
+    pub(crate) async fn remains(&self, shards: &impl Shards, watch: &Watch) -> bool {
+        let posts = watch.posts.iter();
+        let mut all = posts
+            .map(|post| self.remains_at(shards, post))
+            .collect::<FuturesUnordered<_>>();
+        while let Some(remains) = all.next().await {
+            if !remains {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The same, by the word of whoever has `post`. A member that does not
+    /// answer is not waited for again.
+    async fn remains_at(&self, shards: &impl Shards, post: &Post) -> bool {
+        let asks = |ear, past: Option<Deadline>| async move {
+            if past.is_some() {
+                shards.pause(OPEN).await;
+            }
+            let heed = |heard| Heed::applied(heard, past);
+            let is_answered = self.ask(shards, ear, heed).await;
+            if !is_answered && post.voice() != Voice::Leader {
+                self.evaded(post, shards.now());
+            }
+            is_answered
+        };
+        post.remains(shards.floor(post.shard()), asks).await
+    }
+
     /// Whoever has `post` did not tell by `now` whether what it watches stands.
     fn evaded(&self, post: &Post, now: Deadline) {
         self.doubts.evades(post.voice(), now);

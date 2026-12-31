@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use oleaph_consensus::NodeId;
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Abort, Outcome, Version};
+use oleaph_storage::{Abort, Outcome};
 use parking_lot::Mutex;
 
 use super::agree::{self, Asks};
@@ -36,9 +36,6 @@ pub(super) trait Seats: Asks + Lodges + Sync {
         shard: ShardId,
         committee: &BTreeSet<NodeId>,
     ) -> impl Future<Output = Option<BTreeSet<NodeId>>> + Send;
-
-    /// The version that `shard` reached at least.
-    fn floor(&self, shard: ShardId) -> Version;
 
     /// Goes by `reply` of `shard` from now on.
     fn learns(&self, shard: ShardId, reply: &Reply) -> impl Future<Output = ()> + Send;

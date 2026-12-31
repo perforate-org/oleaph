@@ -1780,6 +1780,14 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         Some(Attended::of(Voice::Leader, reply))
     }
 
+    /// What a member of a committee told may be old: its own writes, and what
+    /// it read, tell better. A leader is not behind.
+    #[cfg(feature = "bft")]
+    fn floor(&self, shard: ShardId) -> Version {
+        let keeps = self.housed(shard).map_or(shard, |(home, _)| home.shard());
+        self.provers.lock().floor(keeps)
+    }
+
     fn now(&self) -> Deadline {
         self.time.now()
     }

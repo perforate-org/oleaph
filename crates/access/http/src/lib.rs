@@ -332,6 +332,7 @@ mod fetched;
 mod pages;
 mod signed;
 mod socket;
+mod watched;
 
 use std::convert::Infallible;
 use std::fmt;
@@ -620,7 +621,7 @@ pub async fn serve_with<A: Apps>(
 ) {
     let kept = Kept {
         channels,
-        pages: Arc::new(Pages::new(keeping)),
+        pages: Arc::new(Pages::new(keeping, live.as_ref().map(Live::watcher))),
         domains: Arc::default(),
         rates: Arc::default(),
     };

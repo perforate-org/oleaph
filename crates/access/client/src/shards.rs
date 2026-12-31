@@ -117,6 +117,13 @@ pub trait Shards: Sync {
         }
     }
 
+    /// The version that this client knows `shard` to have reached, so that it
+    /// believes nothing older of it: zero, unless whoever answers for it may be
+    /// behind.
+    fn floor(&self, _shard: ShardId) -> Version {
+        Version::ZERO
+    }
+
     /// Now, on the clock that coordinators share.
     fn now(&self) -> Deadline;
 
@@ -266,6 +273,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
         trusting: Trusting<'_>,
     ) -> impl Future<Output = Option<Attended>> + Send {
         S::attend(self, shard, live, trusting)
+    }
+
+    fn floor(&self, shard: ShardId) -> Version {
+        S::floor(self, shard)
     }
 
     fn now(&self) -> Deadline {

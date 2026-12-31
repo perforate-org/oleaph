@@ -13,6 +13,10 @@
 //! That is `specs/live/live.qnt`.
 //!
 //! Those who ask the same share the answer: the [`Keeper`] has it made once.
+//!
+//! What a cache keeps of an answer is told of only as somebody asks for it
+//! again: the [`Rest`] of what was read once ([`Keeper::once`]) says whether it
+//! is still so.
 
 mod answered;
 mod contests;
@@ -20,10 +24,12 @@ mod doubts;
 mod ear;
 mod ears;
 mod listening;
+mod rest;
 mod session;
 
 pub use answered::{Found, Keeper, Source, Unfound};
 pub use listening::Listening;
+pub use rest::{Once, Rest};
 pub use session::{News, Session};
 
 #[cfg(test)]

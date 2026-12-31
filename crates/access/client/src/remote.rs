@@ -76,7 +76,9 @@ mod search;
 
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
-pub use self::answering::live::{Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, What};
+pub use self::answering::live::{
+    Applied, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, Until, What,
+};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
 #[cfg(feature = "bft")]
