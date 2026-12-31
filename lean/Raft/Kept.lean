@@ -97,28 +97,29 @@ theorem Inv.step (h : Inv initial s) (st : Step initial s s') : Inv initial s' :
     exact h.stand v term who inc log founding at_ named self some regained whole
   | grant v r sent _ term once current recent named invited invite may =>
     exact h.grant v sent term once current recent named invited invite may
-  | elect v r bs sent who role term inc cast won => exact h.elect v sent who role term inc cast won
+  | elect v r bs back writes sent who role term inc cast won =>
+    exact h.elect v writes sent who role term inc cast won
   | extend v e role term change => exact h.extend v role term change
   | send v m role founded term prev prevTerm entries commit name =>
     exact h.send v role founded term prev prevTerm entries commit name
   | take v m sent to term prev prevTerm keeps => exact h.take v sent to term prev prevTerm keeps
   | begin v some => exact h.begin v some
-  | affirm v n role own long may => exact h.affirm v role own long may
+  | affirm v n role own long _ may => exact h.affirm v role own long may
   | sync v => exact h.sync v
   | heal v due _ held => exact h.heal v due held
   | settle v founding _ => exact h.settle v founding
   | ack v j heard founded has long held => exact h.ack v heard founded has long held
-  | commit v n G role own long quorum acked => exact h.commits v role own long quorum acked
-  | vouch v u k n B role founded own long since blocks acked =>
+  | commit v n G role own long _ quorum acked => exact h.commits v role own long quorum acked
+  | vouch v u k n B role founded own long _ since blocks acked =>
     exact h.vouches v role founded own long since blocks acked
-  | snap v m role founded term n some known state =>
+  | snap v m role founded term n some known _ state =>
     exact h.snap v role founded term some known state
   | install v m sent _ term => exact h.install v sent term
   | learn v m sent _ term _ held => exact h.learn v sent term held
   | crash v c known held => exact h.crash v known held
   | relapse v was lost whole => exact h.relapse v lost whole
-  | damage v n j c fresh known held => exact h.damage v fresh known held
-  | wipe v n j c t fresh known held term => exact h.wipe v fresh known held term
+  | damage v n j c fresh known held _ => exact h.damage v fresh known held
+  | wipe v n j c t fresh known held _ term => exact h.wipe v fresh known held term
   | drop v j fresh => exact h.drop v fresh
   | yield v => exact h.yield v
   | ask v => exact h.ask v
@@ -148,13 +149,13 @@ theorem Step.keeps (h : Inv initial s) (st : Step initial s s') :
       (∀ c ∈ s.certs, c ∈ s'.certs) ∧ ∀ t, s.led t <+: s'.led t :=
     fun h1 h2 => ⟨h1, fun t => by rw [h2]; exact List.prefix_refl _⟩
   cases st
-  case elect v r bs sent who role term inc cast won =>
+  case elect v r bs back writes sent who role term inc cast won =>
     refine ⟨fun _ => id, fun t => ?_⟩
     simp only [State.leads, State.put]
     split
     · next ht =>
       subst ht
-      have h' := h.elect v sent who role term inc cast won
+      have h' := h.elect v writes sent who role term inc cast won
       apply Classical.byContradiction; intro h1
       have h2 : s.led r.term ≠ [] := by intro h2; rw [h2] at h1; exact h1 (List.nil_prefix)
       rcases h.led _ h2 with h3 | ⟨e, he, h3⟩

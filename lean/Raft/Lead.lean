@@ -59,14 +59,14 @@ theorem grants {q : Request V C} (sent : q ∈ s.reqs) (term : (s.rep v).term = 
     (named : q.revive = true → q.named v = (s.rep v).inc) {hurt : Bool}
     (full : hurt = false → (s.rep v).memory = .whole ∨ (s.rep v).memory = .founding)
     (may : q.revive = false → hurt = false) :
-    Inv initial { s with votes := ⟨q, v, (s.rep v).inc, hurt⟩ :: s.votes } := by
+    Inv initial { s with votes := ⟨q, v, (s.rep v).inc, hurt, (s.rep v).loss⟩ :: s.votes } := by
   have l := h.each v
   have aq := h.asked q sent
-  have g : Adds s { s with votes := ⟨q, v, (s.rep v).inc, hurt⟩ :: s.votes } :=
+  have g : Adds s { s with votes := ⟨q, v, (s.rep v).inc, hurt, (s.rep v).loss⟩ :: s.votes } :=
     ⟨rfl, rfl, rfl, rfl, rfl, fun _ => id, fun _ => List.mem_cons_of_mem _, fun _ => id,
       fun _ => id, Nat.le_refl _⟩
-  have vt : Voted s { s with votes := ⟨q, v, (s.rep v).inc, hurt⟩ :: s.votes }
-      ⟨q, v, (s.rep v).inc, hurt⟩ := by
+  have vt : Voted s { s with votes := ⟨q, v, (s.rep v).inc, hurt, (s.rep v).loss⟩ :: s.votes }
+      ⟨q, v, (s.rep v).inc, hurt, (s.rep v).loss⟩ := by
     refine l.voted h.toWorld g.goes rfl rfl ⟨sent, l.reqAt q sent, named, may⟩ aq.term full current
       recent (Nat.le_of_eq term) ?_
     intro b' hb' hw hi ht
@@ -98,7 +98,7 @@ theorem grant {q : Request V C} (sent : q ∈ s.reqs) (term : (s.rep v).term = q
       memory := if invited then .whole else (s.rep v).memory
       healing := if invited then 0 else (s.rep v).healing
       vetted := (s.rep v).vetted || invited } with
-      votes := ⟨q, v, (s.rep v).inc, (s.rep v).memory.lost && !invited⟩ :: s.votes } := by
+      votes := ⟨q, v, (s.rep v).inc, (s.rep v).memory.lost && !invited, (s.rep v).loss⟩ :: s.votes } := by
   have l := h.each v
   have aq := h.asked q sent
   have move : ∀ {r : Replica V C}, Local s v r → r.term = (s.rep v).term →
@@ -190,7 +190,7 @@ theorem stand {q : Request V C} (term : q.term = (s.rep v).term + 1) (who : q.wh
     Inv initial { s.put v { s.rep v with
       term := q.term, voted := Option.some (v, q.inc), role := .candidate, verified := 0 } with
       reqs := q :: s.reqs
-      votes := ⟨q, v, q.inc, (s.rep v).memory.lost⟩ :: s.votes } := by
+      votes := ⟨q, v, q.inc, (s.rep v).memory.lost, (s.rep v).loss⟩ :: s.votes } := by
   have l := h.each v
   -- It hears of the term and votes, before anyone knows.
   have l1 : Local s v { s.rep v with
@@ -212,7 +212,7 @@ theorem stand {q : Request V C} (term : q.term = (s.rep v).term + 1) (who : q.wh
   generalize hs : ({ s.put v { s.rep v with
       term := q.term, voted := Option.some (v, q.inc), role := .candidate, verified := 0 } with
       reqs := q :: s.reqs
-      votes := ⟨q, v, q.inc, (s.rep v).memory.lost⟩ :: s.votes } : State V C) = s'
+      votes := ⟨q, v, q.inc, (s.rep v).memory.lost, (s.rep v).loss⟩ :: s.votes } : State V C) = s'
   have rv : s'.rep v = { s.rep v with
       term := q.term, voted := Option.some (v, q.inc), role := .candidate, verified := 0 } := by
     subst hs; exact s.put_same v _
@@ -260,7 +260,7 @@ theorem stand {q : Request V C} (term : q.term = (s.rep v).term + 1) (who : q.wh
       intro a ha he
       have : a ∈ s.acks := by subst hs; exact ha
       rw [h2 a this] at he; simp at he
-  have vt : Voted s s' ⟨q, v, q.inc, (s.rep v).memory.lost⟩ := by
+  have vt : Voted s s' ⟨q, v, q.inc, (s.rep v).memory.lost, (s.rep v).loss⟩ := by
     refine l.voted h.toWorld g rfl inc ⟨hq, ?_, ?_, ?_⟩ aq.term ?_ ?_ ?_ (by simp only; omega) ?_
     · simp only [at_, inc]; exact Nat.le_refl _
     · intro _; exact self.trans inc.symm
@@ -590,13 +590,49 @@ theorem extend {e : Entry V C} (role : (s.rep v).role = .leader) (term : e.term 
   · intro e' he' h7
     rw [← h6, h.one e' he' e0 he0 (by omega)]
 
-theorem elect {q : Request V C} {bs : List (Vote V C)} (sent : q ∈ s.reqs) (who : q.who = v)
+/-- What the leader appends in one step it might as well append one by one. -/
+theorem more {t : Nat} {els : List (Election V C)} : ∀ (xs l : Log V C),
+    (∀ x ∈ xs, x.term = t ∧ x.isChange = false) → (s.rep v).term = t →
+    (s.led t).length ≤ l.length →
+    Inv initial { (s.put v { s.rep v with role := .leader, healing := 0, log := l }).leads t l with
+      elections := els } →
+    Inv initial { (s.put v { s.rep v with
+      role := .leader, healing := 0, log := l ++ xs }).leads t (l ++ xs) with elections := els }
+  | [], l, _, _, _, h => by simpa using h
+  | x :: xs, l, calm, term, long, h' => by
+    have h1 := h'.extend v (e := x) (by simp [State.leads, State.put])
+      (by simp [State.leads, State.put, term, (calm x List.mem_cons_self).1])
+      (fun m hm => by
+        have := (calm x List.mem_cons_self).2; simp [Entry.isChange, hm] at this)
+    have h2 := more xs (l ++ [x]) (fun y hy => calm y (List.mem_cons_of_mem _ hy)) term
+      (by simp; omega) (els := els) ?_
+    · simpa using h2
+    · refine cast ?_ h1
+      congr 1
+      have ht := (calm x List.mem_cons_self).1
+      simp only [State.leads, State.put, ht]
+      congr 1
+      · funext u; by_cases hu : u = v <;> simp [hu]
+      · funext t'; by_cases hu : t' = t <;> simp [hu]
+      · funext t' i
+        by_cases hu : t' = t
+        · subst hu
+          by_cases hi : (s.led t').length < i
+          · simp only [hi, and_self, ite_true, true_and]
+            split <;> funext u <;> by_cases hu : u = v <;> simp [hu]
+          · have : ¬ l.length < i := by omega
+            simp [hi, this]
+        · simp [hu]
+
+theorem elect {q : Request V C} {bs : List (Vote V C)} {back : Log V C}
+    (writes : ∀ e ∈ back, e.term = q.term ∧ ∃ c, e.payload = .command c) (sent : q ∈ s.reqs) (who : q.who = v)
     (role : (s.rep v).role = .candidate) (term : (s.rep v).term = q.term)
     (inc : (s.rep v).inc = q.inc) (cast : ∀ b ∈ bs, b ∈ s.votes) (won : Elects q bs) :
     Inv initial { (s.put v { s.rep v with
-      role := .leader, healing := 0, log := (s.rep v).log ++ [⟨q.term, .blank⟩] }).leads q.term
-        ((s.rep v).log ++ [⟨q.term, .blank⟩]) with
-      elections := ⟨q, bs⟩ :: s.elections } := by
+      role := .leader, healing := 0
+      log := (s.rep v).log ++ (back ++ [⟨q.term, .blank⟩]) }).leads q.term
+        ((s.rep v).log ++ (back ++ [⟨q.term, .blank⟩])) with
+      elections := ⟨q, bs, back⟩ :: s.elections } := by
   have l := h.each v
   have aq := h.asked q sent
   have alive : ¬ s.Dead q := fun h1 => h1.1 ⟨who ▸ role, who ▸ term, who ▸ inc⟩
@@ -622,27 +658,44 @@ theorem elect {q : Request V C} {bs : List (Vote V C)} (sent : q ∈ s.reqs) (wh
   have bare : s.led q.term = [] := by
     apply Classical.byContradiction; intro h1
     exact (h.led _ h1).elim (by omega) unled
-  refine h.appends v (x := ⟨q.term, .blank⟩) (r' := { s.rep v with
-      role := .leader, healing := 0, log := (s.rep v).log ++ [⟨q.term, .blank⟩] })
-    (els := ⟨q, bs⟩ :: s.elections) (by simp [role]) some term.symm (term ▸ pos) (by simp)
+  have calm : ∀ e ∈ back ++ [⟨q.term, .blank⟩], e.term = q.term ∧ e.isChange = false := by
+    intro e he
+    rcases List.mem_append.1 he with he | he
+    · obtain ⟨h1, c, h2⟩ := writes e he; exact ⟨h1, by simp [Entry.isChange, h2]⟩
+    · simp only [List.mem_singleton] at he; subst he; exact ⟨rfl, rfl⟩
+  obtain ⟨x, xs, hx⟩ : ∃ x xs, back ++ [⟨q.term, .blank⟩] = x :: xs := by
+    cases back with
+    | nil => exact ⟨_, _, rfl⟩
+    | cons x xs => exact ⟨_, _, rfl⟩
+  rw [hx] at calm ⊢
+  obtain ⟨hxt, hxc⟩ := calm x List.mem_cons_self
+  have key := h.more v (els := ⟨q, bs, back⟩ :: s.elections) xs ((s.rep v).log ++ [x])
+    (fun y hy => calm y (List.mem_cons_of_mem _ hy)) term (by rw [bare]; simp) ?_
+  · simpa using key
+  rw [← hxt] at bare unled pos ⊢
+  refine h.appends v (x := x) (r' := { s.rep v with
+      role := .leader, healing := 0, log := (s.rep v).log ++ [x] })
+    (els := ⟨q, bs, back⟩ :: s.elections) (by simp [role]) some (hxt.trans term.symm)
+    (by rw [term, ← hxt]; exact pos) (fun m hm => by simp [Entry.isChange, hm] at hxc)
     (.inl ⟨bare, unled⟩) (fun e he h1 => (unled ⟨e, he, h1⟩).elim)
-    (fun _ => List.mem_cons_of_mem _) ?_ ?_ ⟨_, List.mem_cons_self, rfl, who, by
+    (fun _ => List.mem_cons_of_mem _) ?_ ?_ ⟨_, List.mem_cons_self, hxt.symm, who, by
       have h1 := aq.self; have h2 := l.loss; rw [who] at h1; simp only; omega⟩ ?_ rfl (.inl rfl)
   · intro e he
     rcases List.mem_cons.1 he with rfl | he
-    · exact .inr ⟨alive, unled, sent, cast, won, who, log, rfl, fun c hc => safe _ c hc rfl⟩
+    · exact .inr ⟨alive, hxt ▸ unled, sent, cast, won, who, log, hxt.symm,
+        fun c hc h1 => safe _ c hc rfl (hxt ▸ h1)⟩
     · exact .inl he
   · intro e he e' he' h1
     rcases List.mem_cons.1 he with rfl | k <;> rcases List.mem_cons.1 he' with rfl | k'
     · rfl
-    · exact (unled ⟨e', k', h1.symm⟩).elim
-    · exact (unled ⟨e, k, h1⟩).elim
+    · exact (unled ⟨e', k', h1.symm.trans hxt.symm⟩).elim
+    · exact (unled ⟨e, k, h1.trans hxt.symm⟩).elim
     · exact h.one e k e' k' h1
   · intro _ h1
     have h2 := l.log.lastTerm_mono h.capped (List.take_prefix (s.rep v).commit _)
     have h3 := aq.term
     rw [log] at h3
-    simp only at h1; omega
+    omega
 
 end Inv
 end Raft

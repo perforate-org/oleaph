@@ -76,6 +76,11 @@ instance (a b : Mark) : Decidable (a ≤ b) := inferInstanceAs (Decidable (_ ∨
 
 def ending (l : Log V C) : Mark := ⟨lastTerm l, l.length⟩
 
+/-- Whether `l` holds the blank entry of the term it ends in. A new leader
+appends the writes it takes back, and then its blank, as one record, which a
+disk holds whole or not at all; and so no log ever ends among them. -/
+def Sealed (l : Log V C) : Prop := lastTerm l = 0 ∨ ⟨lastTerm l, .blank⟩ ∈ l
+
 /-- Whether `h` holds of a majority of `g`. -/
 def Majority (g : List V) (h : V → Bool) : Prop := g.length < 2 * g.countP h
 /-- Whether every majority of `g` has one of `h`. -/
@@ -164,6 +169,9 @@ structure Vote (V C : Type) where
   voter : V
   inc : Nat
   hurt : Bool
+  /-- For the proofs alone: the incarnation in which the voter's disk last lost
+  anything. -/
+  loss : Nat
 
 /-- The leader of `term` sends its log after the first `prev` entries, to its
 end. -/
@@ -214,6 +222,8 @@ structure Cert (V C : Type) where
 structure Election (V C : Type) where
   req : Request V C
   ballots : List (Vote V C)
+  /-- The writes the new leader took back (`Fast.lean`). -/
+  back : Log V C
 
 /-- The replicas, and every message ever sent: any replica may read any of
 them, at any time, in any order, twice or never. -/
@@ -395,7 +405,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
         term := r.term, voted := Option.some (v, r.inc), role := .candidate, verified := 0 }
         with
         reqs := r :: s.reqs
-        votes := ⟨r, v, r.inc, (s.rep v).memory.lost⟩ :: s.votes }
+        votes := ⟨r, v, r.inc, (s.rep v).memory.lost, (s.rep v).loss⟩ :: s.votes }
   /-- It votes for the candidate of `r`: once a term, for one at least as up to
   date as it is, and if it lost anything only in a revival. An empty one may
   vote for the one that founds the shard, and is whole then. -/
@@ -413,15 +423,20 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
         memory := if invited then .whole else (s.rep v).memory
         healing := if invited then 0 else (s.rep v).healing
         vetted := (s.rep v).vetted || invited } with
-        votes := ⟨r, v, (s.rep v).inc, (s.rep v).memory.lost && !invited⟩ :: s.votes }
-  /-- The votes `bs` elect it. It appends a blank entry. -/
-  | elect (v : V) (r : Request V C) (bs : List (Vote V C)) (sent : r ∈ s.reqs) (who : r.who = v)
+        votes := ⟨r, v, (s.rep v).inc, (s.rep v).memory.lost && !invited, (s.rep v).loss⟩ ::
+          s.votes }
+  /-- The votes `bs` elect it. It appends `back`, writes that it takes back, and
+  a blank entry. -/
+  | elect (v : V) (r : Request V C) (bs : List (Vote V C)) (back : Log V C)
+      (writes : ∀ e ∈ back, e.term = r.term ∧ ∃ c, e.payload = .command c)
+      (sent : r ∈ s.reqs) (who : r.who = v)
       (role : (s.rep v).role = .candidate) (term : (s.rep v).term = r.term)
       (inc : (s.rep v).inc = r.inc) (cast : ∀ b ∈ bs, b ∈ s.votes) (won : Elects r bs) :
       Step initial s { (s.put v { s.rep v with
-        role := .leader, healing := 0, log := (s.rep v).log ++ [⟨r.term, .blank⟩] }).leads r.term
-          ((s.rep v).log ++ [⟨r.term, .blank⟩]) with
-        elections := ⟨r, bs⟩ :: s.elections }
+        role := .leader, healing := 0
+        log := (s.rep v).log ++ (back ++ [⟨r.term, .blank⟩]) }).leads r.term
+          ((s.rep v).log ++ (back ++ [⟨r.term, .blank⟩])) with
+        elections := ⟨r, bs, back⟩ :: s.elections }
   /-- The leader appends an entry. A change of the members goes from the new
   members of the last one, which is committed, and so is an entry of its own
   term. -/
@@ -460,6 +475,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   vouched for itself. -/
   | affirm (v : V) (n : Nat) (role : (s.rep v).role = .leader)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
+      (sealed : Sealed ((s.rep v).log.take n))
       (may : (s.rep v).memory = .damaged ∨ ∃ c ∈ s.certs, c.term = (s.rep v).term ∧
         c.finding = .vouch v (s.rep v).inc ∧ c.upto = n) :
       Step initial s (s.put v { s.rep v with healing := n })
@@ -483,6 +499,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   /-- The leader learns that a quorum holds an entry of its term. -/
   | commit (v : V) (n : Nat) (G : V → Bool) (role : (s.rep v).role = .leader)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
+      (sealed : Sealed ((s.rep v).log.take n))
       (quorum : (members (s.rep v).log).quorum G)
       (acked : ∀ u, G u = true → ∃ a ∈ s.acks,
         a.who = u ∧ a.term = (s.rep v).term ∧ n ≤ a.index ∧ a.empty = false) :
@@ -493,6 +510,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   | vouch (v u : V) (k n : Nat) (B : V → Bool) (role : (s.rep v).role = .leader)
       (founded : (s.rep v).memory ≠ .founding)
       (own : lastTerm ((s.rep v).log.take n) = (s.rep v).term) (long : n ≤ (s.rep v).log.length)
+      (sealed : Sealed ((s.rep v).log.take n))
       (since : k ≤ s.born (s.rep v).term n u)
       (blocks : (members (s.rep v).log).blocked B)
       (acked : ∀ w, B w = true → ∃ a ∈ s.acks,
@@ -502,7 +520,8 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
   /-- The leader sends a snapshot of what it knows is committed. -/
   | snap (v : V) (m : Snapshot V C) (role : (s.rep v).role = .leader)
       (founded : (s.rep v).memory ≠ .founding) (term : m.term = (s.rep v).term) (n : Nat)
-      (some : 0 < n) (known : n ≤ (s.rep v).commit) (state : m.state = (s.rep v).log.take n) :
+      (some : 0 < n) (known : n ≤ (s.rep v).commit) (sealed : Sealed ((s.rep v).log.take n))
+      (state : m.state = (s.rep v).log.take n) :
       Step initial s { s with snaps := m :: s.snaps }
   /-- It takes the snapshot, on disk, unless it knows as much committed. -/
   | install (v : V) (m : Snapshot V C) (sent : m ∈ s.snaps) (to : m.to = v)
@@ -525,11 +544,11 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
       Step initial s (s.put v { s.rep v with memory := was, healing := 0, barred := true })
   /-- Its disk loses entries. -/
   | damage (v : V) (n j c : Nat) (fresh : (s.rep v).inc + 2 ≤ j) (known : c ≤ (s.rep v).commit)
-      (held : (s.rep v).log.take c <+: (s.rep v).disk.take n) :
+      (held : (s.rep v).log.take c <+: (s.rep v).disk.take n) (sealed : Sealed ((s.rep v).disk.take n)) :
       Step initial s (s.put v ((s.rep v).damaged n j c))
   /-- Its disk loses its term and its vote too, and entries. -/
   | wipe (v : V) (n j c t : Nat) (fresh : (s.rep v).inc + 2 ≤ j) (known : c ≤ (s.rep v).commit)
-      (held : (s.rep v).log.take c <+: (s.rep v).disk.take n)
+      (held : (s.rep v).log.take c <+: (s.rep v).disk.take n) (sealed : Sealed ((s.rep v).disk.take n))
       (term : lastTerm ((s.rep v).disk.take n) ≤ t) :
       Step initial s (s.put v ((s.rep v).wiped n j c t s.sown))
   | drop (v : V) (j : Nat) (fresh : (s.rep v).Fresh j) :

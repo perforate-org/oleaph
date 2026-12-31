@@ -305,7 +305,7 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
       let some q := s.reqs.find? fun q => q.term == term && q.who == v && q.inc == inc
         | throw "no request"
       let ballots := s.votes.filter fun b => b.req = q && new.granted.contains b.voter
-      act (.elect v q ballots) "is elected"
+      act (.elect v q ballots []) "is elected"
       if 0 < new.healing then act (.affirm v new.healing) "learns what it lacks"
   | _, some (.append m) => do
     hears m.term
@@ -367,7 +367,7 @@ def led : List (Act 4 String) :=
       named := fun _ => 0, at_ := fun _ => 0 }
   let blank : Entry (Fin 4) String := ⟨1, .blank⟩
   [.found 0, .stand 0 false fun _ => 0, .hear 1 1, .grant 1 q false,
-    .elect 0 q [⟨q, 1, 0, false⟩, ⟨q, 0, 0, false⟩], .sync 0, .settle 0, .send 0 1 0 0 none,
+    .elect 0 q [⟨q, 1, 0, false, 0⟩, ⟨q, 0, 0, false, 0⟩] [], .sync 0, .settle 0, .send 0 1 0 0 none,
     .take 1 ⟨1, 1, 0, 0, [first [0, 1, 2], blank], 0, none⟩, .sync 1, .ack 1 2, .ack 0 2,
     .commit 0 2 fun u => u.val < 2]
 
