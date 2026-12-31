@@ -11,6 +11,7 @@ pub(super) use self::absent::Absent;
 pub(super) use self::budget::Budget;
 pub(super) use self::on::{Keepers, hand_on};
 pub(super) use self::over::{Hands, settle};
+pub(super) use self::signs::{Signs, proposed};
 pub(super) use self::usual::Usual;
 use super::agree::Tally;
 use crate::remote::{Call, Reply};
@@ -21,6 +22,7 @@ mod budget;
 mod held;
 mod on;
 mod over;
+mod signs;
 mod usual;
 
 /// A write a client hands in: the shard it goes to, the call that hands

@@ -16,7 +16,6 @@ pub use self::checkpoints::{
     Checkpoints, Folded, Folding, Freezing, Merged, Merging, Named, Naming, Parted, Parting,
     Unlisted, Written,
 };
-pub use self::depth::Depth;
 pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
 pub use self::fielded::{
@@ -30,17 +29,13 @@ pub use self::strata::{
     Adopted, AnyMedium, AnyRange, Budget, InMemory, Layering, Outgrown, Refresh, Refreshed,
     Restrata, Room, Strata, StrataRange, Stratified, Trailing,
 };
-pub use self::versions::{Footprint, Versions};
+pub use self::versions::{Depth, Footprint, Versions};
 use super::Version;
 use crate::command::app::AppName;
-use crate::command::kept::usage::Usage;
-use crate::command::kept::usage::charge::OBJECTS;
+use crate::command::kept::usage::charged;
 use crate::command::txn::{KeyRange, is_ordered};
-use crate::group::APPS;
-use crate::span::End;
 
 mod checkpoints;
-mod depth;
 mod due;
 mod earlier;
 mod fielded;
@@ -49,6 +44,7 @@ mod leaf;
 mod paged;
 mod strata;
 mod sweeping;
+pub(super) mod tallies;
 mod versions;
 
 /// A key and its versions, as a [`Medium`] reads them.
@@ -194,14 +190,10 @@ pub trait Keys: Sync {
     fn reaching(&self, bytes: u64, newest: Version) -> Result<Option<Cow<'_, [u8]>>, Self::Error>;
 
     /// The bytes of its keys, none of their versions newer than `newest`,
-    /// that count against each app. It walks those that may unless the
-    /// medium keeps a tally.
-    ///
-    /// # Errors
-    ///
-    /// When it cannot read a key.
-    fn areas(&self, newest: Version) -> Result<Areas, Self::Error> {
-        areas_of_all(self, newest)
+    /// that count against each app, if it keeps a tally of them: else its
+    /// state does.
+    fn areas(&self) -> Option<Areas> {
+        None
     }
 }
 
@@ -213,31 +205,7 @@ pub(in crate::state) type Areas = BTreeMap<AppName, u64>;
 /// The app that `key` counts against as it holds `history`, if any, and how
 /// many bytes.
 fn area(key: &[u8], history: &History<'_>) -> Option<(AppName, u64)> {
-    let mut usage = Usage::default();
-    usage.wrote(key, None, history.value());
-    let (app, spent) = usage.iter().next()?;
-    Some((app.clone(), spent.stored()))
-}
-
-/// What the keys of `keys` count against each app, as [`Keys::areas`] says,
-/// found by walking those that may.
-///
-/// # Errors
-///
-/// When a key cannot be read.
-fn areas_of_all<K: Keys + ?Sized>(keys: &K, newest: Version) -> Result<Areas, K::Error> {
-    let mut areas = Areas::new();
-    for prefix in [APPS, OBJECTS] {
-        let past = End::past_prefix(prefix);
-        for record in keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest)) {
-            let (key, history) = record?;
-            if let Some((app, bytes)) = area(&key, &history) {
-                let held = areas.entry(app).or_default();
-                *held = held.saturating_add(bytes);
-            }
-        }
-    }
-    Ok(areas)
+    charged(key, history.value()?)
 }
 
 /// How many keys in a row that hold nothing a walk passes before it asks for

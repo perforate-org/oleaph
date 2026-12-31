@@ -18,6 +18,12 @@ The code is `Clock` and `KvState::as_of` in `crates/storage`, and `Rewind` in
 | `snapshots` | a reader sees exactly the state of that order at its moment, whichever shard it asks and whenever |
 | `restores` | a cluster restored to a moment has that state too |
 
+A leader may answer a read a little past its shard's clock, up to a moment that its log holds: its
+_pledge_. The next leader does not know what the last one answered, so it commits nothing up to
+there. A shard that a split makes has a leader of its own, but need not wait that long. The leader
+of the shard before stamps the split as it does a write, past all that it answered, and it answers
+nothing later until the split has applied. The new shard writes from that moment on.
+
 ## What it leaves out
 
 - Locks, aborts and lying coordinators, which are in [`txn`](../txn/README.md).
@@ -26,6 +32,7 @@ The code is `Clock` and `KvState::as_of` in `crates/storage`, and `Rewind` in
 - Whether the closed time moves on. It waits for transactions that are still undecided, and for a
   shard's clock, which moves only with commands.
 
-Instance `two` has two shards, three keys, four transactions, two readers and moments up to 5. The
-random tests in [`as_of.rs`](../../crates/storage/tests/as_of.rs) and in
+Instance `halves` has one shard, which splits into two. Instance `two` has two shards, three keys,
+four transactions, two readers and moments up to 5. The random tests in
+[`as_of.rs`](../../crates/storage/tests/as_of.rs) and in
 [`rewind`](../../crates/replication/raft/src/backup/rewind/tests.rs) check the code.

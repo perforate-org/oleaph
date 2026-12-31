@@ -37,6 +37,7 @@ impl KvStateOn<AnyMedium> {
             transit: self.transit.clone(),
             held: None,
             due: self.due.clone(),
+            charges: self.charges.clone(),
         }
     }
 }

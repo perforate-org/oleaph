@@ -217,7 +217,7 @@ fn members() -> Members {
 /// A split at key 2 into `right`.
 fn split(right: u64) -> Order {
     let split = Proposal::split(Split::new([2_u8], ShardId::new(right), Epoch::ZERO)).unwrap();
-    Order::Split(split, members())
+    Order::Split(Deadline::ZERO, split, members())
 }
 
 #[test]
@@ -852,7 +852,7 @@ fn the_right_half_splits_before_its_seed_is_written() {
         let (shard, third) = (ShardId::new(9), ShardId::new(10));
         let mut right = replica.open_shard(shard);
         let again = Split::new([3_u8], third, right.read(|state| state.shard().epoch()));
-        let again = Order::Split(Proposal::split(again).unwrap(), members());
+        let again = Order::Split(Deadline::ZERO, Proposal::split(again).unwrap(), members());
         let applied = right.apply(Index::new(8), &again.encode().unwrap());
         assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
         assert!(replica.nursery.sowing(third), "its seed waits too");

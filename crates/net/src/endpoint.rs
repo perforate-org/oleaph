@@ -15,7 +15,7 @@ use oleaph_client::{Reach, Reply, Request, Sharing};
 use oleaph_codec::DecodeError;
 use oleaph_consensus::{Duty, Replicated as _};
 use oleaph_crypto::{NodeSecret, VerifyingKey};
-use oleaph_meta::{Answer, Call, Meta};
+use oleaph_meta::{Answer, Call, Meta, Placement};
 use oleaph_raft::{Backup, Message, NodeId, Peer, Refusal, Response, Said};
 use oleaph_shard::{ShardId, SpaceId};
 use quinn::crypto::rustls::QuicServerConfig;
@@ -1049,16 +1049,28 @@ async fn awaited(replica: &crate::Replica, keys: Vec<Vec<u8>>, within: Duration)
 const MOST_AWAIT: Duration = Duration::from_secs(10);
 
 /// The registry, from the meta shard's leader wherever it is, and the
-/// nodes this node knows of.
+/// nodes this node knows of. A shard here that split is told of by its halves
+/// though the meta shard does not record them yet: who asks since the shard
+/// no longer holds a key need not wait until it does.
 async fn map(serving: &Serving) -> Reply {
     let Some(replica) = serving.inbox.replica(ShardId::META) else {
         return Reply::NoReplica;
     };
     match Meta::new(&replica, &serving.quic).registry().await {
         Ok(registry) => Reply::Map {
-            registry: Box::new(registry),
+            registry: Box::new(registry.knowing(placements(serving))),
             peers: serving.inbox.memberships().nodes(),
         },
         Err(error) => Reply::Failed(error.to_string()),
     }
+}
+
+/// Where the shards are that this node keeps a replica of, but for the meta
+/// shard.
+fn placements(serving: &Serving) -> Vec<Placement> {
+    let replicas = serving.inbox.replicas().into_iter();
+    replicas
+        .filter(|replica| replica.shard_id() != ShardId::META && replica.is_initialized())
+        .map(|replica| Placement::of(&*replica))
+        .collect()
 }
