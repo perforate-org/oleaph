@@ -92,6 +92,20 @@ await db.transact(async (tx) => {
 cluster.close();
 ```
 
+`t.json<User>()` takes what it reads to be a `User`. Given a schema, it checks:
+
+```ts
+import { z } from "zod";
+
+const users = defineMap("users", t.text, t.json(z.object({ name: z.string(), visits: z.int() })));
+```
+
+What the schema refuses is not written, and fails as a `DecodeError` when read.
+Any library of [Standard Schema](https://standardschema.dev) will do, such as
+Zod, Valibot and ArkType. Give a property that you add later a default, for the
+values from before to read. One that the schema leaves out goes when an `update`
+writes the value back.
+
 ## Graph
 
 A space has a graph as well: nodes with labels and properties, and edges

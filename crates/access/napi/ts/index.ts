@@ -47,6 +47,7 @@ export type {
   Row,
   Selection,
   Shape,
+  StandardSchema,
   SubGraphOptions,
   TemporalValue,
   ValueType,

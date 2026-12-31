@@ -109,6 +109,28 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+`t.json` gives what `json.loads` does. `t.json(User)` gives a `User`, and checks
+that it is one:
+
+```python
+from dataclasses import dataclass
+
+
+@dataclass
+class User:
+    name: str
+    visits: int = 0
+
+
+users = Map("users", t.text, t.json(User))
+```
+
+What is no `User` is not written, and fails as a `DecodeError` when read. `User`
+may be a dataclass whose fields are what JSON can say or dataclasses again, or a
+model of Pydantic, for dates, limits and the like. Give a field that you add
+later a default, for the values from before to read. A field that `User` does not
+have goes when an `update` writes the value back.
+
 ## Graph
 
 A space has a graph as well: nodes with labels and properties, and edges

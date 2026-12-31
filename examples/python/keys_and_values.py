@@ -1,22 +1,31 @@
 """Keys and values: the players of a game, and their scores."""
 
 import asyncio
-from typing import Any
+from dataclasses import dataclass, replace
 
 from oleaph import Batch, Map, Transaction, errors, t
 
 from cluster import join
 
+
+@dataclass
+class Player:
+    """One who plays."""
+
+    name: str
+    level: int
+
+
 # A map has a name, and types for its keys and its values. A key may be a
 # tuple: scores lie by their season, and in it by their points.
-players = Map("players", t.text, t.json)
+players = Map("players", t.text, t.json(Player))
 coins = Map("coins", t.text, t.i64)
 scores = Map("scores", t.tuple(t.u32, t.u32, t.text), t.bool)
 
 
-def level_up(player: Any) -> Any:
+def level_up(player: Player | None) -> Player | None:
     """The player a level up, if there is one."""
-    return player and {**player, "level": player["level"] + 1}
+    return player and replace(player, level=player.level + 1)
 
 
 async def pay(tx: Transaction) -> None:
@@ -33,15 +42,15 @@ async def main() -> None:
         db = await cluster.space("default")
 
         # Write a value, and read it back.
-        await db.put(players, "alice", {"name": "Alice", "level": 1})
+        await db.put(players, "alice", Player("Alice", 1))
         if alice := await db.get(players, "alice"):
-            print(f"{alice['name']} is at level {alice['level']}")
+            print(f"{alice.name} is at level {alice.level}")
 
         # Change a value by what it is. If another write comes between, this
         # runs again.
         await db.update(players, "alice", level_up)
         if alice := await db.get(players, "alice"):
-            print(f"now at level {alice['level']}")
+            print(f"now at level {alice.level}")
 
         # Add to a number where it is kept, but never below a least.
         await db.put(coins, "alice", 100)
