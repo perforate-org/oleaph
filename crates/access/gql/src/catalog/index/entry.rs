@@ -736,7 +736,7 @@ mod tests {
         Stretch, Unordered, Upkeep, Worded, WordedAs, after, against, has, node_of, stretches,
         value_to_index_key_bytes,
     };
-    use crate::catalog::by::By;
+    use crate::catalog::index::by::By;
     use crate::catalog::index::entry::whom;
     use crate::catalog::index::part::tests::Nothing;
     use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};

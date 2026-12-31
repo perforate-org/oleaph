@@ -17,6 +17,7 @@ mod kept;
 mod natural;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::repeat_n;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
@@ -24,6 +25,7 @@ pub(in crate::partitions) use self::done::Done;
 use self::kept::Kept;
 use crate::ask::Ask as _;
 use crate::change::Change;
+use crate::change::deed::Deed;
 use crate::change::spot::{Spot, Spots};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -118,6 +120,60 @@ impl Past {
         let kept = self.reaches(version).then_some(&self.kept)?;
         let done = kept.newest_past(version);
         Some(done.flat_map(|(vertex, _, done)| spots(graph, vertex, &done)))
+    }
+
+    /// What the changes past `version` did to `graph`, as it is now, in an
+    /// order to do it in elsewhere: `None` when it does not hold all of them.
+    #[must_use]
+    pub fn deeds(&self, graph: &Partitions, version: u64) -> Option<Vec<Deed>> {
+        let kept = self.reaches(version).then_some(&self.kept)?;
+        let since: Vec<_> = kept.latest(version).collect();
+        let mut touched = BTreeSet::new();
+        // How many more there are of each edge.
+        let mut edges: BTreeMap<_, i64> = BTreeMap::new();
+        let mut count = |side: &Side, vertex, by: i64| {
+            let more = edges.entry((side.ends(vertex), side.value()));
+            let more = more.or_default();
+            *more = more.saturating_add(by);
+        };
+        for (vertex, _, done) in since.into_iter().rev() {
+            match done {
+                Done::Vertex
+                | Done::Valued { .. }
+                | Done::Labeled(_)
+                | Done::Unlabeled(_)
+                | Done::Gone => {
+                    let _seldom = touched.insert(vertex);
+                }
+                Done::Added(side) if side.leaves() => {
+                    count(&side, vertex, 1);
+                }
+                Done::Removed(side) if side.leaves() => {
+                    count(&side, vertex, -1);
+                }
+                // The other end tells of it.
+                Done::Added(_) | Done::Removed(_) => {}
+            }
+        }
+        let edges = edges.into_iter().flat_map(|((ends, value), more)| {
+            let times = usize::try_from(more.unsigned_abs()).unwrap_or(usize::MAX);
+            let deed = if more > 0 {
+                Deed::Linked(ends, value)
+            } else {
+                Deed::Unlinked(ends, value)
+            };
+            repeat_n(deed, times)
+        });
+        // A number whose vertex is gone may be another's since.
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        for vertex in touched {
+            match graph.row(vertex) {
+                Some(row) => changed.push(Deed::Changed(Box::new(row))),
+                None => gone.push(Deed::Gone(vertex)),
+            }
+        }
+        // An edge wants both its ends.
+        Some(changed.into_iter().chain(edges).chain(gone).collect())
     }
 
     /// Notes at `version`, the newest, what went with the vertex that a

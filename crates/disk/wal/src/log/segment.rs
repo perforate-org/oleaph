@@ -102,6 +102,15 @@ impl Header {
     }
 }
 
+/// What stands at a place between two records of a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// A [`SyncMark`].
+    Mark,
+    /// The frame of the next record, this long.
+    Frame(usize),
+}
+
 /// One segment file, named by the first record it holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Segment {
@@ -155,6 +164,30 @@ impl Segment {
     /// The checksum is checked, and not the seal of a signed record: that
     /// needs the records before it.
     pub(crate) fn read(&self, lsn: Lsn) -> Result<Vec<u8>> {
+        let (file, sealing, mut next) = self.open_before(lsn)?;
+        loop {
+            let (found, at) = next;
+            let mut head = [0; frame::HEADER_LEN];
+            file.read_exact_at(&mut head, at)?;
+            let len = match self.stands(Some(&head), next)? {
+                Stands::Mark => {
+                    next = (found, at.saturating_add(bytes::len_u64(SyncMark::LEN)));
+                    continue;
+                }
+                Stands::Frame(len) => len,
+            };
+            if found == lsn {
+                let mut whole = vec![0; len];
+                file.read_exact_at(&mut whole, at)?;
+                return self.payload(&whole, lsn, at, sealing);
+            }
+            next = (found.next(), at.saturating_add(bytes::len_u64(len)));
+        }
+    }
+
+    /// Its file, how its records are protected, and the last of them no later
+    /// than `lsn` whose place is known, with where its frame starts.
+    pub(crate) fn open_before(&self, lsn: Lsn) -> Result<(File, Sealing, (Lsn, u64))> {
         let file = File::open(&self.path)?;
         let mut start = [0; LONGEST];
         let read = file.read_at(&mut start, 0)?;
@@ -163,36 +196,36 @@ impl Segment {
             .ok_or_else(|| self.corrupt(0, unread_header(&start)))?
             .format();
         let first = (self.first, bytes::len_u64(format.header_len()));
-        let (mut next, mut at) = self.marks.before(lsn).unwrap_or(first);
-        loop {
-            let mut head = [0; frame::HEADER_LEN];
-            file.read_exact_at(&mut head, at)?;
-            if SyncMark::starts(&head) {
-                at = at.saturating_add(bytes::len_u64(SyncMark::LEN));
-                continue;
-            }
-            let missing = |found| {
-                let expected = next;
-                self.corrupt(at, Corruption::LsnMismatch { expected, found })
-            };
-            let (found, len) = frame::peek(&head).ok_or_else(|| missing(Lsn::ZERO))?;
-            if found != next {
-                return Err(missing(found));
-            }
-            let len = frame::HEADER_LEN.saturating_add(len);
-            if found == lsn {
-                let mut whole = vec![0; len];
-                file.read_exact_at(&mut whole, at)?;
-                return self.payload(&whole, lsn, at, format.sealing());
-            }
-            at = at.saturating_add(bytes::len_u64(len));
-            next = next.next();
+        let before = self.marks.before(lsn).unwrap_or(first);
+        Ok((file, format.sealing(), before))
+    }
+
+    /// What stands at `at`, which starts with `head`: a mark, or else the
+    /// frame of the record `expected`.
+    pub(crate) fn stands(
+        &self,
+        head: Option<&[u8; frame::HEADER_LEN]>,
+        (expected, at): (Lsn, u64),
+    ) -> Result<Stands> {
+        if head.is_some_and(SyncMark::starts) {
+            return Ok(Stands::Mark);
         }
+        let (found, len) = head.and_then(frame::peek).unwrap_or((Lsn::ZERO, 0));
+        if found != expected {
+            return Err(self.corrupt(at, Corruption::LsnMismatch { expected, found }));
+        }
+        Ok(Stands::Frame(frame::HEADER_LEN.saturating_add(len)))
     }
 
     /// The payload of record `lsn`, whose frame at `at` is `whole`,
     /// protected as `sealing` says.
-    fn payload(&self, whole: &[u8], lsn: Lsn, at: u64, sealing: Sealing) -> Result<Vec<u8>> {
+    pub(crate) fn payload(
+        &self,
+        whole: &[u8],
+        lsn: Lsn,
+        at: u64,
+        sealing: Sealing,
+    ) -> Result<Vec<u8>> {
         let record = match frame::decode(whole) {
             Decoded::Record { payload, .. } => payload,
             Decoded::Invalid(invalid) => return Err(self.corrupt(at, Corruption::Frame(invalid))),

@@ -52,6 +52,7 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_consensus::{FastId, GivenUp, NodeId, Peer, Wait, Witnessed};
+use oleaph_feed::History;
 use oleaph_graph::{Finding, GraphRead};
 use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
@@ -74,6 +75,8 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::history::Since;
+use self::answering::history::{put_history, read_history};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
@@ -162,6 +165,7 @@ const WITHIN: u8 = 45;
 const PUBLISH: u8 = 46;
 const MAILS: u8 = 47;
 const LIVE: u8 = 48;
+const HISTORY: u8 = 49;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -214,6 +218,7 @@ const WORDED: u8 = 49;
 const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
 const TOLD: u8 = 52;
+const TRACED: u8 = 53;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -480,6 +485,9 @@ pub enum Call {
     /// crash fault tolerant shard: a [`Reply::Told`], or for a read that finds
     /// nothing out what it alone is answered.
     Live(Box<Live>),
+    /// What the shard changed in some time, which any of its replicas tells as
+    /// far as it kept it: a [`Reply::History`].
+    History(Since),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -635,6 +643,8 @@ pub enum Reply {
     Rollout(Option<Box<Rollout>>),
     /// The answer to [`Call::Live`].
     Told(Box<Told>),
+    /// The answer to [`Call::History`].
+    History(Box<History>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -821,6 +831,7 @@ impl Call {
             Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::History(_)
             | Self::Fate(_)
             | Self::Locked(_)
             | Self::Begin
@@ -920,6 +931,7 @@ impl Call {
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
             Self::Live(asked) => asked.encode(out)?,
+            Self::History(asked) => asked.encode(out),
             Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
@@ -994,6 +1006,7 @@ impl Call {
             | Self::LatestGraph(_)
             | Self::AsOf(_)
             | Self::Moving(_)
+            | Self::History(_)
             | Self::Fate(_)
             | Self::Locked(_)
             | Self::Await { .. }
@@ -1092,6 +1105,7 @@ impl Call {
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            HISTORY => Ok(Self::History(Since::decode(reader)?)),
             LIVE => Ok(Self::Live(Box::new(Live::decode(reader)?))),
             ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
@@ -1180,6 +1194,7 @@ impl Reply {
             | Self::Graph(_)
             | Self::AsOf(_)
             | Self::Moved(_)
+            | Self::History(_)
             | Self::Beside(..)
             | Self::Fate(_)
             | Self::Locked(_)
@@ -1305,6 +1320,7 @@ impl Reply {
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
             Self::Told(told) => told.encode(&mut out)?,
+            Self::History(history) => put_history(&mut out, history)?,
             Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, face)?,
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
@@ -1408,6 +1424,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
+            TRACED => Self::History(Box::new(read_history(&mut reader)?)),
             TOLD => Self::Told(Box::new(Told::decode(&mut reader)?)),
             ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {

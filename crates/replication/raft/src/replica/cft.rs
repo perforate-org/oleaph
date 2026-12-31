@@ -24,8 +24,8 @@ use oleaph_cft::{
     Patience, Standing, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Watched,
-    Witnessed,
+    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Recorded, Replicated, Role, Route, Wait,
+    Watched, Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
 use oleaph_graph::Swap;
@@ -1251,6 +1251,16 @@ impl<C: Config> Replicated for Replica<C> {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate(command).await?.1)
+    }
+}
+
+impl<C: Config> Recorded for Replica<C> {
+    fn changed(
+        &self,
+        time: (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<oleaph_feed::History, oleaph_feed::Error> {
+        self.machine.history(time, pledged)
     }
 }
 

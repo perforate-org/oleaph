@@ -871,6 +871,7 @@ impl<M: Keys> KvStateOn<M> {
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 recount = procedures.wrote(&key, held, wrote);
                 tell(Noted::took(&key, held, wrote));
+                tell(Noted::Put(version, &key, wrote.and_then(Stored::read)));
             };
             let row @ (_, wrote) = (version, value.as_deref());
             if let Laid::Over(at) = self
@@ -1361,7 +1362,8 @@ impl<M: Keys> KvStateOn<M> {
 
     /// As [`KvState::closed`], where every command from now on applies past
     /// `pledged` too.
-    fn closed_by(&self, pledged: Deadline) -> Deadline {
+    #[must_use]
+    pub fn closed_by(&self, pledged: Deadline) -> Deadline {
         let before = self.clock.now().before().max(pledged);
         self.locks
             .earliest()
