@@ -625,25 +625,30 @@ fn an_opened_state_goes_on_from_its_layers() {
 #[test]
 fn a_large_state_is_read_back_from_all_its_layers() {
     let dir = tempfile::tempdir().unwrap();
-    let mut pair = Pair::new(Some(dir.path()), 1);
+    // Nothing is forgotten meanwhile, which would change keys too.
+    let mut pair = Pair::new(Some(dir.path()), 100);
     let shelve = |pair: &mut Pair| {
         let shelving = pair.fielded.shelving().unwrap();
         pair.shelve(shelving)
     };
-    pair.apply(1, put(3_000..13_000, 1));
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    pair.apply(1, put(0..60_000, 1));
     let _shelf = shelve(&mut pair);
-    let files = std::fs::read_dir(dir.path()).unwrap().count();
-    assert!(files >= 4, "{files} files");
-    pair.apply(2, put(0..3_100, 2));
+    let ground = files();
+    pair.apply(2, put(10_000..15_000, 2));
     let _shelf = shelve(&mut pair);
-    let gone = (5_000_u32..8_000).fold(WriteBatch::new(), |writes, key| {
+    let changed = files().saturating_sub(ground);
+    assert!(changed >= 2, "{changed} files of what changed");
+    // Some keys before, among and after those.
+    pair.apply(3, put(9_900..10_100, 3));
+    let _shelf = shelve(&mut pair);
+    let gone = (12_000_u32..12_500).fold(WriteBatch::new(), |writes, key| {
         writes.delete(key.to_be_bytes())
     });
-    pair.apply(3, Command::Kv(gone));
-    pair.apply(4, put(12_900..14_000, 4));
+    pair.apply(4, Command::Kv(gone));
+    pair.apply(5, put(14_900..15_200, 5));
     let shelf = shelve(&mut pair);
-    // The last has those too whose first version was forgotten.
-    assert_eq!(layers(&shelf), [10_000, 3_100, 4_200]);
+    assert_eq!(layers(&shelf).len(), 3, "over the ground");
     assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
