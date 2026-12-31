@@ -320,16 +320,23 @@ async fn a_record_that_lost_heights_goes_on_from_a_state() {
     for byte in 0..6 {
         let _large = alone.put(vec![byte; MIB]).await;
     }
-    let next = alone.keep(state).await;
-    lines.record(&alone.committees, now).unwrap();
-    let last = alone.put(b"2".to_vec()).await;
-    let _shown = alone.keep(next).await;
-    lines.record(&alone.committees, now).unwrap();
+    // A state after the large ones: nothing that follows it is lost.
+    let next = alone.keep(alone.replica.height()).await;
     let chronicle = alone.chronicle();
-    // The first one it kept past those lost may have lost some after it too.
+    // A round takes no state while the replica keeps another: the next does.
+    for _ in 0..TRIES {
+        lines.record(&alone.committees, now).unwrap();
+        if states(&chronicle).last() >= Some(&next) {
+            break;
+        }
+        ticked(vec![Arc::clone(&alone.replica)]).await;
+    }
     let kept = states(&chronicle);
     assert_eq!(kept.first(), Some(&state));
     assert!(kept.last() >= Some(&next), "{kept:?}");
+    let last = alone.put(b"2".to_vec()).await;
+    let _shown = alone.keep(next).await;
+    lines.record(&alone.committees, now).unwrap();
     assert_eq!(alone.then(&chronicle, last).unwrap().unwrap(), b"2");
 }
 
