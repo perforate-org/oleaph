@@ -230,7 +230,7 @@ f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
 fc57afa72cdb200a crates/disk/filecoin/src/shelf/tests.rs without_a_key_files_are_only_read
 5198c9c147ee2bcd crates/disk/logs/src/entry.rs what_went_well_and_said_nothing_is_quiet
-0984fd01a5005a78 crates/disk/logs/src/files.rs the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged
+a633000ba5a54348 crates/disk/logs/src/files.rs the_oldest_goes_when_the_disk_is_short_but_not_what_was_just_logged
 3ac6a9697c6ba20c crates/disk/logs/src/limits.rs a_space_that_shares_a_shard_has_a_part_of_that
 cbf3025ec339d4dc crates/disk/logs/src/lines.rs the_beginning_and_the_end_are_kept_of_many_lines
 9591d701bd30e43f crates/disk/logs/src/query.rs lines_are_found_by_level_and_text
@@ -294,6 +294,7 @@ ebbd809533327f9a crates/host/publish/src/tests.rs a_pull_request_s_job_puts_an_a
 bc97c22911df0460 crates/host/publish/src/tests/files.rs the_entrance_takes_no_file_that_is_not_what_it_says
 617cdd42d46046fa crates/host/shares/src/lib.rs one_may_hold_as_much_as_it_leaves
 e26e774d38e954e3 crates/host/shares/src/lib.rs whoever_holds_much_leaves_as_much_again
+3958c941607ca1c7 crates/host/telemetry/otlp/src/record.rs a_line_and_what_its_call_came_to_are_records_of_the_app
 4dd0b666c6d8bffb crates/host/turns/src/line/tests.rs a_crowd_at_one_does_not_keep_another_waiting
 70ffda270806edff crates/host/turns/src/line/tests.rs a_crowd_from_one_place_does_not_keep_those_from_others_waiting
 5fd79068de342798 crates/host/turns/src/line/tests.rs turns_are_shared_by_how_long_they_took
@@ -420,6 +421,9 @@ f767ec0c651e7488 crates/node/src/client/installing/following.rs only_those_liste
 e80d8f5f0a1cc88c crates/node/src/client/installing/radicle.rs a_patch_has_a_number_of_its_own
 23add74b9543b04d crates/node/src/client/keeping.rs a_round_tells_of_a_place_that_is_not_paid_for
 be316a181fc05ebe crates/node/src/client/keeping.rs an_operator_is_told_in_time_to_pay
+280ff052c98f94c0 crates/node/src/client/watch/forwarding.rs a_file_is_to_have_some_of_it_and_a_service_is_not
+cba35f300f5b6f52 crates/node/src/client/watch/forwarding/sending.rs a_call_that_is_refused_holds_up_no_other
+473bd6a4a65d03e5 crates/node/src/client/watch/forwarding/sending.rs files_lie_in_the_folder_of_their_day
 7b0949d02b8ee918 crates/node/src/client/watch/paged.rs the_last_call_comes_first_with_all_that_is_known_of_it
 d61ccc0840e9a4db crates/node/src/client/watch/said.rs a_call_that_ran_on_several_nodes_is_shown_once
 406a77be7e5fdbc1 crates/node/src/client/watch/said.rs what_comes_later_is_shown_once
@@ -444,7 +448,9 @@ e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of
 bbe926f68711058d crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_on_a_bft_space_whose_controller_approves
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
+b46959661617cb1d crates/node/tests/console/apps/logs.rs a_collector_is_sent_what_comes_as_it_does
 e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_an_app_logged_for_a_request
+2e2ef91080e6483c crates/node/tests/console/apps/logs.rs a_controller_sends_what_a_space_logged_on
 763360dbf8436949 crates/node/tests/console/apps/logs.rs an_operator_reads_what_happened_to_the_node
 d804ff6654b73c7d crates/node/tests/console/apps/migrations.rs an_app_changes_its_data_while_it_runs_and_goes_back
 c6dab65db347a889 crates/node/tests/console/apps/rollout.rs a_version_goes_on_and_back_by_itself_in_a_space_that_shares_a_shard
@@ -491,7 +497,7 @@ cca561c1887015ae crates/node/tests/console/tenants.rs an_app_of_a_space_that_sha
 9937f4d373589b67 crates/node/tests/console/tenants.rs shards_that_spaces_share_are_taken_back_to_a_moment_one_by_one
 64947331c59fb89d crates/node/tests/console/tenants.rs spaces_go_on_in_a_shard_that_was_restored_in_place_of_theirs
 2d2aaec5e5b1c975 crates/node/tests/console/tenants.rs the_directory_s_charter_leads_to_shards_whose_committees_changed
-62e68429542a7cfc crates/node/tests/console/tenants.rs the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged
+4b247f8ea68876ac crates/node/tests/console/tenants.rs the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged
 a0256bde633d1607 crates/node/tests/console/tenants.rs the_owner_reads_what_an_app_logged_before_its_space_moved
 4079509042417cfe crates/node/tests/console/tenants.rs what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone
 317e72e1d942aa0e crates/node/tests/console/tenants.rs where_openers_are_named_only_they_open_spaces

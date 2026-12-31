@@ -15,6 +15,7 @@ use crate::block::Filling;
 use crate::files::{self, Shelves, owners};
 use crate::gauge::Gauge;
 use crate::query::{self, Found, Query};
+use crate::tail::{self, Later, Position};
 use crate::{Entry, Limits, Moment, Owner, Place};
 
 /// How long an entry waits for others to be written with.
@@ -161,6 +162,17 @@ impl Logs {
             // It ended, if it does not answer: what is written is there.
             let _answered = written.recv();
         }
+    }
+
+    /// What was written of the logs of `owner` after `position`, about `bytes` of
+    /// it at most. Whoever goes on from where it ends reads each call once, in
+    /// the order in which they were written, within a second or so of its end.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn after(&self, owner: &Owner, position: Position, bytes: u64) -> io::Result<Later> {
+        tail::after(&owner.folder(&self.dir), position, bytes)
     }
 
     /// The apps that there is something of, in order, those too whose first
@@ -364,7 +376,7 @@ impl Writer {
             None => return,
         };
         let sealed = filling.sealed(dropped, now);
-        let written = sealed.and_then(|block| self.shelves.append(owner, at, &block));
+        let written = sealed.and_then(|block| self.shelves.append(owner, (at, now), &block));
         self.note(written);
     }
 
@@ -412,7 +424,7 @@ mod tests {
     use super::{Instant, Job, Logs, MOST_WAITING, PATIENCE, sync_channel, until};
     use crate::entry::tests::said;
     use crate::limits::tests::SMALL;
-    use crate::{Entry, Level, Limits, Moment, Owner, Place, Query, RequestId};
+    use crate::{Entry, Level, Limits, Moment, Owner, Place, Position, Query, RequestId};
 
     fn owner(app: &str) -> Owner {
         Owner::new(Place::Space(1), app).unwrap()
@@ -478,6 +490,8 @@ mod tests {
         assert_eq!(next.trouble(), None);
         let all = next.find(&owner("shop"), &Query::last(9)).unwrap();
         assert_eq!(all.entries().len(), 3, "the quiet call is not there");
+        let later = next.after(&owner("shop"), Position::START, u64::MAX);
+        assert_eq!(later.unwrap().into_parts().0.entries(), all.entries());
     }
 
     #[test]

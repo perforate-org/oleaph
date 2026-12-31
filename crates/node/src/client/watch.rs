@@ -5,6 +5,7 @@
 //! answered itself.
 
 mod asking;
+pub mod forwarding;
 pub mod logs;
 mod paged;
 pub mod question;
