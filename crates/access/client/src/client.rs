@@ -28,13 +28,13 @@ use parking_lot::Mutex;
 use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
-#[cfg(feature = "bft")]
-use self::batch::{Batching, Joined, Turn, yielded};
 use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{
-    Absent, Budget, Hearing, Keepers, Signs, Usual, Write, hand_on, proposed, settle,
+    Absent, Batching, Budget, Hearing, Joined, Keepers, Signs, Turn, Usual, Write, hand_on,
+    proposed, settle, yielded,
 };
+use self::leaders::Leaders;
 #[cfg(feature = "bft")]
 use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
@@ -73,14 +73,13 @@ mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
 #[cfg(feature = "bft")]
-mod batch;
-#[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
 pub use self::carry::{Carriage, Carried, Uncarried};
 mod fast;
 #[cfg(feature = "bft")]
 mod hand;
+mod leaders;
 #[cfg(feature = "bft")]
 mod serving;
 mod shards;
@@ -174,8 +173,7 @@ struct Known {
     /// What nobody may ask the apps there for a while.
     pauses: BTreeMap<(SpaceId, AppName), Pauses>,
     peers: BTreeMap<NodeId, Peer>,
-    /// The node that last answered for each shard.
-    leaders: BTreeMap<ShardId, NodeId>,
+    leaders: Leaders,
     /// The shards of the Byzantine fault tolerant spaces a region meta
     /// told of: where their keys may be, and nothing of who keeps them.
     claimed: BTreeSet<ShardId>,
@@ -254,17 +252,9 @@ impl Known {
         first: Option<NodeId>,
     ) -> Option<(NodeId, Peer)> {
         let peers = self.keepers(shard)?;
-        let last = self.leaders.get(&shard).copied();
+        let last = self.leaders.of(shard);
         let id = turns.next(peers.keys().copied(), last.or(first))?;
         Some((id, peers.get(&id)?.clone()))
-    }
-
-    /// Forgets that `id` answered for `shard` last, as it did not answer
-    /// now: the next call on the shard would wait for it first.
-    fn forget_leader(&mut self, shard: ShardId, id: NodeId) {
-        if self.leaders.get(&shard) == Some(&id) {
-            let _forgotten = self.leaders.remove(&shard);
-        }
     }
 
     /// Where `id` listens, as a region meta tells, or as a member of a
@@ -382,7 +372,7 @@ impl<R: Reach, T: Time> Client<R, T> {
                 apps: BTreeMap::new(),
                 pauses: BTreeMap::new(),
                 peers: entry,
-                leaders: BTreeMap::new(),
+                leaders: Leaders::default(),
                 claimed: BTreeSet::new(),
                 #[cfg(feature = "bft")]
                 anchors: BTreeMap::new(),
@@ -611,7 +601,11 @@ impl<R: Reach, T: Time> Client<R, T> {
     /// [`Unheard::Mismatched`] when a node is there and cannot talk to this
     /// client, of the first such; otherwise [`Unheard::Silent`].
     pub async fn try_learn(&self) -> Result<(), Unheard> {
-        self.learn_from(self.peers()).await
+        let peers = {
+            let known = self.known.lock();
+            known.leaders.first(&known.peers)
+        };
+        self.learn_from(peers).await
     }
 
     /// What keeps a node that this client knows of from talking to it, a
@@ -641,7 +635,7 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// Asks one of `peers` after another where the shards are and which
     /// spaces there are, until one answers, or why none did.
-    async fn learn_from(&self, peers: BTreeMap<NodeId, Peer>) -> Result<(), Unheard> {
+    async fn learn_from(&self, peers: Vec<(NodeId, Peer)>) -> Result<(), Unheard> {
         let asked = mapped((&self.reach, &self.time), peers, CALL_TIMEOUT);
         let (registry, all) = asked.await?;
         self.adopt(registry, all);
@@ -877,7 +871,8 @@ impl<R: Reach, T: Time> Client<R, T> {
                 region: Some(region),
                 ..
             } => {
-                if self.learn_from(region.entries().clone()).await.is_err() {
+                let peers = region.entries().clone().into_iter().collect();
+                if self.learn_from(peers).await.is_err() {
                     return None;
                 }
                 (self.space(name)? == space).then_some(space)
@@ -1758,7 +1753,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = match self.reach.reach(id, peer, request).await {
             Ok(reply) => reply,
             Err(error) => {
-                self.known.lock().forget_leader(shard, id);
+                // The next call on the shard would wait for it first.
+                self.known.lock().leaders.forget(shard, id);
                 if once && error.kind() != io::ErrorKind::NotConnected {
                     return Ok(Reply::Discarded(None));
                 }
@@ -1771,7 +1767,7 @@ impl<R: Reach, T: Time> Client<R, T> {
         if let Some(leader) = reply.redirect() {
             return Err(Passed::On(leader));
         }
-        let _previous: Option<NodeId> = self.known.lock().leaders.insert(shard, id);
+        self.known.lock().leaders.answered(shard, id);
         Ok(reply)
     }
 }
