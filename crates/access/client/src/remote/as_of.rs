@@ -370,12 +370,17 @@ impl AsOf {
 /// Appends what each look found, tagged.
 pub(super) fn put_found(out: &mut Vec<u8>, found: &[Sight]) -> io::Result<()> {
     out.push(THEN);
+    put_sights(out, found)
+}
+
+/// Appends how many `found` are, and each.
+pub(super) fn put_sights(out: &mut Vec<u8>, found: &[Sight]) -> io::Result<()> {
     put_count(out, found.len())?;
     found.iter().try_for_each(|sight| sight.encode(out))
 }
 
-/// Reads what [`put_found`] wrote past its tag.
-pub(super) fn read_found(reader: &mut Reader<'_>) -> Result<Vec<Sight>, DecodeError> {
+/// Reads what [`put_sights`] wrote.
+pub(super) fn read_sights(reader: &mut Reader<'_>) -> Result<Vec<Sight>, DecodeError> {
     let mut found = Vec::new();
     for _ in 0..reader.read::<u32>()? {
         found.push(Sight::decode(reader)?);

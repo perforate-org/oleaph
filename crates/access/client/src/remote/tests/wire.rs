@@ -90,7 +90,7 @@ fn partition() -> impl Strategy<Value = u32> + Clone {
     0..1_u32 << 21
 }
 
-fn sight() -> impl Strategy<Value = Sight> {
+pub(super) fn sight() -> impl Strategy<Value = Sight> {
     prop_oneof![
         (partition(), any::<u32>()).prop_map(|(vgp, node)| Sight::Vertex(Ok(
             oleaph_graph::Found::Neighbors(vec![vertex(vgp, node)])
@@ -246,7 +246,7 @@ fn rehearsed() -> impl Strategy<Value = Reply> {
     .prop_map(|rehearsed| Reply::Rehearsed(Box::new(rehearsed)))
 }
 
-fn looking() -> impl Strategy<Value = AsOf> {
+pub(super) fn looking() -> impl Strategy<Value = AsOf> {
     (any::<u64>(), proptest::collection::vec(look(), 0..4))
         .prop_map(|(moment, looks)| AsOf::new(Deadline::from_millis(moment), looks))
 }
@@ -524,7 +524,7 @@ fn appended() -> impl Strategy<Value = Reply> {
         })
 }
 
-fn reply() -> impl Strategy<Value = Reply> {
+pub(super) fn reply() -> impl Strategy<Value = Reply> {
     let node = proptest::option::of(any::<u64>().prop_map(NodeId::new));
     prop_oneof![
         any::<u8>().prop_map(|seed| Reply::Map {

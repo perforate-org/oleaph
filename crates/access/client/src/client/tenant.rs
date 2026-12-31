@@ -422,6 +422,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Route(_)
         | Call::Procedures
         | Call::Within(..)
+        | Call::Live(_)
         | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Digests(_)
@@ -479,6 +480,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Judged(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
+        | Reply::Told(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)

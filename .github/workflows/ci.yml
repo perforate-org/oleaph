@@ -270,6 +270,15 @@ jobs:
           npm ci --no-audit --no-fund
           npm run check
           npm test
+      - name: The types and tests of what follows answers
+        working-directory: crates/access/client/live/js
+        run: |
+          npm ci --no-audit --no-fund
+          npm run check
+          npm test
+      - name: Answers that a real node keeps up to date
+        working-directory: crates/access/client/live/js
+        run: npm run test:node
       - name: The signer in a browser, against the node
         working-directory: crates/access/http/js
         run: |

@@ -194,6 +194,10 @@ const CATCH_UP_POLL: Duration = Duration::from_millis(100);
 /// How long a client waits for a request.
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(3);
 
+/// How long a node waits for something to tell a client that asked for it to
+/// wait: well within [`CLIENT_TIMEOUT`].
+const MOST_AWAIT: Duration = Duration::from_secs(1);
+
 /// How many replicas a client tries before it gives up on a request.
 /// With [`ROUTE_BACKOFF`] this spans a few elections and stays inside
 /// [`CLIENT_TIMEOUT`].
@@ -1633,6 +1637,12 @@ impl Shards for Cluster {
 /// The reply of `replica` to `call`, or where to make it instead.
 async fn led(replica: Arc<Replica<Sim>>, call: Call) -> Result<Reply, Redirected> {
     let made = call.clone();
+    if let Call::Live(asked) = &call
+        && let Some(within) = asked.within()
+    {
+        let stirred = asked.stirred(&replica);
+        let _stirred = SimRuntime::timeout(within.min(MOST_AWAIT), stirred).await;
+    }
     heard(&made, answer(&replica, call).await)
 }
 

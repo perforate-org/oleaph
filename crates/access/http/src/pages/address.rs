@@ -91,16 +91,10 @@ impl Address {
         if method != Method::GET || headers.contains_key(AUTHORIZATION) {
             return None;
         }
-        let known = |scheme: &&HeaderValue| *scheme == "https" || *scheme == "http";
-        let scheme = headers.get(SCHEME).filter(known);
-        let origin = [(HOST, headers.get(HOST)), (SCHEME, scheme)]
-            .into_iter()
-            .filter_map(|(name, value)| Some((name, value?.clone())))
-            .collect();
         Some(Self {
             space,
             visit: visit.clone(),
-            origin,
+            origin: named(headers).collect(),
         })
     }
 
@@ -165,6 +159,23 @@ impl Address {
         let headers = self.origin.iter().cloned().collect();
         self.visit.clone().call(&Method::GET, &headers, Vec::new())
     }
+}
+
+/// The host and the scheme that `headers` name.
+fn named(headers: &HeaderMap) -> impl Iterator<Item = (HeaderName, HeaderValue)> {
+    let known = |scheme: &&HeaderValue| *scheme == "https" || *scheme == "http";
+    let scheme = headers.get(SCHEME).filter(known);
+    [(HOST, headers.get(HOST)), (SCHEME, scheme)]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?.clone())))
+}
+
+/// All that a request with `headers` says that is not of whoever sent it:
+/// what the page is asked for with that everybody gets.
+pub(crate) fn origin(headers: &HeaderMap) -> HeaderMap {
+    let domain = headers.get(FORWARDED).cloned();
+    let domain = domain.map(|domain| (FORWARDED, domain));
+    named(headers).chain(domain).collect()
 }
 
 #[cfg(test)]

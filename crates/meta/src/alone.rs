@@ -3,7 +3,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
-use oleaph_consensus::{Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction};
+use oleaph_consensus::{
+    Duty, FastPath, Members, NodeId, Reads, Replicated, Route, Transaction, Watched,
+};
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
     Command, Deadline, Draft, Finished, KeyValue, KvState, Outcome, Sure as _, Version, WriteBatch,
@@ -91,6 +93,8 @@ impl Transaction for Writes<'_> {
 }
 
 impl FastPath for Alone {}
+
+impl Watched for Alone {}
 
 impl Replicated for Alone {
     type Medium = oleaph_storage::Memory;

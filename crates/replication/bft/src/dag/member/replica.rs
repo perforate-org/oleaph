@@ -17,6 +17,7 @@ use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+    Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -1790,6 +1791,9 @@ fn is_news(time: Time, now: Time) -> bool {
 /// It takes no writes on the fast path: its blocks have a fast path of
 /// their own.
 impl<H: Host> FastPath for Replica<H> {}
+
+/// The word of one member is not to be believed.
+impl<H: Host> Watched for Replica<H> {}
 
 impl<H: Host> Replicated for Replica<H> {
     type Medium = Fielded;

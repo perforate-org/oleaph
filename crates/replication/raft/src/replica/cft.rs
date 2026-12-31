@@ -24,7 +24,8 @@ use oleaph_cft::{
     Patience, Standing, Status, Syncs, Term, Ticket, Time, Trail, Trailed,
 };
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
+    Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Watched,
+    Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
 use oleaph_graph::Swap;
@@ -37,6 +38,7 @@ use oleaph_turns::Whose;
 use oleaph_wal::Protection;
 
 use super::load::{Busy, Load};
+use oleaph_watches::Watches;
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
@@ -1249,6 +1251,12 @@ impl<C: Config> Replicated for Replica<C> {
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {
         data(self.replicate(command).await?.1)
+    }
+}
+
+impl<C: Config> Watched for Replica<C> {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        Some(self.machine.watches())
     }
 }
 

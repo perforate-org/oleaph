@@ -7,7 +7,7 @@ use std::ops::Bound;
 use futures_util::FutureExt as _;
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Replicated, Route,
-    Transaction, Wait, Witnessed,
+    Transaction, Wait, Watched, Witnessed,
 };
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
@@ -15,7 +15,8 @@ use oleaph_storage::{
     Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Quota, Span, Stamp,
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
-use std::sync::Mutex;
+use oleaph_watches::Watches;
+use std::sync::{Arc, Mutex};
 
 use super::Chunk;
 use super::Search;
@@ -29,6 +30,7 @@ use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving, Parting};
 
 /// How calls and replies are encoded.
+mod live;
 mod wire;
 
 /// Of what a [`Fake`] has reads that take longer read.
@@ -49,6 +51,8 @@ pub(crate) struct Fake {
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
     apart: ReadApart,
+    /// What nodes have it watch, if it does that.
+    watches: Option<Arc<Watches>>,
 }
 
 /// No transactions: a client builds its own.
@@ -99,6 +103,15 @@ impl Fake {
             shard,
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
+            watches: None,
+        }
+    }
+
+    /// It, as one that watches what nodes read.
+    fn watching(self) -> Self {
+        Self {
+            watches: Some(Arc::default()),
+            ..self
         }
     }
 
@@ -216,6 +229,12 @@ impl Replicated for Fake {
                 panic!("not applied: {applied:?}")
             }
         }
+    }
+}
+
+impl Watched for Fake {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        self.watches.clone()
     }
 }
 
@@ -993,8 +1012,7 @@ impl oleaph_storage::Interpret for Words {
 }
 
 fn script_call(body: &str, args: &[&str]) -> oleaph_storage::Call {
-    let _given =
-        oleaph_storage::interpret_with(oleaph_storage::Language::Lua, std::sync::Arc::new(Words));
+    let _given = oleaph_storage::interpret_with(oleaph_storage::Language::Lua, Arc::new(Words));
     oleaph_storage::Call::new(
         oleaph_storage::Digest::of(body.as_bytes()),
         vec![b"k".to_vec()],

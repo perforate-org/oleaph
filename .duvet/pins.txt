@@ -1,3 +1,4 @@
+e1030847e0882ebd crates/access/client/live/src/tests/told.rs a_change_is_told_soon_and_that_there_is_none_from_time_to_time
 d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fenced_before_any_forgets
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
@@ -148,6 +149,11 @@ e9d8c2f335cb0fc3 crates/access/gql/tests/queries/made_up/viewed/written/scenes.r
 028bd6db71b9622c crates/access/http/src/pages/tests.rs a_page_kept_is_served_until_what_it_shows_changes
 51b77feb9eb88ed0 crates/access/http/src/pages/tests.rs a_page_on_disk_outlasts_the_server
 5d4177ac6a9c0b43 crates/access/http/src/pages/tests.rs whoever_has_a_page_drawn_pays_for_it_and_nobody_who_sees_it
+47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
+fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
+3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
+f8d8b6815101e530 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
+d96288e95665959e crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
 e6a332abb4528e2d crates/access/http/src/tests.rs a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one
 59ff16588a56eb8d crates/access/http/src/tests.rs that_a_signature_does_not_hold_goes_on_record
@@ -234,6 +240,7 @@ b4344cca8dc6c7df crates/checks/sim/tests/sim/layout/placement.rs a_replica_moves
 99e847247ac4327c crates/checks/sim/tests/sim/layout/spaces.rs a_transaction_spans_spaces_alike_in_assurance
 352233bc89a3b3b1 crates/checks/sim/tests/sim/layout/splits.rs a_node_that_missed_the_split_comes_to_hold_both_halves
 0c051f9516ba0a72 crates/checks/sim/tests/sim/layout/splits.rs both_halves_keep_their_keys_and_take_writes
+300a8b010817ab13 crates/checks/sim/tests/sim/live.rs a_listener_has_the_answers_as_of_the_moment_it_is_told_of
 3358fb22e819e03a crates/checks/sim/tests/sim/locks.rs decisions_long_past_their_deadline_are_forgotten
 956ed71476703c51 crates/checks/sim/tests/sim/locks.rs whoever_runs_into_a_lock_past_its_deadline_resolves_it
 ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_write_survives_a_full_cluster_restart
@@ -467,6 +474,9 @@ e5fa2fb47c8bde95 crates/node/tests/console/apps.rs a_node_answers_the_queries_of
 bbe926f68711058d crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_on_a_bft_space_whose_controller_approves
 f15b2460b15beace crates/node/tests/console/apps/deploying.rs a_machine_puts_an_app_with_a_key_of_its_own
 eca9a784c9494e22 crates/node/tests/console/apps/deploying.rs what_a_radicle_node_tells_of_is_built_and_put_in_place
+c47ab595f3623a12 crates/node/tests/console/apps/live.rs a_client_is_told_every_few_seconds_that_its_answers_stand
+91d8c8e2ebf079c2 crates/node/tests/console/apps/live.rs a_statement_that_writes_is_not_followed
+3c2dcb92770f1ce3 crates/node/tests/console/apps/live.rs what_a_client_follows_is_sent_again_whenever_it_is_another
 b46959661617cb1d crates/node/tests/console/apps/logs.rs a_collector_is_sent_what_comes_as_it_does
 e46d7190e6256dfa crates/node/tests/console/apps/logs.rs a_controller_reads_what_an_app_logged_for_a_request
 2e2ef91080e6483c crates/node/tests/console/apps/logs.rs a_controller_sends_what_a_space_logged_on
@@ -706,6 +716,7 @@ dca11c3dabea94ca crates/search/follow/tests/postgres.rs whichever_side_stops_the
 6f54c1f1097990a6 crates/search/index/tests/filter.rs a_filter_is_true_false_or_unknown_as_in_sql
 308f2310ccd594fc crates/search/index/tests/index.rs a_document_is_found_by_its_words_until_it_changes
 649d60b9ecd41016 crates/search/index/tests/index.rs embeddings_find_passages_that_share_no_word_with_the_query
+8eb963ab386737c8 crates/shard/watches/src/watches/tests.rs a_change_is_told_once_until_it_is_heard
 cb0427e663b8293f crates/storage/src/command/install/config.rs one_that_is_too_long_is_refused_and_does_not_decode
 d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_so_many
 3cf93df882ae1402 crates/storage/src/command/install/editions.rs those_it_ran_last_are_kept
@@ -768,6 +779,8 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 981c014c97348121 specs/leaving/leaving.qnt soon
 98b7b33eedb1b1c3 specs/letters/letters.qnt atMostOnce
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
+d151c8ad86c0bfaa specs/live/live.qnt noneMissed
+dc7676d2611fb8e6 specs/live/live.qnt shownIsTrue
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
 ecb927f5c8051c38 specs/mailbox/mailbox.qnt inOrder

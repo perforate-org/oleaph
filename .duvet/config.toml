@@ -36,6 +36,9 @@ source = "docs/daemons.md"
 source = "docs/https.md"
 
 [[specification]]
+source = "docs/live.md"
+
+[[specification]]
 source = "docs/postgresql.md"
 
 [[specification]]
