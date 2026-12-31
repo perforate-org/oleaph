@@ -520,6 +520,23 @@ impl Driven {
         self.core.sprout(Sprout::Votes);
     }
 
+    /// Stops as `action` of the model says, and starts again as the model's
+    /// replica is `after`: what that knows committed is what its machine
+    /// applied, its disk is what is left, and it recalls the same.
+    fn stop(&mut self, action: &str, after: &Model) {
+        let applied = Index::new(after.commit);
+        match action {
+            "damage" => self.damage(after.disk.len(), after.recall, applied),
+            "wipe" => self.wipe(after),
+            "relapse" => {
+                self.crash(applied);
+                self.recall(after.recall);
+            }
+            // "crash" | "crashApplied"
+            _ => self.crash(applied),
+        }
+    }
+
     /// Its disk loses the log after the first `kept` entries, or all of it
     /// if its snapshot holds that one, and it recalls as `recall` says: the
     /// model calls one that lost all of it empty. Its machine applied the log
@@ -932,40 +949,14 @@ fn replay(path: &Path) -> Result<(), Fault> {
                 .get_mut(&replica()?)
                 .unwrap()
                 .seed(voters.clone(), Recall::Whole),
-            "relapse" => {
-                // `progress` calls it `was`; the model's replica recalls it.
-                let who = replica()?;
-                let was = models(step)?[&name(who)].recall;
-                let back = driven.get_mut(&who).unwrap();
-                back.crash(Index::ZERO);
-                back.recall(was);
-            }
-            "damage" => {
-                // `progress` calls it `cut`; the model's new disk is what is
-                // left.
+            "relapse" | "damage" | "wipe" | "crash" | "crashApplied" => {
                 let who = replica()?;
                 let after = &models(step)?[&name(who)];
-                let (kept, recall) = (after.disk.len(), after.recall);
-                driven
-                    .get_mut(&who)
-                    .unwrap()
-                    .damage(kept, recall, Index::new(after.commit));
-            }
-            "wipe" => {
-                let who = replica()?;
-                let after = &models(step)?[&name(who)];
-                driven.get_mut(&who).unwrap().wipe(after);
+                driven.get_mut(&who).unwrap().stop(action, after);
             }
             "loosen" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Loose),
             "tighten" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Synced),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
-            "crash" | "crashApplied" => {
-                // What the model's replica knows committed is what its
-                // machine applied.
-                let who = replica()?;
-                let applied = Index::new(models(step)?[&name(who)].commit);
-                driven.get_mut(&who).unwrap().crash(applied);
-            }
             "deliver" => {
                 let (from, to, message) = message(step)?;
                 let reader = driven.get_mut(&to).unwrap();

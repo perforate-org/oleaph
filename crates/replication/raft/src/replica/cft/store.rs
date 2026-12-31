@@ -580,9 +580,11 @@ impl<C: Config, T: Transport> Shared<C, T> {
             }
         }
         let down: Vec<_> = self.ward.lock().down().map(|(shard, _)| shard).collect();
-        // One without the state its log starts after waits for its split.
-        let down = down.into_iter();
-        for shard in down.filter(|shard| !self.layout.home(*shard).lacks_state()) {
+        for shard in down {
+            if self.layout.home(shard).lacks_state() {
+                // It opens once the split that made it applies again.
+                continue;
+            }
             let due = {
                 let _opening = self.opening.lock();
                 self.ward.lock().opens(shard, Moment::<C>::now())

@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::ErrorKind;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -51,6 +50,18 @@ impl Cluster {
     fn home(&self, node: u64, shard: ShardId) -> PathBuf {
         let shards = self.root.path().join(node.to_string()).join("shards");
         shards.join(shard.get().to_string())
+    }
+
+    /// Leaves the disk of `node`, which is stopped, as it was before the
+    /// split that made [`RIGHT`] was applied.
+    fn unsplit(&self, node: u64) {
+        let root = self.root.path().join(node.to_string());
+        for held in ["shards", "seeds", "ran"] {
+            let held = root.join(held).join(RIGHT.get().to_string());
+            if held.exists() {
+                fs::remove_dir_all(held).unwrap();
+            }
+        }
     }
 
     fn stop(&mut self, node: u64) {
@@ -448,15 +459,7 @@ fn a_half_that_ran_nowhere_before_all_stopped_starts() {
         }
         cluster.posts.0.lock().inboxes.clear();
         for node in 1..=3 {
-            // As the disk is before the split is applied.
-            let shard = RIGHT.get().to_string();
-            for held in ["shards", "seeds", "ran"] {
-                let held = cluster.root.path().join(node.to_string()).join(held);
-                match fs::remove_dir_all(held.join(&shard)) {
-                    Err(error) if error.kind() != ErrorKind::NotFound => panic!("{error}"),
-                    _ => {}
-                }
-            }
+            cluster.unsplit(node);
         }
         for node in 1..=3 {
             cluster.start(node);
