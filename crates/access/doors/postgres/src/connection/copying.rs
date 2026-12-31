@@ -22,7 +22,7 @@ pub(super) use self::lines::Stage;
 use self::lines::{Escape, Lines};
 use super::block::Company;
 use super::prepared::Data;
-use super::weight::keep;
+use super::weight::{Statements, keep};
 use crate::frame::Format;
 use crate::kind::Kind;
 use crate::refusal::{Refusal, State};
@@ -295,7 +295,7 @@ pub(super) struct Arriving {
 #[derive(Debug)]
 pub(super) enum Then {
     /// The statements that came in one text with this one, after it.
-    Statements(VecDeque<String>),
+    Statements(Statements),
     /// As the client says next.
     Heed,
 }

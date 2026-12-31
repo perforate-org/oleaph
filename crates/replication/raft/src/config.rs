@@ -80,11 +80,17 @@ const LONGEST_LOG: u64 = 512 << 20;
 /// them in memory and on the disk beside a state of a quarter of that.
 const LARGE_LOG: u64 = 32 << 20;
 
+/// The longest a replica takes to apply what came since its last snapshot, about,
+/// when it starts again: every shard of a cluster that went down whole is away
+/// for that long. Changes of a graph take some 0.15 µs for each byte of their
+/// commands, so 128 MiB of them took 20 s.
+const LONGEST_REPLAY: Duration = Duration::from_secs(3);
+
 /// Heartbeats every 50 ms, elections after 150 to 300 ms without one, and
 /// a snapshot once 5000 entries, or some of 32 MiB, are applied past the last
 /// one and their commands take as many bytes as its image, or as a memory shard's
-/// largest state ([`Ceiling::DEFAULT`]), or once they take 512 MiB,
-/// however few they are; a task that awaits an answer
+/// largest state ([`Ceiling::DEFAULT`]), or once they take 512 MiB
+/// or took 3 s to apply, however few they are; a task that awaits an answer
 /// sleeps until it comes ([`Waiting::Asleep`]).
 impl Default for Settings {
     fn default() -> Self {
@@ -93,7 +99,8 @@ impl Default for Settings {
             election: (Duration::from_millis(150), Duration::from_millis(300)),
             compaction: Compaction::with_state(5000, Ceiling::DEFAULT.bytes().get())
                 .enough(LARGE_LOG)
-                .within(LONGEST_LOG),
+                .within(LONGEST_LOG)
+                .applied_in(LONGEST_REPLAY),
             waiting: Waiting::Asleep,
             trailing: None,
         }
@@ -264,11 +271,12 @@ mod tests {
     }
 
     #[test]
-    fn a_log_grows_to_512_mib_at_most() {
+    fn a_log_grows_to_512_mib_or_3_s_at_most() {
         let entries = Compaction::with_state(5000, 134_217_728);
+        let bounded = entries.enough(33_554_432).within(536_870_912);
         assert_eq!(
             Settings::default().compaction(),
-            entries.enough(33_554_432).within(536_870_912)
+            bounded.applied_in(Duration::from_secs(3))
         );
     }
 

@@ -74,6 +74,12 @@ impl Removed {
         })
     }
 
+    /// Whether a node that keeps its replicas in `dir` noted that it deleted
+    /// `shard`.
+    pub(super) fn is_noted(dir: &Path, shard: ShardId) -> io::Result<bool> {
+        path(dir, shard, REMOVED).try_exists()
+    }
+
     /// Every shard that the node deleted which keeps its replicas in `dir`.
     ///
     /// # Errors

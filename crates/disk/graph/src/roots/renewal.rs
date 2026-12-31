@@ -9,7 +9,7 @@ use crate::id::Tract;
 use crate::partitions::Partitions;
 use crate::partitions::chunks::{CHUNK_PAGES, Keeping, Mark, Pages};
 use crate::partitions::memory::{PAGE, SharedMemory};
-use crate::partitions::sheet::{Layer, Layers, Sheet};
+use crate::partitions::sheet::{Checking, Layer, Layers, Sheet};
 use crate::roots::Roots;
 use crate::roots::chunks::Listed;
 
@@ -152,7 +152,9 @@ impl Renewal {
         }
         held.retain(|sheet, _| !stays.contains(&sheet.tract()));
         for (tract, layers) in Layers::of(held) {
-            graph.open(tract, layers).map_err(|_| Unrenewed::Graph)?;
+            graph
+                .open(tract, layers, Checking::Whole)
+                .map_err(|_| Unrenewed::Graph)?;
         }
         for (sheet, pages) in arriving {
             let kept = graph.expect_in(sheet, pages);

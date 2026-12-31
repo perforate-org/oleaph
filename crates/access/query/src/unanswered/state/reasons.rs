@@ -79,6 +79,7 @@ impl From<&Unfit> for State {
             Unfit::Refused(Refused::Blank(_)) => Self::Unset,
             Unfit::Refused(Refused::Unsupported(_) | Refused::Unlearned(_)) => Self::Unsupported,
             Unfit::Untold(why) => Self::from(why),
+            Unfit::Crowded => Self::OutOfMemory,
             // Those that go by themselves came where they may not.
             Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_) => {
                 Self::Within
@@ -107,7 +108,8 @@ impl From<&SqlError> for State {
     fn from(why: &SqlError) -> Self {
         match why {
             SqlError::Unsupported { .. } | SqlError::NoReturning(_) => Self::Unsupported,
-            SqlError::TooDeep { .. } => Self::TooDeep,
+            SqlError::TooDeep { .. } | SqlError::TooManyTables { .. } => Self::TooDeep,
+            SqlError::TooManyColumns { .. } => Self::TooManyColumns,
             SqlError::UnknownColumn { .. } => Self::UndefinedColumn,
             SqlError::NoTable { .. } | SqlError::UnknownTable(_) | SqlError::NoColumns { .. } => {
                 Self::UndefinedTable
@@ -231,6 +233,7 @@ impl From<&Fault> for State {
             Fault::Spent(_) => Self::Spent,
             Fault::NotACount | Fault::Untellable(_) => Self::BadSetting,
             Fault::HasEdges | Fault::NoEnd | Fault::NoRow => Self::ForeignKey,
+            Fault::Crowded => Self::OutOfMemory,
             Fault::Taken(_) => Self::Unique,
             Fault::Shared => Self::Depended,
             Fault::Forbidden(_) | Fault::Unwitting => Self::Forbidden,
@@ -438,6 +441,7 @@ mod tests {
             (Refused::Unsupported(some()).into(), State::Unsupported),
             (Refused::Unlearned(Vec::new()).into(), State::Unsupported),
             (Unfit::Indexing(Vec::new()), State::Within),
+            (Unfit::Crowded, State::OutOfMemory),
             (Untold::Elsewhere.into(), State::Unsupported),
         ]);
         all([
@@ -482,6 +486,8 @@ mod tests {
             (SqlError::Plan(planned()), State::Unsupported),
             (SqlError::SchemaStatement, State::Syntax),
             (SqlError::Ties, State::Syntax),
+            (SqlError::TooManyTables { most: 1 }, State::TooDeep),
+            (SqlError::TooManyColumns { most: 1 }, State::TooManyColumns),
         ]);
     }
 
@@ -567,6 +573,7 @@ mod tests {
             (Fault::NoEnd, State::ForeignKey),
             (Fault::NoRow, State::ForeignKey),
             (Fault::Taken(None), State::Unique),
+            (Fault::Crowded, State::OutOfMemory),
             (Fault::Shared, State::Depended),
             (Fault::Unwitting, State::Forbidden),
             (Fault::Unfitting, State::Unfitting),

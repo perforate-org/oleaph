@@ -8,10 +8,10 @@
 pub use self::introduction::Introduction;
 
 pub(crate) mod apps;
+pub(crate) mod easing;
 mod introduction;
 mod publishing;
 mod seclusion;
-pub(crate) mod signs;
 
 use std::collections::BTreeSet;
 use std::pin::pin;

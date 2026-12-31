@@ -109,10 +109,7 @@ impl Held {
     /// As the first state of a shard that a split made of one whose leaders
     /// may answer as `pledge` says.
     fn split_off(self, pledge: Pledge) -> Self {
-        Self {
-            pledge: pledge.inherited(),
-            ..self
-        }
+        Self { pledge, ..self }
     }
 
     /// How far the state holds the log, the writes on the fast path it
@@ -759,7 +756,9 @@ impl Inner {
         let order = Logged::decode(order).map_err(|error| Error::Io(io::Error::other(error)))?;
         let applied = match order {
             Logged::Command(moment, command) => self.command(index, moment, command)?,
-            Logged::Split(split, members) => self.split(index, &split, members)?,
+            Logged::Split(moment, split, members) => {
+                self.split((index, moment), &split, members)?
+            }
             Logged::Meet(id, peer) => {
                 let _former = self.held.peers.insert(id, peer);
                 unchanged
@@ -818,15 +817,21 @@ impl Inner {
         self.watches.lose();
     }
 
-    /// Splits the shard at `index` and sows the right half: its state as
+    /// Splits the shard at `index`, an entry its leader stamped with
+    /// `moment`, and sows the right half: its state as
     /// of that entry, whose log starts there with `members`, reached at
     /// this shard's peers. A right half in memory waits in the nursery
     /// too, for its replica to take as it is.
-    fn split(&mut self, index: Index, split: &Split, members: Members) -> Result<Applied> {
+    fn split(
+        &mut self,
+        (index, moment): (Index, Deadline),
+        split: &Split,
+        members: Members,
+    ) -> Result<Applied> {
         // The follower's index holds keys the left half no longer does.
         self.lose();
-        let seed =
-            Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
+        let seed = Held::founding(index, members, self.held.peers.clone())
+            .split_off(self.held.pledge.parted(moment));
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
         let paged = self.state.has_pages();

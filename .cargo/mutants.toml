@@ -56,6 +56,8 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # Where it cannot be seen whether a file has a name, each open one has.
+    "disk/wal/src/apart.rs.* is_named -> io::Result<bool> with Ok\\(false\\)",
     # In place of a page's place in a file where there are no files: of a type
     # that has no value, so nothing calls it.
     "disk/graph/src/partitions/memory/nowhere.rs",
@@ -404,6 +406,8 @@ exclude_re = [
     "replace > with >= in Tally::add_(all|rows)",
     # An empty list finds its room as it grows.
     "replace Fans::of -> Self with Default::default",
+    # A file holds nothing back to flush: its own flush does nothing.
+    "replace <impl Write for Sheet<'_>>::flush",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

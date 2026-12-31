@@ -10,7 +10,7 @@ use hyper::{Method, Response, StatusCode};
 use oleaph_client::{Answered, Error, Hit};
 use oleaph_edge::Unread;
 use oleaph_logs::RequestId;
-use oleaph_query::{Broken, Fault, Unanswered};
+use oleaph_query::{Broken, Fault, Unanswered, Unfit};
 use oleaph_storage::{
     Abort, Barred, CDN_CACHE_CONTROL, DRAWN_BY, Deadline, Header, Interpreted, KEPT_WHILE,
     Unsettled,
@@ -609,6 +609,9 @@ const fn unqueried(unanswered: &Unanswered) -> StatusCode {
         Unanswered::Broken(Broken::Fault(Fault::Forbidden(_) | Fault::Unwitting)) => {
             StatusCode::FORBIDDEN
         }
+        Unanswered::Broken(Broken::Fault(Fault::Crowded)) | Unanswered::Unfit(Unfit::Crowded) => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         Unanswered::Broken(Broken::Fault(_) | Broken::TooMany)
         | Unanswered::Breach { .. }
         | Unanswered::Taken(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -651,6 +654,7 @@ mod tests {
     use hyper::StatusCode;
     use hyper::header::{CONTENT_TYPE, RETRY_AFTER};
     use oleaph_client::{Answered, Error, Hit};
+    use oleaph_query::{Broken, Fault, Unfit};
     use oleaph_shard::SpaceId;
     use oleaph_storage::{Abort, Barred, Deadline, Interpreted, Unsettled};
 
@@ -785,6 +789,20 @@ mod tests {
             let answer = Answer::of((None, Err(error)));
             assert_eq!(answer.status, status, "{why}");
             assert_eq!(answer.body, Body::Why(why));
+        }
+    }
+
+    #[test]
+    fn a_query_that_finds_no_room_may_be_asked_again() {
+        for (why, status) in [
+            (Unfit::Crowded.into(), StatusCode::SERVICE_UNAVAILABLE),
+            (
+                Broken::Fault(Fault::Crowded).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (Unfit::Indexing(Vec::new()).into(), StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(Answer::queried(Err(why)).status, status);
         }
     }
 

@@ -11,12 +11,14 @@ use verus_builtin_macros::verus;
 #[cfg(feature = "verify")]
 use vstd::prelude::*;
 
+pub use self::depth::Depth;
 pub(in crate::state) use self::front::Front;
 pub(in crate::state) use self::rows::Before;
 use self::rows::Rows;
 pub(in crate::state) use self::stored::Stored;
 use crate::version::Version;
 
+mod depth;
 mod front;
 mod patch;
 mod rows;

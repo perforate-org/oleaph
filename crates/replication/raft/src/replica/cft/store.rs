@@ -2,11 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
 use oleaph_cft::{Index, Left, Members};
 use oleaph_crypto::VerifyingKey;
+use oleaph_hands::{most, split};
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use oleaph_wal::disk;
@@ -15,7 +17,7 @@ use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
-use super::{Reach, Replica};
+use super::{Loaded, Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::keys::{empty, founded};
@@ -117,9 +119,8 @@ impl<C: Config, T: Transport> Store<C, T> {
                 let home = store.shared.layout.home(*shard);
                 home.is_cleared() || home.lacks_state()
             };
-            for shard in shards.into_iter().filter(|shard| !closed(shard)) {
-                let _replica: Arc<Replica<C>> = store.shared.open(shard)?;
-            }
+            let open = shards.into_iter().filter(|shard| !closed(shard));
+            store.shared.open_all(open.collect())?;
         }
         store.shared.plant()?;
         Ok(store)
@@ -326,11 +327,38 @@ impl<C: Config, T: Transport> Shared<C, T> {
     /// Opens the replica of `shard` from its home, empty if it has none,
     /// and adds it to the store. The caller holds `opening`.
     fn open(&self, shard: ShardId) -> Result<Arc<Replica<C>>> {
+        self.start(self.load(shard)?)
+    }
+
+    /// The replica of `shard` as its home has it, on any thread.
+    fn load(&self, shard: ShardId) -> Result<Loaded> {
         let home = self.layout.home(shard);
-        let replica = Arc::new(Replica::open(
+        let ground = Ground::new(home, self.nursery.clone(), self.heralds.clone());
+        Loaded::read(&self.member, shard, ground)
+    }
+
+    /// Opens the replicas of `shards`, some at once where there are cores: but
+    /// one after another where the runtime drives them. The caller holds
+    /// `opening`.
+    fn open_all(&self, shards: Vec<ShardId>) -> Result<()> {
+        let hands = match C::DRIVE {
+            Drive::Threads => most(),
+            Drive::Runtime => NonZeroUsize::MIN,
+        };
+        let loaded = split(shards, hands, |shard| self.load(shard))?;
+        // That starts tasks, which only a thread of the runtime can.
+        loaded
+            .into_iter()
+            .try_for_each(|loaded| self.start(loaded).map(drop))
+    }
+
+    /// Starts the replica that was `loaded` and adds it to the store. The
+    /// caller holds `opening`.
+    fn start(&self, loaded: Loaded) -> Result<Arc<Replica<C>>> {
+        let shard = loaded.shard();
+        let replica = Arc::new(Replica::start(
             &self.member,
-            shard,
-            &Ground::new(home, self.nursery.clone(), self.heralds.clone()),
+            loaded,
             &self.settings,
             self.reach.clone(),
         )?);

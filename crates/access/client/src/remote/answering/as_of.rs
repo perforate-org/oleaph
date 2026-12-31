@@ -9,12 +9,13 @@ mod walk;
 use std::error::Error;
 use std::mem::take;
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use oleaph_consensus::Replicated;
-use oleaph_gql::{Posed, Stage};
+use oleaph_gql::{Posed, Room, Stage};
 use oleaph_graph::Found;
-use oleaph_shard::Reading;
+use oleaph_shard::{Reading, SpaceId};
+use oleaph_shares::{Portion, Store};
 use oleaph_storage::{Deadline, Keys, Unsettled, Witness};
 use oleaph_turns::Whose;
 use oleaph_watches::Recorder;
@@ -33,6 +34,19 @@ const MOST_AT_ONCE: usize = 1 << 10;
 
 /// How often the shard goes on with the rows or the walk of one look.
 const TURNS: u32 = 16;
+
+/// The most bytes that the queries take which the members in this process answer for
+/// those who asked them, all together. What finds no room is left to whoever asked, who
+/// has room of their own for it or not.
+const MOST_TAKEN: usize = 536_870_912;
+
+/// What they take, by the space that they are asked of.
+static TAKEN: LazyLock<Store<SpaceId>> = LazyLock::new(|| Store::of(MOST_TAKEN));
+
+/// The memory for what is asked of `space` in one call.
+fn room(space: SpaceId) -> Room {
+    Room::sharing(TAKEN.load(space, Portion::Same))
+}
 
 /// Why a [`Look`] finds nothing in a shard.
 #[derive(Debug)]
@@ -99,14 +113,17 @@ struct Sights<'a> {
     /// What has not gone as far as it may.
     way: Option<Way<'a>>,
     seen: Vec<Sight>,
+    /// The memory for each of them.
+    room: Room,
 }
 
 impl<'a> Sights<'a> {
-    fn new(looks: &'a [Look]) -> Self {
+    fn new(looks: &'a [Look], room: Room) -> Self {
         Self {
             ahead: looks.iter(),
             way: None,
             seen: Vec::new(),
+            room,
         }
     }
 
@@ -128,13 +145,19 @@ impl<'a> Sights<'a> {
             self.seen.extend(vertices(&mut self.ahead, part)?);
             match self.ahead.next() {
                 Some(Look::Rows(fragment)) => {
-                    self.way = Some(Way::Rows(Box::new(Rows::begin(part, fragment)?)));
+                    self.way = Some(Way::Rows(Box::new(Rows::begin(
+                        part,
+                        fragment,
+                        self.room.another(),
+                    )?)));
                 }
                 Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
-                Some(Look::Query(question)) => match query::begin(part, question)? {
-                    Begun::Answered(sight) => self.seen.push(sight),
-                    Begun::Long(posed) => return Ok(Seen::Long(posed)),
-                },
+                Some(Look::Query(question)) => {
+                    match query::begin(part, question, self.room.another())? {
+                        Begun::Answered(sight) => self.seen.push(sight),
+                        Begun::Long(posed) => return Ok(Seen::Long(posed)),
+                    }
+                }
                 Some(look) => self.seen.push(see(look, part)?),
                 None => return Ok(Seen::All(take(&mut self.seen))),
             }
@@ -235,7 +258,7 @@ async fn answer<R: Replicated>(
     (pledged, recorder): (Deadline, Option<&Arc<Recorder>>),
 ) -> Reply {
     let moment = asked.moment();
-    let mut sights = Sights::new(asked.looks());
+    let mut sights = Sights::new(asked.looks(), room(replica.shard().space()));
     loop {
         let turn = replica.read(|state| {
             let state = noted(state.pledged(pledged), recorder);
@@ -315,4 +338,29 @@ pub(super) fn waiting<M: Keys>(
         Unsettled::Forgotten | _ => None,
     };
     held.map_or(Reply::Unsettled(unsettled), Reply::Refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::SpaceId;
+
+    use super::room;
+
+    //= docs/protection.md#memory-for-requests
+    //# What a node
+    //# works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
+    //# of it.
+    #[test]
+    fn one_space_takes_half_of_what_there_is_for_all_of_them() {
+        let [one, other] = [1, 2].map(|space| room(SpaceId::new(space)));
+        let mebibytes = |many: usize| many << 20;
+        assert!(one.take(mebibytes(257)).is_err());
+        let held = one.take(mebibytes(250));
+        assert!(held.is_ok());
+        // Half of what the first left.
+        assert!(other.take(mebibytes(132)).is_err());
+        assert!(other.take(mebibytes(125)).is_ok());
+        drop(held);
+        assert!(other.take(mebibytes(250)).is_ok());
+    }
 }

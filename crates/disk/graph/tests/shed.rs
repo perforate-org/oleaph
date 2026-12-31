@@ -17,8 +17,8 @@ use oleaph_graph::{
 use proptest::prelude::*;
 
 use {
-    blake3 as _, bytes as _, crc32c as _, criterion as _, leb128fmt as _, oleaph_codec as _,
-    oleaph_cow as _, oleaph_crypto as _, oleaph_pages as _, oleaph_wal as _, parking_lot as _,
+    blake3 as _, bytes as _, crc32c as _, criterion as _, hashbrown as _, leb128fmt as _,
+    oleaph_codec as _, oleaph_crypto as _, oleaph_pages as _, oleaph_wal as _, parking_lot as _,
     serde_json as _, thiserror as _,
 };
 
