@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use http_body_util::Full;
+use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Body, Bytes, Incoming};
 use hyper::header::{HOST, HeaderMap, HeaderValue, LOCATION};
 use hyper::http::uri::Authority;
@@ -227,9 +227,8 @@ async fn meet<F, B>(
             let open = Open::of(&asked);
             let answered = answer(request);
             async move {
-                let answered = answered.await;
-                drop(open);
-                answered
+                let answered = answered.await?;
+                Ok::<_, Infallible>(answered.map(|body| open.until_sent(body)))
             }
         })
     };
@@ -284,6 +283,15 @@ impl Open {
         let _ever = asked.ever.fetch_add(1, Ordering::Relaxed);
         let _open = asked.open.fetch_add(1, Ordering::Relaxed);
         Self(Arc::clone(asked))
+    }
+
+    /// `body`, the request's answer: it is not answered until all of that is
+    /// sent.
+    fn until_sent<B: Sent>(self, body: B) -> impl Sent {
+        body.map_frame(move |frame| {
+            let _open = &self;
+            frame
+        })
     }
 }
 
