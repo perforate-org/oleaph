@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lara_graph::NodeLabel;
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
 
@@ -22,6 +23,7 @@ use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::{Drawing, Leaving};
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
+use crate::run::change::clear;
 use crate::run::change::reckon::Reckoner;
 use crate::run::change::refer;
 use crate::run::change::within::{self, Whereabouts};
@@ -272,6 +274,24 @@ impl<'q, G: Graph> Draft<'q, G> {
             Dependents::Hold => Leaving::Bare,
         };
         within::emptied(self.run.known(), tables, leaving).await
+    }
+
+    /// Nothing, unless one of `vertices` or of those that it writes has an edge that
+    /// is in the way of `label`, whose table is on its way out in `catalog`: one of
+    /// no table that goes too, or with what it is at.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::HasEdges`] when one has.
+    pub async fn part_with(
+        &mut self,
+        (catalog, label): (&Catalog, NodeLabel),
+        vertices: &[GlobalVertexId],
+    ) -> Result<(), Broken<G::Error>> {
+        if clear::is_tied(self.run.known(), (catalog, label), vertices).await? {
+            return Err(Fault::HasEdges.into());
+        }
+        Ok(())
     }
 
     /// Has rows be held against what they name as `timed` says from here on, as far

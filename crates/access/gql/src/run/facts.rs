@@ -443,6 +443,17 @@ impl Facts {
         rules::unsaid(&self.tables, after, said)
     }
 
+    /// Whether a table is on its way out.
+    pub(super) fn some_go(&self) -> bool {
+        self.tables.some_go()
+    }
+
+    /// Nothing, unless what carries `labels` goes with tables that are on their way
+    /// out.
+    pub(super) fn stays(&self, labels: &[NodeLabel]) -> Result<(), Breach> {
+        rules::stays(&self.tables, labels)
+    }
+
     /// Whether something is declared of the edges of `label`.
     pub(super) fn is_declared(&self, label: EdgeLabel) -> bool {
         self.tables.are_of_edges(label)
@@ -681,13 +692,15 @@ impl Facts {
 
     /// Whether changes keep the entries of indexes of `owner` or keep to a
     /// table it may be in, so that all of it is to be known where some of it
-    /// is written.
+    /// is written. That holds of every edge as long as some table goes, as its ends
+    /// may go with that.
     pub(super) fn is_indexed(&self, owner: Owner) -> bool {
         match owner {
             Owner::Node(_) => self.indexes.are_of(None) || self.tables.are_of_nodes(),
             Owner::Edge(edge) => {
                 let label = edge.label();
-                self.indexes.are_of(Some(label)) || self.tables.are_of_edges(label)
+                let is_told = self.indexes.are_of(Some(label)) || self.tables.are_of_edges(label);
+                is_told || self.tables.some_go()
             }
         }
     }

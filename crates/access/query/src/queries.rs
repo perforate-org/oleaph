@@ -20,8 +20,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Undeclared,
-    Unfit, Value, Verb, numbered,
+    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit, Value,
+    Verb, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -36,11 +36,10 @@ pub use self::known::{Known, Locking};
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
-use crate::catalogs;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
 use crate::sent::{Ran, Report};
-use crate::site::{Own, Within};
+use crate::site::{Clearing, Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -444,6 +443,18 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         answer
     }
 
+    /// Clears away what is left of the tables that were dropped from `space`, which
+    /// nobody sees any more. Whoever drops one does that for a few rows. The rest is
+    /// for whoever keeps the space, now and then, and it does not matter how
+    /// many do it at once or how far each comes.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when it did not come to the end: some of it is left then.
+    pub async fn clear_away(&self, space: SpaceId) -> Result<(), Unanswered> {
+        Box::pin(self.access.live(space).clear_away(Clearing::All)).await
+    }
+
     /// What `parsed`, in SQL, takes and gives, by what `space` declares
     /// now, as far as that says: a type of which it says nothing is unknown.
     ///
@@ -526,11 +537,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
-            match Box::pin(tabling.change(&definition)).await {
-                // The rows of a table go with it, for which it takes one moment.
-                Err(Unanswered::Catalog(catalogs::Error::Undeclared(Undeclared::Occupied(_)))) => {}
-                made => return made,
-            }
+            Box::pin(tabling.change(&definition)).await?;
+            // The change is made. What is left of a table goes on being cleared away.
+            let _cleared = Box::pin(tabling.into_site().clear_away(Clearing::Some)).await;
+            return Ok(());
         }
         let mut tries = Tries::default();
         loop {

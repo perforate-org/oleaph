@@ -422,7 +422,7 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     }
 
     /// The space, and where it is.
-    const fn home(&self) -> (&'shards S, SpaceId) {
+    pub(crate) const fn home(&self) -> (&'shards S, SpaceId) {
         (self.shards, self.basis.space())
     }
 }

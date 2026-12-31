@@ -5,6 +5,7 @@
 //! does not matter.
 
 pub(crate) mod adapt;
+pub(crate) mod clear;
 pub(super) mod conform;
 pub(super) mod draw;
 pub(crate) mod fill;

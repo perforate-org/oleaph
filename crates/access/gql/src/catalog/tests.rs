@@ -274,10 +274,10 @@ fn other_bytes_are_no_catalog() {
             bytes.extend_from_slice(&number.to_le_bytes());
             oleaph_codec::put_bytes(&mut bytes, name.as_bytes()).unwrap();
         }
-        // No edge labels, no properties, no index was ever made, no
+        // None discarded or to spare, no edge labels, no properties, no index was ever made, no
         // tables, no sequences, no layouts, no columns, no comments, no
         // views, no enumerated types, no domains.
-        bytes.extend_from_slice(&[0; 64]);
+        bytes.extend_from_slice(&[0; 88]);
         Catalog::decode(&bytes).map(|catalog| catalog.node_labels().count())
     };
     assert_eq!(labels(&[(1, "a"), (2, "b"), (0xFFFE, "c")]), Ok(3));
@@ -290,8 +290,8 @@ fn other_bytes_are_no_catalog() {
     ] {
         assert_eq!(labels(&entries), Err(DecodeError::Invalid), "{why}");
     }
-    assert_eq!(Catalog::decode(&[0; 79]), Err(DecodeError::Trailing));
-    assert_eq!(Catalog::decode(&[0; 77]), Err(DecodeError::Truncated));
+    assert_eq!(Catalog::decode(&[0; 103]), Err(DecodeError::Trailing));
+    assert_eq!(Catalog::decode(&[0; 101]), Err(DecodeError::Truncated));
 }
 
 #[test]

@@ -1,0 +1,153 @@
+//! Having go what has a label that no table is of any more.
+
+use std::collections::BTreeSet;
+
+use lara_graph::NodeLabel;
+use oleaph_graph::{Ends, GlobalVertexId};
+
+use super::adapt::Part;
+use super::{Doomed, know};
+use crate::catalog::Catalog;
+use crate::catalog::table::rows::Discarded;
+use crate::catalog::table::{Orphan, Rows};
+use crate::plan::expr::Labels;
+use crate::plan::{Along, Taken};
+use crate::row::element::{Edge, Owner};
+use crate::run::Broken;
+use crate::run::change::reckon::Reckoner;
+use crate::run::eval::known::Known;
+use crate::run::facts::Facts;
+use crate::run::facts::changed::Changes;
+use crate::run::facts::held::Want;
+use crate::run::graph::Graph;
+
+/// The labels of vertices that are [discarded](Catalog::discarded) in `catalog`.
+fn discarded(catalog: &Catalog) -> BTreeSet<NodeLabel> {
+    let all = catalog.discarded().map(Discarded::rows);
+    let nodes = all.filter_map(|rows| match rows {
+        Rows::Nodes(label) => Some(label),
+        Rows::Edges(_) => None,
+    });
+    nodes.collect()
+}
+
+/// Those of `vertices` that have a label which is discarded in `catalog` and none
+/// that is not, once they are `known`.
+fn lost<'v, G: Graph>(
+    known: &'v Known<'_, G>,
+    gone: &'v BTreeSet<NodeLabel>,
+    vertices: &'v [GlobalVertexId],
+) -> impl Iterator<Item = GlobalVertexId> + 'v {
+    let vertices = vertices.iter().copied();
+    vertices.filter(|vertex| {
+        let labels = known.facts().labels(*vertex).unwrap_or_default();
+        !labels.is_empty() && labels.iter().all(|label| gone.contains(label))
+    })
+}
+
+/// Has `known` know the labels of `vertices`.
+async fn labeled<G: Graph>(
+    known: &mut Known<'_, G>,
+    vertices: &[GlobalVertexId],
+) -> Result<(), Broken<G::Error>> {
+    let (graph, facts) = known.parts();
+    // What was written is not asked for: the graph does not have it like that.
+    let unknown = vertices.iter().copied();
+    let unknown = unknown.filter(|vertex| facts.labels(*vertex).is_none());
+    let wants = unknown.map(Want::Vertex).collect();
+    let read = facts.look(graph, wants).await?;
+    known.facts_mut().learn(read)
+}
+
+/// Whether an edge would be left behind by one of `vertices`, or of those that are
+/// written, once `label`, whose table is on its way out, is discarded in `catalog`
+/// as well: one that does not go with what it is at.
+pub(crate) async fn is_tied<G: Graph>(
+    known: &mut Known<'_, G>,
+    (catalog, label): (&Catalog, NodeLabel),
+    vertices: &[GlobalVertexId],
+) -> Result<bool, Broken<G::Error>> {
+    let vertices = known.facts().vertices(Some(label), vertices.to_vec());
+    labeled(known, &vertices).await?;
+    let mut gone = discarded(catalog);
+    let _new = gone.insert(label);
+    let lost = lost(known, &gone, &vertices).collect();
+    let every = Taken::Fitting(Labels::Any);
+    let (graph, facts) = known.parts();
+    let edges = facts.edges(graph, &lost, Along::Either, &every).await?;
+    let discarded: BTreeSet<_> = catalog.discarded().map(Discarded::rows).collect();
+    let stays = |edge: &Edge| {
+        let of = edge.label();
+        !discarded.contains(&Rows::Edges(of)) && facts.orphans(of) == Orphan::Holds
+    };
+    Ok(edges.values().flatten().any(stays))
+}
+
+/// The two ends of each edge of those of `vertices` which [`clear`] takes away by
+/// `catalog`, whatever its label, by what `graph` has.
+///
+/// # Errors
+///
+/// [`Broken`].
+pub async fn ends_at<G: Graph>(
+    graph: &G,
+    catalog: &Catalog,
+    vertices: &[GlobalVertexId],
+) -> Result<BTreeSet<Ends>, Broken<G::Error>> {
+    let mut known = Known::with(graph, Facts::keeping(catalog));
+    labeled(&mut known, vertices).await?;
+    let lost = lost(&known, &discarded(catalog), vertices).collect();
+    let every = Taken::Fitting(Labels::Any);
+    let edges = known
+        .facts()
+        .edges(graph, &lost, Along::Either, &every)
+        .await?;
+    Ok(edges.into_values().flatten().map(Edge::ends).collect())
+}
+
+/// What takes away each in `part` that is there for nothing but a label which is
+/// discarded in `catalog`, by what `graph` has.
+///
+/// That is all of the edges, and each vertex, with the edges it has, unless it has
+/// another label. Then it loses those alone.
+///
+/// # Errors
+///
+/// [`Broken`].
+pub async fn clear<G: Graph>(
+    graph: &G,
+    catalog: &Catalog,
+    part: Part<'_>,
+) -> Result<Changes, Broken<G::Error>> {
+    let mut known = Known::with(graph, Facts::keeping(catalog));
+    match part {
+        Part::Nodes(vertices) => {
+            labeled(&mut known, vertices).await?;
+            let gone = discarded(catalog);
+            let lost: BTreeSet<_> = lost(&known, &gone, vertices).collect();
+            let others = vertices.iter().filter(|vertex| !lost.contains(vertex));
+            let others: Vec<_> = others.copied().collect();
+            know(&mut known, others.iter().copied().map(Owner::Node)).await?;
+            Doomed::these(lost, BTreeSet::new())
+                .delete(&mut known)
+                .await?;
+            for vertex in others {
+                let labels = known.facts().labels(vertex).unwrap_or_default();
+                if labels.iter().any(|label| gone.contains(label)) {
+                    let kept = labels.iter().filter(|label| !gone.contains(label));
+                    let kept = kept.copied().collect();
+                    known.facts_mut().relabel(vertex, kept);
+                }
+            }
+        }
+        Part::Edges(ends) => {
+            let ends = ends.iter().copied().collect();
+            let edges = known.facts().between(graph, &ends).await?;
+            let edges = edges.into_values().flatten().collect();
+            Doomed::these(BTreeSet::new(), edges)
+                .delete(&mut known)
+                .await?;
+        }
+    }
+    Ok(known.facts().changes(&Reckoner::default())?)
+}

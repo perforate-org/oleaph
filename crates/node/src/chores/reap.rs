@@ -15,6 +15,14 @@
 //! another, or that never came: values nothing reads any more. It goes on
 //! with the graphs that shards write afresh since they split or handed
 //! partitions over, too.
+//!
+//! So do the tables and indexes that were dropped leave something. A table goes at
+//! one moment, however many rows it has: from then on nobody sees them, and nobody
+//! reads an index that goes. They and its entries take up room until each is
+//! deleted, which whoever dropped the table does for a few alone. The node that
+//! leads the shard with the catalog of a space, which says that some are left, has
+//! the others go, however many shards they are on ([`Clearing`]). One that stops
+//! meanwhile leaves the rest to whoever leads next.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -22,10 +30,12 @@ use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
 use oleaph_bft::Reaps;
+use oleaph_client::Client;
 use oleaph_consensus::{Duty, Replicated as _};
-use oleaph_net::{BftReplica, Replica, Store};
-use oleaph_shard::{LookOn, ReapPass, ShardId};
-use oleaph_storage::{Answer, Command, Deadline, Hand, Op, Outcome, Script};
+use oleaph_net::{BftReplica, Inbox, Near, Replica, Store, Wall};
+use oleaph_query::{Catalog, Queries};
+use oleaph_shard::{LookOn, ReapPass, ShardId, SpaceId};
+use oleaph_storage::{Answer, Command, Deadline, Hand, Op, Outcome, Script, group};
 use oleaph_turns::Whose;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
@@ -227,4 +237,150 @@ fn removed(outcome: &Outcome) -> usize {
     removed
         .filter(|answer| **answer == Answer::Integer(1))
         .count()
+}
+
+/// How often a node looks whether some are left.
+const CLEARED_EVERY: Duration = Duration::from_secs(1);
+
+/// The looks, and what comes of them, which stop when this is dropped.
+#[derive(Debug)]
+pub struct Clearing {
+    _task: JoinSet<()>,
+}
+
+impl Clearing {
+    /// Starts to look at the spaces whose catalogs are on shards that the node of
+    /// `inbox` leads, where `client` deletes what is left.
+    #[must_use]
+    pub fn start(client: Client<Near, Wall>, inbox: Inbox) -> Self {
+        let client = Arc::new(client);
+        let mut task = JoinSet::new();
+        let _abort = task.spawn(async move {
+            let mut spaces = Spaces::default();
+            loop {
+                spaces.look(&client, &inbox);
+                tokio::time::sleep(CLEARED_EVERY).await;
+            }
+        });
+        Self { _task: task }
+    }
+}
+
+/// The spaces whose catalogs a node keeps, and what it knows of them.
+#[derive(Debug, Default)]
+struct Spaces {
+    /// Those that are being cleared.
+    cleared: BTreeMap<SpaceId, JoinSet<()>>,
+    /// The catalogs, as they are kept, by which nothing is left: one is read
+    /// through again only once it is another.
+    tidy: BTreeMap<SpaceId, Vec<u8>>,
+}
+
+impl Spaces {
+    /// Has each where some are left be cleared, unless it is being that already.
+    fn look(&mut self, client: &Arc<Client<Near, Wall>>, inbox: &Inbox) {
+        for clearing in self.cleared.values_mut() {
+            while clearing.try_join_next().is_some() {}
+        }
+        self.cleared.retain(|_, clearing| !clearing.is_empty());
+        let replicas = inbox.replicas().into_iter();
+        for replica in replicas.filter(|replica| replica.duty() == Duty::Mine) {
+            let space = replica.shard().space();
+            if self.cleared.contains_key(&space) || !self.has_left(space, &replica) {
+                continue;
+            }
+            let client = Arc::clone(client);
+            let clearing = self.cleared.entry(space).or_default();
+            let _abort = clearing.spawn(async move {
+                // What this does not come to is found again on a later look.
+                let _cleared = Queries::new(&*client).clear_away(space).await;
+            });
+        }
+    }
+
+    /// Whether `replica` has the catalog of its `space`, and that says that some
+    /// are left.
+    fn has_left(&mut self, space: SpaceId, replica: &Replica) -> bool {
+        replica.read_local(|state| {
+            let Ok(Some(held)) = state.kv().get(&group::catalog()) else {
+                return false;
+            };
+            if self.tidy.get(&space).is_some_and(|tidy| *tidy == *held) {
+                return false;
+            }
+            let catalog = Catalog::decode(&held).ok();
+            let has_left = catalog.is_some_and(|catalog| catalog.has_left());
+            if !has_left {
+                let _before = self.tidy.insert(space, held.into_owned());
+            }
+            has_left
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use oleaph_client::Client;
+    use oleaph_crypto::NodeSecret;
+    use oleaph_net::{Endpoint, Replica, Store, Wall};
+    use oleaph_query::{Catalog, Queries, Text};
+    use oleaph_raft::{Member, NodeId, Settings};
+    use oleaph_shard::{ShardId, SpaceId};
+    use oleaph_storage::group;
+
+    use super::{Clearing, Spaces};
+
+    /// The catalog that `replica` has.
+    fn catalog(replica: &Replica) -> Catalog {
+        let held = replica.read_local(|state| {
+            let held = state.kv().get(&group::catalog());
+            held.unwrap().unwrap().into_owned()
+        });
+        Catalog::decode(&held).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_node_goes_on_with_what_is_left_of_a_table() {
+        let me = Member::new(NodeId::new(1), NodeSecret::from_seed([1; 32]));
+        let any = "127.0.0.1:0".parse().unwrap();
+        let endpoint = Endpoint::bind(any, me.secret(), BTreeMap::new()).unwrap();
+        let peer = me.peer(endpoint.local_addr().unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let (located, settings) = (me.at(peer.addr()), Settings::default());
+        let store = Store::open(located, dir.path(), settings, endpoint.transport()).unwrap();
+        let server = endpoint.serve(store.inbox()).unwrap();
+        let members = BTreeMap::from([(NodeId::new(1), peer)]);
+        store.found(members.clone()).unwrap();
+        let near = server.near(NodeId::new(1));
+        let client = || Client::new(near.clone(), Wall::default(), members.clone(), 1);
+        let asked = client();
+        let does = async |text: &str| {
+            let (queries, none) = (Queries::new(&asked), BTreeMap::new());
+            let done = queries.ask(SpaceId::DEFAULT, Text::sql(text), &none);
+            let _done = Box::pin(done).await.unwrap();
+        };
+        does("CREATE TABLE part (no INT PRIMARY KEY)").await;
+        does("INSERT INTO part SELECT n FROM generate_series(1, 4500) AS s (n)").await;
+        let replica = store.inbox().replica(ShardId::FIRST).unwrap();
+        let mut spaces = Spaces::default();
+        let shared = Arc::new(client());
+        spaces.look(&shared, &store.inbox());
+        assert!(spaces.cleared.is_empty(), "nothing went");
+        assert_eq!(spaces.tidy.len(), 1);
+
+        does("DROP TABLE part").await;
+        let left = catalog(&replica);
+        assert!(left.has_left() && left.indexes().iter().count() == 1);
+
+        let _clearing = Clearing::start(client(), store.inbox());
+        let mut change = replica.changes();
+        while catalog(&replica).has_left() {
+            change.await.unwrap();
+            change = replica.changes();
+        }
+        assert_eq!(catalog(&replica).indexes().iter().count(), 0);
+    }
 }

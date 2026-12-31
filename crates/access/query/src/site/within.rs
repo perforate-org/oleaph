@@ -18,8 +18,8 @@ use oleaph_gql::{
 };
 use oleaph_storage::group;
 
-use super::live::Live;
-use super::{Greatest, Pass, Site, Whole};
+use super::live::{Clearing, Live};
+use super::{Greatest, Left, Pass, Site, Whole};
 use crate::catalogs::{Error, kept};
 use crate::grants::Regranted;
 use crate::numbers::{Counts, Looked, Numbering, Onward, key};
@@ -153,6 +153,8 @@ impl Own {
         for id in self.ending {
             live.end(id).await?;
         }
+        // Whoever goes on clears away what this leaves.
+        let _cleared = live.clear_away(Clearing::Some).await;
         let latest = self.latest;
         let mut dropped = self.dropped;
         dropped.retain(|sequence| latest.sequence_told(&sequence.name()).is_none());
@@ -339,9 +341,20 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         }
     }
 
-    async fn vacate(&mut self, rows: Rows, beside: Dependents) -> Result<(), Unanswered> {
-        self.whole(Whole::Emptied(BTreeSet::from([rows]), beside))
-            .await
+    async fn vacate(&mut self, rows: Rows, beside: Dependents) -> Result<Left, Unanswered> {
+        if self.own.extent(rows) == Whereabouts::Written {
+            let work = Whole::Emptied(BTreeSet::from([rows]), beside);
+            self.whole(work).await?;
+            return Ok(Left::Nothing);
+        }
+        if let (Rows::Nodes(label), Dependents::Hold) = (rows, beside) {
+            // Nobody has to look again: an edge that comes until the end goes too.
+            let live = Live::new(self.graph.home().0, self.graph.home().1);
+            let latest = Arc::clone(&self.own.latest);
+            live.part_with((&latest, label), Some(&self.written))
+                .await?;
+        }
+        Ok(Left::Rows)
     }
 
     async fn whole(&mut self, work: Whole) -> Result<(), Unanswered> {

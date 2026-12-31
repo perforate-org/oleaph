@@ -8,18 +8,19 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use futures_util::future::try_join_all;
+use lara_graph::NodeLabel;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Dependents, Fault, Graph as _, IndexId, Mark, Numbered, Page,
-    Paged, Part, Phase, Refused, Rows, Sequence, Stretch, Undeclared, Unfit, Unindexed, adapt,
-    ends_from, fill, fill_edges, numbered_edges,
+    Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph as _, IndexId, Mark, Numbered,
+    Page, Paged, Part, Phase, Refused, Rows, Sequence, Stretch, Undeclared, Unfit, Unindexed,
+    Written, adapt, clear, ends_at, ends_from, fill, fill_edges, numbered_edges,
 };
 use oleaph_graph::{Ends, GlobalVertexId, Roster, Vgp};
 use oleaph_shard::SpaceId;
 use oleaph_storage::WriteBatch;
 
-use super::{Greatest, Pass, Site, Whole};
+use super::{Greatest, Left, Pass, Site, Whole};
 use crate::catalogs::{Catalogs, Error};
 use crate::numbers::{self, Numbering, Numbers, Onward};
 use crate::unanswered::{Broken, Unanswered};
@@ -51,6 +52,8 @@ pub(crate) enum Work<'w> {
     Enter(IndexId, &'w [Numbered]),
     /// Has these keep to the table of the rows beside them.
     Adapt(Rows, Part<'w>),
+    /// Clears these away, as far as they are there for a discarded label.
+    Clear(Part<'w>),
 }
 
 impl<'w> Work<'w> {
@@ -58,6 +61,34 @@ impl<'w> Work<'w> {
     fn each<T>(all: &'w [T], work: impl Fn(&'w [T]) -> Self) -> Vec<Self> {
         all.chunks(EACH).map(work).collect()
     }
+}
+
+/// How much of what is left of tables and indexes is cleared away in one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Clearing {
+    /// That of a small one: whoever dropped it waits for no more.
+    Some,
+    /// All of it.
+    All,
+}
+
+impl Clearing {
+    /// How many vertices, or entries of an index, it looks at.
+    const fn most(self) -> usize {
+        match self {
+            Self::Some => IN_A_GO,
+            Self::All => usize::MAX,
+        }
+    }
+}
+
+/// What is gone of the entries of an index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Cleared {
+    /// There may be more.
+    Some,
+    /// All of them.
+    All,
 }
 
 /// A space whose tables and indexes are changed as it goes on.
@@ -93,22 +124,12 @@ impl<S: Shards> Site for Live<'_, S> {
         self.carry_out(&[Work::Mark(&[Mark::READ])], catalog).await
     }
 
-    async fn vacate(&mut self, rows: Rows, _beside: Dependents) -> Result<(), Unanswered> {
-        let mut left = vec![roster::<S>(rows)];
-        while !left.is_empty() {
-            let (pages, rest) = self.page(&left).await?;
-            let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-            let is_some = match rows {
-                Rows::Nodes(_) => !vertices.is_empty(),
-                Rows::Edges(_) => !self.ends(rows, &vertices).await?.is_empty(),
-            };
-            if is_some {
-                let name = self.read().await?.called(rows);
-                return Err(Undeclared::Occupied(name).into());
-            }
-            left = rest;
+    async fn vacate(&mut self, rows: Rows, beside: Dependents) -> Result<Left, Unanswered> {
+        if let (Rows::Nodes(label), Dependents::Hold) = (rows, beside) {
+            let catalog = self.read().await?;
+            self.part_with((&catalog, label), None).await?;
         }
-        Ok(())
+        Ok(Left::Rows)
     }
 
     /// It is never asked to: whoever wants that has a transaction for it.
@@ -184,25 +205,7 @@ impl<S: Shards> Site for Live<'_, S> {
     }
 
     async fn end(&mut self, id: IndexId) -> Result<(), Unanswered> {
-        let mut stretches = Vec::new();
-        for phase in [Phase::Leaving, Phase::Gone] {
-            let catalog = match self.change(|held: &Catalog| held.advance(id, phase)).await {
-                Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Missing(_)))) => {
-                    // Someone else dropped it as well.
-                    return Ok(());
-                }
-                catalog => catalog?,
-            };
-            let marked = self.mark_all(&catalog).await?;
-            stretches = catalog.stretches(id, &marked);
-        }
-        self.clear(&stretches).await?;
-        let forget = |catalog: &Catalog| match catalog.forget(id) {
-            Err(Unindexed::Missing(_)) => Ok(catalog.clone()),
-            forgotten => forgotten,
-        };
-        let _left = self.change(forget).await?;
-        Ok(())
+        self.end_index(id, Clearing::Some).await
     }
 
     async fn go_on(&mut self, sequence: Sequence, onward: Onward) -> Result<(), Unanswered> {
@@ -219,6 +222,33 @@ impl<'shards, S: Shards> Live<'shards, S> {
     /// `space` on `shards`.
     pub(crate) const fn new(shards: &'shards S, space: SpaceId) -> Self {
         Self { shards, space }
+    }
+
+    /// Has index `id` go: another may be called as it was at once, and it is gone for
+    /// good once its entries are, as many of which are removed as `pace` says.
+    async fn end_index(&mut self, id: IndexId, pace: Clearing) -> Result<(), Unanswered> {
+        let mut stretches = Vec::new();
+        for phase in [Phase::Leaving, Phase::Gone] {
+            let onward = |held: &Catalog| held.unname(id)?.advance(id, phase);
+            let catalog = match self.change(onward).await {
+                Err(Unanswered::Catalog(Error::Unindexed(Unindexed::Missing(_)))) => {
+                    // Someone else dropped it as well.
+                    return Ok(());
+                }
+                catalog => catalog?,
+            };
+            let marked = self.mark_all(&catalog).await?;
+            stretches = catalog.stretches(id, &marked);
+        }
+        if self.clear(&stretches, pace).await? == Cleared::Some {
+            return Ok(());
+        }
+        let forget = |catalog: &Catalog| match catalog.forget(id) {
+            Err(Unindexed::Missing(_)) => Ok(catalog.clone()),
+            forgotten => forgotten,
+        };
+        let _left = self.change(forget).await?;
+        Ok(())
     }
 
     /// Marks every partition that has something, so that nobody changes a
@@ -244,9 +274,13 @@ impl<'shards, S: Shards> Live<'shards, S> {
         }
     }
 
-    /// Removes every entry in `stretches`, which are of an index to which none
-    /// is added any more.
-    async fn clear(&self, stretches: &[(Vgp, Stretch)]) -> Result<(), Unanswered> {
+    /// Removes the entries in `stretches`, which are of an index to which none is
+    /// added any more, as far as `pace` says.
+    async fn clear(
+        &self,
+        stretches: &[(Vgp, Stretch)],
+        pace: Clearing,
+    ) -> Result<Cleared, Unanswered> {
         let pages = stretches.iter().map(|(partition, stretch)| Page {
             partition: *partition,
             stretch: stretch.clone(),
@@ -254,17 +288,21 @@ impl<'shards, S: Shards> Live<'shards, S> {
             most: AT_A_TIME,
         });
         let pages: Vec<_> = pages.collect();
+        let mut most = Some(pace.most());
         for some in pages.chunks(EACH) {
             let mut left = some.to_vec();
-            while !left.is_empty() {
-                left = self.clear_first(left).await?;
+            while !left.is_empty() && most.is_some() {
+                let removed;
+                (removed, left) = self.clear_first(left).await?;
+                most = most.and_then(|most| most.checked_sub(removed));
             }
         }
-        Ok(())
+        Ok(most.map_or(Cleared::Some, |_| Cleared::All))
     }
 
-    /// Removes the entries of `pages`, and says where there may be others.
-    async fn clear_first(&self, pages: Vec<Page>) -> Result<Vec<Page>, Unanswered> {
+    /// Removes the entries of `pages`, and says how many there were and where there
+    /// may be others.
+    async fn clear_first(&self, pages: Vec<Page>) -> Result<(usize, Vec<Page>), Unanswered> {
         let found = self.paged(&pages).await?;
         let mut rest = Vec::new();
         let mut keys = Vec::new();
@@ -279,7 +317,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
             keys.extend(there.entries.into_iter().map(|(key, _)| key));
         }
         self.remove(&keys).await?;
-        Ok(rest)
+        Ok((keys.len(), rest))
     }
 
     /// Removes `keys`.
@@ -302,6 +340,128 @@ impl<'shards, S: Shards> Live<'shards, S> {
             match graph.paged(pages).await {
                 Ok(found) => return Ok(found),
                 Err(error) => tries.again(self.shards, error.into()).await?,
+            }
+        }
+    }
+
+    /// Nothing, unless something with `label`, whose table is on its way out in
+    /// `catalog`, has an edge that is in the way, also after what was `written`.
+    pub(crate) async fn part_with(
+        &self,
+        of: (&Catalog, NodeLabel),
+        written: Option<&Written>,
+    ) -> Result<(), Unanswered> {
+        let mut left = vec![Snapshot::<S>::roster(Some(of.1))];
+        while !left.is_empty() {
+            let (pages, rest) = self.page(&left).await?;
+            let vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
+            let mut tries = Tries::default();
+            loop {
+                let graph = Moment::now(self.shards, self.space);
+                let mut draft = written.map_or_else(
+                    || Draft::of(&graph, of.0),
+                    |written| Draft::resumed(&graph, written.clone()).by(of.0),
+                );
+                match Box::pin(draft.part_with(of, &vertices)).await {
+                    Ok(()) => break,
+                    Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
+                    Err(other) => return Err(other.into()),
+                }
+            }
+            left = rest;
+        }
+        Ok(())
+    }
+
+    /// Clears away what is left of indexes that go, and what has a label that is
+    /// [discarded](Catalog::discarded), as far as `pace` says. Others may be at it
+    /// too.
+    pub(crate) async fn clear_away(&mut self, pace: Clearing) -> Result<(), Unanswered> {
+        if pace == Clearing::All {
+            for id in self.read().await?.ending() {
+                self.end_index(id, pace).await?;
+            }
+        }
+        let catalog = self.read().await?;
+        let gone: Vec<_> = catalog.discarded().collect();
+        if gone.is_empty() {
+            return Ok(());
+        }
+        let all = gone.iter().map(|gone| gone.rows());
+        let (nodes, edges): (Vec<_>, Vec<_>) = all.partition(|rows| matches!(rows, Rows::Nodes(_)));
+        let nodes: Vec<_> = nodes.into_iter().map(roster::<S>).collect();
+        // Edges go with the vertices that they are at, of which there are fewer then.
+        let everywhere = edges.first().map(|rows| roster::<S>(*rows));
+        let everywhere = everywhere.into_iter().collect();
+        let mut most = Some(pace.most());
+        for (mut left, of) in [(nodes, None), (everywhere, Some(&*edges))] {
+            while let (false, Some(some)) = (left.is_empty(), most) {
+                let (pages, rest) = self.page(&left).await?;
+                let mut vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
+                most = some.checked_sub(vertices.len());
+                vertices.truncate(some);
+                self.clear_each(&vertices, of, &catalog).await?;
+                left = rest;
+            }
+        }
+        if most.is_some() {
+            let cleared = |held: &Catalog| Ok::<_, Undeclared>(held.cleared(&gone));
+            let _latest = self.change(cleared).await?;
+        }
+        Ok(())
+    }
+
+    /// As [`Self::clear_at`], a part of `vertices` after another.
+    async fn clear_each(
+        &self,
+        vertices: &[GlobalVertexId],
+        edges: Option<&[Rows]>,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        for some in vertices.chunks(IN_A_GO) {
+            self.clear_at(some, edges, catalog).await?;
+        }
+        Ok(())
+    }
+
+    /// Clears away the edges of `edges` that leave `vertices`, or without those the
+    /// vertices themselves as far as they are there for a label that is discarded in
+    /// `catalog`, and what edges they have.
+    async fn clear_at(
+        &self,
+        vertices: &[GlobalVertexId],
+        edges: Option<&[Rows]>,
+        catalog: &Arc<Catalog>,
+    ) -> Result<(), Unanswered> {
+        let Some(edges) = edges else {
+            let ends = self.ends_at(vertices, catalog).await?;
+            let beside = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
+            self.carry_out(&beside, catalog).await?;
+            let work = Work::each(vertices, |each| Work::Clear(Part::Nodes(each)));
+            return self.carry_out(&work, catalog).await;
+        };
+        for rows in edges {
+            let ends = self.ends(*rows, vertices).await?;
+            let work = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
+            self.carry_out(&work, catalog).await?;
+        }
+        Ok(())
+    }
+
+    /// The ends of all edges that go with those of `vertices` which are to be
+    /// cleared away by `catalog`.
+    async fn ends_at(
+        &self,
+        vertices: &[GlobalVertexId],
+        catalog: &Catalog,
+    ) -> Result<Vec<Ends>, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let graph = Moment::now(self.shards, self.space);
+            match ends_at(&graph, catalog, vertices).await {
+                Ok(ends) => return Ok(ends.into_iter().collect()),
+                Err(Broken::Unread(error)) => tries.again(self.shards, error.into()).await?,
+                Err(other) => return Err(other.into()),
             }
         }
     }
@@ -482,6 +642,7 @@ async fn changes<S: Shards>(
             let adapted = adapt(graph, (catalog, rows), part).await?;
             Ok(adapted.into_changes())
         }
+        Work::Clear(part) => Ok(clear(graph, catalog, part).await?),
         Work::Fill(id, vertices) => match catalog.building(id)? {
             Some(building) => Ok(fill(graph, (catalog, building), vertices).await?),
             // Someone else built it as well.

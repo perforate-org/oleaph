@@ -274,6 +274,37 @@ fn a_table_goes_with_its_rows_once_all_else_is_done() {
 }
 
 #[test]
+fn what_a_transaction_did_before_is_in_the_way_of_a_table_or_not() {
+    over(798, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does("CREATE TABLE part (no INT PRIMARY KEY)").await;
+        asked.does("INSERT INTO part VALUES (1), (2)").await;
+        asked.does("CREATE TABLE shelf (no INT PRIMARY KEY)").await;
+        let queries = Queries::new(cluster);
+        // What the transaction itself has at an old row, and takes away again.
+        let tie = Text::gql("MATCH (a:part {no: 1}) INSERT (a)-[:on]->(:wall)");
+        let mut within = Within::new(&queries);
+        let _tied = within.0.ask(tie, &BTreeMap::new()).await.unwrap();
+        within
+            .fails("DROP TABLE part", "a node that has edges")
+            .await;
+        asked
+            .writes("MATCH (a:part {no: 1}) INSERT (a)-[:on]->(:wall)")
+            .await;
+        let mut other = Within::new(&queries);
+        other.does(&["DELETE FROM shelf"]).await;
+        let untie = Text::gql("MATCH (:part)-[on:on]->(:wall) DELETE on");
+        let _untied = other.0.ask(untie, &BTreeMap::new()).await.unwrap();
+        other
+            .does(&["INSERT INTO part VALUES (3)", "DROP TABLE part"])
+            .await;
+        other.commit().await;
+        let left = "MATCH (n) RETURN count(*)";
+        assert_eq!(asked.gql(left).await, [[Value::Int64(1)]], "the wall");
+    });
+}
+
+#[test]
 fn a_table_goes_and_comes_again_among_other_things() {
     over(362, async |cluster| {
         let asked = Asked(cluster);
