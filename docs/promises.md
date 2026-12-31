@@ -121,6 +121,8 @@ below are covered so far.
 | who writes the space: its apps alone, or `anyone` | Test: [`only_apps_write_a_guarded_shard_and_anyone_reads_it`](../crates/storage/src/command/kept/running/tests/apps.rs) |
 | A call burns 1 of its fuel for each instruction it runs, 1 for each byte of the values it reads or writes | Test: [`a_call_burns_a_unit_for_each_byte_it_writes_or_reads`](../crates/procedures/wasm/src/tests/fuel.rs); Test: [`a_handler_burns_what_it_writes_too`](../crates/procedures/wasm/src/tests/fuel.rs) |
 | One that burns more than it has stops, and none of its writes apply. | Test: [`a_call_stops_at_the_read_that_takes_it_past_its_fuel`](../crates/procedures/wasm/src/tests/fuel.rs) |
+| How deep they are is counted, not left to the stack of the machine, so a call goes as deep on every node, whatever its processor. | Test: [`no_function_fills_the_stack_of_the_machine_before_it_is_counted_out`](../crates/procedures/wasm/src/components/depth/tests.rs) |
+| One that goes too deep stops, as one out of fuel does. | Test: [`a_call_that_goes_too_deep_stops_and_writes_nothing`](../crates/procedures/wasm/src/tests/fuel.rs) |
 | A `bft` shard burns at most 1 billion a height on calls that may write; the rest wait for the next height. | Test: [`a_call_across_shards_burns_its_height_s_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_height_runs_calls_until_they_burned_its_fuel`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | There `fuel` goes up to 1 billion, and the body of a request up to 3 MiB. | Test: [`a_controller_lets_no_call_burn_more_than_a_height`](../crates/replication/bft/src/replica/rules/calls/tests.rs); Test: [`a_controller_lets_no_request_be_larger_than_an_order_holds`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
 | Each may ask `times` at once. | Test: [`as_many_go_at_once_as_in_all_of_the_time`](../crates/host/doors/src/budgets.rs) |
@@ -410,8 +412,9 @@ below are covered so far.
 
 | Promise | Backed by |
 | --- | --- |
-| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
+| Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
 | Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
+| A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
 

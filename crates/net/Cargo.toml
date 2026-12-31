@@ -26,6 +26,7 @@ oleaph-consensus.workspace = true
 oleaph-crypto.workspace = true
 oleaph-doors.workspace = true
 oleaph-raft.workspace = true
+oleaph-release.workspace = true
 oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
