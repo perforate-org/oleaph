@@ -744,8 +744,12 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
 /// Splits shard 9 off a machine of four keys that a store plants, whose seed
 /// waits to be written, and has the new shard's home say so.
 fn split_unseeded(replica: &Replica) -> ShardMachine {
+    split_unseeded_off(replica, filled(replica, 4))
+}
+
+/// As [`split_unseeded`], off `machine`.
+fn split_unseeded_off(replica: &Replica, mut machine: ShardMachine) -> ShardMachine {
     replica.nursery.planting(|| ());
-    let mut machine = filled(replica, 4);
     let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
     let right = ShardId::new(9);
@@ -801,6 +805,35 @@ fn an_image_of_its_own_stands_in_for_a_seed_not_written_yet() {
         let again = replica.open_shard(shard);
         assert_eq!(again.applied(), Index::new(8), "not another seed");
     }
+}
+
+/// A split asked for twice is refused the second time, and one applied twice
+/// before the first one's half has its seed fails: neither takes the files of
+/// that half away.
+#[test]
+fn a_split_asked_for_again_leaves_the_half_not_seeded_yet_alone() {
+    let replica = Replica::new(Keys::InPages);
+    let mut left = filled(&replica, 4);
+    let _files = left.image(Index::new(6)).unwrap();
+    let mut left = split_unseeded_off(&replica, left);
+    let shard = ShardId::new(9);
+    let right = replica.open_shard(shard);
+    let again = split(9).encode().unwrap();
+    let refused = left.apply(Index::new(8), &again);
+    assert!(
+        matches!(refused, Ok(ref applied) if !matches!(applied, Applied::Split(_))),
+        "{refused:?}"
+    );
+    drop(left);
+    let mut left_again = replica.open();
+    assert_eq!(left_again.applied(), Index::new(6), "before the split");
+    let twice = left_again.apply(Index::new(7), &again);
+    assert!(twice.is_err(), "{twice:?}");
+    replica.nursery.sown(shard).unwrap();
+    right.seed().unwrap();
+    drop(right);
+    let kept = replica.open_shard(shard);
+    assert_eq!(keys(&kept).kv().len(), Ok(2), "the keys from 2 on");
 }
 
 /// The shard that a split makes may split before its own seed is written: a

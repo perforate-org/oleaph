@@ -226,8 +226,7 @@ impl<P: InPages> Nursery<P> {
         let _set = self.planting.set(Planting(Box::new(plant)));
     }
 
-    /// Whether the seed of `shard` is being written on its own thread.
-    #[cfg(test)]
+    /// Whether the seed of `shard` is not written yet, or could not be.
     pub(crate) fn sowing(&self, shard: ShardId) -> bool {
         self.sowing.is_pending(shard)
     }
@@ -380,7 +379,6 @@ impl Sowing {
     }
 
     /// Whether the seed of `shard` is being written, or failed to be.
-    #[cfg(test)]
     fn is_pending(&self, shard: ShardId) -> bool {
         self.pending.lock().contains_key(&shard)
     }

@@ -1087,6 +1087,24 @@ impl<M: Keys> ShardStateOn<M> {
     where
         M: Medium,
     {
+        self.split_onto(split, || Ok(into))
+    }
+
+    /// As [`Self::split`], on the medium that `into` makes, which is asked
+    /// for only once nothing refuses the split: making it may touch what an
+    /// earlier split made.
+    ///
+    /// # Errors
+    ///
+    /// When `into` fails, or the medium does.
+    pub fn split_onto<E: From<M::Error>>(
+        &mut self,
+        split: &Split,
+        into: impl FnOnce() -> Result<M, E>,
+    ) -> Result<Result<(Halves, Self), Unsplit>, E>
+    where
+        M: Medium,
+    {
         let Some(halves) = self.shard.split(split) else {
             return Ok(Err(Unsplit::Misfit(self.shard.clone())));
         };
@@ -1098,6 +1116,7 @@ impl<M: Keys> ShardStateOn<M> {
         if first.is_some_and(|first| self.graph.cut(first).is_err()) {
             return Ok(Err(Unsplit::Locked));
         }
+        let into = into()?;
         self.graph.turn_back();
         let kv = self.kv.split_off(split.at(), into)?;
         let mut right = Self::new(halves.right().clone(), kv);

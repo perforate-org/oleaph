@@ -783,17 +783,21 @@ impl Inner {
             Held::founding(index, members, self.held.peers.clone()).split_off(self.held.pledge);
         let layout = self.home.layout().clone();
         // A replica in pages forks them for the right half, copying no key.
-        let scratch = self
-            .state
-            .has_pages()
-            .then(|| layout.seed_scratch(split.right()))
-            .transpose()?;
-        let into = match &scratch {
-            Some(dir) => paged_at(dir)?,
-            None => AnyMedium::default(),
-        };
-        let (halves, right) = match self.state.split(split, into).map_err(Error::Medium)? {
-            Ok(split) => split,
+        let paged = self.state.has_pages();
+        let parted = self.state.split_onto(split, || {
+            if !paged {
+                return Ok(AnyMedium::default());
+            }
+            // Its scratch is that half's until its seed is written.
+            if self.nursery.sowing(split.right()) {
+                return Err(Error::from(io::Error::other(
+                    "the shard's first state is still being written",
+                )));
+            }
+            paged_at(&layout.seed_scratch(split.right())?)
+        })?;
+        let (halves, right) = match parted {
+            Ok(halved) => halved,
             Err(unsplit) => return Ok(unsplit.into()),
         };
         let id = halves.right().id();
