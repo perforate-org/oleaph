@@ -22,6 +22,7 @@ oleaph-net.workspace = true
 oleaph-query.workspace = true
 oleaph-sdk.workspace = true
 oleaph-shard.workspace = true
+oleaph-statements.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }

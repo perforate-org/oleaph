@@ -907,6 +907,11 @@ impl Tables {
         self.held.contains_key(&Rows::Edges(label))
     }
 
+    /// Whether one of them is on its way out.
+    pub(crate) fn some_go(&self) -> bool {
+        self.held.values().any(Table::is_leaving)
+    }
+
     /// What becomes of an edge of `label` when an end of it leaves.
     pub(crate) fn orphans(&self, label: EdgeLabel) -> Orphan {
         let table = self.get(Rows::Edges(label));

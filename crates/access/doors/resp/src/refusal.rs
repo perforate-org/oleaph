@@ -116,6 +116,28 @@ pub enum Refusal {
     /// to read, or gave too much of it to where this comes from.
     #[error("OOM the server has no room for this now: ask for less at once, or try again")]
     Crowded,
+    /// `CLIENT TRACKING` from a connection that cannot be told of anything.
+    #[error("ERR CLIENT TRACKING needs RESP3: send HELLO 3 first")]
+    TracksUntold,
+    /// `CLIENT TRACKING` with an option that this server does not have.
+    #[error("ERR CLIENT TRACKING takes no BCAST, PREFIX, NOLOOP or REDIRECT here")]
+    TracksPlainly,
+    /// `CLIENT TRACKING ON` in another mode than the one that is on.
+    #[error(
+        "ERR You can't switch OPTIN/OPTOUT mode before disabling tracking for this client, and then re-enabling it with a different mode."
+    )]
+    TracksOtherwise,
+    /// `CLIENT CACHING` without tracking of which it changes anything.
+    #[error(
+        "ERR CLIENT CACHING can be called only when the client is in tracking mode with OPTIN or OPTOUT mode enabled"
+    )]
+    CachesNothing,
+    /// `CLIENT CACHING YES` where all is kept but for what is ruled out.
+    #[error("ERR CLIENT CACHING YES is only valid when tracking is enabled in OPTIN mode.")]
+    CachesYes,
+    /// `CLIENT CACHING NO` where nothing is kept but for what is chosen.
+    #[error("ERR CLIENT CACHING NO is only valid when tracking is enabled in OPTOUT mode.")]
+    CachesNo,
     /// `MULTI` inside `MULTI`.
     #[error("ERR MULTI calls can not be nested")]
     Nested,

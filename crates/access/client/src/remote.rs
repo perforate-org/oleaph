@@ -74,7 +74,11 @@ mod places;
 mod procedure;
 mod search;
 
-pub use self::answering::live::{Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, What};
+#[cfg(feature = "bft")]
+pub(crate) use self::answering::live::Ground;
+pub use self::answering::live::{
+    Applied, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, Until, What,
+};
 pub use self::answering::mails::{MailPlace, Sought};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
@@ -89,7 +93,7 @@ pub use self::answering::{answer, answer_indexed};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
 pub(crate) use self::as_of::Reached;
-pub use self::as_of::{AsOf, Look, Sight, Walk, Walked};
+pub use self::as_of::{AsOf, Look, Mind, Sight, Walk, Walked};
 pub use self::chunk::sample::{Leaf, Proof};
 pub(crate) use self::chunk::share::Gathered;
 pub use self::chunk::share::{NotAPart, Part, Piece, Share, Sharing};

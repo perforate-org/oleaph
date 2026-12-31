@@ -32,6 +32,7 @@
 //! others ask for ([`Lodging::convey`]), and the nodes run any errand left.
 
 mod furnishing;
+mod patience;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -47,13 +48,10 @@ use oleaph_shard::{Shard, ShardId, ShardMap, SpaceId};
 use oleaph_storage::{Abort, Barred, KeyValue, Outcome, Prefix, Quota, Span, Version, Window};
 
 use self::furnishing::furnish;
-use crate::remote::{Call, Parting, Reply};
+use self::patience::Patience;
+use crate::remote::{Call, Parting, Reply, Told as LiveTold};
 use crate::shards::Shards;
-use crate::shards::pauses::{Pauses, pauses};
-
-/// The most steps of errands a client brings a shard before the one that
-/// opens its own space: those of others may come first.
-const MOST_STEPS: usize = 256;
+use crate::shards::pauses::pauses;
 
 /// Where a space that shares a shard is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +246,11 @@ impl Home {
         })
     }
 
+    /// What a member of that shard `told`, as one of the space's own would.
+    pub(super) fn retell(self, told: LiveTold) -> Option<LiveTold> {
+        told.known_in(&self.tenant.prefix())
+    }
+
     /// What `call` comes to on `own`, by which the client alone routes the
     /// space, when `ask` asks the shard that is said to hold it.
     ///
@@ -385,6 +388,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         ),
         Call::Propose(command) => Call::Propose(command.under(prefix)?),
         Call::Query(query) => Call::Query(Box::new(query.within(prefix)?)),
+        Call::Live(live) => Call::Live(Box::new(live.under(prefix)?)),
         Call::Face(_)
         | Call::Editions(_)
         | Call::Parting(Parting::Lacking { .. })
@@ -422,7 +426,6 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Route(_)
         | Call::Procedures
         | Call::Within(..)
-        | Call::Live(_)
         | Call::Rehearse(_)
         | Call::Share(_)
         | Call::Digests(_)
@@ -447,6 +450,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         Reply::Parcel(Some(parcel)) => Reply::Parcel(Some(parcel.known_in(prefix)?)),
         Reply::Applied(outcome) => Reply::Applied(outcome.known_in(prefix)?),
         Reply::Refused(abort) => Reply::Refused(abort.known_in(prefix)?),
+        Reply::Told(told) => Reply::Told(Box::new(told.known_in(prefix)?)),
         same @ (Reply::Parcel(None)
         | Reply::Value(_)
         | Reply::NotLeader(_)
@@ -480,7 +484,6 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Judged(_)
         | Reply::Routed(_)
         | Reply::Procedures(_)
-        | Reply::Told(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)
@@ -1183,7 +1186,7 @@ impl<'client, C: Lodges> Lodging<'client, C> {
     /// The shards that the space named `name`, which shares one, left within a
     /// week before `second`, and who keeps each, of those that the directory
     /// still tells where they stand. None, unless whoever asks may read the
-    /// space.
+    /// space. From now on this client routes the space to where it is.
     ///
     /// # Errors
     ///
@@ -1196,6 +1199,8 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let directory = self.client.directory().ok_or(Unopened::Unanchored)?;
         let (tenant, listed) = self.placed(name).await?;
         let record = self.resides(listed.shard(), tenant, None).await?;
+        let home = Home::new(tenant, listed.shard());
+        let _routed = self.client.house(listed.name(), home);
         let tenancy = record.as_ref().and_then(Residence::whose);
         let trace = tenancy.map(|tenancy| tenancy.trace().lately(second));
         let at = self.client.begun(directory, None).await?;
@@ -1242,36 +1247,38 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         directory: ShardId,
         (shard, place): (ShardId, u64),
     ) -> Result<(), Unopened> {
-        let mut pauses = pauses();
+        let mut patience = Patience::new();
         let mut at = None;
-        for _ in 0..MOST_STEPS {
+        loop {
             let ran = self.ran(shard, at).await?;
             if ran.is_some_and(|ran| ran > place) {
                 return Ok(());
             }
             at = match ran {
-                Some(ran) => self.bring(directory, (shard, ran)).await,
+                Some(ran) => {
+                    patience.sees(&ran);
+                    self.bring(directory, (shard, ran)).await
+                }
                 None => None,
             };
-            if at.is_none() {
-                self.waited(&mut pauses).await?;
-            }
+            let pause = patience.next(at.as_ref()).ok_or(Unopened::Pending)?;
+            self.client.pause(pause.length()).await;
         }
-        Err(Unopened::Pending)
     }
 
     /// Brings `taker` what `giver` holds of `tenant`, a chunk at a time, until
     /// it holds the space. Once it has nearly all, it has `giver` let the
     /// space go: nobody writes to it from then until the last chunk came.
     async fn landed(&self, tenant: Tenant, [giver, taker]: [ShardId; 2]) -> Result<(), Unopened> {
-        let mut pauses = pauses();
+        let mut patience = Patience::new();
         let mut at = None;
         let mut gave = false;
-        for _ in 0..MOST_STEPS {
+        loop {
             let before = at;
             at = match self.resides(taker, tenant, at).await {
                 Ok(Some(Residence::Here { .. })) => return Ok(()),
                 Ok(Some(Residence::Awaited(awaited))) => {
+                    patience.sees(&awaited);
                     gave = gave || self.let_go(tenant, [giver, taker], &awaited).await?;
                     self.next_chunk(tenant, [giver, taker], (&awaited, before))
                         .await?
@@ -1280,11 +1287,9 @@ impl<'client, C: Lodges> Lodging<'client, C> {
                 Err(why) if why != Unopened::Taken => return Err(why),
                 _ => None,
             };
-            if at.is_none() {
-                self.waited(&mut pauses).await?;
-            }
+            let pause = patience.next(at.as_ref()).ok_or(Unopened::Pending)?;
+            self.client.pause(pause.length()).await;
         }
-        Err(Unopened::Pending)
     }
 
     /// Brings `taker` the next chunk of `tenant` that it awaits, and the parts
@@ -1395,14 +1400,6 @@ impl<'client, C: Lodges> Lodging<'client, C> {
         let shown = shown?;
         let reply = self.client.submit(shard, command, Some(&shown));
         committed(&reply.await?)
-    }
-
-    /// Waits as long as the next of `pauses` says: once there is none,
-    /// what it waits for is told pending.
-    async fn waited(&self, pauses: &mut Pauses) -> Result<(), Unopened> {
-        let pause = pauses.next().ok_or(Unopened::Pending)?;
-        self.client.pause(pause).await;
-        Ok(())
     }
 
     /// How many errands `shard` ran, at version `at` or now; `None` when its

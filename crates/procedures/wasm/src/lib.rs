@@ -124,7 +124,7 @@ impl Wasm {
                 metered(self.store(host), fuel, |store| say(store, procedures))
             }
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, &[]);
+                let visitor = Visitor::new(host, [0; 32]);
                 metered(self.store_visited(visitor), fuel, |store| {
                     say(store, procedures)
                 })
@@ -146,13 +146,14 @@ impl Wasm {
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let fuel = body.fuel().get();
         let printed = host.printed().clone();
+        let seed = web::seed(call, session.now());
         let errands = (&mailbox, &mut *session);
         let metered = match procedures {
             Procedural::Plain(procedures) => metered(self.store(host), fuel, |store| {
                 drive(store, (procedures, name, call), errands, fuel)
             }),
             Procedural::Visited(procedures) => {
-                let visitor = Visitor::new(host, call.args());
+                let visitor = Visitor::new(host, seed);
                 metered(self.store_visited(visitor), fuel, |store| {
                     drive(store, (procedures, name, call), errands, fuel)
                 })
@@ -191,7 +192,7 @@ impl Wasm {
         let mailbox = Mailbox::default();
         let host = Host::new(mailbox.clone(), (session.now(), call.caller()), &body);
         let printed = host.printed().clone();
-        let visitor = Visitor::new(host, call.args());
+        let visitor = Visitor::new(host, web::seed(call, session.now()));
         let errands = (&mailbox, call, &mut *session);
         let fuel = body.fuel().get();
         let (served, burned) = metered(self.store_visited(visitor), fuel, |store| {

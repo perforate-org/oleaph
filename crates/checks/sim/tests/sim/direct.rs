@@ -209,7 +209,7 @@ fn a_batch_over_two_shards_applies_whole_and_pages_read_it_once() {
 }
 
 /// Runs `line` on `connection`, and shows its reply as RESP2.
-async fn redis<S: oleaph_client::Shards>(
+async fn redis<S: oleaph_client::Shards + Send>(
     connection: &mut Connection<'_, OneSpace<S>>,
     line: &str,
 ) -> String {
@@ -218,7 +218,7 @@ async fn redis<S: oleaph_client::Shards>(
         .map(|word| word.as_bytes().to_vec())
         .collect();
     let command = oleaph_resp::read(Request::new(words)).unwrap();
-    let (reply, _) = connection.run(command).await;
+    let (reply, _) = Box::pin(connection.run(command)).await;
     let mut out = Vec::new();
     reply.encode(Protocol::Resp2, &mut out);
     String::from_utf8(out).unwrap()

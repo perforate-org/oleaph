@@ -43,6 +43,7 @@ use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
 use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
+use oleaph_live::Tidings;
 use oleaph_logs::RequestId;
 use oleaph_meta::Gateway as Served;
 use oleaph_meta::{Assurance, SpaceName};
@@ -60,7 +61,7 @@ use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
-    Published, Release, Shown,
+    Published, Reads, Release, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -258,12 +259,13 @@ pub async fn redis(gateway: &Gateway) -> Result<(), NodeError> {
     let mut out = tokio::io::stdout();
     out.write_all(ready.as_bytes()).await?;
     out.flush().await?;
-    serve(
-        listener,
-        Arc::new(Databases::new(OneSpace::new(client, space))),
-        Arc::default(),
-    )
-    .await;
+    let client = Arc::new(client);
+    let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
+    let keys = OneSpace::new(client, space).told_by(Arc::clone(&tidings));
+    tokio::select! {
+        () = serve(listener, Arc::new(Databases::new(keys)), Arc::default()) => {}
+        () = tidings.listen() => {}
+    }
     Ok(())
 }
 
@@ -346,12 +348,13 @@ impl Web {
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
+        let statements = Arc::clone(&serving.statements);
+        let apps = Arc::new(Apps::new(Arc::clone(&client), serving));
         let live = {
-            let statements = Arc::clone(&serving.statements);
             let known = move || Known::counting(Arc::clone(&statements));
-            Live::of(Arc::clone(&client), known)?
+            let apps = Arc::clone(&apps);
+            Live::of(client, known, move |space, call| apps.reads(space, call))?
         };
-        let apps = Arc::new(Apps::new(client, serving));
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
@@ -569,6 +572,16 @@ impl Apps {
         }
     }
 
+    /// Who answers `call` of an app of `space`, if it only reads.
+    ///
+    /// Only the shards of a Byzantine fault tolerant space tell of this:
+    /// others' leaders answer alone.
+    fn reads(&self, space: SpaceId, call: &oleaph_storage::Call) -> Reads {
+        let told = |shown| self.told.get(&(space, shown), Wall::default().now());
+        let reads = call.shown().and_then(told).map(|faced| faced.reads());
+        reads.unwrap_or_default()
+    }
+
     /// Records in a folder of a space that it reaches, sealed by `ring`.
     fn sealed(&self, place: (SpaceName, &str), ring: oleaph_seal::Keyring) -> Sealed {
         Sealed::new(Arc::clone(&self.client), place, ring)
@@ -780,12 +793,9 @@ impl oleaph_http::Apps for Apps {
         space: SpaceId,
         call: oleaph_storage::Call,
     ) -> Result<oleaph_storage::Metered, oleaph_client::Error> {
-        // Only the shards of a Byzantine fault tolerant space tell of this:
-        // others' leaders answer alone.
-        let told = |shown| self.told.get(&(space, shown), Wall::default().now());
-        let reads = call.shown().and_then(told).map(|faced| faced.reads());
+        let reads = self.reads(space, &call);
         Direct::new(&self.client)
-            .run_metered(space, &call, reads.unwrap_or_default())
+            .run_metered(space, &call, reads)
             .await
     }
 
@@ -932,8 +942,10 @@ async fn inside(
     let topology = clustering
         .as_ref()
         .map(|clustering| Arc::new(Topology::new(clustering.look(&client, space))));
+    let tidings = Arc::new(Tidings::new(Arc::clone(&client))?);
     let of = |id| {
         let keys = OneSpace::new(Arc::clone(&client), id);
+        let keys = keys.told_by(Arc::clone(&tidings));
         keys.counted(Arc::clone(&statements))
     };
     let keys = of(space);
@@ -959,6 +971,7 @@ async fn inside(
     tokio::select! {
         () = serve(listener, Arc::new(databases), server) => {}
         () = look => {}
+        () = tidings.listen() => {}
     }
     Ok(())
 }

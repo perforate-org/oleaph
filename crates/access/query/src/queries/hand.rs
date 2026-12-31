@@ -2,13 +2,13 @@
 
 use std::sync::Arc;
 
-use oleaph_client::Error;
+use oleaph_client::{Basis, Error, Shards};
 use oleaph_gql::{
-    Aftermath, Allowed, Broken, Catalog, Draft, Graph, Mark, Named, Unplaced, Writer,
+    Aftermath, Allowed, Broken, Catalog, Draft, Edit, Graph, Mark, Named, Unplaced, Writer,
 };
 use oleaph_grants::Grants;
 
-use crate::asker::{Asker, Asking};
+use crate::asker::{Asker, Asking, but_discarded};
 use crate::unanswered::Unanswered;
 
 /// Who changes the graph of a space, and by what names.
@@ -49,6 +49,13 @@ impl Caller {
             heard,
         }
     }
+
+    /// One whom all of the space is open to, where not all that the graph has is
+    /// there by `catalog`.
+    fn of_all(catalog: &Catalog) -> Option<Self> {
+        let allowed = Arc::new(but_discarded(catalog)?);
+        Some(Self::new((None, allowed), Vec::new(), catalog))
+    }
 }
 
 impl Hand {
@@ -60,6 +67,7 @@ impl Hand {
             let allowed = Arc::new(allowed);
             Caller::new((by, allowed), Vec::new(), &catalog)
         });
+        let caller = caller.or_else(|| Caller::of_all(&catalog));
         Self { catalog, caller }
     }
 
@@ -76,6 +84,14 @@ impl Hand {
     /// Whether all of the names are those in `catalog`.
     pub(super) fn goes_by(&self, catalog: &Catalog) -> bool {
         *self.catalog == *catalog
+    }
+
+    /// Has the changes of `basis` be made only while nothing goes by a name that
+    /// one of `edits` looked for in vain.
+    pub(super) fn rely<S: Shards>(&self, basis: &Basis<'_, S>, edits: &[Edit]) {
+        if edits.iter().any(|edit| !edit.unknown().is_empty()) {
+            basis.lack_names(&self.catalog);
+        }
     }
 
     /// The `graph`, of which they changed nothing yet.
@@ -102,6 +118,7 @@ impl Hand {
             let may = (caller.grants.clone(), Arc::clone(&caller.allowed));
             Caller::new(may, heard, &newer)
         });
+        let caller = caller.or_else(|| Caller::of_all(&newer));
         Self {
             catalog: newer,
             caller,

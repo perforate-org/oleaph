@@ -27,7 +27,11 @@ quote = "`CHECK (price > 0)` refuses rows for which the condition is false. A ro
 
 [[spec]]
 target = "docs/tables.md#what-a-table-checks"
-quote = "`DROP TABLE` removes the rows with the table, in one transaction."
+quote = "`DROP TABLE` takes a table away with all of its rows at one moment, however many there are."
+
+[[spec]]
+target = "docs/tables.md#what-a-table-checks"
+quote = "The rows of a large table that was dropped give their room back little by little, while others read and write."
 
 [[spec]]
 target = "docs/tables.md#what-a-table-checks"

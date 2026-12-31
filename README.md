@@ -24,7 +24,7 @@ of them cheat. Both kinds live in the same database, side by side.
   data, and each query sees the data as it was at one moment.
 - **Clients you already have.** Redis and PostgreSQL clients connect directly. Buckets speak S3.
 - **Serializable transactions**, across shards too.
-- **Code next to the data.** Apps in JavaScript or Rust run inside the database as Wasm.
+- **Code next to the data.** Apps in JavaScript, Go or Rust run inside the database as Wasm.
 - **Post-quantum keys** for nodes and for clients of the native protocol.
 - **Restore to any moment** of the last seven days, and encrypted copies elsewhere.
 
@@ -99,7 +99,7 @@ The Oleaph platform is Oleaph DB and the services on it, which keep their state 
 | Service | What it is | State |
 | --- | --- | --- |
 | **Oleaph DB** | the database | works |
-| [**Oleaph Apps**](docs/apps.md) | backends in JavaScript or Rust, called over HTTP and WebSocket | works |
+| [**Oleaph Apps**](docs/apps.md) | backends in JavaScript, Go or Rust, called over HTTP and WebSocket | works |
 | [**Oleaph Daemons**](docs/daemons.md) | unmodified Discord, Slack, Telegram and Twitch bots that keep running when a machine dies | works, on `cft` |
 | [**Oleaph Storage**](docs/storage.md) | files over the S3 protocol | works |
 | [**Oleaph Search**](docs/search-engine.md) | a search engine for JSON documents, in Japanese and English | works on one machine; [the database](docs/search.md) searches its own values too |

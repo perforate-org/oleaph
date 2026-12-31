@@ -142,7 +142,7 @@ below are covered so far.
 | `key` is a prefix of the keys that the call may touch | Test: [`a_procedure_reaches_only_the_prefixes_it_declares`](../crates/procedures/wasm/src/tests.rs) |
 | `422` when it fails, in which case nothing is written | Test: [`a_call_that_ended_well_or_failed_answers_its_reply`](../crates/access/http/src/answer.rs); Test: [`a_failed_procedure_writes_nothing`](../crates/procedures/wasm/src/tests.rs) |
 | A call over prefixes on several shards runs as a transaction across them | Model: [`atomic`](../specs/ahead/ahead.qnt) |
-| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs) |
+| Before every answer the node checks that the data and the app are still the same, so a change shows on the next view. | Model: [`current`](../specs/live/once.qnt); Model: [`current`](../specs/pages/pages.qnt); Model: [`ofVersion`](../specs/pages/pages.qnt); Test: [`a_page_kept_is_served_until_what_it_shows_changes`](../crates/access/http/src/pages/tests.rs); Test: [`a_page_is_served_until_anything_it_read_changes`](../crates/access/http/src/pages/tests/watched.rs); Test: [`a_page_is_kept_until_what_it_read_changes`](../crates/node/tests/console/apps/live.rs) |
 | in memory and in files that outlast a restart | Test: [`a_page_on_disk_outlasts_the_server`](../crates/access/http/src/pages/tests.rs) |
 | sends the best one that the browser reads | Test: [`an_object_goes_in_the_smallest_form_the_browser_reads`](../crates/access/http/src/tests/objects.rs) |
 | So a page that is open while a new version takes over still finds the scripts it loads later. | Test: [`a_version_that_ran_before_still_has_its_files`](../crates/access/http/src/tests/objects.rs) |
@@ -449,6 +449,10 @@ below are covered so far.
 | so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
 | A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
 | A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| **a member that lies cannot keep a change from you**, nor show you a value that nobody wrote | Model: [`heldStands`](../specs/live/committee.qnt); Test: [`no_member_that_lies_shows_in_an_answer`](../crates/checks/sim/tests/sim/live/lied.rs) |
+| is asked last once it was alone with that three times in a minute | Test: [`who_alone_says_that_it_changed_three_times_is_asked_last`](../crates/access/client/live/src/ears/tests.rs) |
+| the node that you are connected to tells of the changes alone | Test: [`a_node_that_is_believed_alone_tells_of_changes_alone`](../crates/access/client/src/client/tests/attending.rs) |
+| A signed request goes to the members with its signature, so they do not take a node's word for who asks. | Test: [`a_space_that_believes_only_callers_is_given_what_they_signed`](../crates/access/http/src/socket/live/tests.rs) |
 | A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
 | A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
 | When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
@@ -616,6 +620,9 @@ below are covered so far.
 | `SCAN` and `KEYS` show only keys that were written through Redis. | Test: [`keys_written_other_ways_are_no_redis_keys`](../crates/access/doors/resp/src/connection/tests.rs) |
 | If the sum would leave the bounds, nothing is written and the answer is nil. | Test: [`an_add_within_bounds_spends_only_what_is_there`](../crates/access/doors/resp/src/connection/tests.rs) |
 | Inside `MULTI`, a sum out of bounds fails the whole `EXEC`. | Test: [`an_add_out_of_bounds_fails_the_whole_transaction`](../crates/access/doors/resp/src/connection/tests.rs) |
+| Whenever a key that it read may hold another value, it is sent `invalidate` with the name of the key. | Model: [`wrongIsTold`](../specs/live/mind.qnt); Test: [`a_redis_client_hears_once_that_what_it_read_changed`](../crates/node/tests/console/doors/redis.rs) |
+| It hears so once, until it reads the key again. | Test: [`whoever_read_a_key_hears_once_that_it_changed`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
+| the end of its lifetime | Test: [`a_key_that_runs_out_is_told_of`](../crates/access/doors/resp/src/connection/tests/tracking.rs) |
 | For a key that another node leads it answers `MOVED <slot> <addr>` | Test: [`a_key_of_another_gateway_s_slot_is_moved`](../crates/access/doors/resp/src/connection/tests/cluster.rs); Test: [`a_gateway_sends_a_client_to_the_slot_s_leader`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 | If the leader serves no Redis, the node that was asked passes the command on. | Test: [`slots_without_a_leader_with_a_gateway_are_the_gateway_s_own`](../crates/access/doors/resp/src/keyspace/cluster/tests.rs) |
 
@@ -698,6 +705,7 @@ below are covered so far.
 | A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
 | When the space moves, what its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows that too. | Test: [`the_owner_reads_what_an_app_logged_before_its_space_moved`](../crates/node/tests/console/tenants.rs) |
 | sends the logs of such a space on too. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
+| It goes on when the space moves, and sends what was logged before that and not sent by then. | Test: [`what_an_app_logged_is_sent_on_when_its_space_moves`](../crates/node/tests/console/tenants.rs) |
 | [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
 | The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
@@ -771,7 +779,8 @@ below are covered so far.
 | End the declaration with `STRICT` to refuse them. | Test: [`a_strict_table_has_nothing_but_its_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | If one cannot be, the declaration is undone and no value changes. | Test: [`what_was_there_is_made_to_keep_to_a_table_or_there_is_none`](../crates/access/gql/tests/queries/declared.rs) |
 | `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value leaves it unknown passes. | Test: [`a_row_for_which_a_condition_is_false_does_not_come_to_be`](../crates/access/gql/tests/queries/declared/conditions.rs) |
-| `DROP TABLE` removes the rows with the table, in one transaction. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_with_its_rows`](../crates/access/gql/tests/queries/declared.rs) |
+| `DROP TABLE` takes a table away with all of its rows at one moment, however many there are. | Model: [`noneIsSeen`](../specs/tables/tables.qnt); Test: [`a_table_goes_with_its_rows`](../crates/access/gql/tests/queries/declared.rs); Test: [`what_is_left_of_a_large_table_is_there_for_nobody`](../crates/access/query/tests/queries/declared.rs) |
+| The rows of a large table that was dropped give their room back little by little, while others read and write. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`what_is_left_of_a_large_table_is_there_for_nobody`](../crates/access/query/tests/queries/declared.rs) |
 | `DROP COLUMN` removes the declaration, and the values stay as properties. | Test: [`a_table_gets_and_loses_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | `DROP TABLE team, person` drops all of them or none, whatever they need of each other. | Test: [`all_of_it_goes_whatever_it_needs_of_each_other`](../crates/access/gql/tests/queries/declared/gone.rs); Test: [`none_of_it_goes_where_one_of_it_is_needed_or_is_not_there`](../crates/access/gql/tests/queries/declared/gone.rs) |
 | Rows with a NULL among those columns may repeat. | Test: [`a_row_shares_no_key_of_several_and_a_null_with_none`](../crates/access/gql/tests/queries/declared.rs) |

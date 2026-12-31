@@ -5,6 +5,7 @@ mod edits;
 mod explaining;
 mod hand;
 mod known;
+mod near;
 mod sight;
 mod transaction;
 
@@ -20,8 +21,8 @@ use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
     Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
-    Permitting, Query, Room, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Undeclared,
-    Unfit, Value, Verb, apart, numbered,
+    Permitting, Query, Room, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit,
+    Value, Verb, apart, numbered,
 };
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
@@ -33,14 +34,14 @@ use self::explaining::explain;
 pub(crate) use self::hand::Hand;
 pub(crate) use self::known::Counted;
 pub use self::known::{Known, Locking};
+use self::near::Noting;
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
-use crate::catalogs;
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
-use crate::sent::{Ran, Report};
-use crate::site::{Own, Within};
+use crate::sent::{self, Ran, Report, Task};
+use crate::site::{Clearing, Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -302,10 +303,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                     let edits = [(parsed, parameters)];
                     let editor = Editor::new(&self.access);
                     let edited =
-                        Box::pin(editor.edit(space, &edits, slice::from_ref(&counted))).await;
+                        apart(|| editor.edit(space, &edits, slice::from_ref(&counted))).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    apart(|| self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                    apart(|| self.seen(space, (&parsed, parameters), (When::Now, &counted))).await
                 }
             }
         };
@@ -346,7 +347,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Ok(parsed) => {
                 let asked = parsed.iter().map(|(one, given)| (one.clone(), &**given));
                 let asked: Vec<_> = asked.collect();
-                Box::pin(Editor::new(&self.access).edit(space, &asked, &counted)).await
+                let editor = Editor::new(&self.access);
+                apart(|| editor.edit(space, &asked, &counted)).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -369,13 +371,24 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Once it is begun, it is to come to its end: nobody waits for the
     /// shards it changes meanwhile.
     pub async fn run_sent(&self, queries: &[u8]) -> Vec<u8> {
-        let ran = Editor::new(&self.access)
-            .report(queries)
-            .await
-            .unwrap_or_else(|| Report::Declined.into());
+        let ran = self.ran(queries).await;
+        let ran = ran.unwrap_or_else(|| Report::Declined.into());
         // What is too large to tell may be asked for.
         ran.encode()
             .unwrap_or_else(|_| Ran::from(Report::Unknown).encode().unwrap_or_default())
+    }
+
+    /// What becomes of `queries`; `None` when they cannot run here.
+    async fn ran(&self, queries: &[u8]) -> Option<Ran> {
+        let (task, whose, texts) = sent::decode(queries).ok()?;
+        match task {
+            Task::Change(errand) => {
+                Editor::new(&self.access)
+                    .report(&errand, whose, &texts)
+                    .await
+            }
+            Task::Read(space, moment) => self.report((space, moment), whose, &texts).await,
+        }
     }
 
     /// The spaces, as whoever asks these may read and change them.
@@ -414,7 +427,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let answer = match self.access.parsed(&text) {
             Ok(parsed) => {
                 let parameters = &*parsed.timed(parameters, || self.access.now());
-                Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                apart(|| self.seen(space, (&parsed, parameters), (When::Now, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -445,12 +458,25 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let now = || Duration::from_nanos(moment.nanos());
                 let parameters = &*parsed.timed(parameters, now);
                 let when = When::Then(moment);
-                Box::pin(self.look(space, (&parsed, parameters), (when, &counted))).await
+                apart(|| self.seen(space, (&parsed, parameters), (when, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
         counted.ended(&answer);
         answer
+    }
+
+    /// Clears away what is left of the tables that were dropped from `space`, which
+    /// nobody sees any more. Whoever drops one does that for a few rows. The rest is
+    /// for whoever keeps the space, now and then, and it does not matter how
+    /// many do it at once or how far each comes.
+    ///
+    /// # Errors
+    ///
+    /// [`Unanswered`], when it did not come to the end: some of it is left then.
+    pub async fn clear_away(&self, space: SpaceId) -> Result<(), Unanswered> {
+        let mut site = self.access.live(space);
+        apart(|| site.clear_away(Clearing::All)).await
     }
 
     /// What `parsed`, in SQL, takes and gives, by what `space` declares
@@ -535,15 +561,15 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let mut tabling = Tabling::new(self.access.live(space), occasion.clone());
         let definition = tabling.definition(defining).await?;
         if definition.pace() == Pace::Staged {
-            match Box::pin(tabling.change(&definition)).await {
-                // The rows of a table go with it, for which it takes one moment.
-                Err(Unanswered::Catalog(catalogs::Error::Undeclared(Undeclared::Occupied(_)))) => {}
-                made => return made,
-            }
+            apart(|| tabling.change(&definition)).await?;
+            // The change is made. What is left of a table goes on being cleared away.
+            let mut site = tabling.into_site();
+            let _cleared = apart(|| site.clear_away(Clearing::Some)).await;
+            return Ok(());
         }
         let mut tries = Tries::default();
         loop {
-            match Box::pin(self.define_at_once(space, (defining, &occasion))).await {
+            match apart(|| self.define_at_once(space, (defining, &occasion))).await {
                 Err(Unanswered::Broken(Broken::Unread(Contended))) => {
                     tries
                         .again(self.access.shards(), Unmade::Outrun(Contended))
@@ -568,10 +594,10 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             occasion.clone(),
         );
         let definition = tabling.definition(defining).await?;
-        Box::pin(tabling.change(&definition)).await?;
+        apart(|| tabling.change(&definition)).await?;
         let within = tabling.into_site();
         let live = self.access.live(space);
-        Box::pin(within.commit((&basis, Tries::default()), live)).await
+        apart(|| within.commit((&basis, Tries::default()), live)).await
     }
 
     /// Makes `changes` to the indexes of `space`, one after another.
@@ -600,7 +626,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &self,
         space: SpaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
-        (when, counted): (When, &Counted),
+        (when, noting): (When, &impl Noting),
     ) -> Result<Answer, Unanswered> {
         let mut catalog = self.access.latest(space);
         let mut grants = self.access.last_granted(space);
@@ -623,7 +649,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let moment = when.moment(self.access.shards());
             let graph = || Moment::at(self.access.shards(), space, moment);
             let answer = query.as_ref().ok().map(|query| {
-                let answer = self.run((space, graph()), (query, counted), &sight);
+                let answer = self.run((space, graph()), (query, noting), &sight);
                 Box::pin(answer)
             });
             let is_caller = !self.access.is_trusted();
@@ -721,16 +747,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
-    /// `sight` of it. What it read is told to where it is `counted`.
+    /// `sight` of it. What it read is told to `noting`.
     async fn run(
         &self,
         (space, graph): (SpaceId, Moment<'_, S>),
-        (query, counted): (&Query, &Counted),
+        (query, noting): (&Query, &impl Noting),
         sight: &Sight<'_>,
     ) -> Result<Option<Answer>, Unanswered> {
         let graph = Tallied::new(&graph);
         let answer = self.access.run((space, &graph), query, sight).await;
-        counted.read(graph.rows(), || query.indexes());
+        noting.note(graph.rows(), query);
         answer
     }
 }

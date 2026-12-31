@@ -34,6 +34,15 @@ pub(crate) struct Node {
     labels: Vec<NodeLabel>,
     /// The rules that hold of it.
     held: BTreeSet<RuleId>,
+    carries: Carries,
+}
+
+/// Whether a vertex has any label, seen or not.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Carries {
+    #[default]
+    Nothing,
+    Some,
 }
 
 impl Node {
@@ -73,9 +82,18 @@ impl Visible {
             Right::Select(extent) => Share::Both(extent),
             Right::Create(_) | Right::Update(_) | Right::Delete => Share::Nothing,
         });
+        let [of_nodes, of_edges, _] = names;
         Self {
-            nodes,
-            edges,
+            nodes: nodes.without(
+                of_nodes
+                    .discarded()
+                    .map(|(number, _)| NodeLabel::new(number)),
+            ),
+            edges: edges.without(
+                of_edges
+                    .discarded()
+                    .map(|(number, _)| EdgeLabel::new(number)),
+            ),
             rules: making.into_rules(layouts),
         }
     }
@@ -104,8 +122,13 @@ impl Visible {
 
     /// Whether all vertices are seen, so that none has to be looked at to
     /// know that it is.
-    pub(crate) const fn has_all_nodes(&self) -> bool {
+    pub(crate) fn has_all_nodes(&self) -> bool {
         self.nodes.has_all()
+    }
+
+    /// Whether all vertices are seen but for those that go with their labels.
+    pub(crate) const fn has_open_nodes(&self) -> bool {
+        self.nodes.is_open()
     }
 
     /// The labels for which a vertex may be seen, where not all are.
@@ -140,17 +163,24 @@ impl Visible {
     /// What is seen of a vertex that carries `labels` and of which the rules
     /// `held` hold.
     pub(crate) fn node(&self, labels: &[NodeLabel], held: BTreeSet<RuleId>) -> Node {
+        let carries = if labels.is_empty() {
+            Carries::Nothing
+        } else {
+            Carries::Some
+        };
         let labels = labels.iter().copied();
         let labels = labels.filter(|label| self.nodes.sees(*label, &held));
         Node {
             labels: labels.collect(),
             held,
+            carries,
         }
     }
 
     /// Whether `node` is seen.
-    pub(crate) const fn has_node(&self, node: &Node) -> bool {
-        self.has_all_nodes() || !node.labels.is_empty()
+    pub(crate) fn has_node(&self, node: &Node) -> bool {
+        let is_open = self.has_open_nodes() && matches!(node.carries, Carries::Nothing);
+        self.has_all_nodes() || is_open || !node.labels.is_empty()
     }
 
     /// Whether `node` shows what it has under `property`.
@@ -196,7 +226,7 @@ impl Visible {
     /// `label` for it to be seen; `None` where all of them are, or none.
     pub(crate) fn edge_rules(&self, label: EdgeLabel) -> Option<&BTreeSet<RuleId>> {
         let shown = self.edges.get(as_named(label))?;
-        shown.seen_by().filter(|_| !self.edges.has_all())
+        shown.seen_by().filter(|_| !self.edges.is_open())
     }
 
     /// Whether all edges that the graph keeps by `label` are seen where their

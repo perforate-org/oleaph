@@ -20,12 +20,13 @@ use oleaph_coding::Packed;
 use oleaph_storage::Header;
 use tokio::time::Instant;
 
-use super::{Body, Held, Lasts, Page};
+use super::{Body, Held, Lasts, Page, While};
 
 /// The format of the file of a page.
 const FORMAT: Format = Format::new(*b"OLPG", 1);
 
-/// `page` as bytes, `now` by the clock on the wall.
+/// `page`, which is not of this run alone, as bytes, `now` by the clock on the
+/// wall.
 ///
 /// # Errors
 ///
@@ -44,8 +45,8 @@ pub(crate) fn encode(page: &Page, now: SystemTime) -> io::Result<Vec<u8>> {
             put_bytes(out, name.as_bytes())?;
             put_bytes(out, value)?;
         }
-        put_count(out, page.while_.len())?;
-        for held in &page.while_ {
+        put_count(out, page.while_.keys().len())?;
+        for held in page.while_.keys() {
             put_held(out, held)?;
         }
         put_body(out, &page.body)
@@ -70,7 +71,7 @@ pub(crate) fn decode(bytes: &[u8], now: SystemTime) -> Result<Page, DecodeError>
         tag: text(&mut reader)?,
         by: reader.bytes()?.to_vec(),
         headers: listed(&mut reader, header)?,
-        while_: listed(&mut reader, held)?,
+        while_: While::Keys(listed(&mut reader, held)?),
         body: body(&mut reader)?,
     };
     reader.finish()?;

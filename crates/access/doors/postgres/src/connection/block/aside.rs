@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use leaph_sql::{Access, Column, Fed, OnCommit, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Answer, Asks, Defining, Derived, Explained, Likened, Parsed, Unfit, Whose};
+use oleaph_gql::{
+    Answer, Asks, Defining, Derived, Explained, Likened, Parsed, Unfit, Whose, apart,
+};
 use oleaph_query::{Text, Value};
 use oleaph_storage::Deadline;
 
@@ -100,8 +102,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         parameters: &Parameters,
     ) -> Result<Answer, Refusal> {
         let with = (self.company, self.entry);
-        let asked = self.block.asked(statement, parameters, with, self.settings);
-        Box::pin(asked).await
+        apart(|| self.block.asked(statement, parameters, with, self.settings)).await
     }
 
     /// The answer of the space to the query `text`, wherever it reads.
@@ -150,8 +151,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         let mut given = parameters.clone();
         for (named, shown) in all {
             let reading = shown.reading(&format!("TABLE {}", named.spelt()));
-            let rows = self.read(looked.side(), reading);
-            given.extend(shown.given(&Box::pin(rows).await?));
+            given.extend(shown.given(&apart(|| self.read(looked.side(), reading)).await?));
         }
         Ok((text, Cow::Owned(given)))
     }
@@ -181,7 +181,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
         parameters: &Parameters,
     ) -> Result<Answer, Refusal> {
         self.begin().await?;
-        let done = Box::pin(self.changed(text, looked, parameters)).await;
+        let done = apart(|| self.changed(text, looked, parameters)).await;
         self.end(done).await
     }
 
@@ -425,8 +425,7 @@ impl<'b, 'a, S: Shards> Aside<'b, 'a, S> {
             let with = (self.company, self.entry);
             let plain = Settings::default();
             let telling = (Verb::Select, &telling, Asks::Session);
-            let told = self.block.asked(telling, &none, with, &plain);
-            let told = Box::pin(told).await?;
+            let told = apart(|| self.block.asked(telling, &none, with, &plain)).await?;
             let plain = plain.placed(Cow::Borrowed(&none));
             self.block.temporary.confine(&told, &plain).await?;
         }

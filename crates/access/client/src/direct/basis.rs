@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Beginning, Carrying, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged, RecordOf,
-    Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
+    Beginning, Carrying, Catalog, Changes, Graph, Listing, Mark, Newcomers, Numbers, Page, Paged,
+    RecordOf, Scored, Scoring, Sequence, Settled, Stretch, Unkept, Uuids,
 };
 use oleaph_graph::{Ask, EdgeIntents, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
 use oleaph_shard::{Shard, SpaceId};
@@ -51,6 +51,12 @@ pub struct Basis<'shards, S> {
     placed: Mutex<Placed>,
     /// What the changes leave under keys that are no part of the graph.
     left: Mutex<Vec<Left>>,
+    /// The version of the catalog that nothing went by some name in, once that
+    /// is what a query found.
+    unnamed: Mutex<Option<u64>>,
+    /// What else was read and is written, in the transaction that makes the
+    /// changes.
+    beside: Option<Across<'shards, S>>,
 }
 
 /// A key, and what it holds for how long.
@@ -67,6 +73,8 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             noted: Mutex::default(),
             placed: Mutex::default(),
             left: Mutex::default(),
+            unnamed: Mutex::default(),
+            beside: None,
         }
     }
 
@@ -120,12 +128,34 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         self.noted.lock().key(key)
     }
 
+    /// Has changes be made only while the names are those in `catalog`, as of the
+    /// graph's moment on: a query found nothing where that lacks a name, which
+    /// is no read of the graph.
+    pub fn lack_names(&self, catalog: &Catalog) {
+        let mut unnamed = self.unnamed.lock();
+        let version = catalog.version();
+        *unnamed = Some(unnamed.map_or(version, |before| before.min(version)));
+    }
+
     /// Has the space hold `value` under `key`, which is no part of the
     /// graph, for `lifetime`, from when changes are made on, and with them:
     /// also when there are none, which then depend on what was read as others
     /// do.
     pub fn leave(&self, key: Vec<u8>, value: Vec<u8>, lifetime: Lifetime) {
         self.left.lock().push((key, value, lifetime));
+    }
+
+    /// Has changes be made in the transaction `beside`, and only with all that
+    /// it writes, while all that it read stands: also when there are none, unless
+    /// it did nothing either.
+    pub fn join(&mut self, beside: Across<'shards, S>) {
+        self.beside = beside.is_begun().then_some(beside);
+    }
+
+    /// Whether making `changes` comes to nothing: what was read without any
+    /// was so at its moment.
+    fn is_done(&self, changes: &Changes) -> bool {
+        changes.is_empty() && self.beside.is_none() && self.left.lock().is_empty()
     }
 
     /// The number that each vertex `changes` adds is to get, by what it goes
@@ -174,7 +204,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         tries: &Tries,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
-        if changes.is_empty() && self.left.lock().is_empty() {
+        if self.is_done(changes) {
             return Ok(BTreeMap::new());
         }
         let numbers = self.number(changes, tries).await?;
@@ -225,7 +255,7 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         changes: &Changes,
         errand: &Errand,
     ) -> Result<BTreeMap<GlobalVertexId, GlobalVertexId>, Unmade> {
-        if changes.is_empty() && self.left.lock().is_empty() {
+        if self.is_done(changes) {
             return Ok(BTreeMap::new());
         }
         let numbers = self.number_as(changes, errand).await?;
@@ -263,7 +293,9 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             .collect();
         let indexed = settled.indexed();
         let mut keys: Vec<_> = keys.iter().cloned().collect();
-        let doubted = indexed.doubted();
+        let mut doubted = indexed.doubted();
+        let unnamed = *self.unnamed.lock();
+        doubted.extend(unnamed.map(|_version| group::catalog()));
         keys.extend_from_slice(&doubted);
         let mut touched = drawn
             .reached()
@@ -276,7 +308,10 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         touched.extend(left.iter().map(|(key, ..)| key.clone()));
         let found = self.graph.starts(touched.clone(), doubted.iter().cloned());
         let (mut starts, held) = found.await.map_err(unsent)?;
-        let held = doubted.into_iter().zip(held).collect();
+        let held: BTreeMap<_, _> = doubted.into_iter().zip(held).collect();
+        if unnamed.is_some_and(|version| version != version_of(&held)) {
+            return Err(Unmade::Outdated);
+        }
         let mut newest = None;
         if indexed.opens(&held) {
             let known = group::newest_mark();
@@ -306,7 +341,8 @@ impl<'shards, S: Shards> Basis<'shards, S> {
         (keys, spans, writes): (Vec<Vec<u8>>, &[Span], Vec<Write>),
         drawn: &EdgeIntents,
     ) -> Result<Across<'shards, S>, Error> {
-        let mut across = Coordinator::new(self.shards).begin(self.space);
+        let begin = || Coordinator::new(self.shards).begin(self.space);
+        let mut across = self.beside.clone().unwrap_or_else(begin);
         for (shard, at) in starts {
             across.start(shard, at)?;
         }
@@ -352,6 +388,14 @@ impl<'shards, S: Shards> Basis<'shards, S> {
             }
         }
     }
+}
+
+/// The version of the catalog that is `held` among others.
+fn version_of(held: &BTreeMap<Vec<u8>, Option<Vec<u8>>>) -> u64 {
+    let kept = held.get(&group::catalog()).and_then(Option::as_deref);
+    let catalog = kept.map_or_else(|| Ok(Catalog::default()), Catalog::decode);
+    // What does not decode is no version that a query went by.
+    catalog.map_or(u64::MAX, |catalog| catalog.version())
 }
 
 /// A key, and what it is to hold, if anything.

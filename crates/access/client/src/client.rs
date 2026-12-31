@@ -13,6 +13,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 #[cfg(feature = "bft")]
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
 use oleaph_consensus::{NodeId, Peer};
@@ -25,7 +26,7 @@ use oleaph_storage::{Deadline, Outcome, TxnId, Version};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::agree::{Chance, Tally};
+use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 use self::fast::Fasts;
@@ -73,6 +74,8 @@ use oleaph_storage::{DaemonName, Dispatch, MessageId, Window};
 mod agree;
 #[cfg(feature = "bft")]
 mod anchor;
+#[cfg(feature = "bft")]
+mod attending;
 #[cfg(feature = "bft")]
 mod carry;
 #[cfg(feature = "bft")]
@@ -1625,17 +1628,11 @@ impl<R: Reach, T: Time> Client<R, T> {
             }
             return reply;
         }
-        let mut members = committee;
-        let mut chance = Chance::First;
-        loop {
-            let read = self.read(&members, call.clone(), shard);
-            let reply = self.time.within(whole(&call), read).await.flatten();
-            if reply.is_some() || chance == Chance::Last {
-                return reply;
-            }
-            members = self.succeeded(shard, &members).await?;
-            chance = Chance::Last;
-        }
+        let asked = &call;
+        let read = |members: BTreeSet<NodeId>| async move {
+            self.read(&members, asked.clone(), shard).await
+        };
+        attending::each_chance(self, committee, (shard, asked), read).await
     }
 
     /// Makes `call` on `shard`, which others know too, and learns the shards
@@ -1644,16 +1641,27 @@ impl<R: Reach, T: Time> Client<R, T> {
         let reply = self.call_keepers(shard, call).await?;
         #[cfg(feature = "bft")]
         self.provers.lock().saw(shard, &reply);
-        #[cfg(feature = "bft")]
-        if let Reply::Misrouted(held) = &reply
-            && self.found_again(held.space()).await
-        {
-            return Some(reply);
-        }
-        if matches!(reply, Reply::Misrouted(_)) {
-            let _learned: bool = self.learn().await;
-        }
+        self.heard(&reply).await;
         Some(reply)
+    }
+
+    /// Goes by `reply` of a shard from now on: it learns the shards afresh when
+    /// that does not hold what the call touches.
+    async fn heard(&self, reply: &Reply) {
+        if !matches!(reply, Reply::Misrouted(_)) {
+            return;
+        }
+        // What it learns by would weigh on every call, and few come to this.
+        let learning: BoxFuture<'_, ()> = Box::pin(async move {
+            #[cfg(feature = "bft")]
+            if let Reply::Misrouted(held) = reply
+                && self.found_again(held.space()).await
+            {
+                return;
+            }
+            let _learned: bool = self.learn().await;
+        });
+        learning.await;
     }
 
     /// Makes `call` on those who keep `shard`: the committee a charter or
@@ -1663,13 +1671,13 @@ impl<R: Reach, T: Time> Client<R, T> {
     async fn call_keepers(&self, shard: ShardId, call: Call) -> Option<Reply> {
         #[cfg(feature = "bft")]
         if self.committee(shard).is_some() {
-            // Its state would weigh on every call, of any shard.
-            return Box::pin(async move {
-                let sitting = self.time.within(CALL_TIMEOUT, self.sitting(shard)).await;
-                let committee = sitting.flatten()?.committee();
+            // Its state would weigh on every call, of any shard, and its type on
+            // that of whatever makes one.
+            let asked: BoxFuture<'_, Option<Reply>> = Box::pin(async move {
+                let committee = attending::seated(self, shard).await?;
                 self.call_committee(committee, shard, call).await
-            })
-            .await;
+            });
+            return asked.await;
         }
         if self.known.lock().keepers(shard).is_none() {
             let refused = format!("no charter vouches for {shard}'s committee");

@@ -291,7 +291,7 @@ impl Provers {
     }
 
     /// Notes that `shard` got to `at`.
-    fn reach(&mut self, shard: ShardId, at: Version) {
+    pub(crate) fn reach(&mut self, shard: ShardId, at: Version) {
         let floor = self.floors.entry(shard).or_insert(at);
         *floor = (*floor).max(at);
     }

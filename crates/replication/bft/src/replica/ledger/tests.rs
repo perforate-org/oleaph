@@ -6,6 +6,7 @@ mod rehearsals;
 mod replays;
 mod shared;
 mod states;
+mod telling;
 mod threads;
 mod trees;
 

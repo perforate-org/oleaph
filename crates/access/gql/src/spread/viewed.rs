@@ -1149,6 +1149,16 @@ impl<G: Graph> Graph for Viewed<'_, G> {
         if self.visible.has_all_nodes() {
             return self.graph.vertices(None).await;
         }
+        if self.visible.has_open_nodes() {
+            let mut listed = self.graph.vertices(None).await?;
+            self.look(listed.iter().copied().collect()).await?;
+            let is_seen = |met: &Met, vertex| {
+                let node = met.node(vertex);
+                node.is_some_and(|node| self.visible.has_node(node))
+            };
+            self.met(|met| listed.retain(|vertex| is_seen(met, *vertex)));
+            return Ok(listed);
+        }
         let labels = self.visible.node_labels();
         let listed = labels.map(|seen| self.carrying(seen));
         let listed: BTreeSet<_> = try_join_all(listed).await?.into_iter().flatten().collect();
