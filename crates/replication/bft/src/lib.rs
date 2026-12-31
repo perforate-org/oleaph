@@ -92,12 +92,13 @@ mod fixture {
     use oleaph_consensus::{NodeId, Peer};
     use oleaph_crypto::{Algorithm, Principal, SigningKey};
     use oleaph_shard::{Shard, ShardState};
+    use oleaph_wal::Options;
 
     use crate::order::{Addressee, Ingress, Nonce, Order, SignedIngress};
 
     use crate::checkpoint::{Milestone, Succession};
     use crate::committee::{Change, ChangeCertificate, Committee, Domain, Endorsement, Vouchers};
-    use crate::dag::Keyring;
+    use crate::dag::{Journal, Keyring};
     use crate::view::{Epoch, Time};
 
     /// The commands of one height, and the ledger's time there, as a test
@@ -179,6 +180,8 @@ mod fixture {
         if new {
             let first = keyring.upcoming().unwrap().verifying_key();
             if node <= 4 {
+                // A member has a journal before it sits anywhere.
+                let _journal = Journal::open(dir.join("blocks"), Options::default()).unwrap();
                 let _seated = keyring.enter(Epoch::FIRST, Some(&first)).unwrap();
                 let _next = keyring.upcoming().unwrap();
             }

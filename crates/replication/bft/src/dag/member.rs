@@ -385,7 +385,9 @@ pub struct Member {
     posts: Posts,
     /// The keys it votes with, now and next.
     keyring: Keyring,
-    /// What its disk lost before it started, if it did.
+    /// Its directory.
+    dir: PathBuf,
+    /// What its disk lost before it started, if it did, until it votes again.
     lost: Option<String>,
     /// How the epochs it sat in began.
     eras: Eras,
@@ -426,7 +428,7 @@ impl Member {
             consents,
             shown,
             lost,
-        } = Opening::new(&dir, options, &mut voter, &ledger)?;
+        } = Opening::new(&dir, &options, &mut voter, &ledger)?;
         let keyring = voter.into_keyring();
         // The consensus learns of the ledger it starts again with: it
         // may commit no height again that would tell it.
@@ -493,6 +495,7 @@ impl Member {
             staying: Staying::default(),
             posts: Posts::default(),
             keyring,
+            dir,
             lost,
             eras,
             tracks: Tracks::default(),
@@ -554,8 +557,9 @@ impl Member {
         Some(Picture::new((whole.height(), time), whole.clone().parts()?))
     }
 
-    /// What its disk lost before it started, if it did: it takes that from the
-    /// others, and votes again once the committee knows it by its next key.
+    /// What its disk lost before it started, if it did, until it votes again:
+    /// it takes that from the others, and votes once the committee knows it
+    /// by its next key.
     #[must_use]
     pub fn lost(&self) -> Option<&str> {
         self.lost.as_deref()
@@ -888,7 +892,7 @@ impl Member {
                 done.sends.extend(state.map(|state| (from, state)));
             }
             Told::Heard(from, Message::Sits(epoch)) => {
-                done.shows((from, self.ended(epoch)?));
+                done.shows((from, self.ended(epoch)));
             }
             Told::Heard(from, Message::Succeeded(succession)) => {
                 self.learn(from, &succession, &mut done)?;
@@ -949,8 +953,8 @@ impl Member {
     /// hands over the state it left them with, for none of them may have it.
     fn outlives(&mut self, told: Told, done: &mut Done) -> io::Result<()> {
         let shown = match told {
-            Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)?),
-            Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)?),
+            Told::Heard(from, Message::Sits(epoch)) => (from, self.ended(epoch)),
+            Told::Heard(from, Message::Succeeded(told)) => (from, self.whole(&told)),
             Told::Heard(from, Message::Awaits) => (from, self.shown().into_iter().collect()),
             Told::Heard(from, Message::Part(height, part)) => {
                 let part = self.lending.part(height, part, self.now);
@@ -1097,7 +1101,7 @@ impl Member {
         done: &mut Done,
     ) -> oleaph_wal::Result<()> {
         if succession.epoch() == self.epoch() {
-            done.shows((from, self.whole(succession)?));
+            done.shows((from, self.whole(succession)));
             return Ok(());
         }
         let Some(closing) = &mut self.closing else {
@@ -1123,16 +1127,12 @@ impl Member {
     /// What shows one that brought `told`, how this member's epoch began,
     /// the whole of it, if that has fewer closings than the member knows
     /// of.
-    ///
-    /// # Errors
-    ///
-    /// As [`Member::successions`].
-    fn whole(&self, told: &Succession) -> io::Result<Vec<Message>> {
+    fn whole(&self, told: &Succession) -> Vec<Message> {
         let known = self.handover.as_ref().map(Handover::succession);
         let known = known.filter(|known| known.epoch() == told.epoch() && told.fewer(known));
         let before = known.and_then(|known| known.epoch().get().checked_sub(1));
         let before = before.map(Epoch::new);
-        before.map_or(Ok(Vec::new()), |before| self.ended(before))
+        before.map_or_else(Vec::new, |before| self.ended(before))
     }
 
     /// Closes the epoch the member sits in, which `change` ended at the
@@ -1193,22 +1193,19 @@ impl Member {
     /// one before this member's: how it did, and each after it, a few at a
     /// time, and what shows the state this member settled on. If it is this
     /// member's own, and the member closed it, who did.
-    ///
-    /// # Errors
-    ///
-    /// As [`Member::successions`].
-    fn ended(&self, epoch: Epoch) -> io::Result<Vec<Message>> {
+    fn ended(&self, epoch: Epoch) -> Vec<Message> {
         if let Some(closing) = self.closing.iter().find(|_| epoch == self.config.epoch()) {
             let shown = closing.succession().clone();
-            return Ok(vec![Message::Succeeded(Box::new(shown))]);
+            return vec![Message::Succeeded(Box::new(shown))];
         }
-        let since = self.eras.since(epoch, ERAS_AT_ONCE)?;
+        // What it cannot read any more, the others show whoever asks.
+        let since = self.eras.since(epoch, ERAS_AT_ONCE).unwrap_or_default();
         let began = self.handover.as_ref().filter(|_| !since.is_empty());
         let began = began.map(|began| began.succession().state());
         let state = began.and_then(|began| self.lending.shown_after(Some(began.height())));
         let eras = since.into_iter();
         let eras = eras.map(|era| Message::Succeeded(Box::new(era)));
-        Ok(eras.chain(state).collect())
+        eras.chain(state).collect()
     }
 
     /// Learns that its node's clock reads `now`.
@@ -1377,6 +1374,7 @@ impl Member {
             return Ok(done);
         }
         self.tick(now);
+        self.journal.settle()?;
         self.lending.look(now);
         self.due.extend(self.lending.passes(None).map(Event::Saved));
         let stood = self.beaten.replace(now);
@@ -1794,6 +1792,9 @@ impl Member {
         let known = handover.key(self.config.node());
         let key = self.keyring.enter(handover.epoch(), known)?;
         self.config = handover.seat(self.config.clone(), key);
+        if self.config.key().is_some() && self.lost.take().is_some() {
+            opening::discard(&self.dir);
+        }
         self.holding.enter(self.config.clone(), consents);
         self.applier.restart(self.handed.0);
         self.vouchers = self.config.vouchers().clone();

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::merkle::Path as Way;
+use oleaph_wal::Options;
 
 use super::super::STATES;
 use super::super::archive::Lending;
@@ -15,7 +16,7 @@ use super::{
     plain, put, read, shedding, shown, unwritten,
 };
 use crate::checkpoint::{Height, Part, Tips};
-use crate::dag::CHECKED_FOR;
+use crate::dag::{CHECKED_FOR, Journal};
 use crate::order::Order;
 use crate::view::{Epoch, Time};
 
@@ -81,6 +82,7 @@ fn a_member_that_stopped_before_it_went_on_to_the_next_epoch_takes_its_state_aga
     // its own epoch brought it.
     disturbed(&mut table, 3, |dir| {
         fs::remove_dir_all(dir.join(BLOCKS)).unwrap();
+        drop(Journal::open(dir.join(BLOCKS), Options::default()).unwrap());
     });
     assert_eq!(table.members[3].epoch(), Epoch::FIRST);
     assert_eq!(table.ledger(3).0, Height::ZERO);

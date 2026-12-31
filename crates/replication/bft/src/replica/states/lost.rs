@@ -8,11 +8,10 @@ use oleaph_field::FieldError;
 use oleaph_storage::PagedError;
 use oleaph_wal::loss;
 
+use crate::rejection::Fault;
+
 /// What the checksum of a file is derived in. Fixed forever.
 const CHECKSUM: &str = "oleaph 2026-12 bft state file";
-
-/// How long a checksum is.
-const SUM: usize = 32;
 
 /// A file is not what was written.
 #[derive(Debug, thiserror::Error)]
@@ -30,10 +29,8 @@ pub(super) fn damaged(path: &Path, what: &'static str) -> io::Error {
 
 /// `bytes`, and after them their checksum, for a file whose name says nothing
 /// of what it holds.
-pub(super) fn summed(mut bytes: Vec<u8>) -> Vec<u8> {
-    let sum = blake3::derive_key(CHECKSUM, &bytes);
-    bytes.extend_from_slice(&sum);
-    bytes
+pub(super) fn summed(bytes: Vec<u8>) -> Vec<u8> {
+    loss::summed(CHECKSUM, bytes)
 }
 
 /// What [`summed`] wrote to the file at `path`, of which `bytes` were read.
@@ -41,17 +38,8 @@ pub(super) fn summed(mut bytes: Vec<u8>) -> Vec<u8> {
 /// # Errors
 ///
 /// When they are not what was written.
-pub(super) fn checked(path: &Path, mut bytes: Vec<u8>) -> io::Result<Vec<u8>> {
-    let body = bytes.len().checked_sub(SUM);
-    let whole = body.and_then(|body| {
-        let (held, sum) = bytes.split_at_checked(body)?;
-        (blake3::derive_key(CHECKSUM, held) == *sum).then_some(body)
-    });
-    let Some(body) = whole else {
-        return Err(damaged(path, "its checksum is wrong"));
-    };
-    bytes.truncate(body);
-    Ok(bytes)
+pub(super) fn checked(path: &Path, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+    loss::checked(CHECKSUM, bytes).map_err(|_| damaged(path, "its checksum is wrong"))
 }
 
 /// Whether `error` says that the disk lost a state it kept, or a part of one.
@@ -66,6 +54,7 @@ pub(crate) fn is_loss(error: &io::Error) -> bool {
     loss::unread(error)
         || of::<Damaged>(error).is_some()
         || of::<PagedError>(error).is_some_and(PagedError::is_loss)
+        || of::<Fault>(error).is_some_and(Fault::is_loss)
         || of::<FieldError>(error).is_some_and(FieldError::is_loss)
 }
 
@@ -79,19 +68,15 @@ mod tests {
     use oleaph_storage::PagedError;
 
     use super::{checked, is_loss, summed};
+    use crate::rejection::Fault;
 
     #[test]
-    fn a_file_with_a_changed_byte_or_a_missing_end_is_lost() {
+    fn a_state_that_is_not_what_was_written_is_lost() {
         let path = Path::new("7.state");
-        let written = summed(b"state".to_vec());
+        let mut written = summed(b"state".to_vec());
         assert_eq!(checked(path, written.clone()).unwrap(), b"state");
-        for at in 0..written.len() {
-            let mut changed = written.clone();
-            changed[at] ^= 1;
-            assert!(is_loss(&checked(path, changed).unwrap_err()), "{at}");
-            let short = written[..at].to_vec();
-            assert!(is_loss(&checked(path, short).unwrap_err()), "{at}");
-        }
+        written[2] ^= 1;
+        assert!(is_loss(&checked(path, written).unwrap_err()));
     }
 
     #[test]
@@ -104,6 +89,8 @@ mod tests {
         assert!(is_loss(&io::Error::other(PagedError::from(field(
             DecodeError::Checksum
         )))));
+        let fault = Fault::from(PagedError::from(field(DecodeError::Checksum)));
+        assert!(is_loss(&fault.into()));
         assert!(is_loss(&io::ErrorKind::NotFound.into()));
         for error in [
             io::Error::other(field(DecodeError::Tag(9))),

@@ -123,7 +123,7 @@ impl Opening {
     /// what it held; or the keys cannot be written.
     pub(super) fn new(
         dir: &Path,
-        options: Options,
+        options: &Options,
         voter: &mut Voter,
         ledger: &Ledger,
     ) -> oleaph_wal::Result<Self> {
@@ -141,7 +141,7 @@ impl Opening {
                 Err(Failed::Lost(spoilt, error)) => {
                     voter.forfeit()?;
                     set_aside(dir, spoilt)?;
-                    lost.get_or_insert(error.to_string());
+                    lost = lost.or_else(|| Some(error.to_string()));
                 }
                 Err(Failed::Other(error)) => return Err(error),
             }
@@ -153,7 +153,7 @@ impl Opening {
     /// The same, of files that lost nothing.
     fn whole(
         dir: &Path,
-        options: Options,
+        options: &Options,
         voter: &mut Voter,
         ledger: &Ledger,
     ) -> Result<Self, Failed> {
@@ -173,7 +173,7 @@ impl Opening {
                 io::Error::other(spoilt).into(),
             ));
         }
-        let (journal, kept) = Journal::open(blocks, options).map_err(Failed::blocks)?;
+        let (journal, kept) = Journal::open(blocks, options.clone()).map_err(Failed::blocks)?;
         // The epoch it sat in when it stopped is the one it sits in.
         let config = voter.enter(kept.handover())?;
         let depot = Depot::open(states).map_err(Failed::states)?;

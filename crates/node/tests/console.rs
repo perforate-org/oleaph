@@ -1085,12 +1085,19 @@ fn a_node_runs_the_bft_shards_its_charters_seat_it_in() {
         "explains: {stderr}"
     );
 
-    // Or under a key it does not vote with there.
+    // Under a key it does not vote with there it runs, and says so: a node
+    // whose disk lost that key serves its other shards.
     let enrolment = enrolment_key_of(dir.path());
     let another = format!("member 1 127.0.0.1:1 {transport} {enrolment} alice\n");
     std::fs::write(&charter, format!("shard 40\n{another}")).unwrap();
-    let mute = refused(&charter, dir.path());
-    assert!(mute.contains("--vote"), "explains: {mute}");
+    let errors = dir.path().join("errors");
+    let mute = ["--id", "1", "--listen", "127.0.0.1:0", "--bft"];
+    let mute = [&mute[..], &[charter.to_str().unwrap()]].concat();
+    let told = Stdio::from(std::fs::File::create(&errors).unwrap());
+    let _said = Console::telling(&mute, dir.path(), told).quit();
+    let said = std::fs::read_to_string(&errors).unwrap();
+    assert!(said.contains("--vote"), "explains: {said}");
+    std::fs::remove_dir_all(dir.path().join("bft/40")).unwrap();
 
     // A committee of one runs, and runs again from its journal.
     let seat = alone(dir.path(), 40, "127.0.0.1:1");

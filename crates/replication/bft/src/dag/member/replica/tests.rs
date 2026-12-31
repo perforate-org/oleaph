@@ -74,6 +74,7 @@ mod crowded;
 mod held;
 mod hosts;
 mod letters;
+mod lost;
 mod publishing;
 
 /// What the replicas of a test share: the messages on their way, the
@@ -631,7 +632,9 @@ fn a_replica_that_stops_tells_those_whose_commands_wait_to_be_signed() {
     };
     let mut waiting = [b"1", b"2", b"3"].map(|value| issue(value).0);
     assert!(replica.inner.lock().member.loaded());
+    assert_eq!(replica.halted(), None);
     replica.halt(&mut replica.inner.lock(), &full());
+    assert!(replica.halted().unwrap().contains("no room"));
     let (_, told) = issue(b"4");
     assert!(told.is_none(), "after the third, which no step has told");
     replica.expire(Round::FIRST);

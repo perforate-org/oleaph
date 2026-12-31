@@ -89,7 +89,7 @@ enum Course {
 /// The replicas of one store that do not run as they should, and what to tell
 /// of them. `I` is a moment of the runtime's clock.
 #[derive(Debug)]
-pub(super) struct Ward<I> {
+pub struct Ward<I> {
     failed: BTreeMap<ShardId, Case<I>>,
     /// Those whose disk lost a part of them.
     healing: BTreeSet<ShardId>,
@@ -110,7 +110,7 @@ impl<I> Default for Ward<I> {
 
 impl<I: Instant> Ward<I> {
     /// Why the replica of `shard` cannot be had now, if it cannot.
-    pub(super) fn refuses(&self, shard: ShardId) -> Option<String> {
+    pub fn refuses(&self, shard: ShardId) -> Option<String> {
         if self.course == Course::Closed {
             return Some("the store is closed".to_owned());
         }
@@ -120,7 +120,7 @@ impl<I: Instant> Ward<I> {
 
     /// Whether the store may open the replica of `shard` at `now`: it did not
     /// fail, or long enough ago.
-    pub(super) fn admits(&self, shard: ShardId, now: I) -> bool {
+    pub fn admits(&self, shard: ShardId, now: I) -> bool {
         self.course == Course::Open
             && self.failed.get(&shard).is_none_or(|case| match case.state {
                 State::Down => case.waited(now),
@@ -130,7 +130,7 @@ impl<I: Instant> Ward<I> {
     }
 
     /// The replicas that are down, and why.
-    pub(super) fn down(&self) -> impl Iterator<Item = (ShardId, &str)> {
+    pub fn down(&self) -> impl Iterator<Item = (ShardId, &str)> {
         let failed = self.failed.iter();
         failed
             .filter(|(_, case)| case.state != State::Up)
@@ -139,7 +139,7 @@ impl<I: Instant> Ward<I> {
 
     /// Has the store open the replica of `shard`, which failed, at `now`, if
     /// it may ([`Ward::admits`]): nobody else opens it then.
-    pub(super) fn opens(&mut self, shard: ShardId, now: I) -> bool {
+    pub fn opens(&mut self, shard: ShardId, now: I) -> bool {
         let due = self.admits(shard, now);
         if let Some(case) = self.failed.get_mut(&shard).filter(|_| due) {
             case.state = State::Opening;
@@ -149,7 +149,7 @@ impl<I: Instant> Ward<I> {
 
     /// Notes that the replica of `shard` runs from `now` on, whose disk had
     /// lost what `lost` tells, if something.
-    pub(super) fn runs(&mut self, shard: ShardId, lost: Option<&str>, now: I) {
+    pub fn runs(&mut self, shard: ShardId, lost: Option<&str>, now: I) {
         if let Some(case) = self.failed.get_mut(&shard) {
             case.state = State::Up;
             case.since = now;
@@ -163,7 +163,7 @@ impl<I: Instant> Ward<I> {
     }
 
     /// Notes that the replica of `shard` failed at `now`, as `why` tells.
-    pub(super) fn fails(&mut self, shard: ShardId, why: String, now: I) {
+    pub fn fails(&mut self, shard: ShardId, why: String, now: I) {
         let before = self.failed.remove(&shard);
         let wait = before.map_or(SHORTEST, |case| case.wait.saturating_mul(2).min(LONGEST));
         let case = Case {
@@ -178,7 +178,7 @@ impl<I: Instant> Ward<I> {
     /// The replicas that may be mended at `now`, once they hold all of their
     /// shard: those whose disk lost a part of them, and those that have run
     /// for a while since they failed.
-    pub(super) fn recovering(&self, now: I) -> BTreeSet<ShardId> {
+    pub fn recovering(&self, now: I) -> BTreeSet<ShardId> {
         let ran = |case: &Case<I>| case.state == State::Up && case.waited(now);
         let failed = self.failed.iter();
         failed
@@ -190,7 +190,7 @@ impl<I: Instant> Ward<I> {
     }
 
     /// Notes that the replica of `shard` holds all that its shard does.
-    pub(super) fn mended(&mut self, shard: ShardId) {
+    pub fn mended(&mut self, shard: ShardId) {
         if self.healing.contains(&shard) {
             self.untold.push_back(Notice::Mended { shard });
         }
@@ -198,18 +198,18 @@ impl<I: Instant> Ward<I> {
     }
 
     /// Forgets the replica of `shard`, which the store holds no more.
-    pub(super) fn forget(&mut self, shard: ShardId) {
+    pub fn forget(&mut self, shard: ShardId) {
         let _case = self.failed.remove(&shard);
         let _healing = self.healing.remove(&shard);
     }
 
     /// Opens none from now on.
-    pub(super) const fn close(&mut self) {
+    pub const fn close(&mut self) {
         self.course = Course::Closed;
     }
 
     /// The next notice that nobody was told yet.
-    pub(super) fn tell(&mut self) -> Option<Notice> {
+    pub fn tell(&mut self) -> Option<Notice> {
         self.untold.pop_front()
     }
 }

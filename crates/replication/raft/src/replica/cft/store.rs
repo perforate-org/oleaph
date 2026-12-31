@@ -12,7 +12,6 @@ use oleaph_shard::{Halves, Shard, ShardId, ShardState};
 use openraft_rt::{AsyncRuntime, Instant as _, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
-use self::ward::Ward;
 use super::machine::{Ground, Held, Herald, Heralds, Nursery};
 use super::post::Directory;
 use super::{Reach, Replica};
@@ -31,10 +30,10 @@ mod on_threads;
 mod tests;
 mod ward;
 
-pub use self::ward::Notice;
+pub use self::ward::{Notice, Ward};
 
 /// A moment of `C`'s runtime.
-type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;
+pub type Moment<C> = <<C as Config>::Runtime as AsyncRuntime>::Instant;
 
 /// The replicas a store holds, by shard.
 type Replicas<C> = Mutex<BTreeMap<ShardId, Arc<Replica<C>>>>;

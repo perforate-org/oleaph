@@ -455,6 +455,22 @@ impl<H: Host> Replica<H> {
         }
     }
 
+    /// Why the replica stopped, if it did: it does nothing until it is opened
+    /// again.
+    #[must_use]
+    pub fn halted(&self) -> Option<Arc<str>> {
+        match &self.inner().health {
+            Health::Stopped(why) => Some(Arc::clone(why)),
+            Health::Running => None,
+        }
+    }
+
+    /// As [`Member::lost`].
+    #[must_use]
+    pub fn lost(&self) -> Option<String> {
+        self.inner().member.lost().map(str::to_owned)
+    }
+
     /// Whether the replica keeps up with the rounds the others make
     /// ([`Member::standing`]), and [`hears`](Replica::hears) of them in time:
     /// one behind holds what it is given until it catches up, so a client
