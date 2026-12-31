@@ -75,6 +75,7 @@ pub(crate) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
         | Call::LatestGraph(_)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::History(_)
         | Call::Fate(_)
         | Call::Locked(_)
         | Call::Search(_)

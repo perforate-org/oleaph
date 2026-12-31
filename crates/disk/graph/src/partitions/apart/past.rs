@@ -17,6 +17,7 @@ mod kept;
 mod natural;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter::repeat_n;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 
@@ -25,6 +26,7 @@ use self::kept::Kept;
 use crate::ask::Ask as _;
 use crate::change::Change;
 use crate::change::deed::Deed;
+use crate::change::row::Row;
 use crate::change::spot::{Spot, Spots};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
@@ -127,20 +129,52 @@ impl Past {
     pub fn deeds(&self, graph: &Partitions, version: u64) -> Option<Vec<Deed>> {
         let kept = self.reaches(version).then_some(&self.kept)?;
         let done: Vec<_> = kept.latest(version).collect();
-        let done = done.into_iter().rev();
-        let deeds = done.flat_map(|(vertex, _, done)| deeds(graph, vertex, &done));
-        let mut deeds: Vec<Deed> = deeds.collect();
-        // Those of one vertex are in order, but an edge wants both its ends.
-        deeds.sort_by_key(|deed| match deed {
-            Deed::Added(_) => Turn::First,
-            Deed::Gone(_) => Turn::Last,
-            Deed::Labeled(..)
-            | Deed::Unlabeled(..)
-            | Deed::Valued(..)
-            | Deed::Linked(..)
-            | Deed::Unlinked(..) => Turn::Between,
+        let mut touched = BTreeSet::new();
+        // How many more there are of each edge.
+        let mut edges: BTreeMap<_, i64> = BTreeMap::new();
+        let mut count = |side: &Side, vertex, by: i64| {
+            let more = edges.entry((side.ends(vertex), side.value()));
+            let more = more.or_default();
+            *more = more.saturating_add(by);
+        };
+        for (vertex, _, done) in done.into_iter().rev() {
+            match done {
+                Done::Vertex
+                | Done::Valued { .. }
+                | Done::Labeled(_)
+                | Done::Unlabeled(_)
+                | Done::Gone => {
+                    let _seldom = touched.insert(vertex);
+                }
+                Done::Added(side) if side.leaves() => {
+                    count(&side, vertex, 1);
+                }
+                Done::Removed(side) if side.leaves() => {
+                    count(&side, vertex, -1);
+                }
+                // The other end tells of it.
+                Done::Added(_) | Done::Removed(_) => {}
+            }
+        }
+        let edges = edges.into_iter().flat_map(|((ends, value), more)| {
+            let times = usize::try_from(more.unsigned_abs()).unwrap_or(usize::MAX);
+            let deed = if more > 0 {
+                Deed::Linked(ends, value)
+            } else {
+                Deed::Unlinked(ends, value)
+            };
+            repeat_n(deed, times)
         });
-        Some(deeds)
+        // A number whose vertex is gone may be another's since.
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        for vertex in touched {
+            match Row::at(vertex, graph) {
+                Some(row) => changed.push(Deed::Changed(Box::new(row))),
+                None => gone.push(Deed::Gone(vertex)),
+            }
+        }
+        // An edge wants both its ends.
+        Some(changed.into_iter().chain(edges).chain(gone).collect())
     }
 
     /// Notes at `version`, the newest, what went with the vertex that a
@@ -507,42 +541,6 @@ fn spots(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Spots> 
             vec![Spot::at_labels(vertex), Spot::at_list(Some(*label), vertex)]
         }
         Done::Gone => vec![Spot::at_list(None, vertex), Spot::at_all(vertex)],
-    }
-}
-
-/// When a deed is done, among all those of a version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Turn {
-    First,
-    Between,
-    Last,
-}
-
-/// What it did to `graph` that `vertex` was `done`: a vertex added has the
-/// labels it has now, and a value given is the one there is now. Whatever was
-/// done to them since is told after.
-fn deeds(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Deed> {
-    match done {
-        Done::Vertex => {
-            let labels = graph.node_labels(vertex).unwrap_or_default();
-            let labels = labels.into_iter().map(|label| Deed::Labeled(vertex, label));
-            [Deed::Added(vertex)].into_iter().chain(labels).collect()
-        }
-        Done::Added(side) if side.leaves() => {
-            vec![Deed::Linked(side.ends(vertex), side.value())]
-        }
-        Done::Removed(side) if side.leaves() => {
-            vec![Deed::Unlinked(side.ends(vertex), side.value())]
-        }
-        // The other end tells of it.
-        Done::Added(_) | Done::Removed(_) => Vec::new(),
-        Done::Valued { property, .. } => {
-            let value = graph.property(vertex, AnyProperty::new(*property));
-            vec![Deed::Valued(vertex, *property, value.ok().flatten())]
-        }
-        Done::Labeled(label) => vec![Deed::Labeled(vertex, *label)],
-        Done::Unlabeled(label) => vec![Deed::Unlabeled(vertex, *label)],
-        Done::Gone => vec![Deed::Gone(vertex)],
     }
 }
 

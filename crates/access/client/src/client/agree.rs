@@ -22,7 +22,7 @@ use std::future::Future;
 use futures_util::StreamExt as _;
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
-use oleaph_consensus::{NodeId, Peer, Tolerance};
+use oleaph_consensus::{NodeId, Peer, Tolerance, Traced};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Digest, Unreadable, Version};
 
@@ -42,6 +42,8 @@ pub(crate) struct Tally {
     alike: Vec<(Reply, usize)>,
     /// Each shard that members began on, with the versions they named.
     begun: Vec<(Shard, Vec<Version>)>,
+    /// What members told of what the shard changed.
+    traced: Traced,
 }
 
 impl Tally {
@@ -53,6 +55,7 @@ impl Tally {
             floor: Version::ZERO,
             alike: Vec::new(),
             begun: Vec::new(),
+            traced: Traced::default(),
         })
     }
 
@@ -64,7 +67,7 @@ impl Tally {
 
     /// How many members to ask at first: as many as must agree.
     pub(crate) const fn wanted(&self, call: &Call) -> usize {
-        if matches!(call, Call::Begin) {
+        if matches!(call, Call::Begin | Call::History(_)) {
             self.strong()
         } else {
             self.weak()
@@ -80,6 +83,11 @@ impl Tally {
         match reply {
             Reply::Begun { shard, at } => self.begin(shard, at),
             Reply::Values(at, _) if at < self.floor => None,
+            Reply::History(history) => {
+                self.traced.hear(*history);
+                let agreed = self.traced.agreed(self.tolerance);
+                agreed.map(|agreed| Reply::History(Box::new(agreed)))
+            }
             Reply::Noted(told) if told.is_of_all() => self.vote(Reply::Noted(told)),
             Reply::Refused(Abort::Unreadable(Unreadable::Ahead { .. }))
             | Reply::NotLeader(_)
@@ -147,9 +155,15 @@ impl Tally {
         )
     }
 
+    /// What they agree on once all were asked and did not agree on more.
+    fn at_last(&self) -> Option<Reply> {
+        let forgotten = self.traced.forgotten(self.tolerance)?;
+        Some(Reply::History(Box::new(forgotten)))
+    }
+
     /// Whether any member told of the decided state.
     const fn told(&self) -> bool {
-        !self.alike.is_empty() || !self.begun.is_empty()
+        !self.alike.is_empty() || !self.begun.is_empty() || self.traced.heard() > 0
     }
 
     /// `f + 1`: enough that one of them is honest.
@@ -463,7 +477,9 @@ async fn canvassed(
             asked.push(ask(member));
         }
     }
-    None
+    drop(asked);
+    let agreed = canvass.tally.at_last()?;
+    Some((canvass, agreed))
 }
 
 /// How often a member that gave no answer is asked again. One that stood still
@@ -508,6 +524,7 @@ mod tests {
     use std::task::Poll;
 
     use futures_util::FutureExt as _;
+    use oleaph_consensus::History;
     use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_storage::{Abort, Access, Deadline, Unreadable, Version};
     use parking_lot::Mutex;
@@ -517,7 +534,7 @@ mod tests {
         Asks, BTreeSet, CATCHES_UP, Canvass, LULLS, Missed, NodeId, Peer, REPEATS, Request, Tally,
         agree,
     };
-    use crate::remote::{Call, Noted, Query, Reply};
+    use crate::remote::{Call, Noted, Query, Reply, Since};
 
     /// Members that run a query until they were looked at so many times, or
     /// for good, and may not even say that they are there.
@@ -702,6 +719,32 @@ mod tests {
             (None, vec![1, 2, 3, 4, 1, 1, 1], 0),
             "where none keeps the shard there is nothing to wait for"
         );
+    }
+
+    #[test]
+    fn that_changes_are_forgotten_is_told_once_all_were_asked() {
+        let forgotten = |at| History::Forgotten(Deadline::from_millis(at));
+        let told = Reply::History(Box::new(forgotten(7)));
+        let mut tally = committee_of(4);
+        for _ in 0..3 {
+            assert_eq!(tally.add(told.clone()), None, "the others may know them");
+        }
+        assert!(tally.told());
+        assert_eq!(tally.at_last(), Some(told.clone()));
+        let (agreed, asked, _pauses) = Behind::begins(1, told.clone());
+        let all = vec![1, 2, 3, 4, 1, 1, 1];
+        assert_eq!((agreed, asked), (Some(told), all));
+        assert_eq!(committee_of(4).at_last(), None);
+    }
+
+    #[test]
+    fn enough_members_tell_the_same_of_what_changed() {
+        let unkept = Reply::History(Box::new(History::Unkept));
+        let mut tally = committee_of(4);
+        let said = [(); 3].map(|()| tally.add(unkept.clone()));
+        assert_eq!(said, [None, None, Some(unkept)]);
+        let since = Since::new(Deadline::ZERO, Deadline::ZERO);
+        assert_eq!(tally.wanted(&Call::History(since)), 3);
     }
 
     #[test]

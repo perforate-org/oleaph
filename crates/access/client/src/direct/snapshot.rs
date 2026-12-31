@@ -27,7 +27,7 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
-use oleaph_storage::{Deadline, End, KeyValue, Span, Unsettled, Version};
+use oleaph_storage::{Deadline, End, KeyValue, Lifetime, Span, Unsettled, Version};
 
 use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
@@ -393,6 +393,26 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 return Err(unfit());
             };
             Ok(value)
+        });
+        found.collect()
+    }
+
+    /// How long what each of `keys` held is there, in their order; `None` for
+    /// one that held nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Snapshot::read`].
+    pub async fn lifetimes(
+        &self,
+        keys: impl IntoIterator<Item = Vec<u8>> + Send,
+    ) -> Result<Vec<Option<Lifetime>>, Error> {
+        let looks = keys.into_iter().map(Look::Lifetime).collect();
+        let found = self.look(looks).await?.into_iter().map(|sight| {
+            let Sight::Lifetime(lifetime) = sight else {
+                return Err(unfit());
+            };
+            Ok(lifetime)
         });
         found.collect()
     }
@@ -867,7 +887,9 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertices(roster) | Look::Count(roster) => {
                 self.partition(*roster.partitions().start())
             }
-            Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
+            Look::Value(key) | Look::Lifetime(key) | Look::Start(key) => {
+                self.direct.locate(self.space, key)
+            }
             Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
             Look::Mind(mind) => self.direct.locate(self.space, mind.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_) => Err(unfit()),

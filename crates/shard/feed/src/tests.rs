@@ -48,7 +48,7 @@ fn a_change_is_read_as_it_was_noted() {
         put(Lifetime::Lasting),
         put(Lifetime::Until(moment(9))),
         Act::Removed(b"other".to_vec()),
-        Act::Graph(Deed::Added(vertex)),
+        Act::Graph(Deed::Gone(vertex)),
     ];
     let noted = Entry::new(Version::new(1), moment(5), acts);
     feed.note(noted.clone(), moment(5)).unwrap();

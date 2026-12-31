@@ -6,7 +6,7 @@ use std::ops::Bound;
 
 use futures_util::FutureExt as _;
 use oleaph_consensus::{
-    Accepted, Duty, FastId, FastPath, GivenUp, Members, NodeId, Reads, Replicated, Route,
+    Accepted, Duty, FastId, FastPath, GivenUp, History, Members, NodeId, Reads, Replicated, Route,
     Transaction, Wait, Watched, Witnessed,
 };
 use oleaph_graph::Partitions;
@@ -28,6 +28,7 @@ use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving, Parting};
 
 /// How calls and replies are encoded.
+mod history;
 mod live;
 mod wire;
 
@@ -51,6 +52,8 @@ pub(crate) struct Fake {
     apart: ReadApart,
     /// What nodes have it watch, if it does that.
     watches: Option<Arc<Watches>>,
+    /// What it keeps of what it changed, if it does that.
+    past: Option<oleaph_feed::Changes>,
 }
 
 /// No transactions: a client builds its own.
@@ -102,7 +105,14 @@ impl Fake {
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
             watches: None,
+            past: None,
         }
+    }
+
+    /// It, as one that keeps what it changed: `past`, and nothing past its end.
+    fn keeping(self, past: oleaph_feed::Changes) -> Self {
+        let past = Some(past);
+        Self { past, ..self }
     }
 
     /// It, as one that watches what nodes read.
@@ -214,6 +224,24 @@ impl Replicated for Fake {
     async fn pledge(&self, moment: Deadline) -> oleaph_consensus::Result<Deadline> {
         self.leads()?;
         Ok(moment.min(self.clock.lock().unwrap().before()))
+    }
+
+    fn history(
+        &self,
+        (after, until): (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> oleaph_consensus::Result<History> {
+        let Some(past) = &self.past else {
+            return Ok(History::Unkept);
+        };
+        let until = until.min(past.until.max(pledged));
+        let entries = past.entries.iter();
+        let due = entries.filter(|entry| entry.moment > after && entry.moment <= until);
+        let changes = oleaph_feed::Changes::new(due.cloned().collect(), until);
+        Ok(History::Changed {
+            shard: self.shard(),
+            changes,
+        })
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<Outcome> {

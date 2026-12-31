@@ -5,6 +5,7 @@ pub(crate) mod deed;
 pub(crate) mod intents;
 pub(crate) mod own;
 pub(crate) mod place;
+pub(crate) mod row;
 pub(crate) mod seen;
 pub(crate) mod spot;
 

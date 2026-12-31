@@ -59,7 +59,8 @@ use std::cmp::Ordering;
 use std::ops::{Range, RangeInclusive};
 
 use lara_graph::NodeLabel;
-use oleaph_graph::{Roster, Vgp};
+use oleaph_data::{Beside, NodeId};
+use oleaph_graph::{GlobalVertexId, Roster, Vgp};
 
 use crate::{Span, Spans};
 
@@ -97,7 +98,10 @@ const PARTITIONS: u8 = 0xFE;
 /// `oleaph-data` lays them out: the records of nodes and of edges, the mark of
 /// the indexes, the entries of those of each node's edges, and which nodes
 /// they have the words of.
-const BESIDE: [u8; 5] = [b'R', b'E', b'I', b'X', WORDED];
+const BESIDE: [u8; 5] = [b'R', b'E', INDEXES, ENTRIES, WORDED];
+
+const INDEXES: u8 = b'I';
+const ENTRIES: u8 = b'X';
 
 /// What tells that a node has a text whose words an index has.
 const WORDED: u8 = b'W';
@@ -540,6 +544,53 @@ pub fn is_beside_graph(key: &[u8]) -> bool {
         || is_numbers(key)
 }
 
+/// The key of the record of `vertex`: what it has under the properties that its
+/// graph does not keep.
+#[must_use]
+pub fn record(vertex: GlobalVertexId) -> Vec<u8> {
+    Beside::records().key(node(vertex))
+}
+
+/// The key of the record of the edge that leaves `from` by this `number`: what
+/// it has under its properties.
+#[must_use]
+pub fn edge_record(from: GlobalVertexId, number: u64) -> Vec<u8> {
+    oleaph_data::edge_record_key(node(from), number)
+}
+
+/// `vertex`, as the keys beside a graph name it.
+fn node(vertex: GlobalVertexId) -> NodeId {
+    let [_, _, _, _, node @ ..] = vertex.to_bits().to_be_bytes();
+    NodeId::new(vertex.vgp().get(), u32::from_be_bytes(node))
+}
+
+/// The vertex whose record `key` is of, if it is of one.
+#[must_use]
+pub fn recorded(key: &[u8]) -> Option<GlobalVertexId> {
+    vertex(Beside::records().read_key(key).ok()?)
+}
+
+/// The vertex that the edge leaves whose record `key` is of, if it is of one,
+/// and the number that tells it from the others that do.
+#[must_use]
+pub fn recorded_edge(key: &[u8]) -> Option<(GlobalVertexId, u64)> {
+    let (from, number) = oleaph_data::edge_recorded(key)?;
+    Some((vertex(from)?, number))
+}
+
+/// The vertex that is `node`, if there can be one.
+fn vertex(node: NodeId) -> Option<GlobalVertexId> {
+    GlobalVertexId::from_bits((u64::from(node.partition()) << 32) | u64::from(node.index()))
+}
+
+/// Whether `key` is one of those that indexes of the graph are made of, which
+/// say nothing that the graph and its records do not.
+#[must_use]
+pub fn is_of_an_index(key: &[u8]) -> bool {
+    let kind = key.get(PARTITIONED).filter(|_| partition(key).is_some());
+    key.starts_with(&INDEXED) || kind.is_some_and(|kind| [INDEXES, ENTRIES, WORDED].contains(kind))
+}
+
 /// Whether `key` tells that a node has a text whose words an index has.
 #[must_use]
 pub fn tells_words(key: &[u8]) -> bool {
@@ -584,6 +635,14 @@ pub fn toward_words(key: &[u8]) -> Option<Vec<u8>> {
 pub fn tells_of_graph(key: &[u8]) -> bool {
     let is_done = || matches!(key, [MARK, _, _, ZERO, OWN, rest @ ..] if rest.starts_with(DONE));
     key.first() == Some(&MARK) && (is_beside_graph(key) || key == grants() || is_done())
+}
+
+/// Whether `key` is one that a space keeps things under for itself: no program
+/// wrote it, nor asks for it by that.
+#[must_use]
+pub fn is_own(key: &[u8]) -> bool {
+    let is_reserved = matches!(key, [MARK, _, _, ZERO, OWN, ..]) && partition(key).is_none();
+    is_reserved || is_beside_graph(key) || is_of_all_apps(key) || is_set_up(key)
 }
 
 /// Where the slot of `key` begins ([`Slot::start`]), the place before
@@ -1013,6 +1072,61 @@ mod tests {
                 prop_assert!(key(&one, &rest) < key(&other, &rest));
             }
         }
+    }
+
+    #[test]
+    fn the_key_of_a_record_tells_its_vertex() {
+        let vertex = |bits| super::GlobalVertexId::from_bits(bits).unwrap();
+        for bits in [0, 7, 3 << 32, (5 << 32) | 0xFFFF_FFFE] {
+            let key = super::record(vertex(bits));
+            assert_eq!(super::recorded(&key), Some(vertex(bits)));
+            assert!(super::is_beside_graph(&key) && !super::is_of_an_index(&key));
+        }
+        let beside = |rest: &[u8]| [&super::beside(super::Vgp::new(3)), rest].concat();
+        for key in [&b"R"[..], b"R\0\0\0", b"R\0\0\0\x01\x01", b"E\0\0\0\x01"] {
+            assert_eq!(super::recorded(&beside(key)), None, "{key:?}");
+        }
+        assert_eq!(super::recorded(b"R\0\0\0\x01"), None);
+    }
+
+    #[test]
+    fn what_a_space_keeps_for_itself_is_told_from_what_programs_do() {
+        let vertex = super::GlobalVertexId::from_bits(7).unwrap();
+        for own in [
+            super::catalog(),
+            super::newest_mark(),
+            super::grants(),
+            super::done(b"id"),
+            super::numbers(b"n"),
+            super::holder(b"h"),
+            super::record(vertex),
+            super::setup_of("shop"),
+            b"app.".to_vec(),
+            b"app.took/x".to_vec(),
+        ] {
+            assert!(super::is_own(&own), "{own:?}");
+        }
+        let named = [&super::beside(super::Vgp::new(3))[..], b"N"].concat();
+        for theirs in [&key(b"k", b"s")[..], &named, b"app/shop/a", b"plain", b""] {
+            assert!(!super::is_own(theirs), "{theirs:?}");
+        }
+    }
+
+    #[test]
+    fn what_indexes_are_made_of_is_told_from_the_rest() {
+        let beside = |rest: &[u8]| [&super::beside(super::Vgp::new(3)), rest].concat();
+        for kind in [&b"I"[..], b"X\x01", b"W\x02"] {
+            assert!(super::is_of_an_index(&beside(kind)), "{kind:?}");
+        }
+        assert!(super::is_of_an_index(&[MARK, 0xFF, b'X', 1]));
+        let edge = oleaph_data::edge_record_key(super::NodeId::new(3, 1), 2);
+        for key in [&beside(b"")[..], &beside(b"R")[..], &edge[..], b"X", b"IX"] {
+            assert!(!super::is_of_an_index(key), "{key:?}");
+        }
+        let from = super::GlobalVertexId::from_bits((3 << 32) | 1).unwrap();
+        assert_eq!(super::recorded_edge(&edge), Some((from, 2)));
+        assert_eq!(super::recorded_edge(&super::record(from)), None);
+        assert!(!super::is_of_an_index(&super::catalog()));
     }
 
     #[test]

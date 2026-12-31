@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::io;
 use std::sync::Arc;
 
-use oleaph_consensus::NodeId;
+use oleaph_consensus::{History, NodeId};
 use oleaph_crypto::Chain;
 use oleaph_graph::Swap;
 use oleaph_hands::Patience;
@@ -87,6 +87,7 @@ impl Holding {
         part: impl Fn(&Parted),
     ) -> io::Result<Executed> {
         let mut runner = self.runner.write();
+        runner.ready()?;
         let stood = Stood::of(runner.ledger());
         let came = match ahead.and_then(|ahead| runner.adopt(ahead)) {
             Some(settled) => (By::Copy, settled),
@@ -174,6 +175,21 @@ impl Holding {
     /// applies meanwhile.
     pub(super) fn look<T>(&self, look: impl FnOnce(&Runner) -> T) -> T {
         look(&self.applied())
+    }
+
+    /// Some of what the shard changed after the first of these moments, up to
+    /// the second: it ends where more could still commit, which nothing does by
+    /// `pledged`.
+    ///
+    /// # Errors
+    ///
+    /// When what is kept of it cannot be read.
+    pub(super) fn history(
+        &self,
+        time: (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<History, oleaph_feed::Error> {
+        History::read(|| self.applied().changed(time, pledged))
     }
 
     /// The ledger, once nothing applies to it any more: a copy, if someone

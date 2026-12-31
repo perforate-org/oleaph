@@ -11,8 +11,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
-    ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
+    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Lifetime, Limit, Order,
+    Outcome, ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window,
+    WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -60,6 +61,7 @@ fn look() -> impl Strategy<Value = Look> {
         rosters.clone().prop_map(Look::Vertices),
         rosters.prop_map(Look::Count),
         bytes().prop_map(Look::Value),
+        bytes().prop_map(Look::Lifetime),
         bytes().prop_map(Look::Start),
         bytes().prop_map(Look::Query),
         (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(start, ends)| {
@@ -109,6 +111,10 @@ pub(super) fn sight() -> impl Strategy<Value = Sight> {
         any::<u64>().prop_map(Sight::Count),
         any::<u64>().prop_map(|at| Sight::Minded(Version::new(at))),
         proptest::option::of(bytes()).prop_map(Sight::Value),
+        Just(Sight::Lifetime(None)),
+        Just(Sight::Lifetime(Some(Lifetime::Lasting))),
+        any::<u64>()
+            .prop_map(|end| { Sight::Lifetime(Some(Lifetime::Until(Deadline::from_nanos(end)))) }),
         (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
             shard: Shard::new(
                 SpaceId::DEFAULT,

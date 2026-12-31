@@ -2,31 +2,25 @@
 //! elsewhere.
 //!
 //! ```text
-//! deed = 1 added vertex u64 | 2 gone vertex u64
-//!      | 3 labeled vertex u64 label u16 | 4 unlabeled vertex u64 label u16
-//!      | 5 valued vertex u64 property u16 value | 6 valueless vertex u64 property u16
-//!      | 7 linked edge | 8 linked edge value | 9 unlinked edge | 10 unlinked edge value
+//! deed = 1 row | 2 gone vertex u64
+//!      | 3 linked edge | 4 linked edge value | 5 unlinked edge | 6 unlinked edge value
 //! edge = from u64 | label u16 | to u64
 //! ```
 //!
-//! `value` is as [`PropertyValue`]'s and [`EdgeValue`]'s module writes it.
+//! `row` is as [`Row`]'s module writes it, and `value` as [`EdgeValue`]'s.
 
-use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
+use crate::change::row::Row;
 use crate::id::{Ends, GlobalVertexId};
-use crate::value::{EdgeValue, PropertyValue};
+use crate::value::EdgeValue;
 
-const ADDED: u8 = 1;
+const CHANGED: u8 = 1;
 const GONE: u8 = 2;
-const LABELED: u8 = 3;
-const UNLABELED: u8 = 4;
-const VALUED: u8 = 5;
-const VALUELESS: u8 = 6;
-const LINKED: u8 = 7;
-const LINKED_CARRYING: u8 = 8;
-const UNLINKED: u8 = 9;
-const UNLINKED_CARRYING: u8 = 10;
+const LINKED: u8 = 3;
+const LINKED_CARRYING: u8 = 4;
+const UNLINKED: u8 = 5;
+const UNLINKED_CARRYING: u8 = 6;
 
 /// One thing that a version did to the graph, whatever change it came of. A
 /// copy to which those of each version are done in order ends up the same.
@@ -37,16 +31,10 @@ const UNLINKED_CARRYING: u8 = 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Deed {
-    /// The vertex was added, without any label.
-    Added(GlobalVertexId),
-    /// The vertex is gone, after all it had.
+    /// The vertex is as this, which was another or not there.
+    Changed(Box<Row>),
+    /// The vertex is gone, if it was there, after all its edges.
     Gone(GlobalVertexId),
-    /// The vertex has the label.
-    Labeled(GlobalVertexId, NodeLabel),
-    /// The vertex has the label no more.
-    Unlabeled(GlobalVertexId, NodeLabel),
-    /// What the vertex has under the property of this number, if anything.
-    Valued(GlobalVertexId, u16, Option<PropertyValue>),
     /// There is one more edge between these ends, which carries this.
     Linked(Ends, Option<EdgeValue>),
     /// There is one fewer that carries this.
@@ -56,20 +44,14 @@ pub enum Deed {
 impl Deed {
     /// Appends it as the module docs write it.
     pub fn encode(&self, out: &mut Vec<u8>) {
-        let mut at = |tag: u8, vertex: &GlobalVertexId, what: Option<u16>| {
-            out.push(tag);
-            out.extend_from_slice(&vertex.to_bits().to_le_bytes());
-            out.extend(what.into_iter().flat_map(u16::to_le_bytes));
-        };
         match self {
-            Self::Added(vertex) => at(ADDED, vertex, None),
-            Self::Gone(vertex) => at(GONE, vertex, None),
-            Self::Labeled(vertex, label) => at(LABELED, vertex, Some(label.id())),
-            Self::Unlabeled(vertex, label) => at(UNLABELED, vertex, Some(label.id())),
-            Self::Valued(vertex, property, None) => at(VALUELESS, vertex, Some(*property)),
-            Self::Valued(vertex, property, Some(value)) => {
-                at(VALUED, vertex, Some(*property));
-                value.encode(out);
+            Self::Changed(row) => {
+                out.push(CHANGED);
+                row.encode(out);
+            }
+            Self::Gone(vertex) => {
+                out.push(GONE);
+                out.extend_from_slice(&vertex.to_bits().to_le_bytes());
             }
             Self::Linked(ends, value) => put_edge(out, [LINKED, LINKED_CARRYING], *ends, *value),
             Self::Unlinked(ends, value) => {
@@ -84,26 +66,18 @@ impl Deed {
     ///
     /// When it is not one.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tag = reader.read::<u8>()?;
-        if matches!(tag, LINKED | LINKED_CARRYING | UNLINKED | UNLINKED_CARRYING) {
-            let ends = Ends::decode(reader)?;
-            return Ok(match tag {
-                LINKED => Self::Linked(ends, None),
-                LINKED_CARRYING => Self::Linked(ends, Some(EdgeValue::decode(reader)?)),
-                UNLINKED => Self::Unlinked(ends, None),
-                _ => Self::Unlinked(ends, Some(EdgeValue::decode(reader)?)),
-            });
-        }
-        let vertex = GlobalVertexId::decode(reader)?;
-        Ok(match tag {
-            ADDED => Self::Added(vertex),
-            GONE => Self::Gone(vertex),
-            LABELED => Self::Labeled(vertex, NodeLabel::new(reader.read()?)),
-            UNLABELED => Self::Unlabeled(vertex, NodeLabel::new(reader.read()?)),
-            VALUELESS => Self::Valued(vertex, reader.read()?, None),
-            VALUED => {
-                let property = reader.read()?;
-                Self::Valued(vertex, property, Some(PropertyValue::decode(reader)?))
+        Ok(match reader.read::<u8>()? {
+            CHANGED => Self::Changed(Box::new(Row::decode(reader)?)),
+            GONE => Self::Gone(GlobalVertexId::decode(reader)?),
+            LINKED => Self::Linked(Ends::decode(reader)?, None),
+            LINKED_CARRYING => {
+                let ends = Ends::decode(reader)?;
+                Self::Linked(ends, Some(EdgeValue::decode(reader)?))
+            }
+            UNLINKED => Self::Unlinked(Ends::decode(reader)?, None),
+            UNLINKED_CARRYING => {
+                let ends = Ends::decode(reader)?;
+                Self::Unlinked(ends, Some(EdgeValue::decode(reader)?))
             }
             other => return Err(DecodeError::Tag(other)),
         })
@@ -122,37 +96,51 @@ fn put_edge(out: &mut Vec<u8>, tags: [u8; 2], ends: Ends, value: Option<EdgeValu
 
 #[cfg(test)]
 mod tests {
-    use lara_graph::{EdgeLabel, NodeLabel};
+    use lara_graph::{EdgeLabel, NodeId, NodeLabel};
     use oleaph_codec::Reader;
 
     use super::Deed;
+    use crate::change::row::Row;
     use crate::id::{Ends, GlobalVertexId, Vgp};
-    use crate::value::{EdgeValue, PropertyValue};
+    use crate::value::{AnyProperty, EdgeValue, PropertyValue};
 
     #[test]
     fn each_reads_back() {
-        let [one, two] = [1, 2].map(|node| GlobalVertexId::new(Vgp::new(3), node));
+        let [one, two] = [1, 2].map(|node| GlobalVertexId::new(Vgp::new(3), NodeId::new(node)));
         let ends = Ends::new(one, EdgeLabel::new(9), two);
-        let (carried, value) = (EdgeValue::of(&7_u32), PropertyValue::of(&-7_i64));
+        let carried = EdgeValue::of(&7_u32).unwrap();
+        let value = |of: i64| PropertyValue::of(&of).unwrap();
+        let row = Row {
+            vertex: one,
+            labels: vec![NodeLabel::new(4), NodeLabel::new(5)],
+            values: vec![
+                (AnyProperty::new(1), value(-7)),
+                (AnyProperty::new(6), value(8)),
+            ],
+        };
+        let bare = Row {
+            vertex: two,
+            labels: Vec::new(),
+            values: Vec::new(),
+        };
         for deed in [
-            Deed::Added(one),
+            Deed::Changed(Box::new(row)),
+            Deed::Changed(Box::new(bare)),
             Deed::Gone(one),
-            Deed::Labeled(one, NodeLabel::new(4)),
-            Deed::Unlabeled(one, NodeLabel::new(4)),
-            Deed::Valued(one, 5, None),
-            Deed::Valued(one, 5, Some(value.unwrap())),
             Deed::Linked(ends, None),
-            Deed::Linked(ends, carried.ok()),
+            Deed::Linked(ends, Some(carried)),
             Deed::Unlinked(ends, None),
-            Deed::Unlinked(ends, carried.ok()),
+            Deed::Unlinked(ends, Some(carried)),
         ] {
             let mut out = Vec::new();
             deed.encode(&mut out);
+            for cut in 0..out.len() {
+                let _short = Deed::decode(&mut Reader::new(&out[..cut])).unwrap_err();
+            }
             let mut reader = Reader::new(&out);
             assert_eq!(Deed::decode(&mut reader), Ok(deed));
             assert_eq!(reader.finish(), Ok(()), "all of it");
         }
-        let unknown = [[11].as_slice(), &one.to_bits().to_le_bytes()].concat();
-        assert!(Deed::decode(&mut Reader::new(&unknown)).is_err());
+        assert!(Deed::decode(&mut Reader::new(&[9])).is_err());
     }
 }

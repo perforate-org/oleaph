@@ -21,11 +21,13 @@ use oleaph_cft::{
     Term,
 };
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_feed::{Forgotten, Look};
+use oleaph_consensus::History;
+use oleaph_feed::{Acts, Age, Done, Recorder};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
-    Abort, AnyMedium, Command, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
+    Abort, AnyMedium, Command, Deadline, Notes as _, Outcome, Restrata, Room, Span, Spans, Version,
+    group,
 };
 use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
@@ -49,7 +51,6 @@ pub(crate) use self::herald::Heralds;
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
-use self::recorder::{Age, Recorder};
 use super::order::Logged;
 use super::pledge::Pledge;
 
@@ -58,7 +59,6 @@ mod gates;
 pub(crate) mod herald;
 mod imprint;
 mod nursery;
-mod recorder;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log, where the shard's members are reached and, for the first state of
@@ -478,17 +478,21 @@ impl ShardMachine {
         took
     }
 
-    /// What committed here after `after`, up to where nothing can commit any
-    /// more, to read apart from the machine: `None` when the space does not have
-    /// that kept.
-    pub(crate) fn changes(
+    /// What committed here after `after`, up to `until`, or where more could
+    /// still commit, which nothing does by `pledged`.
+    pub(crate) fn history(
         &self,
-        after: Deadline,
-    ) -> Result<Option<std::result::Result<Look, Forgotten>>> {
-        let inner = self.0.read();
-        let until = inner.state.kv().closed().max(after);
-        let state = (&inner.state, inner.age());
-        inner.recorder.lock().look(state, (after, until))
+        (after, until): (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<History> {
+        History::read(|| {
+            let inner = self.0.read();
+            let closed = inner.state.kv().closed_by(pledged);
+            let time = (after, closed.min(until).max(after));
+            let mut recorder = inner.recorder.lock();
+            let found = recorder.look((&inner.state, inner.age()), time)?;
+            Ok((inner.state.shard().clone(), found))
+        })
     }
 
     /// Some of the keys of [`Following::Words`] in `span` that the state has as
@@ -827,8 +831,8 @@ impl Inner {
     ) -> Result<Applied> {
         let is_install = matches!(command, Command::Install(_));
         let age = self.age();
-        let recorder = self.recorder.get_mut();
-        let mut acts = recorder.begin(&self.state, age)?;
+        self.recorder.get_mut().ready(&self.state, age)?;
+        let mut acts = Acts::of(&self.state);
         let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
         let applied = self
             .state
@@ -836,14 +840,15 @@ impl Inner {
                 feeds.noted(noted);
                 announcing.noted(noted);
                 if let Some(acts) = &mut acts {
-                    acts.noted(noted);
+                    acts.note(noted);
                 }
                 if let Some(noting) = &mut noting {
                     noting.noted(noted);
                 }
             })
             .map_err(Error::Medium)?;
-        recorder.end(&self.state, before, acts)?;
+        let done = Done::of(acts, &self.state, before)?;
+        self.recorder.get_mut().note(&self.state, done)?;
         if let Some(noting) = noting {
             // What an app answers changes with the app, and nothing noted tells.
             let touched = self.state.touched(before).filter(|_| !is_install);
@@ -860,7 +865,7 @@ impl Inner {
 
     /// Has the disk hold what each version changed, before it holds the state.
     fn store_changes(&self) -> Result<()> {
-        self.recorder.lock().store(&self.state)
+        Ok(self.recorder.lock().store(&self.state)?)
     }
 
     /// Whether anything was done to the state yet.

@@ -4,6 +4,7 @@ members = [
     "crates/checks/*",
     "crates/access/*",
     "crates/access/client/live",
+    "crates/access/client/trail",
     "crates/access/doors/postgres",
     "crates/access/doors/resp",
     "crates/access/doors/search",
@@ -110,6 +111,7 @@ oleaph-pieces = { path = "crates/disk/pieces" }
 oleaph-acme = { path = "crates/host/acme" }
 oleaph-doors = { path = "crates/host/doors" }
 oleaph-edge = { path = "crates/host/edge" }
+oleaph-trail = { path = "crates/access/client/trail" }
 oleaph-tls = { path = "crates/host/tls" }
 oleaph-rates = { path = "crates/procedures/rates" }
 oleaph-shares = { path = "crates/host/shares" }

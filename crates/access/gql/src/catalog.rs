@@ -9,6 +9,7 @@ pub(crate) mod name;
 pub(crate) mod numbers;
 pub(crate) mod permit;
 pub(crate) mod source;
+pub(crate) mod spelled;
 pub(crate) mod system;
 pub(crate) mod table;
 

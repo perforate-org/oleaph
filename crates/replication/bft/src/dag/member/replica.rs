@@ -1802,6 +1802,15 @@ impl<H: Host> Replicated for Replica<H> {
         }
     }
 
+    fn history(
+        &self,
+        time: (Deadline, Deadline),
+        pledged: Deadline,
+    ) -> Result<oleaph_consensus::History> {
+        let found = self.holding.history(time, pledged);
+        found.map_err(|error| Error::Failed(error.into()))
+    }
+
     async fn propose(&self, command: Command) -> Result<Outcome> {
         let bytes = command.encode()?.payload().to_vec();
         let settled = self.issue(bytes).await?;

@@ -1,10 +1,12 @@
 //! What a machine keeps of what each version changed.
 
+use lara_graph::NodeLabel;
 use oleaph_cft::{Index, Machine as _};
-use oleaph_feed::{Act, Forgotten};
-use oleaph_graph::{Change, Deed, GlobalVertexId, Vgp};
+use oleaph_consensus::History;
+use oleaph_feed::Act;
+use oleaph_graph::{Change, Deed, GlobalVertexId};
 use oleaph_shard::{Epoch, ShardId, Split};
-use oleaph_storage::{Command, Deadline, Install, Lifetime, Recording, WriteBatch};
+use oleaph_storage::{Command, Deadline, Install, Lifetime, Recording, WriteBatch, group};
 
 use super::{Keys, Replica, SHARD, ShardMachine, members, send};
 use crate::proposal::Proposal;
@@ -26,13 +28,19 @@ const fn record(recording: Recording) -> Command {
     Command::Install(Install::Recording(recording))
 }
 
+fn history(machine: &ShardMachine, after: u64) -> History {
+    let time = (Deadline::from_millis(after), Deadline::from_millis(1 << 20));
+    machine.history(time, Deadline::ZERO).unwrap()
+}
+
 /// The keys written after the entry at `after`, each with the moment of that;
 /// or since when it knows any.
 fn written(machine: &ShardMachine, after: u64) -> Result<Vec<(u64, String)>, u64> {
-    let look = machine.changes(Deadline::from_millis(after)).unwrap();
-    let look = look.expect("changes are kept");
-    let changes = look.map_err(|Forgotten(since)| since.nanos().div_euclid(1_000_000))?;
-    let changes = changes.read(usize::MAX).unwrap();
+    let changes = match history(machine, after) {
+        History::Changed { changes, .. } => changes,
+        History::Forgotten(since) => return Err(since.nanos().div_euclid(1_000_000)),
+        other => panic!("{other:?}"),
+    };
     let entries = changes.entries.into_iter().flat_map(|entry| {
         let moment = entry.moment.nanos().div_euclid(1_000_000);
         entry.acts.into_iter().map(move |act| match act {
@@ -73,7 +81,7 @@ fn what_changes_is_kept_from_when_that_is_asked_for() {
         let replica = Replica::new(medium);
         let mut machine = replica.open();
         apply(&mut machine, 1, put("a"));
-        assert!(machine.changes(Deadline::ZERO).unwrap().is_none());
+        assert_eq!(history(&machine, 0), History::Unkept);
         let replica = Replica::new(medium);
         let mut machine = recorded(&replica);
         assert_eq!(written(&machine, 1), Err(2));
@@ -81,30 +89,67 @@ fn what_changes_is_kept_from_when_that_is_asked_for() {
         assert_eq!(written(&machine, 2), keys(&all));
         assert_eq!(written(&machine, 4), keys(&[(5, "e")]));
         apply(&mut machine, 7, record(Recording::Nothing));
-        assert!(machine.changes(Deadline::ZERO).unwrap().is_none());
+        assert_eq!(history(&machine, 0), History::Unkept);
         apply(&mut machine, 8, put("f"));
         apply(&mut machine, 9, record(Recording::Changes));
         assert_eq!(written(&machine, 7), Err(9), "it is kept anew");
     }
 }
 
+/// What `command`, the entry at `index`, is kept to have done.
+fn told(machine: &mut ShardMachine, index: u64, command: Command) -> Vec<Act> {
+    apply(machine, index, command);
+    apply(machine, index + 1, Command::Tick);
+    let History::Changed { mut changes, .. } = history(machine, index - 1) else {
+        panic!("changes are kept");
+    };
+    assert_eq!(changes.entries.len(), 1);
+    changes.entries.pop().unwrap().acts
+}
+
+/// What a vertex has lies in the graph and in its record: a change of either
+/// tells both.
 #[test]
-fn a_change_of_the_graph_is_kept() {
+fn a_change_of_a_vertex_tells_all_it_has() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = recorded(&replica);
+    let vertex = GlobalVertexId::from_bits(3 << 32).unwrap();
+    let label = NodeLabel::new(5);
     let add = Change::AddNode {
-        vgp: Vgp::new(3),
-        labels: Vec::new(),
+        vgp: vertex.vgp(),
+        labels: vec![label],
     };
-    apply(&mut machine, 7, Command::Graph(add));
-    apply(&mut machine, 8, Command::Tick);
-    let look = machine.changes(Deadline::from_millis(6)).unwrap();
-    let changes = look.unwrap().unwrap().read(usize::MAX).unwrap();
-    let [entry] = changes.entries.as_slice() else {
-        panic!("{changes:?}");
+    let added = told(&mut machine, 7, Command::Graph(add));
+    let changed = |acts: &[Act], labels: &[NodeLabel]| match acts {
+        [others @ .., Act::Graph(Deed::Changed(row))] if row.vertex == vertex => {
+            assert_eq!(row.labels, labels);
+            assert_eq!(row.values, []);
+            others.to_vec()
+        }
+        other => panic!("{other:?}"),
     };
-    let vertex = GlobalVertexId::from_bits(u64::from(Vgp::new(3).get()) << 32).unwrap();
-    assert_eq!(entry.acts, [Act::Graph(Deed::Added(vertex))]);
+    assert_eq!(changed(&added, &[label]), [], "it has no record");
+
+    let key = group::record(vertex);
+    let index = [&key[..6], b"I"].concat();
+    let write = WriteBatch::new().put(key.as_slice(), "all").put(index, "");
+    let written = told(&mut machine, 9, Command::Kv(write));
+    let put = Act::Put {
+        key: key.clone(),
+        value: b"all".to_vec(),
+        lifetime: Lifetime::Lasting,
+    };
+    assert_eq!(changed(&written, &[label]), [put.clone()]);
+
+    let unlabel = Change::RemoveNodeLabel { vertex, label };
+    let unlabeled = told(&mut machine, 11, Command::Graph(unlabel));
+    assert_eq!(changed(&unlabeled, &[]), [put]);
+
+    let remove = Command::Graph(Change::RemoveNode(vertex));
+    assert_eq!(
+        told(&mut machine, 13, remove),
+        [Act::Graph(Deed::Gone(vertex))]
+    );
 }
 
 /// A replica that starts again from what it stored last applies the entries

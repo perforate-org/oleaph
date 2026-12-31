@@ -17,7 +17,9 @@
 //! What is older than a moment is forgotten, and whoever asks for it is told
 //! that it is, and starts over from a copy of all data.
 
+mod done;
 mod entry;
+mod recorder;
 
 use std::io;
 use std::path::PathBuf;
@@ -26,7 +28,9 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Deadline, Version};
 use oleaph_wal::{Flusher, Lsn, Options, Start, Tidy, View, Wal};
 
+pub use done::{Acts, Done};
 pub use entry::{Act, Entry};
+pub use recorder::{Age, Recorder};
 
 /// How large a file grows before the next begins: what is forgotten goes file
 /// by file.
@@ -301,6 +305,14 @@ pub struct Changes {
     pub entries: Vec<Entry>,
     /// The moment up to which these are all: where to go on.
     pub until: Deadline,
+}
+
+impl Changes {
+    /// `entries`, all that committed in some time that ended at `until`.
+    #[must_use]
+    pub const fn new(entries: Vec<Entry>, until: Deadline) -> Self {
+        Self { entries, until }
+    }
 }
 
 impl Look {

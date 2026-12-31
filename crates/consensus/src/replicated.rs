@@ -13,6 +13,7 @@ use oleaph_watches::Watched;
 
 use crate::error::Result;
 use crate::fast::FastPath;
+use crate::history::History;
 use crate::node::{NodeId, Peer};
 
 /// What a Raft replica is doing in its shard's consensus.
@@ -222,6 +223,18 @@ pub trait Replicated: FastPath + Watched + Send + Sync {
     /// does not lead.
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
 
+    /// Some of what the shard changed after the first of these moments, up to
+    /// the second, as this replica applied it: it ends early where more could
+    /// still commit, unless by `pledged`, up to which this replica pledged that
+    /// nothing does. One that keeps none of it says that it is not kept.
+    ///
+    /// # Errors
+    ///
+    /// When what it kept cannot be read.
+    fn history(&self, _time: (Deadline, Deadline), _pledged: Deadline) -> Result<History> {
+        Ok(History::Unkept)
+    }
+
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
     /// command ordered and applied, writing nothing.
@@ -328,6 +341,10 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {
         T::pledge(self, moment)
+    }
+
+    fn history(&self, time: (Deadline, Deadline), pledged: Deadline) -> Result<History> {
+        T::history(self, time, pledged)
     }
 
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {

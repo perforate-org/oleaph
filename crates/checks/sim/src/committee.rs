@@ -26,8 +26,9 @@ use oleaph_client::{
     Call, Changes, Client, Findings, Kept, Reach, Reply, Request, Shards as _, Sight, Signer,
     Status, Told, What, answer_bft,
 };
-use oleaph_consensus::{NodeId, Peer, Replicated as _};
+use oleaph_consensus::{History, NodeId, Peer, Replicated as _};
 use oleaph_crypto::{Chain, KeyPurpose, NodeSecret, Principal, SigningKey};
+use oleaph_feed::{Act, Changes as Recorded, Entry};
 use oleaph_meta::global::Standing;
 use oleaph_meta::{Created, Registry, SpaceName};
 use oleaph_raft::rt::AsyncRuntime as _;
@@ -80,7 +81,8 @@ const PACE: Pace = Pace::new(Duration::from_secs(1));
 #[non_exhaustive]
 pub enum Lie {
     /// It reads values that no one wrote, and versions far ahead of or
-    /// behind the decided one.
+    /// behind the decided one, and tells of changes that no one made, or of
+    /// none.
     Values,
     /// It says writes applied that did not, and that writes it saw apply
     /// did not.
@@ -260,7 +262,8 @@ impl Committee {
     /// When the committee does not take the amendment.
     pub async fn feed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
-        self.amend_feed(Feed::new(operator, from, Span::FULL)).await
+        let feed = Feed::new(operator, from, Span::FULL);
+        self.amend(Setting::Feed(feed)).await
     }
 
     /// Amends the committee's terms so that its clients import the keys
@@ -271,16 +274,33 @@ impl Committee {
     /// When the committee does not take the amendment.
     pub async fn unfeed(&self, from: SpaceId) -> Result<u64, SimError> {
         let operator = Principal::of(&self.writer.verifying_key());
-        self.amend_feed(Feed::withdrawn(operator, from)).await
+        let feed = Feed::withdrawn(operator, from);
+        self.amend(Setting::Feed(feed)).await
     }
 
-    /// Amends the committee's terms with `feed`: what the serial of the
+    /// Amends the committee's terms so that its clients control what the shard
+    /// has installed, as [`Committee::feed`] does.
+    ///
+    /// # Errors
+    ///
+    /// When the committee does not take the amendment.
+    pub async fn control(&self) -> Result<u64, SimError> {
+        let operator = Principal::of(&self.writer.verifying_key());
+        self.amend(Setting::Control(operator)).await
+    }
+
+    /// Amends the committee's terms with `setting`: what the serial of the
     /// terms it made is.
-    async fn amend_feed(&self, feed: Feed) -> Result<u64, SimError> {
-        let Some(first) = self.members.values().next() else {
+    async fn amend(&self, setting: Setting) -> Result<u64, SimError> {
+        // One that lies may tell the others nothing of it.
+        let mut honest = self
+            .members
+            .iter()
+            .filter(|(id, _)| self.liar.is_none_or(|(liar, _)| liar != **id));
+        let Some((_, first)) = honest.next() else {
             return Err(SimError::Uncharted);
         };
-        let amendment = Amendment::new(first.terms().serial(), Setting::Feed(feed));
+        let amendment = Amendment::new(first.terms().serial(), setting);
         let signatures = self
             .members
             .values()
@@ -428,6 +448,9 @@ impl Committee {
             ),
             Reply::AsOf(seen) => Reply::AsOf(seen.into_iter().map(misseen).collect()),
             told @ Reply::Told(_) => retold(told, |reign, what| (reign, misfound(what))),
+            Reply::History(history) => {
+                Reply::History(Box::new(misremember(&mut self.rng.lock(), *history)))
+            }
             Reply::Begun { shard, at } => {
                 let at = if self.rng.lock().chance(500) {
                     Version::new(at.get().saturating_add(1_000))
@@ -516,6 +539,23 @@ fn tamper(rng: &mut Rng, mut bytes: Vec<u8>) -> Vec<u8> {
 fn forge(mut value: Vec<u8>) -> Vec<u8> {
     value.extend_from_slice(&[u8::MAX; 8]);
     value
+}
+
+/// `history`, with one change more than were made, or with none, and up to a
+/// moment that is still to come.
+fn misremember(rng: &mut Rng, history: History) -> History {
+    let History::Changed { shard, changes } = history else {
+        return history;
+    };
+    let mut entries = changes.entries;
+    if rng.chance(500) {
+        entries.clear();
+    } else {
+        let act = Act::Removed(FORGED.to_vec());
+        entries.push(Entry::new(Version::ZERO, changes.until, vec![act]));
+    }
+    let changes = Recorded::new(entries, changes.until.after(SILENCE));
+    History::Changed { shard, changes }
 }
 
 /// `sight`, with the value it shows, if it shows one, turned into another.

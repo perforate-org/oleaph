@@ -50,6 +50,7 @@ pub use catalog::permit::writable::Act;
 pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::source::Clause;
+pub use catalog::spelled::{Properties, Spelled};
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
 pub use catalog::table::alteration::recounting::Recounting;
 pub use catalog::table::alteration::renaming::{adopted, recalls, unenumerated};

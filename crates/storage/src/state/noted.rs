@@ -36,9 +36,9 @@ pub enum Noted<'key> {
     /// value. Its older versions, which a read may still see, are not
     /// counted.
     Took(&'key [u8], u64, u64),
-    /// What was written under this key: the value and how long it lives, or
-    /// none where it was removed.
-    Put(&'key [u8], Option<Stored<'key>>),
+    /// What this version wrote under this key: the value and how long it lives,
+    /// or none where it removed it.
+    Put(Version, &'key [u8], Option<Stored<'key>>),
     /// Every key of this span: the shard gave it to another, or took it
     /// from one. Their versions stay as they are.
     Handed(&'key Span),

@@ -408,6 +408,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::LatestGraph(_)
         | Call::AsOf(_)
         | Call::Moving(_)
+        | Call::History(_)
         | Call::Fate(_)
         | Call::Await { .. }
         | Call::Submit(_)
@@ -477,6 +478,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Beside(..)
         | Reply::Fate(_)
         | Reply::Moved(_)
+        | Reply::History(_)
         | Reply::Misrouted(_)
         | Reply::Statuses(_)
         | Reply::Found(..)

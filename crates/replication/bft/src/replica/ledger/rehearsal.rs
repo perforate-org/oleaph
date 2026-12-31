@@ -78,6 +78,7 @@ impl Rehearsing {
             commands: ledger.commands.clone(),
             directing: ledger.directing.clone(),
             touched: Touched::default(),
+            done: Vec::new(),
             spaces: Spaces::default(),
             group: ledger.group.clone(),
             tries: ledger.tries.clone(),
@@ -138,6 +139,8 @@ impl Rehearsed {
         ledger.tree = mem::take(&mut after.tree);
         let touched = mem::replace(&mut ledger.touched, mem::take(&mut after.touched));
         ledger.touched.join(touched);
+        after.done.append(&mut ledger.done);
+        ledger.done = after.done;
         Some(settled)
     }
 }

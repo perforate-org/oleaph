@@ -379,6 +379,12 @@ impl Roster {
         (cut.from.vgp() <= cut.through).then_some(cut)
     }
 
+    /// Whether it would find `vertex`, were that there and carried its label.
+    #[must_use]
+    pub fn spans(&self, vertex: GlobalVertexId) -> bool {
+        self.from <= vertex && vertex.vgp() <= self.through
+    }
+
     /// What is left to read once it found `page`: `None` when that was all.
     #[must_use]
     pub fn rest(&self, page: &[GlobalVertexId]) -> Option<Self> {

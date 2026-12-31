@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
+use oleaph_feed::{Acts, Done};
 
 use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
@@ -28,7 +29,7 @@ use oleaph_storage::{
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
-pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
+pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
@@ -74,11 +75,6 @@ mod runs;
 mod settled;
 mod telling;
 pub(crate) use self::telling::Stood;
-
-/// About how many bytes a key in memory takes beside what
-/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
-/// part of the branches above that, and what is left free around both.
-const BESIDE_KEY: u64 = 128;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -130,6 +126,9 @@ pub struct Ledger {
     /// state changed: empty but between [`Ledger::pass`] and
     /// [`Ledger::name`].
     touched: Touched,
+    /// What the commands since it was last told did, while its space has that
+    /// kept.
+    done: Vec<Done>,
     /// By how much what the spaces that share the shard hold grew in the
     /// height it is applying: empty between heights.
     spaces: Spaces,
@@ -200,6 +199,7 @@ impl Ledger {
             directing: Directing::Unread,
             course: Course::CHARTERED,
             touched: Touched::default(),
+            done: Vec::new(),
             spaces: Spaces::default(),
             group: Group::default(),
             tries: Tries::default(),
@@ -694,6 +694,12 @@ impl Ledger {
     /// unless it was taken: the member's node keeps it.
     pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.apps.take_logged()
+    }
+
+    /// Takes what the commands since the last time did, while the shard's space
+    /// has that kept.
+    pub(crate) fn take_done(&mut self) -> Vec<Done> {
+        mem::take(&mut self.done)
     }
 
     /// The fuel the calls of the height it applied last burned.
@@ -1768,13 +1774,22 @@ impl Ledger {
         let commands = self.group.take();
         let now = moment(self.receipts.now());
         let mut notes = (mem::take(&mut self.touched), Grown::default());
-        let applied = self
-            .state
-            .apply_apart(now, commands, self.hands, &mut notes);
+        let (before, hands) = (self.state.kv().version(), self.hands);
+        let state = &mut self.state;
+        let (applied, acts) = match Acts::of(state) {
+            None => (state.apply_apart(now, commands, hands, &mut notes), None),
+            Some(acts) => {
+                let mut both = (notes, acts);
+                let applied = state.apply_apart(now, commands, hands, &mut both);
+                notes = both.0;
+                (applied, Some(both.1))
+            }
+        };
         let grown;
         (self.touched, grown) = notes;
         self.spaces.grew(grown);
         let applied = applied?;
+        self.done.extend(Done::of(acts, &self.state, before)?);
         for ((id, expiry), receipt) in self.group.keep(applied) {
             self.keep(id, expiry, &receipt);
         }
@@ -1861,9 +1876,12 @@ impl Ledger {
             ..
         } = self;
         let mut burned = 0_u64;
-        let applied =
-            self.state
-                .apply_tried((next, now), (command, tried), |change| match change {
+        let (before, mut acts) = (self.state.kv().version(), Acts::of(&self.state));
+        let applied = self
+            .state
+            .apply_tried((next, now), (command, tried), |change| {
+                acts.iter_mut().for_each(|acts| acts.note(change));
+                match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
                     Noted::Published(app, published) => {
                         apps.publish(*height, (area.as_ref(), app), published);
@@ -1876,7 +1894,9 @@ impl Ledger {
                     | Noted::Partition(_)
                     | Noted::Handed(_)
                     | _ => touched.note(change),
-                })?;
+                }
+            })?;
+        self.done.extend(Done::of(acts, &self.state, before)?);
         self.apps.burn(area.as_ref(), burned);
         if let Applied::Data(Outcome::Called { reply, .. }) = &applied {
             self.apps.reply(area.as_ref(), reply.bytes().len());
@@ -1969,15 +1989,6 @@ impl Ledger {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
     }
-}
-
-/// About how many bytes `waiting` keys that are in memory, `changed`, take
-/// there, with what the tree has of each. The rest of what a ledger holds,
-/// which writing keys into files makes no less, does not count.
-fn in_memory(changed: Footprint, waiting: usize) -> u64 {
-    let waiting = u64::try_from(waiting).unwrap_or(u64::MAX);
-    let beside = waiting.saturating_mul(BESIDE_KEY);
-    changed.bytes().saturating_add(beside)
 }
 
 #[cfg(test)]

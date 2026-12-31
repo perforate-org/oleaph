@@ -434,6 +434,7 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
         | Call::LatestSlice(..)
         | Call::LatestGraph(_)
         | Call::Moving(_)
+        | Call::History(_)
         | Call::Fate(_)
         | Call::Locked(_)
         | Call::Search(_)

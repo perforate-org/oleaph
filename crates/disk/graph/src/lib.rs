@@ -59,6 +59,7 @@ pub use ask::{
 pub use change::deed::Deed;
 pub use change::intents::EdgeIntents;
 pub use change::place::{Opening, Place};
+pub use change::row::Row;
 pub use change::seen::Sightings;
 pub use change::spot::{Spot, Spots};
 pub use change::{Change, TooManyLabels};

@@ -10,19 +10,19 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use oleaph_feed::{Act, Entry, Feed, Forgotten, Look};
 use oleaph_shard::ShardStateOn;
-use oleaph_storage::{AnyMedium, Deadline, Noted, Recording, Version};
+use oleaph_storage::{Deadline, Keys, Recording};
 use oleaph_wal::Flusher;
 
-use crate::error::{Error, Result};
+use crate::done::Done;
+use crate::{Error, Feed, Forgotten, Look};
 
 /// How long what a shard changed is kept, while there is room.
 const DAY: Duration = Duration::from_hours(24);
 
 /// Keeps what each version changes, or does not.
 #[derive(Debug)]
-pub(super) struct Recorder {
+pub struct Recorder {
     dir: PathBuf,
     kept: Kept,
 }
@@ -39,64 +39,41 @@ enum Kept {
 /// A state whose changes are recorded: whether it is the first state of its
 /// shard, to which nothing was done, or went on from one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Age {
+#[non_exhaustive]
+pub enum Age {
+    /// Nothing was done to it.
     First,
+    /// Something may have been.
     Later,
 }
 
-/// What a command does, as it applies.
-#[derive(Debug, Default)]
-pub(super) struct Acts {
-    acts: Vec<Act>,
-    keys: Keys,
-}
-
-/// Whether a command had keys change hands between the shards of the space:
-/// neither they nor the graph beside them changed then.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum Keys {
-    #[default]
-    Stayed,
-    Handed,
-}
-
-impl Acts {
-    /// Takes in what applying the command changed.
-    pub(super) fn noted(&mut self, noted: Noted<'_>) {
-        if let Noted::Put(key, stored) = noted {
-            let key = key.to_vec();
-            self.acts.push(match stored {
-                Some(stored) => Act::Put {
-                    key,
-                    value: stored.value().to_vec(),
-                    lifetime: stored.lifetime(),
-                },
-                None => Act::Removed(key),
-            });
-        } else if let Noted::Handed(_) = noted {
-            self.keys = Keys::Handed;
-        }
-    }
-}
-
-type State = ShardStateOn<AnyMedium>;
-
 impl Recorder {
     /// The one whose files are in `dir`.
-    pub(super) const fn at(dir: PathBuf) -> Self {
+    #[must_use]
+    pub const fn at(dir: PathBuf) -> Self {
         let kept = Kept::Unopened;
         Self { dir, kept }
     }
 
-    /// What the next command, on `state`, of that `age`, is to tell what it
-    /// does; `None` when that is not kept.
-    pub(super) fn begin(&mut self, state: &State, age: Age) -> Result<Option<Acts>> {
-        Ok(self.feed(state, age)?.map(|_| Acts::default()))
+    /// Gets ready for the next command, on `state`, of that `age`.
+    ///
+    /// # Errors
+    ///
+    /// When its files cannot be read or written.
+    pub fn ready<M: Keys>(&mut self, state: &ShardStateOn<M>, age: Age) -> Result<(), Error> {
+        self.feed(state, age).map(drop)
     }
 
-    /// Takes in `acts`, what the command that made `state` did after the
-    /// version `before`.
-    pub(super) fn end(&mut self, state: &State, before: Version, acts: Option<Acts>) -> Result<()> {
+    /// Takes in `done`, what each command did since that came to `state`.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn note<M: Keys>(
+        &mut self,
+        state: &ShardStateOn<M>,
+        done: impl IntoIterator<Item = Done>,
+    ) -> Result<(), Error> {
         let is_kept = state.kv().recording() == Recording::Changes;
         let Kept::Changes(feed) = &mut self.kept else {
             if is_kept {
@@ -110,40 +87,36 @@ impl Recorder {
             self.kept = Kept::Nothing;
             return self.clear();
         }
-        let Acts { mut acts, keys } = acts.unwrap_or_default();
-        let (version, clock) = (state.kv().version(), state.kv().now());
-        if keys == Keys::Stayed {
-            let Some(deeds) = state.deeds(before) else {
-                return Ok(feed.begin(version, clock)?);
-            };
-            acts.extend(deeds.into_iter().map(Act::Graph));
-        }
-        if !acts.is_empty() {
-            let entry = Entry::new(version, state.kv().made_at(), acts);
-            feed.note(entry, clock)?;
-        }
-        Ok(())
+        done.into_iter().try_for_each(|done| done.note_in(feed))
     }
 
     /// Has it look at its files again: the state was replaced.
-    pub(super) fn lose(&mut self) {
+    pub fn lose(&mut self) {
         self.kept = Kept::Unopened;
     }
 
     /// What `state`, of that `age`, changed after `after` up to `until`:
     /// `None` when that is not kept.
-    pub(super) fn look(
+    ///
+    /// # Errors
+    ///
+    /// When its files cannot be read or written.
+    pub fn look<M: Keys>(
         &mut self,
-        (state, age): (&State, Age),
+        (state, age): (&ShardStateOn<M>, Age),
         (after, until): (Deadline, Deadline),
-    ) -> Result<Option<std::result::Result<Look, Forgotten>>> {
+    ) -> Result<Option<Result<Look, Forgotten>>, Error> {
         let feed = self.feed(state, age)?;
         Ok(feed.map(|feed| feed.look(after, until)))
     }
 
     /// What writes to the disk what is not there yet: most of what
     /// [`Self::store`] does, without holding the replica up.
-    pub(super) fn flusher(&self) -> io::Result<Option<Flusher>> {
+    ///
+    /// # Errors
+    ///
+    /// When the system has no more files to give.
+    pub fn flusher(&self) -> io::Result<Option<Flusher>> {
         match &self.kept {
             Kept::Changes(feed) => feed.flusher().map(Some),
             Kept::Unopened | Kept::Nothing => Ok(None),
@@ -152,7 +125,11 @@ impl Recorder {
 
     /// Has all of it on the disk before `state` is, and forgets what is too
     /// old.
-    pub(super) fn store(&mut self, state: &State) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be written.
+    pub fn store<M: Keys>(&mut self, state: &ShardStateOn<M>) -> Result<(), Error> {
         if let Kept::Changes(feed) = &mut self.kept {
             let (version, clock) = (state.kv().version(), state.kv().now());
             feed.sync(version, clock)?;
@@ -162,7 +139,11 @@ impl Recorder {
     }
 
     /// The feed of `state`, of that `age`, if it is kept.
-    fn feed(&mut self, state: &State, age: Age) -> Result<Option<&mut Feed>> {
+    fn feed<M: Keys>(
+        &mut self,
+        state: &ShardStateOn<M>,
+        age: Age,
+    ) -> Result<Option<&mut Feed>, Error> {
         if let Kept::Unopened = self.kept {
             self.kept = if state.kv().recording() == Recording::Changes {
                 Kept::Changes(Box::new(self.open(state, age)?))
@@ -177,7 +158,7 @@ impl Recorder {
         })
     }
 
-    fn open(&self, state: &State, age: Age) -> Result<Feed> {
+    fn open<M: Keys>(&self, state: &ShardStateOn<M>, age: Age) -> Result<Feed, Error> {
         let since = match age {
             // Nothing committed here before: what did, did on the shard that
             // it was split off.
@@ -187,14 +168,14 @@ impl Recorder {
         let open = || Feed::open(&self.dir, state.kv().version(), since);
         open().or_else(|_damaged| {
             self.clear()?;
-            Ok(open()?)
+            open()
         })
     }
 
     /// Removes its files.
-    fn clear(&self) -> Result<()> {
+    fn clear(&self) -> Result<(), Error> {
         match std::fs::remove_dir_all(&self.dir) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::Io(error)),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::Entry(error)),
             Ok(()) | Err(_) => Ok(()),
         }
     }

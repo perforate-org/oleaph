@@ -1,11 +1,13 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
+use oleaph_feed::Recorder;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
@@ -23,6 +25,8 @@ use crate::order::Order;
 use crate::replica::fixture::{TOLD, called, installed};
 use crate::replica::{Depot, Ledger, Parted, Settled};
 use crate::view::{Rank, Time};
+
+mod changes;
 
 /// How long a test waits for a thread at most.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -76,7 +80,7 @@ impl Stand {
         let config = Config::new(NodeId::new(1), key(1), vouchers());
         let runner = Runner::new(
             ledger,
-            Archive::new(depot, None),
+            (Archive::new(depot, None), Recorder::at(PathBuf::new())),
             Consents::default(),
             config,
         );
@@ -479,7 +483,7 @@ fn a_height_tells_what_fuel_its_calls_burned() {
     let config = Config::new(NodeId::new(1), key(1), vouchers());
     let holding = Holding::new(Runner::new(
         installed(),
-        Archive::new(depot, None),
+        (Archive::new(depot, None), Recorder::at(PathBuf::new())),
         Consents::default(),
         config,
     ));

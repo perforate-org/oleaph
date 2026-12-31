@@ -561,28 +561,17 @@ struct Copied {
 impl Copied {
     fn undergo(&mut self, deed: Deed) {
         match deed {
-            Deed::Added(vertex) => {
-                let there = self.vertices.insert(vertex, Default::default());
-                assert_eq!(there, None, "{vertex} is new");
+            Deed::Changed(row) => {
+                let vertex = row.vertex;
+                let values = row.values.iter().map(|(of, value)| (of.id(), *value));
+                let row = (row.labels.iter().copied().collect(), values.collect());
+                let _was = self.vertices.insert(vertex, row);
             }
             Deed::Gone(vertex) => {
-                let _had = self.vertices.remove(&vertex).unwrap();
+                let _had = self.vertices.remove(&vertex);
                 let mut edges = self.edges.iter();
                 let at = |ends: Ends| ends.from() == vertex || ends.to() == vertex;
                 assert!(!edges.any(|(ends, _)| at(*ends)), "its edges went first");
-            }
-            Deed::Labeled(vertex, label) => {
-                let _new = self.vertices.get_mut(&vertex).unwrap().0.insert(label);
-            }
-            Deed::Unlabeled(vertex, label) => {
-                let _had = self.vertices.get_mut(&vertex).unwrap().0.remove(&label);
-            }
-            Deed::Valued(vertex, property, value) => {
-                let values = &mut self.vertices.get_mut(&vertex).unwrap().1;
-                let _was = match value {
-                    Some(value) => values.insert(property, value),
-                    None => values.remove(&property),
-                };
             }
             Deed::Linked(ends, value) => {
                 assert!(self.vertices.contains_key(&ends.from()));
@@ -637,7 +626,10 @@ fn what_versions_forgotten_did_is_not_told() {
     shard.past.forget(1);
     let deeds = |version| shard.past.deeds(&shard.graph, version);
     assert_eq!(deeds(0), None);
-    assert_eq!(deeds(1), Some(vec![Deed::Added(b)]), "not the first");
+    let [Deed::Changed(row)] = &deeds(1).unwrap()[..] else {
+        panic!("{:?}", deeds(1));
+    };
+    assert_eq!(row.vertex, b, "not the first");
     assert_eq!(deeds(2), Some(Vec::new()));
 }
 
