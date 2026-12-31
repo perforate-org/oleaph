@@ -63,6 +63,8 @@ until it reads the key again.
   missing, and so is tracking in RESP2.
 - The first read of a key takes one more round trip to its shard. The reads of others share it.
 - A node tracks up to 262,144 keys. Past that it says of one of the others that it may have changed.
+- A shard watches some 180,000 keys for all nodes together if their names are of 30 bytes, and fewer
+  of longer ones. What a client reads past that, it hears of right after, so it keeps no copy.
 - In a space that [shares its shard](shared-shards.md) with others, a client hears of each key right
   after it read it, so its copies are of no use.
 
