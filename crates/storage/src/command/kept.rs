@@ -30,12 +30,12 @@ use std::ops::Bound;
 use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
-use oleaph_cohort::Share;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
 use self::area::asks::Asks;
 use self::area::receipts::Receipts;
+use self::area::turns::Turns;
 use self::modules::{Held, Library, Modules};
 use self::outbox::Outbox;
 use self::received::Received;
@@ -47,12 +47,12 @@ use self::shadow::{Shadowing, Shadows, Trying};
 use self::usage::charge::Charge;
 use self::usage::{Spent, Usage};
 use crate::across::Deadline;
-use crate::command::app::AppName;
+use crate::command::app::{AppName, Resident};
 use crate::command::body::{Access, Digest, Release, Writing};
 use crate::command::call::{Call, Duty, Language};
 use crate::command::install::{
-    Allowance, Candidate, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants,
-    Install, Pauses, Pausing, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
+    Allowance, Config, Curb, DaemonName, Daemons, Debut, Destinations, Editions, Grants, Install,
+    Pauses, Pausing, Readings, Reads, Revision, Searchable, Settings, Start, Writers,
 };
 use crate::command::outcall::cause::{Cause, Once};
 use crate::command::outcall::heard::Heard;
@@ -149,9 +149,9 @@ impl Procedures {
         if !self.are_where(call) {
             return Err(Abort::Uninstalled);
         }
-        // An area keeps of what calls ran before the messages they took alone.
-        let brought = call.cause();
-        if self.area.is_some() && brought.is_some_and(|by| !matches!(by, Cause::Message(_))) {
+        // No outcall of an area's is in the outbox: the shard awaits its answer
+        // by a key of the area.
+        if self.area.is_some() && matches!(call.cause(), Some(Cause::Answer(_))) {
             return Err(Abort::Unanswerable);
         }
         let release = call.installed(|app| self.apps.get(app))?;
@@ -182,16 +182,9 @@ impl Procedures {
             return Err(Abort::Ungranted);
         }
         let kept = Kept::installed(self.library.body(digest), self.allowance(), release);
-        let noting = self.journal.of(app);
-        // One that names its version is of nobody who gets either.
-        let noting = if call.edition().is_some() {
-            noting.trying()
-        } else {
-            match self.apps.get(app).and_then(Editions::candidate) {
-                Some(candidate) => noting.comparing(candidate, call.person()),
-                None => noting,
-            }
-        };
+        let noting = self.journal.of(self.resident(app));
+        let candidate = self.apps.get(app).and_then(Editions::candidate);
+        let noting = noting.serving((call.edition(), call.person()), candidate);
         Ok(kept.reaching(grants.graph()).noted(noting))
     }
 
@@ -201,18 +194,30 @@ impl Procedures {
     }
 
     /// Has the version that is to replace the one that replied `reply` to
-    /// `call` at `at` be tried on it too, if that is how far it is.
-    pub(crate) fn answered(&self, call: &Call, reply: &Interpreted, at: Deadline) {
-        let Some(app) = call.app_name().filter(|_| call.edition().is_none()) else {
-            return;
-        };
-        let candidate = self.apps.get(app).and_then(Editions::candidate);
-        let nobody = |its: &Candidate| its.cohort().share() == Share::NOBODY;
-        if let Some(candidate) = candidate.filter(nobody)
+    /// `call`, which ran with `kept`, at `at` be tried on it too, if that is how
+    /// far it is.
+    pub(crate) fn answered(&self, (call, kept): (&Call, &Kept), reply: &Interpreted, at: Deadline) {
+        if let Some(candidate) = kept.untried()
+            && let Some(app) = call.app_name()
             && call.is_answered_by(reply)
         {
+            let app = Resident::new(call.place(), app);
             self.shadows.offer(app, Shadowing::new(candidate, call, at));
         }
+    }
+
+    /// Notes what they answer where `shard`, on which they are too, does.
+    pub(crate) fn noting_as(self, shard: &Self) -> Self {
+        Self {
+            journal: shard.journal.clone(),
+            shadows: shard.shadows.clone(),
+            ..self
+        }
+    }
+
+    /// Which app of all on the shard `app` is, one of these.
+    fn resident(&self, app: &AppName) -> Resident {
+        Resident::new(self.area.as_ref(), app)
     }
 
     /// What `shadowing` runs with to be tried as `trying` says: nothing when
@@ -227,7 +232,7 @@ impl Procedures {
             Trying::Before => return Some(before.unseen(None)),
             Trying::After => None,
             Trying::AfterForGood => {
-                let noting = self.journal.of(app);
+                let noting = self.journal.of(self.resident(app));
                 Some(noting.shadowing(candidate, shadowing.call().person()))
             }
         };
@@ -243,9 +248,10 @@ impl Procedures {
         installed.is_some_and(|editions| matches!(editions.start(), Start::Starting(_)))
     }
 
-    /// What `app` answered HTTP requests in this process.
-    pub(crate) fn told(&self, app: &AppName) -> Told {
-        self.journal.told(app)
+    /// What `app`, of an area or one of these, answered HTTP requests in this
+    /// process.
+    pub(crate) fn told(&self, (area, app): (Option<&Prefix>, &AppName)) -> Told {
+        self.journal.told(&Resident::new(area, app))
     }
 
     /// `call` as it runs on a shard of `held`: the call of an HTTP handler, or
@@ -313,12 +319,7 @@ impl Procedures {
         if by_app.is_none() && self.guards(writes) {
             return Err(Abort::Guarded);
         }
-        let is_kept = match (by_app, &self.area) {
-            (None, _) => asked.is_empty(),
-            (Some(_), Some(_)) => asked.outcalls().iter().all(|one| one.mail().is_none()),
-            (Some(_), None) => true,
-        };
-        if !is_kept {
+        if by_app.is_none() && !asked.is_empty() {
             return Err(Abort::Unanswerable);
         }
         self.outbox.admits(asked.outcalls())?;
@@ -355,6 +356,12 @@ impl Procedures {
     /// say so.
     pub(crate) fn receipts(&self) -> Option<Receipts<'_>> {
         self.area.as_ref().map(Receipts::of)
+    }
+
+    /// Which calls of daemons the apps ran, if they are an area's: its keys say
+    /// so.
+    pub(crate) fn turns(&self) -> Option<Turns<'_>> {
+        self.area.as_ref().map(Turns::of)
     }
 
     /// Whether a call of an app writes, in `writes`, a key outside the
@@ -696,8 +703,9 @@ impl Procedures {
         let _stood = self.curbs.remove(app);
         let _paused = self.pauses.remove(app);
         self.rewritings.restore(app, None);
-        self.journal.forget(app);
-        self.shadows.forget(app);
+        let app = self.resident(app);
+        self.journal.forget(&app);
+        self.shadows.forget(&app);
     }
 
     /// Whether what `install` changes is here: the app it tries a version

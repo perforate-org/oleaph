@@ -154,6 +154,17 @@ impl Prefix {
         };
         Span::new(self.key(span.start()), end)
     }
+
+    /// The area's keys that the shard holds in `span`, if they all are the
+    /// area's and it ends among them.
+    #[must_use]
+    pub fn within(&self, span: &Span) -> Option<Span> {
+        let End::Before(end) = span.end() else {
+            return None;
+        };
+        let end = End::Before(self.strip(end)?.to_vec());
+        Span::new(self.strip(span.start())?, end)
+    }
 }
 
 const END_UNBOUNDED: u8 = 0;

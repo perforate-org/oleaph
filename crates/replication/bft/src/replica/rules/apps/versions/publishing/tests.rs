@@ -3,20 +3,17 @@
     reason = "the times and counts of the tests are small"
 )]
 
-use std::sync::LazyLock;
 use std::time::Duration;
 
-use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::rsa::{KeyPair, KeySize};
-use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use oleaph_changes::Entry;
 use oleaph_crypto::{Algorithm, Principal, ResistantKey, SigningKey, Trust};
-use oleaph_jobs::{Ask, Contents, Grant, Machine, Service, Source, Trigger, Work};
+use oleaph_jobs::{Ask, Contents, Grant, Machine, Reach, Service, Trigger, Work};
 use oleaph_shard::ShardState;
 use oleaph_storage::{Edition, Editions, Packed};
 
+use super::super::super::super::fixture::jobs::{
+    HOLDS, START, ask, contents, jobs, main, modulus, service_key, token,
+};
 use super::super::super::super::fixture::{controlled, interpreting, prepared, shop};
 use super::*;
 use crate::committee::{Domain, Endorsement};
@@ -31,73 +28,12 @@ mod chronicle;
 mod formats;
 mod stand_ins;
 
-/// When the tests begin, in seconds since 1970.
-const START: u64 = 1_800_000_000;
-/// For how long their tokens hold, in seconds.
-const HOLDS: u64 = 300;
-
 const CI: PublisherId = PublisherId::new([1; 16]);
 const BOX: PublisherId = PublisherId::new([2; 16]);
 
-static PAIR: LazyLock<KeyPair> = LazyLock::new(|| KeyPair::generate(KeySize::Rsa2048).unwrap());
-
-fn modulus() -> Vec<u8> {
-    let der = PAIR.public_key().as_ref();
-    let rest = der.strip_suffix(&[2, 3, 1, 0, 1]).unwrap();
-    rest.last_chunk::<256>().unwrap().to_vec()
-}
-
-fn service_key(id: &str, modulus: Vec<u8>) -> ServiceKey {
-    ServiceKey::new(id.to_owned(), modulus).unwrap()
-}
-
-/// The jobs for pushes to the main branch of a repository.
-fn jobs(grant: Grant) -> Publisher {
-    let workflow = ".github/workflows/deploy.yml".to_owned();
-    Publisher::new(Issuer::github(), 74, 65, workflow, grant).unwrap()
-}
-
-fn main() -> Source {
-    Source::Branch("main".to_owned())
-}
-
-/// What `publisher` asks for with `right` after `turn` changes: `body`.
-fn ask(publisher: PublisherId, (right, turn): (Right, u64), body: &[u8]) -> Ask {
-    Ask::new(publisher, right, contents(body), turn)
-}
-
-/// What there is to ask for in the version `body`.
-fn contents(body: &[u8]) -> Contents {
-    let body = Digest::component(body).bytes().try_into().unwrap();
-    Contents::new(body, [7; 32])
-}
-
-/// The token of a job that `id` tells from others, for a push to the main
-/// branch, for `ask`: from `at` on, in seconds since 1970.
-fn token(id: &str, ask: &Ask, at: u64) -> String {
-    let header = r#"{"alg":"RS256","kid":"k"}"#;
-    let claims = format!(
-        r#"{{"jti":"{id}","aud":"{}","iss":"{}","ref":"refs/heads/main","ref_type":"branch",
-        "event_name":"push","sha":"a","run_id":"9","actor_id":"1","repository":"octo/shop",
-        "repository_id":"74","repository_owner_id":"65",
-        "workflow_ref":"octo/shop/.github/workflows/deploy.yml@refs/heads/main",
-        "nbf":{at},"iat":{at},"exp":{}}}"#,
-        ask.audience(),
-        Issuer::github().url(),
-        at + HOLDS,
-    );
-    let [header, claims] = [header, &claims].map(|part| URL_SAFE_NO_PAD.encode(part));
-    let message = format!("{header}.{claims}");
-    let mut signature = vec![0; PAIR.public_modulus_len()];
-    let random = SystemRandom::new();
-    PAIR.sign(
-        &RSA_PKCS1_SHA256,
-        &random,
-        message.as_bytes(),
-        &mut signature,
-    )
-    .unwrap();
-    format!("{message}.{}", URL_SAFE_NO_PAD.encode(signature))
+/// The numbers of `publishers`.
+fn ids(publishers: &Publishers) -> Vec<PublisherId> {
+    publishers.iter().map(|(id, _)| id).collect()
 }
 
 fn pass(token: &str) -> Pass {
@@ -266,7 +202,14 @@ fn refused(settled: &Settled, word: &str) {
 fn a_job_puts_a_candidate_that_a_controller_makes_live() {
     let mut desk = Desk::new();
     assert_eq!(desk.turn(), 1, "the first version");
-    let bucket = desk.ledger.apps().publishing().publishers()[&CI].bucket();
+    let bucket = desk
+        .ledger
+        .apps()
+        .publishing()
+        .publishers()
+        .called(CI)
+        .unwrap()
+        .bucket();
     assert_eq!(bucket, Some(&"site".parse().unwrap()));
     let ask = ask(CI, (Right::Candidate, 1), b"two");
     let token = token("a", &ask, START);
@@ -341,13 +284,13 @@ fn only_a_controller_approves_and_registers() {
 #[test]
 fn a_key_counts_once_a_quorum_saw_it_lately() {
     let mut desk = Desk::trusting(Trust::keys_only());
-    assert_eq!(desk.ledger.apps().publishing().issuers(), []);
+    assert_eq!(desk.ledger.apps().publishing().issuers(&[]), []);
     refused(&desk.sees(1, "k", modulus()), "no publisher");
     desk.enrols(CI, &jobs(Grant::Candidates(main())));
     desk.enrols(BOX, &jobs(Grant::Candidates(main())));
     let github = Issuer::github();
     assert_eq!(
-        desk.ledger.apps().publishing().issuers(),
+        desk.ledger.apps().publishing().issuers(&[]),
         std::slice::from_ref(&github)
     );
     let ask = ask(CI, (Right::Candidate, 1), b"two");
@@ -537,7 +480,7 @@ fn a_pass_holds_for_a_while_and_with_its_publisher() {
     assert!(desk.ledger.apps().lacked_for(kept).is_some(), "not its own");
     let _gone = desk.asks(Install::Dismissal(*CI.as_bytes()));
     refused(&desk.brings(&Delivery::Version(kept)), "no pass");
-    assert_eq!(desk.ledger.apps().publishing().issuers(), []);
+    assert_eq!(desk.ledger.apps().publishing().issuers(&[]), []);
 }
 
 //= docs/apps.md#show-a-pull-request
@@ -565,22 +508,18 @@ fn a_shard_registers_only_whom_it_can_take_at_their_word() {
 
 #[test]
 fn a_shard_has_only_so_many_publishers() {
-    let mut publishing = Publishing::new();
-    let enrolled = Enrolled {
-        app: shop(),
-        bucket: None,
-        publisher: jobs(Grant::Candidates(main())),
-    };
+    let mut publishers = Publishers::new();
+    let candidates = jobs(Grant::Candidates(main()));
     let mut enrol = |number: usize| {
         let mut id = [0; 16];
         id[..8].copy_from_slice(&number.to_be_bytes());
-        let id = PublisherId::new(id);
-        publishing.enrol(id, enrolled.clone(), Callers::PostQuantum)
+        let install = Desk::enrolment(PublisherId::new(id), &candidates);
+        publishers.read(&install, Callers::PostQuantum)
     };
-    for number in 0..MOST_PUBLISHERS {
-        assert_eq!(enrol(number), Ok(()));
+    for number in 0..256 {
+        assert_eq!(enrol(number), Ok(Some(())));
     }
-    let refusal = enrol(MOST_PUBLISHERS).unwrap_err().to_string();
+    let refusal = enrol(256).unwrap_err().to_string();
     assert!(refusal.contains("256"), "{refusal}");
 }
 
@@ -650,7 +589,7 @@ fn an_app_that_goes_takes_its_publishers() {
     let pass = desk.sends("a", (Right::Candidate, 1), b"two");
     let _gone = desk.asks(Install::Removal(shop()));
     let publishing = desk.ledger.apps().publishing();
-    assert_eq!(publishing.publishers.keys().collect::<Vec<_>>(), [&BOX]);
+    assert_eq!(ids(&publishing.publishers), [BOX]);
     assert_eq!(publishing.turn(&shop()), 0);
     refused(&desk.brings(&Delivery::Version(pass)), "no pass");
 
@@ -694,7 +633,7 @@ fn what_is_kept_reads_back() {
     // Two alike, or out of order, are none that a member wrote.
     let twice = [&2_u32.to_le_bytes()[..], &[5, 5]].concat();
     let read = |entries: &[u8]| {
-        in_order(&mut Reader::new(entries), |from| {
+        read_ordered(&mut Reader::new(entries), |from| {
             Ok((from.read::<u8>()?, ()))
         })
     };

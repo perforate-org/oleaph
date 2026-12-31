@@ -284,6 +284,15 @@ impl Question {
         }
     }
 
+    /// The same, of those that are kept in `place`.
+    #[must_use]
+    pub fn at(&self, place: Place) -> Self {
+        Self {
+            place,
+            ..self.clone()
+        }
+    }
+
     /// The place, whose logs they are, and what is asked for of them.
     pub(crate) fn into_parts(self) -> (Place, Of, Query) {
         (self.place, self.of, self.query)

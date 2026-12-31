@@ -5,7 +5,7 @@ use oleaph_crypto::Principal;
 use oleaph_data::Format;
 use oleaph_rollout::Elsewhere;
 use oleaph_shard::Applied;
-use oleaph_storage::{Command, Debut, Manifest, Outcome, Packed};
+use oleaph_storage::{Command, Debut, FieldedState, Manifest, Outcome, Packed};
 
 use super::super::super::super::fixture::{ANEW, FOR_GOOD, controlled, shop};
 use super::*;
@@ -146,7 +146,7 @@ impl Space {
     }
 
     fn rollout(&self) -> Option<Rollout> {
-        self.ledger.rollouts().of(&shop()).cloned()
+        self.ledger.rollouts(None).unwrap().of(&shop()).cloned()
     }
 
     /// What a member of this shard sees of `other`, the only other one.
@@ -185,7 +185,10 @@ impl Space {
     }
 
     fn editions(&self) -> Editions {
-        editions(self.ledger.kv(), &shop()).unwrap().clone()
+        Lineups::OfShard(self.ledger.kv())
+            .of(&shop())
+            .unwrap()
+            .clone()
     }
 
     fn runs(&self, body: &[u8]) -> bool {
@@ -360,7 +363,7 @@ fn an_app_goes_on_to_the_format_of_a_version_once_every_shard_has_it() {
     assert_eq!(space.writes(), Format::FIRST, "one alone may lie");
     let report = |finding| Report::new(shop(), 1, finding);
     let knows = |of: &Space, member, finding| {
-        let rollouts = of.ledger.rollouts();
+        let rollouts = of.ledger.rollouts(None).unwrap();
         rollouts.knows(NodeId::new(member), &report(finding))
     };
     assert!(!knows(&space, 3, Finding::Everywhere));
@@ -594,12 +597,36 @@ fn a_member_signs_what_it_reports() {
     assert!(matches!(forged, Settled::Refused(_)), "{forged:?}");
     let garbled = space.applies(signed(1, 1, b"report"));
     assert!(matches!(garbled, Settled::Disallowed(_)), "{garbled:?}");
-    assert!(!space.ledger.rollouts().knows(NodeId::new(1), &report));
+    assert!(
+        !space
+            .ledger
+            .rollouts(None)
+            .unwrap()
+            .knows(NodeId::new(1), &report)
+    );
     assert_eq!(space.reports(1, Finding::Failing), Settled::Reported);
-    assert!(space.ledger.rollouts().knows(NodeId::new(1), &report));
-    assert!(!space.ledger.rollouts().knows(NodeId::new(2), &report));
+    assert!(
+        space
+            .ledger
+            .rollouts(None)
+            .unwrap()
+            .knows(NodeId::new(1), &report)
+    );
+    assert!(
+        !space
+            .ledger
+            .rollouts(None)
+            .unwrap()
+            .knows(NodeId::new(2), &report)
+    );
     let another = Report::new(shop(), 2, Finding::Failing);
-    assert!(!space.ledger.rollouts().knows(NodeId::new(1), &another));
+    assert!(
+        !space
+            .ledger
+            .rollouts(None)
+            .unwrap()
+            .knows(NodeId::new(1), &another)
+    );
 }
 
 #[test]
@@ -631,7 +658,12 @@ fn a_shard_split_off_goes_on_with_it() {
     let mut space = Space::new();
     space.begins(1);
     let apps = space.ledger.apps().split_off();
-    assert_eq!(apps.rollouts().of(&shop()), space.rollout().as_ref());
+    assert_eq!(
+        apps.rollouts(&FieldedState::default(), None)
+            .unwrap()
+            .of(&shop()),
+        space.rollout().as_ref()
+    );
 }
 
 #[test]
@@ -674,6 +706,23 @@ fn rollouts_and_reports_read_as_they_are_written() {
         Err(DecodeError::Invalid),
         "one member twice"
     );
+}
+
+#[test]
+fn a_member_is_heard_from_the_moment_that_a_step_is_over() {
+    let mut space = Space::new();
+    space.begins(1);
+    let mut rollouts = space.ledger.apps().rollouts.clone();
+    let Some(Phase::Underway(underway)) = rollouts.of(&shop()).map(Rollout::phase) else {
+        panic!("it is on its way");
+    };
+    let over = underway.over().unwrap().millis();
+    let report = Report::new(shop(), 1, Finding::Onward(underway.nth()));
+    let mut hears = |at| {
+        let heard = rollouts.hear_at((NodeId::new(1), &report), Deadline::from_millis(at));
+        heard.is_ok()
+    };
+    assert_eq!([over - 1, over].map(&mut hears), [false, true]);
 }
 
 #[test]

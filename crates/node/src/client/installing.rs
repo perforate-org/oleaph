@@ -5,16 +5,17 @@ use std::io;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
+use oleaph_bft::Roster;
 use oleaph_client::{Client, Controller, Direct, Error, Shards as _};
 use oleaph_crypto::KeyPurpose;
 use oleaph_deploy::{
     Bucket, Built, Contents, Deployed, Destination, Families, FileName, Files, Version,
 };
-use oleaph_jobs::{Machine, Reach, Right, Work};
+use oleaph_jobs::{Machine, PublisherId, Reach, Right, Work};
 use oleaph_join::resolve;
 use oleaph_join::secret::SecretFile;
 use oleaph_link::{Publishing, Roll};
-use oleaph_meta::{Assurance, Enrolling, Outside, Progress, Publishers, SpaceName};
+use oleaph_meta::{Assurance, Enrolling, Enrolment, Outside, Progress, Publishers, SpaceName};
 use oleaph_net::{Quic, Wall};
 use oleaph_objects::{Catalog, Keys, ObjectKey, Refused};
 use oleaph_publish::{Pass, Spread};
@@ -160,8 +161,10 @@ impl<'a> Joined<'a> {
                 };
                 let ended = controller.install(self.id, &install).await;
                 match (ended, live) {
-                    (Err(Error::Refused(Abort::Barred(Barred::Unallowed))), Some(why)) => {
-                        return Err(why.into());
+                    (Err(Error::Refused(Abort::Barred(Barred::Unallowed))), live) => {
+                        let why = self.crowded(&controller, (id, &enrolment)).await?;
+                        let refused = || Error::Refused(Abort::Barred(Barred::Unallowed));
+                        return Err(why.or(live).map_or_else(|| refused().into(), Into::into));
                     }
                     (ended, _) => ended?,
                 }
@@ -175,6 +178,23 @@ impl<'a> Joined<'a> {
         let publishers = controller.publishers(self.id, None).await?.into_iter();
         let publishers = publishers.map(|(id, standing)| (id, standing.enrolment().clone()));
         Ok(Publishers::of(publishers))
+    }
+
+    /// Why the space does not take the publisher `id`, if that is as it shares its
+    /// shard.
+    async fn crowded(
+        &self,
+        controller: &Controller<'_, Client<Quic, Wall>>,
+        (id, enrolment): (PublisherId, &Enrolment),
+    ) -> Result<Option<Unrecorded>, NodeError> {
+        if controller.shared(self.id).await?.is_none() {
+            return Ok(None);
+        }
+        let there = controller.publishers(self.id, None).await?.into_iter();
+        let others = there.filter(|(other, _)| *other != id).count();
+        let one = (enrolment.publisher(), enrolment.bucket());
+        let why = Roster::admits(others.saturating_add(1), one).err();
+        Ok(why.map(|why| Unrecorded::Crowded(self.name.clone(), why.to_string())))
     }
 
     /// Tells which versions `app` was given, when, and by whom.

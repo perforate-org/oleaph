@@ -12,9 +12,11 @@ use sha2::{Digest as _, Sha256};
 
 use super::migrations::unchanged;
 use super::{
-    GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, on_ledger, peer_of,
+    GUEST, WEB_GUEST, committee_of_one, controlled_from, edition_of, http, http_until, on_ledger,
+    peer_of,
 };
 use crate::objects::{SECRET, keeping, s3};
+use crate::tenants::{free_door, hosting, lodge};
 use crate::{Console, OLEAPH, ask_for, key_of, once};
 
 /// Waits, through rounds of the node's `chore`, until the app under the path
@@ -773,5 +775,99 @@ fn a_branch_is_followed_wherever_git_is_spoken() {
     let back = console.ask("rollback default site", 1);
     assert!(back.starts_with("ok: "), "{back}");
     assert_eq!(follow(&["--once"], "exit 3"), (true, String::new()));
+    assert!(console.quit().is_empty(), "nothing more");
+}
+
+//= docs/shared-shards.md#run-apps
+//# A publisher puts versions of one app of the space in place without the owner's key.
+#[test]
+fn a_machine_puts_an_app_in_a_space_that_shares_a_shard_wherever_that_is() {
+    let [node, ann, folder] = [(); 3].map(|()| tempfile::tempdir().unwrap());
+    let web = free_door();
+    let lines = ("steward OWN", "100 1000");
+    let more = ["--http", web.as_str()];
+    let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
+    for shard in [91, 92] {
+        let shared = console.ask(&format!("tenant 90 share {shard}"), 1);
+        assert_eq!(shared, "ok", "{shard}");
+    }
+    assert!(lodge(ann.path(), &charters, &["open", "shop"]).0, "opened");
+    let _commit = checkout(folder.path());
+    std::fs::write(folder.path().join("app.json"), r#"{"format": 1}"#).unwrap();
+    let at = folder.path().join("mine");
+    let (made, mine) = once("key", &[at.to_str().unwrap(), "--publisher"]);
+    assert!(made, "{mine}");
+    let apps = |rest: &[&str]| {
+        let given = charters.iter().flat_map(|charter| ["--charter", charter]);
+        let joins = ["--dir", ann.path().to_str().unwrap()];
+        let args = joins.into_iter().chain(given).chain(["--space", "shop"]);
+        once(
+            "apps",
+            &args.chain(rest.iter().copied()).collect::<Vec<_>>(),
+        )
+    };
+    let whom = ["publishers", "add", "site"];
+    let files = apps(&[&whom, ["bucket:pages", "key", &mine, "live"].as_slice()].concat());
+    assert!(!files.0 && files.1.contains("in a bucket"), "{}", files.1);
+    let enrol = |right: &str| {
+        let (done, listed) = apps(&[&whom, ["key", &mine, right].as_slice()].concat());
+        assert!(done, "{listed}");
+        let added = listed.lines().find(|line| line.ends_with(right));
+        added.unwrap().split(' ').next().unwrap().to_owned()
+    };
+    let (candidate, live) = (enrol("candidate"), enrol("live"));
+    let door = format!("http://{web}");
+    let deploy = |publisher: &str, rest: &[&str]| {
+        let to = ["site", "--space", "shop", "--to", &door, "--key", "mine"];
+        let by = ["--publisher", publisher, "--from", "."];
+        let mut deploy = Command::new(OLEAPH);
+        let deploy = deploy.current_dir(folder.path()).arg("deploy");
+        let ran = deploy.args(to).args(by).args(rest).output().unwrap();
+        let said = [ran.stdout, ran.stderr].concat();
+        (ran.status.success(), String::from_utf8(said).unwrap())
+    };
+    let puts = |publisher: &str, app: &str, rest: &[&str]| {
+        let _size = std::fs::copy(app, folder.path().join("app.wasm")).unwrap();
+        let (done, said) = deploy(publisher, rest);
+        assert!(done, "{said}");
+    };
+    let echoes = || http(&web, "GET", "/shop/site/echo?arg=a", "").ends_with("\r\n\r\na");
+    let first = unchanged(node.path());
+    puts(&live, &first, &[]);
+    assert!(echoes(), "the first version is there at once");
+    puts(&live, &first, &[]);
+
+    // The owner has the next one run, once it was tried.
+    puts(&candidate, WEB_GUEST, &["--preview"]);
+    assert!(echoes(), "the first still");
+    let edition = edition_of(WEB_GUEST).to_string();
+    let (switched, shown) = apps(&["switch", "site", &edition]);
+    assert!(switched, "{shown}");
+    let counts = |last: &str| {
+        let said = http(&web, "POST", "/shop/site/count", "");
+        assert!(said.ends_with(&format!("\r\n\r\n{last}")), "{said}");
+    };
+    // The node asks once a second whether an app takes any path.
+    let count = (web.as_str(), "GET", "/shop/site/count");
+    drop(http_until(&mut console, count, "HTTP/1.1 200"));
+    counts("1");
+
+    // Its publishers go where it goes.
+    let home = console.ask("tenants 90", 1);
+    let to = if home.contains("shop s91") { 92 } else { 91 };
+    assert_eq!(console.ask(&format!("tenant 90 move 1 {to}"), 1), "ok");
+    let mut listed = String::new();
+    let is_moved = console.rounds_within("errand", 100, |asked| {
+        listed = asked.ask("tenants 90", 1);
+        listed.contains(&format!("shop s{to} open"))
+    });
+    assert!(is_moved, "{listed}");
+    let next = folder.path().join("next.wasm");
+    patched(b"the-file-of-one", b"the-file-of-two", &next);
+    puts(&live, next.to_str().unwrap(), &[]);
+    counts("2");
+    assert!(apps(&["publishers", "remove", &live]).0, "it goes");
+    let (done, said) = deploy(&live, &[]);
+    assert!(!done && said.contains("answered 404"), "{said}");
     assert!(console.quit().is_empty(), "nothing more");
 }

@@ -85,10 +85,10 @@ fn what_a_call_asks_for_is_of_the_same_person() {
     };
     let timer = asked().of_person(person);
     let fired = Outcalled::fired(OutcallId::new(Version::new(1), 0));
-    assert_eq!(Call::answering(&fired, timer).person(), person);
+    assert_eq!(Call::answering(&fired, &timer).person(), person);
     let by_keys = asked().of_person(of_shop().person());
     assert_eq!(
-        Call::answering(&fired, by_keys).person(),
+        Call::answering(&fired, &by_keys).person(),
         of_shop().person(),
         "of the keys of the call that asked"
     );
@@ -137,7 +137,11 @@ fn whom_either_version_fails_is_told_once() {
         call.of_person(Some(Person::named(&[name])))
     };
     let _before = apply(&mut state, 3, asked(0));
-    assert_eq!(state.told(&shop()).failing(), None, "there is one version");
+    assert_eq!(
+        state.told((None, &shop())).failing(),
+        None,
+        "there is one version"
+    );
     widen(&mut state, 4, ("fail", "echo"), "50%");
     let mut at = 4;
     for name in (0..20).chain(0..20) {
@@ -147,7 +151,7 @@ fn whom_either_version_fails_is_told_once() {
     let tried = Shown::beside(shop(), Edition::of(Digest::component(b"fail")));
     let _tried = apply(&mut state, 50, Call::web(tried, &incoming).unwrap());
 
-    let told = state.told(&shop());
+    let told = state.told((None, &shop()));
     let failing = told.failing().unwrap();
     assert_eq!(failing.turn(), 1);
     let counts: Vec<_> = failing.counts().into_values().collect();
@@ -188,6 +192,10 @@ fn a_version_that_fails_only_since_another_set_out_is_told() {
             let call = call.of_person(Some(Person::named(&[name])));
             let _answered = apply(&mut state, 501 + u64::from(name), call);
         }
-        assert_eq!(state.told(&shop()).others(), others, "{before} before");
+        assert_eq!(
+            state.told((None, &shop())).others(),
+            others,
+            "{before} before"
+        );
     }
 }

@@ -103,6 +103,34 @@ quote = "The owner reads [what an app printed](apps.md#read-its-logs) with `olea
 
 [[spec]]
 target = "docs/shared-shards.md#run-apps"
+quote = "When the space moves, what its apps printed before stays on the nodes of the shard it was on, for 7 days, and `oleaph logs` shows that too."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "[Daemons](daemons.md#apps-of-a-bft-space) of other spaces call the apps once the owner lets them in."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "The replies to the message that a daemon works on count as stored, and may take 1 MiB, not the 16 MiB of elsewhere."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "An app may [ask something of a daemon](daemons.md#requests-from-a-bft-space) of another space, once the owner lets that in, and is told its response as elsewhere."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A request counts as stored until it is answered, and waits for that like a timer."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A request that waits goes along when the space moves, and is answered once all the same."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A daemon that the owner lets in no more gets none of them. The app is told `unknown` at once."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
 quote = "A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second."
 
 [[spec]]
@@ -304,3 +332,27 @@ quote = "only that principal opens spaces"
 [[spec]]
 target = "docs/shared-shards.md#charge-for-it"
 quote = "It can neither write nor erase it afterwards."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A publisher puts versions of one app of the space in place without the owner's key."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "jobs of GitHub Actions on github.com or GitLab CI on gitlab.com"
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "A step that a CI job takes costs the space what the owner's own would."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "its shard has it go on or back by itself, as in a shard of its own."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "How far it is moves with the space, and counts as stored."
+
+[[spec]]
+target = "docs/shared-shards.md#run-apps"
+quote = "of its apps itself, the last 32 changes of each."

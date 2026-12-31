@@ -8,7 +8,7 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
 use crate::error::{Error, Result};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 
 /// The longest name an app may have, in bytes.
 const MAX_NAME: usize = 63;
@@ -165,6 +165,29 @@ impl Borrow<str> for AppName {
 impl fmt::Display for AppName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+/// An app among all of a shard: those of the areas on it have names of their
+/// own each.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Resident {
+    area: Option<Prefix>,
+    app: AppName,
+}
+
+impl Resident {
+    /// `app` of `area`, or of the shard's own.
+    pub(crate) fn new(area: Option<&Prefix>, app: &AppName) -> Self {
+        Self {
+            area: area.cloned(),
+            app: app.clone(),
+        }
+    }
+
+    /// Whether it is of an area.
+    pub(crate) const fn is_housed(&self) -> bool {
+        self.area.is_some()
     }
 }
 

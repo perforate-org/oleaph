@@ -3,22 +3,22 @@
 use std::borrow::Cow;
 
 use oleaph_codec::{DecodeError, Reader};
-use oleaph_cohort::{Cohort, Failing, Share};
+use oleaph_cohort::{Cohort, Failing, Person, Share};
 
-use super::apps::listing;
+use super::apps::{install, listing, version};
 use super::{apply, interpreting};
 use crate::across::{Deadline, Stamp};
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::body::{Access, Digest};
 use crate::command::call::{Call, Callee, Language};
-use crate::command::install::{Candidate, Edition, Install, Shown};
+use crate::command::install::{Candidate, Edition, Editions, Install, Revision, Shown};
 use crate::command::kept::modules::keep as keep_module;
 use crate::command::kept::shadow::{Shadowing, Trying};
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::{Method, Response};
 use crate::outcome::{Abort, Interpreted, Outcome};
-use crate::span::{End, Span, Spans};
+use crate::span::{End, Prefix, Span, Spans};
 use crate::state::{KvState, Memory};
 use crate::version::Version;
 
@@ -183,7 +183,7 @@ fn a_handler_that_gives_no_response_fails() {
             burned: 0
         }
     );
-    let told = state.told(&shop());
+    let told = state.told((None, &shop()));
     let faults = told.faults().iter();
     let faults = faults.map(|fault| (fault.count(), fault.path(), fault.why()));
     assert_eq!(
@@ -194,8 +194,12 @@ fn a_handler_that_gives_no_response_fails() {
     let half = state
         .split_off(b"m", Memory::default())
         .unwrap_or_else(|never| match never {});
-    assert_eq!(state.told(&shop()).failed(), 1);
-    assert_eq!(half.told(&shop()).failed(), 0, "it answered nothing yet");
+    assert_eq!(state.told((None, &shop())).failed(), 1);
+    assert_eq!(
+        half.told((None, &shop())).failed(),
+        0,
+        "it answered nothing yet"
+    );
 }
 
 #[test]
@@ -274,7 +278,7 @@ fn what_one_version_answered_the_next_is_tried_on() {
     assert!(is_answered(&state, &shadowing, Trying::Before));
     assert!(!is_answered(&state, &shadowing, Trying::After));
     let failing = |of: &KvState| {
-        let told = of.told(&shop());
+        let told = of.told((None, &shop()));
         assert_eq!(told.failed(), 0, "it failed nobody");
         told.failing().map(Failing::counts)
     };
@@ -302,13 +306,64 @@ fn what_one_version_answered_the_next_is_tried_on() {
 }
 
 #[test]
+fn what_an_app_of_an_area_answers_is_noted_as_its_own() {
+    let area = Prefix::new(b"a/");
+    let within = |install| match Command::Install(install).under(&area) {
+        Some(Command::Install(install)) => install,
+        other => panic!("of an area: {other:?}"),
+    };
+    let mut state = installed("echo");
+    let _echo = install(&mut state, 2, within(version("echo")));
+    let digest = Digest::component(b"fail");
+    keep_module(digest, b"fail".as_slice().into());
+    let widen = |held: &mut KvState, at, share: &str| {
+        let mut editions = Editions::new(Digest::component(b"echo"));
+        let cohort = Cohort::new(3, share.parse().unwrap());
+        assert!(editions.begin(Candidate::new(digest, cohort)));
+        let wider = Install::Setup {
+            revision: Revision::default(),
+            app: shop(),
+            editions,
+        };
+        let done = install(held, at, within(wider));
+        assert_eq!(done, Outcome::Committed(Version::new(at)));
+    };
+    widen(&mut state, 3, "0%");
+    let own = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    let Some(Command::Call(call)) = Command::Call(own.clone()).under(&area) else {
+        panic!("a call of an app of an area");
+    };
+    let _own = answered(apply(&mut state, 4, own));
+    assert!(state.shadowing().is_none(), "nothing replaces the shard's");
+    let _theirs = answered(apply(&mut state, 5, call.clone()));
+    let shadowing = state.shadowing().unwrap();
+    assert_eq!(shadowing.call(), &call);
+    assert!(is_answered(&state, &shadowing, Trying::Before));
+    assert!(!is_answered(&state, &shadowing, Trying::AfterForGood));
+    let failing = |of: &KvState, place| of.told((place, &shop())).failing().map(Failing::counts);
+    let in_shadow = failing(&state, Some(&area)).unwrap();
+    assert_eq!(in_shadow.get(&Share::NOBODY), Some(&(1, 0)));
+
+    widen(&mut state, 6, "50%");
+    for name in 0_u8..40 {
+        let call = call.clone().of_person(Some(Person::named(&[name])));
+        let _answered = apply(&mut state, 7 + u64::from(name), call);
+    }
+    let told = state.told((Some(&area), &shop()));
+    assert!((8..32).contains(&told.failed()), "{}", told.failed());
+    assert_eq!(failing(&state, None), None, "none of the shard's own");
+    let _gone = install(&mut state, 50, within(Install::Removal(shop())));
+    assert_eq!(state.told((Some(&area), &shop())).failed(), 0);
+}
+
+#[test]
 fn what_no_version_answered_the_next_is_not_tried_on() {
     for (live, path) in [("fail", "/"), ("lines", "/500")] {
         let mut state = replacing(live, "echo", "0%");
         let incoming = Incoming::new(Method::Get, path, Vec::new(), b"echo".to_vec());
         let call = Call::web(shop(), &incoming).unwrap();
         let _failed = apply(&mut state, 3, call);
-        assert_eq!(state.told(&shop()).failed(), 1);
+        assert_eq!(state.told((None, &shop())).failed(), 1);
         assert!(state.shadowing().is_none(), "{live}");
     }
 }
