@@ -35,8 +35,8 @@ fn departure(side: &Side) -> Option<Leaving> {
     }
 }
 
-/// What `side` counts `SHOP` to hold and to have cost.
-fn counted(side: &Side) -> oleaph_bft::Tenancy {
+/// What `side` knows of `SHOP` besides what it holds.
+fn known(side: &Side) -> oleaph_bft::Tenancy {
     let kept = match Residence::of(side.ledger.kv(), SHOP).unwrap() {
         Some(
             Residence::Here { tenancy, .. }
@@ -46,6 +46,12 @@ fn counted(side: &Side) -> oleaph_bft::Tenancy {
         _ => None,
     };
     kept.unwrap()
+}
+
+/// What `side` counts `SHOP` to hold and to have cost.
+fn counted(side: &Side) -> (oleaph_bft::Usage, oleaph_bft::Account) {
+    let known = known(side);
+    (known.usage(), known.account())
 }
 
 #[test]
@@ -86,6 +92,9 @@ fn what_is_written_while_a_space_is_copied_comes_after_it() {
     done(&land(&east, &mut west));
     assert_eq!(held(&west), held(&east));
     assert_eq!(counted(&west), counted(&east));
+    let trace = |side| known(side).trace().lately(0).collect::<Vec<_>>();
+    assert_eq!(trace(&west), [EAST], "where it was before");
+    assert!(trace(&east).is_empty(), "nowhere");
 }
 
 #[test]

@@ -36,6 +36,7 @@ pub(crate) mod grounds;
 pub(crate) mod makeup;
 mod proofs;
 mod reaps;
+pub(crate) mod roster;
 pub(crate) mod shared;
 pub(in crate::replica) mod spaces;
 pub(crate) mod writers;
@@ -502,7 +503,7 @@ mod tests {
         let asked = Asked::of(&asking);
         let seen = (&kv, None, Credence::new(&trust, None, &asked));
         let grounds = Grounds::default();
-        let proofs = Proofs::new((ShardId::new(1), terms), &grounds);
+        let proofs = Proofs::new((ShardId::new(1), terms, Deadline::ZERO), &grounds);
         let wanted = Commands::KeyValue.wanted(&asking, &asked);
         match wanted.read(seen, signed, &proofs) {
             Ok(read) => {

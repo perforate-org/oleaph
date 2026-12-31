@@ -7,13 +7,16 @@
 //! asking once everybody has the version, until every shard says the same: one
 //! that stopped it instead has the others go back. That all say the same it tells
 //! its shard too, whose app then goes on to the version's format of its data.
+//!
+//! A space that shares its shard has no other: how a version of one of its apps
+//! fares there is all there is to find.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::join_all;
-use oleaph_bft::{Finding, Report};
+use oleaph_bft::{Finding, Report, Tenant};
 use oleaph_client::{Client, Controller};
 use oleaph_consensus::Replicated as _;
 use oleaph_net::{BftReplica, Near, Replicas, Wall};
@@ -52,15 +55,18 @@ impl Findings {
     }
 }
 
+/// An app of a shard, and the space whose it is where many share the shard.
+type Housed = (ShardId, Option<Tenant>, AppName);
+
 /// The last version of each app that every shard of its space gave everybody,
 /// and whose shard was told so, by its turn.
 #[derive(Debug, Default)]
-struct Settled(BTreeMap<(ShardId, AppName), u64>);
+struct Settled(BTreeMap<Housed, u64>);
 
 impl Settled {
     /// Whether there may be something to find of `rollout`, the last one `of`
     /// an app on a shard.
-    fn is_open(&self, of: &(ShardId, AppName), rollout: &Rollout) -> bool {
+    fn is_open(&self, of: &Housed, rollout: &Rollout) -> bool {
         match rollout.phase() {
             Phase::Underway(_) => true,
             Phase::Through => self.0.get(of) != Some(&rollout.turn()),
@@ -85,11 +91,12 @@ async fn look_at_all(client: &Client<Near, Wall>, replicas: &Replicas, settled: 
     let committees = replicas.all();
     let looks = committees.iter().flat_map(|(shard, replica)| {
         let rollouts = replica.rollouts().into_iter();
-        rollouts.map(move |(app, rollout)| ((*shard, app), rollout, replica))
+        rollouts.map(move |(space, app, rollout)| ((*shard, space, app), rollout, replica))
     });
     let looks = looks.filter(|(of, rollout, _)| settled.is_open(of, rollout));
     let looks = looks.map(|(of, rollout, replica)| {
-        let looked = look(client, replica, (of.1.clone(), rollout));
+        let (_, space, app) = of.clone();
+        let looked = look(client, replica, (space, app, rollout));
         async { (of, tokio::time::timeout(PATIENCE, looked).await) }
     });
     for (of, looked) in join_all(looks).await {
@@ -99,14 +106,17 @@ async fn look_at_all(client: &Client<Near, Wall>, replicas: &Replicas, settled: 
     }
 }
 
-/// Looks at `rollout`, which `replica`'s shard has of `app`, and tells the
-/// shard what there is to find of it, asking the other shards through `client`.
+/// Looks at `rollout`, which `replica`'s shard has of `app`, of `space` if that
+/// is one of many there, and tells the shard what there is to find of it, asking
+/// the other shards through `client`.
 async fn look(
     client: &Client<Near, Wall>,
     replica: &Arc<BftReplica>,
-    (app, rollout): (AppName, Rollout),
+    (space, app, rollout): (Option<Tenant>, AppName, Rollout),
 ) -> Looked {
-    let Ok(told) = replica.read(|state| state.kv().told(&app)).await else {
+    let area = space.map(Tenant::prefix);
+    let of = (area.as_ref(), &app);
+    let Ok(told) = replica.read(|state| state.kv().told(of)).await else {
         return Looked::Again;
     };
     let here = Here::of(
@@ -114,10 +124,12 @@ async fn look(
         told.of_turn(rollout.turn()),
         Deadline::of(SystemTime::now()),
     );
-    let elsewhere = match here {
+    let elsewhere = match (here, space) {
         // It is to be stopped, however far the others are.
-        Here::Failing => None,
-        Here::Early | Here::Ripe(_) | Here::Through => {
+        (Here::Failing, _) => None,
+        // Its space is on this shard alone.
+        (Here::Early | Here::Ripe(_) | Here::Through, Some(_)) => Some(Elsewhere::There),
+        (Here::Early | Here::Ripe(_) | Here::Through, None) => {
             let shard = replica.shard();
             let others = Controller::new(client);
             let others = others.elsewhere(&shard, &app).await;
@@ -126,8 +138,9 @@ async fn look(
     };
     let turn = rollout.turn();
     if let Some(finding) = here.finds(elsewhere) {
+        let report = Report::new(app, turn, finding).of(space);
         // What the shard did not take is told again on a later look.
-        let reported = replica.report(&Report::new(app, turn, finding)).await;
+        let reported = replica.report(&report).await;
         if reported.is_ok() && finding == Finding::Everywhere {
             return Looked::Over(turn);
         }
@@ -248,11 +261,13 @@ mod tests {
 
     #[test]
     fn one_that_every_shard_has_is_looked_at_no_more() {
-        let of = (ShardId::new(2), "shop".parse().unwrap());
+        let of: Housed = (ShardId::new(2), None, "shop".parse().unwrap());
         let mut settled = Settled::default();
         assert!(settled.is_open(&of, &rollout()) && settled.is_open(&of, &through()));
         let _none = settled.0.insert(of.clone(), 3);
         assert!(!settled.is_open(&of, &through()));
+        let of_a_space = (of.0, Some(Tenant::new(7)), of.2.clone());
+        assert!(settled.is_open(&of_a_space, &through()), "of another");
         let _last = settled.0.insert(of.clone(), 2);
         assert!(settled.is_open(&of, &through()), "that was another");
         let mut stopped = rollout();

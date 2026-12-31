@@ -44,6 +44,17 @@ impl Daemons {
         self.0.get(name).copied()
     }
 
+    /// Their names, in order.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &DaemonName> {
+        self.0.keys()
+    }
+
+    /// The names of those that sign as `sender`.
+    pub fn signing_as(&self, sender: Principal) -> impl Iterator<Item = &DaemonName> {
+        let its = self.0.iter().filter(move |(_, by)| **by == sender);
+        its.map(|(name, _)| name)
+    }
+
     /// Appends `count u32 | (name | principal)*`, in name order, both length
     /// prefixed.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> Result<()> {
@@ -141,6 +152,13 @@ mod tests {
         assert_eq!(listed.to_string(), sorted);
         assert_eq!(listed.principal(&"a".parse().unwrap()), Some(principal(1)));
         assert_eq!(listed.principal(&"c".parse().unwrap()), None);
+        let signing = |byte| {
+            listed
+                .signing_as(principal(byte))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!([1, 3].map(signing), [vec!["a".parse().unwrap()], vec![]]);
         assert_eq!("none".parse(), Ok(Daemons::NONE));
         assert_eq!(Daemons::NONE.to_string(), "none");
         let twice = named([("a".to_owned(), 1), ("a".to_owned(), 2)]);

@@ -16,7 +16,7 @@ use self::keeping::given_by;
 use crate::across::Deadline;
 use crate::command::body::{Access, Card, Digest, Release};
 use crate::command::call::{Call, Duty, Language};
-use crate::command::install::{Allowance, Bodies, Exceeds, Fuel, Heap, Measure, Sizes};
+use crate::command::install::{Allowance, Bodies, Candidate, Exceeds, Fuel, Heap, Measure, Sizes};
 use crate::command::outcall::Response;
 use crate::command::outcall::inbound::Incoming;
 use crate::command::outcall::journal::{self, Noting};
@@ -220,6 +220,12 @@ impl Kept {
     #[must_use]
     pub(crate) fn unseen(self, noting: Option<Noting>) -> Self {
         Self { noting, ..self }
+    }
+
+    /// The version that is to be tried on what is answered with this, before
+    /// anybody gets it, if any.
+    pub(crate) fn untried(&self) -> Option<Candidate> {
+        self.noting.as_ref()?.untried()
     }
 
     /// Notes, where the app's answers are noted, that its handler answered

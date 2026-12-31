@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use futures_util::future::{join, join_all};
 use futures_util::stream::{FuturesUnordered, StreamExt as _};
-use oleaph_client::{Error, Shards};
+use oleaph_client::{Error, MailPlace, Shards};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Deadline, Dispatch, MailId, Mailed, OutcallId, Unanswered};
+use oleaph_storage::{Deadline, Dispatch, MailId, Mailed, Unanswered};
 use parking_lot::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 
@@ -43,8 +43,8 @@ pub trait Senders: Send + Sync {
     fn mails(
         &self,
         shard: ShardId,
-        after: Option<OutcallId>,
-    ) -> impl Future<Output = Vec<(OutcallId, Dispatch)>> + Send;
+        after: Option<MailPlace>,
+    ) -> impl Future<Output = Vec<(MailPlace, Dispatch)>> + Send;
 
     /// Tells the shard that awaits it what came of a mail.
     ///
@@ -107,7 +107,7 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
 
     /// Brings the mails of every shard, for good.
     async fn fetch(&self) {
-        let mut newest: BTreeMap<ShardId, OutcallId> = BTreeMap::new();
+        let mut newest: BTreeMap<ShardId, MailPlace> = BTreeMap::new();
         let mut asked = BTreeSet::new();
         let mut asking = FuturesUnordered::new();
         loop {
@@ -134,8 +134,8 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
     async fn ask(
         &self,
         shard: ShardId,
-        after: Option<OutcallId>,
-    ) -> (ShardId, Vec<(OutcallId, Dispatch)>) {
+        after: Option<MailPlace>,
+    ) -> (ShardId, Vec<(MailPlace, Dispatch)>) {
         let began = Instant::now();
         let mails = self.senders.mails(shard, after).await;
         if mails.is_empty() && began.elapsed() < WHILE {
@@ -146,7 +146,7 @@ impl<S: Shards + Send + Sync, O: Senders> Fetcher<S, O> {
 
     /// Puts `mails` in the mailbox. One that waited too long is given up
     /// there: a turn that is at it then cannot end any more.
-    async fn bring(&self, mails: Vec<(OutcallId, Dispatch)>) -> Result<(), Error> {
+    async fn bring(&self, mails: Vec<(MailPlace, Dispatch)>) -> Result<(), Error> {
         let (mut letters, mut brought) = (Vec::new(), BTreeMap::new());
         for (_, mail) in mails {
             let (posted, key, request) = mail.into_parts();

@@ -352,9 +352,9 @@ impl Outcall {
 
     /// The call of its handler, of `app`, given what `args` makes of its
     /// context.
-    fn handed(self, app: AppName, args: impl FnOnce(&[u8]) -> Vec<Vec<u8>>) -> Handing {
+    fn handed(&self, app: AppName, args: impl FnOnce(&[u8]) -> Vec<Vec<u8>>) -> Handing {
         let args = args(&self.context);
-        (app, self.handler.into_vec(), self.prefixes, args)
+        (app, self.handler.to_vec(), self.prefixes.clone(), args)
     }
 
     /// It as a shard keeps it once a call `asked` for it, whose first key it
@@ -373,6 +373,15 @@ impl Outcall {
             }
             Recipient::Daemon(mail) => Recipient::Daemon(mail.numbered(asked, last)),
             to @ (Recipient::Web(_) | Recipient::Later(_)) => to,
+        };
+        Self { to, ..self }
+    }
+
+    /// It with nothing of what a mail asks but how much it takes.
+    fn emptied(self) -> Self {
+        let to = match self.to {
+            Recipient::Daemon(mail) => Recipient::Daemon(mail.emptied()),
+            to @ (Recipient::Web(_) | Recipient::App(_) | Recipient::Later(_)) => to,
         };
         Self { to, ..self }
     }
@@ -815,12 +824,14 @@ impl Outcalled {
         self.id
     }
 
-    /// What a call that hands the answer to the handler `sent` names
-    /// is: of `sent`'s app, of the handler, on the prefixes `sent`
-    /// declares, with the answer's arguments.
-    pub(crate) fn handing(&self, sent: Sent) -> Handing {
+    /// What a call of the handler that `sent` names is: of the app that sent it,
+    /// on the prefixes it declares, with the arguments of the `answer`, or with
+    /// none.
+    pub(crate) fn handing(answer: Option<&Self>, sent: &Sent) -> Handing {
         let Sent { app, outcall, .. } = sent;
-        outcall.handed(app, |context| self.answer.args(context))
+        outcall.handed(app.clone(), |context| {
+            answer.map_or_else(Vec::new, |outcalled| outcalled.answer.args(context))
+        })
     }
 
     /// Appends `id | 0 | status u16 | count u32 | (name | value)* | body`
@@ -918,6 +929,15 @@ impl Sent {
         }
     }
 
+    /// It without what a mail asks, which is kept elsewhere: what is to be told
+    /// of its answer.
+    pub(crate) fn emptied(self) -> Self {
+        Self {
+            outcall: self.outcall.emptied(),
+            ..self
+        }
+    }
+
     /// The request.
     #[must_use]
     pub const fn outcall(&self) -> &Outcall {
@@ -933,14 +953,6 @@ impl Sent {
     /// The parts of the call that it is a message for, if it is one to an app.
     pub(crate) fn message(&self) -> Option<Handing> {
         self.outcall.message().map(Message::parts)
-    }
-
-    /// What a call of its handler is, given nothing: its app, the
-    /// handler and the prefixes it declares.
-    pub(crate) fn handing(&self) -> Handing {
-        self.outcall
-            .clone()
-            .handed(self.app.clone(), |_| Vec::new())
     }
 
     /// Appends the app, whom it is of as [`Person::put`] does, then the

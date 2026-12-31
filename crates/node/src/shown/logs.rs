@@ -8,8 +8,11 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_bft::Tenant;
+use oleaph_bft::{Residence, Tenancy, Tenant};
+use oleaph_consensus::Replicated as _;
 use oleaph_logs::{Limits, Logs, Place};
+use oleaph_net::Replicas;
+use oleaph_shard::ShardId;
 use oleaph_storage::{Prefix, Scribe};
 
 pub(super) use self::answering::Answering;
@@ -36,6 +39,21 @@ pub(super) fn open(dir: &Path) -> io::Result<Arc<Logs>> {
     // Another node of this process may keep them already, in a test.
     let _taken = oleaph_storage::log_with(Arc::downgrade(&scribe));
     Ok(logs)
+}
+
+/// What the replica of `committees` that knows of `place`, the area of a space,
+/// keeps of it: one that gave the space away does until it erases it.
+async fn whose(committees: &Replicas, place: &Place) -> Option<Tenancy> {
+    let Place::Area { shard, .. } = place else {
+        return None;
+    };
+    let tenant = tenant_in(place)?;
+    let replica = committees.all().remove(&ShardId::new(*shard))?;
+    let read = replica.read(move |state| {
+        let residence = Residence::of(state.kv(), tenant).ok()??;
+        residence.whose().cloned()
+    });
+    read.await.ok().flatten()
 }
 
 /// The space that `place` is of a shard that many share, if it is one's.
