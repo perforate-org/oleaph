@@ -20,7 +20,7 @@ use oleaph_wal::{
 use proptest as _;
 
 /// Bytes in front of the first frame of a signed segment.
-const HEADER_LEN: usize = 48;
+const HEADER_LEN: usize = 60;
 /// Bytes in front of a frame's payload.
 const FRAME_HEADER_LEN: usize = 16;
 
@@ -157,7 +157,9 @@ fn a_replaced_segment_breaks_the_chain() {
     let paths = segments(dir.path());
     let mut bytes = fs::read(&paths[1]).unwrap();
     // Point the segment's anchor somewhere else.
-    bytes[HEADER_LEN - 1] ^= 1;
+    bytes[HEADER_LEN - 5] ^= 1;
+    let crc = crc32c::crc32c(&bytes[..HEADER_LEN - 4]).to_le_bytes();
+    bytes[HEADER_LEN - 4..HEADER_LEN].copy_from_slice(&crc);
     fs::write(&paths[1], &bytes).unwrap();
     let first_of_second = Lsn::new(u64::from_le_bytes(bytes[8..16].try_into().unwrap()));
     assert_eq!(

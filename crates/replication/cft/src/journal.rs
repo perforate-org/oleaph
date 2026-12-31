@@ -4,10 +4,11 @@
 //! ```text
 //! hard:    0 | term u64 | vote | keeping u8 | recall u8 | incarnation u64
 //!            | ended u64 u64 | left u64       (an index and its term, an index)
+//!            | renewed u64                    (an index)
 //! vote:    0                                  (no vote)
-//!          1 | voter u64
+//!          1 | candidate u64 | its incarnation u64
 //! keeping: 0 synced, 1 loose
-//! recall:  0 whole, 1 forgetful
+//! recall:  0 whole, 1 forgetful, 2 damaged, 3 empty, 4 lost, 5 founding
 //! writes:  1 | keep u64 | count u32 | entry...
 //! restart: 2 | hard (as above, without its tag) | base | count u32 | entry...
 //!            | count u32 | testimony...
@@ -45,7 +46,20 @@
 //! far durable with one `fdatasync`. On a signed log that is one
 //! signature per sync, whatever the number of writes it covers.
 //! [`Journal::protect`] turns signing on or off, from the next record on.
+//!
+//! # Damage
+//!
+//! [`Journal::open`] refuses a journal whose disk lost records it had
+//! synced. [`recover_journal`] opens it up to there: the replica takes the
+//! rest from its leader. The term, the vote and what it acknowledged may
+//! have been among what is lost, so it recalls nothing
+//! ([`Recall::Lost`](crate::Recall::Lost)), in an incarnation it was never
+//! in. An empty file `lost` beside the segments says so from before the
+//! damaged records are set aside until the journal itself does: a crash
+//! meanwhile leaves none that looks whole.
 
+mod damage;
+pub use self::damage::recover_journal;
 mod pieces;
 
 use std::io;
@@ -54,11 +68,13 @@ use std::path::PathBuf;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
 use oleaph_wal::{
-    Error, Lsn, LsnRange, MAX_PAYLOAD_LEN, Options, Payload, Protection, Start, Tidy, Wal,
+    Damage, Error, Lsn, LsnRange, MAX_PAYLOAD_LEN, Options, Payload, Protection, RecoveryReport,
+    Start, Tidy, Wal,
 };
 
-use crate::core::{Hard, Keeping, Recall, Write};
-use crate::log::{Base, Entry, Testimony};
+use crate::core::{Ballot, Hard, Keeping, Recall, Write};
+use crate::log::{self, Base, Entry, Testimony};
+use crate::members::Members;
 use crate::position::{Incarnation, Index, Position, Term};
 
 use self::pieces::{Pieces, Read};
@@ -76,6 +92,10 @@ const LOOSE: u8 = 1;
 
 const WHOLE: u8 = 0;
 const FORGETFUL: u8 = 1;
+const DAMAGED: u8 = 2;
+const EMPTY: u8 = 3;
+const LOST: u8 = 4;
+const FOUNDING: u8 = 5;
 
 /// Why a journal could not be opened or written.
 #[derive(Debug, thiserror::Error)]
@@ -126,6 +146,9 @@ pub struct Recovered {
     /// The records it held as a witness, some of which may be of writes
     /// it committed.
     pub testimony: Vec<Testimony>,
+    /// What was wrong with the journal, if [`recover_journal`] opened it
+    /// although its disk lost records.
+    pub damage: Option<Damage>,
 }
 
 /// Whether the members ever left a replica out, and it dropped its log,
@@ -228,6 +251,15 @@ impl Journal {
         dir: impl Into<PathBuf>,
         options: Options,
     ) -> Result<(Self, Recovered), JournalError> {
+        let (journal, replay, _report) = Self::replay(dir.into(), options)?;
+        Ok((journal, replay.finish()?))
+    }
+
+    /// Reads the journal in `dir`.
+    fn replay(
+        dir: PathBuf,
+        options: Options,
+    ) -> Result<(Self, Replay, RecoveryReport), JournalError> {
         let mut replay = Replay::default();
         let mut fault = None;
         let opened = Wal::open(dir, options, Start::Oldest, |lsn, payload| {
@@ -237,12 +269,26 @@ impl Journal {
                 message
             })
         });
-        let (wal, _report) = match (opened, fault) {
+        let (wal, report) = match (opened, fault) {
             (_, Some(fault)) => return Err(fault),
             (opened, None) => opened?,
         };
-        let journal = Self { wal, restart: None };
-        Ok((journal, replay.finish()?))
+        Ok((Self { wal, restart: None }, replay, report))
+    }
+
+    /// Writes `recovered` in place of all the journal holds, and syncs it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Journal::write`] and [`Journal::sync`].
+    pub fn rewrite(&mut self, recovered: &Recovered) -> Result<(), JournalError> {
+        self.write([Record::Restart {
+            hard: recovered.hard,
+            base: &recovered.base,
+            entries: &recovered.entries,
+            testimony: &recovered.testimony,
+        }])?;
+        self.sync()
     }
 
     /// Writes `records`, in order and without syncing them.
@@ -324,6 +370,17 @@ impl Journal {
         Ok(())
     }
 
+    /// Notes in the journal that the disk holds what was synced last, while
+    /// there is nothing else to write: see [`Wal::settle`].
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::Wal`] when the write fails, after which every call
+    /// fails until the journal is opened again.
+    pub fn settle(&mut self) -> Result<(), JournalError> {
+        Ok(self.wal.settle()?)
+    }
+
     /// Takes a step of removing the records it deleted, and says whether
     /// more are left: see [`Wal::tidy`].
     ///
@@ -345,9 +402,11 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.extend_from_slice(&hard.term().get().to_le_bytes());
     match hard.vote() {
         None => out.push(NOBODY),
-        Some(voter) => {
+        Some(ballot) => {
             out.push(VOTED);
-            out.extend_from_slice(&voter.get().to_le_bytes());
+            for number in [ballot.candidate().get(), ballot.incarnation().get()] {
+                out.extend_from_slice(&number.to_le_bytes());
+            }
         }
     }
     out.push(match hard.keeping() {
@@ -357,6 +416,10 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
     out.push(match hard.recall() {
         Recall::Whole => WHOLE,
         Recall::Forgetful => FORGETFUL,
+        Recall::Damaged => DAMAGED,
+        Recall::Empty => EMPTY,
+        Recall::Lost => LOST,
+        Recall::Founding => FOUNDING,
     });
     let ended = hard.ended();
     for number in [
@@ -364,6 +427,7 @@ fn put_hard(out: &mut Vec<u8>, hard: Hard) {
         ended.index().get(),
         ended.term().get(),
         hard.left().get(),
+        hard.renewed().get(),
     ] {
         out.extend_from_slice(&number.to_le_bytes());
     }
@@ -425,6 +489,38 @@ impl Replay {
 }
 
 impl Recovered {
+    /// Where the log ends.
+    #[must_use]
+    pub fn last(&self) -> Index {
+        let count = u64::try_from(self.entries.len()).unwrap_or(u64::MAX);
+        Index::new(self.base.last().index().get().saturating_add(count))
+    }
+
+    /// The members that the last change in the log names, or in what its
+    /// snapshot stands for: `None` if nothing left names any.
+    #[must_use]
+    pub fn members(&self) -> Option<&Members> {
+        let changed = self.entries.iter().rev().find_map(|entry| {
+            if let log::Payload::Change(members) = entry.payload() {
+                Some(members)
+            } else {
+                None
+            }
+        });
+        changed.or_else(|| self.base.change().map(|(_, members)| members))
+    }
+
+    /// Forgets the log, as the state that goes with it is lost: the replica
+    /// is as one whose disk lost it.
+    pub fn forget_log(&mut self) {
+        self.base = Base::default();
+        self.entries = Vec::new();
+        // One that just lost records recalls nothing already.
+        if self.damage.is_none() {
+            self.hard = self.hard.damaged();
+        }
+    }
+
     /// Whether the members left the replica out, and it dropped its log.
     #[must_use]
     pub fn left(&self) -> Left {
@@ -479,7 +575,10 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
     let term = Term::new(reader.read()?);
     let vote = match reader.read::<u8>()? {
         NOBODY => None,
-        VOTED => Some(NodeId::new(reader.read()?)),
+        VOTED => Some(Ballot::new(
+            NodeId::new(reader.read()?),
+            Incarnation::new(reader.read()?),
+        )),
         other => return Err(DecodeError::Tag(other)),
     };
     let keeping = match reader.read::<u8>()? {
@@ -490,6 +589,10 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
     let recall = match reader.read::<u8>()? {
         WHOLE => Recall::Whole,
         FORGETFUL => Recall::Forgetful,
+        DAMAGED => Recall::Damaged,
+        EMPTY => Recall::Empty,
+        LOST => Recall::Lost,
+        FOUNDING => Recall::Founding,
         other => return Err(DecodeError::Tag(other)),
     };
     let incarnation = Incarnation::new(reader.read()?);
@@ -497,7 +600,8 @@ fn read_hard(reader: &mut Reader<'_>) -> Result<Hard, DecodeError> {
     Ok(Hard::new(term, vote)
         .kept(keeping, recall)
         .incarnated(incarnation)
-        .dropped(ended, Index::new(reader.read()?)))
+        .dropped(ended, Index::new(reader.read()?))
+        .renewed_at(Index::new(reader.read()?)))
 }
 
 fn read_entries(reader: &mut Reader<'_>, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {

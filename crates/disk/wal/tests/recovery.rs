@@ -247,7 +247,7 @@ fn damage_in_an_older_segment_is_corruption() {
             error,
             Error::Corrupt {
                 reason: Corruption::Frame(InvalidFrame::ChecksumMismatch),
-                offset: 16,
+                offset: 28,
                 ..
             }
         ),
@@ -412,7 +412,7 @@ fn oversized_payloads_are_rejected_before_writing() {
 fn a_full_length_header_that_is_wrong_is_corruption() {
     let dir = tempfile::tempdir().unwrap();
     drop(open(dir.path(), 0).unwrap());
-    fs::write(&segments(dir.path())[0], [0xAB; 16]).unwrap();
+    fs::write(&segments(dir.path())[0], [0xAB; 28]).unwrap();
     assert!(
         matches!(
             open(dir.path(), 0),

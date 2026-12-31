@@ -254,7 +254,9 @@ pub(super) async fn carry(
     let mut last: Option<Carried> = None;
     let mut routes = Routes::AsKnown;
     while let Some(span) = rest.take() {
-        let outcome = carry_piece(client, &carriage.of(span.clone())).await;
+        // Its state would weigh on whoever carries.
+        let piece = carriage.of(span.clone());
+        let outcome = Box::pin(carry_piece(client, &piece)).await;
         match next(outcome, routes, last.as_ref()) {
             Next::Carried(carried, after) => {
                 last = Some(carried);

@@ -27,6 +27,7 @@ fn deliver_among(cluster: &mut Cluster, reached: &[u64]) {
 fn two_committed() -> Cluster {
     let mut cluster = committed_at_1000();
     cluster.join(node(4), 99);
+    cluster.replicas.get_mut(&node(4)).unwrap().whole();
     let (_, step) = cluster
         .replicas
         .get_mut(&node(1))
@@ -143,12 +144,15 @@ fn a_dropped_log_still_refuses_a_candidate_behind_it() {
         [Message::PreVoted { verdict, .. } | Message::Vote { verdict, .. }] => *verdict,
         other => panic!("a verdict, not {other:?}"),
     };
-    for (later, last, expected) in [(2, behind, Verdict::Refused), (3, ended, Verdict::Granted)] {
+    for (later, last, expected) in [
+        (2, behind, Verdict::Refused),
+        (3, ended, Verdict::Granted(Disk::Kept)),
+    ] {
         let term = Term::new(later);
         let plea = Plea::Vote;
         for ask in [
-            Message::PreVote { term, last },
-            Message::RequestVote { term, last, plea },
+            Message::PreVote(Ask::new(term, last, plea, Incarnation::new(0))),
+            Message::RequestVote(Ask::new(term, last, plea, Incarnation::new(0))),
         ] {
             let asked = format!("{ask:?}");
             let answered = answers(&mut cluster, 3, 2, ask);
@@ -185,6 +189,7 @@ fn a_replica_that_joins_again_counts_for_what_it_holds_since() {
         answer: Answer::Holds(Index::new(3)),
         stamp: None,
         incarnation: Incarnation::new(incarnation),
+        voice: Voice::Counts,
     };
     let _sends = answers(&mut cluster, 1, 3, ack(0));
     let matched = |leads: &Cluster| leads.replicas[&node(1)].core.matched()[&node(3)];
@@ -270,21 +275,21 @@ fn a_replica_back_drops_its_old_log_once() {
     assert_eq!(replica.core.last(), Position::ORIGIN);
     assert!(replica.disk.is_empty() && replica.unsynced.is_empty());
     assert_eq!((hard.ended(), hard.left()), (ended, Index::new(4)));
-    assert_eq!(hard.incarnation().get(), 1);
+    assert_eq!(hard.incarnation().get(), 2);
     cluster.crash(node(3));
     let entries = append(&cluster, 0, None);
     let _acks = answers(&mut cluster, 3, 1, entries);
     cluster.sync(node(3));
     let (taken, whole) = (&cluster.replicas[&node(3)], &cluster.replicas[&node(1)]);
     assert_eq!(taken.core.last(), whole.core.last(), "the whole log");
-    assert_eq!(taken.core.hard().incarnation().get(), 1, "one drop");
+    assert_eq!(taken.core.hard().incarnation().get(), 2, "one drop");
 }
 
 /// The leader named n3 a later incarnation as it dismissed it: n3 starts
-/// that one as it drops its log.
+/// that one as it drops its log, or a later one of its own.
 #[test]
 fn a_replica_back_starts_the_incarnation_the_leader_named() {
-    for (named, expected) in [(0, 1), (1, 1), (5, 5)] {
+    for (named, expected) in [(0, 2), (1, 2), (5, 5)] {
         let mut cluster = two_committed();
         change(&mut cluster, &[1, 4], &[3]);
         let back = append(&cluster, 3, Some(Incarnation::new(named)));
@@ -318,6 +323,7 @@ fn a_replica_that_slept_through_its_return_drops_its_old_log() {
 fn a_replica_that_was_never_out_keeps_its_log() {
     let mut cluster = committed_at_1000();
     cluster.join(node(4), 99);
+    cluster.replicas.get_mut(&node(4)).unwrap().whole();
     for (voters, learners) in [
         (&[1, 2, 3][..], &[4][..]),
         (&[1, 2, 3, 4], &[]),

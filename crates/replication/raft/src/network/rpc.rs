@@ -321,7 +321,9 @@ impl Response {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_cft::{Index, Message as Core, Position, Term, Transfer, Verdict};
+    use oleaph_cft::{
+        Disk, Incarnation, Index, Message as Core, Position, Term, Transfer, Verdict,
+    };
     use oleaph_codec::DecodeError;
     use oleaph_shard::ShardId;
     use proptest::prelude::*;
@@ -342,8 +344,9 @@ mod tests {
                 prop_oneof![
                     Just(oleaph_cft::Mail::Core(Core::Vote {
                         term,
-                        verdict: Verdict::Granted,
+                        verdict: Verdict::Granted(Disk::Kept),
                         testimony: Vec::new(),
+                        asked: Incarnation::new(0),
                     })),
                     Just(oleaph_cft::Mail::Image(Transfer::Want {
                         term,
