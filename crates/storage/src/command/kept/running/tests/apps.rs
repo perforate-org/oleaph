@@ -6,7 +6,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 
 use super::{apply, called, interpreting, unmetered};
-use crate::across::{Deadline, Stamp};
+use crate::across::{Deadline, Moments, Stamp};
 use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::body::{Access, Digest, Writing};
@@ -527,7 +527,10 @@ fn a_part_an_app_wrote_across_shards_prepares_as_the_apps_own() {
     );
     assert_eq!(
         prepare(&mut state, 4, own(b"b"), Some(digest)),
-        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
+        Outcome::Prepared {
+            version: Version::new(2),
+            moments: Moments::past(Deadline::ZERO)
+        },
         "the app's own area"
     );
     let outside = WriteBatch::new().put(b"elsewhere".to_vec(), b"x".to_vec());
@@ -574,7 +577,7 @@ fn an_answer_awaits_the_transaction_that_holds_its_handlers_keys() {
     let own = WriteBatch::new().put(in_shop(b"n"), b"x".to_vec());
     assert!(matches!(
         prepare(&mut state, 3, own, Some(digest)),
-        Outcome::Prepared(_)
+        Outcome::Prepared { .. }
     ));
     let id = OutcallId::new(Version::new(2), 0);
     let fired = Command::Outcalled(Outcalled::new(

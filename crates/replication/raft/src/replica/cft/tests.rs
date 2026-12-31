@@ -829,7 +829,7 @@ fn a_leader_kept_so_aborts_a_write_its_state_tells_runs_into_a_lock() {
         assert!(
             matches!(
                 prepared,
-                Applied::Data(oleaph_storage::Outcome::Prepared(_))
+                Applied::Data(oleaph_storage::Outcome::Prepared { .. })
             ),
             "{prepared:?}"
         );

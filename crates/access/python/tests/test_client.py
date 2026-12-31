@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 
 import pytest
 
@@ -127,6 +128,43 @@ async def test_updates_made_at_once_all_count(node: Node, name: str) -> None:
         assert await db.get(scores, key) is None
         assert await db.update(scores, key, lambda held: held) is None
         assert await db.update(scores, key, lambda _: DELETE) is None
+
+
+async def gone(db: Space, map: Map[str, int], key: str) -> bool:
+    return await db.get(map, key) is None
+
+
+@both
+async def test_a_value_that_expires_is_gone_and_an_update_keeps_its_end(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+        codes = Map("codes", t.text, t.i64)
+        brief = timedelta(seconds=2, microseconds=-1)
+        await db.put(codes, "put", 1, expires_in=brief)
+        await db.insert(codes, "insert", 1, expires_in=brief)
+        batch = Batch().put(codes, "batch", 1, expires_in=brief)
+        await db.write(batch.add(codes, "batch", 1))
+        await db.put(codes, "lasts", 1, expires_in=brief)
+        await db.put(codes, "lasts", 2)
+        await db.put(codes, "renewed", 1, expires_in=brief)
+        await db.update(
+            codes, "renewed", lambda held: held, expires_in=timedelta(minutes=1)
+        )
+        await db.put(codes, "updated", 1, expires_in=brief)
+        assert await db.update(codes, "updated", lambda held: (held or 0) + 1) == 2
+        await db.update(codes, "made", lambda _: 1)
+        keys = ["put", "insert", "batch", "updated", "lasts", "renewed", "made"]
+        assert await db.get_many(codes, keys) == [1, 1, 2, 2, 2, 1, 1]
+        await until(lambda: gone(db, codes, "updated"))
+        left = [None, None, None, None, 2, 1, 1]
+        assert await db.get_many(codes, keys) == left
+        await db.insert(codes, "insert", 2)
+
+
+def test_a_value_does_not_expire_before_it_is_written() -> None:
+    with pytest.raises(ValueError, match="less than nothing"):
+        Batch().put(scores, ("alice", 1), 1, expires_in=timedelta(seconds=-1))
 
 
 async def test_a_batch_and_a_range_span_the_shards_one_with_a_condition_does_not(

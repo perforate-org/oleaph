@@ -86,7 +86,7 @@ mod tests {
     use crate::across::Deadline;
     use crate::command::outcall::message::{Delivery, MessageId};
     use crate::command::txn::{KvOp, WriteBatch};
-    use crate::lifetime::Lifetime;
+    use crate::lifetime::Ends;
     use crate::outcome::{Abort, Interpreted};
     use crate::span::Prefix;
 
@@ -99,22 +99,14 @@ mod tests {
         let reply = Interpreted::Failed(b"no".to_vec());
         let batch = WriteBatch::new().put("shop/a", "1");
         let noted = receipts.note(batch, (delivery, &reply)).unwrap();
-        let [
-            _own,
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            },
-        ] = noted.ops()
-        else {
+        let [_own, KvOp::Put { key, value, ends }] = noted.ops() else {
             panic!("{noted:?}");
         };
         assert_eq!(*key, receipts.key(delivery));
         assert_eq!(*key, [b"shop/app.took/".as_slice(), &[7; 20]].concat());
         // Two minutes, written out so that they are checked.
         let forgotten = Deadline::from_millis(121_000);
-        assert_eq!(*lifetime, Lifetime::Until(forgotten));
+        assert_eq!(*ends, Ends::At(forgotten));
 
         let at = |now, held| Receipts::admit(delivery, now, held);
         let late = Deadline::from_millis(1_001);

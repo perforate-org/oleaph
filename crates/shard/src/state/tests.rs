@@ -11,8 +11,8 @@ use std::sync::Arc;
 use oleaph_storage::{
     Abort, AnyMedium, AppName, Body, Budget, Call, Calling, Command, Deadline, Decide, Decision,
     Draft, End, Incoming, Install, Interpret, Interpreted, KvState, Language, Layering, Library,
-    Lives, Memory, Method, Noted, Notes, Op, Outcome, Paged, Prepare, Primary, Response, Restrata,
-    Span, Spans, Stamp, TxnId, Uncut, Unsettled, Version, When, WriteBatch, Writers,
+    Lives, Memory, Method, Moments, Noted, Notes, Op, Outcome, Paged, Prepare, Primary, Response,
+    Restrata, Span, Spans, TxnId, Uncut, Unsettled, Version, When, WriteBatch, Writers,
     interpret_with,
 };
 
@@ -896,10 +896,10 @@ fn a_split_waits_for_a_prepared_transaction() {
     let prepared = state.apply(Version::new(1), prepare).sure();
     assert_eq!(
         prepared,
-        Applied::Data(Outcome::Prepared(Stamp::new(
-            Version::new(0),
-            Deadline::ZERO
-        ))),
+        Applied::Data(Outcome::Prepared {
+            version: Version::new(0),
+            moments: Moments::past(Deadline::ZERO)
+        }),
         "prepared"
     );
     let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
@@ -913,7 +913,7 @@ fn a_split_waits_for_a_prepared_transaction() {
         TxnId::new(1),
         Primary::new(SpaceId::DEFAULT, "zucchini"),
         Deadline::ZERO,
-        Decision::Commit(Deadline::ZERO),
+        Decision::Commit(Moments::since(Deadline::ZERO)),
     ));
     let _committed = state.apply(Version::new(2), decide).sure();
     let (_halves, right) = state.split(&split, Memory::default()).sure().unwrap();

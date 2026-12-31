@@ -3,7 +3,7 @@
 //! An outcome travels to clients, so it has an encoding:
 //!
 //! ```text
-//! outcome = 1 committed version | 2 prepared stamp | 3 aborted abort
+//! outcome = 1 committed version | 2 prepared version moments | 3 aborted abort
 //!         | 4 ran version u32(count) answer*
 //!         | 5 called stamp (1 bytes(reply) | 2 bytes(failure)) burned
 //!         | 6 graphed version graph-answer | 7 decided stamp
@@ -13,7 +13,6 @@
 //!         | 3 rolled-back txn | 4 fenced txn
 //!         | 5 held txn primary deadline
 //!         | 6 unreadable unreadable | 7 unlisted txn | 8 failed failure
-//!         | 9 expiring bytes(key)
 //!         | 10 withheld | 11 watched stale | 12 unscripted
 //!         | 13 undeclared bytes(key) | 14 uninterpreted | 27 skewed txn
 //!         | 28 graph graph-refusal
@@ -26,7 +25,7 @@
 //! unreadable = 1 forgotten version version | 2 ahead version version
 //! lifetime = 0 | 1 u64(deadline)
 //! version = u64, txn = u128, deadline = u64, stamp = version deadline,
-//! burned = u64
+//! moments = deadline(first) deadline(end), burned = u64
 //! ```
 //!
 //! `graph-answer` is as [`oleaph_graph::Answer::encode`] writes it,
@@ -40,7 +39,7 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_data::Format;
 use oleaph_graph::{Answer as GraphAnswer, Refusal as GraphRefusal};
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
 use crate::lifetime::Lifetime;
 use crate::span::{Prefix, SpaceId};
 use crate::version::{Unreadable, Version};
@@ -68,7 +67,6 @@ const HELD: u8 = 5;
 const UNREADABLE: u8 = 6;
 const UNLISTED: u8 = 7;
 const FAILED: u8 = 8;
-const EXPIRING: u8 = 9;
 const WITHHELD: u8 = 10;
 const WATCHED: u8 = 11;
 const UNSCRIPTED: u8 = 12;
@@ -144,10 +142,13 @@ pub enum Outcome {
     /// Its writes applied at this version.
     Committed(Version),
     /// The shard prepared its part of a transaction across shards, and
-    /// holds its writes back until it is decided: the newest version the
-    /// shard then had, and the moment the part was first prepared at,
-    /// which the transaction commits past.
-    Prepared(Stamp),
+    /// holds its writes back until it is decided.
+    Prepared {
+        /// The newest version the shard then had.
+        version: Version,
+        /// The moments the transaction may commit at, for this part.
+        moments: Moments,
+    },
     /// A transaction across shards committed here: the version its writes
     /// applied at, and the moment it committed at, the same on every
     /// shard.
@@ -199,7 +200,7 @@ impl Outcome {
         match self {
             Self::Aborted(abort) => abort.known_in(area).map(Self::Aborted),
             Self::Committed(_)
-            | Self::Prepared(_)
+            | Self::Prepared { .. }
             | Self::Decided(_)
             | Self::Ran { .. }
             | Self::Called { .. }
@@ -213,10 +214,13 @@ impl Outcome {
     /// told of would else wait for one that may never come.
     pub(crate) fn within(mut self, newest: Version) -> Self {
         match &mut self {
-            Self::Committed(at) | Self::Ran { at, .. } | Self::Graphed { at, .. } => {
+            Self::Committed(at)
+            | Self::Prepared { version: at, .. }
+            | Self::Ran { at, .. }
+            | Self::Graphed { at, .. } => {
                 *at = newest.min(*at);
             }
-            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => {
+            Self::Decided(at) | Self::Called { at, .. } => {
                 *at = Stamp::new(newest.min(at.version()), at.moment());
             }
             Self::Aborted(_) => {}
@@ -232,9 +236,9 @@ impl Outcome {
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Committed(version) => put_version(out, COMMITTED, *version),
-            Self::Prepared(at) => {
-                out.push(PREPARED);
-                at.encode(out);
+            Self::Prepared { version, moments } => {
+                put_version(out, PREPARED, *version);
+                moments.encode(out);
             }
             Self::Decided(at) => {
                 out.push(DECIDED);
@@ -273,7 +277,10 @@ impl Outcome {
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             COMMITTED => Ok(Self::Committed(read_version(reader)?)),
-            PREPARED => Ok(Self::Prepared(Stamp::decode(reader)?)),
+            PREPARED => Ok(Self::Prepared {
+                version: read_version(reader)?,
+                moments: Moments::decode(reader)?,
+            }),
             DECIDED => Ok(Self::Decided(Stamp::decode(reader)?)),
             ABORTED => Ok(Self::Aborted(Abort::decode(reader)?)),
             RAN => {
@@ -305,9 +312,10 @@ impl Outcome {
     pub fn into_result(self) -> Result<Version, Abort> {
         match self {
             Self::Committed(version)
+            | Self::Prepared { version, .. }
             | Self::Ran { at: version, .. }
             | Self::Graphed { at: version, .. } => Ok(version),
-            Self::Prepared(at) | Self::Decided(at) | Self::Called { at, .. } => Ok(at.version()),
+            Self::Decided(at) | Self::Called { at, .. } => Ok(at.version()),
             Self::Aborted(abort) => Err(abort),
         }
     }
@@ -437,14 +445,6 @@ pub enum Abort {
     /// changes.
     #[error(transparent)]
     Failed(#[from] Failure),
-    /// A transaction across shards read `key`, whose value has a
-    /// deadline. Its part would hold the key from its prepare to its
-    /// decision, and a value that expired in between would be gone to
-    /// others while the transaction still saw it: so such a part is not
-    /// prepared. Running it again fails the same way while the value has
-    /// a deadline.
-    #[error("`{}` expires, and a transaction across shards cannot hold it", .0.escape_ascii())]
-    Expiring(Vec<u8>),
     /// A write on the fast path that its gateway gave up on, or that the
     /// shard's leader dropped, having never appended it: the shard never
     /// applies it.
@@ -682,7 +682,6 @@ impl Abort {
         let key = match &mut self {
             Self::Conflict { key, .. }
             | Self::Locked { key, .. }
-            | Self::Expiring(key)
             | Self::Undeclared(key)
             | Self::Watched(Stale::Written { key, .. })
             | Self::Failed(
@@ -798,7 +797,6 @@ impl Abort {
                 out.push(FAILED);
                 failure.encode(out)?;
             }
-            Self::Expiring(key) => put_told(out, EXPIRING, key)?,
             Self::Withheld => out.push(WITHHELD),
             Self::Unscripted => out.push(UNSCRIPTED),
             Self::Uninterpreted => out.push(UNINTERPRETED),
@@ -875,7 +873,6 @@ impl Abort {
             UNFOUNDED => Self::Unfounded(TxnId::decode(reader)?),
             GRAPH => Self::Graph(GraphRefusal::decode(reader)?),
             UNHANDED => Self::Unhanded(Unhanded::decode(reader)?),
-            EXPIRING => Self::Expiring(reader.bytes()?.to_vec()),
             WITHHELD => Self::Withheld,
             UNSCRIPTED => Self::Unscripted,
             UNINTERPRETED => Self::Uninterpreted,
@@ -1236,7 +1233,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{Abort, Answer, Barred, Failure, Interpreted, Metered, Outcome, Stale, Unhanded};
-    use crate::across::{Deadline, Primary, Stamp, TxnId};
+    use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
     use crate::lifetime::Lifetime;
     use crate::span::SpaceId;
     use crate::version::Unreadable;
@@ -1319,7 +1316,6 @@ mod tests {
             key.clone()
                 .prop_map(|key| Abort::Failed(Failure::NotANumber(key))),
             any::<u64>().prop_map(|bytes| Abort::Failed(Failure::TooMuch(bytes))),
-            key.clone().prop_map(Abort::Expiring),
             key.prop_map(Abort::Undeclared),
             Just(Abort::Withheld),
             Just(Abort::Unscripted),
@@ -1363,7 +1359,12 @@ mod tests {
     fn outcome() -> impl Strategy<Value = Outcome> {
         prop_oneof![
             any::<u64>().prop_map(|version| Outcome::Committed(Version::new(version))),
-            stamp().prop_map(Outcome::Prepared),
+            (any::<u64>(), any::<u64>(), any::<u64>()).prop_map(|(version, first, end)| {
+                let (first, end) = (Deadline::from_millis(first), Deadline::from_millis(end));
+                let moments = Moments::since(first).until(end);
+                let version = Version::new(version);
+                Outcome::Prepared { version, moments }
+            }),
             stamp().prop_map(Outcome::Decided),
             abort().prop_map(Outcome::Aborted),
             (any::<u64>(), proptest::collection::vec(answer(), 0..4)).prop_map(|(at, answers)| {

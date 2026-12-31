@@ -1,6 +1,6 @@
 //! Removing values whose lifetimes have ended.
 //!
-//! Reads hide a value past its deadline already; reaping frees the room
+//! Reads hide a value once the shard's clock is past its deadline; reaping frees the room
 //! it takes, which whoever it belongs to pays for. One node of each shard
 //! looks at a stretch of the shard's keys now and then, from where it stopped,
 //! and proposes [`Op::Reap`] for those it finds expired: the leader, or, of a
@@ -9,7 +9,8 @@
 //! state read a little earlier removes nothing it should not. The more of a
 //! stretch had expired, the sooner the next one is looked at; and a shard
 //! that nobody wrote to since it was looked at from end to end is left alone
-//! until something there expires.
+//! until something there expires. The clock of a BFT shard is that of its last
+//! command, so there the round also tells the time to one that nobody writes to.
 //!
 //! The same round sweeps what is left of the spans of keys a shard gave to
 //! another, or that never came: values nothing reads any more. It goes on
@@ -185,18 +186,23 @@ async fn led(replica: &Replica, pass: &mut ReapPass) -> usize {
 async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
     for _ in 0..SIGNED {
         let writing = replica.read(|state| state.graph().is_writing()).await;
-        let sweep = Command::Hand(Hand::Sweep).encode();
-        let Some(sweep) = sweep.ok().filter(|_| writing.is_ok_and(|on| on)) else {
+        if !writing.is_ok_and(|on| on) {
             break;
-        };
-        // One that did not apply is made again on the next round.
-        drop(replica.issue(sweep.payload().to_vec()).await);
+        }
+        sweep(&replica).await;
     }
     for _ in 0..LOOKS {
         let now = Deadline::of(SystemTime::now());
-        let version = replica.read(|state| state.kv().version()).await;
-        if version.is_ok_and(|version| pass.rests(version, now)) {
-            break;
+        if let Ok(version) = replica.read(|state| state.kv().version()).await {
+            if pass.rests(version, now) {
+                break;
+            }
+            if pass.is_due(version, now) {
+                // Reads go by the shard's own clock, which stands while nobody
+                // writes: any command moves it on, and hides all that expired
+                // before the first of it is found.
+                sweep(&replica).await;
+            }
         }
         let looked = replica.read_apart(Whose::of("what expired"), move |state| {
             pass.look((state.shard(), state.kv()), now)
@@ -216,6 +222,15 @@ async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
         }
     }
     pass
+}
+
+/// Has the shard that `replica` keeps clear a little of what is left there, if
+/// anything is, and learn what time it is.
+async fn sweep(replica: &BftReplica) {
+    if let Ok(sweep) = Command::Hand(Hand::Sweep).encode() {
+        // One that did not apply is made again on the next round.
+        drop(replica.issue(sweep.payload().to_vec()).await);
+    }
 }
 
 /// How many values the reap that came to `outcome` removed.

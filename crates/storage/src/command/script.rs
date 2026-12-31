@@ -32,7 +32,6 @@ pub(crate) mod seek;
 mod session;
 
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
@@ -51,7 +50,7 @@ pub use self::session::Session;
 use crate::across::Deadline;
 use crate::command::txn::{ReadSet, WriteBatch};
 use crate::error::{Error, Result};
-use crate::lifetime::Lifetime;
+use crate::lifetime::{Ends, Lifetime};
 use crate::outcome::{Answer, Failure};
 use crate::span::{Prefix, Spans};
 use crate::version::Version;
@@ -82,10 +81,6 @@ const WHEN_PRESENT: u8 = 3;
 
 const LIVES_AS_BEFORE: u8 = 0;
 const LIVES_ENDING: u8 = 1;
-
-const ENDS_NEVER: u8 = 0;
-const ENDS_AT: u8 = 1;
-const ENDS_AFTER: u8 = 2;
 
 const RENEW_ALWAYS: u8 = 1;
 const RENEW_LASTING: u8 = 2;
@@ -156,57 +151,6 @@ impl When {
             Self::Always => true,
             Self::Absent => old.is_none(),
             Self::Present => old.is_some(),
-        }
-    }
-}
-
-/// When a value an operation gives a lifetime ends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Ends {
-    /// Never: it lasts.
-    Never,
-    /// At this moment.
-    At(Deadline),
-    /// So long after the moment the script runs at.
-    After(Duration),
-}
-
-impl Ends {
-    /// The lifetime it gives a value written at `now`.
-    #[must_use]
-    pub fn from(self, now: Deadline) -> Lifetime {
-        match self {
-            Self::Never => Lifetime::Lasting,
-            Self::At(deadline) => Lifetime::Until(deadline),
-            Self::After(length) => Lifetime::Until(now.after(length)),
-        }
-    }
-
-    /// Appends `0` for never, `1 | deadline u64` for at, `2 | nanos u64`
-    /// for after.
-    fn encode(self, out: &mut Vec<u8>) {
-        let (tag, nanos) = match self {
-            Self::Never => (ENDS_NEVER, None),
-            Self::At(deadline) => (ENDS_AT, Some(deadline.nanos())),
-            Self::After(length) => {
-                let nanos = u64::try_from(length.as_nanos()).unwrap_or(u64::MAX);
-                (ENDS_AFTER, Some(nanos))
-            }
-        };
-        out.push(tag);
-        if let Some(nanos) = nanos {
-            out.extend_from_slice(&nanos.to_le_bytes());
-        }
-    }
-
-    /// Reads what [`Ends::encode`] wrote.
-    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read::<u8>()? {
-            ENDS_NEVER => Ok(Self::Never),
-            ENDS_AT => Ok(Self::At(Deadline::from_nanos(reader.read()?))),
-            ENDS_AFTER => Ok(Self::After(Duration::from_nanos(reader.read()?))),
-            other => Err(DecodeError::Tag(other)),
         }
     }
 }
@@ -1103,7 +1047,7 @@ fn step(
             let new = if when.admits(old.map(Vec::as_slice)) {
                 let lifetime = match lives {
                     Lives::AsBefore => before,
-                    Lives::Ending(ends) => ends.from(now),
+                    Lives::Ending(ends) => ends.counted_from(now),
                 };
                 Left::set(value.to_vec(), lifetime, now)
             } else {
@@ -1138,7 +1082,7 @@ fn step(
             (Answer::Integer(length), Left::Set(joined, before))
         }
         Plain::Expire { ends, when } => {
-            let lifetime = ends.from(now);
+            let lifetime = ends.counted_from(now);
             match alive {
                 Some((value, had)) if when.admits(*had, lifetime) => {
                     (Answer::Integer(1), Left::set(value.clone(), lifetime, now))
@@ -1332,7 +1276,7 @@ fn expire_members<H: Holding + ?Sized>(
         Ok(head) => head,
         Err(failure) => return Ok(Err(failure)),
     };
-    let lifetime = ends.from(now);
+    let lifetime = ends.counted_from(now);
     let Head::Alive(count, before) = head else {
         return Ok(Ok(Answer::Integer(0)));
     };

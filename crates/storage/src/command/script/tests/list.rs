@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use proptest::prelude::*;
 
 use super::{Living, run_at};
+use crate::across::Deadline;
 use crate::command::script::members::list::{GAP, MIDDLE};
 use crate::command::script::{Edit, Members, Op, Script, Side, When};
 use crate::command::txn::{KvOp, WriteBatch};
@@ -47,12 +48,8 @@ pub(super) fn written(held: &Living, batch: WriteBatch) -> Living {
     let mut held = held.clone();
     for op in batch.into_ops() {
         match op {
-            KvOp::Put {
-                key,
-                value,
-                lifetime,
-            } => {
-                let _old = held.insert(key, (value, lifetime));
+            KvOp::Put { key, value, ends } => {
+                let _old = held.insert(key, (value, ends.counted_from(Deadline::ZERO)));
             }
             KvOp::Delete { key } => {
                 let _old = held.remove(&key);
@@ -203,17 +200,11 @@ fn a_list_left_behind_is_cleared_as_it_comes_back() {
     let held: Living = [
         (
             list().head().to_vec(),
-            (
-                b"1".to_vec(),
-                Lifetime::Until(crate::across::Deadline::from_millis(1)),
-            ),
+            (b"1".to_vec(), Lifetime::Until(Deadline::from_millis(1))),
         ),
         (
             at(MIDDLE),
-            (
-                b"old".to_vec(),
-                Lifetime::Until(crate::across::Deadline::from_millis(1)),
-            ),
+            (b"old".to_vec(), Lifetime::Until(Deadline::from_millis(1))),
         ),
     ]
     .into();

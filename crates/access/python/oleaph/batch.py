@@ -1,10 +1,11 @@
 """Writes to maps, gathered to apply as one."""
 
+from datetime import timedelta
 from enum import IntEnum
 from operator import index
 from typing import Self
 
-from ._frame import sized
+from ._frame import WIDE, sized
 from ._integer import Width
 from ._values import Integer
 from .maps import Map
@@ -18,6 +19,16 @@ class _Act(IntEnum):
     INSERT = 2
     ADD = 3
 
+
+class _Stays(IntEnum):
+    """What says how long a value put stays, by the tag ``Stays`` there reads."""
+
+    LASTING = 0
+    EXPIRING = 1
+    AS_BEFORE = 2
+
+
+_MILLISECOND = timedelta(milliseconds=1)
 
 _SUMS = Width.signed(8).holds
 """What a shard adds with, and to."""
@@ -49,16 +60,38 @@ class Batch:
         self._frame += rest
         return self
 
-    def put[K, V](self, map: Map[K, V], key: K, value: V) -> Self:
-        """Sets ``key`` of ``map`` to ``value``, whatever it holds."""
-        return self._act(_Act.PUT, map.key(key), sized(map.value.encode(value)))
+    def put[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        value: V,
+        *,
+        expires_in: timedelta | None = None,
+    ) -> Self:
+        """Sets ``key`` of ``map`` to ``value``, whatever it holds.
 
-    def insert[K, V](self, map: Map[K, V], key: K, value: V) -> Self:
+        The value lives for ``expires_in`` from the moment it is written, by the
+        clock of the database. Then the key holds nothing, and the database
+        frees the space. Without it, the value lasts.
+        """
+        rest = sized(map.value.encode(value)) + _stays(expires_in)
+        return self._act(_Act.PUT, map.key(key), rest)
+
+    def insert[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        value: V,
+        *,
+        expires_in: timedelta | None = None,
+    ) -> Self:
         """Sets ``key`` of ``map`` to ``value``, if it holds none.
 
-        It fails as ``AlreadyExistsError`` otherwise.
+        It fails as ``AlreadyExistsError`` otherwise. ``expires_in`` is as
+        :meth:`put` has it.
         """
-        return self._act(_Act.INSERT, map.key(key), sized(map.value.encode(value)))
+        rest = sized(map.value.encode(value)) + _stays(expires_in)
+        return self._act(_Act.INSERT, map.key(key), rest)
 
     def add[K](
         self,
@@ -72,7 +105,8 @@ class Batch:
         """Adds ``by`` to the integer ``key`` of ``map`` holds, or to zero.
 
         It fails as ``OutOfRangeError`` when the sum would be less than ``min``
-        or more than ``max``, or what the type of the map's values holds.
+        or more than ``max``, or what the type of the map's values holds. The
+        sum lives as long as the integer would have.
         """
         if not isinstance(map.value, Integer):
             raise TypeError("the map's values are no integers")
@@ -95,6 +129,23 @@ class Batch:
     def __bytes__(self) -> bytes:
         """Its writes as the native side reads them."""
         return bytes(self._frame)
+
+
+def replacement[K, V](map: Map[K, V], key: K, value: V) -> bytes:
+    """The write of a value that lives as long as the one it replaces would have."""
+    parts = sized(map.key(key)), sized(map.value.encode(value))
+    return bytes([_Act.PUT, *b"".join(parts), _Stays.AS_BEFORE])
+
+
+def _stays(expires_in: timedelta | None) -> bytes:
+    """What says that a value lives for ``expires_in``, or lasts."""
+    if expires_in is None:
+        return bytes([_Stays.LASTING])
+    if expires_in < timedelta():
+        raise ValueError(f"expires_in is {expires_in}, which is less than nothing")
+    # In whole milliseconds, no shorter than it is.
+    millis = -(-expires_in // _MILLISECOND)
+    return bytes([_Stays.EXPIRING]) + WIDE.pack(millis)
 
 
 def _nearest(value: int) -> int:

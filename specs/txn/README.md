@@ -61,8 +61,9 @@ each recorded step on one `KvState` for each shard. After every step it compares
 values and what each coordinator heard. The checks that need proofs (`grounds::check`) and the
 client's own code are not part of the replay.
 
-`check.sh` adds two kinds of run that random ones seldom reach: a lying coordinator that makes one
-shard commit and the other abort, and a value that expires between the read and the prepare.
+`check.sh` adds runs that random ones seldom reach: a lying coordinator that makes one shard commit
+and the other abort, and a transaction that reads a value about to expire, and commits before it does
+or aborts as it is too late.
 
 The runs in `traces/` were chosen so that `cargo test` alone notices the likely mistakes in
 `KvState`, such as a late `Prepare` that locks again, or a script that ignores a lock.
