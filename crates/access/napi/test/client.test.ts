@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 
 import {
   Batch,
@@ -117,7 +118,7 @@ for (const kind of ["plain", "ledger"] as const) {
     const raise = () =>
       db().update(scores, key, async (held = 0n) => {
         // Another service may be asked meanwhile.
-        await new Promise((resolve) => setTimeout(resolve, 1));
+        await setTimeout(1);
         return held + 1n;
       });
     const raised = await Promise.all(Array.from({ length: 5 }, raise));
@@ -130,6 +131,30 @@ for (const kind of ["plain", "ledger"] as const) {
     assert.equal(await db().get(scores, key), undefined);
     assert.equal(await db().update(scores, key, (held) => held), undefined);
     assert.equal(await db().update(scores, key, () => DELETE), undefined);
+  });
+
+  test(`${kind}: a value that expires is gone, and an update keeps its end`, async () => {
+    const codes = defineMap("codes", t.text, t.i64);
+    const brief = { expiresIn: 1_999.5 };
+    await db().put(codes, "put", 1n, brief);
+    await db().insert(codes, "insert", 1n, brief);
+    await db().write(new Batch().put(codes, "batch", 1n, brief).add(codes, "batch", 1n));
+    await db().put(codes, "lasts", 1n, brief);
+    await db().put(codes, "lasts", 2n);
+    await db().put(codes, "renewed", 1n, brief);
+    await db().update(codes, "renewed", (held) => held, { expiresIn: 60_000 });
+    await db().put(codes, "updated", 1n, brief);
+    assert.equal(await db().update(codes, "updated", (held = 0n) => held + 1n), 2n);
+    await db().update(codes, "made", () => 1n);
+    const keys = ["put", "insert", "batch", "updated", "lasts", "renewed", "made"];
+    assert.deepEqual(await db().getMany(codes, keys), [1n, 1n, 2n, 2n, 2n, 1n, 1n]);
+    await node.until(async () => (await db().get(codes, "updated")) === undefined);
+    const left = [undefined, undefined, undefined, undefined, 2n, 1n, 1n];
+    assert.deepEqual(await db().getMany(codes, keys), left);
+    await db().insert(codes, "insert", 2n);
+    for (const expiresIn of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await assert.rejects(db().put(codes, "put", 1n, { expiresIn }), RangeError);
+    }
   });
 
   test(`${kind}: a map holds what JSON can say`, async () => {

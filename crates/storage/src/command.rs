@@ -569,18 +569,20 @@ const fn written(batch: &WriteBatch) -> Result<&WriteBatch> {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use proptest::prelude::*;
 
     use std::collections::BTreeSet;
     use std::ops::Bound;
 
     use super::{Command, Encoded};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
     use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
     use crate::error::Error;
-    use crate::lifetime::Lifetime;
+    use crate::lifetime::Ends;
     use crate::span::SpaceId;
     use crate::version::Version;
     use oleaph_codec::DecodeError;
@@ -633,7 +635,8 @@ mod tests {
     fn decision() -> impl Strategy<Value = Decision> {
         let moment = || any::<u64>().prop_map(Deadline::from_millis);
         prop_oneof![
-            moment().prop_map(Decision::Commit),
+            (moment(), moment())
+                .prop_map(|(first, end)| { Decision::Commit(Moments::since(first).until(end)) }),
             moment().prop_map(Decision::Committed),
             Just(Decision::Abort),
         ]
@@ -664,27 +667,27 @@ mod tests {
     fn batch(ops: Vec<KvOp>) -> WriteBatch {
         ops.into_iter()
             .fold(WriteBatch::new(), |batch, op| match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => batch.put_for(key, value, lifetime),
+                KvOp::Put { key, value, ends } => batch.put_for(key, value, ends),
                 KvOp::Delete { key } => batch.delete(key),
             })
     }
 
     fn op() -> impl Strategy<Value = KvOp> {
         prop_oneof![
-            (bytes(), bytes(), proptest::option::of(any::<u64>())).prop_map(
-                |(key, value, deadline)| KvOp::Put {
-                    key,
-                    value,
-                    lifetime: deadline.map_or(Lifetime::Lasting, |at| Lifetime::Until(
-                        Deadline::from_millis(at)
-                    )),
-                }
-            ),
+            (bytes(), bytes(), ends()).prop_map(|(key, value, ends)| KvOp::Put {
+                key,
+                value,
+                ends
+            }),
             bytes().prop_map(|key| KvOp::Delete { key }),
+        ]
+    }
+
+    fn ends() -> impl Strategy<Value = Ends> {
+        prop_oneof![
+            Just(Ends::Never),
+            any::<u64>().prop_map(|at| Ends::At(Deadline::from_nanos(at))),
+            any::<u64>().prop_map(|nanos| Ends::After(Duration::from_nanos(nanos))),
         ]
     }
 

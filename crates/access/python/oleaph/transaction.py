@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import timedelta
 from inspect import isawaitable
 from typing import Unpack, cast
 
@@ -93,11 +94,21 @@ class Transaction:
         came = self._native().range(self._taken(), asked)
         return [*entries(map, Reader(await self._noting(came)))]
 
-    def put[K, V](self, map: Map[K, V], key: K, value: V) -> None:
-        """Sets ``key`` of ``map`` to ``value`` when the transaction commits."""
+    def put[K, V](
+        self,
+        map: Map[K, V],
+        key: K,
+        value: V,
+        *,
+        expires_in: timedelta | None = None,
+    ) -> None:
+        """Sets ``key`` of ``map`` to ``value`` when the transaction commits.
+
+        ``expires_in`` counts from then.
+        """
         self._check()
         self._send(self._gets)
-        self._writes.put(map, key, value)
+        self._writes.put(map, key, value, expires_in=expires_in)
 
     def delete[K, V](self, map: Map[K, V], key: K) -> None:
         """Deletes ``key`` of ``map`` when the transaction commits."""
