@@ -10,19 +10,19 @@ use std::fmt;
 use std::sync::{OnceLock, Weak};
 use std::time::Instant;
 
-use oleaph_logs::{Entry, Lines, Logs, Moment, Outcome, Owner, RequestId, Trigger, Work};
+use oleaph_logs::{Entry, Lines, Logs, Moment, Outcome, Owner, Place, RequestId, Trigger, Work};
 
 use crate::across::Deadline;
 use crate::command::app::AppName;
 use crate::command::body::Digest;
 use crate::outcome::Interpreted;
-use crate::span::SpaceId;
+use crate::span::{Prefix, SpaceId};
 
 /// Who keeps what the apps of a node log.
 pub trait Scribe: Send + Sync + fmt::Debug {
-    /// Keeps `entry`, of a call of `app` of `space`. It is called where the
-    /// shard waits: it does not wait itself.
-    fn log(&self, space: SpaceId, app: &AppName, entry: Entry);
+    /// Keeps `entry`, of a call of `app` that runs in `place`. It is called
+    /// where the shard waits: it does not wait itself.
+    fn log(&self, place: Place, app: &AppName, entry: Entry);
 }
 
 /// The scribe of this process, once it has one.
@@ -30,8 +30,8 @@ static SCRIBE: OnceLock<Weak<dyn Scribe>> = OnceLock::new();
 
 /// The logs of a node keep what its apps log, on its disk.
 impl Scribe for Logs {
-    fn log(&self, space: SpaceId, app: &AppName, entry: Entry) {
-        if let Some(owner) = Owner::new(space.get().into(), app.as_str()) {
+    fn log(&self, place: Place, app: &AppName, entry: Entry) {
+        if let Some(owner) = Owner::new(place, app.as_str()) {
             self.of(owner).keep(entry);
         }
     }
@@ -48,11 +48,25 @@ pub fn log_with(scribe: Weak<dyn Scribe>) -> Result<(), Weak<dyn Scribe>> {
     SCRIBE.set(scribe)
 }
 
-/// Hands `entry`, of a call of `app` of `space` on the shard with the id
-/// `shard`, to the scribe of this process, if it has one.
-pub fn log(space: SpaceId, shard: u64, app: &AppName, entry: Entry) {
+/// Hands `entry`, of a call of `app`, one of `area` if that is a part of the
+/// shard, on the shard of `space` with the id `shard`, to the scribe of this
+/// process, if it has one.
+pub fn log((space, shard): (SpaceId, u64), (area, app): (Option<&Prefix>, &AppName), entry: Entry) {
     if let Some(scribe) = SCRIBE.get().and_then(Weak::upgrade) {
-        scribe.log(space, app, entry.on(shard));
+        let place = area.map_or_else(
+            || Place::Space(space.get().into()),
+            |area| place_of(shard, area),
+        );
+        scribe.log(place, app, entry.on(shard));
+    }
+}
+
+/// Where the apps of `area` run, a part of the shard with the id `shard`.
+#[must_use]
+pub fn place_of(shard: u64, area: &Prefix) -> Place {
+    Place::Area {
+        shard,
+        prefix: area.key(b"").into(),
     }
 }
 
@@ -133,10 +147,10 @@ mod tests {
     use std::sync::{Arc, Weak};
 
     use oleaph_logs::{
-        Entry, Level, Limits, Lines, Logs, Moment, Outcome, Owner, Query, Trigger, Work,
+        Entry, Level, Limits, Lines, Logs, Moment, Outcome, Owner, Place, Query, Trigger, Work,
     };
 
-    use super::{Deadline, Digest, Logged, Logging, Scribe, SpaceId, log_with};
+    use super::{Deadline, Digest, Logged, Logging, Scribe, log_with};
 
     fn sold() -> Entry {
         let mut lines = Lines::NONE;
@@ -149,9 +163,9 @@ mod tests {
     fn the_logs_of_a_node_keep_what_an_app_of_a_space_logs() {
         let dir = tempfile::tempdir().unwrap();
         let logs = Logs::open(dir.path(), Limits::default()).unwrap();
-        logs.log(SpaceId::new(2), &"shop".parse().unwrap(), sold());
+        logs.log(Place::Space(2), &"shop".parse().unwrap(), sold());
         let kept = |space| {
-            let owner = Owner::new(space, "shop").unwrap();
+            let owner = Owner::new(Place::Space(space), "shop").unwrap();
             let found = logs.find(&owner, &Query::last(9)).unwrap();
             let texts = found
                 .entries()

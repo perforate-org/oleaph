@@ -1,12 +1,12 @@
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use oleaph_storage::{Destinations, Method, OutcallId, Request, Response, Unanswered, Version};
+use oleaph_storage::{Destinations, Method, Request, Response, Unanswered};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
-use super::{Secure, Sender, Verb, is_public, verb};
+use super::{Allowed, Secure, Sender, Verb, is_public, verb};
 
 /// A server on this machine that answers one request with `answer`, and
 /// hands back what it was sent; or, given no answer, never answers.
@@ -31,12 +31,8 @@ async fn server(answer: Option<&'static str>) -> (SocketAddr, JoinHandle<String>
     (addr, serving)
 }
 
-fn allowing(places: &str) -> Destinations {
-    places.parse().unwrap()
-}
-
-fn id() -> OutcallId {
-    OutcallId::new(Version::new(5), 1)
+fn allowing(places: &str) -> Allowed {
+    Allowed::by_host(places.parse().unwrap())
 }
 
 fn sender() -> Sender {
@@ -50,7 +46,7 @@ async fn an_outcall_brings_back_the_answer_and_names_itself() {
     let (addr, serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nhi")).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/price?item=7"), 1024);
     let fetched = sender()
-        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .send("7-5.1", &outcall, &allowing(&addr.ip().to_string()))
         .await;
     let headers = vec![("content-length".into(), b"2".to_vec())];
     assert_eq!(fetched, Ok(Response::new(200, headers, b"hi".to_vec())));
@@ -59,7 +55,7 @@ async fn an_outcall_brings_back_the_answer_and_names_itself() {
         asked.starts_with("get /price?item=7 http/1.1\r\n"),
         "{asked}"
     );
-    assert!(asked.contains("idempotency-key: 5.1\r\n"), "{asked}");
+    assert!(asked.contains("idempotency-key: 7-5.1\r\n"), "{asked}");
 }
 
 #[tokio::test]
@@ -67,7 +63,7 @@ async fn an_answer_longer_than_asked_for_is_too_large() {
     let (addr, _serving) = server(Some("HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello")).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
     let fetched = sender()
-        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .send("7-5.1", &outcall, &allowing(&addr.ip().to_string()))
         .await;
     assert_eq!(fetched, Err(Unanswered::TooLarge));
 }
@@ -77,7 +73,7 @@ async fn a_server_that_does_not_answer_times_out() {
     let (addr, _serving) = server(None).await;
     let outcall = Request::new(Method::Get, &format!("http://{addr}/"), 4);
     let fetched = sender()
-        .send(id(), &outcall, &allowing(&addr.ip().to_string()))
+        .send("7-5.1", &outcall, &allowing(&addr.ip().to_string()))
         .await;
     assert_eq!(fetched, Err(Unanswered::TimedOut));
 }
@@ -93,21 +89,25 @@ async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
     let sender = sender();
     assert_eq!(
         sender
-            .send(id(), &to("127.0.0.1"), &Destinations::NONE)
+            .send(
+                "7-5.1",
+                &to("127.0.0.1"),
+                &Allowed::by_host(Destinations::NONE)
+            )
             .await,
         Err(Unanswered::Forbidden),
         "no place named"
     );
     assert_eq!(
         sender
-            .send(id(), &to("127.0.0.1"), &allowing("127.0.0.1:1"))
+            .send("7-5.1", &to("127.0.0.1"), &allowing("127.0.0.1:1"))
             .await,
         Err(Unanswered::Forbidden),
         "another port"
     );
     assert_eq!(
         sender
-            .send(id(), &to("localhost"), &allowing("localhost"))
+            .send("7-5.1", &to("localhost"), &allowing("localhost"))
             .await,
         Err(Unanswered::Forbidden),
         "a name that leads to this machine"
@@ -115,11 +115,38 @@ async fn only_places_named_are_called_and_a_name_may_not_lead_inside() {
     let unsupported = Request::new(Method::Get, &format!("ftp://127.0.0.1:{port}/"), 4);
     assert_eq!(
         sender
-            .send(id(), &unsupported, &allowing("127.0.0.1"))
+            .send("7-5.1", &unsupported, &allowing("127.0.0.1"))
             .await,
         Err(Unanswered::Failed),
         "neither http nor https"
     );
+}
+
+//= docs/shared-shards.md#run-apps
+//# An address inside a private network is refused even if you list it
+//= docs/shared-shards.md#run-apps
+//# so is a port below 1024 other than 80 and 443
+#[tokio::test]
+async fn a_guest_s_places_are_those_of_the_web_alone() {
+    let (addr, _serving) = server(Some("HTTP/1.1 204 No Content\r\n\r\n")).await;
+    let guest = |places: &str| Allowed::by_guest(places.parse().unwrap());
+    let sender = sender();
+    let inside = Request::new(Method::Get, &format!("http://{addr}/"), 4);
+    let sent = sender.send("a", &inside, &guest("127.0.0.1")).await;
+    assert_eq!(sent, Err(Unanswered::Forbidden), "the node's own address");
+    let hosted = sender.send("a", &inside, &allowing("127.0.0.1")).await;
+    assert!(hosted.is_ok(), "which its host may name: {hosted:?}");
+
+    let vet = async |port| guest("8.8.8.8").vetted("8.8.8.8", port).await;
+    for port in [80, 443, 1024, 8443] {
+        let there = SocketAddr::from(([8, 8, 8, 8], port));
+        assert_eq!(vet(port).await, Ok(there), "{port}");
+    }
+    for port in [22, 25, 81, 442, 444, 1023] {
+        assert_eq!(vet(port).await, Err(Unanswered::Forbidden), "{port}");
+    }
+    let named = allowing("8.8.8.8:25").vetted("8.8.8.8", 25).await;
+    assert!(named.is_ok(), "of a host's");
 }
 
 #[test]
@@ -132,6 +159,11 @@ fn only_addresses_the_world_reaches_are_public() {
         "8.100.0.1",
         "2606:4700:4700::1111",
         "::ffff:8.8.8.8",
+        "64:ff9b::808:808",
+        "192.0.1.1",
+        "198.17.0.1",
+        "198.20.0.1",
+        "197.18.0.1",
     ];
     for address in public {
         assert!(is_public(address.parse::<IpAddr>().unwrap()), "{address}");
@@ -154,6 +186,10 @@ fn only_addresses_the_world_reaches_are_public() {
         "fe80::1",
         "ff02::1",
         "::ffff:127.0.0.1",
+        "64:ff9b::a00:1",
+        "192.0.0.192",
+        "198.18.0.1",
+        "198.19.255.1",
     ];
     for address in inside {
         assert!(!is_public(address.parse::<IpAddr>().unwrap()), "{address}");

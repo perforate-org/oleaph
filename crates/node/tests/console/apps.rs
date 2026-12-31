@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
 use oleaph_crypto::Principal;
-use oleaph_logs::{Limits, Logs, Owner, Query, Trigger};
+use oleaph_logs::{Limits, Logs, Owner, Place, Query, Trigger};
 use oleaph_storage::{Digest, Edition, Level, SpaceId};
 
 #[path = "apps/committee.rs"]
@@ -39,7 +39,7 @@ mod searching;
 
 pub(super) use self::committee::{committee_of_one, committee_with, on_ledger};
 pub(super) use self::deploying::{answers, built};
-pub(super) use self::migrations::unchanged;
+pub(super) use self::migrations::{unchanged, waits_of};
 
 /// The test guest of `oleaph-wasm`: `echo` replies its arguments, and
 /// `set-get` sets the key its prefix names and reads it back.
@@ -888,7 +888,7 @@ fn an_operator_reads_why_an_app_failed_and_how_long_its_pages_took() {
     // What it printed is on the disk of the node, with what was asked.
     let logs = dir.path().join("logs").join("apps");
     let logs = Logs::open(logs, Limits::default()).unwrap();
-    let site = Owner::new(SpaceId::DEFAULT.get().into(), "site").unwrap();
+    let site = Owner::new(Place::Space(SpaceId::DEFAULT.get().into()), "site").unwrap();
     let found = logs.find(&site, &Query::last(10)).unwrap();
     // A request that came before the node knew that the app answers HTTP
     // called a procedure without a name, which failed too.
@@ -1233,7 +1233,7 @@ fn a_node_answers_the_queries_of_a_space_it_is_told_to() {
 
 /// Opens a `WebSocket` to `target` at `addr`: the connection, once the
 /// node said that it opened.
-fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
+pub(super) fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
     websocket_with(addr, target, "")
 }
 

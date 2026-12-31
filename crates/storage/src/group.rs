@@ -121,12 +121,17 @@ pub(crate) const MADE_OF: &[u8] = b"app.parts";
 pub(crate) const TAKEN: &[u8] = b"app.took/";
 
 /// What the keys of the timers that those apps set begin with
-/// ([`Timers`](crate::command::kept::Timers)).
+/// ([`Timer`](crate::Timer)).
 pub(crate) const TIMERS: &[u8] = b"app.timers/";
+
+/// What the keys of the requests that those apps await answers to begin with
+/// ([`Inquiry`](crate::Inquiry)).
+pub(crate) const ASKED: &[u8] = b"app.asked/";
 
 /// Whether the shard alone writes `key`, one of an area, of its apps as a whole.
 pub(crate) fn is_of_all_apps(key: &[u8]) -> bool {
-    [INSTALLED, MADE_OF].contains(&key) || key.starts_with(TAKEN) || key.starts_with(TIMERS)
+    let starts = |with: &[u8]| key.starts_with(with);
+    [INSTALLED, MADE_OF].contains(&key) || [TAKEN, TIMERS, ASKED].into_iter().any(starts)
 }
 
 /// What ends the key that says that an app's setup ran, in place of the `/`

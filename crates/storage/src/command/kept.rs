@@ -23,6 +23,7 @@ pub(crate) mod shadow;
 pub(crate) mod usage;
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::collections::btree_map::BTreeMap;
 use std::io::{self, Write};
 use std::ops::Bound;
@@ -33,8 +34,8 @@ use oleaph_cohort::Share;
 use oleaph_data::Format;
 use oleaph_graph::{EdgeIntents, Touched};
 
+use self::area::asks::Asks;
 use self::area::receipts::Receipts;
-use self::area::timers::Timers;
 use self::modules::{Held, Library, Modules};
 use self::outbox::Outbox;
 use self::received::Received;
@@ -274,7 +275,7 @@ impl Procedures {
     /// `asked`, the body it carried, which the shard keeps beside its keys
     /// from now on, and that it ran, if it is to run once. Returns the
     /// messages it publishes, which the shard does not keep, and the timers it
-    /// sets, if keys of its area are to say so ([`Procedures::timers`]).
+    /// sets, if keys of its area are to say so ([`Procedures::asks`]).
     ///
     /// # Errors
     ///
@@ -284,7 +285,8 @@ impl Procedures {
     /// space lets it,
     /// [`Abort::Guarded`] when another call writes an app's area,
     /// [`Abort::Unanswerable`] when a call of no app asks for outcalls or
-    /// publishes, or one of an area for more than timers, and
+    /// publishes, or one of an area for more than timers and
+    /// messages to apps, and
     /// [`Abort::Overposted`] when it asks more of daemons than there is room
     /// for. Nothing changes then.
     pub(crate) fn ran(
@@ -313,7 +315,7 @@ impl Procedures {
         }
         let is_kept = match (by_app, &self.area) {
             (None, _) => asked.is_empty(),
-            (Some(_), Some(_)) => asked.is_for_timers(),
+            (Some(_), Some(_)) => asked.outcalls().iter().all(|one| one.mail().is_none()),
             (Some(_), None) => true,
         };
         if !is_kept {
@@ -343,10 +345,10 @@ impl Procedures {
         Ok((published, timers))
     }
 
-    /// The timers that calls of the apps set, if they are an area's: its keys
-    /// say so.
-    pub(crate) fn timers(&self) -> Option<Timers<'_>> {
-        self.area.as_ref().map(Timers::of)
+    /// Where what calls of the apps ask for is kept, if they are an area's: its
+    /// keys say so.
+    pub(crate) fn asks(&self) -> Option<Asks<'_>> {
+        self.area.as_ref().map(Asks::of)
     }
 
     /// Which messages calls of the apps took, if they are an area's: its keys
@@ -547,10 +549,7 @@ impl Procedures {
         let rewriting = self.rewritings.of(&app).cloned();
         self.install(install);
         let setup = self.setups.call(&app);
-        let setup = match &self.area {
-            Some(area) => setup.within(area.clone()),
-            None => setup,
-        };
+        let setup = self.own(setup);
         (Begun::new(app, before, rewriting), setup)
     }
 
@@ -639,6 +638,13 @@ impl Procedures {
     /// The same of every app that has some, in name order.
     pub(crate) fn rewritings(&self) -> impl Iterator<Item = (&AppName, &Rewriting)> {
         self.rewritings.iter()
+    }
+
+    /// The apps with values left that did not stop at one.
+    pub(crate) fn going_on(&self) -> BTreeSet<AppName> {
+        let left = self.rewritings();
+        let left = left.filter(|(_, rewriting)| rewriting.stopped().is_none());
+        left.map(|(app, _)| app.clone()).collect()
     }
 
     /// The values of `app` in `span` are in the format it writes, after calls
@@ -1189,11 +1195,30 @@ impl Procedures {
         }
     }
 
+    /// The key these apps know that the shard holds under `key`, if that is
+    /// one.
+    pub(crate) fn known<'key>(&self, key: &'key [u8]) -> Option<&'key [u8]> {
+        self.area.as_ref().map_or(Some(key), |area| area.strip(key))
+    }
+
+    /// The keys the shard holds those of `span` under, keys these apps know.
+    pub(crate) fn placed(&self, span: &Span) -> Option<Span> {
+        let area = self.area.as_ref();
+        area.map_or_else(|| Some(span.clone()), |area| area.span(span))
+    }
+
+    /// `call`, which the shard makes of one of these apps.
+    pub(crate) fn own(&self, call: Call) -> Call {
+        match &self.area {
+            Some(area) => call.within(area.clone()),
+            None => call,
+        }
+    }
+
     /// Whether only the app that `key` is of writes it, or the shard: it lies
     /// in the area of one installed, or says what is, or that one is set up.
     pub(super) fn keeps(&self, key: &[u8]) -> bool {
-        let known = self.area.as_ref().map_or(Some(key), |area| area.strip(key));
-        known.is_some_and(|own| {
+        self.known(key).is_some_and(|own| {
             let is_shards = self.area.is_some() && group::is_of_all_apps(own);
             let owner = || AppName::owning(own);
             is_shards

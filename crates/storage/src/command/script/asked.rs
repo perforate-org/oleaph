@@ -69,6 +69,16 @@ impl Published {
         put_bytes(out, said).map_err(Error::too_large)
     }
 
+    /// How many bytes its channel's name and what it says are.
+    #[must_use]
+    pub const fn size(&self) -> usize {
+        let said = match &self.said {
+            Said::Text(text) => text.len(),
+            Said::Bytes(bytes) => bytes.len(),
+        };
+        self.channel.len().saturating_add(said)
+    }
+
     /// Reads what [`Published::encode`] wrote off the front of `reader`.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let channel = text(reader)?;
@@ -118,11 +128,6 @@ impl Asked {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.outcalls.is_empty() && self.published.is_empty()
-    }
-
-    /// Whether it asks for nothing but timers, if for anything.
-    pub(crate) fn is_for_timers(&self) -> bool {
-        self.published.is_empty() && self.outcalls.iter().all(|asked| asked.due().is_some())
     }
 
     /// The outcalls it asks for.

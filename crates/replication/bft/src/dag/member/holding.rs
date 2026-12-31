@@ -16,8 +16,7 @@ use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Ceiling, FieldedShard, Reading, Shard, ShardId};
 use oleaph_storage::{
-    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, OutcallId, Packed, Prefix,
-    Request, Span,
+    AppName, Call, Deadline, Digest, Fielded, Lacked, MessageId, Packed, Prefix, Request, Span,
 };
 use oleaph_watches::Watches;
 use parking_lot::{MappedRwLockReadGuard, RwLock, RwLockReadGuard};
@@ -32,8 +31,8 @@ use crate::dag::sync::Taken;
 use crate::order::{Asked, IngressId};
 use crate::rejection::{Fault, Undone};
 use crate::replica::{
-    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Report,
-    Sitting, Stood, Terms, Turn, Unbrought, Unlisted, moment,
+    Claim, Delivery, Disallowed, Handler, Ledger, Letter, Listed, Lookup, Parted, Proof, Question,
+    Report, Sitting, Stood, Terms, Turn, Unbrought, Unlisted, moment,
 };
 use crate::view::Time;
 
@@ -322,7 +321,7 @@ impl Holding {
     }
 
     /// The requests to the web the member is to send for the shard's apps.
-    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(OutcallId, Request, Turn)> {
+    pub(super) fn requests(&self, silent: &BTreeSet<NodeId>) -> Vec<(Question, Request, Turn)> {
         self.at_seat(silent, Ledger::requests)
     }
 

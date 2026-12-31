@@ -52,6 +52,17 @@ impl Channels {
         }
     }
 
+    /// The same, on the channel of that name of the same app of `space`,
+    /// whatever space `channel` names: other nodes know a space that shares a
+    /// shard by another id than this one does.
+    pub fn hear_of(&self, space: SpaceId, channel: &[u8], message: &[u8]) {
+        if let (Some(channel), Some(message)) =
+            (Channel::decode(channel), Event::of_published(message))
+        {
+            self.hand(&channel.of(space), &Arc::new(message));
+        }
+    }
+
     /// Hands `published`, which `app` of `space` published as a call
     /// of it applied, to each connection that listens on its channel,
     /// here and through the relay.
@@ -81,10 +92,12 @@ impl Channels {
     }
 
     /// Hands `message` to each connection that listens on `channel`, here
-    /// and through the relay.
+    /// and through the relay, unless no one else knows the space by its id.
     pub(super) fn publish(&self, channel: &Channel, message: &Arc<Event>) {
         if let Some(published) = message.published() {
-            self.relay.relay(&channel.encode(), &published);
+            if !channel.space().is_private() {
+                self.relay.relay(&channel.encode(), &published);
+            }
             self.hand(channel, message);
         }
     }
@@ -169,7 +182,7 @@ impl Drop for Ears {
 mod tests {
     use std::sync::Arc;
 
-    use oleaph_doors::listening::MOST_WAITING;
+    use oleaph_doors::listening::{MOST_WAITING, Relay};
     use oleaph_shard::SpaceId;
     use oleaph_storage::{Published, Said};
 
@@ -263,6 +276,44 @@ mod tests {
         for said in [Event::Text(b"hi".to_vec()), Event::Binary(vec![0, 1])] {
             assert_eq!(heard(&mut ears).await, Heard::Message(Arc::new(said)));
         }
+    }
+
+    /// Keeps what it is to relay.
+    #[derive(Debug, Default)]
+    struct Relayed(parking_lot::Mutex<Vec<Vec<u8>>>);
+
+    impl Relay for Relayed {
+        fn relay(&self, channel: &[u8], _message: &[u8]) {
+            self.0.lock().push(channel.to_vec());
+        }
+    }
+
+    /// Another node may know another space by the same id.
+    #[tokio::test]
+    async fn no_other_node_is_told_a_space_s_private_id() {
+        let relayed = Arc::new(Relayed::default());
+        let relay: Arc<dyn Relay> = Arc::<Relayed>::clone(&relayed);
+        let channels = Arc::new(Channels::relaying(relay));
+        let private = in_room(SpaceId::private(0).unwrap(), "a");
+        let mut ears = channels.ears();
+        ears.listen(private.clone());
+        let said = Arc::new(Event::Text(b"hi".to_vec()));
+        channels.publish(&private, &said);
+        channels.publish(&room("a"), &said);
+        assert_eq!(heard(&mut ears).await, Heard::Message(Arc::clone(&said)));
+        assert_eq!(*relayed.0.lock(), [room("a").encode()]);
+    }
+
+    #[tokio::test]
+    async fn a_channel_is_heard_as_another_space_s() {
+        let channels = Arc::new(Channels::default());
+        let mut ears = channels.ears();
+        ears.listen(room("a"));
+        let theirs = in_room(SpaceId::new(9), "a").encode();
+        channels.hear(&theirs, b"\0theirs");
+        channels.hear_of(SpaceId::new(1), &theirs, b"\0ours");
+        let ours = Event::Text(b"ours".to_vec());
+        assert_eq!(heard(&mut ears).await, Heard::Message(Arc::new(ours)));
     }
 
     #[tokio::test]

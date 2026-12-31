@@ -380,26 +380,33 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
-/// How the reads of an app are answered, and what nobody may ask it for.
-type Stance = (Reads, Pauses);
+/// What a call of an app may use, how its reads are answered, and what nobody
+/// may ask it for a while.
+type Stance = (Allowance, (Reads, Pauses));
 
-/// The versions of `app` that `kv` keeps, one of those of `area` or of the
-/// shard's own, what a call of one may use, how its reads are answered, and
-/// what nobody may ask for a while; `None` when none is installed.
+/// The versions of an app that are kept, how it stands, and what the shard has
+/// left of a change of its data.
+type Kept = (Editions, Stance, Left);
+
+/// What `kv` keeps of `app`, one of those of `area` or of the shard's own; `None`
+/// when none is installed.
 fn kept<M: Medium>(
     kv: &KvStateOn<M>,
     area: Option<&Prefix>,
     app: &AppName,
-) -> Result<Option<(Editions, Allowance, Stance)>, M::Error> {
+) -> Result<Option<Kept>, M::Error> {
     let Some(area) = area else {
         let kept = kv.apps().find(|(name, _)| *name == app);
-        let stance = || (kv.reads(app), kv.pauses_of(app));
-        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance(), stance())));
+        let left = Left::of(kv.rewriting(app));
+        let stance = (kv.allowance(), (kv.reads(app), kv.pauses_of(app)));
+        return Ok(kept.map(|(_, kept)| (kept.clone(), stance, left)));
     };
     let installed = kv.installed(area)?;
     let kept = installed.apps().find(|(name, _)| *name == app);
+    let left = Left::of(installed.rewriting(app));
     let stance = (installed.reads(app), installed.pauses_of(app));
-    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance(), stance)))
+    let stance = (installed.allowance(), stance);
+    Ok(kept.map(|(_, kept)| (kept.clone(), stance, left)))
 }
 
 /// The answer of `replica` to how the version `shown` of an app of `area`, or
@@ -408,9 +415,9 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
     let installed = replica
         .read(|state| {
             kept(state.kv(), area, shown.app()).map(|kept| {
-                let (kept, most, stance) = kept?;
+                let (kept, stance, _) = kept?;
                 let digest = kept.shown(shown.edition())?;
-                Some((digest, oleaph_storage::module(digest), (most, stance)))
+                Some((digest, oleaph_storage::module(digest), stance))
             })
         })
         .await;
@@ -428,16 +435,14 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
 }
 
 /// The answer of `replica` to which versions of `app`, one of `area` or of its
-/// shard's own, that keeps, and what it has left of a change of its data: the
-/// data of an area's app keeps its format.
+/// shard's own, that keeps, and what it has left of a change of its data.
 pub(crate) async fn editions(
     replica: &impl Replicated,
     area: Option<&Prefix>,
     app: AppName,
 ) -> Reply {
     let kept = replica.read(|state| {
-        let left = area.map_or_else(|| Left::of(state.kv(), &app), |_| Left::Nothing);
-        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, ..)| (editions, left)))
+        kept(state.kv(), area, &app).map(|kept| kept.map(|(editions, _, left)| (editions, left)))
     });
     told(kept.await.map(|kept| {
         kept.map(|kept| {

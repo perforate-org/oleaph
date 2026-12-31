@@ -371,8 +371,8 @@ impl Checks {
         let due = self.due.pop_first();
         let led = led(replicas);
         if let Some(shard) = due.filter(|shard| led.contains(shard)) {
-            let audit = Audit::of(archive.clone());
-            let going = tokio::task::spawn_blocking(move || audit.check(shard, BODIES));
+            let archive = archive.clone();
+            let going = tokio::task::spawn_blocking(move || checked(archive, shard));
             self.going = Some((shard, going));
         }
         said
@@ -457,6 +457,12 @@ impl Trims {
     }
 }
 
+/// Checks the next base of `shard` in `archive`, which keeps the verdict.
+fn checked(archive: Archive, shard: ShardId) -> Result<Checkup, Broken> {
+    archive.claim()?;
+    Audit::of(archive).check(shard, BODIES)
+}
+
 /// How many bytes the replica of `replicas` and `committees` keeps that
 /// keeps most of what the archive may not hold yet.
 fn unsent(replicas: &[Arc<Replica>], committees: &Committees) -> u64 {
@@ -508,6 +514,9 @@ impl Trimming {
         bodies: Option<Bodies>,
         (kept, now): (SystemTime, SystemTime),
     ) -> Result<(), Broken> {
+        // It sends the bodies that the archive lacks, maybe before any round.
+        let own = archive.clone();
+        blocking(move || own.claim()).await?;
         if matches!(self.0, Those::Every(_)) {
             let trim = Trim::of(archive.clone());
             let _trimmed = blocking(move || trim.before(Deadline::of(kept), now)).await?;
@@ -554,12 +563,14 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime};
 
+    use oleaph_release::RELEASE;
+
     use oleaph_raft::{Archive, Broken, Check, Checkup, Deadline, Sent, Verdict};
     use oleaph_shard::{ShardId, SpaceId};
 
     use super::{
         Archiving, Checks, Duty, Health, KEPT, Lines, MUCH, Pace, Reach, Round, TRIMMED, Tally,
-        Those, Trimming, Trims, led_by,
+        Those, Trimming, Trims, checked, led_by,
     };
 
     #[tokio::test]
@@ -702,6 +713,7 @@ mod tests {
         }
         assert_eq!(TRIMMED, Duration::from_hours(1));
         let archive = Archive::new(root.path().to_owned());
+        archive.vault().put("release", RELEASE, b"").unwrap();
         let all = || Trimming(Those::Every(BTreeSet::new()));
         let mut tally = Tally::default();
         let mut trims = Trims::new(Duration::from_secs(60));
@@ -729,6 +741,31 @@ mod tests {
             let sample = format!("oleaph_archive_trims_total{sample}");
             assert!(page.contains(&sample), "{sample:?} in {page}");
         }
+    }
+
+    #[tokio::test]
+    async fn trims_and_checks_leave_the_archive_of_another_release_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let trim = |archive| {
+            let all = Trimming(Those::Every(BTreeSet::new()));
+            all.trim(
+                archive,
+                None,
+                (SystemTime::UNIX_EPOCH, SystemTime::UNIX_EPOCH),
+            )
+        };
+        // A trim may be the first to write to an archive.
+        let archive = Archive::new(root.path().join("new"));
+        trim(archive.clone()).await.unwrap();
+        assert_eq!(archive.vault().names("release").unwrap(), [RELEASE]);
+
+        let foreign = Archive::new(root.path().join("foreign"));
+        foreign.vault().put("release", "7.7.0", b"").unwrap();
+        let trimmed = trim(foreign.clone()).await;
+        assert!(matches!(trimmed, Err(Broken::Release(_))), "{trimmed:?}");
+        let checked = checked(foreign.clone(), ShardId::FIRST);
+        assert!(matches!(checked, Err(Broken::Release(_))), "{checked:?}");
+        assert_eq!(foreign.vault().names("release").unwrap(), ["7.7.0"]);
     }
 
     #[test]

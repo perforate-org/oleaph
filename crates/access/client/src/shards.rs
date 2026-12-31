@@ -95,6 +95,13 @@ pub trait Shards: Sync {
         }
     }
 
+    /// The shard that others know by its own id, of the one that this client
+    /// routes by `shard`: it is another where the client gave a space of a
+    /// shared shard an id that no one else knows.
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        shard
+    }
+
     /// Makes `call` on the leader of `shard`, following the leaders that
     /// replicas name: the leader's reply, or `None` when no leader
     /// answered in time.
@@ -263,6 +270,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn refresh_of(&self, space: SpaceId) -> impl Future<Output = Option<Vec<Shard>>> + Send {
         S::refresh_of(self, space)
+    }
+
+    fn known_as(&self, shard: ShardId) -> ShardId {
+        S::known_as(self, shard)
     }
 
     fn call(&self, shard: ShardId, call: Call) -> impl Future<Output = Option<Reply>> + Send {
