@@ -15,7 +15,7 @@ use oleaph_storage::{
 
 use super::herald::testing::{Heard, install, logged, say};
 use super::nursery::Start;
-use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
+use super::{Birth, Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
 use crate::config::Drive;
 use crate::layout::{Layout, Origin, Planted, Seed};
 use crate::proposal::Proposal;
@@ -230,7 +230,8 @@ fn a_split_sows_the_right_half_with_the_peers_and_the_members() {
     let (held, right) = seed.decode::<Held>().unwrap();
     assert_eq!(held.applied, Index::new(7), "as of the split");
     assert_eq!(held.peers, machine.peers(), "with the shard's peers");
-    let founding = held.founding.unwrap();
+    let (founding, birth) = held.founding.unwrap();
+    assert_eq!(birth, Birth::Split(SHARD), "it came of a split");
     assert_eq!(
         founding.last(),
         Position::new(Index::new(7), Term::ZERO),

@@ -67,8 +67,8 @@ impl fmt::Display for Term {
     }
 }
 
-/// How many times a replica crashed while it kept its log loose: what it
-/// acknowledged before the latest of those crashes it may have lost.
+/// How many times a replica may have lost what it held, or dropped it: what
+/// it acknowledged, and asked for, in an earlier one counts for nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct Incarnation(u64);
 
@@ -89,6 +89,13 @@ impl Incarnation {
     #[must_use]
     pub const fn next(self) -> Self {
         Self(self.0.saturating_add(1))
+    }
+
+    /// The incarnation a replica in this one goes on in once its disk lost
+    /// something: not the next, which a leader may have named it already.
+    #[must_use]
+    pub const fn unnamed(self) -> Self {
+        self.next().next()
     }
 }
 

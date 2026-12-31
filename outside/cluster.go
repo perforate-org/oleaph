@@ -185,6 +185,40 @@ func (c *Cluster) Tell(line string) {
 	}
 }
 
+// whole waits until the node holds again all that its disk lost of each shard
+// that the others hold.
+func (c *Cluster) whole(n *Node, limit time.Duration) error {
+	for deadline := time.Now().Add(limit); ; time.Sleep(200 * time.Millisecond) {
+		lacks, err := c.lacks(n)
+		if err == nil && len(lacks) == 0 {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.Join(err, fmt.Errorf("n%d does not hold all of its shards again after %v: %v", n.ID, limit, lacks))
+		}
+	}
+}
+
+// lacks are the shards that others hold and the node does not, or not whole.
+func (c *Cluster) lacks(n *Node) (lacks []string, err error) {
+	own, err := n.Standing()
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range c.Nodes {
+		held, err := other.Standing()
+		if err != nil {
+			return nil, err
+		}
+		for shard := range held {
+			if at, ok := own[shard]; !ok || strings.Contains(at, "Lost") {
+				lacks = append(lacks, shard)
+			}
+		}
+	}
+	return lacks, nil
+}
+
 // AwaitWrites waits until each door has taken a write from a client.
 func (c *Cluster) AwaitWrites(doors []Door, limit time.Duration) error {
 	deadline := time.Now().Add(limit)

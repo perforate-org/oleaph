@@ -12,7 +12,7 @@ use oleaph_metrics::{Exposition, Histograms, Label, Values};
 use oleaph_shard::Reading;
 use oleaph_storage::{AnyMedium, PagedError};
 
-use crate::types::{NodeId, Peer};
+use crate::types::{NodeId, Peer, Recall};
 
 /// Who a replica is: its id in the cluster and the secret its keys come
 /// from.
@@ -77,9 +77,16 @@ pub struct Status {
     last_log: Option<u64>,
     applied: Option<u64>,
     snapshot: Option<u64>,
+    recall: Recall,
 }
 
 impl Status {
+    /// Whether its log still holds every entry it acknowledged.
+    #[must_use]
+    pub const fn recall(&self) -> Recall {
+        self.recall
+    }
+
     /// The role.
     #[must_use]
     pub const fn role(&self) -> Role {
@@ -146,6 +153,10 @@ const APPLIED: Values = Values::gauge(
 const FOOTPRINT: Values = Values::gauge(
     "oleaph_shard_footprint_bytes",
     "The bytes the shard's keys, with every version they keep, and its graph take: about its snapshot's size.",
+);
+pub(crate) const DOWN: Values = Values::gauge(
+    "oleaph_replicas_down",
+    "Replicas the node holds that do not run, because its disk failed.",
 );
 const KEYS: Values = Values::gauge(
     "oleaph_shard_keys",

@@ -33,6 +33,14 @@ use crate::shards::reach::Missed;
 use crate::signed::STATUS_PAUSE;
 use crate::signed::easing::{Easing, SHORT};
 
+/// Which chance a read of a committee has: the first, or, once another
+/// committee took over, the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Chance {
+    First,
+    Last,
+}
+
 /// The replies of a committee's members to one call, until enough agree.
 #[derive(Debug)]
 pub(crate) struct Tally {

@@ -575,9 +575,9 @@ jobs:
           "$RUNNER_TEMP/outside" -binary ../target/release/oleaph -dir "$RUNNER_TEMP/fork" -prove -assurance bft
       # A new seed each run, printed first: more runs, more ground.
       - name: Nodes killed, paused and cut off
-        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/cut" -for 90s -faults kill,pause,strand,part,split
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/cut" -for 90s -faults kill,pause,strand,part,split,wipe,rot
       - name: Nodes that lose power
-        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/power" -for 90s -faults power,part,split -durability fast
+        run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/power" -for 90s -faults power,part,split,wipe,rot -durability fast
       - name: A Byzantine committee, one of whose members lies
         run: sudo "$RUNNER_TEMP/outside" -binary target/release/oleaph -dir "$RUNNER_TEMP/lies" -for 90s -assurance bft -faults kill,part,rewind,twin
       - name: A Byzantine committee whose members fail

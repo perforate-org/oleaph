@@ -108,6 +108,12 @@ impl Base {
         if id.get() >= self.count {
             return Ok(None);
         }
+        let page = self.held(id).inspect_err(|error| error.note(&self.path))?;
+        Ok(Some(page))
+    }
+
+    /// Page `id`, which the base holds.
+    fn held(&self, id: PageId) -> Result<Bytes, PagesError> {
         let mut page = [0; PAGE];
         self.file
             .get()?
@@ -124,7 +130,7 @@ impl Base {
                 page: id,
             });
         }
-        Ok(Some(page))
+        Ok(page)
     }
 
     /// Writes to `out` a base of the pages below `count` as `base` and
@@ -269,6 +275,13 @@ impl Overlay {
         let Some(&(id, crc)) = self.index.get(position) else {
             return Ok(None);
         };
+        let read = self.held(position, (id, crc));
+        let page = read.inspect_err(|error| error.note(&self.path))?;
+        Ok(Some((page, crc)))
+    }
+
+    /// Page `id` at `position`, whose checksum is `crc`.
+    fn held(&self, position: usize, (id, crc): (PageId, u32)) -> Result<Bytes, PagesError> {
         let mut page = [0; PAGE];
         let at = self
             .start
@@ -281,7 +294,7 @@ impl Overlay {
                 page: id,
             });
         }
-        Ok(Some((page, crc)))
+        Ok(page)
     }
 
     /// One past the highest page it holds: 0 when it holds none.
