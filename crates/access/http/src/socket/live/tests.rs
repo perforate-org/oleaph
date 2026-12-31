@@ -12,7 +12,7 @@ use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use oleaph_edge::Asker;
 use oleaph_live::News;
-use oleaph_storage::{Deadline, Interpreted};
+use oleaph_storage::{Caller, Deadline, Interpreted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -302,13 +302,37 @@ async fn what_does_not_only_read_is_not_followed() {
     }
 }
 
+//= docs/live.md#on-bft-spaces
+//# A signed request goes to the members with its signature, so they do not
+//# take a node's word for who asks.
 #[tokio::test]
-async fn nothing_of_a_space_that_believes_only_callers_is_followed() {
+async fn a_space_that_believes_only_callers_is_given_what_they_signed() {
     let apps = Arc::new(Echo::default().believing(Witness::Caller));
-    let (mut following, _script) = client(&apps, &[]);
-    for path in ["/games/site/a", "/games/shop/stock"] {
-        let told = say(&mut following, json!({"follow": "a", "path": path})).await;
-        assert_eq!(told[0]["status"], 400, "{told:?}");
+    let (mut following, script) = client(&apps, &[]);
+    let follow = json!({"follow": "a", "path": "/games/site/a"});
+    assert!(say(&mut following, follow).await.is_empty());
+    let call = |ask: &Ask| {
+        let What::Call(_, call, _) = ask.what() else {
+            panic!("{ask:?}");
+        };
+        call.clone()
+    };
+    let anyones = call(&asked(&script.acts()));
+    assert_eq!(
+        (anyones.proof(), anyones.caller()),
+        (None, Caller::Anonymous)
+    );
+
+    let (_, principal) = signer_of(1);
+    let later = Deadline::from_millis(soon().millis() + 60_000);
+    let mut former = None;
+    for until in [soon(), later] {
+        assert!(say(&mut following, signed(until)).await.is_empty());
+        let ask = asked(&script.acts());
+        let signed = call(&ask);
+        assert!(signed.proof().is_some(), "{signed:?}");
+        assert_eq!(signed.caller(), Caller::Principal(principal.clone()));
+        assert_ne!(former.replace(ask.clone()), Some(ask), "signed anew");
     }
 }
 

@@ -332,13 +332,17 @@ impl Ears {
             let is_answered = self
                 .ask(shards, ear, |heard| Heed::new(heard, moment))
                 .await;
-            if post.standing(moment) != Standing::Unheard {
+            let now = shards.now();
+            let standing = post.standing(moment);
+            if voice != Voice::Leader && now.since(since) >= PATIENCE {
+                // What one watches that does not answer is over by itself.
+                if standing == Standing::Unheard || !is_answered {
+                    self.doubts.evades(voice, now);
+                    ear.changed(post.number);
+                }
                 return;
             }
-            let now = shards.now();
-            if voice != Voice::Leader && now.since(since) >= PATIENCE {
-                self.doubts.evades(voice, now);
-                ear.changed(post.number);
+            if standing != Standing::Unheard {
                 return;
             }
             shards.pause(if is_answered { OPEN } else { PAUSE }).await;
@@ -439,3 +443,6 @@ fn kept(watch: Watch, told: Vec<(Voice, Told)>) -> Came {
         },
     )
 }
+
+#[cfg(test)]
+mod tests;

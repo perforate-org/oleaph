@@ -2,6 +2,7 @@
 //! client.
 
 use std::ops::Bound;
+use std::sync::Arc;
 
 use futures_util::FutureExt as _;
 use oleaph_bft::{Disallowed, Ledger};
@@ -14,6 +15,7 @@ use oleaph_storage::{
     KeyValue, Lacked, Outcome, Packed, Prefix, Shown, Version,
 };
 use oleaph_turns::Whose;
+use oleaph_watches::Watches;
 
 use super::{
     EAST, Noon, Roads, SHOP, Town, WEST, client, guest, name, opens, ready, shares, steward,
@@ -23,9 +25,11 @@ use crate::remote::{Call, Reply};
 use crate::signed::apps::{Houses, told_of};
 use crate::{Client, Controller, Direct, Error, Shards as _};
 
+mod live;
+
 /// A member that keeps a ledger, as it answers what is asked of apps.
 #[derive(Debug)]
-struct Member(Ledger);
+struct Member(Ledger, Arc<Watches>);
 
 /// No transactions: a client builds its own.
 #[derive(Debug)]
@@ -55,7 +59,11 @@ impl Transaction for Nothing {
 
 impl FastPath for Member {}
 
-impl Watched for Member {}
+impl Watched for Member {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        Some(Arc::clone(&self.1))
+    }
+}
 
 impl Replicated for Member {
     type Medium = Fielded;
@@ -136,7 +144,7 @@ impl Houses for Member {
 
 /// What a member that keeps `ledger` answers `call`, about apps.
 pub(super) fn told(ledger: &Ledger, call: Call) -> Reply {
-    let told = told_of(&Member(ledger.clone()), call).now_or_never();
+    let told = told_of(&Member(ledger.clone(), Arc::default()), call).now_or_never();
     told.expect("it waits for nothing")
 }
 

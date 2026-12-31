@@ -29,6 +29,8 @@ use crate::shards::reach::{Mismatch, Reach, Unheard};
 use crate::shards::untold::Changed;
 use crate::shards::{Ended, Shards as _, Witnesses};
 
+#[cfg(feature = "bft")]
+mod attending;
 /// Of the writes a client signs and hands to a committee.
 mod kept;
 #[cfg(feature = "bft")]

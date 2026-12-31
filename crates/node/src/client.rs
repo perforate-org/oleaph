@@ -59,7 +59,7 @@ use oleaph_statements::Statements;
 use oleaph_storage::group::Slots;
 use oleaph_storage::{
     Allowance, AppName, Bodies, Body, Candidate, Deadline, Delivery, Digest, Edition, Face, Person,
-    Published, Release, Shown,
+    Published, Reads, Release, Shown,
 };
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpListener;
@@ -565,6 +565,16 @@ impl Apps {
             told: Lately::default(),
             first: Lately::default(),
         }
+    }
+
+    /// Who answers `call` of an app of `space`, if it only reads.
+    ///
+    /// Only the shards of a Byzantine fault tolerant space tell of this:
+    /// others' leaders answer alone.
+    fn reads(&self, space: SpaceId, call: &oleaph_storage::Call) -> Reads {
+        let told = |shown| self.told.get(&(space, shown), Wall::default().now());
+        let reads = call.shown().and_then(told).map(|faced| faced.reads());
+        reads.unwrap_or_default()
     }
 
     /// Records in a folder of a space that it reaches, sealed by `ring`.

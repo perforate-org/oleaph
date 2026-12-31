@@ -264,8 +264,8 @@ module committee {
   } implies held.watched.keys().intersect(Honest) != Set()
 
   //= docs/live.md#on-bft-spaces
-  //# **a member
-  //# that lies cannot keep a change from you**, nor show you a value that nobody wrote
+  //# **a member that lies cannot keep a change from you**, nor show you a
+  //# value that nobody wrote
   val safety: bool = and { heldStands, noneMissed, noneForgotten }
 
   // Witnesses: a simulation finds a state where each is false.

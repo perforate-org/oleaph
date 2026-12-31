@@ -1,7 +1,6 @@
 //! The same on a Byzantine fault tolerant shard, while one member of its
 //! committee lies and others are cut off now and then. Neither a value that no
-//! one wrote nor a change kept quiet shows in an answer, and a member that
-//! calls everything changed costs few more runs.
+//! one wrote nor a change kept quiet shows in an answer.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -57,9 +56,8 @@ async fn disturb(shards: &impl Shards, committee: &Committee, rng: &mut Rng) -> 
     shards.now()
 }
 
-/// How the committee lied, how many times something was told, and how many
-/// times a question ran.
-fn run(seed: u64) -> (Lie, usize, u64) {
+/// How a member lied, and how many times something was told.
+fn run(seed: u64) -> (Lie, usize) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut rng = Rng::new(seed);
         let mut cluster = Cluster::start(seed, 4, Faults::default()).unwrap();
@@ -76,10 +74,9 @@ fn run(seed: u64) -> (Lie, usize, u64) {
         let node = committee.client(seed + 1000);
         assert!(node.learn().await, "seed {seed}: the node learns");
         assert!(client.learn().await, "seed {seed}: the client learns");
-        let ran = Arc::new(AtomicU64::new(0));
         let source = Chosen {
             space: committee.space(),
-            ran: Arc::clone(&ran),
+            ran: Arc::default(),
         };
         let keeper = Arc::new(Keeper::new(node, source).unwrap());
         let last = AtomicU64::new(0);
@@ -94,17 +91,16 @@ fn run(seed: u64) -> (Lie, usize, u64) {
             Either::Left(((told, ()), _)) => told,
             Either::Right(_) => panic!("seed {seed}: nobody listens"),
         };
-        (liar.1, told, ran.load(Ordering::Relaxed))
+        (liar.1, told)
     })
 }
 
 //= docs/live.md#on-bft-spaces
-//# **a member
-//# that lies cannot keep a change from you**, nor show you a value that nobody wrote
+//# **a member that lies cannot keep a change from you**, nor
+//# show you a value that nobody wrote
 #[test]
 fn no_member_that_lies_shows_in_an_answer() {
     let seeds = oleaph_sim::seeds(DEFAULT_SEEDS, &[]).unwrap();
     let runs = each_seed(&seeds, run).unwrap();
-    assert!(runs.iter().all(|(_, told, _)| *told > 5), "{runs:?}");
-    println!("{runs:?}");
+    assert!(runs.iter().all(|(_, told)| *told > 5), "{runs:?}");
 }

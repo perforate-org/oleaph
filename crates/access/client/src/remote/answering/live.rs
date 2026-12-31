@@ -69,10 +69,7 @@ pub(crate) struct Ground {
 
 impl Ground {
     #[cfg(feature = "bft")]
-    pub(crate) const fn new(
-        key: Vec<u8>,
-        holds: fn(Option<&[u8]>) -> Result<(), Reply>,
-    ) -> Self {
+    pub(crate) const fn new(key: Vec<u8>, holds: fn(Option<&[u8]>) -> Result<(), Reply>) -> Self {
         Self { key, holds }
     }
 }
@@ -644,7 +641,7 @@ async fn kept(
         };
         if let Some(ground) = ground {
             let record = view.witnessed(Some(&*recorder)).get(&ground.key);
-            let record = record.map_err(failed)?;
+            let record = record.map_err(|error| Reply::Failed(error.to_string()))?;
             (ground.holds)(record.as_deref())?;
         }
         let Recorded { reads, until, .. } = recorder.recorded();

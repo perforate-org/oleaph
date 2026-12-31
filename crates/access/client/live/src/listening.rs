@@ -162,6 +162,14 @@ impl<'ears, S: Shards> Listening<'ears, S> {
         ))
     }
 
+    /// The value of `key` on `shard`, as [`Call::Get`] asks for it.
+    async fn value(&self, shard: ShardId, key: Vec<u8>) -> Option<Reply> {
+        Some(match self.latest(shard, vec![key]).await? {
+            Reply::Values(_, values) => Reply::Value(values.into_iter().next().flatten()),
+            other => other,
+        })
+    }
+
     /// What `read` finds on `shard`, as [`Call::LatestGraph`] asks for it.
     async fn latest_graph(&self, shard: ShardId, read: GraphRead) -> Option<Reply> {
         let sights = match self.look(shard, vec![Look::Vertex(read)]).await? {
@@ -199,6 +207,9 @@ impl<S: Shards> Shards for Listening<'_, S> {
             self.read(shard, Read::Looks(asked), Reads::Agreed).await
         } else if let Call::Latest(keys) = call {
             self.latest(shard, keys).await
+        } else if let Call::Get { key, .. } = call {
+            // As of the moment too, whatever version it names.
+            self.value(shard, key).await
         } else if let Call::LatestGraph(read) = call {
             self.latest_graph(shard, read).await
         } else if let Call::Propose(Command::Call(call)) = call {

@@ -206,7 +206,10 @@ fn run(seed: u64) -> (usize, u64) {
                 let end = disturb(&cluster, &mut rng).await;
                 last.store(end.nanos(), Ordering::Relaxed);
             };
-            let both = pin!(join(follow(seed, (&cluster, SpaceId::DEFAULT), &keeper, &last), disturbing));
+            let both = pin!(join(
+                follow(seed, (&cluster, SpaceId::DEFAULT), &keeper, &last),
+                disturbing
+            ));
             match select(both, listening).await {
                 Either::Left(((told, ()), _)) => told,
                 Either::Right(_) => panic!("seed {seed}: nobody listens"),
