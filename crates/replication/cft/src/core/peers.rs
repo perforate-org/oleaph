@@ -79,9 +79,10 @@ pub(crate) enum Emptied {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Peers {
     known: BTreeMap<NodeId, Progress>,
-    /// The latest incarnation it heard from of each that is no member any
-    /// more. An answer of an earlier one may still come once it joins again.
-    left: BTreeMap<NodeId, Incarnation>,
+    /// The latest incarnation it had heard from of each member when the
+    /// members changed. An answer of an earlier one may still come once one
+    /// that left joins again.
+    before: BTreeMap<NodeId, Incarnation>,
 }
 
 impl Peers {
@@ -97,8 +98,8 @@ impl Peers {
     ) {
         let everyone = members.everyone();
         for (peer, progress) in &self.known {
-            if let Some(heard) = progress.incarnation.filter(|_| !everyone.contains(peer)) {
-                let last = self.left.entry(*peer).or_default();
+            if let Some(heard) = progress.incarnation {
+                let last = self.before.entry(*peer).or_default();
                 *last = (*last).max(heard);
             }
         }
@@ -140,7 +141,7 @@ impl Peers {
             .iter()
             .filter(|(peer, progress)| members.votes(**peer) && progress.matched > Index::ZERO)
             .filter_map(|(peer, progress)| Some((*peer, progress.incarnation?)))
-            .filter(|(peer, heard)| self.left.get(peer).is_none_or(|last| last <= heard))
+            .filter(|(peer, heard)| self.before.get(peer).is_none_or(|last| last <= heard))
             .collect()
     }
 

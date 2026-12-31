@@ -659,6 +659,44 @@ fn acknowledge(cluster: &mut Cluster, from: u64, incarnation: u64) {
     cluster.handle(node(1), Event::Received { from, message });
 }
 
+#[test]
+fn a_leader_names_no_witness_that_lacks_all_of_its_log() {
+    let mut cluster = committed_at_1000();
+    let message = Message::Ack {
+        term: cluster.replicas[&node(1)].core.term(),
+        answer: Answer::Lacks(Index::ZERO),
+        stamp: None,
+        incarnation: Incarnation::new(2),
+        voice: Voice::Counts,
+    };
+    let from = node(3);
+    cluster.handle(node(1), Event::Received { from, message });
+    assert_eq!(named(&cluster), None, "n2 alone is too few");
+    acknowledge(&mut cluster, 3, 2);
+    assert_eq!(named(&cluster), Some(vec![(node(2), 0), (node(3), 2)]));
+}
+
+#[test]
+fn a_leader_names_no_learner_as_a_witness() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let (voters, learners) = ([1, 2].map(node).into(), [node(3)].into());
+    let (_, step) = core.change(voters, learners).unwrap();
+    cluster.carry(node(1), step);
+    for _ in 0..4 {
+        deliver(&mut cluster);
+        for id in 1..=3 {
+            cluster.sync(node(id));
+        }
+    }
+    acknowledge(&mut cluster, 3, 0);
+    let core = &cluster.replicas[&node(1)].core;
+    assert!(core.matched()[&node(3)] > Index::ZERO, "n3 holds the log");
+    let witnesses = core.witnesses().unwrap();
+    assert_eq!(witnesses.voters().keys().collect::<Vec<_>>(), [&node(2)]);
+    assert_eq!(witnesses.needed(), 1);
+}
+
 /// Has n1 change the voters to `voters`, which it and n2 commit. What n1 and
 /// n3 send each other is lost.
 fn change(cluster: &mut Cluster, voters: &[u64]) {
