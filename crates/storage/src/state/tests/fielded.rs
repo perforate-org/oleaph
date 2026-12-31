@@ -616,6 +616,33 @@ fn an_opened_state_goes_on_from_its_layers() {
     assert_kept(dir.path(), &shelf, &pair.memory);
 }
 
+/// The keys of many files are read back a stretch at a time, whichever layer
+/// has some there.
+#[test]
+fn a_large_state_is_read_back_from_all_its_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    let shelve = |pair: &mut Pair| {
+        let shelving = pair.fielded.shelving().unwrap();
+        pair.shelve(shelving)
+    };
+    pair.apply(1, put(3_000..13_000, 1));
+    let _shelf = shelve(&mut pair);
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert!(files >= 4, "{files} files");
+    pair.apply(2, put(0..3_100, 2));
+    let _shelf = shelve(&mut pair);
+    let gone = (5_000_u32..8_000).fold(WriteBatch::new(), |writes, key| {
+        writes.delete(key.to_be_bytes())
+    });
+    pair.apply(3, Command::Kv(gone));
+    pair.apply(4, put(12_900..14_000, 4));
+    let shelf = shelve(&mut pair);
+    // The last has those too whose first version was forgotten.
+    assert_eq!(layers(&shelf), [10_000, 3_100, 4_200]);
+    assert_kept(dir.path(), &shelf, &pair.memory);
+}
+
 /// A state opened again finds the keys that are due without reading them
 /// all.
 #[test]

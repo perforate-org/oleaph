@@ -8,9 +8,9 @@ use std::ops::Bound;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::{CowMap, Mark};
-use oleaph_field::{FieldError, FieldId, Fields, Naming, StripName};
+use oleaph_field::{Bounds, FieldError, FieldId, Fields, Naming, StripName};
 
-use super::label::{key_of, label};
+use super::label::{key_of, label, labels};
 use super::tallies::Tallies;
 use crate::state::medium::PagedError;
 use crate::state::medium::paged::{decode, encode};
@@ -26,6 +26,10 @@ const DEPTH: u64 = 2;
 /// A key that changed is written again once for each tier it goes up: with
 /// more layers to a tier there are fewer of those, but more files.
 const FANOUT: usize = 8;
+
+/// Into how many stretches the keys of layers are parted at most to read them
+/// back: more than there are threads for, as some have more to read.
+const STRETCHES: usize = 16;
 
 /// The tier of a layer that the others go over: it takes part in none of
 /// theirs, however few there are.
@@ -204,25 +208,34 @@ impl Layers {
     }
 
     /// The layers that `shelf` names over `fields`, and what the keys held
-    /// that changed since those were gathered.
+    /// that changed since those were gathered: they are read in several
+    /// threads, a stretch of the keys in each.
     pub(super) fn open(
         fields: &Fields,
         shelf: &Shelf,
         newest: Version,
     ) -> Result<(Self, CowMap<Versions>), PagedError> {
-        let mut layers = Vec::with_capacity(shelf.layers.len());
-        let mut changed = CowMap::default();
+        let mut layers: Vec<Layer> = Vec::with_capacity(shelf.layers.len());
         for (ids, keys) in &shelf.layers {
-            let layer = fields.beside(&whole(ids), Naming::WHOLE)?;
-            put(&mut changed, &layer, newest)?;
             layers.push(Layer {
-                fields: layer,
+                fields: fields.beside(&whole(ids), Naming::WHOLE)?,
                 keys: *keys,
                 tier: if layers.is_empty() { BASE } else { 0 },
             });
         }
-        if fields.is_empty() {
-            changed.retain(|_, versions: &mut Versions| versions.count() > 0);
+        let read = |stretch: Bounds| {
+            let mut held = CowMap::default();
+            for layer in &layers {
+                put(&mut held, &layer.fields, &stretch, newest)?;
+            }
+            if fields.is_empty() {
+                held.retain(|_, versions: &mut Versions| versions.count() > 0);
+            }
+            Ok::<_, PagedError>(held)
+        };
+        let mut changed = CowMap::default();
+        for held in oleaph_hands::split(stretches(&layers), oleaph_hands::most(), read)? {
+            changed.join(held);
         }
         let opened = Self {
             held: Held::Layers(layers),
@@ -230,6 +243,25 @@ impl Layers {
         };
         Ok((opened, changed))
     }
+}
+
+/// Stretches of the labels of keys, in order, that weigh about the same in
+/// `layers`: each is of some fields of the layer that has the most.
+fn stretches(layers: &[Layer]) -> Vec<Bounds> {
+    let fields = layers.iter().map(|layer| layer.fields.bounds().collect());
+    let fields: Vec<Bounds> = fields.max_by_key(Vec::len).unwrap_or_default();
+    let every = fields.len().div_ceil(STRETCHES).max(1);
+    // The first takes what other layers have before it.
+    let cuts = fields.iter().step_by(every).skip(1);
+    let all = labels();
+    let mut from = all.start().to_vec();
+    let mut stretches = Vec::new();
+    for cut in cuts.map(Bounds::start) {
+        let start = std::mem::replace(&mut from, cut.to_vec());
+        stretches.push(Bounds::new(start, Some(cut.to_vec())));
+    }
+    stretches.push(Bounds::new(from, all.end().map(<[u8]>::to_vec)));
+    stretches
 }
 
 /// The names of the fields `ids`, all of each.
@@ -248,10 +280,19 @@ fn count(len: usize) -> u64 {
     u64::try_from(len).unwrap_or(u64::MAX)
 }
 
-/// Puts what the keys of `layer` held into `changed`.
-fn put(changed: &mut CowMap<Versions>, layer: &Fields, newest: Version) -> Result<(), PagedError> {
-    for leaf in layer.leaves(Bound::Unbounded) {
+/// Puts what the keys of `layer` held whose labels are within `stretch` into
+/// `changed`.
+fn put(
+    changed: &mut CowMap<Versions>,
+    layer: &Fields,
+    stretch: &Bounds,
+    newest: Version,
+) -> Result<(), PagedError> {
+    for leaf in layer.leaves(Bound::Included(stretch.start())) {
         let (label, content) = leaf?;
+        if stretch.end().is_some_and(|end| label.as_slice() >= end) {
+            break;
+        }
         let key = key_of(&label).ok_or(FieldError::Order)?;
         let held = if content.is_empty() {
             Versions::default()
