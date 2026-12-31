@@ -34,6 +34,10 @@ pub(super) fn newest(ledger: &Ledger, claim: &Claim) -> Result<Proof, Fault> {
                 .tree
                 .prove_taken(ledger.summary(), ledger.state.kv(), came)?
         }
+        Claim::Mails(daemon, after) => {
+            let (kv, wanted) = (ledger.state.kv(), (daemon, *after));
+            ledger.tree.prove_mails(ledger.summary(), kv, wanted)?
+        }
         Claim::Graph(read) => ledger
             .tree
             .prove_graph(ledger.summary(), ledger.state.graph(), read),
@@ -60,6 +64,9 @@ pub(super) fn back(ledger: &Ledger, height: Height, claim: &Claim) -> Result<Opt
         Claim::Taken(ids) => {
             let came = ledger.came_to(ids);
             ledger.tree.prove_taken_back(height, came)?
+        }
+        Claim::Mails(daemon, after) => {
+            ledger.tree.prove_mails_back(height, kv, (daemon, *after))?
         }
         Claim::Receipt(..) | Claim::Graph(_) => None,
     })

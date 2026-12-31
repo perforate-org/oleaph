@@ -2,14 +2,16 @@ use std::time::Duration;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_cohort::Person;
+use oleaph_cow::Id as _;
 use proptest::prelude::*;
 
-use super::mail::{Mail, MailId, Posted};
+use super::mail::{Dispatch, Mail, MailId, Mailed, Posted};
 use super::message::Message;
 use super::{
-    Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
+    Fetched, Method, Outcall, OutcallId, Outcalled, Recipient, Request, Response, Sent, Unanswered,
 };
 use crate::across::Deadline;
+use crate::command::Command;
 use crate::command::app::AppName;
 use crate::command::call::{Call, Target};
 use crate::outcome::Interpreted;
@@ -65,16 +67,13 @@ fn messages() -> impl Strategy<Value = Recipient> {
 }
 
 fn mails() -> impl Strategy<Value = Recipient> {
-    let posted = (prop::array::uniform24(any::<u8>()), any::<u64>());
+    let posted = (mail_ids(), any::<u64>());
     let stage = prop_oneof![any::<u64>().prop_map(Err), posted.prop_map(Ok::<_, u64>),];
     ("[a-z]{1,8}", requests(), stage).prop_map(|(daemon, request, stage)| {
         let mail = Mail::new(daemon.parse().unwrap(), request);
         Recipient::Daemon(match stage {
             Err(life) => mail.within(Duration::from_nanos(life)),
-            Ok((id, now)) => {
-                let id = MailId::from(id);
-                mail.with(Posted::new(id, Deadline::from_millis(now)))
-            }
+            Ok((id, now)) => mail.with(Posted::new(id, Deadline::from_millis(now))),
         })
     })
 }
@@ -102,21 +101,28 @@ fn unanswered() -> impl Strategy<Value = Unanswered> {
     prop::sample::select(Unanswered::ALL.to_vec())
 }
 
-fn outcalleds() -> impl Strategy<Value = Outcalled> {
-    let id = (any::<u64>(), any::<u32>())
-        .prop_map(|(at, index)| OutcallId::new(Version::new(at), index));
-    let fetched = prop_oneof![
+fn fetched() -> impl Strategy<Value = Fetched> {
+    prop_oneof![
         (any::<u16>(), headers(), bytes())
             .prop_map(|(status, headers, body)| Ok(Response::new(status, headers, body))),
         unanswered().prop_map(Err),
-    ];
+    ]
+}
+
+fn mail_ids() -> impl Strategy<Value = MailId> {
+    prop::array::uniform24(any::<u8>()).prop_map(MailId::from)
+}
+
+fn outcalleds() -> impl Strategy<Value = Outcalled> {
+    let id = (any::<u64>(), any::<u32>())
+        .prop_map(|(at, index)| OutcallId::new(Version::new(at), index));
     let replied = prop_oneof![
         bytes().prop_map(|reply| Ok(Interpreted::Replied(reply))),
         bytes().prop_map(|reply| Ok(Interpreted::Failed(reply))),
         unanswered().prop_map(Err),
     ];
     prop_oneof![
-        (id.clone(), fetched).prop_map(|(id, fetched)| Outcalled::new(id, fetched)),
+        (id.clone(), fetched()).prop_map(|(id, fetched)| Outcalled::new(id, fetched)),
         (id.clone(), replied).prop_map(|(id, replied)| Outcalled::replied(id, replied)),
         id.prop_map(Outcalled::fired),
     ]
@@ -145,6 +151,34 @@ proptest! {
         let mut reader = Reader::new(&out);
         prop_assert_eq!(Outcalled::decode(&mut reader), Ok(outcalled));
         prop_assert!(reader.finish().is_ok());
+    }
+
+    #[test]
+    fn what_came_of_a_mail_round_trips(id in mail_ids(), home in bytes(), came in fetched()) {
+        let told = Command::Mailed(Mailed::new(id, home, came));
+        let encoded = told.clone().encode().unwrap();
+        prop_assert_eq!(Command::decode(encoded.payload()), Ok(told));
+    }
+
+    #[test]
+    fn a_mail_shown_round_trips(
+        (id, until) in (mail_ids(), any::<u64>()),
+        (home, request) in (bytes(), requests()),
+    ) {
+        let posted = Posted::new(id, Deadline::from_millis(until));
+        let mail = Mail::new("bot".parse().unwrap(), request.clone());
+        prop_assert_eq!(mail.shown(home.clone()), None, "no shard keeps it");
+        let shown = mail.with(posted).shown(home.clone()).unwrap();
+        let mut reader = Reader::new(&shown);
+        let dispatch = Dispatch::decode(&mut reader).unwrap();
+        prop_assert_eq!(dispatch.into_parts(), (posted, home, request));
+        prop_assert!(reader.finish().is_ok());
+    }
+
+    #[test]
+    fn mails_are_found_in_the_order_of_their_ids(one in mail_ids(), other in mail_ids()) {
+        prop_assert_eq!(MailId::of(one.key().as_ref()), Some(one));
+        prop_assert_eq!(one.key().as_ref().cmp(other.key().as_ref()), one.cmp(&other));
     }
 }
 
@@ -317,10 +351,13 @@ fn an_app_is_told_no_body_longer_than_it_takes() {
     let request = Request::new(Method::Get, "/", 3);
     let mail = Mail::new("bot".parse().unwrap(), request);
     let answer = |body: &[u8]| Ok(Response::new(200, Vec::new(), body.to_vec()));
-    assert_eq!(mail.told(answer(b"abc")), answer(b"abc"));
-    assert_eq!(mail.told(answer(b"abcd")), Err(Unanswered::TooLarge));
-    assert_eq!(
-        mail.told(Err(Unanswered::Expired)),
-        Err(Unanswered::Expired)
-    );
+    let id = OutcallId::new(Version::new(7), 0);
+    for (came, told) in [
+        (answer(b"abc"), answer(b"abc")),
+        (answer(b"abcd"), Err(Unanswered::TooLarge)),
+        (Err(Unanswered::Expired), Err(Unanswered::Expired)),
+    ] {
+        let mailed = Mailed::new(MailId::from([1; MailId::LEN]), Vec::new(), came);
+        assert_eq!(mailed.outcalled(id, &mail), Outcalled::new(id, told));
+    }
 }
