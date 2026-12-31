@@ -4,12 +4,15 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use lara_graph::NodeLabel;
 use oleaph_cft::{
     Fast, FastId, Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position,
     Stage as _, Term,
 };
-use oleaph_graph::{Change, Roster, Spot, Vgp};
-use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
+use oleaph_graph::{AnyProperty, Bounds, Change, GlobalVertexId, PropertyValue, Roster, Spot, Vgp};
+use oleaph_shard::{
+    Applied, Epoch, Reading, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split,
+};
 use oleaph_storage::{
     Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, Witness as _,
     WriteBatch,
@@ -937,6 +940,50 @@ fn a_machine_tells_of_a_vertex_that_changes() {
         });
     }
     assert!(machine.apply(Index::new(4), &add()).is_ok());
+    assert_eq!(told(&machine, reign), Some(vec![1]));
+}
+
+#[test]
+fn a_machine_tells_of_the_value_of_a_vertex_that_was_sifted_out() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let (label, size) = (NodeLabel::new(1), AnyProperty::new(5));
+    let value = |value: u32| PropertyValue::of(&value).unwrap();
+    let add = order(Command::Graph(Change::AddNode {
+        vgp: Vgp::new(3),
+        labels: vec![label],
+    }));
+    let vertex = GlobalVertexId::new(Vgp::new(3), lara_graph::NodeId::new(0));
+    let set = |property, to| {
+        order(Command::Graph(Change::SetProperty {
+            vertex,
+            property,
+            value: value(to),
+        }))
+    };
+    for (index, command) in [(3, add), (4, set(size, 3))] {
+        assert!(machine.apply(Index::new(index), &command).is_ok());
+    }
+    let watches = machine.watches();
+    let reign = watches.hold(NODE, Deadline::ZERO);
+    let recorder = Recorder::default();
+    machine.read(|state| {
+        let bounds = [Bounds::new(size, value(4), value(5))];
+        let witnessed = Reading::from(state).witnessed(Some(&recorder));
+        assert!(
+            witnessed
+                .sifted_as_of(Deadline::ZERO, (label, &bounds))
+                .is_ok()
+        );
+        let read = state.kv().version();
+        let watch = (Number::new(1), recorder.recorded().reads);
+        let placed = watches.place((NODE, reign), watch, &Seen::new(read, read, |_| false));
+        assert_eq!(placed, Placed::Watching);
+    });
+    let other = set(AnyProperty::new(6), 4);
+    assert!(machine.apply(Index::new(5), &other).is_ok());
+    assert_eq!(told(&machine, reign), Some(vec![]));
+    assert!(machine.apply(Index::new(6), &set(size, 4)).is_ok());
     assert_eq!(told(&machine, reign), Some(vec![1]));
 }
 

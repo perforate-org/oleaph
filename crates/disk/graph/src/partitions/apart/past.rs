@@ -34,6 +34,7 @@ use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
+use crate::value::Bounds;
 use crate::value::{AnyProperty, PropertyValue};
 
 /// About how many bytes the past of a graph takes at most. An edge added or
@@ -364,6 +365,35 @@ impl Past {
         listed
     }
 
+    /// The vertices that carried `label`, as [`Past::list`] finds them, but
+    /// for some of those that had a value that one of `bounds` rules out.
+    #[must_use]
+    pub fn sifted(
+        &self,
+        graph: &Partitions,
+        (label, bounds): (NodeLabel, &[Bounds]),
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Vec<GlobalVertexId> {
+        let roster = Roster::new(Some(label), Vgp::FIRST..=Vgp::NOWHERE, Roster::MOST);
+        let differs = self.differing(&roster, (until, &sees));
+        let mut listed = graph.sifted(label, bounds, |vertex| !differs.contains_key(&vertex));
+        let then = differs.iter();
+        let then = then.filter(|(_, standing)| **standing == Standing::Listed);
+        listed.extend(then.map(|(vertex, _)| *vertex));
+        // What these had is another value than the graph has.
+        let is_bounded = |property| bounds.iter().any(|of| of.property().id() == property);
+        let changed = self.kept.latest(until).filter(|(vertex, version, done)| {
+            let property = done.valued().map(|(property, _)| property);
+            property.is_some_and(is_bounded) && !sees(*version) && !differs.contains_key(vertex)
+        });
+        let changed: BTreeSet<_> = changed.map(|(vertex, ..)| vertex).collect();
+        let changed = changed.into_iter();
+        listed.extend(changed.filter(|vertex| graph.carries(*vertex, Some(label))));
+        listed.sort_unstable();
+        listed.dedup();
+        listed
+    }
+
     /// How many vertices `roster`, which begins with a partition, finds as
     /// [`Past::list`] does, were it to want them all. It looks at none but
     /// those that were changed since.
@@ -446,7 +476,10 @@ fn spots(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Spots> 
             lists.chain([Spot::at_all(vertex)]).collect()
         }
         Done::Added(side) | Done::Removed(side) => vec![Spot::at_edges(vertex, side.step())],
-        Done::Valued { property, .. } => vec![Spot::at_property(vertex, *property)],
+        Done::Valued { property, .. } => vec![
+            Spot::at_property(vertex, *property),
+            Spot::at_value(vertex, *property),
+        ],
         Done::Labeled(label) | Done::Unlabeled(label) => {
             vec![Spot::at_labels(vertex), Spot::at_list(Some(*label), vertex)]
         }

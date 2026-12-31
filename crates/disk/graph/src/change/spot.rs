@@ -4,11 +4,12 @@
 //!
 //! What a read of a vertex looks at is next to what other reads of the same
 //! vertex do, and all of a vertex is one run of spots. So are the vertices of
-//! a label, by their names, and all vertices:
+//! a label, by their names, and all vertices, and a property of all of them:
 //!
 //! ```text
 //! 127       120 119     112 111           96 95     32 31           0
 //! | LISTED    | 0         | label, 1 up    | vertex  | 0            |
+//! | VALUED    | 0         | property       | vertex  | 0            |
 //! | OF_VERTEX | 0         | 0              | vertex  | facet        |
 //! ```
 
@@ -16,8 +17,9 @@ use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, NodeLabel};
 
-use crate::id::{GlobalVertexId, Step};
+use crate::id::{GlobalVertexId, Step, Vgp};
 use crate::read::{GraphRead, Roster};
+use crate::value::Bounds;
 
 /// What of a vertex a read looks at: its labels, one of its properties, or
 /// its edges of one label in one direction.
@@ -66,6 +68,7 @@ pub struct Spot(u128);
 pub type Spots = RangeInclusive<Spot>;
 
 const LISTED: u128 = 1 << 120;
+const VALUED: u128 = 2 << 120;
 
 impl Spot {
     /// The spot after it; `None` after the last there may be.
@@ -111,6 +114,21 @@ impl Spot {
         start..=last.map_or(end, |last| Self::listed(roster.label(), *last))
     }
 
+    /// Where a read looks that lists the vertices with `label` but for some
+    /// that have a value that one of `bounds` rules out, as
+    /// [`Self::read_by`] says of a read: at the values of those too that it
+    /// leaves out.
+    pub fn sifted_by(label: NodeLabel, bounds: &[Bounds]) -> impl Iterator<Item = Spots> {
+        let every = Roster::new(Some(label), Vgp::FIRST..=Vgp::NOWHERE, Roster::MOST);
+        let listed = Self::counted_by(&every);
+        let values = bounds.iter().map(move |of| {
+            let id = of.property().id();
+            let vertices = every.vertices();
+            Self::valued(id, *vertices.start())..=Self::valued(id, *vertices.end())
+        });
+        std::iter::once(listed).chain(values)
+    }
+
     fn of(vertex: GlobalVertexId, facet: Facet) -> Self {
         Self(u128::from(vertex.to_bits()) << 32 | u128::from(facet.0))
     }
@@ -121,6 +139,11 @@ impl Spot {
         Self(LISTED | u128::from(label) << 96 | u128::from(vertex.to_bits()) << 32)
     }
 
+    /// Where the property `id` of `vertex` is among those of all vertices.
+    fn valued(id: u16, vertex: GlobalVertexId) -> Self {
+        Self(VALUED | u128::from(id) << 96 | u128::from(vertex.to_bits()) << 32)
+    }
+
     /// The one spot of `vertex` where an edge along `step` shows.
     pub(crate) fn at_edges(vertex: GlobalVertexId, step: Step) -> Spots {
         only(Self::of(vertex, Facet::edges(step)))
@@ -129,6 +152,11 @@ impl Spot {
     /// The one where its property `id` does.
     pub(crate) fn at_property(vertex: GlobalVertexId, id: u16) -> Spots {
         only(Self::of(vertex, Facet::property(id)))
+    }
+
+    /// The one where that property does among those of all vertices.
+    pub(crate) fn at_value(vertex: GlobalVertexId, id: u16) -> Spots {
+        only(Self::valued(id, vertex))
     }
 
     /// The one where its labels do.
@@ -161,8 +189,7 @@ mod tests {
     use lara_graph::{EdgeLabel, NodeId};
 
     use super::*;
-    use crate::id::Vgp;
-    use crate::value::AnyProperty;
+    use crate::value::{AnyProperty, PropertyValue};
 
     fn overlap(one: &Spots, other: &Spots) -> bool {
         one.start() <= other.end() && other.start() <= one.end()
@@ -184,6 +211,7 @@ mod tests {
             Spot::at_list(None, v),
             Spot::at_list(Some(NodeLabel::new(0)), v),
             Spot::at_all(w),
+            Spot::at_value(w, 7),
         ];
         let seen = |spots: &Spots| -> Vec<usize> {
             let seen = changes.iter().enumerate();
@@ -224,6 +252,24 @@ mod tests {
             [5],
             "it wants more"
         );
+    }
+
+    #[test]
+    fn a_sifted_list_looks_at_the_values_of_all_vertices() {
+        let [v, w] = [0, u32::MAX].map(|node| GlobalVertexId::new(Vgp::new(3), NodeId::new(node)));
+        let [label, other] = [1, 2].map(NodeLabel::new);
+        let value = PropertyValue::of(&5_u32).unwrap();
+        let bounds = [7, 9].map(|id| Bounds::new(AnyProperty::new(id), value, value));
+        let looks =
+            |change: &Spots| Spot::sifted_by(label, &bounds).any(|spots| overlap(&spots, change));
+        for vertex in [v, w] {
+            assert!(looks(&Spot::at_list(Some(label), vertex)));
+            assert!(looks(&Spot::at_value(vertex, 7)));
+            assert!(looks(&Spot::at_value(vertex, 9)));
+            assert!(!looks(&Spot::at_list(Some(other), vertex)));
+            assert!(!looks(&Spot::at_value(vertex, 8)));
+            assert!(!looks(&Spot::at_property(vertex, 7)));
+        }
     }
 
     #[test]
