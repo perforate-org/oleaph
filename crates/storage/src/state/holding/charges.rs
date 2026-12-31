@@ -9,9 +9,9 @@ use oleaph_codec::{DecodeError, Reader};
 use crate::command::kept::usage::charge::OBJECTS;
 use crate::command::kept::usage::{Recount, charged};
 use crate::group::APPS;
-use crate::span::End;
-use crate::state::medium::Areas;
+use crate::span::{End, Span};
 use crate::state::medium::tallies::{Cutting, Tallies, Tally};
+use crate::state::medium::{Areas, Record};
 use crate::state::{Depth, History, Keys, Version};
 
 /// How many bytes the keys of a stretch count at most, unless it is of one
@@ -39,6 +39,23 @@ pub(in crate::state) enum Charges {
 /// What `key`, which holds `history`, counts.
 fn tally(key: &[u8], history: &History<'_>) -> Tally {
     Tally::charged(history.value().and_then(|value| charged(key, value)))
+}
+
+/// Those of `keys` between `start` and `end` that may count, in order, each as
+/// of `newest`: the others, however many lie there, are not read.
+fn counting<'k, K: Keys>(
+    keys: &'k K,
+    (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+    newest: Version,
+) -> impl Iterator<Item = Result<Record<'k>, K::Error>> {
+    [APPS, OBJECTS].into_iter().flat_map(move |prefix| {
+        let all = Span::new(prefix, End::past_prefix(prefix));
+        let within = all.map(|span| {
+            let (start, end) = span.clip(start, end);
+            keys.range(start, end, Depth::last(newest))
+        });
+        within.into_iter().flatten()
+    })
 }
 
 impl Charges {
@@ -71,11 +88,8 @@ impl Charges {
         if keys.areas().is_some() {
             return Ok(Self::Apart);
         }
-        let held = [APPS, OBJECTS].into_iter().flat_map(|prefix| {
-            let past = End::past_prefix(prefix);
-            keys.range(Bound::Included(prefix), past.bound(), Depth::last(newest))
-        });
-        let told = held.map(|record| {
+        let all = (Bound::Unbounded, Bound::Unbounded);
+        let told = counting(keys, all, newest).map(|record| {
             record.map(|(key, history)| {
                 let tally = tally(&key, &history);
                 (key, tally)
@@ -104,7 +118,7 @@ impl Charges {
         };
         let after = tallies.after(crowded.start());
         let end = after.as_deref().map_or(Bound::Unbounded, Bound::Excluded);
-        let within = keys.range(Bound::Included(crowded.start()), end, Depth::last(newest));
+        let within = counting(keys, (Bound::Included(crowded.start()), end), newest);
         let middle = Cutting::Middle(&crowded);
         if let Some(cut) = middle.of(within, |key, history| tally(key, &history))? {
             tallies.cut(cut);
@@ -131,11 +145,8 @@ impl Charges {
             return Ok(None);
         };
         if let Some(start) = tallies.within(at) {
-            let before = keys.range(
-                Bound::Included(&start),
-                Bound::Excluded(at),
-                Depth::last(newest),
-            );
+            let within = (Bound::Included(start.as_slice()), Bound::Excluded(at));
+            let before = counting(keys, within, newest);
             let cut = Cutting::Key(at).of(before, |key, history| tally(key, &history))?;
             if let Some(cut) = cut {
                 tallies.cut(cut);

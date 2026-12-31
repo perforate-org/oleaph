@@ -39,6 +39,7 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     assert_eq!(cluster.replica(3).division(Ceiling::BFT), None, "small yet");
     assert!(cluster.replica(3).outgrows(tiny));
     assert!(!cluster.replica(3).outgrows(Ceiling::BFT));
+    assert!(!cluster.replica(1).knows_heirs(tiny), "one posted none");
     // It hands the new shard on to members it holds the keys of there.
     let known = Division::new(shard().id(), shard().epoch(), b"m", committee());
     let known = cluster.replica(1).reshape(Reshaping::Split(known));
@@ -59,6 +60,7 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     assert_eq!(endorsed(Reshaping::Split(other)), unposted);
     for node in [1, 2] {
         divide(&cluster, node, &split);
+        assert!(cluster.replica(node).knows_heirs(tiny), "it endorsed it");
     }
     let gathered = cluster.replica(3).division(tiny);
     assert_eq!(
@@ -90,6 +92,63 @@ fn a_split_a_quorum_endorsed_is_the_one_every_member_holds_also_one_that_took_th
     assert_eq!(cluster.replica(4).height(), cluster.replica(1).height());
     assert_eq!(cluster.replica(4).reshaped(), divided);
     cluster.resume(4, put(100, "y", b"1"));
+}
+
+#[test]
+fn a_split_names_every_member_that_posted_a_key_by_that() {
+    let cluster = Cluster::new();
+    let tenure = Tenure::Heir(shard().epoch());
+    let four = NodeId::new(4);
+    let all = |node: u64| {
+        let holding = &cluster.replica(node).holding;
+        holding.consent(|consent| consent.all_renewed_for(tenure))
+    };
+    assert!(!all(1), "none posted");
+    cluster.cut(&[4]);
+    let without = division(&cluster, b"m");
+    let old = committee().key(four).cloned();
+    assert_eq!(without.heirs().key(four), old.as_ref(), "it posted none");
+    assert!(!all(1), "the fourth did not");
+    for (nonce, key) in [(90, "a"), (91, "z")] {
+        let mut waited = cluster.put(1, put(nonce, key, b"1"));
+        let _became = cluster.settle(&mut waited, &[1, 2, 3]);
+    }
+    // The largest ceiling the shard is above, and one it is far above.
+    let above = |bytes: &u64| {
+        let ceiling = Ceiling::new(NonZeroU64::new(*bytes).unwrap());
+        cluster.replica(1).outgrows(ceiling)
+    };
+    let most = (1..1_u64 << 20).take_while(above).last().unwrap();
+    let [just, far] = [most, most >> 1].map(|at| Ceiling::new(NonZeroU64::new(at).unwrap()));
+    let due = |ceiling| cluster.replica(1).is_split_due(ceiling);
+    assert_eq!(
+        [just, far].map(due),
+        [false, true],
+        "it waits, not for ever"
+    );
+    let known = |node: u64| cluster.replica(node).knows_heirs(far);
+    assert!(!known(1));
+    let endorsed = |of: &Division| {
+        let split = Reshaping::Split(of.clone());
+        let holding = &cluster.replica(1).holding;
+        holding.consent(|consent| consent.reshape(&split).map(drop))
+    };
+    assert_eq!(endorsed(&without), Ok(()), "one may be away");
+    // Back, it sees that the others posted theirs, and posts its own.
+    cluster.cut(&[]);
+    for _ in 0..6 {
+        cluster.beat();
+    }
+    cluster.resume(4, put(100, "y", b"1"));
+    assert!((1..=4).all(all));
+    assert_eq!([just, far].map(due), [true; 2]);
+    assert!((1..=4).all(known));
+    let with = division(&cluster, b"m");
+    let named = with.heirs().key(four);
+    assert!(named.is_some() && named != old.as_ref(), "a key of its own");
+    assert_eq!(endorsed(&with), Ok(()));
+    // Under the old one it would have no vote in the new shard.
+    assert_eq!(endorsed(&without), Err(Rejection::Unposted(four)));
 }
 
 #[test]
@@ -198,8 +257,11 @@ fn a_quorum_founds_a_shard_beside_theirs_with_the_keys_they_posted_for_it() {
     assert!(refused.contains("posted"), "{refused}");
 
     let found = Reshaping::Found(ours.clone());
+    let known = |node| cluster.replica(node).knows_founders(new, 1);
+    assert!(!known(1), "the fourth posted none");
     for node in [1, 2] {
         divide(&cluster, node, &found);
+        assert!(known(node) && !known(3), "it endorsed it all the same");
         assert_eq!(cluster.replica(3).reshaped(), [], "no quorum yet");
     }
     assert_eq!(founding(3, 1), Some(ours), "the one others endorse");
