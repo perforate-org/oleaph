@@ -3,8 +3,9 @@
 //! the list as it was at one version, so a longer answer is read a window
 //! at a time, each at the newest version.
 
-use oleaph_client::{Error, Indexed, Indexing, MOST_RANKED, Place};
+use oleaph_client::{Indexed, Indexing, MOST_RANKED, Place};
 
+use super::fetch::Fetch;
 use crate::command::{Many, Seek};
 use crate::keyspace::Keyspace;
 use crate::part::{self, Kind};
@@ -12,18 +13,18 @@ use crate::refusal::Refusal;
 use crate::reply::Reply;
 
 /// `LINDEX` and `LRANGE`: the values of the list `name` names in
-/// `keyspace`, from index `first` to `last`, counted back from the end
+/// the keys, from index `first` to `last`, counted back from the end
 /// when negative.
-pub(super) async fn index(
-    keyspace: &impl Keyspace,
+pub(super) async fn index<K: Keyspace>(
+    fetch: &mut Fetch<'_, K>,
     name: &[u8],
     (first, last): (i64, i64),
     many: Many,
 ) -> Result<Reply, Refusal> {
-    let (length, mut values) = window(keyspace, name, place(first), place(last)).await?;
+    let (length, mut values) = window(fetch, name, place(first), place(last)).await?;
     if let Some((from, to)) = bounds(first, last, length) {
         while let Some(next) = unread(from, values.len(), to) {
-            let (_, more) = window(keyspace, name, Place::Ahead(next), Place::Ahead(to)).await?;
+            let (_, more) = window(fetch, name, Place::Ahead(next), Place::Ahead(to)).await?;
             if more.is_empty() {
                 break;
             }
@@ -37,19 +38,22 @@ pub(super) async fn index(
     })
 }
 
-/// `LPOS`: where the list `name` names in `keyspace` holds `value`, from
+/// `LPOS`: where the list `name` names holds `value`, from
 /// the front or, for a negative rank, from the back.
-pub(super) async fn seek(
-    keyspace: &impl Keyspace,
+pub(super) async fn seek<K: Keyspace>(
+    fetch: &mut Fetch<'_, K>,
     name: &[u8],
     value: &[u8],
     seek: Seek,
 ) -> Result<Reply, Refusal> {
     let mut found = Found::new(value, seek);
     let mut looked = 0_u64;
+    let before = fetch.held();
     loop {
+        // It keeps none of the values it looked at.
+        fetch.back_to(before);
         let (first, last) = ahead(looked, found.toward);
-        let (length, values) = window(keyspace, name, first, last).await?;
+        let (length, values) = window(fetch, name, first, last).await?;
         let taken = u64::try_from(values.len()).unwrap_or(u64::MAX);
         if found.look_through(&values, Seen { looked, length }) == Flow::Done {
             return Ok(found.reply());
@@ -61,21 +65,19 @@ pub(super) async fn seek(
     }
 }
 
-/// The length of the list `name` names in `keyspace`, and its values
+/// The length of the list `name` names, and its values
 /// from `first` to `last`, at most [`MOST_RANKED`] of them.
-async fn window(
-    keyspace: &impl Keyspace,
+async fn window<K: Keyspace>(
+    fetch: &mut Fetch<'_, K>,
     name: &[u8],
     first: Place,
     last: Place,
 ) -> Result<(u64, Vec<Vec<u8>>), Refusal> {
     let others = part::others(name, Kind::List);
     let indexing = Indexing::new(part::list(name), first, last).refusing(others);
-    match keyspace.index(&indexing).await {
-        Err(Error::Scattered) => Err(Refusal::CrossSlot),
-        Ok(Indexed::Window { length, values }) => Ok((length, values)),
-        Ok(Indexed::Refused(_) | _) => Err(Refusal::WrongType),
-        Err(error) => Err(error.into()),
+    match fetch.index(&indexing).await? {
+        Indexed::Window { length, values } => Ok((length, values)),
+        Indexed::Refused(_) | _ => Err(Refusal::WrongType),
     }
 }
 

@@ -61,7 +61,7 @@ async fn read_on(cluster: &Cluster, seed: u64) -> u64 {
 /// Whether `second` holds the value of its list beside a transaction
 /// prepared there.
 pub(super) async fn is_beside(cluster: &Cluster, second: ShardId) -> bool {
-    let read = Call::Latest(vec![key(SPLIT_AT)]);
+    let read = Call::Latest(vec![key(SPLIT_AT)], oleaph_storage::Quota::MOST);
     let reply = cluster.call(second, read).await;
     matches!(reply, Some(Reply::Beside(..)))
 }

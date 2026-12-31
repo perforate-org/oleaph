@@ -57,8 +57,8 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
     Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Outcome, Outline, Part as Piece,
-    PartDigest, Prepare, Primary, Release, Scout, Span, TxnId, Version, Whole, Window, WriteBatch,
-    run_apart,
+    PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version, Whole, Window,
+    WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -1310,7 +1310,8 @@ async fn opened(
         return Ok((held, read_at, Vec::new()));
     };
     waits.on(shards, shard).await;
-    let reply = glance(shards, shard, Call::Latest(keys.clone())).await?;
+    let latest = Call::Latest(keys.clone(), Quota::MOST);
+    let reply = glance(shards, shard, latest).await?;
     let Reply::Values(at, values) = reply else {
         return Err(Error::of(reply));
     };
