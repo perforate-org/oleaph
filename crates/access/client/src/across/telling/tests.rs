@@ -10,7 +10,7 @@ use oleaph_consensus::{Replicated, Route};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Command, Deadline, Draft, End, Outline, Prepare, Primary, Span, TxnId, Version,
+    Command, Deadline, Draft, End, Outline, Prepare, Primary, Quota, Span, TxnId, Version,
 };
 use parking_lot::Mutex;
 
@@ -129,7 +129,10 @@ impl Late {
 
     /// Whether the second shard holds a part not decided yet.
     pub(in crate::across) fn is_locked(&self) -> bool {
-        let read = answer(&self.shards[1], Call::Latest(vec![b"z".to_vec()]));
+        let read = answer(
+            &self.shards[1],
+            Call::Latest(vec![b"z".to_vec()], Quota::MOST),
+        );
         matches!(read.now_or_never().unwrap(), Reply::Beside(..))
     }
 }

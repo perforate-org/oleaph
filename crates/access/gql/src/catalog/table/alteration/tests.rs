@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use lara_graph::EdgeLabel;
+use lara_graph::{EdgeLabel, NodeLabel};
 use leaph_gql::Value;
 use leaph_gql::ast::ValueType;
 use oleaph_codec::{Reader, put_bytes, put_count};
@@ -17,9 +17,10 @@ use crate::catalog::name::Name;
 use crate::catalog::numbers::Named;
 use crate::catalog::permit::{Extent, Permit, Right, Selected};
 use crate::catalog::source::Clause;
-use crate::catalog::table::alteration::renaming::renamed;
+use crate::catalog::table::alteration::renaming::{adopted, renamed};
 use crate::catalog::table::column::Under;
 use crate::catalog::table::comment::Subject;
+use crate::catalog::table::condition::Binds;
 use crate::catalog::table::kind::Enumerations;
 use crate::catalog::table::kind::Kind;
 use crate::catalog::table::preset::{Filling, Occasion};
@@ -67,6 +68,8 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         }
         TableChange::Require(rows, condition) => (catalog.require(rows, &condition), rows),
         TableChange::Refer(rows, reference) => (catalog.refer(rows, &reference), rows),
+        TableChange::Prove(rows, name) => (catalog.prove(rows, &name, Binds::All), rows),
+        TableChange::Adopt(rows, key, index) => (adopted(&catalog, (rows, &key), &index), rows),
         TableChange::Narrow(rows, column, ..) => (catalog.narrow(rows, column.property()), rows),
         TableChange::Alter(rows, alteration) => (catalog.alter(rows, &alteration), rows),
         TableChange::Bind(rows, key) => (catalog.bind(rows, &key), rows),
@@ -76,6 +79,7 @@ pub(crate) fn begun(catalog: &Catalog, sql: &str) -> (Result<Catalog, Undeclared
         | TableChange::Count(..)
         | TableChange::Own(..)
         | TableChange::Restart(..)
+        | TableChange::Recount(..)
         | TableChange::Uncount(..)
         | TableChange::Remark(..)
         | TableChange::Show(..)
@@ -1283,6 +1287,52 @@ fn a_table_of_a_query_is_made_unless_it_may_be_there() {
     }
 }
 
+#[test]
+fn a_condition_that_binds_what_is_written_comes_to_bind_all() {
+    let item = "CREATE TABLE item (no INTEGER, price INTEGER)";
+    let (settled, rows) = done(&Catalog::default(), item);
+    let add = "ALTER TABLE item ADD CONSTRAINT dear CHECK (price > no) NOT VALID";
+    let coming = begun(&settled, add).0.unwrap();
+    let table = |catalog: &Catalog| catalog.table(rows).unwrap().clone();
+    let binds = |catalog: &Catalog| table(catalog).conditions()[0].binds();
+    assert!(!table(&coming).is_settled());
+    assert!(!table(&coming).is_unproven(), "nothing is to be looked at");
+    let there = coming.settle(rows, since(&coming, rows)).unwrap();
+    assert_eq!(binds(&there), Binds::Written);
+    let altered = begun(&there, "ALTER TABLE item ALTER COLUMN price SET NOT NULL");
+    assert!(!table(&altered.0.unwrap()).is_unproven());
+
+    let dear = name("dear");
+    let prove = "ALTER TABLE item VALIDATE CONSTRAINT dear";
+    let proving = begun(&there, prove).0.unwrap();
+    assert!(table(&proving).is_unproven());
+    assert!(!table(&proving).is_settled());
+    let bytes = proving.encode().unwrap();
+    assert_eq!(Catalog::decode(&bytes).as_ref(), Ok(&proving));
+    // Whoever says so again goes on with it, and nobody else with anything.
+    assert_eq!(proving.prove(rows, &dear, Binds::All), Ok(proving.clone()));
+    let other = "ALTER TABLE item ADD CHECK (no > 2)";
+    assert_eq!(
+        begun(&proving, other).0,
+        Err(Undeclared::Busy(name("item")))
+    );
+    let busy = proving.prove(rows, &name("other"), Binds::All);
+    assert_eq!(busy, Err(Undeclared::Busy(name("item"))));
+
+    let back = proving.prove(rows, &dear, Binds::Written).unwrap();
+    assert!(table(&back).is_settled());
+    assert_eq!(binds(&back), Binds::Written);
+    assert_ne!(since(&back, rows), since(&proving, rows));
+    let holds = proving.settle(rows, since(&proving, rows)).unwrap();
+    assert_eq!(binds(&holds), Binds::All);
+    assert!(!table(&holds).is_unproven());
+    assert_eq!(holds.prove(rows, &dear, Binds::All), Ok(holds.clone()));
+    let none = Err(Undeclared::NoKey(name("other")));
+    assert_eq!(holds.prove(rows, &name("other"), Binds::All), none);
+    let missing = holds.prove(Rows::Nodes(NodeLabel::new(0x8009)), &dear, Binds::All);
+    assert!(matches!(missing, Err(Undeclared::Missing(_))));
+}
+
 /// `catalog` with the domain that `sql` declares, as `earlier` had what that names.
 fn confined(catalog: &Catalog, earlier: &Catalog, sql: &str) -> Catalog {
     let (change, _) = defined(earlier, sql);
@@ -1327,4 +1377,19 @@ fn a_domain_has_the_labels_that_its_type_has_by_now() {
     let known = of(&confined(&now, &now, sql));
     assert_ne!(of(&confined(&earlier, &earlier, sql)), known);
     assert_eq!(of(&confined(&now, &earlier, sql)), known);
+}
+
+#[test]
+fn an_alteration_says_what_rows_come_to_have_if_not_the_same() {
+    let (catalog, _) = done(&Catalog::default(), PERSON);
+    let altered = |using: &str| {
+        let sql = format!("ALTER TABLE person ALTER COLUMN age TYPE INTEGER {using}");
+        let (change, _) = defined(&catalog, &sql);
+        let TableChange::Alter(_, alteration) = change else {
+            panic!("{sql} alters nothing");
+        };
+        alteration.is_worked()
+    };
+    assert!(altered("USING age + 1"));
+    assert!(!altered(""));
 }

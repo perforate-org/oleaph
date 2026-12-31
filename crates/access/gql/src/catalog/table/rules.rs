@@ -9,6 +9,7 @@ use leaph_gql::Value;
 use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
+use super::condition::Binds;
 use super::preset::Giving;
 use super::reference::Reference;
 use super::{Column, Need, Rows, Stage, Table, Tables};
@@ -447,7 +448,10 @@ pub(crate) fn doubted<'s>(
         let is_new = move |property| was.is_none_or(|was| was.get(property) != now.get(property));
         let conditions = table.conditions().iter().enumerate();
         let conditions = conditions.filter(move |(_, condition)| {
-            was.is_none() || condition.says().properties().any(is_new)
+            // What a row was may not meet one that nobody held it against.
+            was.is_none()
+                || condition.binds() == Binds::Written
+                || condition.says().properties().any(is_new)
         });
         let conditions = conditions
             .map(move |(place, condition)| (Rule::Condition(rows, place), condition.says(), now));
@@ -513,15 +517,8 @@ where
             let Some(clause) = column.computed() else {
                 continue;
             };
-            let value = reckons.value(clause, now)?;
+            let value = reckoned(rows, column, &reckons.value(clause, now)?)?;
             let refuse = |why| Breach::new(rows, Why::Value(column.property(), why));
-            let value = if value == Value::Null {
-                None
-            } else {
-                let bytes = value.to_binary_bytes();
-                let bytes = bytes.map_err(|_| refuse(NotStored::Mistyped))?;
-                Some(kept_by(column, rows, &bytes, Column::converted)?)
-            };
             // Another table may have it be something else.
             if computed
                 .get(&column.property())
@@ -545,6 +542,30 @@ where
     whole.extend(computed.filter_map(|(of, value)| Some((of, value?))));
     let is_large = |_| Breach::new(rows, Why::Value(property, NotStored::TooLong)).into();
     Record::of(whole).map(Some).map_err(is_large)
+}
+
+/// What a row of the table of `rows` keeps in `column` where that comes to `value`.
+fn reckoned(rows: Rows, column: &Column, value: &Value) -> Result<Option<Vec<u8>>, Breach> {
+    if *value == Value::Null {
+        return Ok(None);
+    }
+    let bytes = value.to_binary_bytes();
+    let refuse = |_| Breach::new(rows, Why::Value(column.property(), NotStored::Mistyped));
+    kept_by(column, rows, &bytes.map_err(refuse)?, Column::converted).map(Some)
+}
+
+/// What a row of the table of `rows` that keeps `held` does once `column` comes to `value`.
+pub(crate) fn worked(
+    rows: Rows,
+    column: &Column,
+    (held, value): (&Record, &Value),
+) -> Result<Record, Breach> {
+    let comes = reckoned(rows, column, value)?.map(|value| (column.property(), value));
+    let others = held.iter();
+    let others = others.filter(|(property, _)| *property != column.property());
+    let others = others.map(|(property, there)| (property, there.to_vec()));
+    let whole = Record::of(others.chain(comes));
+    whole.map_err(|_| Breach::new(rows, Why::Value(column.property(), NotStored::TooLong)))
 }
 
 /// The properties that those of `tables` that are of `labels` compute.

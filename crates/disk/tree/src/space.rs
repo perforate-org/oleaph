@@ -11,9 +11,13 @@
 //! write or so, and its pages are read one at a time as they are used
 //! again.
 
+use std::mem;
+use std::path::Path;
+
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_pages::{
-    Freezing, Merged, Merging, PAGE, Page, PageId, Pages, PagesError, Pinned, Written,
+    Checkpoint, Freezing, Install, Listed, Listing, Merged, Merging, PAGE, Page, PageId, Pages,
+    PagesError, Pinned, Replaced, Written,
 };
 
 use crate::TreeError;
@@ -222,11 +226,13 @@ impl Space {
     }
 
     /// Takes over the pages of `copy`; see [`Pages::take_over`].
-    pub(crate) fn take_over(&mut self, copy: Self) -> Result<(), PagesError> {
-        self.pages.take_over(copy.pages)?;
-        self.head = copy.head;
-        self.written = copy.written;
-        Ok(())
+    pub(crate) fn take_over(&mut self, copy: Self) -> Result<Self, PagesError> {
+        Ok(Self {
+            pages: self.pages.take_over(copy.pages)?,
+            head: mem::replace(&mut self.head, copy.head),
+            written: mem::replace(&mut self.written, copy.written),
+            leads: copy.leads,
+        })
     }
 
     /// The pages, their head written.
@@ -242,7 +248,7 @@ impl Space {
 
     /// The owner's bytes of the store's newest checkpoint, if it has one.
     pub(crate) fn checkpointed(&self) -> Option<&[u8]> {
-        self.pages.checkpointed()
+        self.pages.checkpoint().map(Checkpoint::meta)
     }
 
     /// The tree as the store's newest checkpoint holds it.
@@ -510,13 +516,54 @@ impl Checkpoints<'_> {
         Ok(self.0.pages.freeze(meta))
     }
 
-    /// Makes `written` the newest checkpoint; see [`Pages::install`].
+    /// Gives up the checkpoint last frozen, which could not be written; see
+    /// [`Pages::thaw`].
+    pub fn thaw(&mut self) {
+        self.0.pages.thaw();
+    }
+
+    /// Goes on where the store's directory is now that `from` was moved to
+    /// `to`; see [`Pages::moved`].
+    pub fn moved(&mut self, from: &Path, to: &Path) {
+        self.0.pages.moved(from, to);
+    }
+
+    /// Makes `written` the newest checkpoint; see [`Pages::adopt`].
     ///
     /// # Errors
     ///
-    /// As [`Pages::install`].
+    /// As [`Pages::installing`] and [`Pages::adopt`].
     pub fn install(&mut self, written: Written) -> Result<(), PagesError> {
-        self.0.pages.install(written)
+        let listing = self.0.pages.installing(Install::Checkpoint(written))?;
+        self.0.pages.adopt(listing)
+    }
+
+    /// The list that makes `written` the newest checkpoint, to be written
+    /// outside any lock on the store; see [`Pages::installing`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::installing`].
+    pub fn installing(&self, written: Written) -> Result<Listing, PagesError> {
+        self.0.pages.installing(Install::Checkpoint(written))
+    }
+
+    /// The list that installs a merge; see [`Pages::installing`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::installing`].
+    pub fn merged(&self, merged: Merged) -> Result<Listing, PagesError> {
+        self.0.pages.installing(Install::Merge(merged))
+    }
+
+    /// Goes by the files of such a list; see [`Pages::listed`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Pages::listed`].
+    pub fn listed(&mut self, listed: Listed) -> Result<Replaced, PagesError> {
+        self.0.pages.listed(listed)
     }
 
     /// A merge of the store's files, once enough piled up; see
@@ -525,13 +572,14 @@ impl Checkpoints<'_> {
         self.0.pages.merging()
     }
 
-    /// Installs a merge; see [`Pages::install_merge`].
+    /// Installs a merge; see [`Pages::installing`].
     ///
     /// # Errors
     ///
-    /// As [`Pages::install_merge`].
+    /// As [`Pages::installing`] and [`Pages::adopt`].
     pub fn install_merge(&mut self, merged: Merged) -> Result<(), PagesError> {
-        self.0.pages.install_merge(merged)
+        let listing = self.0.pages.installing(Install::Merge(merged))?;
+        self.0.pages.adopt(listing)
     }
 }
 

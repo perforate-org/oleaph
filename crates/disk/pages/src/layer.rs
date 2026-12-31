@@ -298,15 +298,15 @@ impl Overlay {
     }
 
     /// Writes an overlay of `changed`, ascending, to `out`.
-    pub(crate) fn write<'p>(
+    pub(crate) fn write(
         out: &mut File,
-        changed: impl ExactSizeIterator<Item = (PageId, &'p Bytes)> + Clone,
+        changed: impl Iterator<Item = (PageId, Bytes)> + Clone,
     ) -> Result<(), PagesError> {
         let index: Vec<(PageId, u32)> = changed
             .clone()
-            .map(|(page, bytes)| (page, checksum(bytes)))
+            .map(|(page, bytes)| (page, checksum(&bytes)))
             .collect();
-        write_overlay(out, &index, changed.map(|(_, bytes)| Ok(*bytes)))
+        write_overlay(out, &index, changed.map(|(_, bytes)| Ok(bytes)))
     }
 
     /// Writes one overlay of `squashed`, oldest first, to `out`: each

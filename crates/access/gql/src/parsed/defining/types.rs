@@ -125,9 +125,8 @@ impl Relabelling {
     fn confining(&self, held: &Catalog, domain: &Domain) -> Result<Catalog, Undeclared> {
         let there = held.domains().get(&self.name);
         let (name, before) = there.ok_or_else(|| Undeclared::NoType(self.name.clone()))?;
-        let next = renaming::turned(held, (name, domain), again)?;
-        // That it can be is known now, whenever they go by it.
-        let after = renaming::reconfined(&next, [name, name], confined)?;
+        // That its columns can go by it is known now, whenever they do.
+        let [next, after] = renaming::turned(held, (name, domain), again, confined)?;
         Ok(if domain.is_as_wide_as(before) {
             after
         } else {

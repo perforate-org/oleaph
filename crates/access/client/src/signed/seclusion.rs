@@ -25,7 +25,7 @@ impl Tells {
         match call {
             Call::Certified(asked) => Self::of(asked),
             Call::Get { key, .. } => Self::Of(vec![Span::only(key)]),
-            Call::Latest(keys) => Self::Of(keys.iter().map(|key| Span::only(key)).collect()),
+            Call::Latest(keys, _) => Self::Of(keys.iter().map(|key| Span::only(key)).collect()),
             Call::Scan { window, .. } => Self::Of(vec![window.span().clone()]),
             Call::Listed(windows, _) => {
                 Self::Of(windows.iter().map(|window| window.span().clone()).collect())
@@ -101,7 +101,9 @@ impl Tells {
 
 #[cfg(test)]
 mod tests {
-    use oleaph_storage::{Access, Deadline, End, Limit, Order, Prefix, Span, Version, Window};
+    use oleaph_storage::{
+        Access, Deadline, End, Limit, Order, Prefix, Quota, Span, Version, Window,
+    };
 
     use super::{Call, Tells};
     use crate::remote::Query;
@@ -116,7 +118,7 @@ mod tests {
             key: b"a".to_vec(),
         };
         assert_eq!(Tells::of(&get), of(&[b"a"]));
-        let latest = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
+        let latest = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()], Quota::MOST);
         assert_eq!(Tells::of(&latest), of(&[b"a", b"b"]));
         assert_eq!(
             Tells::of(&Call::Certified(Box::new(latest))),

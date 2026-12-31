@@ -111,6 +111,38 @@ impl Message {
         matches!(self, Self::Query(_) | Self::Sync | Self::Terminate)
     }
 
+    /// How many bytes it takes in memory, about.
+    pub(crate) fn weight(&self) -> usize {
+        let held = match self {
+            Self::Query(text) | Self::CopyFail(text) => text.len(),
+            Self::Parse { name, text, kinds } => {
+                let kinds = kinds.len().saturating_mul(size_of::<u32>());
+                name.len().saturating_add(text.len()).saturating_add(kinds)
+            }
+            Self::Bind {
+                portal,
+                statement,
+                values,
+                formats,
+                results,
+            } => {
+                let formats = formats.0.len().saturating_add(results.0.len());
+                let names = portal.len().saturating_add(statement.len());
+                values
+                    .iter()
+                    .map(|value| value.as_ref().map_or(0, Vec::len))
+                    .map(|length| length.saturating_add(size_of::<Option<Vec<u8>>>()))
+                    .fold(names.saturating_add(formats), usize::saturating_add)
+            }
+            Self::Execute { portal: name, .. }
+            | Self::Describe(Kept::Statement(name) | Kept::Portal(name))
+            | Self::Close(Kept::Statement(name) | Kept::Portal(name)) => name.len(),
+            Self::CopyData(bytes) => bytes.len(),
+            Self::Flush | Self::Sync | Self::CopyDone | Self::Terminate | Self::Other(_) => 0,
+        };
+        held.saturating_add(size_of::<Self>())
+    }
+
     /// Whether the client waits for what it is to be told.
     pub(crate) const fn is_waiting(&self) -> bool {
         let is_copied = matches!(self, Self::CopyDone | Self::CopyFail(_));
@@ -248,6 +280,14 @@ pub(crate) fn message(arrived: &[u8]) -> Read<Message> {
     Ok(Some((message, taken.saturating_add(1))))
 }
 
+/// How many bytes the message takes that begins with what `arrived`, if that
+/// says so.
+pub(crate) fn announced(arrived: &[u8]) -> Option<usize> {
+    let length = arrived.get(1..)?.first_chunk::<4>()?;
+    let length = usize::try_from(u32::from_be_bytes(*length)).ok()?;
+    length.checked_add(1)
+}
+
 /// The body whose length is at the start of `arrived`, and how many bytes
 /// the two take, if it is all there.
 fn body(arrived: &[u8], longest: usize) -> Read<&[u8]> {
@@ -334,13 +374,23 @@ mod tests {
     use proptest::prelude::*;
 
     use super::{
-        First, Format, Kept, Key, LONGEST_PASSWORD, Malformed, Message, first, message, password,
+        First, Format, Kept, Key, LONGEST_PASSWORD, Malformed, Message, announced, first, message,
+        password,
     };
 
     /// `body` after its length.
     fn framed(body: &[u8]) -> Vec<u8> {
         let length = u32::try_from(body.len().saturating_add(4)).unwrap();
         [&length.to_be_bytes(), body].concat()
+    }
+
+    #[test]
+    fn a_message_says_early_how_long_it_is() {
+        let whole = told(b'Q', &[b"SELECT 1\0"]);
+        assert_eq!(announced(&whole[..4]), None);
+        for arrived in [&whole[..5], &whole] {
+            assert_eq!(announced(arrived), Some(whole.len()));
+        }
     }
 
     /// The message `tag` of `parts`.

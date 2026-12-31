@@ -1,5 +1,5 @@
 use std::num::NonZeroUsize;
-use std::ops::Bound::Unbounded;
+use std::ops::Bound::{self, Unbounded};
 use std::path::Path;
 
 use oleaph_codec::{Order, Reader};
@@ -64,14 +64,18 @@ fn refreshed(state: &mut KvStateOn<AnyMedium>) -> Option<(Refreshed, Vec<u8>)> {
 /// Checkpoints the pages of `state` with its head as meta.
 fn checkpoint(state: &mut KvStateOn<AnyMedium>) {
     let taken = refreshed(state).unwrap();
-    assert_eq!(install(state, taken), Adopted::Taken, "nothing between");
+    assert!(is_taken(&install(state, taken)), "nothing between");
+}
+
+fn is_taken(adopted: &Adopted) -> bool {
+    matches!(adopted, Adopted::Taken(_))
 }
 
 /// Has `state` take over refreshed pages, and checkpoints them unless they
 /// are stale.
 fn install(state: &mut KvStateOn<AnyMedium>, (refreshed, head): (Refreshed, Vec<u8>)) -> Adopted {
     let adopted = state.adopt(refreshed).unwrap();
-    if adopted == Adopted::Stale {
+    if !is_taken(&adopted) {
         return adopted;
     }
     let mut checkpoints = state.checkpoints().unwrap();
@@ -139,11 +143,11 @@ fn bounds() -> impl Strategy<Value = Edge> {
 }
 
 /// `edge` as a range's bound: a key included or excluded, or none.
-fn bound(edge: &Edge) -> std::ops::Bound<&[u8]> {
+fn bound(edge: &Edge) -> Bound<&[u8]> {
     match edge {
         None => Unbounded,
-        Some((true, key)) => std::ops::Bound::Included(key),
-        Some((false, key)) => std::ops::Bound::Excluded(key),
+        Some((true, key)) => Bound::Included(key),
+        Some((false, key)) => Bound::Excluded(key),
     }
 }
 
@@ -201,7 +205,7 @@ impl Moving {
     /// Checkpoints the pages refreshed last, if they are not stale.
     fn adopt(&mut self) {
         if let Some((refreshed, held)) = self.refreshed.take()
-            && install(&mut self.state, refreshed) == Adopted::Taken
+            && is_taken(&install(&mut self.state, refreshed))
         {
             self.durable = Some(held);
         }
@@ -424,7 +428,7 @@ fn ten_settled(dir: &Path) -> Strata {
 /// Has the pages of `strata` hold every key as it is.
 fn settle(strata: &mut Strata) {
     let refreshed = strata.refresh().unwrap().run().unwrap();
-    assert_eq!(strata.adopt(refreshed).unwrap(), Adopted::Taken, "settled");
+    assert!(is_taken(&strata.adopt(refreshed).unwrap()), "settled");
     while !strata.changed.kept(1).is_empty() {
         let _some = strata.relieve(4).unwrap();
     }
@@ -739,9 +743,73 @@ fn pages_wait_while_they_are_refreshed() {
     let laid = strata.overlay(b"large", (NEWEST, Some(&large)), |_| {});
     assert_eq!(laid.unwrap(), Laid::Not, "nor does one come");
     let second = strata.refresh().unwrap().run().unwrap();
-    assert_eq!(strata.adopt(first).unwrap(), Adopted::Stale, "the first");
-    assert_eq!(strata.adopt(second).unwrap(), Adopted::Taken, "the second");
+    let first = strata.adopt(first).unwrap();
+    assert!(matches!(first, Adopted::Stale(_)), "the first");
+    assert!(is_taken(&strata.adopt(second).unwrap()), "the second");
     assert_eq!(step(&mut strata, moving()), Restrata::Going, "they go on");
+}
+
+/// What many keys changed to while pages were refreshed is noted apart from
+/// them, and they hold what they did at the start; a few are noted at once.
+#[test]
+fn keys_changed_while_pages_are_refreshed_trail_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    let key = |n: u16| [&[3][..], &n.to_be_bytes()].concat();
+    let change = |into: &mut Strata, n: u16| {
+        let changed = |versions: &mut Versions| *versions = one_version(1);
+        into.write(&key(n), NEWEST, changed).unwrap();
+    };
+    for n in 0..500 {
+        change(&mut strata, n);
+    }
+    let refresh = strata.refresh().unwrap();
+    for n in 250..1000 {
+        change(&mut strata, n);
+    }
+    let adopted = strata.adopt(refresh.run().unwrap()).unwrap();
+    let Adopted::Behind(trailing) = adopted else {
+        panic!("many changed: {adopted:?}");
+    };
+    for n in (0..10).chain(990..1010) {
+        change(&mut strata, n);
+    }
+    assert!(is_taken(&strata.adopt(trailing.run()).unwrap()), "few did");
+    let changed = &strata.changed;
+    assert!((10..250).all(|n| changed.is_kept(&key(n))), "as they were");
+    let mut since = (0..10).chain(250..1010);
+    assert!(
+        since.all(|n| changed.has(&key(n)) && !changed.is_kept(&key(n))),
+        "the pages hold them no more"
+    );
+    assert_eq!(changed.held((Unbounded, Unbounded)), 500);
+    assert_eq!(strata.count(), 1020, "all there");
+    settle(&mut strata);
+    assert_eq!(strata.pages.count(), 1020, "and in the pages");
+}
+
+/// Keys that go on changing as fast as they are noted do not keep a refresh
+/// from ending.
+#[test]
+fn a_refresh_ends_though_keys_go_on_changing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut strata = ten_settled(dir.path());
+    let mut refreshed = strata.refresh().unwrap().run().unwrap();
+    for round in 0..64 {
+        for n in 0..1000_u16 {
+            let changed = |versions: &mut Versions| *versions = one_version(1);
+            strata.write(&n.to_be_bytes(), NEWEST, changed).unwrap();
+        }
+        refreshed = match strata.adopt(refreshed).unwrap() {
+            Adopted::Behind(trailing) => trailing.run(),
+            Adopted::Taken(_) => {
+                assert_eq!(round, 1, "as many changed as before");
+                return;
+            }
+            Adopted::Stale(_) => panic!("nothing came between"),
+        };
+    }
+    panic!("it never ended");
 }
 
 /// A value that fills pages of its own goes there at once, unless its key

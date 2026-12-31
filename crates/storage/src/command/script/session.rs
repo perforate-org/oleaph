@@ -15,6 +15,7 @@ use super::beside::Beside;
 use super::graphing::{Bounded, Graphing};
 use super::holding::{Entries, Holding, Unread};
 use super::overlay::Overlay;
+use super::quota::Quota;
 use super::seek::{Hit, Searched, Seek};
 use super::{Left, Op, ran};
 use crate::across::Deadline;
@@ -23,6 +24,9 @@ use crate::command::outcall::Outcall;
 use crate::command::txn::{KeyRange, KvOp, WriteBatch};
 use crate::outcome::{Abort, Answer, Failure};
 use crate::span::Window;
+
+/// The values of keys, in the order of the keys, where they hold any.
+type Values = Vec<Option<Vec<u8>>>;
 
 /// What a session leaves: what it wrote, what else it asked for, what it did
 /// beside the graph, why it cannot go on, if it cannot, and what its program
@@ -261,8 +265,23 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     ///
     /// When the keys cannot be read, and then none wrote.
     pub fn run_all(&mut self, ops: &[Op]) -> Result<Result<Vec<Answer>, Failure>, H::Error> {
+        self.run_within(ops, Quota::MOST)
+    }
+
+    /// Runs `ops` as [`Session::run_all`] does, where their answers may
+    /// carry no more than `quota`: [`Failure::TooMuch`] when they come to
+    /// more, and then none wrote.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::run_all`].
+    pub fn run_within(
+        &mut self,
+        ops: &[Op],
+        quota: Quota,
+    ) -> Result<Result<Vec<Answer>, Failure>, H::Error> {
         self.keys.save();
-        let ran = self.steps(ops);
+        let ran = self.steps(ops, quota);
         self.settle(&ran);
         ran
     }
@@ -277,17 +296,21 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
         }
     }
 
-    /// Runs `ops` in order: those before one that fails keep what they
-    /// wrote.
-    pub(super) fn steps(&mut self, ops: &[Op]) -> Result<Result<Vec<Answer>, Failure>, H::Error> {
-        let mut answers = Vec::with_capacity(ops.len());
+    /// Runs `ops` in order, whose answers are to fit `quota`: those before
+    /// one that fails keep what they wrote.
+    pub(super) fn steps(
+        &mut self,
+        ops: &[Op],
+        quota: Quota,
+    ) -> Result<Result<Vec<Answer>, Failure>, H::Error> {
+        let mut answers = quota.gather();
         for op in ops {
             match ran(op, &mut self.keys, self.now)? {
-                Ok(answer) => answers.push(answer),
+                Ok(answer) => answers.add(answer.carries(), || answer),
                 Err(failure) => return Ok(Err(failure)),
             }
         }
-        Ok(Ok(answers))
+        Ok(answers.all())
     }
 
     /// Applies `batch` after the operations run before.
@@ -365,16 +388,63 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     ///
     /// When the keys cannot be read.
     pub fn entries(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Entries, H::Error> {
-        let range = KeyRange::new(start, end);
         let mut entries = Vec::new();
-        for key in self.keys.keys_between(&range)? {
+        self.each_entry((start, end), |key, value| entries.push((key, value)))?;
+        Ok(entries)
+    }
+
+    /// The same, or [`Failure::TooMuch`] when keys and values come to more
+    /// than `quota`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub fn entries_within(
+        &mut self,
+        range: (Bound<&[u8]>, Bound<&[u8]>),
+        quota: Quota,
+    ) -> Result<Result<Entries, Failure>, H::Error> {
+        let mut entries = quota.gather();
+        self.each_entry(range, |key, value| {
+            entries.add(key.len().saturating_add(value.len()), || (key, value));
+        })?;
+        Ok(entries.all())
+    }
+
+    /// The values of `keys`, in their order, or [`Failure::TooMuch`] when
+    /// they come to more than `quota`.
+    ///
+    /// # Errors
+    ///
+    /// When the keys cannot be read.
+    pub fn values_within(
+        &mut self,
+        keys: &[Vec<u8>],
+        quota: Quota,
+    ) -> Result<Result<Values, Failure>, H::Error> {
+        let mut values = quota.gather();
+        for key in keys {
+            let value = self.value(key)?;
+            values.add(value.as_ref().map_or(0, Vec::len), || value);
+        }
+        Ok(values.all())
+    }
+
+    /// Hands `each` the keys of a range that live now, in order, with their
+    /// values.
+    fn each_entry(
+        &mut self,
+        (start, end): (Bound<&[u8]>, Bound<&[u8]>),
+        mut each: impl FnMut(Vec<u8>, Vec<u8>),
+    ) -> Result<(), H::Error> {
+        for key in self.keys.keys_between(&KeyRange::new(start, end))? {
             if let Some((value, lifetime)) = self.keys.held(&key)?
                 && lifetime.lives_at(self.now)
             {
-                entries.push((key, value));
+                each(key, value);
             }
         }
-        Ok(entries)
+        Ok(())
     }
 
     /// The moment its operations run at.

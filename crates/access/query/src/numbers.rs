@@ -18,8 +18,8 @@ use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_client::{Basis, Direct, Error, Shards, Tries};
 use oleaph_gql::{
-    Aftermath, Beginning, Catalog, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged,
-    Recalled, RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Tallied, Uuids,
+    Aftermath, Beginning, Catalog, Counted, Distance, Fault, Graph, Heeded, Listing, Notice, Page,
+    Paged, Recalled, RecordOf, Resume, Scored, Scoring, Sequence, Stretch, Tallied, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -34,6 +34,9 @@ const WHILE: Duration = Duration::from_secs(1);
 #[derive(Debug)]
 pub(crate) struct Numbers {
     held: Mutex<BTreeMap<(SpaceId, Sequence), Taken>>,
+    /// Until when others may use what they took of a space before a sequence of
+    /// it was set.
+    apart: Mutex<BTreeMap<SpaceId, Deadline>>,
 }
 
 /// Some numbers of a sequence.
@@ -80,7 +83,17 @@ impl Numbers {
     pub(crate) const fn none() -> Self {
         Self {
             held: Mutex::new(BTreeMap::new()),
+            apart: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Whether others may use what they took of `space` before a sequence of it was set by
+    /// whoever takes from this. That one is not to hear of numbers from before.
+    pub(crate) fn is_apart(&self, space: SpaceId, now: Deadline) -> bool {
+        let apart = self.apart.lock().unwrap_or_else(PoisonError::into_inner);
+        apart
+            .get(&space)
+            .is_some_and(|until| !until.since(now).is_zero())
     }
 
     /// The next `count` numbers of `sequence`, of `space` on `shards`, in
@@ -122,9 +135,11 @@ impl Numbers {
         Ok(Counted::Done(taken))
     }
 
-    /// Leaves out what is left of `sequence`, of `space`.
-    fn leave(&self, space: SpaceId, sequence: Sequence) {
+    /// Leaves out what is left of `sequence`, of `space`, which was set by `now`.
+    fn leave(&self, space: SpaceId, sequence: Sequence, now: Deadline) {
         self.with((space, sequence), |held| held.left.clear());
+        let mut apart = self.apart.lock().unwrap_or_else(PoisonError::into_inner);
+        let _before = apart.insert(space, now.after(WHILE));
     }
 
     /// What `work` makes of the numbers of the sequence `of` a space.
@@ -363,7 +378,8 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     /// before they began anew.
     pub(crate) fn leave(&self, counts: &Counts) {
         for sequence in counts.0.keys() {
-            self.numbers.leave(self.basis.space(), *sequence);
+            self.numbers
+                .leave(self.basis.space(), *sequence, self.shards.now());
         }
     }
 
@@ -391,11 +407,16 @@ impl<'a, 'shards, S: Shards> Numbering<'a, 'shards, S> {
     }
 
     /// Has the second sequence, which nobody else knows of, go on from where the
-    /// first came to.
-    pub(crate) async fn hand_on(&self, [before, now]: [Sequence; 2]) -> Result<(), Unanswered> {
+    /// first came to: from what `onto` makes of how much was kept of that.
+    pub(crate) async fn hand_on(
+        &self,
+        [before, now]: [Sequence; 2],
+        onto: impl Fn(i64) -> Result<i64, Fault>,
+    ) -> Result<(), Unanswered> {
         let kept = self.reached(before).await.map_err(Broken::Unread)?;
+        let kept = onto(kept.unwrap_or_default()).map_err(Broken::Fault)?;
         if let Some(own) = &self.own {
-            own.begin(now, kept.unwrap_or_default());
+            own.begin(now, kept);
         }
         Ok(())
     }
@@ -490,7 +511,8 @@ impl<S: Shards> Graph for Numbering<'_, '_, S> {
             Counted::Done(())
         } else {
             let done = set(self.home(), sequence, kept).await?;
-            self.numbers.leave(self.basis.space(), sequence);
+            self.numbers
+                .leave(self.basis.space(), sequence, self.shards.now());
             done
         };
         if resume == Resume::After && done == Counted::Done(()) {
@@ -569,9 +591,25 @@ impl<G: Graph + Sync> Graph for Looked<'_, G> {
 mod tests {
     use std::time::Duration;
 
+    use oleaph_shard::SpaceId;
     use oleaph_storage::Deadline;
 
-    use super::{Taken, WHILE};
+    use super::{Numbers, Taken, WHILE};
+
+    #[test]
+    fn numbers_are_apart_for_as_long_as_others_may_use_what_was_taken_before() {
+        let (numbers, now) = (Numbers::none(), Deadline::from_millis(1_000));
+        assert!(!numbers.is_apart(SpaceId::DEFAULT, now), "none was set");
+        let until = now.after(WHILE);
+        let before = numbers
+            .apart
+            .lock()
+            .unwrap()
+            .insert(SpaceId::DEFAULT, until);
+        assert_eq!(before, None);
+        assert!(numbers.is_apart(SpaceId::DEFAULT, now));
+        assert!(!numbers.is_apart(SpaceId::DEFAULT, until));
+    }
 
     #[test]
     fn what_was_taken_is_given_once_and_twice_as_much_is_taken_next() {

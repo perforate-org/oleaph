@@ -11,7 +11,7 @@
 //! ```
 //! use std::ops::Bound;
 //!
-//! use oleaph_pages::Pages;
+//! use oleaph_pages::{Install, Pages};
 //! use oleaph_tree::{Stored, Tree};
 //!
 //! let dir = tempfile::tempdir()?;
@@ -29,7 +29,8 @@
 //! // Checkpoint the store, and the tree opens from it again.
 //! let mut pages = tree.into_pages()?;
 //! let written = pages.freeze(Vec::new()).expect("none frozen").write()?;
-//! pages.install(written)?;
+//! let listing = pages.installing(Install::Checkpoint(written))?;
+//! pages.adopt(listing)?;
 //! drop(pages);
 //! let tree = Tree::open(Pages::open(dir.path())?)?;
 //! assert_eq!(tree.len(), 2);

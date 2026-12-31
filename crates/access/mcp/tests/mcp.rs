@@ -62,7 +62,7 @@ impl Shards for Held {
                     }));
                 Some(Reply::Applied(Outcome::Committed(Version::new(5))))
             }
-            Call::Latest(keys) => {
+            Call::Latest(keys, _) => {
                 let values = self.values();
                 let found = keys.iter().map(|key| values.get(key).cloned()).collect();
                 Some(Reply::Values(Version::new(5), found))

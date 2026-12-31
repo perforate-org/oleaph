@@ -440,6 +440,7 @@ fn a_push_and_a_pop_have_a_fixed_encoding() {
             &[15, 1, 0, 0, 0, b'l', 2, 2],
             &2_u64.to_le_bytes(),
             &[0],
+            &(1_u64 << 30).to_le_bytes(),
         ]
         .concat()
     );
@@ -612,6 +613,7 @@ fn list_edits_have_a_fixed_encoding() {
             &head(7),
             &[1, 1, 0, 0, 0, b'm', 2],
             &[0],
+            &(1_u64 << 30).to_le_bytes(),
         ]
         .concat()
     );

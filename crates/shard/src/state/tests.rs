@@ -111,15 +111,16 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
         any.kv().get(b"apple").unwrap()
     );
 
+    assert!(!any.has_pages(), "not yet");
     let dir = tempfile::tempdir().unwrap();
     to_pages(&mut any, dir.path());
-    assert!(any.share_in_memory().is_none(), "over pages");
+    assert!(any.has_pages() && any.share_in_memory().is_none());
 
     let machine = RefCell::new(Machine(any));
     let (mut locks, mut begun) = (0, 0);
     let lock = || {
         locks += 1;
-        assert!(locks < 10, "it goes on for ever");
+        assert!(locks < 20, "it goes on for ever");
         let mut held = machine.borrow_mut();
         if locks == 2 {
             drop(held.0.kv.refresh());
@@ -129,9 +130,9 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     };
     let took = |held: &Machine<ShardStateOn<AnyMedium>>| {
         begun += 1;
-        (held.0.kv().version(), Vec::new())
+        Some((held.0.kv().version(), Vec::new()))
     };
-    let (version, taken) = ShardStateOn::cut(lock, took).unwrap();
+    let (version, taken) = ShardStateOn::cut(lock, took).unwrap().unwrap();
     assert_eq!((version, begun), (Version::new(2), 2), "taken anew");
     let Taken::Checkpoint(checkpoint) = taken else {
         panic!("no checkpoint: {taken:?}");
@@ -156,13 +157,52 @@ fn a_state_in_pages_cut_often_keeps_few_files() {
             .0
             .apply(Version::new(version), put(&key));
         let _put = applied.unwrap();
-        let took = |held: &Machine<ShardStateOn<AnyMedium>>| (held.0.kv().version(), Vec::new());
-        let (_, taken) = ShardStateOn::cut(|| machine.borrow_mut(), took).unwrap();
+        let took = |_: &Machine<ShardStateOn<AnyMedium>>| Some(((), Vec::new()));
+        let cut = ShardStateOn::cut(|| machine.borrow_mut(), took);
+        let ((), taken) = cut.unwrap().unwrap();
         assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
         drop(taken);
         most = most.max(files(dir.path()));
     }
     assert!(most < 20, "{most} files");
+}
+
+/// Its graph leaves memory for the checkpoint, not for a file of its own, and
+/// the next checkpoint goes where the pages are by then.
+#[test]
+fn a_state_in_pages_finds_its_graph_in_its_checkpoint_and_goes_where_they_are_moved() {
+    let mut state = ShardState::default();
+    let _vertex = vertex(&mut state, 1, 1);
+    let kv = state.kv().clone().into_medium();
+    let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(state.shard().clone(), kv);
+    any.hold_graph(state.graph().clone());
+    let root = tempfile::tempdir().unwrap();
+    let (from, to) = (root.path().join("from"), root.path().join("to"));
+    to_pages(&mut any, &from);
+    let machine = RefCell::new(Machine(any));
+    let cut = || {
+        let took = |_: &Machine<ShardStateOn<AnyMedium>>| Some(((), Vec::new()));
+        let cut = ShardStateOn::cut(|| machine.borrow_mut(), took);
+        let ((), taken) = cut.unwrap().unwrap();
+        assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
+    };
+    cut();
+    let aside = tempfile::tempdir().unwrap();
+    let swap = Arc::new(Swap::new(aside.path()).unwrap());
+    let whole = machine.borrow().0.graph_in_memory();
+    // What was looked at of late stays the first time.
+    for _ in 0..2 {
+        ShardStateOn::shed_graph(|| machine.borrow_mut(), (&swap, 0)).unwrap();
+    }
+    assert!(machine.borrow().0.graph_in_memory() < whole, "it left");
+    assert_eq!(swap.size().unwrap(), 0, "for the checkpoint has it");
+
+    std::fs::rename(&from, &to).unwrap();
+    machine.borrow_mut().0.moved(&from, &to);
+    let applied = machine.borrow_mut().0.apply(Version::new(2), put("pear"));
+    let _put = applied.unwrap();
+    cut();
+    assert!(!from.exists(), "nothing is written where they were");
 }
 
 #[test]
@@ -201,9 +241,12 @@ fn a_state_of_many_chunks_is_cut_into_them_all() {
     let chunks = chunks(&state);
     assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
     let machine = RefCell::new(Machine(state));
-    let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
+    let refused = ShardState::cut(|| machine.borrow_mut(), |_| None::<((), Vec<u8>)>);
+    assert!(refused.unwrap().is_none(), "not to be taken now");
+    let cut = ShardState::cut(|| machine.borrow_mut(), |_| Some(((), Vec::new())));
+    let ((), taken) = cut.unwrap().unwrap();
     assert!(
-        matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
+        matches!(&taken, Taken::Chunks(them) if *them == chunks),
         "cut as it cuts: {taken:?}"
     );
     let copied = ShardState::copy(

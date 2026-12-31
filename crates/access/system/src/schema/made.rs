@@ -502,7 +502,8 @@ impl<'c> Source<'c> {
         );
         let own = self.along(reference.by())?;
         let index = Oid::of_index(other.keeper(by)?)?;
-        Some(Constraint::new(known, self.known()?, own, (index, rule)))
+        let constraint = Constraint::new(known, self.known()?, own, (index, rule));
+        Some(constraint.binding(reference.binds()))
     }
 
     /// What `condition`, the `nth` that it has, has its rows meet.
@@ -514,12 +515,8 @@ impl<'c> Source<'c> {
         let columns = self.found(condition.says().properties())?;
         let written = condition.says().written();
         let rule = Rule::Checks(self.ground.searched.expressed(written));
-        Some(Constraint::new(
-            known,
-            self.known()?,
-            columns,
-            (Oid::NONE, rule),
-        ))
+        let constraint = Constraint::new(known, self.known()?, columns, (Oid::NONE, rule));
+        Some(constraint.binding(condition.binds()))
     }
 
     /// What has the ends of its edges be rows of other tables.

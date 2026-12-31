@@ -448,16 +448,19 @@ impl Driven {
         let last = Position::new(first, Term::ZERO);
         self.base = Base::new(last, Some((first, members.clone())));
         self.disk = vec![Entry::new(Term::ZERO, Payload::Change(members))];
-        self.crash();
+        self.crash(first);
         self.core.sprout(Sprout::Votes);
     }
 
-    fn crash(&mut self) {
+    /// Starts again from its disk, with a machine that applied the log up to
+    /// `applied`.
+    fn crash(&mut self, applied: Index) {
         self.unsynced.clear();
         self.pace = Pace::Even;
         let start = self.base.last().index().since(Index::ZERO);
         let tail = self.disk.get(start..).unwrap_or_default().to_vec();
         self.core = Core::recover(self.config.clone(), self.hard, self.base.clone(), tail);
+        self.core.resume(applied);
         // The driver writes the new incarnation before anything else.
         self.hard = self.core.hard();
     }
@@ -800,7 +803,13 @@ fn replay(path: &Path) -> Result<(), Fault> {
             "loosen" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Loose),
             "tighten" => driven.get_mut(&replica()?).unwrap().keep(Keeping::Synced),
             "sync" => driven.get_mut(&replica()?).unwrap().sync(),
-            "crash" => driven.get_mut(&replica()?).unwrap().crash(),
+            "crash" | "crashApplied" => {
+                // What the model's replica knows committed is what its
+                // machine applied.
+                let who = replica()?;
+                let applied = Index::new(models(step)?[&name(who)].commit);
+                driven.get_mut(&who).unwrap().crash(applied);
+            }
             "deliver" => {
                 let (from, to, message) = message(step)?;
                 let reader = driven.get_mut(&to).unwrap();

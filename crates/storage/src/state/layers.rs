@@ -19,6 +19,12 @@ impl KvStateOn<AnyMedium> {
         Some(self.over(self.keys.share_in_memory()?))
     }
 
+    /// Whether its keys have pages ([`AnyMedium::has_pages`]).
+    #[must_use]
+    pub const fn has_pages(&self) -> bool {
+        self.keys.has_pages()
+    }
+
     /// A copy of all but its keys, over `keys`, a copy of them.
     fn over(&self, keys: AnyMedium) -> Self {
         Self {

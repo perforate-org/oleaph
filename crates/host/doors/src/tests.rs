@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::yield_now;
 use tokio::time::{Instant, timeout};
 
 use super::{Door, Guest, Network, PARTING, Room, SILENT, STALLED, files, widen};
@@ -205,6 +206,16 @@ async fn a_guest_that_takes_nothing_of_what_it_is_sent_is_given_up() {
     // One that takes some has as long again.
     let mut some = vec![0; 1 << 20];
     hear(&mut visitor, &mut some).await;
+    // The system makes room in its own time, which is not that of the clock that stands still.
+    let mut sent_more = guest.write(&more).await;
+    for _ in 0..1 << 20 {
+        if sent_more.is_ok() {
+            break;
+        }
+        yield_now().await;
+        sent_more = guest.write(&more).await;
+    }
+    assert!(sent_more.unwrap() > 0);
     let again = Instant::now();
     let pieces = [io::IoSlice::new(&more)];
     let resending = async {
@@ -244,4 +255,40 @@ fn the_process_may_have_as_many_files_open_as_it_is_granted() {
         assert_eq!(limit.current, limit.maximum);
     }
     assert_eq!(widen(), files, "once is enough");
+}
+
+//= docs/protection.md#memory-for-requests
+//# It may stop for 60 seconds, and what comes buys time at the pace of
+//# 4 KiB a second.
+//= docs/protection.md#memory-for-requests
+//# Between requests a Redis or PostgreSQL client may say nothing for as
+//# long as it likes.
+#[tokio::test(start_paused = true)]
+async fn a_guest_that_stops_amid_something_is_let_go() {
+    let door = door(&Room::of(9)).await;
+    let mut visitor = visitor(&door).await;
+    let mut guest = guest(&door).await;
+    let amid = guest.amid();
+    let mut heard = [0; 8];
+    let mut silence = async |seconds| {
+        let reading = timeout(Duration::from_secs(seconds), guest.read(&mut heard));
+        reading.await.map(|read| read.map_err(|why| why.kind()))
+    };
+    assert!(silence(600).await.is_err(), "between two it is waited for");
+
+    let late = Ok(Err(io::ErrorKind::TimedOut));
+    amid.begin(1);
+    assert!(silence(40).await.is_err());
+    visitor.write_all(b"but").await.unwrap();
+    assert_eq!(silence(1).await, Ok(Ok(3)));
+    assert!(
+        silence(19).await.is_err(),
+        "what came bought next to nothing"
+    );
+    assert_eq!(silence(2).await, late);
+
+    amid.begin(2);
+    assert!(silence(59).await.is_err(), "it has as long for the next");
+    amid.end();
+    assert!(silence(600).await.is_err());
 }

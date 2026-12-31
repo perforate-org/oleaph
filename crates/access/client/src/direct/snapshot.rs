@@ -44,7 +44,7 @@ pub(super) mod swept;
 /// The graph of a space as of one moment, whichever shards hold it.
 #[derive(Debug)]
 pub struct Snapshot<'shards, S> {
-    direct: Direct<'shards, S>,
+    shards: &'shards S,
     space: SpaceId,
     moment: Deadline,
 }
@@ -163,8 +163,13 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     pub(super) fn uuids(&self, uuids: Uuids, count: usize) -> Result<Vec<Uuid>, Error> {
         let mut seed = [0; 32];
         getrandom::fill(&mut seed).map_err(|error| Error::Failed(error.to_string()))?;
-        let since = Duration::from_nanos(self.direct.shards.now().nanos());
+        let since = Duration::from_nanos(self.shards.now().nanos());
         Ok(uuids.drawn(&seed, since, count))
+    }
+
+    /// What asks one shard.
+    const fn direct(&self) -> Direct<'shards, S> {
+        Direct::new(self.shards)
     }
 
     /// The graph of `space` on `shards` as it is now, on the clock
@@ -179,7 +184,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     #[must_use]
     pub const fn at(shards: &'shards S, space: SpaceId, moment: Deadline) -> Self {
         Self {
-            direct: Direct::new(shards),
+            shards,
             space,
             moment,
         }
@@ -351,7 +356,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     ) -> Result<(Vec<(Shard, Version)>, Vec<Option<Vec<u8>>>), Error> {
         let mut shards = BTreeMap::new();
         for key in touched {
-            let shard = self.direct.locate(self.space, &key)?;
+            let shard = self.direct().locate(self.space, &key)?;
             let _first = shards.entry(shard).or_insert(key);
         }
         let looks = shards.into_values().map(Look::Start);
@@ -528,7 +533,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// The shard that holds all of the space's graph, if one does.
     fn alone(&self) -> Option<ShardId> {
-        let runs = self.direct.shards.partitions(self.space);
+        let runs = self.shards.partitions(self.space);
         let [(run, shard)] = runs.as_slice() else {
             return None;
         };
@@ -587,7 +592,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// order. They go by the texts that there are now, not by those of the
     /// moment.
     pub(super) async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {
-        if self.direct.shards.assurance(self.space) == Some(Assurance::Bft) {
+        if self.shards.assurance(self.space) == Some(Assurance::Bft) {
             // No member of a committee has an index that the others vouch for.
             return Ok(vec![Scored::Never; scorings.len()]);
         }
@@ -605,7 +610,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
                 Err(untold) => untold,
             };
             match (pauses.next(), untold) {
-                (Some(pause), _) => self.direct.shards.pause(pause).await,
+                (Some(pause), _) => self.shards.pause(pause).await,
                 (None, Untold::Unbuilt) => return Ok(Scored::Unbuilt),
                 (None, Untold::Met(error)) => return Err(error),
             }
@@ -616,7 +621,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     async fn told(&self, scoring: &Scoring) -> Result<Result<Scored, Untold>, Error> {
         let asked = self.wordings(scoring)?.into_iter().map(async |asked| {
             let (shard, wording) = asked;
-            let reply = self.direct.call(shard, Call::Words(wording)).await?;
+            let reply = self.direct().call(shard, Call::Words(wording)).await?;
             if let Reply::Worded(fits) = reply {
                 return Ok(fits.ok_or(Untold::Unbuilt));
             }
@@ -723,7 +728,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Span::new(group::beside(first), end)
         };
         let all = area(Vgp::FIRST).into_iter();
-        let parts = all.flat_map(|all| self.direct.shards.parts(self.space, &all));
+        let parts = all.flat_map(|all| self.shards.parts(self.space, &all));
         let mut rest: Vec<_> = parts.map(|(part, _)| part).collect();
         if rest.is_empty() {
             return Err(Error::Unmapped(self.space));
@@ -790,7 +795,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// Waits before the next round, unless `error` was met too often.
     async fn pause(&self, pauses: &mut Pauses, error: Error) -> Result<(), Error> {
         let pause = pauses.next().ok_or(error)?;
-        self.direct.shards.pause(pause).await;
+        self.shards.pause(pause).await;
         Ok(())
     }
 
@@ -816,7 +821,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
 
     /// The partitions of the space, and the shard that holds them.
     fn runs(&self) -> Result<Vec<(RangeInclusive<Vgp>, ShardId)>, Error> {
-        let runs = self.direct.shards.partitions(self.space);
+        let runs = self.shards.partitions(self.space);
         if runs.is_empty() {
             Err(Error::Unmapped(self.space))
         } else {
@@ -867,15 +872,15 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
             Look::Vertices(roster) | Look::Count(roster) => {
                 self.partition(*roster.partitions().start())
             }
-            Look::Value(key) | Look::Start(key) => self.direct.locate(self.space, key),
-            Look::Sweep(window) => self.direct.locate(self.space, window.span().start()),
+            Look::Value(key) | Look::Start(key) => self.direct().locate(self.space, key),
+            Look::Sweep(window) => self.direct().locate(self.space, window.span().start()),
             Look::Rows(_) | Look::Walk(_) | Look::Common(_) | Look::Query(_) => Err(unfit()),
         }
     }
 
     /// The shard that holds partition `vgp`.
     fn partition(&self, vgp: Vgp) -> Result<ShardId, Error> {
-        self.direct.locate(self.space, &partition_start(vgp)?)
+        self.direct().locate(self.space, &partition_start(vgp)?)
     }
 
     /// What `part` finds on `shard`; the inner error when asking again
@@ -883,7 +888,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     async fn ask<K>(&self, shard: ShardId, part: Part<K>) -> Result<Asked<K>, Error> {
         let (keys, looks): (Vec<_>, Vec<_>) = part.into_iter().unzip();
         let call = Call::AsOf(AsOf::new(self.moment, looks));
-        let reply = self.direct.call(shard, call).await?;
+        let reply = self.direct().call(shard, call).await?;
         if let Reply::AsOf(found) = reply {
             return if found.len() == keys.len() {
                 Ok(Ok(keys.into_iter().zip(found).collect()))
@@ -898,7 +903,7 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
     /// pass it.
     async fn waits(&self, shard: ShardId, error: Error) -> Result<Error, Error> {
         if let Error::Refused(abort) = error {
-            return self.direct.refused(shard, abort).await;
+            return self.direct().refused(shard, abort).await;
         }
         if matches!(error, Error::Unsettled(Unsettled::Open { .. })) {
             return Ok(error);
