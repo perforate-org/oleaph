@@ -246,7 +246,10 @@ if runs replay; then
   # n3-refilled.itf.json (`refilledADisk`) one whose disk lost everything
   # takes the log again. A change to the model that they no longer follow
   # needs new ones, made the same way: `quint run --mbt --out-itf` with the
-  # witness as the invariant, and the options above.
+  # witness as the invariant, and the options above. In m4-ahead.itf.json a
+  # state on disk takes the place of a log that lacks what it holds
+  # (`crashApplied`), which no witness tells from a snapshot: it came of
+  # `progress` with that step in place of others that are as seldom.
   record_step=progress record_traces "$spec" n3
   record_step=progress record_init=ledInit record_traces "$spec" m4
   record_step=progress record_init=leftInit record_name=m4-left record_traces "$spec" m4
