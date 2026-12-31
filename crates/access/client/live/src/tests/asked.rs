@@ -53,7 +53,7 @@ impl Shards for Known {
     }
 
     async fn pause(&self, _length: Duration) {
-        std::future::pending().await
+        std::future::pending::<()>().await;
     }
 
     fn next_txn(&self) -> TxnId {

@@ -76,11 +76,9 @@ impl World {
 
     /// How often they were asked for changes at once.
     fn hurried(&self) -> usize {
-        let asked = self.asked.lock();
-        let hurried = asked
-            .iter()
-            .filter(|within| **within == Some(Duration::ZERO));
-        hurried.count()
+        let asked = self.asked.lock().clone();
+        let hurried = |within: &&Option<Duration>| **within == Some(Duration::ZERO);
+        asked.iter().filter(hurried).count()
     }
 }
 
@@ -230,10 +228,10 @@ impl Interpret for Counter {
         if call.procedure_name() == Some(b"add") {
             session.write(WriteBatch::new().put("app/counter/n", "7"));
         }
-        match session.value(b"app/counter/n") {
-            Ok(held) => Interpreted::Replied(held.map(Vec::from).unwrap_or_default()),
-            Err(_) => Interpreted::Failed(b"unread".to_vec()),
-        }
+        session.value(b"app/counter/n").map_or_else(
+            |_| Interpreted::Failed(b"unread".to_vec()),
+            |held| Interpreted::Replied(held.unwrap_or_default()),
+        )
     }
 
     fn register(&self, _code: &[u8]) -> Result<Library, String> {
