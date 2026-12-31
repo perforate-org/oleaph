@@ -68,6 +68,13 @@ pub fn principal_of(id: &str) -> String {
     oleaph_driver::principal_of(id)
 }
 
+/// The query `text`, in `"sql"` or `"gql"`, with a `?` for each value in it.
+#[pyfunction]
+#[must_use]
+pub fn shape(language: &str, text: &str) -> String {
+    oleaph_driver::shape(language, text)
+}
+
 /// A cluster joined.
 #[pyclass(frozen, module = "oleaph._native")]
 #[derive(Debug)]
@@ -107,6 +114,13 @@ pub struct Space {
 
 #[pymethods]
 impl Space {
+    /// What it is called.
+    #[getter]
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.here.name()
+    }
+
     /// The value `key` holds, or nothing.
     pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.get(key))

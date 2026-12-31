@@ -9,6 +9,7 @@ from . import _ask
 from ._ask import Direction, Properties, Selection, Step
 from ._frame import Reader
 from ._shape import integer
+from ._told import Told
 from ._value import QueryParameter
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult, decode_result
@@ -135,15 +136,18 @@ class Graph(GraphReads):
     ``NodeNotFoundError``.
     """
 
-    __slots__ = ("_inner", "_within")
+    __slots__ = ("_inner", "_told", "_within")
 
-    def __init__(self, native: "_native.Graph", within: bytes = b"") -> None:
+    def __init__(
+        self, native: "_native.Graph", told: Told, within: bytes = b""
+    ) -> None:
         self._inner = native
+        self._told = told
         self._within = within
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._inner.query(self._within + asked)
+        return self._told.ask(self._inner.query, asked, self._within)
 
     async def add_node(
         self,
@@ -258,7 +262,8 @@ class Graph(GraphReads):
         It copies nothing, and follows what others change. A part of a part has
         what both choose.
         """
-        return SubGraph(self._inner, self._within + _ask.within(nodes, edges))
+        within = self._within + _ask.within(nodes, edges)
+        return SubGraph(self._inner, self._told, within)
 
     def snapshot(self) -> "Snapshot":
         """The graph as it is now, for reads that must agree with each other.
@@ -269,7 +274,7 @@ class Graph(GraphReads):
         Byzantine fault tolerant shard, whose time trails the clocks of its
         replicas, before the snapshot is first read there.
         """
-        return Snapshot(self._inner.snapshot(), self._within)
+        return Snapshot(self._inner.snapshot(), self._told, self._within)
 
 
 class SubGraph(Graph):
@@ -296,15 +301,16 @@ class SpaceView:
     were granted (``Space.for_user``).
     """
 
-    __slots__ = ("_shown",)
+    __slots__ = ("_shown", "_told")
 
-    def __init__(self, graph: "_native.Graph") -> None:
+    def __init__(self, graph: "_native.Graph", told: Told) -> None:
         self._shown = graph
+        self._told = told
 
     @property
     def graph(self) -> Graph:
         """The space's graph."""
-        return Graph(self._shown)
+        return Graph(self._shown, self._told)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
         """What the space's graph answers ``query``, in GQL (ISO/IEC 39075).
@@ -338,7 +344,7 @@ class SpaceView:
         return await self._query(_ask.sql(query, parameters))
 
     async def _query(self, asked: bytes) -> QueryResult:
-        return decode_result(Reader(await self._shown.query(asked)))
+        return decode_result(Reader(await self._told.ask(self._shown.query, asked)))
 
 
 class Snapshot(GraphReads):
@@ -350,15 +356,16 @@ class Snapshot(GraphReads):
     new snapshot may do.
     """
 
-    __slots__ = ("_inner", "_within")
+    __slots__ = ("_inner", "_told", "_within")
 
-    def __init__(self, native: "_native.Snapshot", within: bytes) -> None:
+    def __init__(self, native: "_native.Snapshot", told: Told, within: bytes) -> None:
         self._inner = native
+        self._told = told
         self._within = within
 
     @override
     def _query(self, asked: bytes) -> Awaitable[bytes | None]:
-        return self._inner.query(self._within + asked)
+        return self._told.ask(self._inner.query, asked, self._within)
 
     async def gql(self, query: str, /, **parameters: QueryParameter) -> QueryResult:
         """What the graph as it was answers ``query``, as ``Space.gql`` does.

@@ -112,6 +112,13 @@ pub fn principal_of(id: String) -> String {
     oleaph_driver::principal_of(&id)
 }
 
+/// The query `text`, in `"sql"` or `"gql"`, with a `?` for each value in it.
+#[napi]
+#[must_use]
+pub fn shape(language: String, text: String) -> String {
+    oleaph_driver::shape(&language, &text)
+}
+
 /// A cluster joined.
 #[napi]
 #[derive(Debug)]
@@ -163,6 +170,13 @@ pub struct Space {
 
 #[napi]
 impl Space {
+    /// What it is called.
+    #[napi(getter)]
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.here.name().to_owned()
+    }
+
     /// The value `key` holds, or nothing.
     #[napi]
     pub fn get(&self, id: u32, key: &[u8]) {

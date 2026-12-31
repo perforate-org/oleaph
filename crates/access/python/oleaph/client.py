@@ -17,6 +17,7 @@ from typing import Any, Final, Literal, NamedTuple, Unpack, cast
 from . import _native
 from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
+from ._trace import told
 from ._window import encode_window, entries
 from .batch import Batch, replacement
 from .errors import ConflictError
@@ -180,7 +181,7 @@ class Space(SpaceView):
     __slots__ = ("_inner",)
 
     def __init__(self, native: _native.Space) -> None:
-        super().__init__(native.graph())
+        super().__init__(native.graph(), told(native.name))
         self._inner = native
 
     def for_user(self, user: str | None) -> SpaceView:
@@ -208,11 +209,12 @@ class Space(SpaceView):
         It asks nothing, so make one for each request. Maps know no permissions,
         so it has none.
         """
-        return SpaceView(self._inner.graph().for_user(user))
+        return SpaceView(self._inner.graph().for_user(user), self._told)
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
-        return _value(map, await self._inner.get(map.key(key)))
+        with self._told.call("get", map):
+            return _value(map, await self._inner.get(map.key(key)))
 
     async def get_many[K, V](self, map: Map[K, V], keys: Sequence[K]) -> list[V | None]:
         """The values ``keys`` of ``map`` hold, in their order.
@@ -221,7 +223,8 @@ class Space(SpaceView):
         of it.
         """
         asked = b"".join([sized(map.key(key)) for key in keys])
-        read = Reader(await self._inner.get_many(asked))
+        with self._told.call("get_many", map):
+            read = Reader(await self._inner.get_many(asked))
         return [_value(map, read.held()) for _ in keys]
 
     async def range[K, V](
@@ -244,7 +247,8 @@ class Space(SpaceView):
         asked = encode_window(map, options)
         if asked is None:
             return []
-        read = Reader(await self._inner.range(asked))
+        with self._told.call("range", map):
+            read = Reader(await self._inner.range(asked))
         return [*entries(map, read)]
 
     async def scan[K, V](
@@ -258,7 +262,8 @@ class Space(SpaceView):
         """
         asked = encode_window(map, options)
         while asked is not None:
-            page = Reader(await self._inner.page(asked))
+            with self._told.call("scan", map):
+                page = Reader(await self._inner.page(asked))
             asked = page.held()
             for entry in entries(map, page):
                 yield entry
@@ -281,7 +286,9 @@ class Space(SpaceView):
         Once a value expires, its key holds nothing. A later ``put`` without
         ``expires_in`` has it last.
         """
-        await self.write(Batch().put(map, key, value, expires_in=expires_in))
+        batch = Batch().put(map, key, value, expires_in=expires_in)
+        with self._told.call("put", map):
+            await self._inner.write(bytes(batch))
 
     async def insert[K, V](
         self,
@@ -296,7 +303,9 @@ class Space(SpaceView):
         It fails as ``AlreadyExistsError`` otherwise. ``expires_in`` is as
         :meth:`put` has it.
         """
-        await self.write(Batch().insert(map, key, value, expires_in=expires_in))
+        batch = Batch().insert(map, key, value, expires_in=expires_in)
+        with self._told.call("insert", map):
+            await self._inner.write(bytes(batch))
 
     async def add[K](
         self,
@@ -315,11 +324,13 @@ class Space(SpaceView):
         integer would have.
         """
         batch = Batch().add(map, key, by, min=min, max=max)
-        return Reader(await self._inner.write(bytes(batch))).one(LONG)
+        with self._told.call("add", map):
+            return Reader(await self._inner.write(bytes(batch))).one(LONG)
 
     async def delete[K, V](self, map: Map[K, V], key: K) -> None:
         """Deletes ``key`` of ``map``, if it holds anything."""
-        await self.write(Batch().delete(map, key))
+        with self._told.call("delete", map):
+            await self._inner.write(bytes(Batch().delete(map, key)))
 
     async def write(self, batch: Batch) -> None:
         """Applies ``batch``, all of it or none.
@@ -327,7 +338,8 @@ class Space(SpaceView):
         It takes one round trip when one shard holds its keys, and is one
         transaction across the shards otherwise.
         """
-        await self._inner.write(bytes(batch))
+        with self._told.call("write", writes=len(batch)):
+            await self._inner.write(bytes(batch))
 
     async def update[K, V](
         self,
@@ -384,7 +396,8 @@ class Space(SpaceView):
                 return Outrun(why)
             return value
 
-        return await retried(attempt)
+        with self._told.call("update", map):
+            return await retried(attempt)
 
     async def transact[T](self, run: Callable[[Transaction], T | Awaitable[T]]) -> T:
         """What ``run`` returns, once all that it read and wrote is made as one.
@@ -412,7 +425,8 @@ class Space(SpaceView):
         To change one key, :meth:`update` is shorter; to write without reading,
         use :meth:`write`.
         """
-        return await retried(lambda: Attempt(self._inner).make(run))
+        with self._told.call("transact"):
+            return await retried(lambda: Attempt(self._inner, self._told).make(run))
 
 
 def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:

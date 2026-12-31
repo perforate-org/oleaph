@@ -267,6 +267,21 @@ result = await db.for_user(owner).gql("MATCH (p:Post) RETURN p.title AS title")
 [Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
 says what can be granted.
 
+## What it tells OpenTelemetry
+
+With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later
+installed otherwise, each call is a span, such as `get users`, and its duration
+goes to the metric `db.client.operation.duration`. Both are named as the
+[conventions for database clients][semconv] ask, and go where your program sends
+its own; until it sets an SDK up, nothing is recorded.
+
+A call that is tried again is one span. So is each run of the function that
+`transact` or `update` takes, with what it reads and its commit inside. A query's
+text has a `?` for each value that is written in it, and neither keys, values,
+parameters nor the messages of errors are told.
+
+[semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
+
 ## Good to know
 
 - `t` holds the types of keys and values: `text`, `bytes`, `bool`, the integers

@@ -4,7 +4,7 @@
  * other side.
  */
 
-import { type Reader, Writer } from "../frame.ts";
+import { Reader, Writer } from "../frame.ts";
 import type { NodeId } from "../node.ts";
 import * as t from "./column.ts";
 import { type QueryResult, readResult } from "./result.ts";
@@ -68,6 +68,31 @@ const Tag = {
   addEdgeAcyclic: 17,
   within: 18,
 } as const;
+
+/** What a program calls those by that it calls by another name. */
+const NAMES: { readonly [tag: string]: string } = {
+  nodes: "getNodes",
+  degrees: "degree",
+  linked: "hasEdge",
+  follow: "traverse",
+  shortest: "shortestPath",
+  addEdgeAcyclic: "addEdge",
+};
+const NAMED = new Map<number, string>(
+  Object.entries(Tag).map(([tag, byte]) => [byte, NAMES[tag] ?? tag]),
+);
+
+/** The name of the method that asks what `frame` does. */
+export function operation(frame: Uint8Array): string {
+  return NAMED.get(new Reader(frame).byte()) ?? "query";
+}
+
+/** The text of the query that `frame` asks, if it asks one. */
+export function query(frame: Uint8Array): string | undefined {
+  const reader = new Reader(frame);
+  const tag = reader.byte();
+  return tag === Tag.gql || tag === Tag.sql ? reader.text() : undefined;
+}
 
 const asking = (what: keyof typeof Tag): Writer => new Writer().byte(Tag[what]);
 

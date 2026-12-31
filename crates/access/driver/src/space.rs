@@ -4,6 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::Direct;
+use oleaph_meta::SpaceName;
 use oleaph_sdk::{Raw, Watched};
 use oleaph_shard::SpaceId;
 use oleaph_storage::{KeyValue, Window};
@@ -22,11 +23,18 @@ const PAGE: u64 = 1 << 20;
 pub struct Space {
     link: Link,
     id: SpaceId,
+    name: SpaceName,
 }
 
 impl Space {
-    pub(crate) const fn new(link: Link, id: SpaceId) -> Self {
-        Self { link, id }
+    pub(crate) const fn new(link: Link, id: SpaceId, name: SpaceName) -> Self {
+        Self { link, id, name }
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.name.as_str()
     }
 
     pub(crate) const fn id(&self) -> SpaceId {

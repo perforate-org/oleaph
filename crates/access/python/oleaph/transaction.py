@@ -9,6 +9,7 @@ from typing import Unpack, cast
 from . import _native
 from ._again import Outrun
 from ._frame import Reader, sized
+from ._told import Told
 from ._window import encode_window, entries
 from .batch import Batch
 from .errors import ConflictError
@@ -46,10 +47,19 @@ class Transaction:
     It is good until that function returns.
     """
 
-    __slots__ = ("_begun", "_conflict", "_ended", "_gets", "_space", "_writes")
+    __slots__ = (
+        "_begun",
+        "_conflict",
+        "_ended",
+        "_gets",
+        "_space",
+        "_told",
+        "_writes",
+    )
 
-    def __init__(self, space: _native.Space) -> None:
+    def __init__(self, space: _native.Space, told: Told) -> None:
         self._space = space
+        self._told = told
         self._begun: _native.Transaction | None = None
         self._writes = Batch()
         self._gets: _Gets | None = None
@@ -91,8 +101,10 @@ class Transaction:
         if asked is None:
             return []
         self._send(self._gets)
-        came = self._native().range(self._taken(), asked)
-        return [*entries(map, Reader(await self._noting(came)))]
+        with self._told.call("range", map):
+            came = self._native().range(self._taken(), asked)
+            read = Reader(await self._noting(came))
+        return [*entries(map, read)]
 
     def put[K, V](
         self,
@@ -138,8 +150,10 @@ class Transaction:
         if gets is None or gets is not self._gets:
             return
         self._gets = None
+        telling = self._told.call("get_many")
         came = self._native().get_many(self._taken(), b"".join(gets.keys))
         came.add_done_callback(gets.settle)
+        came.add_done_callback(telling.settle)
 
     async def _noting[T](self, call: Awaitable[T]) -> T:
         """What ``call`` answers. A conflict is noted, whoever catches it."""
@@ -155,10 +169,13 @@ class Transaction:
         if self._conflict is not None:
             raise self._conflict
         writes = self._taken()
-        if self._begun is not None:
-            await self._noting(self._begun.commit(writes))
-        elif writes:
-            await self._space.write(writes)
+        if self._begun is None and not writes:
+            return
+        with self._told.call("commit"):
+            if self._begun is None:
+                await self._space.write(writes)
+            else:
+                await self._noting(self._begun.commit(writes))
 
     async def _outrun(self) -> ConflictError | None:
         """Why what failed in the transaction means nothing, if it does.

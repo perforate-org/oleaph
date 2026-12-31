@@ -6,12 +6,14 @@ import { Writer } from "@oleaph/data/wire";
 import type * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type PutOptions } from "./batch.ts";
-import type { Calls } from "./calls.ts";
 import type { OleaphError } from "./error.ts";
 import { returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
 import type { CallOptions } from "./options.ts";
+import type { Call, Traced } from "./trace.ts";
 import { encodeWindow, entries } from "./window.ts";
+
+const COMMIT: Call = { operation: "commit" };
 
 /** Keys to read in one call, which goes once the code that asks awaits. */
 type Gets = { readonly keys: Writer; readonly read: Promise<Answer> };
@@ -22,7 +24,7 @@ type Gets = { readonly keys: Writer; readonly read: Promise<Answer> };
  */
 export class Transaction {
   readonly #space: native.Space;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
   readonly #options: CallOptions;
   /** Begun by the first read. */
   #begun: native.Transaction | undefined;
@@ -33,7 +35,7 @@ export class Transaction {
   #ended = false;
 
   /** @internal */
-  constructor(space: native.Space, calls: Calls, options: CallOptions) {
+  constructor(space: native.Space, calls: Traced, options: CallOptions) {
     this.#space = space;
     this.#calls = calls;
     this.#options = options;
@@ -76,7 +78,10 @@ export class Transaction {
     if (asked === undefined) {
       return [];
     }
-    const read = await this.#call((begun, id, writes) => begun.range(id, writes, asked));
+    const read = await this.#call(
+      { operation: "range", map },
+      (begun, id, writes) => begun.range(id, writes, asked),
+    );
     return [...entries(map, read)];
   }
 
@@ -106,7 +111,7 @@ export class Transaction {
   /** A read of the keys that are asked for before the code awaits. */
   #gather(): Gets {
     const keys = new Writer();
-    const read = this.#call((begun, id, writes) => {
+    const read = this.#call({ operation: "getMany" }, (begun, id, writes) => {
       if (this.#gets?.keys === keys) {
         this.#gets = undefined;
       }
@@ -117,6 +122,7 @@ export class Transaction {
 
   /** What `act` is answered. Calls go in the order they are made in. */
   async #call(
+    call: Call,
     act: (begun: native.Transaction, id: number, writes: Uint8Array) => void,
   ): Promise<Answer> {
     const writes = this.#writes.frame;
@@ -126,7 +132,7 @@ export class Transaction {
     try {
       this.#begun ??= returned(() => this.#space.transact());
       const begun = this.#begun;
-      return await this.#calls.read((id) => act(begun, id, writes), this.#options);
+      return await this.#calls.read(call, (id) => act(begun, id, writes), this.#options);
     } catch (error) {
       if (isConflict(error)) {
         this.#conflict ??= error;
@@ -146,10 +152,10 @@ export class Transaction {
       throw this.#conflict;
     }
     if (this.#begun !== undefined) {
-      await this.#call((begun, id, writes) => begun.commit(id, writes));
+      await this.#call(COMMIT, (begun, id, writes) => begun.commit(id, writes));
     } else if (this.#writes.size > 0) {
       const { frame } = this.#writes;
-      await this.#calls.answer((id) => this.#space.write(id, frame), this.#options);
+      await this.#calls.answer(COMMIT, (id) => this.#space.write(id, frame), this.#options);
     }
   }
 
@@ -163,7 +169,7 @@ export class Transaction {
     const committed = this.#ended;
     this.#ended = true;
     if (this.#conflict === undefined && this.#begun !== undefined && !committed) {
-      await this.#call((begun, id) => begun.verify(id)).catch(() => {});
+      await this.#call({ operation: "verify" }, (begun, id) => begun.verify(id)).catch(() => {});
     }
     return this.#conflict;
   }
@@ -172,7 +178,7 @@ export class Transaction {
 /** What `run` returns, once what it read and wrote was made as one. */
 export function transact<T>(
   space: native.Space,
-  calls: Calls,
+  calls: Traced,
   run: (tx: Transaction) => T | Promise<T>,
   options: CallOptions,
 ): Promise<T> {

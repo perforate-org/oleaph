@@ -12,10 +12,10 @@ import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
-import type { Answer } from "./frame.ts";
 import { SpaceView } from "./graph.ts";
 import { type CallOptions, unlessAborted } from "./options.ts";
 import { transact, type Transaction } from "./transaction.ts";
+import { type Call, Traced } from "./trace.ts";
 import { encodeWindow, entries } from "./window.ts";
 
 /** The type of {@link DELETE}. */
@@ -128,7 +128,7 @@ export class Cluster implements Disposable {
   /** The space named `name`, or else the one that the URL names, or `default`. */
   async space(name?: string, options: CallOptions = {}): Promise<Space> {
     const found = await unlessAborted(() => answered(this.#native.space(name)), options);
-    return new Space(found, this.#calls);
+    return new Space(found, new Traced(this.#calls, found.name));
   }
 
   /**
@@ -147,18 +147,13 @@ export class Cluster implements Disposable {
 /** Typed reads and writes of the maps in one space, and its graph. */
 export class Space extends SpaceView {
   readonly #native: native.Space;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   /** @internal */
-  constructor(space: native.Space, calls: Calls) {
+  constructor(space: native.Space, calls: Traced) {
     super(space.graph(), calls);
     this.#native = space;
     this.#calls = calls;
-  }
-
-  /** The frame that answers the call `begin` makes. */
-  #read(begin: (id: number) => void, options: CallOptions): Promise<Answer> {
-    return this.#calls.read(begin, options);
   }
 
   /**
@@ -196,7 +191,11 @@ export class Space extends SpaceView {
     key: K,
     options: CallOptions = {},
   ): Promise<V | undefined> {
-    const held = await this.#calls.answer((id) => this.#native.get(id, map.key(key)), options);
+    const held = await this.#calls.answer(
+      { operation: "get", map },
+      (id) => this.#native.get(id, map.key(key)),
+      options,
+    );
     return held === undefined ? undefined : map.value.fromBytes(held);
   }
 
@@ -210,7 +209,11 @@ export class Space extends SpaceView {
     options: CallOptions = {},
   ): Promise<Array<V | undefined>> {
     const asked = keys.reduce((frame, key) => frame.bytes(map.key(key)), new Writer());
-    const read = await this.#read((id) => this.#native.getMany(id, asked.frame), options);
+    const read = await this.#calls.read(
+      { operation: "getMany", map },
+      (id) => this.#native.getMany(id, asked.frame),
+      options,
+    );
     return keys.map(() => {
       const held = read.held();
       return held === undefined ? undefined : map.value.fromBytes(held);
@@ -238,7 +241,11 @@ export class Space extends SpaceView {
     if (asked === undefined) {
       return [];
     }
-    const read = await this.#read((id) => this.#native.range(id, asked), options);
+    const read = await this.#calls.read(
+      { operation: "range", map },
+      (id) => this.#native.range(id, asked),
+      options,
+    );
     return [...entries(map, read)];
   }
 
@@ -255,7 +262,11 @@ export class Space extends SpaceView {
     let next = encodeWindow(map, options);
     while (next !== undefined) {
       const asked = next;
-      const page = await this.#read((id) => this.#native.page(id, asked), options);
+      const page = await this.#calls.read(
+        { operation: "scan", map },
+        (id) => this.#native.page(id, asked),
+        options,
+      );
       next = page.held();
       yield* entries(map, page);
     }
@@ -278,7 +289,8 @@ export class Space extends SpaceView {
     value: V,
     options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().put(map, key, value, options), options);
+    const batch = new Batch().put(map, key, value, options);
+    await this.#write({ operation: "put", map }, batch, options);
   }
 
   /** Sets `key` of `map` to `value`, or fails as `"already-exists"` if it holds one. */
@@ -288,7 +300,8 @@ export class Space extends SpaceView {
     value: V,
     options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().insert(map, key, value, options), options);
+    const batch = new Batch().insert(map, key, value, options);
+    await this.#write({ operation: "insert", map }, batch, options);
   }
 
   /**
@@ -307,14 +320,18 @@ export class Space extends SpaceView {
     options: SumLimits<N> & CallOptions = {},
   ): Promise<N> {
     const { frame } = new Batch().add(map, key, by, options);
-    const sums = await this.#read((id) => this.#native.write(id, frame), options);
+    const sums = await this.#calls.read(
+      { operation: "add", map },
+      (id) => this.#native.write(id, frame),
+      options,
+    );
     const { narrow } = map.value as IntegerLayout<N>;
     return narrow(sums.signed());
   }
 
   /** Deletes `key` of `map`, if it holds anything. */
   async delete<K, V>(map: TypedMap<K, V>, key: K, options: CallOptions = {}): Promise<void> {
-    await this.write(new Batch().delete(map, key), options);
+    await this.#write({ operation: "delete", map }, new Batch().delete(map, key), options);
   }
 
   /**
@@ -322,7 +339,11 @@ export class Space extends SpaceView {
    * its keys, one transaction across the shards otherwise.
    */
   async write(batch: Batch, options: CallOptions = {}): Promise<void> {
-    await this.#calls.answer((id) => this.#native.write(id, batch.frame), options);
+    await this.#write({ operation: "write", writes: batch.size }, batch, options);
+  }
+
+  async #write(call: Call, { frame }: Batch, options: CallOptions): Promise<void> {
+    await this.#calls.answer(call, (id) => this.#native.write(id, frame), options);
   }
 
   /**
@@ -373,7 +394,7 @@ export class Space extends SpaceView {
         batch.replace(map, key, value as V);
       }
       try {
-        await this.#calls.answer((id) => look.write(id, batch.frame), options);
+        await this.#calls.calls.answer((id) => look.write(id, batch.frame), options);
         return value;
       } catch (error) {
         if (isConflict(error)) {
@@ -382,7 +403,7 @@ export class Space extends SpaceView {
         throw error;
       }
     });
-    return unlessAborted(update, options);
+    return this.#calls.run({ operation: "update", map }, () => unlessAborted(update, options));
   }
 
   /**
@@ -414,7 +435,8 @@ export class Space extends SpaceView {
     run: (tx: Transaction) => T | Promise<T>,
     options: CallOptions = {},
   ): Promise<T> {
-    return unlessAborted(() => transact(this.#native, this.#calls, run, options), options);
+    const made = () => transact(this.#native, this.#calls, run, options);
+    return this.#calls.run({ operation: "transact" }, () => unlessAborted(made, options));
   }
 }
 

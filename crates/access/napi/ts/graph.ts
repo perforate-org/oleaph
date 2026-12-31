@@ -15,9 +15,9 @@ import type {
 import { type Ask, asks, type Within } from "@oleaph/data/wire";
 
 import type * as native from "../native/binding.cjs";
-import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
 import type { CallOptions } from "./options.ts";
+import type { Traced } from "./trace.ts";
 
 /** Values by the names of properties. */
 type Properties = Readonly<Record<string, QueryParameter>>;
@@ -111,12 +111,12 @@ export abstract class GraphReads {
  */
 export class Graph extends GraphReads {
   readonly #native: native.Graph;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(graph: native.Graph, calls: Calls, within: Within = asks.all) {
+  constructor(graph: native.Graph, calls: Traced, within: Within = asks.all) {
     super();
     this.#native = graph;
     this.#calls = calls;
@@ -126,7 +126,7 @@ export class Graph extends GraphReads {
   /** @internal */
   protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
     const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
+    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
   }
 
   /**
@@ -276,10 +276,10 @@ export class SubGraph extends Graph {
  */
 export class SpaceView {
   readonly #native: native.Graph;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   /** @internal */
-  constructor(graph: native.Graph, calls: Calls) {
+  constructor(graph: native.Graph, calls: Traced) {
     this.#native = graph;
     this.#calls = calls;
   }
@@ -334,7 +334,7 @@ export class SpaceView {
   }
 
   async #ask<T>({ frame, read }: Ask<T>, options: CallOptions): Promise<T> {
-    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
+    return read(await this.#calls.ask(frame, (id) => this.#native.query(id, frame), options));
   }
 }
 
@@ -348,12 +348,12 @@ export class SpaceView {
  */
 export class Snapshot extends GraphReads {
   readonly #native: native.Snapshot;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   readonly #within: Within;
 
   /** @internal */
-  constructor(snapshot: native.Snapshot, calls: Calls, within: Within) {
+  constructor(snapshot: native.Snapshot, calls: Traced, within: Within) {
     super();
     this.#native = snapshot;
     this.#calls = calls;
@@ -363,7 +363,7 @@ export class Snapshot extends GraphReads {
   /** @internal */
   protected override async ask<T>(ask: Ask<T>, options: CallOptions): Promise<T> {
     const { frame, read } = this.#within(ask);
-    return read(await this.#calls.read((id) => this.#native.query(id, frame), options));
+    return read(await this.#calls.ask(ask.frame, (id) => this.#native.query(id, frame), options));
   }
 
   /**
