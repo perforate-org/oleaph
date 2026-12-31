@@ -111,7 +111,7 @@ stop() {
   done <<< "$4"
   if [ -n "$markers" ]; then
     echo "#$1 conflicts with $3: stop ${4//$'\n'/, }"
-    gh api --silent "$REPO/issues/$1/comments" -f body="${markers}**CI stopped**: this pull request conflicts with $3, so what passed now would have to run again. Take in what it conflicts with, and CI runs on that. If it stops conflicting without a push, as when the other leaves the queue, CI starts again by itself."
+    gh api --silent "$REPO/issues/$1/comments" -f body="${markers}**CI stopped**: this pull request conflicts with $3, so what passed now would have to run again. If that is \`$BASE\`, merge it, and CI runs on that. If it is another pull request, wait until that one is in, then merge \`$BASE\`: with its branch merged before, GitHub can call this one a conflict again. If it stops conflicting without a push, as when the other leaves the queue, CI starts again by itself."
   fi
   while read -r id attempt; do
     # It may be over by now.
