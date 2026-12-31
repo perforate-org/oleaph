@@ -87,16 +87,23 @@ impl Cache {
         self.clock.lock().keep(id, page);
     }
 
-    /// Forgets the pages `ids`: a checkpoint that wrote them was installed.
-    pub(crate) fn forget(&self, ids: impl IntoIterator<Item = PageId>) {
-        let mut clock = self.clock.lock();
-        for id in ids {
-            clock.forget(id);
-        }
+    /// Forgets the pages that `gone` says a checkpoint wrote, which was
+    /// installed: it looks at those it holds alone.
+    pub(crate) fn forget(&self, gone: impl Fn(PageId) -> bool) {
+        self.clock.lock().forget_all(gone);
     }
 }
 
 impl Clock {
+    /// Holds the pages that `gone` tells no more.
+    fn forget_all(&mut self, gone: impl Fn(PageId) -> bool) {
+        let held = self.slots.iter().map(|slot| slot.id);
+        let gone: Vec<PageId> = held.filter(|id| gone(*id)).collect();
+        for id in gone {
+            self.forget(id);
+        }
+    }
+
     /// How many bytes its pages take.
     fn bytes(&self) -> u64 {
         u64::try_from(self.slots.len().saturating_mul(PAGE)).unwrap_or(u64::MAX)
@@ -210,7 +217,7 @@ mod tests {
         }
         assert_eq!(cache.get(PageId::new(1)), None, "the first evicted");
         assert_eq!(cache.get(PageId::new(2)), Some(page(2)), "then kept");
-        cache.forget([PageId::new(4), PageId::new(3)]);
+        cache.forget(|id| [4, 3].contains(&id.get()));
         for id in 5..=7 {
             cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
         }
@@ -225,7 +232,7 @@ mod tests {
         for id in 1..=3 {
             cache.put(PageId::new(id), &page(u8::try_from(id).unwrap()));
         }
-        cache.forget([PageId::new(1), PageId::new(9)]);
+        cache.forget(|id| [1, 9].contains(&id.get()));
         assert_eq!(cache.get(PageId::new(1)), None, "forgotten");
         assert_eq!(cache.get(PageId::new(2)), Some(page(2)), "kept");
         assert_eq!(cache.get(PageId::new(3)), Some(page(3)), "moved");

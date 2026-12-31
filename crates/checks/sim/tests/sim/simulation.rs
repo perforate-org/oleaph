@@ -62,7 +62,11 @@ fn seeds() -> Vec<u64> {
 ///   new shard.
 /// - 205: a split whose outcome was unknown applied after settle first
 ///   looked.
-const REGRESSIONS: [u64; 2] = [16, 205];
+/// - 62: a split asked for twice, and refused the second time, took the files
+///   of the half the first one made.
+/// - 484: a replica that opened on the half of a split led without knowing
+///   what was committed, and sent no snapshot to those that lacked one.
+const REGRESSIONS: [u64; 4] = [16, 62, 205, 484];
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {

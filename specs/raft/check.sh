@@ -97,6 +97,8 @@ if runs mutants; then
     "a member stays in the incarnation it was dismissed from|s/        incarnation: max\(s\.incarnation, m\.incarnation\),\n//"
     "a late dismissal drops the log|s/      m\.term == s\.term,\n      m\.incarnation > s\.incarnation,/      m.term == s.term,/"
     "a dismissal of an earlier term drops the log|s/      m\.term == s\.term,\n      m\.incarnation > s\.incarnation,/      m.incarnation > s.incarnation,/"
+    "a machine applied what did not commit|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.disk.length(),/"
+    "a machine that applied what its disk lost|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.commit,/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4
@@ -156,14 +158,14 @@ if runs simulate; then
   done
   side_by_side simulation "${simulations[@]}" \
     "witness installedSnapshot n3long 0x15" \
-    "witness committedInALaterTerm n3long 0x35935d4" \
-    "witness heldLease n3 0x44ce435" \
+    "witness committedInALaterTerm n3long 0x1f91c0ff6b421d" \
+    "witness heldLease n3long 0xcac1e9dea8de" \
     "witness committedSomething n3 0x987" \
-    "witness changedVoters m4 0x1ea4b" \
-    "witness ledByHandover m4 0x399c" \
-    "witness tookBackAVoter m4 0x372eea" \
-    "witness droppedAndCameBack left 0xc946d912f4702" \
-    "witness cameBackUntold left 0xbaff375e4f08d"
+    "witness changedVoters m4 0x9adbdaf31fcec" \
+    "witness ledByHandover m4 0x1ef0750d1c978b" \
+    "witness tookBackAVoter m4 0xe8feec9abe0bb" \
+    "witness droppedAndCameBack left 0x14a499da7e5cc9" \
+    "witness cameBackUntold left 0x127f1109b3a808"
 fi
 
 if runs replay; then

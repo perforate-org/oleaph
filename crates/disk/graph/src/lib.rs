@@ -74,7 +74,9 @@ pub use partitions::memory::Swap;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::sheet::{Layer, Sheet};
 #[cfg(feature = "replica")]
-pub use partitions::stored::{REGION_PAGES, Stored, StoredError};
+pub use partitions::stored::{
+    Checkpointed, Freezing, REGION_PAGES, Staged, Staging, Stored, StoredError, Written,
+};
 pub use partitions::tract::afresh::Writing;
 pub use partitions::{Applied, Effect, Error, GHOST, Labeled, Partitions, Removed};
 pub use read::{Common, GraphRead, Neighbors, Roster};

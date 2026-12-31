@@ -4,6 +4,7 @@ use super::*;
 use crate::image::Transfer;
 use crate::node::Clock;
 use crate::node::compaction::{Backlog, FETCHES};
+use crate::node::imager::{self, Busy, Imager};
 
 /// A clock that stands still.
 #[derive(Debug)]
@@ -54,4 +55,25 @@ fn a_replica_keeps_its_image_while_another_fetches_it() {
     assert!(!driver.due(), "it may ask for more");
     driver.clock = Box::new(Stopped(start.after(FETCHES)));
     assert!(driver.due(), "it gave up");
+}
+
+#[test]
+fn a_replica_goes_on_while_the_image_it_is_to_offer_is_taken() {
+    let (mut driver, posts) = wired(4);
+    let (images, handed) = mpsc::channel();
+    driver.imager = Imager::Thread(Some(images), Busy::Idle);
+    let base = crate::log::Base::default();
+    driver.offer(node(2), Term::new(4), &base).unwrap();
+    driver.offer(node(3), Term::new(4), &base).unwrap();
+    assert!(transfers(&posts).is_empty(), "it has none yet");
+    driver.imager.close();
+    let mut taken = Vec::new();
+    imager::serve(&handed, |imaged| taken.push(imaged.unwrap()));
+    assert_eq!(taken.len(), 1, "one image does for both");
+    driver.imaged(taken.remove(0)).unwrap();
+    driver.offer(node(2), Term::new(4), &base).unwrap();
+    assert!(matches!(
+        transfers(&posts).as_slice(),
+        [Transfer::Offer { .. }]
+    ));
 }
