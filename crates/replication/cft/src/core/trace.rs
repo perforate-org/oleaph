@@ -536,9 +536,28 @@ impl Driven {
                 self.crash(applied);
                 self.recall(after.recall);
             }
-            // "crash" | "crashApplied"
+            "crashApplied" => {
+                self.land(applied);
+                self.crash(applied);
+            }
+            // "crash"
             _ => self.crash(applied),
         }
+    }
+
+    /// Its machine's state up to `applied` is on its disk, and takes the
+    /// log's place there if the log lacks its last entry.
+    fn land(&mut self, applied: Index) {
+        let last = applied.since(Index::ZERO).saturating_sub(1);
+        if self.disk.get(last) == self.core.entry(applied) {
+            return;
+        }
+        let start = self.base.last().index();
+        self.disk.truncate(start.since(Index::ZERO));
+        let after = (0..applied.since(start)).map(|at| start.plus(at.saturating_add(1)).unwrap());
+        let after = after.map(|at| self.core.entry(at).unwrap().clone());
+        self.disk.extend(after);
+        self.base = base_of(&self.disk);
     }
 
     /// Its disk loses the log after the first `kept` entries, or all of it

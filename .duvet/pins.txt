@@ -803,7 +803,7 @@ dbacbd0bcf58b380 specs/pieces/pieces.qnt outlasts
 49a3c93082062101 specs/publish/publish.qnt approved
 f01f6de236d19e8c specs/publish/publish.qnt meant
 add822154bbc528f specs/publish/publish.qnt once
-662cc6752a97b1ea specs/raft/raft.qnt durability
+10208a2f25be2ffa specs/raft/raft.qnt durability
 2810b0efebdc19c1 specs/raft/raft.qnt stateMachineSafety
 5903aaaa5452a53f specs/references/references.qnt eachIsThere
 bd5437629581b646 specs/registry/registry.qnt advancing

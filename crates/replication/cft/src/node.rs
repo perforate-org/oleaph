@@ -1835,7 +1835,11 @@ impl<L: Link, M: Machine> Driver<L, M> {
                     machine.withhold(index, *id);
                     None
                 }
-                Payload::Blank | Payload::Change(_) => None,
+                Payload::Change(members) => {
+                    machine.change(index, members);
+                    None
+                }
+                Payload::Blank => None,
             };
             self.applied = index;
             self.decide(index, term, output);

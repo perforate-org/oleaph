@@ -66,7 +66,9 @@ fn seeds() -> Vec<u64> {
 ///   of the half the first one made.
 /// - 484: a replica that opened on the half of a split led without knowing
 ///   what was committed, and sent no snapshot to those that lacked one.
-const REGRESSIONS: [u64; 4] = [16, 62, 205, 484];
+/// - 705: with logs synced every so often, a power loss left a state on the disk
+///   that held more than its log, which then went on with other entries.
+const REGRESSIONS: [u64; 5] = [16, 62, 205, 484, 705];
 
 /// Simulated time since the start.
 fn elapsed() -> Duration {
@@ -95,10 +97,6 @@ fn run(seed: u64, flush: Flush) -> Run {
             cluster.set_flush(flush);
             let _placed = cluster.restrata(&paged(step), room(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
-            // A machine that left goes once no power loss takes that back.
-            if event.starts_with("leave") && event.ends_with("Acked") {
-                SimRuntime::sleep(kept_after(flush)).await;
-            }
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
         }
@@ -130,15 +128,6 @@ fn run(seed: u64, flush: Flush) -> Run {
         cluster.shutdown().unwrap();
         run
     })
-}
-
-/// How long a node that left still runs where logs sync as `flush` says.
-const fn kept_after(flush: Flush) -> Duration {
-    if let Flush::Every(period) | Flush::Leader(period) = flush {
-        period.saturating_mul(2)
-    } else {
-        Duration::ZERO
-    }
 }
 
 /// The spans whose keys every replica keeps in pages at `step`: none,

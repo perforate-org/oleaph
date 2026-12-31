@@ -496,6 +496,19 @@ impl Recovered {
         Index::new(self.base.last().index().get().saturating_add(count))
     }
 
+    /// Whether the log holds the entry at `at`, or its snapshot stands for it.
+    #[must_use]
+    pub fn holds(&self, at: Position) -> bool {
+        let start = self.base.last();
+        if at.index() <= start.index() {
+            return true;
+        }
+        let entry = self
+            .entries
+            .get(at.index().since(start.index()).saturating_sub(1));
+        entry.is_some_and(|entry| entry.term() == at.term())
+    }
+
     /// The members that the last change in the log names, or in what its
     /// snapshot stands for: `None` if nothing left names any.
     #[must_use]

@@ -141,8 +141,8 @@ if runs mutants; then
     "an empty replica takes the incarnation named|s/    else if \(s\.recall == Empty or s\.recall == Founding\) named \+ 1\n//"
     "a wiped replica starts from its seed again|s/      not\(planted\.contains\(r\)\),\n//"
     "a late append cuts what is committed|s/      common\(s\.log, log\) >= s\.commit,\n//"
-    "a machine applied what did not commit|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.disk.length(),/"
-    "a machine that applied what its disk lost|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.commit,/"
+    "a machine applied what did not commit|s/      n <= s\.commit,\n      behind implies/      n <= s.log.length(),\n      behind implies/"
+    "a log goes on from before what the state holds|s/val behind = durable\(s\) < n/val behind = false/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4 n2 n4 n5

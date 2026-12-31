@@ -12,8 +12,8 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{
-    Ballot, Base, Hard, Incarnation, Index, Journal, Keeping, Members, Position, Recall, Record,
-    Recovered, Standing, Term,
+    Ballot, Base, Entry, Hard, Incarnation, Index, Journal, Keeping, Machine as _, Members,
+    Payload, Position, Recall, Record, Recovered, Standing, Term,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
@@ -31,7 +31,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
-use super::opening::{Planted, founded};
+use super::opening::{Planted, catch_up, founded};
 use super::{Directory, Loaded, Reach, Replica};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
@@ -1215,4 +1215,45 @@ fn a_replica_whose_log_is_gone_beside_its_first_state_founds_nothing_again() {
     let (again, planted) = sprout.opened(&[]);
     assert_eq!(again.hard.recall(), Recall::Lost, "it may have held more");
     assert_eq!(planted, Planted::Before);
+}
+
+/// A state that applied the change at 2 and the entry at 4, in term 2,
+/// beside a log that holds up to 1 and `more` entries of `term`: the log
+/// before and after.
+fn caught_up((more, term): (usize, u64)) -> (Recovered, Recovered) {
+    let sprout = Sprout::new();
+    let (_, _planted) = sprout.opened(&[]);
+    let mut machine = sprout.machine.clone();
+    machine.enter(Term::new(2));
+    machine.change(Index::new(2), &voters([1, 2]));
+    machine.withhold(Index::new(4), FastId::new(1, 1));
+    let (mut journal, mut before) = sprout.journal();
+    before.entries = vec![Entry::new(Term::new(term), Payload::Blank); more];
+    journal.rewrite(&before).unwrap();
+    let mut after = before.clone();
+    catch_up((&mut journal, &mut after), &sprout.machine).unwrap();
+    drop(journal);
+    assert_eq!(sprout.journal().1, after, "it is in the journal");
+    (before, after)
+}
+
+fn voters<const N: usize>(ids: [u64; N]) -> Members {
+    Members::new(ids.map(id).into(), BTreeSet::new())
+}
+
+#[test]
+fn a_log_that_lacks_what_its_state_holds_goes_on_after_that() {
+    let last = Position::new(Index::new(4), Term::new(2));
+    let base = Base::new(last, Some((Index::new(2), voters([1, 2]))));
+    // In term 1, others than those it applied, which its disk still held.
+    for lacks in [(0, 2), (2, 2), (3, 1), (5, 1)] {
+        let (before, after) = caught_up(lacks);
+        assert_eq!(after.base, base, "the state stands for it");
+        assert_eq!(after.entries, [], "all of it");
+        assert_eq!(after.hard, before.hard);
+    }
+    for holds in [(3, 2), (5, 2)] {
+        let (before, after) = caught_up(holds);
+        assert_eq!(after, before, "its log holds all of the state");
+    }
 }

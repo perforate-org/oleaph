@@ -1726,16 +1726,16 @@ impl Core {
         if let Merged::Took { keep } = self.log.merge(prev.index(), entries) {
             self.recount(keep);
             self.healing = self.healing.filter(|upto| *upto <= keep);
-            let mut taken = self.log.after(keep).iter();
+            let taken = self.log.after(keep).to_vec();
             // Before anything of it is on disk or acknowledged: the leader
             // counts on nothing that goes.
-            if taken.any(|entry| matches!(entry.payload(), Payload::Change(_)))
+            let changed = |entry: &Entry| matches!(entry.payload(), Payload::Change(_));
+            if taken.iter().any(changed)
                 && let Some(left) = self.returned()
             {
                 let incarnation = own.unnamed().max(self.hard.incarnation());
                 return Some(self.drop_log(held, incarnation, left));
             }
-            let taken = self.log.after(keep).to_vec();
             let id = self.disk.write(keep, &taken);
             step.write(Write::new(id, keep, taken));
         }

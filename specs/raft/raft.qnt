@@ -1429,14 +1429,19 @@ module raft {
 
   /// `r` stops and comes back with what its disk holds, and a machine that
   /// applied the log up to `n` before: it knows that much committed (the
-  /// code's `Core::resume`).
+  /// code's `Core::resume`). Its state is on the disk beside the log, which may
+  /// lack what the state holds: that takes the log's place then, as a
+  /// snapshot, or the shard could commit others there. It keeps the change
+  /// that left it out, as `compact` does.
   action crashApplied(r: str, n: int): bool = {
     val s = replicas.get(r)
+    val behind = durable(s) < n
+    val stopped = if (behind) { ...s, disk: s.log.slice(0, n), base: n } else s
     all {
       s.base < n,
       n <= s.commit,
-      n <= s.disk.length(),
-      replicas' = replicas.set(r, { ...restarted(s, now), commit: n }),
+      behind implies absences(r, s.log.slice(0, n), s.base).gone == 0,
+      replicas' = replicas.set(r, { ...restarted(stopped, now), commit: n }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
@@ -1764,10 +1769,10 @@ module raft {
   //# no write that `sync` or `fast` answered is lost as long as the disks of a
   //# majority hold what they held.
   /// A majority of the committed log's new voters hold every committed
-  /// entry on disk, or in memory while loose, or forgot and so stand for
-  /// nothing until they hold it again: no crash loses one. A seed, which
-  /// commits in term 0, is on the disk of the replica that started from
-  /// it.
+  /// entry on disk, or, while loose, in memory up to a change of members
+  /// that their disks lack, or forgot and so stand for nothing until they
+  /// hold it again: no crash loses one. A seed, which commits in term 0, is
+  /// on the disk of the replica that started from it.
   val durability: bool =
     decided.keys().forall(i => {
       val holders = Replicas.filter(r => {
@@ -1980,11 +1985,12 @@ module n3 {
       .fail()
 
   /// n1 commits `a` that n2's and n3's disks hold, and crashes before its
-  /// own does: it forgets that `a` committed with `a`.
-  run aCrashRecallsNoMoreThanItsDiskTest =
+  /// own log does, with a state on its disk that holds `a`: it goes on after
+  /// `a`.
+  run aCrashRecallsWhatItsStateHoldsTest =
     commitBeforeTheLeadersSyncTest
       .then(crashApplied("n1", 3))
-      .fail()
+      .expect(replicas.get("n1").base == 3 and replicas.get("n1").disk == [F, B1, A1] and safety)
 
   /// A stale message does not cut what a later one appended: n2 holds
   /// the blank entry, `a` and `b`, and takes the message that sent the
@@ -2301,6 +2307,18 @@ module n3 {
     looseCommitTest
       .then(crash("n2"))
       .expect(replicas.get("n2").recall == Forgetful and replicas.get("n2").log == [F, B1] and safety)
+
+  /// The state of n1, which applied `a`, reached its disk, and its log did
+  /// not: n1 goes on after `a`, and keeps it.
+  run aStateAheadOfItsLogTakesItsPlaceTest =
+    looseCommitTest
+      .then(crashApplied("n1", 3))
+      .expect(and {
+        replicas.get("n1").recall == Forgetful,
+        replicas.get("n1").disk == [F, B1, A1],
+        replicas.get("n1").base == 3,
+        safety,
+      })
 
   /// n2 forgot and stopped waiting for a leader.
   run n2Forgot =

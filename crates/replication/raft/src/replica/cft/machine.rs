@@ -58,11 +58,11 @@ mod imprint;
 mod nursery;
 
 /// What a replica's state holds besides its keys: how far it holds the
-/// log, where the shard's members are reached and, for the first state of
-/// a shard, where its log starts.
+/// log and who the members were there, where they are reached and, for the
+/// first state of a shard, where its log starts.
 ///
 /// ```text
-/// held   = applied u64 | count u32 (node u64 | peer)* | origin | gates
+/// held   = base | count u32 (node u64 | peer)* | origin | gates
 /// origin = 0 | 1 base | 2 base shard u64     (none, founded, split of a shard)
 /// ```
 ///
@@ -70,6 +70,10 @@ mod nursery;
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Held {
     applied: Index,
+    /// The term of the entry at `applied`.
+    term: Term,
+    /// The last change of members up to there, with its index.
+    change: Option<(Index, Members)>,
     peers: BTreeMap<NodeId, Peer>,
     /// The first state of a shard, which a split or a founding sowed,
     /// starts its log after this base, which names its first members. A
@@ -102,14 +106,12 @@ const AT_ONCE: usize = 1024;
 impl Held {
     /// The first state of a shard whose log starts after `index`, with the
     /// members `members`, reached at `peers`.
-    pub(crate) const fn founding(
-        index: Index,
-        members: Members,
-        peers: BTreeMap<NodeId, Peer>,
-    ) -> Self {
+    pub(crate) fn founding(index: Index, members: Members, peers: BTreeMap<NodeId, Peer>) -> Self {
         let last = Position::new(index, Term::ZERO);
         Self {
             applied: index,
+            term: last.term(),
+            change: Some((index, members.clone())),
             peers,
             founding: Some((Base::new(last, Some((index, members))), Birth::Founded)),
             gates: Gates::new(),
@@ -127,6 +129,12 @@ impl Held {
         }
     }
 
+    /// What the state stands for of the log: a snapshot of its entries up to
+    /// the last one applied.
+    fn base(&self) -> Base {
+        Base::new(Position::new(self.applied, self.term), self.change.clone())
+    }
+
     /// How far the state holds the log, the writes on the fast path it
     /// applied, and how far its leaders may answer.
     pub(crate) fn into_applied(self) -> (Index, Gates, Pledge) {
@@ -136,7 +144,9 @@ impl Held {
 
 impl Meta for Held {
     fn put(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(&self.applied.get().to_le_bytes());
+        // A base names at most the members a log holds, which an entry held
+        // before.
+        let _told = self.base().encode(out);
         let count = u32::try_from(self.peers.len()).unwrap_or(u32::MAX);
         out.extend_from_slice(&count.to_le_bytes());
         for (id, peer) in &self.peers {
@@ -150,8 +160,6 @@ impl Meta for Held {
                     Birth::Founded => FOUNDED,
                     Birth::Split(_) => SPLIT,
                 });
-                // A base names at most the members a log holds, which an
-                // entry held before.
                 let _encoded = base.encode(out);
                 if let Birth::Split(parent) = birth {
                     out.extend_from_slice(&parent.get().to_le_bytes());
@@ -163,7 +171,7 @@ impl Meta for Held {
     }
 
     fn read(reader: &mut Reader<'_>) -> std::result::Result<Self, DecodeError> {
-        let applied = Index::new(reader.read()?);
+        let base = Base::decode(reader)?;
         let mut peers = BTreeMap::new();
         for _ in 0..reader.read::<u32>()? {
             let id = NodeId::new(reader.read()?);
@@ -181,7 +189,9 @@ impl Meta for Held {
             other => return Err(DecodeError::Tag(other)),
         };
         Ok(Self {
-            applied,
+            applied: base.last().index(),
+            term: base.last().term(),
+            change: base.change().map(|(at, named)| (at, named.clone())),
             peers,
             founding,
             gates: Gates::read(reader)?,
@@ -662,6 +672,12 @@ impl ShardMachine {
         self.0.read().held.peers.clone()
     }
 
+    /// What its state stands for of the log: a snapshot of its entries up to
+    /// the last one applied.
+    pub(crate) fn base(&self) -> Base {
+        self.0.read().held.base()
+    }
+
     /// Where the log of a shard whose first state it holds starts, and how
     /// the shard began, until it applies an entry.
     pub(crate) fn founding(&self) -> Option<(Base, Birth)> {
@@ -751,6 +767,7 @@ impl Inner {
         self.announcing.begin();
         if let Some(term) = self.entering.take() {
             self.held.pledge.enter(term);
+            self.held.term = term;
         }
     }
 
@@ -964,6 +981,13 @@ impl Machine for ShardMachine {
         self.0.write().entering = Some(term);
     }
 
+    fn change(&mut self, index: Index, members: &Members) {
+        let mut inner = self.0.write();
+        inner.begin();
+        inner.held.change = Some((index, members.clone()));
+        inner.end(index);
+    }
+
     fn apply(&mut self, index: Index, command: &[u8]) -> io::Result<Applied> {
         let mut inner = self.0.write();
         inner.begin();
@@ -1050,7 +1074,11 @@ impl Machine for ShardMachine {
                 inner.held.applied
             )));
         }
-        inner.held.applied = at;
+        if at > inner.held.applied {
+            // Blank entries came since.
+            inner.held.applied = at;
+            inner.held.term = inner.entering.unwrap_or(inner.held.term);
+        }
         // Keys in memory alone are copied in an instant, sharing what
         // neither changes, and cut from the copy without the state's lock.
         let shared = inner.state.share_in_memory().map(|state| Frozen {
