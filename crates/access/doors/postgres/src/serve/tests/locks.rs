@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use futures_util::future::join_all;
-use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query};
+use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Place, Query};
 use oleaph_query::Known;
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
@@ -217,7 +217,9 @@ fn who_waits_too_long_is_told_so() {
         follow(&mut one, &[("SELECT pg_try_advisory_lock(5) AS l", YES)]).await;
     });
     let here = SpaceId::DEFAULT.get().into();
-    let found = logs.find(&Owner::database(here), &Query::last(99)).unwrap();
+    let found = logs
+        .find(&Owner::database(Place::Space(here)), &Query::last(99))
+        .unwrap();
     let failed = |entry: &LogEntry| {
         let why = entry.outcome().reason()?.to_owned();
         Some((entry.work().asked().to_owned(), why))

@@ -16,8 +16,8 @@ use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
     Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
-    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request,
-    SpaceId, Span, Tried, Version, WriteBatch,
+    MessageId, Noted, Notes as _, Outcalled, Outcome, Packed, Prefix, Request, SpaceId, Span,
+    Tried, Version, WriteBatch,
 };
 
 use oleaph_crypto::merkle::Digest;
@@ -44,8 +44,8 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Posted, Putting, Rollouts, Shown, Sitting, Turn,
-    Unbrought,
+    Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Putting, Question, Rollouts, Shown,
+    Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -493,6 +493,10 @@ impl Ledger {
             .map(|docket| self.settle(docket, time, vouchers))
             .collect::<Result<_, _>>()?;
         self.write_gathered()?;
+        let now = moment(self.receipts.now());
+        for landed in self.apps.land(self.state.kv(), vouchers.committee(), now) {
+            self.record(landed)?;
+        }
         self.record_used()?;
         let settled = self.group.settle(becoming);
         self.run_errands(vouchers.committee(), began)?;
@@ -688,7 +692,7 @@ impl Ledger {
 
     /// What the shard's apps logged at the height it applied last, in order,
     /// unless it was taken: the member's node keeps it.
-    pub(crate) fn take_logged(&mut self) -> Vec<(AppName, LogEntry)> {
+    pub(crate) fn take_logged(&mut self) -> Vec<Logged> {
         self.apps.take_logged()
     }
 
@@ -738,7 +742,7 @@ impl Ledger {
 
     /// The requests to the web the member `sitting` is to send for the
     /// shard's apps, and when.
-    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(OutcallId, Request, Turn)> {
+    pub(crate) fn requests(&self, sitting: Sitting<'_>) -> Vec<(Question, Request, Turn)> {
         self.apps.requests(self.state.kv(), sitting)
     }
 
@@ -1255,7 +1259,11 @@ impl Ledger {
             Order::Answer(answer, by) => {
                 self.write_gathered()?;
                 let on = (self.state.kv(), vouchers, self.receipts.now());
-                brought::answered(&mut self.apps, (answer, by), on)
+                let (answered, tenant) = brought::answered(&mut self.apps, (answer, by), on);
+                if let Some(tenant) = tenant {
+                    self.count_burned(tenant)?;
+                }
+                answered
             }
             Order::Report(report, by) => {
                 self.write_gathered()?;
@@ -1568,7 +1576,11 @@ impl Ledger {
     /// Counts what the apps of `tenant` burned as a command ran.
     fn count_burned(&mut self, tenant: Tenant) -> Result<(), Fault> {
         let fuel = self.apps.take_owed(&tenant.prefix());
-        self.spaces.burn(self.state.kv(), (tenant, fuel))
+        let Some(quota) = self.commands.quota().filter(|_| fuel != 0) else {
+            return Ok(());
+        };
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        self.spaces.burn(on, quota, (tenant, fuel))
     }
 
     /// Goes by what the apps of `tenant` are, or the shard's own.
@@ -1850,8 +1862,10 @@ impl Ledger {
             self.state
                 .apply_tried((next, now), (command, tried), |change| match change {
                     Noted::Burned(fuel) => burned = burned.saturating_add(fuel),
-                    Noted::Published(app, published) => apps.publish(*height, app, published),
-                    Noted::Logged(app, entry) => apps.log(app, entry),
+                    Noted::Published(app, published) => {
+                        apps.publish(*height, (area.as_ref(), app), published);
+                    }
+                    Noted::Logged(app, entry) => apps.log((area.as_ref(), app), entry),
                     Noted::Took(..) => spaces.note(change),
                     Noted::Key(..)
                     | Noted::Txn(_)

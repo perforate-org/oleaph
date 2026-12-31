@@ -92,7 +92,6 @@ impl Identity {
     }
 
     /// The public half of the key.
-    #[cfg(feature = "bft")]
     pub(crate) fn key(&self) -> Option<VerifyingKey> {
         presented_key(self.key.cert.first()?)
     }

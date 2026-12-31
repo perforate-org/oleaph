@@ -6,44 +6,120 @@
 //! what the area stores, and is gone when the area is. The keys lie by their
 //! moments, so the first of them is the next to fire.
 //!
+//! A message to an app of the area is one too, due at the moment it was sent:
+//! both apps lie on the shard, so it calls the one, and then the handler of the
+//! other with what that replied. Nothing brings it to another shard, so nothing
+//! has to remember that it came.
+//!
 //! Applying a command fires none: whoever applies the shard's commands looks
-//! for those that are due, removes the key of each and makes its call.
+//! for those that are due, removes the key of each and applies its command.
+//!
+//! The answer to a request to the web is one as well, once the shard has it, and
+//! so is the request itself when the time to answer it is over
+//! ([`Inquiry`](super::requests::Inquiry)).
+//!
+//! An app whose data changes its format has one too while values are left to
+//! write again, which no app set: its key names the app, and holds nothing.
+//! What it has the shard do sets the next, so the shard does it bit by bit.
 
-use oleaph_codec::Reader;
+use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::Id as _;
 
 use crate::across::Deadline;
+use crate::command::Command;
+use crate::command::app::AppName;
 use crate::command::call::Call;
-use crate::command::outcall::{OutcallId, Outcalled, Sent};
+use crate::command::install::Install;
+use crate::command::outcall::message::LIFE;
+use crate::command::outcall::{OutcallId, Outcalled, Replied, Sent, Unanswered};
 use crate::command::txn::WriteBatch;
 use crate::group;
-use crate::outcome::Abort;
 use crate::span::{End, Prefix};
-use crate::version::Version;
 
-/// A timer that an app of an area set.
+/// A timer that an app of an area set, a message that one sent another, or what
+/// has the shard go on with the data of one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Timer {
     key: Vec<u8>,
     due: Deadline,
     length: usize,
-    call: Option<Call>,
+    task: Option<Task>,
+}
+
+/// What a timer has the shard do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Task {
+    /// To go on with the data of an app.
+    Rewrite(Command),
+    /// What an app sent, to itself for later or to another.
+    Hand(Letter),
+    /// The answer to what an app sent, which its handler is to be told.
+    Tell(Letter, Outcalled),
+}
+
+impl Task {
+    /// What `value` of a timer has the shard do, or of a request that awaits an
+    /// answer until `due`, which `letter` makes a letter of.
+    fn read(value: &[u8], letter: impl FnOnce(Sent) -> Letter) -> Result<Self, DecodeError> {
+        let mut reader = Reader::new(value);
+        let sent = Sent::decode(&mut reader)?;
+        if sent.outcall().request().is_none() {
+            return Ok(Self::Hand(letter(sent)));
+        }
+        let letter = letter(sent);
+        let outcalled = if reader.remaining() == 0 {
+            Outcalled::new(letter.id, Err(Unanswered::TimedOut))
+        } else {
+            Outcalled::decode(&mut reader)?
+        };
+        Ok(Self::Tell(letter, outcalled))
+    }
+}
+
+/// What an app of an area sent, until its handler is told what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Letter {
+    area: Prefix,
+    id: OutcallId,
+    sent: Sent,
+}
+
+impl Letter {
+    /// The call of its handler, told that it came to `outcalled`.
+    fn handed(self, outcalled: &Outcalled) -> Command {
+        Command::Call(Call::handed(outcalled, self.sent).within(self.area))
+    }
+
+    /// The call of its handler, told that the app it went to replied `reply`.
+    #[must_use]
+    pub fn answered(self, reply: Replied) -> Command {
+        let outcalled = Outcalled::replied(self.id, reply);
+        self.handed(&outcalled)
+    }
 }
 
 impl Timer {
     /// The one of `area` that `key` holds `value` for; `None` where the key is
     /// none of a timer's.
-    pub(crate) fn read(area: &Prefix, (key, value): (&[u8], &[u8])) -> Option<Self> {
-        let named = area.strip(key)?.strip_prefix(group::TIMERS)?;
+    pub(super) fn read(area: &Prefix, (key, value): (&[u8], &[u8])) -> Option<Self> {
+        let own = area.strip(key)?;
+        let timer = own.strip_prefix(group::TIMERS);
+        let named = timer.or_else(|| own.strip_prefix(group::ASKED))?;
         let (due, id) = named.split_first_chunk()?;
-        let id = OutcallId::of(id)?;
-        let sent = Sent::decode(&mut Reader::new(value)).ok();
-        let call = |timer| Call::handed(&Outcalled::fired(id), timer).within(area.clone());
+        let task = if value.is_empty() {
+            let app = std::str::from_utf8(id).ok()?.parse().ok()?;
+            let step = Command::Install(Install::Rewriting(app)).under(area);
+            step.map(Task::Rewrite)
+        } else {
+            let id = OutcallId::of(id)?;
+            let area = area.clone();
+            Task::read(value, |sent| Letter { area, id, sent }).ok()
+        };
         Some(Self {
             key: key.to_vec(),
             due: Deadline::from_nanos(u64::from_be_bytes(*due)),
             length: value.len(),
-            call: sent.map(call),
+            task,
         })
     }
 
@@ -72,71 +148,63 @@ impl Timer {
         self.length
     }
 
-    /// The call of its handler, the shard's own; `None` where what the key
-    /// holds is garbled, as no shard writes it.
+    /// What it has the shard do at `now`: the call of its handler, the shard's
+    /// own, or to go on with the data of an app. For a message it is the call of
+    /// the app that it goes to, and beside it is what to tell the reply; one
+    /// that waited too long is not delivered, and its handler told so. `None`
+    /// where what the key holds is garbled, as no shard writes it.
     #[must_use]
-    pub fn into_call(self) -> Option<Call> {
-        self.call
+    pub fn into_command(self, now: Deadline) -> Option<(Command, Option<Letter>)> {
+        let letter = match self.task? {
+            Task::Rewrite(step) => return Some((step, None)),
+            Task::Tell(letter, outcalled) => return Some((letter.handed(&outcalled), None)),
+            Task::Hand(letter) => letter,
+        };
+        Some(match Call::messaged(&letter.sent) {
+            None => {
+                let fired = Outcalled::fired(letter.id);
+                (letter.handed(&fired), None)
+            }
+            Some(_) if self.due.after(LIFE).has_passed(now) => {
+                (letter.answered(Err(Unanswered::Expired)), None)
+            }
+            Some(call) => {
+                let call = Command::Call(call.within(letter.area.clone()));
+                (call, Some(letter))
+            }
+        })
     }
 }
 
 /// The timers that the apps of an area set.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Timers<'a>(&'a Prefix);
+pub(super) struct Timers<'a>(&'a Prefix);
 
 impl<'a> Timers<'a> {
     /// Those of `area`.
-    pub(crate) const fn of(area: &'a Prefix) -> Self {
+    pub(super) const fn of(area: &'a Prefix) -> Self {
         Self(area)
     }
 
     /// Where their keys lie.
-    pub(crate) fn span(self) -> (Vec<u8>, End) {
+    pub(super) fn span(self) -> (Vec<u8>, End) {
         let first = self.0.key(group::TIMERS);
         let end = End::past_prefix(&first);
         (first, end)
     }
 
+    /// `writes`, which also has the shard go on with the data of `app` at `due`.
+    pub(super) fn go_on(self, writes: WriteBatch, (app, due): (&AppName, Deadline)) -> WriteBatch {
+        let due = due.nanos().to_be_bytes();
+        let own = [group::TIMERS, due.as_slice(), app.as_str().as_bytes()].concat();
+        writes.put(self.0.key(&own), [])
+    }
+
     /// The key of the one due at `due` that `id` names.
-    fn key(self, due: Deadline, id: OutcallId) -> Vec<u8> {
+    pub(super) fn key(self, due: Deadline, id: OutcallId) -> Vec<u8> {
         let due = due.nanos().to_be_bytes();
         let id = id.key();
         self.0
             .key(&[group::TIMERS, due.as_slice(), id.as_ref()].concat())
-    }
-
-    /// `writes`, and the timers `sent` that the call which makes them, applied
-    /// at `at`, set, each under a key that is not `held`: one that came from
-    /// another shard with the area may have the name that this one is to get.
-    ///
-    /// # Errors
-    ///
-    /// When `held` cannot tell. The inner error is [`Abort::Full`] when one is
-    /// too long to write down, and [`Abort::Unanswerable`] when one is no
-    /// timer.
-    pub(crate) fn note<E>(
-        self,
-        mut writes: WriteBatch,
-        (at, sent): (Version, Vec<Sent>),
-        mut held: impl FnMut(&[u8]) -> Result<bool, E>,
-    ) -> Result<Result<WriteBatch, Abort>, E> {
-        let mut index = 0_u32;
-        for timer in sent {
-            let Some(due) = timer.outcall().due() else {
-                return Ok(Err(Abort::Unanswerable));
-            };
-            let mut key = self.key(due, OutcallId::new(at, index));
-            while held(&key)? {
-                index = index.saturating_add(1);
-                key = self.key(due, OutcallId::new(at, index));
-            }
-            index = index.saturating_add(1);
-            let mut value = Vec::new();
-            if timer.encode(&mut value).is_err() {
-                return Ok(Err(Abort::Full));
-            }
-            writes = writes.put(key, value);
-        }
-        Ok(Ok(writes))
     }
 }

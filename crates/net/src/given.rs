@@ -10,6 +10,7 @@ mod tell;
 
 pub(crate) use self::hold::shared;
 pub use self::hold::{Holding, Offer};
+pub(crate) use self::log::logged;
 pub use self::log::{Asker, Logging};
 pub use self::route::Routing;
 pub use self::run::Running;

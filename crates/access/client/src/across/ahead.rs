@@ -48,7 +48,7 @@ pub(crate) async fn run<S: Shards>(
                 if let (Ending::Out(Transacted::Committed(_)), Some(app), Some((shard, entry))) =
                     (&ending, call.app_name(), logged)
                 {
-                    oleaph_storage::log(space, shard.get(), app, entry);
+                    oleaph_storage::log((space, shard.get()), (call.place(), app), entry);
                 }
                 Ok((came, ending))
             }

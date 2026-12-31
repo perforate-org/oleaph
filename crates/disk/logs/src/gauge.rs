@@ -1,5 +1,8 @@
 //! How much of what an app logs is kept when it logs more than it may.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use parking_lot::Mutex;
 
 use crate::RequestId;
@@ -13,7 +16,9 @@ use crate::RequestId;
 pub(crate) struct Gauge {
     /// The most bytes it may log in a second.
     most: u64,
-    meter: Mutex<Meter>,
+    /// What the apps of an area count together.
+    meter: Arc<Mutex<Meter>>,
+    dropped: AtomicU64,
 }
 
 #[derive(Debug)]
@@ -23,19 +28,28 @@ struct Meter {
     offered: u64,
     /// The numbers up to this one are kept in this second.
     share: u64,
-    dropped: u64,
 }
 
 impl Gauge {
-    pub(crate) const fn new(most: u64) -> Self {
+    pub(crate) fn new(most: u64) -> Self {
+        let meter = Meter {
+            second: 0,
+            offered: 0,
+            share: u64::MAX,
+        };
         Self {
             most,
-            meter: Mutex::new(Meter {
-                second: 0,
-                offered: 0,
-                share: u64::MAX,
-                dropped: 0,
-            }),
+            meter: Arc::new(Mutex::new(meter)),
+            dropped: AtomicU64::new(0),
+        }
+    }
+
+    /// That of another app, which may log only as much as both together may.
+    pub(crate) fn beside(&self) -> Self {
+        Self {
+            most: self.most,
+            meter: Arc::clone(&self.meter),
+            dropped: AtomicU64::new(0),
         }
     }
 
@@ -58,22 +72,21 @@ impl Gauge {
         }
         meter.offered = meter.offered.saturating_add(size);
         let admitted = request.spread() <= meter.share;
-        if !admitted {
-            meter.dropped = meter.dropped.saturating_add(1);
-        }
         drop(meter);
+        if !admitted {
+            self.drop_one();
+        }
         admitted
     }
 
     /// Counts a call that was not kept for another reason.
     pub(crate) fn drop_one(&self) {
-        let mut meter = self.meter.lock();
-        meter.dropped = meter.dropped.saturating_add(1);
+        let _before = self.dropped.fetch_add(1, Ordering::Relaxed);
     }
 
     /// How many calls were not kept since this was last asked.
     pub(crate) fn dropped(&self) -> u64 {
-        std::mem::take(&mut self.meter.lock().dropped)
+        self.dropped.swap(0, Ordering::Relaxed)
     }
 }
 
@@ -121,5 +134,17 @@ mod tests {
         assert_eq!(kept(&gauge, 11).len(), 256, "it was silent for a second");
         gauge.drop_one();
         assert_eq!(gauge.dropped(), 193);
+    }
+
+    #[test]
+    fn apps_side_by_side_share_what_they_may_log() {
+        let one = Gauge::new(2560);
+        let two = one.beside();
+        assert_eq!((kept(&one, 1).len(), kept(&two, 1).len()), (256, 256));
+        let half = kept(&one, 2);
+        assert_eq!(half.len(), 128);
+        assert_eq!(kept(&two, 2), half, "the same requests of both");
+        two.drop_one();
+        assert_eq!((one.dropped(), two.dropped()), (128, 129));
     }
 }

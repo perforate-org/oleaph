@@ -8,8 +8,9 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
-use oleaph_logs::{Limits, Logs};
-use oleaph_storage::Scribe;
+use oleaph_bft::Tenant;
+use oleaph_logs::{Limits, Logs, Place};
+use oleaph_storage::{Prefix, Scribe};
 
 pub(super) use self::answering::Answering;
 pub(super) use self::tidying::{make_room, tidy};
@@ -35,4 +36,12 @@ pub(super) fn open(dir: &Path) -> io::Result<Arc<Logs>> {
     // Another node of this process may keep them already, in a test.
     let _taken = oleaph_storage::log_with(Arc::downgrade(&scribe));
     Ok(logs)
+}
+
+/// The space that `place` is of a shard that many share, if it is one's.
+fn tenant_in(place: &Place) -> Option<Tenant> {
+    let Place::Area { prefix, .. } = place else {
+        return None;
+    };
+    Tenant::placed(&Prefix::new(prefix.as_ref()))
 }

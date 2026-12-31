@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, VerifyingKey};
 
 /// Who asks a node for what it logged.
@@ -29,4 +30,22 @@ pub trait Logging: Send + Sync + fmt::Debug {
         asker: Asker,
         question: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>>;
+}
+
+/// What `logging`, if a node has one, answers to what was `sent`, the word on
+/// whom the asker speaks for and the question: `asking` tells who they are by
+/// that word.
+pub(crate) async fn logged(
+    logging: Option<Arc<dyn Logging>>,
+    sent: &[u8],
+    asking: impl FnOnce(&[u8]) -> Asker,
+) -> Vec<u8> {
+    let mut reader = Reader::new(sent);
+    match (reader.bytes(), logging) {
+        (Ok(word), Some(logging)) => {
+            let question = reader.rest().to_vec();
+            logging.answer(asking(word), question).await
+        }
+        (Err(_), _) | (_, None) => Vec::new(),
+    }
 }

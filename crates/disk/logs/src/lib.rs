@@ -37,7 +37,7 @@ pub use journal::{Journal, wrong};
 pub use limits::Limits;
 pub use lines::{Level, Line, Lines, plain};
 pub use moment::Moment;
-pub use owner::Owner;
+pub use owner::{BadPlace, Owner, Place};
 pub use query::{BadCondition, Condition, Found, Query};
 pub use request::{BadRequestId, RequestId};
 pub use writer::{Keeping, Logs};

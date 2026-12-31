@@ -356,6 +356,7 @@ impl Host for Wire {
         if let Some(posts) = &self.tidings.posts {
             let (height, place) = posted.order();
             let notice = Notice::new(self.shard, (height.get(), place));
+            let notice = notice.within(posted.area().cloned());
             posts.post(notice, space, posted);
         }
     }
