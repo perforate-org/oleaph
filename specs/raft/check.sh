@@ -212,7 +212,7 @@ if runs simulate; then
     "witness committedSomething n3 0x987"
     "witness changedVoters m4 0x13ec65c9dc0aa9"
     "witness ledByHandover m4 0x43b5bb43d9c65"
-    "witness tookBackAVoter m4 0xbf0e1eddbd996"
+    "witness tookBackAVoter m4 0xd809b27ca2d8b"
     "witness droppedAndCameBack left 0xcf7f480b85703"
     "witness cameBackUntold left 0xd92ac8a0c83d5"
   )
