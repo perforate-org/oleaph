@@ -161,6 +161,10 @@ impl Machine for Kv {
         self.at
     }
 
+    fn noted(&self) -> std::io::Result<Index> {
+        Ok(Index::ZERO)
+    }
+
     fn image(&mut self, _at: Index) -> std::io::Result<Vec<Vec<u8>>> {
         Err(std::io::Error::other("the benchmark takes no snapshots"))
     }

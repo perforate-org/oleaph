@@ -37,6 +37,9 @@ use crate::value::EdgeValue;
 /// How many edges a node has that goes before those with fewer.
 const MANY: u64 = 1 << 10;
 
+/// How many edges looked at take as long as one written.
+const LINKED: u32 = 1 << 5;
+
 /// Whether a graph written afresh is whole.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
@@ -120,7 +123,8 @@ impl<M: Memory> Afresh<M> {
     }
 
     /// Writes on from `old`, the graph of the whole that the tract goes by:
-    /// about `most` nodes and edges, and at least a node.
+    /// about as much as it takes to look at `most` nodes and edges, and at
+    /// least a node.
     ///
     /// # Errors
     ///
@@ -143,8 +147,8 @@ impl<M: Memory> Afresh<M> {
                 Turn::Many(node) => (node, degree(old.graph(), NodeId::new(node)) >= MANY),
             };
             if copies {
-                let looked = self.copy(old, NodeId::new(node), &mut step)?;
-                work = work.saturating_add(looked);
+                let took = self.copy(old, NodeId::new(node), &mut step)?;
+                work = work.saturating_add(took);
             }
             if copies && matches!(turn, Turn::Many(_)) {
                 self.reached.reach(node);
@@ -165,7 +169,7 @@ impl<M: Memory> Afresh<M> {
     }
 
     /// Copies `node` of `old`, and has its edges to those reached among
-    /// the links of `step`: how many it looked at.
+    /// the links of `step`: how much that took, by the edges looked at.
     fn copy(&mut self, old: &Named<M>, node: NodeId, step: &mut Step) -> Result<u32, Error> {
         let (view, graph) = (old.view(), old.graph());
         if LowLevel::new(graph).node_state(node) != Ok(NodeState::Live) {
@@ -188,6 +192,7 @@ impl<M: Memory> Afresh<M> {
                 self.fresh.keep(vertex)?;
             }
         }
+        let before = step.links.len();
         let mut looked = 0_u32;
         for (label, direction) in edges::kinds(graph, node) {
             let to = |other, value| Ok::<_, Error>((other, value));
@@ -202,7 +207,9 @@ impl<M: Memory> Afresh<M> {
                     .push(link(ends(one, label, direction, other), value));
             }
         }
-        Ok(looked)
+        let linked = step.links.len().saturating_sub(before);
+        let linked = u32::try_from(linked).unwrap_or(u32::MAX);
+        Ok(looked.saturating_add(linked.saturating_mul(LINKED)))
     }
 
     /// Whether an edge in `direction` from `node` of `old`, which is copied
