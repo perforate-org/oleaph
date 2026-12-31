@@ -383,6 +383,14 @@ quote = "A request may take 128 KiB with its headers, and a response 1 MiB."
 reason = "Only trials that are run by hand sent some of this size."
 
 [[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "For any other the handler gets `refused`."
+
+[[spec]]
+target = "docs/apps.md#ask-a-daemon"
+quote = "It gets `unknown` when no machine that runs the daemon reported back, up to an hour after the time was over"
+
+[[spec]]
 target = "docs/apps.md#set-an-app-up-once"
 quote = "It runs when a space installs the app for the first time, before the first call."
 

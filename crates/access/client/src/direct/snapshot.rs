@@ -29,13 +29,17 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
 use oleaph_storage::{Deadline, End, KeyValue, Span, Unsettled, Version};
 
-pub use self::moment::Moment;
 use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reached, Reply, Sight, Walk, Wording};
 use crate::shards::pauses::{Pauses, pauses};
 use crate::shards::{Error, Shards};
+
+pub use self::moment::Moment;
+
+mod moment;
+pub(super) mod swept;
 
 /// The graph of a space as of one moment, whichever shards hold it.
 #[derive(Debug)]
@@ -896,6 +900,3 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         misrouted(error)
     }
 }
-
-mod moment;
-pub(super) mod swept;
