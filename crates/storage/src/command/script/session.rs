@@ -317,11 +317,10 @@ impl<'held, H: Holding + ?Sized> Session<'held, H> {
     pub fn write(&mut self, batch: WriteBatch) {
         for op in batch.into_ops() {
             match op {
-                KvOp::Put {
-                    key,
-                    value,
-                    lifetime,
-                } => self.keys.leave(&key, Left::Set(value, lifetime)),
+                KvOp::Put { key, value, ends } => {
+                    let lifetime = ends.counted_from(self.now);
+                    self.keys.leave(&key, Left::Set(value, lifetime));
+                }
                 KvOp::Delete { key } => self.keys.leave(&key, Left::Removed),
             }
         }

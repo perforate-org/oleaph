@@ -142,6 +142,10 @@ pub(crate) const fn as_named(label: EdgeLabel) -> EdgeLabel {
     }
 }
 
+/// How many numbers are kept to be given again, at most: as many labels as someone
+/// is likely to name before others are gone.
+const SPARE: usize = 256;
+
 /// Names of one kind, each with a number of its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Numbers {
@@ -152,6 +156,13 @@ pub(super) struct Numbers {
     by_number: BTreeMap<u16, Name>,
     /// The last number that was given to a name, which may have it no more.
     last: Option<u16>,
+    /// Those without a name that something goes by still, which is to go, each
+    /// with the version of the catalog that took the name off it.
+    discarded: BTreeMap<u16, u64>,
+    /// Some of those that were discarded and that nothing goes by any more. They
+    /// are given again only once there is no other: by then whoever heard of the
+    /// names when one was of another has long been told since.
+    spare: BTreeSet<u16>,
 }
 
 impl Numbers {
@@ -162,6 +173,8 @@ impl Numbers {
             by_name: BTreeMap::new(),
             by_number: BTreeMap::new(),
             last: None,
+            discarded: BTreeMap::new(),
+            spare: BTreeSet::new(),
         }
     }
 
@@ -205,16 +218,42 @@ impl Numbers {
         let next = self.last.map_or(Some(*GIVEN.start()), |last| {
             last.checked_add(self.kind.width())
         });
-        let next = next
-            .filter(|next| self.kind.has(*next))
-            .ok_or(Unnamed::Full)?;
-        self.insert(next, name)?;
-        self.last = Some(next);
+        if let Some(next) = next.filter(|next| self.kind.has(*next)) {
+            self.insert(next, name)?;
+            self.last = Some(next);
+            return Ok(true);
+        }
+        let again = self.spare.pop_first().ok_or(Unnamed::Full)?;
+        self.insert(again, name)?;
         Ok(true)
     }
 
-    /// Takes the name off `number`, which nothing goes by from now on: none is
-    /// given it again.
+    /// Takes the name off `number` in the catalog of version `at`, though
+    /// something goes by it, which is to go.
+    pub(super) fn discard(&mut self, number: u16, at: u64) {
+        self.retire(number);
+        let _new = self.discarded.insert(number, at);
+    }
+
+    /// Notes that nothing goes by `number` any more, which had been discarded
+    /// `at` that version: whether it was, and had no other name since.
+    pub(super) fn clear(&mut self, (number, at): (u16, u64)) -> bool {
+        if self.discarded.get(&number) != Some(&at) {
+            return false;
+        }
+        if self.spare.len() < SPARE {
+            let _new = self.spare.insert(number);
+        }
+        self.discarded.remove(&number).is_some()
+    }
+
+    /// The numbers that were discarded and are not clear yet, ascending, each with
+    /// when.
+    pub(super) fn discarded(&self) -> impl Iterator<Item = (u16, u64)> {
+        self.discarded.iter().map(|(number, at)| (*number, *at))
+    }
+
+    /// Takes the name off `number`, which nothing goes by from now on.
     pub(super) fn retire(&mut self, number: u16) {
         if let Some(name) = self.by_number.remove(&number) {
             let _number = self.by_name.remove(&self.key(&name));
@@ -270,12 +309,20 @@ impl Numbers {
         Ok(())
     }
 
+    /// Whether `number` had a name and has none.
+    fn is_unnamed(&self, number: u16) -> bool {
+        let was_given = !is_given(number) || self.last.is_some_and(|last| number <= last);
+        self.kind.has(number) && was_given && !self.by_number.contains_key(&number)
+    }
+
     fn key(&self, name: &Name) -> Name {
         self.kind.key(name)
     }
 
     /// Appends `last u16 | count u32 | (number u16 | name) * count`, the
-    /// numbers ascending; the last is 0 when none was given.
+    /// numbers ascending; the last is 0 when none was given. Then those that were
+    /// discarded, `count u32 | (number u16 | version u64) * count`, and those to
+    /// spare, `count u32 | number u16 * count`, likewise.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.extend_from_slice(&self.last.unwrap_or_default().to_le_bytes());
         put_count(out, self.by_number.len())?;
@@ -283,6 +330,13 @@ impl Numbers {
             out.extend_from_slice(&number.to_le_bytes());
             name.encode(out)?;
         }
+        put_count(out, self.discarded.len())?;
+        for (number, at) in self.discarded() {
+            out.extend_from_slice(&number.to_le_bytes());
+            out.extend_from_slice(&at.to_le_bytes());
+        }
+        put_count(out, self.spare.len())?;
+        out.extend(self.spare.iter().flat_map(|number| number.to_le_bytes()));
         Ok(())
     }
 
@@ -314,6 +368,24 @@ impl Numbers {
             numbers
                 .insert(number, &name)
                 .map_err(|_| DecodeError::Invalid)?;
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let number = reader.read::<u16>()?;
+            let before = numbers.discarded.last_key_value();
+            let ascends = before.is_none_or(|(before, _)| *before < number);
+            if !ascends || !numbers.is_unnamed(number) {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = numbers.discarded.insert(number, reader.read()?);
+        }
+        for _ in 0..reader.read::<u32>()? {
+            let number = reader.read::<u16>()?;
+            let ascends = numbers.spare.last().is_none_or(|before| *before < number);
+            let is_gone = !numbers.discarded.contains_key(&number);
+            if !ascends || !is_gone || !numbers.is_unnamed(number) {
+                return Err(DecodeError::Invalid);
+            }
+            let _new = numbers.spare.insert(number);
         }
         Ok(numbers)
     }
@@ -389,6 +461,59 @@ mod tests {
         assert_eq!(read.only(&[].into()), numbers, "also by a part of them");
         assert_eq!(read.learn(&name("one")), Ok(true));
         assert_eq!(read.number(&name("one")), Some(0x8004));
+    }
+
+    #[test]
+    fn a_number_is_given_again_once_nothing_goes_by_it_and_there_is_no_other() {
+        let mut numbers = Numbers::new(Kind::EdgeLabel);
+        for (one, number) in [("a", 0x8000), ("b", 0x8004), ("c", 0x8008)] {
+            assert_eq!(numbers.learn(&name(one)), Ok(true));
+            numbers.discard(number, 7);
+        }
+        assert_eq!(numbers.number(&name("a")), None);
+        assert!(!numbers.clear((0x8000, 6)), "that was another");
+        assert!(!numbers.clear((0x800C, 7)), "it never had a name");
+        assert!(numbers.clear((0x8004, 7)) && numbers.clear((0x8000, 7)));
+        assert!(!numbers.clear((0x8000, 7)), "it is clear");
+        let left: Vec<_> = numbers.discarded().collect();
+        assert_eq!(left, [(0x8008, 7)]);
+
+        let mut bytes = Vec::new();
+        numbers.encode(&mut bytes).unwrap();
+        let read = |held: &[u8]| Numbers::decode(Kind::EdgeLabel, &mut Reader::new(held));
+        assert_eq!(read(&bytes), Ok(numbers.clone()));
+        // The last two are to spare.
+        let at = bytes.len() - 4;
+        for (first, why) in [
+            (0x8004_u16, "one twice"),
+            (0x8008, "one that something goes by"),
+            (0x8001, "no number of a label"),
+        ] {
+            let mut other = bytes.clone();
+            other[at..at + 2].copy_from_slice(&first.to_le_bytes());
+            assert_eq!(read(&other), Err(DecodeError::Invalid), "{why}");
+        }
+
+        assert_eq!(numbers.learn(&name("d")), Ok(true));
+        assert_eq!(numbers.number(&name("d")), Some(0x800C), "a new one first");
+        numbers.last = Some(0xFFF8);
+        for (one, number) in [("e", 0x8000), ("f", 0x8004)] {
+            assert_eq!(numbers.learn(&name(one)), Ok(true));
+            assert_eq!(numbers.number(&name(one)), Some(number));
+        }
+        assert_eq!(numbers.learn(&name("g")), Err(Unnamed::Full));
+    }
+
+    #[test]
+    fn only_some_numbers_are_kept_to_be_given_again() {
+        let mut numbers = Numbers::new(Kind::NodeLabel);
+        for number in 0..300 {
+            assert_eq!(numbers.learn(&name(&format!("n{number}"))), Ok(true));
+            numbers.discard(0x8000 + number, 1);
+            assert!(numbers.clear((0x8000 + number, 1)));
+        }
+        assert_eq!(numbers.spare.len(), 256);
+        assert_eq!(numbers.discarded().count(), 0);
     }
 
     #[test]

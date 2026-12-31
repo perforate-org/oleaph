@@ -44,9 +44,9 @@ use self::table::condition::{Binds, Condition};
 use self::table::domain::{Domain, Domains};
 use self::table::kind::Enumerated;
 use self::table::preset::{Filling, Occasion};
-use self::table::reference::Reference;
 use self::table::reference::key::Key;
-use self::table::rows::Owner;
+use self::table::reference::{Reference, left_by, serving};
+use self::table::rows::{Discarded, Owner};
 use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
 use self::table::{Column, More, Openness, Rows, Step, Storage, Table, Tables, Teller, Undeclared};
@@ -374,7 +374,7 @@ impl Catalog {
             return Ok(self.clone());
         }
         let indexes = self.indexes.advanced(id, phase)?;
-        Ok(self.indexed(Self::serving(&indexes, &self.tables)))
+        Ok(self.indexed(serving(&indexes, &self.tables)))
     }
 
     /// The next catalog, in which index `id` is on its way out and what it was
@@ -1276,7 +1276,10 @@ impl Catalog {
             return Err(Undeclared::Computing(self.property_called(column)));
         }
         let tables = self.after(rows, Step::Narrow(property, &name))?;
-        Ok(self.tabled(tables, &self.left_by(rows, Some(property))))
+        Ok(self.tabled(
+            tables,
+            &left_by((&self.indexes, &self.tables), rows, Some(property)),
+        ))
     }
 
     /// The next catalog, in which a column of the table of `rows` is what
@@ -1424,27 +1427,6 @@ impl Catalog {
         Ok(self.tabled(tables, &self.indexes))
     }
 
-    /// `indexes`, once each is on its way out that was made for references of
-    /// `tables` and serves none, or none that another would not.
-    fn serving(indexes: &Indexes, tables: &Tables) -> Indexes {
-        let is_better = |other: &Index, index: &Index| {
-            other.phase() == Phase::Ready
-                && (other.purpose() == Purpose::Asked
-                    || other.by().sorted().len() > index.by().sorted().len())
-        };
-        let needs = |index: &Index, reference: &Reference| {
-            let mut others = indexes.serving(index.carriers(), reference.by());
-            index.leads(reference.by()) && !others.any(|(_, other)| is_better(other, index))
-        };
-        indexes.left(|index| {
-            let mut references = tables.references();
-            index.purpose() == Purpose::Referring
-                && !references.any(|(rows, reference)| {
-                    rows.carriers() == index.carriers() && needs(index, reference)
-                })
-        })
-    }
-
     /// The references whose rows no index would find that is there or is to
     /// be, and the rows that have each.
     #[must_use]
@@ -1558,33 +1540,23 @@ impl Catalog {
             .collect()
     }
 
+    /// All indexes on their way out, some of whose entries may be there still.
+    #[must_use]
+    pub fn ending(&self) -> Vec<IndexId> {
+        let all = self.indexes.iter();
+        let going = all.filter(|(_, index)| index.phase() >= Phase::Leaving);
+        going.map(|(id, _)| id).collect()
+    }
+
     /// The indexes on their way out of what the table of `rows` is of.
     #[must_use]
     pub fn leaving(&self, rows: Rows) -> Vec<IndexId> {
-        let all = self.indexes.iter();
-        let is_so = |index: &Index| rows.are(index.carriers()) && index.phase() >= Phase::Leaving;
-        all.filter(|(_, index)| is_so(index))
-            .map(|(id, _)| id)
-            .collect()
-    }
-
-    /// The indexes, once those of the table of `rows` by `property`, or all
-    /// without one, are on their way out. Of what never came to hold, these
-    /// are the ones that were made for it.
-    fn left_by(&self, rows: Rows, property: Option<PropertyId>) -> Indexes {
-        let table = self.table(rows);
-        let goes = |index: &Index| {
-            let is_for_it = || {
-                let key = table.and_then(|table| table.key(index.name()));
-                let since = table.map(Table::since);
-                key.is_some_and(|key| key.is_seen_to(index)) && Some(index.since()) >= since
-            };
-            let is_new = |by| table.is_some_and(|table| table.is_new(by));
-            rows.are(index.carriers())
-                && property.is_none_or(|property| index.tells_of(property))
-                && (!index.properties().into_iter().any(is_new) || is_for_it())
+        let is_of = |id: &IndexId| {
+            self.indexes
+                .get(*id)
+                .is_some_and(|index| rows.are(index.carriers()))
         };
-        self.indexes.left(goes)
+        self.ending().into_iter().filter(is_of).collect()
     }
 
     /// Nothing, unless a table needs index `id` to go by `name`: it is what a
@@ -1606,27 +1578,69 @@ impl Catalog {
         table.map_or(Ok(()), |(rows, _)| Err(Undeclared::Kept(self.called(rows))))
     }
 
-    /// The next catalog, without the table of `rows`, which nothing is of, as
-    /// was seen since `since`, or which never came to hold. Its indexes are
-    /// on their way out.
+    /// The next catalog, without the table of `rows`, which was on its way out
+    /// since `since`, or which never came to hold. Its indexes are on their way
+    /// out. The label of one that held is [discarded](Self::discarded), with
+    /// whatever has it.
     ///
     /// # Errors
     ///
     /// As [`Self::settle`].
     pub fn undeclare(&self, rows: Rows, since: Mark) -> Result<Self, Undeclared> {
         let tables = self.after(rows, Step::Remove(since))?;
-        let mut next = self.tabled(tables, &self.left_by(rows, None));
+        let mut next = self.tabled(tables, &left_by((&self.indexes, &self.tables), rows, None));
         let name = self.called(rows);
         if next.views.filling(&name).is_some() {
             next.views = Arc::new(next.views.without(&name));
         }
-        if let Rows::Edges(label) = rows
-            && self.layouts.get(label).is_some()
-        {
-            // It was settled, so no edge has the label.
-            Arc::make_mut(&mut next.edge_labels).retire(label.id());
+        if self.table(rows).is_some_and(Table::is_leaving) {
+            let at = next.version;
+            next.labels_of(rows).discard(rows.number(), at);
         }
         Ok(next)
+    }
+
+    /// The numbers of the labels of what is as `rows` are.
+    fn labels_of(&mut self, rows: Rows) -> &mut Numbers {
+        Arc::make_mut(match rows {
+            Rows::Nodes(_) => &mut self.node_labels,
+            Rows::Edges(_) => &mut self.edge_labels,
+        })
+    }
+
+    /// The labels whose tables went, of which nobody sees anything any more and
+    /// something may be there still.
+    pub fn discarded(&self) -> impl Iterator<Item = Discarded> {
+        let nodes = self.node_labels.discarded();
+        let nodes = nodes.map(|(number, at)| (Rows::Nodes(NodeLabel::new(number)), at));
+        let edges = self.edge_labels.discarded();
+        let edges = edges.map(|(number, at)| (Rows::Edges(EdgeLabel::new(number)), at));
+        nodes
+            .chain(edges)
+            .map(|(rows, at)| Discarded::new(rows, at))
+    }
+
+    /// Whether something may be left of tables or indexes that went.
+    #[must_use]
+    pub fn has_left(&self) -> bool {
+        self.discarded().next().is_some() || !self.ending().is_empty()
+    }
+
+    /// The next catalog, once nothing has any label of `gone` any more: another may
+    /// get its number. This one, where others noted that.
+    #[must_use]
+    pub fn cleared(&self, gone: &[Discarded]) -> Self {
+        let mut next = self.clone();
+        for (rows, at) in gone.iter().map(|one| (one.rows(), one.at())) {
+            let is_clear = next.labels_of(rows).clear((rows.number(), at));
+            if is_clear {
+                next.version = self.version.saturating_add(1);
+            }
+            if let (Rows::Edges(label), true) = (rows, is_clear) {
+                Arc::make_mut(&mut next.layouts).forget(label);
+            }
+        }
+        next
     }
 
     /// What the table of `rows` is called.
@@ -1702,7 +1716,7 @@ impl Catalog {
         }
         Self {
             version: self.version.saturating_add(1),
-            indexes: Arc::new(Self::serving(indexes, &tables).renewed()),
+            indexes: Arc::new(serving(indexes, &tables).renewed()),
             layouts: Arc::new(self.layouts.with_columns(tables.columns_of_nodes())),
             tables: Arc::new(tables),
             ..self.clone()
@@ -1798,18 +1812,14 @@ impl Catalog {
             let property = PropertyId::new(*number);
             visible.shows_somewhere(property) || told.contains(&property)
         });
-        let names = |(_, name): (_, &Name)| name.clone();
+        let nodes = nodes.map(|(_, name)| name.clone()).collect();
+        let edges = edges.map(|(_, name)| name.clone()).collect();
+        let properties = properties.map(|(_, name)| name.clone()).collect();
         let seen = Self {
             version: self.version,
-            node_labels: Arc::new(
-                self.node_labels
-                    .only(&nodes.map(|(_, name)| name.clone()).collect()),
-            ),
-            edge_labels: Arc::new(
-                self.edge_labels
-                    .only(&edges.map(|(_, name)| name.clone()).collect()),
-            ),
-            properties: Arc::new(self.properties.only(&properties.map(names).collect())),
+            node_labels: Arc::new(self.node_labels.only(&nodes)),
+            edge_labels: Arc::new(self.edge_labels.only(&edges)),
+            properties: Arc::new(self.properties.only(&properties)),
             indexes: Arc::new(self.indexes.seen(visible)),
             layouts: Arc::new(self.layouts.seen(
                 |label| visible.has_edges(label),

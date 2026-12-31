@@ -22,8 +22,8 @@ use std::time::Duration;
 use oleaph_meta::Assurance;
 use oleaph_shard::{Manifest, Missing, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Contents, Deadline, Decide, Decided, Decision, Draft, Hand, Handing, Outcome,
-    Outline, Passage, Piece, Prepare, Primary, Span, TxnId, Unhanded, Version, Way,
+    Abort, Command, Contents, Deadline, Decide, Decided, Decision, Draft, Hand, Handing, Moments,
+    Outcome, Outline, Passage, Piece, Prepare, Primary, Span, TxnId, Unhanded, Version, Way,
 };
 
 use super::resolve::{decide, decision, proving, resolve_expired};
@@ -149,7 +149,7 @@ impl<S: Shards> Carrier<'_, S> {
     /// Carries the span over, or gives up on it.
     async fn run(&self) -> Result<Version, Error> {
         match self.carry().await {
-            Ok(past) => self.commit(past).await,
+            Ok(moments) => self.commit(moments).await,
             Err(error) => {
                 let _settled: Option<Decided> = self.settle(Decision::Abort).await;
                 Err(error)
@@ -169,8 +169,8 @@ impl<S: Shards> Carrier<'_, S> {
     }
 
     /// Brings the span to where it may change hands: both parts prepared,
-    /// the moment to commit past.
-    async fn carry(&self) -> Result<Deadline, Error> {
+    /// the moments to commit at.
+    async fn carry(&self) -> Result<Moments, Error> {
         let mut expected = self.open().await?;
         for _ in 0..ROUNDS {
             let (_, missing) = self.compare().await?;
@@ -185,7 +185,7 @@ impl<S: Shards> Carrier<'_, S> {
         }
         let (contents, gave) = self.tried(|| self.give()).await?;
         let took = self.tried(|| self.take(contents)).await?;
-        Ok(gave.max(took).next())
+        Ok(gave.and(took))
     }
 
     /// Has the taker expect the span: until when.
@@ -211,8 +211,8 @@ impl<S: Shards> Carrier<'_, S> {
 
     /// Has the giver hold the span still, sends the taker the last of it,
     /// and prepares the giver's part: the contents it agreed to give, and
-    /// the moment it did.
-    async fn give(&self) -> Result<Step<(Contents, Deadline)>, Error> {
+    /// the moments it may commit at.
+    async fn give(&self) -> Result<Step<(Contents, Moments)>, Error> {
         let still = Hand::Still(self.passage(self.held()));
         if let Err(held) = self.hand(&self.giver, still).await? {
             return Ok(Step::Again(held));
@@ -230,14 +230,14 @@ impl<S: Shards> Carrier<'_, S> {
         })
     }
 
-    /// Prepares the taker's part: the moment it did.
-    async fn take(&self, contents: Contents) -> Result<Step<Deadline>, Error> {
+    /// Prepares the taker's part: the moments it may commit at.
+    async fn take(&self, contents: Contents) -> Result<Step<Moments>, Error> {
         self.prepare(&self.taker, Way::Take, contents).await
     }
 
-    /// Commits past the moment `past`: the version of the giver that did.
-    async fn commit(&self, past: Deadline) -> Result<Version, Error> {
-        match self.settle(Decision::Commit(past)).await {
+    /// Commits at one of `moments`: the version of the giver that did.
+    async fn commit(&self, moments: Moments) -> Result<Version, Error> {
+        match self.settle(Decision::Commit(moments)).await {
             Some(Decided::Committed(at)) => Ok(at.version()),
             Some(Decided::Aborted | _) => Err(Error::Contended),
             None => Err(Error::Uncertain),
@@ -344,7 +344,7 @@ impl<S: Shards> Carrier<'_, S> {
         shard: &Shard,
         way: Way,
         contents: Contents,
-    ) -> Result<Step<Deadline>, Error> {
+    ) -> Result<Step<Moments>, Error> {
         let part = |each| {
             let nothing = Draft::new(Version::ZERO).into_part(self.primary.space());
             nothing.handing(Handing::new(each, self.span.clone(), contents))
@@ -359,7 +359,7 @@ impl<S: Shards> Carrier<'_, S> {
         let prepare = Prepare::new(self.id, self.primary.clone(), deadline, outline, part(way));
         let call = Call::Propose(Command::Prepare(prepare));
         match prepared(self.shards.call(shard.id(), call).await) {
-            Prepared::Locked(at) => Ok(Step::Done(at)),
+            Prepared::Locked(moments) => Ok(Step::Done(moments)),
             Prepared::Aborted(abort) => self.in_the_way(shard, abort).await.map(Step::Again),
             Prepared::Refused => Err(Error::Contended),
             Prepared::TooLarge => Err(Error::TooLarge),

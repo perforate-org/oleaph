@@ -294,11 +294,10 @@ async fn write<S: Shards>(
         return Ok(Wrote::Written);
     };
     let mut txn = Coordinator::new(shards).begin(into);
-    // The transaction reads no key the parcel holds with a deadline: a
-    // part that read one alive could see it expire before it is decided,
-    // so it would not be prepared (`Abort::Expiring`). Such a key is put
-    // as the parcel holds it, and an evicting flush leaves it where it is
-    // to expire there.
+    // The transaction reads no key the parcel holds with a deadline: it
+    // would not say when the value expires, and could not commit once it
+    // did. Such a key is put as the parcel holds it, and an evicting flush
+    // leaves it where it is to expire there.
     let expiring: Vec<&[u8]> = parcel
         .entries()
         .filter(|(_, stored)| stored.lifetime() != Lifetime::Lasting)

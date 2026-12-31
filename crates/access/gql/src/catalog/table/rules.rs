@@ -484,6 +484,20 @@ fn holds(tables: &Tables, rows: Rows, after: Seen<'_>) -> Result<(), Breach> {
     Ok(())
 }
 
+/// Nothing, unless what carries `labels` goes with its tables, all of which are on
+/// their way out.
+pub(crate) fn stays(tables: &Tables, labels: &[NodeLabel]) -> Result<(), Breach> {
+    let mut leaving = None;
+    for label in labels {
+        let rows = Rows::Nodes(*label);
+        if tables.get(rows).is_none_or(|table| !table.is_leaving()) {
+            return Ok(());
+        }
+        leaving = Some(rows);
+    }
+    leaving.map_or(Ok(()), |rows| Err(Breach::new(rows, Why::Leaving)))
+}
+
 /// Nothing, unless an edge of `label` may not go between vertices that carry
 /// `from` and `to`.
 pub(crate) fn joins(
@@ -810,7 +824,7 @@ mod tests {
     use leaph_gql_eval::store::NotStored;
     use oleaph_data::{PropertyId, Record};
 
-    use super::{About, Breach, Why, check, holds, typed};
+    use super::{About, Breach, Why, check, holds, stays, typed};
     use crate::catalog::Catalog;
     use crate::catalog::index::entry::Seen;
     use crate::catalog::mark::Mark;
@@ -916,6 +930,19 @@ mod tests {
             let agreed = typed(&tables, None, both);
             assert_eq!(agreed.is_ok(), is_one, "{kind}: {agreed:?}");
         }
+    }
+
+    #[test]
+    fn nothing_new_is_at_what_goes_with_its_tables_alone() {
+        let [settled, leaving] = settled();
+        for labels in [[].as_slice(), &[PERSON], &[PAINTED]] {
+            assert_eq!(stays(&settled, labels), Ok(()));
+        }
+        assert_eq!(stays(&leaving, &[PERSON]), Err(person(Why::Leaving)));
+        for labels in [[].as_slice(), &[PAINTED], &[PERSON, PAINTED]] {
+            assert_eq!(stays(&leaving, labels), Ok(()));
+        }
+        assert!(leaving.some_go() && !settled.some_go());
     }
 
     #[test]

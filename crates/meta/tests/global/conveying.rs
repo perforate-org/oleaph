@@ -18,8 +18,8 @@ use oleaph_meta::global::{
 use oleaph_shard::{Applied, Manifest, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::group::Slot;
 use oleaph_storage::{
-    Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Outcome,
-    Outline, Part, Passage, Prepare, Primary, Span, Version, Way,
+    Command, Contents, Deadline, Decide, Decision, Draft, End, Hand, Handing, KvState, Moments,
+    Outcome, Outline, Part, Passage, Prepare, Primary, Span, Version, Way,
 };
 
 use super::fixture::{attested, committee, heirs, key, signed, voted, voting};
@@ -229,7 +229,7 @@ fn prepare(conveyance: &Conveyance, giver: &mut Party, taker: &mut Party) {
         let until = conveyance.until();
         let prepare = Prepare::new(id, primary(), until, outline.clone(), part(way));
         let outcome = party.apply(Command::Prepare(prepare), None);
-        assert!(matches!(outcome, Outcome::Prepared(_)), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::Prepared { .. }), "{outcome:?}");
     }
 }
 
@@ -240,7 +240,7 @@ fn part(way: Way, contents: Contents) -> Part {
 
 /// Decides `conveyance` at the giver, on the taker's proof.
 fn commit(conveyance: &Conveyance, giver: &mut Party, taker: &Party) {
-    let decision = Decision::Commit(Deadline::from_millis(1));
+    let decision = Decision::Commit(Moments::since(Deadline::from_millis(1)));
     let decide = Decide::new(conveyance.id(), primary(), conveyance.until(), decision);
     let decided = giver.apply(Command::Decide(decide), Some(&taker.proof(conveyance)));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");

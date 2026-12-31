@@ -57,7 +57,7 @@ fn put(key: &str, value: &str) -> KvOp {
     KvOp::Put {
         key: key.as_bytes().to_vec(),
         value: value.as_bytes().to_vec(),
-        lifetime: Lifetime::Lasting,
+        ends: Ends::Never,
     }
 }
 
@@ -584,7 +584,7 @@ fn put_for(key: &str, value: &str, lifetime: Lifetime) -> KvOp {
     KvOp::Put {
         key: key.as_bytes().to_vec(),
         value: value.as_bytes().to_vec(),
-        lifetime,
+        ends: lifetime.into(),
     }
 }
 

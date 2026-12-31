@@ -10,8 +10,8 @@ use oleaph_graph::{
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Decide, Decision, Draft, End, Fate, Lock, Members, Outcome, Outline,
-    Part, Prepare, Primary, Quota, Scores, Span, TxnId, Version, WriteBatch,
+    Abort, Command, Deadline, Decide, Decision, Draft, End, Fate, Lock, Members, Moments, Outcome,
+    Outline, Part, Prepare, Primary, Quota, Scores, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -77,7 +77,7 @@ impl Pair {
             let deadline = Deadline::from_millis(deadline);
             let prepare = Prepare::new(ID, primary(), deadline, outline.clone(), part);
             let prepared = replica.apply(Command::Prepare(prepare));
-            assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+            assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
         }
         if let Some(decision) = decision {
             let decide = Decide::new(ID, primary(), Deadline::from_millis(deadline), decision);
@@ -155,7 +155,7 @@ fn lock(deadline: u64) -> Lock {
     Lock::new(ID, primary(), Deadline::from_millis(deadline))
 }
 
-const COMMIT: Decision = Decision::Commit(Deadline::from_millis(NOW));
+const COMMIT: Decision = Decision::Commit(Moments::since(Deadline::from_millis(NOW)));
 
 const OLD: &[u8] = b"old";
 const NEW: &[u8] = b"new";
@@ -334,7 +334,7 @@ fn a_leader_names_the_locks_beside_a_read_of_the_graph() {
     let part = writing(b"k").changing(link);
     let prepare = Prepare::alone(ID, primary(), Deadline::from_millis(9), part).unwrap();
     let prepared = replica.apply(Command::Prepare(prepare));
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     let neighbors = |of| {
         let read = GraphRead::Neighbors(Neighbors::new(of, label, Direction::Outgoing));
         let asked = answer(&replica, Call::LatestGraph(read));
