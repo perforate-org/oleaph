@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 blake3.workspace = true
+crc32c = { workspace = true, optional = true }
 bytes.workspace = true
 lara-graph.workspace = true
 leb128fmt.workspace = true
@@ -19,6 +20,9 @@ oleaph-codec.workspace = true
 oleaph-cow.workspace = true
 oleaph-crypto = { workspace = true, optional = true }
 oleaph-pages = { workspace = true, optional = true }
+oleaph-wal = { workspace = true, optional = true }
+parking_lot = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 thiserror.workspace = true
 vstd = { workspace = true, optional = true }
 
@@ -26,7 +30,6 @@ vstd = { workspace = true, optional = true }
 criterion.workspace = true
 proptest.workspace = true
 serde_json.workspace = true
-tempfile.workspace = true
 
 [[bench]]
 name = "neighbors"
@@ -41,7 +44,14 @@ default = ["replica"]
 # What a replica keeps beside the graph itself: its pages on disk, and the
 # trees that prove a read of it. A query that runs as Wasm has neither files
 # nor signatures, and leaves it out.
-replica = ["dep:oleaph-crypto", "dep:oleaph-pages"]
+replica = [
+    "dep:crc32c",
+    "dep:oleaph-crypto",
+    "dep:oleaph-pages",
+    "dep:oleaph-wal",
+    "dep:parking_lot",
+    "dep:tempfile",
+]
 # What other crates' tests use to change a proof of a read.
 testing = []
 # Verification builds only (verus/check.sh): lara-graph compiles under

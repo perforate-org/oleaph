@@ -1,12 +1,15 @@
 //! A state taken from the others, which may be larger than a member's
 //! memory: the keys it took wait in a file until all of it is there.
 
+use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use oleaph_codec::DecodeError;
 use oleaph_crypto::merkle::{Digest, Twig};
+use oleaph_graph::{Listed, Renewal, Unrenewed};
 use oleaph_storage::{
     Fielded, Gathered, Gathering, Mend, Mending, PagedError, StateLeaves, Version,
 };
@@ -16,6 +19,7 @@ use crate::checkpoint::{Framed, Manifest};
 use crate::rejection::Fault;
 use crate::replica::certified::{Between, Near, StateTree, Touched};
 use crate::replica::pieces::{read_leaves, write_leaves};
+use crate::replica::states::{Grown, undecodable};
 use crate::view::Height;
 
 /// The keys that a member which takes a state has already.
@@ -96,20 +100,66 @@ pub(crate) struct Spool {
     file: Option<Arc<Scratch>>,
 }
 
-/// Leaves that wait in a [`Spool`].
+/// What waits in a [`Spool`].
 #[derive(Debug, Clone)]
-pub(crate) enum Spooled {
-    Here(StateLeaves),
+pub(crate) enum Spooled<T = StateLeaves> {
+    Here(T),
     /// In the file, so many bytes from there on.
     There(Arc<Scratch>, u64, usize),
 }
 
-/// How many bytes `leaves` are.
-fn weigh(leaves: &StateLeaves) -> usize {
-    let sizes = leaves.iter();
-    sizes
-        .map(|(label, content)| label.len().saturating_add(content.len()))
-        .sum()
+/// What can wait in a file.
+pub(crate) trait Waits: Clone {
+    /// How many bytes it takes in memory.
+    fn weigh(&self) -> usize;
+
+    /// The bytes to write.
+    ///
+    /// # Errors
+    ///
+    /// When it has too many parts.
+    fn bytes(&self) -> io::Result<Cow<'_, [u8]>>;
+
+    /// What was written as `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// When they are none.
+    fn of(bytes: Vec<u8>) -> io::Result<Self>;
+}
+
+impl Waits for StateLeaves {
+    fn weigh(&self) -> usize {
+        let sizes = self.iter();
+        sizes
+            .map(|(label, content)| label.len().saturating_add(content.len()))
+            .sum()
+    }
+
+    fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
+        let mut bytes = Vec::new();
+        write_leaves(self, &mut bytes)?;
+        Ok(Cow::Owned(bytes))
+    }
+
+    fn of(bytes: Vec<u8>) -> io::Result<Self> {
+        read_leaves(&bytes).map_err(undecodable)
+    }
+}
+
+/// A chunk.
+impl Waits for Vec<u8> {
+    fn weigh(&self) -> usize {
+        self.len()
+    }
+
+    fn bytes(&self) -> io::Result<Cow<'_, [u8]>> {
+        Ok(Cow::Borrowed(self))
+    }
+
+    fn of(bytes: Vec<u8>) -> io::Result<Self> {
+        Ok(bytes)
+    }
 }
 
 impl Spool {
@@ -125,19 +175,19 @@ impl Spool {
         }
     }
 
-    /// Has `leaves` wait: in memory too when the file cannot be written.
-    pub(crate) fn keep(&mut self, leaves: StateLeaves) -> Spooled {
-        let room = self.room.checked_sub(weigh(&leaves));
+    /// Has `it` wait: in memory too when the file cannot be written.
+    pub(crate) fn keep<T: Waits>(&mut self, it: T) -> Spooled<T> {
+        let room = self.room.checked_sub(it.weigh());
         if let (Some(room), Some(_)) = (room, &self.dir) {
             self.room = room;
-            return Spooled::Here(leaves);
+            return Spooled::Here(it);
         }
-        let written = self.write(&leaves).ok().flatten();
-        written.unwrap_or(Spooled::Here(leaves))
+        let written = self.write(&it).ok().flatten();
+        written.unwrap_or(Spooled::Here(it))
     }
 
-    /// Writes `leaves` at the end of the file, if it may have one.
-    fn write(&mut self, leaves: &StateLeaves) -> io::Result<Option<Spooled>> {
+    /// Writes `it` at the end of the file, if it may have one.
+    fn write<T: Waits>(&mut self, it: &T) -> io::Result<Option<Spooled<T>>> {
         let Some(dir) = &self.dir else {
             return Ok(None);
         };
@@ -145,27 +195,23 @@ impl Spool {
             Some(file) => Arc::clone(file),
             None => Arc::new(Scratch::within(dir)?),
         };
-        let mut bytes = Vec::new();
-        write_leaves(leaves, &mut bytes)?;
+        let bytes = it.bytes()?;
         let at = file.add(&bytes)?;
         self.file = Some(Arc::clone(&file));
         Ok(Some(Spooled::There(file, at, bytes.len())))
     }
 }
 
-impl Spooled {
-    /// The leaves.
+impl<T: Waits> Spooled<T> {
+    /// What waits.
     ///
     /// # Errors
     ///
     /// When the file cannot be read.
-    fn read(&self) -> io::Result<StateLeaves> {
+    pub(crate) fn read(&self) -> io::Result<T> {
         match self {
-            Self::Here(leaves) => Ok(leaves.clone()),
-            Self::There(file, at, len) => {
-                let leaves = read_leaves(&file.read(*at, *len)?);
-                leaves.map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
-            }
+            Self::Here(it) => Ok(it.clone()),
+            Self::There(file, at, len) => T::of(file.read(*at, *len)?),
         }
     }
 }
@@ -201,7 +247,7 @@ impl Load {
     fn weight(&self) -> usize {
         match self {
             Self::Own(_) => 0,
-            Self::Taken(_, Spooled::Here(leaves)) => weigh(leaves),
+            Self::Taken(_, Spooled::Here(leaves)) => leaves.weigh(),
             Self::Taken(_, Spooled::There(_, _, len)) => *len,
         }
     }
@@ -224,12 +270,17 @@ impl Load {
     }
 }
 
+/// A chunk of a graph's pages, and what it is to hold.
+pub(crate) type Paged = (Listed, Spooled<Vec<u8>>);
+
 /// A state taken from the others: what its manifest names, of which it
 /// has only the keys that the one that takes it does not hold.
 #[derive(Debug, Clone)]
 pub(crate) struct Haul {
-    /// All but the keys, framed.
+    /// All but the keys and the graph, framed.
     framed: Vec<u8>,
+    /// Each chunk of the graph's pages, in order.
+    pages: Vec<Paged>,
     /// The root of the tree over the keys.
     keys: Digest,
     /// The keys, in their order.
@@ -243,31 +294,68 @@ impl Haul {
     /// How many bytes of the keys it took change those of a member at once.
     const BULK: usize = 1 << 20;
 
-    /// The state of the chunks `framed` holds, and of `loads`, the keys
-    /// whose tree has the root `keys`.
-    pub(crate) fn new(framed: Vec<u8>, keys: Digest, loads: Vec<Load>) -> Self {
+    /// The state of the chunks `framed` holds, of `pages`, those of its graph,
+    /// and of `loads`, the keys whose tree has the root `keys`.
+    pub(crate) fn new(
+        (framed, pages): (Vec<u8>, Vec<Paged>),
+        keys: Digest,
+        loads: Vec<Load>,
+    ) -> Self {
         let loads = loads.into_iter().map(|load| (Between::Unsought, load));
-        Self::placed((framed, keys), None, loads.collect())
+        Self::placed((framed, pages, keys), None, loads.collect())
     }
 
     /// The same, of `loads` that say what one that takes it has at the height
     /// `by`.
     pub(crate) fn placed(
-        (framed, keys): (Vec<u8>, Digest),
+        (framed, pages, keys): (Vec<u8>, Vec<Paged>, Digest),
         by: Option<Height>,
         loads: Vec<Placed>,
     ) -> Self {
         Self {
             framed,
+            pages,
             keys,
             loads,
             by,
         }
     }
 
-    /// All but the keys, framed.
+    /// All but the keys and the graph, framed.
     pub(crate) fn framed(&self) -> &[u8] {
         &self.framed
+    }
+
+    /// Its graph, made as `begin` begins, from what its chunks are to hold: what
+    /// is the same stays shared with the graph that begins from.
+    ///
+    /// # Errors
+    ///
+    /// When a chunk cannot be read, or they make no graph.
+    pub(crate) fn graph(
+        &self,
+        begin: impl FnOnce(Vec<Listed>) -> Result<Renewal, Unrenewed>,
+    ) -> io::Result<Grown> {
+        let mut renewal = begin(self.listed().collect()).map_err(io::Error::other)?;
+        let missing: BTreeSet<_> = renewal.missing().collect();
+        for (listed, chunk) in &self.pages {
+            if missing.contains(&listed.from()) {
+                let _mark = renewal.put(&chunk.read()?).map_err(io::Error::other)?;
+            }
+        }
+        renewal.finish().map_err(io::Error::other)
+    }
+
+    /// What each chunk of its graph's pages is to hold, in order.
+    fn listed(&self) -> impl Iterator<Item = Listed> {
+        self.pages.iter().map(|(listed, _)| *listed)
+    }
+
+    /// The same, of the keys `loads`.
+    #[cfg(test)]
+    pub(crate) fn with(&self, loads: Vec<Load>) -> Self {
+        let all_but_keys = (self.framed.clone(), self.pages.clone());
+        Self::new(all_but_keys, self.keys, loads)
     }
 
     /// The root of the tree over the keys.
@@ -384,7 +472,7 @@ impl Haul {
     /// When the chunks are not framed.
     pub(crate) fn manifest(&self) -> Result<Manifest, DecodeError> {
         let chunks = Framed::read(&self.framed)?.chunks();
-        Ok(Manifest::over(chunks, self.keys))
+        Ok(Manifest::over(chunks, self.listed().collect(), self.keys))
     }
 }
 
@@ -452,7 +540,7 @@ impl<O: Owns> Taking<'_, O> {
             let twig = load.twig();
             let part = load.part(|own| self.unsure.is_none_or(|unsure| unsure.holds(own)))?;
             let other = if let Mend::Are(leaves) = part {
-                bytes = bytes.saturating_add(weigh(&leaves));
+                bytes = bytes.saturating_add(leaves.weigh());
                 taken.extend(leaves);
                 together = together.max(between);
                 None
@@ -555,6 +643,7 @@ mod tests {
 
     use super::{
         Between, Haul, Height, Load, Owns, Relief, Spool, Spooled, StateTree, Stretch, Taking,
+        Waits,
     };
 
     /// The keys `keys`, each holding `len` bytes.
@@ -585,7 +674,7 @@ mod tests {
         let large = (0..6).map(|key| Load::taken(held(key..key + 1, 1 << 20), &mut spool));
         let mut loads: Vec<_> = large.map(Option::unwrap).collect();
         loads.extend((6..1500).map(|key| Load::Own(twig(key))));
-        let haul = Haul::new(Vec::new(), twig(0).hash(), loads);
+        let haul = Haul::new((Vec::new(), Vec::new()), twig(0).hash(), loads);
         let stretches: Vec<_> = haul.stretches().collect();
         let sizes: Vec<_> = stretches
             .iter()
@@ -617,7 +706,7 @@ mod tests {
     #[test]
     fn a_stretch_is_of_as_many_bytes_as_it_may_be_and_no_more_after() {
         let loads = (0..3).map(|key| taken(key, Stretch::BYTES));
-        let haul = Haul::new(Vec::new(), twig(0).hash(), loads.collect());
+        let haul = Haul::new((Vec::new(), Vec::new()), twig(0).hash(), loads.collect());
         let sizes = haul.stretches().map(|stretch| stretch.loads.len());
         assert_eq!(sizes.collect::<Vec<_>>(), [1, 1, 1]);
     }
@@ -625,7 +714,7 @@ mod tests {
     #[test]
     fn what_came_is_taken_some_bytes_at_a_time() {
         let loads = (0..5).map(|key| taken(key, Haul::BULK.div_euclid(2)));
-        let haul = Haul::new(Vec::new(), twig(0).hash(), loads.collect());
+        let haul = Haul::new((Vec::new(), Vec::new()), twig(0).hash(), loads.collect());
         let before = StateTree::default();
         let none = |_: &Twig| false;
         let taking = Taking {
@@ -679,7 +768,7 @@ mod tests {
         let given = |by: Option<Height>, at: Option<Height>| {
             let loads = (0..10).filter(|key| *key != 5);
             let loads = loads.map(|key| (Between::Nothing, Load::Own(twig(key))));
-            let haul = Haul::placed((Vec::new(), whole), by, loads.collect());
+            let haul = Haul::placed((Vec::new(), Vec::new(), whole), by, loads.collect());
             haul.given(keys.clone(), (&before, &Having(at)), |_| false)
                 .is_ok()
         };
@@ -729,8 +818,8 @@ mod tests {
         vec![(vec![content], vec![content; 60]), (vec![200], Vec::new())]
     }
 
-    #[test]
-    fn what_has_no_room_in_memory_waits_in_a_file() {
+    /// Has five of what `make` makes wait, where there is room for two.
+    fn wait<T: Waits + PartialEq + std::fmt::Debug>(make: impl Fn(u8) -> T) {
         let dir = tempfile::tempdir().unwrap();
         let first = Spool::new(dir.path().to_path_buf()).keep(leaves(0));
         assert!(matches!(first, Spooled::Here(_)), "there is room at first");
@@ -738,16 +827,22 @@ mod tests {
             room: 2 * 62,
             ..Spool::new(dir.path().to_path_buf())
         };
-        let kept: Vec<_> = (0..5).map(|at| spool.keep(leaves(at))).collect();
-        let is_here = |one: &Spooled| matches!(one, Spooled::Here(_));
+        let kept: Vec<_> = (0..5).map(|at| spool.keep(make(at))).collect();
+        let is_here = |one: &Spooled<T>| matches!(one, Spooled::Here(_));
         let here: Vec<_> = kept.iter().map(is_here).collect();
         assert_eq!(here, [true, true, false, false, false]);
         drop(spool);
         // In any order, and again.
         for at in [4_u8, 0, 2, 3, 2] {
-            assert_eq!(kept[usize::from(at)].read().unwrap(), leaves(at));
+            assert_eq!(kept[usize::from(at)].read().unwrap(), make(at));
         }
         assert_eq!(dir.path().read_dir().unwrap().count(), 0, "it has no name");
+    }
+
+    #[test]
+    fn what_has_no_room_in_memory_waits_in_a_file() {
+        wait(leaves);
+        wait(|at| vec![at; 62]);
     }
 
     #[test]
