@@ -206,13 +206,13 @@ if runs simulate; then
   done
   simulations+=(
     "witness installedSnapshot n3long 0x97e9d81d31b9f"
-    "witness refilledADisk n3long 0x1e54538927c4e2"
+    "witness refilledADisk n3long 0x1c53e0ec95f4ba"
     "witness committedInALaterTerm m4long 0xece402ba7fa67"
     "witness heldLease n3long 0xe08cebcaecf30"
     "witness committedSomething n3 0x987"
     "witness changedVoters m4 0x13ec65c9dc0aa9"
     "witness ledByHandover m4 0x43b5bb43d9c65"
-    "witness tookBackAVoter m4 0xbf0e1eddbd996"
+    "witness tookBackAVoter m4 0xd809b27ca2d8b"
     "witness droppedAndCameBack left 0xcf7f480b85703"
     "witness cameBackUntold left 0xd92ac8a0c83d5"
   )

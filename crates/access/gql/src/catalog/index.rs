@@ -1388,7 +1388,7 @@ mod tests {
         let (by, _) = Indexes::default()
             .with(asked(&name("i")), OF, Sharing::Many)
             .unwrap();
-        // It has no order, so whoever looks at it is refused.
+        // No index has a place for it, so whoever looks at it is refused.
         let endless = Value::Float64(f64::INFINITY).to_binary_bytes().unwrap();
         let [same, other] = [1, 2].map(|more| {
             let more = Value::Int64(more).to_binary_bytes().unwrap();
