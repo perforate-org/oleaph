@@ -177,6 +177,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             | Step::Score(_)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Census(..)
             | Step::Along(..)
             | Step::Near(..)

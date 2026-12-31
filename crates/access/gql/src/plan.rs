@@ -13,11 +13,11 @@ pub(crate) mod expr;
 pub(crate) mod given;
 pub(crate) mod lower;
 pub(crate) mod ranked;
-pub(crate) mod returned;
-pub(crate) mod told;
+pub(crate) mod searched;
 pub(crate) mod window;
 
 use std::collections::BTreeSet;
+use std::mem;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
@@ -29,6 +29,7 @@ use self::column::ResultColumn;
 use self::expr::{Expr, Fold, Labels, Order};
 use self::given::Given;
 use self::lower::Ending;
+use self::searched::Search;
 use self::window::Window;
 use crate::catalog::index::IndexId;
 use crate::catalog::index::readable::Readable;
@@ -339,6 +340,20 @@ impl Reach {
             Self::Many(walks) => Some(walks),
         }
     }
+
+    /// Has it take every walk that is neither too short nor too long: which it took,
+    /// if it takes some.
+    pub(crate) fn unchosen(&mut self) -> Option<Walks> {
+        let Self::Many(walks) = self else {
+            return None;
+        };
+        let all = Walks {
+            once: Once::Nothing,
+            chosen: Chosen::All,
+            ..walks.as_ref().clone()
+        };
+        Some(mem::replace(walks, all))
+    }
 }
 
 impl Walks {
@@ -355,7 +370,7 @@ impl Walks {
         for one in &self.asked {
             let mut own = BTreeSet::new();
             for condition in &one.conditions {
-                early::reads(&mut condition.clone(), &mut own);
+                expr::reads(&mut condition.clone(), &mut own);
             }
             for place in one.places() {
                 let _was = own.remove(&place);
@@ -388,6 +403,31 @@ pub(crate) struct Hop {
     /// leads to: no other is kept later. One that has nothing there may be led
     /// anywhere.
     pub toward: Option<Slot>,
+}
+
+impl Hop {
+    /// What it computes on the way.
+    fn exprs(&mut self) -> Vec<&mut Expr> {
+        let Reach::Many(walks) = &mut self.reach else {
+            return Vec::new();
+        };
+        let asked = walks.asked.iter_mut();
+        asked.flat_map(|asked| &mut asked.conditions).collect()
+    }
+
+    /// The places that it reads or fills, but for its [`Self::exprs`].
+    fn places(&self) -> Vec<Slot> {
+        let landed = |landing: Landing| match landing {
+            Landing::Fill(slot) | Landing::Meet(slot) => slot,
+        };
+        let mut places = vec![self.from, landed(self.to)];
+        places.extend(self.edge.map(landed).into_iter().chain(self.toward));
+        if let Reach::Many(walks) = &self.reach {
+            places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
+            places.extend(walks.asked.iter().flat_map(Asked::places));
+        }
+        places
+    }
 }
 
 /// An edge that a hop wants between two vertices, as one of them has it.
@@ -616,6 +656,8 @@ pub(crate) enum Step {
     Lookup(Slot, NodeLabel, Lookup, Untold),
     /// A row for each place a hop leads.
     Hop(Hop),
+    /// A row for each path of several parts that is taken.
+    Search(Box<Search>),
     /// As [`Self::Scan`], where no later step reads which vertex it is: a row
     /// may stand for all of them, with how many rows it is in this slot.
     Census(Listed, Slot),
@@ -757,6 +799,7 @@ impl Step {
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Search(_)
             | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
@@ -842,6 +885,7 @@ impl Step {
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Search(_)
             | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
@@ -895,13 +939,8 @@ impl Step {
                 let by = lookup.by.iter_mut().map(|(_, value)| value);
                 lookup.alike.iter_mut().chain(by).collect()
             }
-            Self::Hop(Hop {
-                reach: Reach::Many(walks),
-                ..
-            }) => {
-                let asked = walks.asked.iter_mut();
-                asked.flat_map(|asked| &mut asked.conditions).collect()
-            }
+            Self::Hop(hop) => hop.exprs(),
+            Self::Search(search) => search.exprs().collect(),
             Self::Unnest { list, .. } => vec![list],
             Self::Fold { by, folds, .. } => {
                 let mut exprs: Vec<_> = by.iter_mut().collect();
@@ -918,7 +957,6 @@ impl Step {
             Self::Slice { skip, most } => [skip, most].into_iter().flatten().collect(),
             Self::Scan(..)
             | Self::Census(..)
-            | Self::Hop(_)
             | Self::Tally(..)
             | Self::DistinctEdges(_)
             | Self::DistinctNodes(..)
@@ -958,6 +996,7 @@ impl Step {
             | Self::Seek(..)
             | Self::Lookup(..)
             | Self::Hop(_)
+            | Self::Search(_)
             | Self::Tally(..)
             | Self::Along(..)
             | Self::Near(..)
@@ -996,9 +1035,6 @@ impl Step {
     /// The places it reads or fills, but for its [`Self::exprs`] and the
     /// steps [`Self::within`].
     pub(crate) fn places(&self) -> Vec<Slot> {
-        let landed = |landing: Landing| match landing {
-            Landing::Fill(slot) | Landing::Meet(slot) => slot,
-        };
         match self {
             Self::Scan(slot, _)
             | Self::Seek(slot, _)
@@ -1016,12 +1052,7 @@ impl Step {
             | Self::Along(hop, _)
             | Self::Near(hop, _)
             | Self::Page(hop, ..) => {
-                let mut places = vec![hop.from, landed(hop.to)];
-                places.extend(hop.edge.map(landed).into_iter().chain(hop.toward));
-                if let Some(walks) = hop.reach.walks() {
-                    places.extend([walks.near, walks.far, walks.walk].into_iter().flatten());
-                    places.extend(walks.asked.iter().flat_map(Asked::places));
-                }
+                let mut places = hop.places();
                 if let Self::Page(.., paging) = self {
                     places.push(paging.rest);
                 } else if let Self::Tally(_, times) = self {
@@ -1029,6 +1060,7 @@ impl Step {
                 }
                 places
             }
+            Self::Search(search) => search.places().collect(),
             Self::Unnest { entry, number, .. } => {
                 let number = number.map(|(slot, _)| slot);
                 [Some(*entry), number].into_iter().flatten().collect()
@@ -1143,18 +1175,49 @@ mod tests {
         }
     }
 
+    fn walks(least: usize, chosen: Chosen) -> Walks {
+        Walks {
+            least,
+            most: None,
+            once: Once::Nothing,
+            chosen,
+            asked: Vec::new(),
+            told: Told::Each,
+            near: None,
+            far: None,
+            walk: None,
+        }
+    }
+
+    #[test]
+    fn the_shortest_alone_are_looked_for_from_both_ends() {
+        for (least, chosen, are_shortest) in [
+            (0, Chosen::Paths(1), true),
+            (1, Chosen::Lengths(1), true),
+            (2, Chosen::Paths(1), false),
+            (1, Chosen::Paths(2), false),
+            (1, Chosen::All, false),
+        ] {
+            let of = walks(least, chosen);
+            assert_eq!(of.are_shortest(), are_shortest, "{of:?}");
+        }
+        let mut asking = walks(1, Chosen::Paths(1));
+        asking.asked.push(Asked {
+            near: None,
+            edge: Slot::FIRST,
+            far: None,
+            conditions: Vec::new(),
+        });
+        assert!(!asking.are_shortest());
+    }
+
     #[test]
     fn the_places_of_a_hop_are_those_of_its_walks_too() {
         let walks = Walks {
-            least: 0,
-            most: None,
-            once: Once::Edges,
-            chosen: Chosen::All,
-            asked: Vec::new(),
-            told: Told::Each,
             near: Some(Slot(2)),
             far: Some(Slot(3)),
             walk: Some(Slot(4)),
+            ..walks(0, Chosen::All)
         };
         let hop = |reach| Hop {
             from: Slot(0),

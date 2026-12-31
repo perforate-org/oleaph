@@ -68,7 +68,7 @@ pub(super) fn found(of: &Commented, catalog: &Catalog) -> Result<Subject, Unmade
             let called = catalog.schema(&schema).cloned();
             Subject::Schema(called.ok_or(Undeclared::NoSchema(schema))?)
         }
-        _ => return Err(refused("something of this kind").into()),
+        Commented::Domain(_) | _ => return Err(refused("something of this kind").into()),
     })
 }
 

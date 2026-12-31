@@ -7,7 +7,8 @@ use std::thread;
 use super::apps::{GUEST, WEB_GUEST, http, http_signed};
 use super::archive::{rewind, shard_past, tells};
 use super::{
-    Console, alone, apart, awaited, client, key_of, once, principal_of, redis, renewal, talk,
+    Console, alone, apart, awaited, client, key_of, once, own_addr, principal_of, redis, renewal,
+    talk,
 };
 
 /// The arguments `args` of a client with the keys in `who`, which is given
@@ -88,8 +89,7 @@ fn hosting(
     (rules, quota): (&str, &str),
     more: &[&str],
 ) -> (Console, [String; 3], Vec<String>) {
-    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let listen = socket.local_addr().unwrap().to_string();
+    let listen = own_addr();
     let charter = |name: &str, shard: u64, lines: &str| {
         let file = dir.join(name);
         let member = alone(dir, shard, &listen);
@@ -108,8 +108,6 @@ fn hosting(
         args.extend(["--guests", "100"]);
     }
     args.extend(more);
-    // Held until now, so that no test beside this one takes the port.
-    drop(socket);
     let mut console = Console::start(&args, dir);
     if more.contains(&"--http") {
         let calling = console.read(1);
@@ -469,9 +467,7 @@ fn rings(console: &mut Console, addr: &str, key: &str) {
 fn an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let lines = ("steward OWN", "100 1000");
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = free.local_addr().unwrap().to_string();
-    drop(free);
+    let addr = own_addr();
     let more = ["--http", addr.as_str()];
     let (mut console, charters, _args) = hosting(node.path(), &[], lines, &more);
     for shard in [91, 92] {

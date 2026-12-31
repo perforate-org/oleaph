@@ -20,6 +20,9 @@ pub enum Error {
     /// The file system failed.
     #[error("replica I/O failed: {0}")]
     Io(#[from] io::Error),
+    /// Another release wrote what was to be read.
+    #[error(transparent)]
+    Release(#[from] oleaph_release::Foreign),
     /// The Raft log failed.
     #[error(transparent)]
     Wal(#[from] oleaph_wal::Error),
@@ -158,6 +161,7 @@ impl From<Error> for oleaph_consensus::Error {
             // It is as if it had not been encoded: it wraps a command.
             Error::ProposalTooLarge { .. } => Self::Storage(oleaph_storage::Error::BatchTooLarge),
             other @ (Error::Io(_)
+            | Error::Release(_)
             | Error::Medium(_)
             | Error::Wal(_)
             | Error::Record { .. }

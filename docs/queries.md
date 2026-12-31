@@ -63,6 +63,20 @@ RETURN p, path_length(p)
   `[e:KNOWS WHERE e.since > 2020]`, holds for every edge of the path.
 - Name both ends where you can. Oleaph then searches from both, and reads far fewer nodes.
 
+Several edges after the prefix are one path, and it is the whole of it that counts. In which
+cities does someone live whom Alice knows, and who is the nearest of them to her?
+
+```text
+MATCH ANY SHORTEST (a:Person {name: 'Alice'})-[:KNOWS]->+(b:Person)-[:LIVES]->(c:City)
+RETURN c.name, b.name
+```
+
+- Each city is one row: paths are compared with those between the same two ends, here Alice and
+  the city. Of two people in one city, the nearer to Alice is told.
+- A condition on what lies between, as `(b:Person WHERE b.age > 30)`, is part of the pattern: the
+  shortest path that meets it is found. A `WHERE` after the pattern drops paths once they are
+  chosen.
+
 ## Making two nodes one
 
 `merge_nodes(keep, other)` makes one node of two. Say Alice signed up twice, and the second time

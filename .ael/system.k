@@ -144,6 +144,12 @@ ael.Component("vault") {
     statement = "Whole files at a place that whoever needs them reaches, each put whole or not at all: a directory here, or what else is a `Vault`."
 }
 
+ael.Component("release") {
+    parent = ref.component("disk")
+    title = "Releases"
+    statement = "Which releases go together: the one rule by which nodes talk to each other, and read what another wrote. Files name the release they are of."
+}
+
 # --- State and replication --------------------------------------------------
 
 ael.Component("storage") {
@@ -525,6 +531,7 @@ impl.Bind(ref.component("turns")) { owns = [impl.glob("crates/host/turns/**")] }
 impl.Bind(ref.component("coding")) { owns = [impl.glob("crates/host/coding/**")] }
 impl.Bind(ref.component("seal")) { owns = [impl.glob("crates/disk/seal/**")] }
 impl.Bind(ref.component("vault")) { owns = [impl.glob("crates/disk/vault/**")] }
+impl.Bind(ref.component("release")) { owns = [impl.glob("crates/disk/release/**")] }
 impl.Bind(ref.component("wal")) { owns = [impl.glob("crates/disk/wal/**")] }
 impl.Bind(ref.component("pages")) { owns = [impl.glob("crates/disk/pages/**")] }
 impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
