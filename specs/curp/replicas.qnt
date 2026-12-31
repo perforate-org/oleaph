@@ -11,13 +11,13 @@
 ///
 /// The writer counts the note of a witness only if it is of the leader's
 /// term and of the life the leader knew of as it answered: a witness that
-/// acknowledged the leader's log in that life. So
+/// acknowledged the leader's log in that life. A witness that lost its note
+/// since is sick until it holds the write in its log, as its leader hears of
+/// the new life after it appended the write.
 ///
-/// - a witness that lost its note since is sick until it holds the write in
-///   its log, as its leader hears of the new life after it appended the write;
-/// - whoever wins the next election holds what that leader began its term
-///   with: a leader before it, which may still take writes, has none of these
-///   in the log of a later leader.
+/// A leader answers a writer once an entry of its term is committed, so
+/// whoever wins a later election holds that. A leader before it may take
+/// writes still, but none of these is in the log of a later leader.
 ///
 /// Messages arrive at once or never. `specs/raft` has them late, and has how
 /// a replica gets well in detail.
@@ -49,6 +49,8 @@ module replicas {
   type Replica = {
     term: int,
     leads: bool,
+    // The last term in which it committed an entry as the leader.
+    began: int,
     log: List[Entry],
     notes: Set[Note],
     life: int,
@@ -111,6 +113,7 @@ module replicas {
     all {
       sent.keys().contains(id),
       s.leads,
+      s.began == s.term,
       not(ids(s.log).contains(id)),
       s.log.length() < MaxLog,
       replicas' = replicas.set(r, { ...s,
@@ -163,6 +166,16 @@ module replicas {
     }
   }
 
+  /// `r` hears of a later term, that `u` is in.
+  action hear(r: str, u: str): bool = {
+    val s = replicas.get(r)
+    all {
+      s.term < replicas.get(u).term,
+      replicas' = replicas.set(r, { ...s, term: replicas.get(u).term, leads: false, knows: Map() }),
+      keep,
+    }
+  }
+
   /// The leader `r` finds that a quorum holds its log up to `n`: the writes
   /// in it are done.
   action commit(r: str, n: int): bool = {
@@ -174,7 +187,7 @@ module replicas {
       // Those that hold it learn so, and forget their notes of it, and with a
       // leader's blank those of the terms before.
       replicas' = replicas.keys().mapBy(u => {
-        val t = replicas.get(u)
+        val t = { ...replicas.get(u), began: if (u == r) s.term else replicas.get(u).began }
         if (t.term == s.term and holdsUpTo(t.log, n, s.log))
           { ...t, notes: t.notes.filter(m => not(ids(s.log.slice(0, n)).contains(m.id)) and m.term == s.term) }
         else t
@@ -220,7 +233,7 @@ module replicas {
   }
 
   action init: bool = all {
-    replicas' = Replicas.mapBy(_ => { term: 0, leads: false, log: List(), notes: Set(), life: 0, sick: false, knows: Map() }),
+    replicas' = Replicas.mapBy(_ => { term: 0, leads: false, began: 0, log: List(), notes: Set(), life: 0, sick: false, knows: Map() }),
     sent' = Map(), told' = Set(), offers' = Set(), done' = Map(), losses' = 0,
   }
 
@@ -238,6 +251,7 @@ module replicas {
       propose(r, id),
       finish(id),
       follow(r, u),
+      hear(r, u),
       commit(r, n),
       lose(r),
       elect(r, group),
@@ -272,6 +286,7 @@ module r3 {
       .then(elect("a", Set("a", "b", "c")))
       .then(follow("a", "b"))
       .then(follow("a", "c"))
+      .then(commit("a", 1))
       .then(send(1))
       .then(witness("c", 1))
       .then(lose("c"))
@@ -288,6 +303,7 @@ module r3 {
       .then(elect("a", Set("a", "b", "c")))
       .then(follow("a", "b"))
       .then(follow("a", "c"))
+      .then(commit("a", 1))
       .then(send(1))
       .then(witness("c", 1))
       .then(witness("b", 1))
@@ -299,12 +315,23 @@ module r3 {
       .then(elect("c", Set("b", "c")))
       .then(all { assert(safety), assert(ids(replicas.get("c").log) == Set(1)), keep, replicas' = replicas })
 
+  /// Until then it votes in a revival alone.
+  run aSickOneMakesNoQuorumTest =
+    init
+      .then(elect("a", Set("a", "b", "c")))
+      .then(follow("a", "b"))
+      .then(follow("a", "c"))
+      .then(lose("c"))
+      .then(elect("b", Set("b", "c")))
+      .fail()
+
   /// While it is sick, a revival takes back what the others noted.
   run aRevivalTakesBackWhatTheOthersNotedTest =
     init
       .then(elect("a", Set("a", "b", "c")))
       .then(follow("a", "b"))
       .then(follow("a", "c"))
+      .then(commit("a", 1))
       .then(send(1))
       .then(witness("c", 1))
       .then(witness("b", 1))
@@ -319,13 +346,15 @@ module r3 {
 module r4 {
   import replicas(Replicas = Set("a", "b", "c", "d"), Ids = Set(1, 2), MaxLog = 6, MaxTerm = 3, MaxLosses = 2).*
 
-  /// Half of the disks lose a write done: the others take it back.
-  run halfOfTheNotesAreEnoughTest =
+  /// Three notes are not enough: if two of those lost their disks, one of the
+  /// two others alone would tell of the write.
+  run threeNotesAreNotEnoughTest =
     init
       .then(elect("a", Set("a", "b", "c", "d")))
       .then(follow("a", "b"))
       .then(follow("a", "c"))
       .then(follow("a", "d"))
+      .then(commit("a", 1))
       .then(send(1))
       .then(witness("b", 1))
       .then(witness("c", 1))
@@ -340,19 +369,39 @@ module r5 {
     Replicas = Set("a", "b", "c", "d", "e"), Ids = Set(1, 2), MaxLog = 6, MaxTerm = 3, MaxLosses = 2
   ).*
 
-  /// a leads on in term 1 while b leads term 2, with votes alone: nobody took
-  /// its log yet, so nobody's note counts. If it did, a would take the write
-  /// 2 after 1 was done, and put 1 after it once it led again.
-  run aNoteOfOneThatHoldsNothingOfTheLeaderDoesNotCountTest =
+  /// a leads on in term 1 while b leads term 2, with votes alone: b answers no
+  /// writer yet. If it did, 1 would be done, and then a could take 2, lead
+  /// again, and put 1 after it.
+  run aLeaderAnswersOnceItCommittedTest =
     init
       .then(elect("a", Set("a", "b", "c", "d")))
       .then(follow("a", "b"))
       .then(follow("a", "c"))
       .then(elect("b", Set("b", "c", "d")))
       .then(send(1))
+      .then(accept("b", 1))
+      .fail()
+
+  /// Two disks of five are lost: the other three tell enough of the write done,
+  /// and of a later one too little.
+  run aRevivalTakesBackWhatTwoToldTest =
+    init
+      .then(elect("a", Set("a", "b", "c", "d", "e")))
+      .then(follow("a", "b"))
+      .then(follow("a", "c"))
+      .then(follow("a", "d"))
+      .then(follow("a", "e"))
+      .then(commit("a", 1))
+      .then(send(1))
+      .then(witness("b", 1))
       .then(witness("c", 1))
       .then(witness("d", 1))
-      .then(accept("b", 1))
+      .then(accept("a", 1))
       .then(finish(1))
-      .fail()
+      .then(send(2))
+      .then(witness("e", 2))
+      .then(lose("a"))
+      .then(lose("b"))
+      .then(elect("c", Set("a", "b", "c", "d", "e")))
+      .then(all { assert(safety), assert(ids(replicas.get("c").log) == Set(1)), keep, replicas' = replicas })
 }
