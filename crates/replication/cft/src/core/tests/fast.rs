@@ -640,24 +640,23 @@ fn a_witness_forgets_the_records_its_machine_holds() {
     );
 }
 
-/// What `from` tells `cluster`'s n1 it holds, in `incarnation`: all of n1's
-/// log.
-fn acknowledge(cluster: &mut Cluster, from: u64, incarnation: u64) {
-    let core = &cluster.replicas[&node(1)].core;
-    let message = Message::Ack {
-        term: core.term(),
-        answer: Answer::Holds(core.last().index()),
+/// What a replica in `incarnation` tells `leader` that holds all of its log.
+fn holds(leader: &Core, incarnation: u64) -> Message {
+    Message::Ack {
+        term: leader.term(),
+        answer: Answer::Holds(leader.last().index()),
         stamp: None,
         incarnation: Incarnation::new(incarnation),
         voice: Voice::Counts,
-    };
-    cluster.handle(
-        node(1),
-        Event::Received {
-            from: node(from),
-            message,
-        },
-    );
+    }
+}
+
+/// Has `from` tell `cluster`'s n1, in `incarnation`, that it holds all of
+/// n1's log.
+fn acknowledge(cluster: &mut Cluster, from: u64, incarnation: u64) {
+    let message = holds(&cluster.replicas[&node(1)].core, incarnation);
+    let from = node(from);
+    cluster.handle(node(1), Event::Received { from, message });
 }
 
 /// Has n1 change the voters to `voters`, which it and n2 commit. What n1 and
@@ -719,16 +718,6 @@ fn a_leader_names_no_witnesses_while_its_members_change_or_before_an_entry_of_it
         None,
         "changing"
     );
-    let before = cluster.replicas[&node(1)].core.commit();
-    for _ in 0..4 {
-        deliver(&mut cluster);
-        for id in 1..=3 {
-            cluster.sync(node(id));
-        }
-    }
-    let core = &cluster.replicas[&node(1)].core;
-    assert!(core.commit() > before, "the old voters and the new hold it");
-    assert_eq!(core.witnesses(), None, "yet to leave the old behind");
     n2_takes_over(&mut cluster);
     assert_eq!(cluster.replicas[&node(2)].core.witnesses(), None, "too new");
 }
@@ -747,4 +736,24 @@ fn a_witness_that_joins_again_does_not_count_in_an_earlier_incarnation() {
     );
     acknowledge(&mut cluster, 3, 5);
     assert_eq!(named(&cluster), Some(vec![(node(2), 0), (node(3), 5)]));
+}
+
+#[test]
+fn a_leader_names_no_witnesses_until_it_leaves_the_old_voters_behind() {
+    let mut cluster = committed_at_1000();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let voters = [1, 2].map(node).into();
+    let (_, step) = core.change(voters, BTreeSet::new()).unwrap();
+    cluster.carry(node(1), step);
+    deliver(&mut cluster);
+    for id in [1, 2] {
+        cluster.sync(node(id));
+    }
+    cluster.flight.clear();
+    let core = &mut cluster.replicas.get_mut(&node(1)).unwrap().core;
+    let joint = core.last().index();
+    let (from, message) = (node(2), holds(core, 0));
+    let _step = core.handle(Event::Received { from, message });
+    assert_eq!(core.commit(), joint, "the old voters and the new hold it");
+    assert_eq!(core.witnesses(), None, "yet to leave the old behind");
 }

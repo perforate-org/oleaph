@@ -1592,10 +1592,8 @@ impl<L: Link, M: Machine> Driver<L, M> {
             if let Some(witnesses) = witnesses {
                 self.reads.appended(term, at);
                 answer.send(Outcome::Held(Position::new(at, term), witnesses));
-            } else if at > self.applied {
-                let _earlier = self.waiting.insert(at, (term, answer));
             } else {
-                answer.send(Outcome::Unknown);
+                let _earlier = self.waiting.insert(at, (term, answer));
             }
         }
     }
@@ -1878,6 +1876,10 @@ impl<L: Link, M: Machine> Driver<L, M> {
     /// entry of `term` committed there, which gave `output` if it was a
     /// command.
     fn decide(&mut self, index: Index, term: Term, mut output: Option<M::Output>) {
+        // The disks of the others may hold a write before its own does.
+        let later = index.next().map(|next| self.holding.split_off(&next));
+        let done = std::mem::replace(&mut self.holding, later.unwrap_or_default());
+        self.waiting.extend(done);
         while let Some(entry) = self.waiting.first_entry() {
             let at = *entry.key();
             if at > index {
