@@ -942,6 +942,13 @@ fn a_write_on_the_fast_path_is_appended_by_the_leader_and_recorded_by_the_others
         }
         let leader = cluster.leader().await;
         let _first = leader.replicate(put("k")).await.unwrap();
+        // Whose records count, the leader can tell once they acknowledged its
+        // log, which one of them may do after the write is committed.
+        for node in 1..=3 {
+            while leader.behind(id(node)).is_some_and(|behind| behind > 0) {
+                SimRuntime::sleep(Duration::from_millis(10)).await;
+            }
+        }
         let term = leader.core().unwrap().term().get();
         let batch = WriteBatch::new().put("a", "1");
         let write = FastId::new(7, 1);
