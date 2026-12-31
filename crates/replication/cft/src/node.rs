@@ -209,11 +209,11 @@ pub enum Stopped {
 #[non_exhaustive]
 pub enum Syncs {
     /// After each write, before it counts it: an entry a quorum holds is
-    /// on a quorum's disks ([`Keeping::Synced`]).
+    /// on a quorum's disks ([`Keeping::Synced`](crate::Keeping::Synced)).
     #[default]
     EachWrite,
     /// At most this long after a write: it counts its log in memory, and
-    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`]).
+    /// an entry a quorum holds may be on no disk yet ([`Keeping::Loose`](crate::Keeping::Loose)).
     Every(Duration),
 }
 
