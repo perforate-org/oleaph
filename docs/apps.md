@@ -821,11 +821,24 @@ A page can [follow an answer](live.md) of an app, and is sent it again whenever 
 ### Kept pages
 
 A node keeps the pages whose app says how long they last or what data they were drawn from, as
-incremental static regeneration (ISR) does. The
-[JavaScript package](../crates/procedures/js/README.md) shows how to say so. Before every answer the
+incremental static regeneration (ISR) does. Before every answer the
 node checks that the data and the app are still the same, so a change shows on the next view.
 
-Pages are kept in Brotli, in memory and in files that outlast a restart. `--http-pages 64,1024`
+An app says so with headers of its answer. In JavaScript, `cached` of the
+[package](../crates/procedures/js/README.md) makes them:
+
+| Header | The page is kept |
+| --- | --- |
+| `oleaph-kept-while: *` | until anything changes that the app read as it drew the page |
+| `oleaph-kept-while: <key>=<value>, …` | while these keys of the app hold these values |
+| `cdn-cache-control: max-age=<seconds>` | for so long, or less if one of the others ends it |
+
+With `*` the node finds out by itself what a page depends on, as it does for
+[live queries](live.md). The time and chance are not data: a page that shows them needs a `max-age`
+too. A page that reads more than a node can have watched is drawn for each view.
+
+Pages are kept in Brotli, in memory and in files that outlast a restart. A page kept with `*` is in
+memory only, and is drawn again after a restart. `--http-pages 64,1024`
 gives them 64 MiB of memory and 1024 MiB of disk, which is the default; a disk of `0` keeps them in
 memory only.
 

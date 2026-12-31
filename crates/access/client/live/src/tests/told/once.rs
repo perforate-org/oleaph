@@ -1,7 +1,5 @@
 //! What was read once, and whether it is still so.
 
-use futures_util::future::join_all;
-
 use super::*;
 use crate::{Once, Rest};
 
@@ -66,18 +64,6 @@ fn what_nobody_watches_is_not_known_to_remain() {
     follower(Hearing::Listens, async |follower| {
         let (found, rest) = follower.once(Ask::Beside).await;
         assert!(found.is_some() && rest.is_none(), "{rest:?}");
-    });
-}
-
-#[test]
-fn those_who_ask_together_whether_it_remains_have_the_leader_asked_once() {
-    follower(Hearing::Listens, async |follower| {
-        let (_, rest) = follower.once(Ask::Value("a")).await;
-        let rest = rest.expect("it is watched");
-        let before = follower.world.hurried();
-        let remain = join_all((0..50).map(|_| follower.remains(&rest))).await;
-        assert!(remain.into_iter().all(|remains| remains));
-        assert_eq!(follower.world.hurried(), before.saturating_add(1));
     });
 }
 

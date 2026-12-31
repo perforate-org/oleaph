@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
+use futures_util::future::join_all;
 use oleaph_client::{Applied, Changes, Voice};
 use oleaph_shard::ShardId;
 use oleaph_storage::{Deadline, Version};
@@ -247,4 +248,32 @@ fn it_remains_once_what_began_before_ended() {
     let never = vec![open(); 2 * MOST_LOOKS];
     let (is_kept, asked) = remains(&ear, 0, &never);
     assert_eq!((is_kept, asked.len()), (false, MOST_LOOKS));
+}
+
+#[test]
+fn those_who_ask_while_another_does_share_the_next_answer() {
+    let (ear, _listener) = ear();
+    ear.placed(FIRST, ONE);
+    let (asked, answers) = (Mutex::new(0), Notify::new());
+    let asks = |_past| {
+        let question = ask(&ear);
+        *asked.lock() += 1;
+        let answered = answers.notified();
+        async move {
+            answered.await;
+            question.answered(ONE, &nothing(through(1)).1);
+            true
+        }
+    };
+    let looks = (0..50).map(|_| ear.remains((FIRST, Version::ZERO), asks));
+    let mut all = std::pin::pin!(join_all(looks));
+    assert!(all.as_mut().now_or_never().is_none());
+    assert_eq!(*asked.lock(), 1);
+    // The others came once that was asked, so it does not do for them.
+    answers.notify_one();
+    assert!(all.as_mut().now_or_never().is_none());
+    assert_eq!(*asked.lock(), 2);
+    answers.notify_one();
+    assert_eq!(all.now_or_never(), Some(vec![true; 50]));
+    assert_eq!(*asked.lock(), 2);
 }

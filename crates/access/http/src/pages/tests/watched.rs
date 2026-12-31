@@ -137,7 +137,7 @@ async fn a_page_is_not_kept_if_nobody_tells_whether_what_it_read_changes() {
         settle().await;
         assert_eq!(shop.counts(), (drawn, 0));
     }
-    assert_eq!(shop.viewed(), (0, 0, 0), "none of them is a page to keep");
+    assert_eq!(shop.viewed(), (0, 0, 3), "none was kept");
     // Nor if that changes while it is drawn: it is drawn as often as twice.
     let pages = watched_by(&watching, Keeping::default());
     Shop::hold(&shop.draws);

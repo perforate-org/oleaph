@@ -14,6 +14,9 @@ On a `bft` shard, any member may lie, so no leader is believed alone. The node t
 `f + 1` members, and each of them watches. That is a model of its own,
 [`committee.qnt`](committee.qnt), with one shard and one answer.
 
+A page that a node [keeps](../pages/README.md) while nothing that it read changes is asked for again
+each time somebody comes to see it. [`once.qnt`](once.qnt) is a model of that question.
+
 ## What it checks
 
 | Invariant | Meaning |
@@ -31,6 +34,12 @@ And of `committee.qnt`, of which one member lies:
 | `noneMissed` | once a node heard all that an honest watcher said, it holds what that one applied |
 | `noneForgotten` | an honest member watches, or the node is to read again |
 
+And of `once.qnt`:
+
+| Invariant | Meaning |
+| --- | --- |
+| `current` | a page that is shown lacks nothing that was answered before its visitor came |
+
 ## Rules behind this
 
 - A watch is asked for after the read. The leader first looks at what it applied since the moment
@@ -42,11 +51,14 @@ And of `committee.qnt`, of which one member lies:
   changed counts only for what it was asked to watch itself.
 - "Nothing changed" is said only up to the shard's closed time. A transaction that prepared before
   may still commit after it.
-- On a `bft` shard, one word that something changed is enough to read again, and nothing changed only
-  once every member that was read from says so. A liar can thus cost reads, but neither hide a
+- On a `bft` shard, one word that something changed is enough to read again, and nothing changed
+  only once every member that was read from says so. A liar can thus cost reads, but neither hide a
   change nor hold an answer back.
 - The grants are read as the data are. To revoke one is a change like any other.
-
+- Whether a page is still so is not asked as of a moment, since the clock of the node may be late.
+  The leaders tell of all that they applied instead. A transaction that a leader has prepared may
+  have been answered already, so the node asks again until those that began before the question
+  ended.
 - When the leader is another, the node of the model may ask it to watch what the former one did. The
   code reads again instead, which the model lets a node do at any time.
 
@@ -57,4 +69,5 @@ And of `committee.qnt`, of which one member lies:
 - Whether a new answer always comes in the end, and how soon.
 
 There are two shards, three keys, four transactions and two queries. A query reads other keys
-depending on what the first ones hold.
+depending on what the first ones hold. `once.qnt` has two shards, two keys, four transactions, one
+page and one visitor at a time.

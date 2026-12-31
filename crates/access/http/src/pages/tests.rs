@@ -986,7 +986,7 @@ async fn drawn(shop: &Shop) -> Arc<Page> {
     ));
     match Drawn::of(answer, None).packed() {
         Drawn::Page(page) => page,
-        other @ (Drawn::Passing(_) | Drawn::Failed(_)) => panic!("{other:?}"),
+        other @ (Drawn::Unwatched(_) | Drawn::Passing(_) | Drawn::Failed(_)) => panic!("{other:?}"),
     }
 }
 
