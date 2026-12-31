@@ -1,6 +1,8 @@
 //! One tract: its graph, and, while that is written afresh since the tract
 //! was cut from another, the fresh one too.
 
+#[cfg(feature = "replica")]
+use std::io;
 use std::sync::Arc;
 
 use lara_graph::memory::Memory;
@@ -18,6 +20,8 @@ mod table;
 
 use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, EdgeIntent};
+#[cfg(feature = "replica")]
+use crate::partitions::memory::{SharedMemory, Swap};
 use crate::partitions::removal::Lost;
 use crate::partitions::sheet::{Layer, Layers};
 use crate::partitions::tract::afresh::{Afresh, Writing};
@@ -39,6 +43,44 @@ pub(super) struct TractGraph<M: Memory> {
 impl<M: Memory + PartialEq> PartialEq for TractGraph<M> {
     fn eq(&self, other: &Self) -> bool {
         self.tract() == other.tract() && self.now == other.now && self.afresh == other.afresh
+    }
+}
+
+#[cfg(feature = "replica")]
+impl TractGraph<SharedMemory> {
+    /// The bytes that its graphs take in memory.
+    pub(super) fn resident(&self) -> u64 {
+        let each = self.layers().map(|(_, memory)| memory.resident());
+        each.fold(0, u64::saturating_add)
+    }
+
+    /// Lets go from memory of up to `most` pages of its graphs, as
+    /// [`SharedMemory::shed`]: how many.
+    pub(super) fn shed(&mut self, swap: &Arc<Swap>, most: usize) -> io::Result<usize> {
+        let shed = self.now.moved(|memory| memory.shed(swap, most))?;
+        let (left @ 1.., Some(afresh)) = (most.saturating_sub(shed), &mut self.afresh) else {
+            return Ok(shed);
+        };
+        let fresh = Arc::make_mut(afresh).fresh_mut();
+        let more = fresh.moved(|memory| memory.shed(swap, left))?;
+        Ok(shed.saturating_add(more))
+    }
+
+    /// Has `change` move the pages of each of its graphs, told which it is.
+    ///
+    /// # Errors
+    ///
+    /// When `change` fails: the pages of that graph stay where they were then.
+    pub(super) fn moved(
+        &mut self,
+        change: impl Fn(Layer, &mut SharedMemory) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Some(afresh) = self.afresh.as_mut() else {
+            return self.now.moved(|memory| change(Layer::Own, memory));
+        };
+        self.now.moved(|memory| change(Layer::Whole, memory))?;
+        let fresh = Arc::make_mut(afresh).fresh_mut();
+        fresh.moved(|memory| change(Layer::Own, memory))
     }
 }
 
@@ -360,5 +402,40 @@ mod tests {
         assert_eq!(graph.now.values(ends), [None]);
         let fresh = graph.afresh.as_ref().unwrap().fresh();
         assert_eq!(fresh.values(ends), [None]);
+    }
+
+    #[cfg(feature = "replica")]
+    #[test]
+    fn the_fresh_graph_leaves_memory_too_once_the_other_did() {
+        let dir = tempfile::tempdir().unwrap();
+        let swap = Arc::new(Swap::new(dir.path()).unwrap());
+        let tract = Tract::of(Vgp::new(0));
+        let now = Named::<SharedMemory>::new(tract, empty(tract).unwrap()).unwrap();
+        let afresh = Some(Arc::new(Afresh::begin(tract, 0).unwrap()));
+        let mut graph = TractGraph { now, afresh };
+        for _ in 0..1_000 {
+            let _added = graph.add(tract.first(), &[]).unwrap();
+        }
+        let held = |of: &TractGraph<SharedMemory>| {
+            // What tells how far it got is small, and stays.
+            let layers = of.layers().filter(|(layer, _)| *layer != Layer::Reached);
+            layers
+                .map(|(_, memory)| memory.resident())
+                .collect::<Vec<_>>()
+        };
+        let whole = held(&graph);
+        // Those looked at of late stay the first time, and those that a graph
+        // opens with always.
+        let shed = [1, usize::MAX].map(|most| {
+            let _none = graph.shed(&swap, most).unwrap();
+            graph.shed(&swap, most).unwrap()
+        });
+        assert_eq!(shed[0], 1, "no more than asked");
+        let left = held(&graph);
+        assert_eq!(left.len(), 2, "both graphs");
+        assert!(
+            left.iter().zip(&whole).all(|(left, whole)| left < whole),
+            "{left:?} of {whole:?}"
+        );
     }
 }

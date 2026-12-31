@@ -3,8 +3,8 @@
 
 use std::fmt::Write as _;
 
-use super::{Header, Response};
 use crate::command::body::Digest;
+use crate::command::outcall::{Header, Response};
 
 /// The header that says how long caches on the server's side may keep a
 /// response (RFC 9213): `max-age`, and `stale-while-revalidate`.
@@ -37,15 +37,16 @@ pub fn drawn_by(digest: Digest) -> String {
 
 /// `response` as the version of an app whose body is of `digest` gave it: it
 /// says so if it may be kept.
-pub(crate) fn given_by(mut response: Response, digest: Digest) -> Response {
+pub(super) fn given_by(response: Response, digest: Digest) -> Response {
     let named = |header: &Header, name: &str| header.0.eq_ignore_ascii_case(name);
-    response.headers.retain(|header| !named(header, DRAWN_BY));
+    let (status, mut headers, body) = response.into_parts();
+    headers.retain(|header| !named(header, DRAWN_BY));
     let says = |header| named(header, CDN_CACHE_CONTROL) || named(header, KEPT_WHILE);
-    if response.headers.iter().any(says) {
+    if headers.iter().any(says) {
         let drawn = drawn_by(digest).into_bytes();
-        response.headers.push((DRAWN_BY.into(), drawn));
+        headers.push((DRAWN_BY.into(), drawn));
     }
-    response
+    Response::new(status, headers, body)
 }
 
 #[cfg(test)]

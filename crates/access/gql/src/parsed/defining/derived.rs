@@ -22,6 +22,12 @@ impl<'a> Derived<'a> {
         Self { text, table }
     }
 
+    /// Whether the query goes on to say what the table has once it is made.
+    #[must_use]
+    pub const fn is_view(&self) -> bool {
+        self.table.view().is_some()
+    }
+
     /// The query, which takes what the statement does.
     #[must_use]
     pub fn query(&self) -> Text {

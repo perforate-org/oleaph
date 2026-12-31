@@ -1,0 +1,20 @@
+[package]
+name = "oleaph-idle"
+description = "What a thread of Oleaph DB does before it waits: lets go of memory it no longer uses"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+mimalloc = { version = "0.1", default-features = false, features = ["extended"] }

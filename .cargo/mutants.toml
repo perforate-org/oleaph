@@ -56,6 +56,9 @@ exclude_re = [
     # what a daemon is refused by there.
     "disk/wal/src/at/windows.rs",
     "node/src/client/daemon.rs",
+    # In place of a page's place in a file where there are no files: of a type
+    # that has no value, so nothing calls it.
+    "disk/graph/src/partitions/memory/nowhere.rs",
     # Built where there is no Linux alone: how much memory such a machine has.
     "node/src/charter/memory/elsewhere.rs",
     # Where a simulated member keeps its keys, by the number of its node, is

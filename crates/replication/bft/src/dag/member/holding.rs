@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 use oleaph_crypto::Chain;
+use oleaph_graph::Swap;
 use oleaph_hands::Patience;
 use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
@@ -123,6 +124,22 @@ impl Holding {
     /// [`Archive::wait`](super::archive::Archive::wait) does.
     pub(super) fn wait(&self) {
         self.runner.write().wait();
+    }
+
+    /// How many bytes of the ledger's graph are in memory.
+    pub(super) fn graph_in_memory(&self) -> u64 {
+        self.ledger().state().graph_in_memory()
+    }
+
+    /// Lets pages of the ledger's graph go to `swap`, down to `room` bytes, as
+    /// [`ShardStateOn::shed_graph`](oleaph_shard::ShardStateOn::shed_graph)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub(super) fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> io::Result<()> {
+        FieldedShard::shed_graph(|| self.runner.write(), (swap, room))
     }
 
     /// Goes on in the epoch of `config`, as [`Runner::enter`] does.

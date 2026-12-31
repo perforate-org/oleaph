@@ -28,7 +28,7 @@ use super::{Refused, Speech, each_step};
 use crate::catalog::name::{Name, Path};
 use crate::catalog::source::Clause;
 use crate::catalog::table::preset::{Giving, Mint};
-use crate::catalog::table::{Rows, Table};
+use crate::catalog::table::{Openness, Rows, Table};
 use crate::catalog::{Catalog, Named};
 use crate::plan::expr::{Expr, Fold, Function, Labels, Order, Property};
 use crate::plan::given::{INTERVALS, NOW, USER, ZONE};
@@ -92,6 +92,8 @@ pub(super) struct Terms<'q> {
     unknown: Vec<String>,
     /// What is to be written and has no number yet.
     unlearned: BTreeSet<Named>,
+    /// A label that was looked up of a table whose query was not asked yet.
+    blank: Option<Name>,
     /// The functions of the system whose answers are not given.
     calls: Vec<Call>,
 }
@@ -135,6 +137,7 @@ impl<'q> Terms<'q> {
             known: BTreeSet::new(),
             unknown: Vec::new(),
             unlearned: BTreeSet::new(),
+            blank: None,
             calls: Vec::new(),
         })
     }
@@ -252,9 +255,23 @@ impl<'q> Terms<'q> {
         found
     }
 
-    /// Nothing, if everything to be written has a number, and every function of
-    /// the system has its answer.
+    /// Notes that rows may be found by the label `label`.
+    fn found_by(&mut self, label: Option<NodeLabel>) {
+        let rows = label.map(Rows::Nodes);
+        let blank = rows.filter(|of| {
+            let table = self.catalog.table(*of);
+            table.is_some_and(|table| table.openness() == Openness::Blank)
+        });
+        let blank = blank.map(|of| self.catalog.called(of));
+        self.blank = self.blank.take().or(blank);
+    }
+
+    /// Nothing, if everything to be written has a number, every function of the system
+    /// has its answer, and every table that is read has its rows.
     pub(super) fn learned(&mut self) -> Result<(), Refused> {
+        if let Some(blank) = self.blank.take() {
+            return Err(Refused::Blank(blank));
+        }
         if let Some(call) = self.calls.first() {
             let (function, _) = call.parts();
             let name = function.name();
@@ -386,7 +403,9 @@ impl<'q> Terms<'q> {
     /// The label `name` of nodes, if the catalog has a number for it.
     pub(super) fn known_node_label(&mut self, name: &str) -> Option<NodeLabel> {
         let catalog = self.catalog;
-        self.note(name, |known| catalog.node_label(known))
+        let label = self.note(name, |known| catalog.node_label(known));
+        self.found_by(label);
+        label
     }
 
     /// The property `name`, if the catalog has a number for it.
@@ -402,6 +421,7 @@ impl<'q> Terms<'q> {
             let labels = (catalog.node_label(known), catalog.edge_label(known));
             (labels != (None, None)).then_some(labels)
         });
+        self.found_by(labels.and_then(|(label, _)| label));
         let (node, edge) = labels.unwrap_or_default();
         Labels::Is(node, edge)
     }
@@ -496,6 +516,7 @@ impl<'q> Terms<'q> {
                 };
                 Ok(self.local(Expr::Cast(Box::new(of), target)))
             }
+            ExprKind::ListSlice { list, from, to } => self.slice(list, (from, to), scope),
             ExprKind::Coalesce(of) => self.exprs(of, scope).map(Expr::Coalesce),
             ExprKind::CaseSimple {
                 operand,
@@ -523,6 +544,7 @@ impl<'q> Terms<'q> {
             | ExprKind::IsDestOf { .. }
             | ExprKind::InList { .. }
             | ExprKind::StringPredicate { .. }
+            | ExprKind::IsNormalized { .. }
             | ExprKind::IsDirected { .. } => self.test(&expr.kind, scope),
             kind => match (called(kind), kind) {
                 (Some((function, arguments)), _) => self.apply(function, arguments, scope),
@@ -534,6 +556,24 @@ impl<'q> Terms<'q> {
                 (None, _) => self.leaf(kind, scope),
             },
         }
+    }
+
+    /// The entries of `list` from the first to before the second of `ends`, or
+    /// to its own ends.
+    fn slice(
+        &mut self,
+        list: &ast::Expr,
+        (from, to): (&Option<Box<ast::Expr>>, &Option<Box<ast::Expr>>),
+        scope: &mut Scope,
+    ) -> Result<Expr, Refused> {
+        let list = self.expr(list, scope)?;
+        let mut end = |end: &Option<Box<ast::Expr>>, own: i64| {
+            let own = || Ok(Expr::Constant(Value::Int64(own)));
+            end.as_deref().map_or_else(own, |end| self.expr(end, scope))
+        };
+        let ends = [end(from, 0)?, end(to, i64::MAX)?];
+        let of = iter::once(list).chain(ends).collect();
+        Ok(Expr::Apply(Function::Slice, of))
     }
 
     /// How well a text goes with some words, `arguments` being the two.
@@ -788,6 +828,14 @@ impl<'q> Terms<'q> {
                 let is = self.apply(F::IsLike(*kind), all.collect(), scope)?;
                 (is, negated)
             }
+            ExprKind::IsNormalized {
+                expr: of,
+                form,
+                negated,
+            } => {
+                let is = self.apply(F::IsNormalized(*form), vec![of], scope)?;
+                (is, negated)
+            }
             ExprKind::IsDirected { expr: of, negated } => {
                 let is = self.apply(F::IsDirected, vec![of], scope)?;
                 (is, negated)
@@ -1013,6 +1061,10 @@ fn called(kind: &ExprKind) -> Option<(Function, Vec<&ast::Expr>)> {
         ExprKind::CharLength { expr: of, .. } => (F::CharLength, vec![of]),
         ExprKind::ByteLength { expr: of, .. } => (F::ByteLength, vec![of]),
         ExprKind::Cardinality { expr: of, .. } => (F::Cardinality, vec![of]),
+        ExprKind::TrimList { list, count } => (F::Shorten, vec![list, count]),
+        ExprKind::ListIndex { list, index } => (F::Entry, vec![list, index]),
+        ExprKind::Normalize { expr: of, form } => (F::Normalize(*form), vec![of]),
+        ExprKind::PathConstructor { elements } => (F::Walk, elements.iter().collect()),
         ExprKind::Abs(of) => (F::Abs, vec![of]),
         ExprKind::Mod(left, right) => (F::Mod, vec![left, right]),
         ExprKind::Floor(of) => (F::Floor, vec![of]),

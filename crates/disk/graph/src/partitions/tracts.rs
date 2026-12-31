@@ -141,6 +141,12 @@ impl<M: Memory + Clone> Tracts<M> {
         held.tract().contains(vgp).then(|| Arc::make_mut(held))
     }
 
+    /// Each of the tracts, to change.
+    #[cfg(feature = "replica")]
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut TractGraph<M>> {
+        self.held.values_mut().map(Arc::make_mut)
+    }
+
     /// Lets go of the tract that `vgp` is in.
     pub(super) fn remove(&mut self, vgp: Vgp) -> Option<TractGraph<M>> {
         let first = self.get(vgp)?.tract().first();

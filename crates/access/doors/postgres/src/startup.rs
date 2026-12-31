@@ -1,5 +1,7 @@
 //! What a client says of itself as it connects.
 
+use oleaph_doors::Ends;
+
 /// The database of a client that names none.
 const DATABASE: &str = "default";
 
@@ -14,6 +16,8 @@ pub(crate) struct Startup {
     pub set: Vec<(String, String)>,
     /// What it asks of the protocol that there is not.
     pub unknown: Vec<String>,
+    /// Where it is, and where it found the server, if that is known.
+    pub ends: Option<Ends>,
 }
 
 impl Startup {
@@ -24,6 +28,7 @@ impl Startup {
             database: DATABASE.to_owned(),
             set: Vec::new(),
             unknown: Vec::new(),
+            ends: None,
         };
         for (name, value) in settings {
             if name.starts_with("_pq_.") {
@@ -109,6 +114,7 @@ mod tests {
                 pair("x", "y=z"),
             ],
             unknown: vec!["_pq_.speed".to_owned()],
+            ends: None,
         };
         assert_eq!(startup, expected);
         assert_eq!(Startup::of(Vec::new()).database, "default");

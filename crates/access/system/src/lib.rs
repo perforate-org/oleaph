@@ -25,10 +25,10 @@ mod schema;
 mod session;
 mod tell;
 
-pub use kind::modifier;
+pub use kind::{modifier, written};
 pub use object::Labelled;
 pub use said::granted::granted;
 pub use scalar::Scalar;
 pub use schema::roles::Standing;
-pub use session::SETTINGS;
+pub use session::{ACTIVITY, SETTINGS};
 pub use tell::Told;

@@ -11,6 +11,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
 29228275ee8ca20c crates/access/client/src/client/tests.rs one_member_s_proof_answers_a_read
+d83e1496f5a3b5cf crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
 9b6c7718aa596a31 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
@@ -30,7 +31,6 @@ b5735d672b004aa5 crates/access/doors/postgres/src/serve/tests.rs tables_are_decl
 6c79e5008ac5b05b crates/access/doors/postgres/src/serve/tests/copying.rs edges_come_between_the_rows_that_they_name
 31a6c734b3ffe9f6 crates/access/doors/postgres/src/serve/tests/copying.rs rows_come_in_as_lines_all_or_none
 73c67c63aa633335 crates/access/doors/postgres/src/serve/tests/copying.rs rows_keep_the_numbers_that_they_come_with
-69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/enums.rs labels_go_as_texts
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
 820759033dc9d012 crates/access/doors/postgres/src/serve/tests/guarded.rs a_pass_is_taken_over_what_is_encrypted
 f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reader_changes_nothing
@@ -42,6 +42,7 @@ d919bdb427b16731 crates/access/doors/postgres/src/serve/tests/guarded.rs who_loo
 ec66cdfe32069e77 crates/access/doors/postgres/src/serve/tests/locks.rs what_began_with_a_lock_that_is_gone_is_not_done
 92f67c19d6875935 crates/access/doors/postgres/src/serve/tests/locks.rs who_waits_too_long_is_told_so
 88f0c100417f10ac crates/access/doors/postgres/src/serve/tests/numbers.rs a_transaction_that_is_undone_gives_no_number_back
+69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/tables/enums.rs labels_go_as_texts
 eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_command_fails_the_whole_transaction
 9f63db409085e55d crates/access/doors/resp/src/connection/tests.rs an_add_out_of_bounds_fails_the_whole_transaction
 41de0b50766e668d crates/access/doors/resp/src/connection/tests.rs an_add_within_bounds_spends_only_what_is_there
@@ -151,6 +152,7 @@ cb5433f7add26361 crates/access/lenticel/tests/plot/courier.rs a_mail_no_daemon_a
 4712a085312614cf crates/access/lenticel/tests/plot/courier.rs an_app_learns_whether_the_program_answered_or_was_given_up_on
 a5516405fadd1e70 crates/access/lenticel/tests/plot/courier.rs another_leader_goes_on_wherever_one_stopped
 5c8963e9b5a49021 crates/access/lenticel/tests/plot/courier.rs many_mails_come_in_order_and_while_answers_are_lost
+05b2bc7dfa6866a2 crates/access/lenticel/tests/plot/fetcher.rs a_runner_goes_on_wherever_one_stopped
 2f51c7ed085b52ee crates/access/lenticel/tests/plot/main.rs a_lease_has_one_holder_at_a_time
 af22491effa0068e crates/access/lenticel/tests/plot/main.rs only_the_holder_of_the_lease_claims
 6e8c44c6a409b1b7 crates/access/lenticel/tests/plot/redis.rs a_turn_reaches_the_shard_as_it_ends
@@ -245,6 +247,7 @@ e6d4a03b035c4e7e crates/disk/statements/src/statements.rs those_past_the_room_ar
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
 72b74232b6f292e9 crates/host/acme/src/tests.rs servers_that_share_the_records_have_one_certificate_made
 4eb84918c8db791c crates/host/acme/src/turn.rs each_refusal_makes_the_next_turn_wait_longer
+4affe75ed21705e0 crates/host/allowance/src/lib.rs the_largest_lets_go_until_there_is_room_to_spare
 15a12886215fbd53 crates/host/allowance/src/lib.rs the_one_that_holds_the_most_lets_some_go
 d774fb61e1e24405 crates/host/coding/src/taking.rs what_another_site_may_have_a_user_ask_goes_as_it_is
 f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
@@ -397,7 +400,7 @@ caa26504f8a2df00 crates/node/src/chores/balance/homes/plan/tests.rs a_shard_move
 3f052d4ea2922f95 crates/node/src/chores/balance/homes/plan/tests.rs voters_stand_in_as_many_data_centers_as_they_can
 244d359ee3221801 crates/node/src/chores/balance/homes/roll.rs a_node_is_lost_once_it_is_silent_for_long_or_drained
 f0eeb8fbf51c1fc3 crates/node/src/chores/balance/homes/tests.rs a_round_tells_its_pace_and_how_many_shards_are_stuck
-ec0fa6120fd3b5dd crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
+30538b8b107b9cd9 crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 9b8cfc17d3b12e2f crates/node/src/chores/index.rs what_tells_of_the_graph_is_not_indexed
 865583958ce948b4 crates/node/src/chores/outcall/shared.rs a_plain_response_keeps_the_kind_of_its_body_and_no_other_header
 13982716d119c88d crates/node/src/client.rs a_balance_says_when_what_nobody_pays_for_is_erased
@@ -418,6 +421,7 @@ c31062542de4418f crates/node/src/console/senders.rs those_who_do_too_much_are_li
 ebd92309a259c4eb crates/node/src/shown/github.rs an_app_is_kept_until_it_is_forgotten
 dc1a79b635abdf31 crates/node/src/shown/noticing.rs a_disk_that_fills_up_is_told_of_until_there_is_room_to_spare
 95b67c30a573aa5a crates/node/src/shown/noticing.rs a_node_that_is_silent_or_whose_clock_goes_apart_is_told_of
+69f113e8c0b9f595 crates/node/src/shown/noticing.rs a_replica_that_broke_is_told_of_at_once_with_what_broke_it
 654dad8c5fc7830f crates/node/src/shown/noticing.rs a_replica_that_goes_astray_is_told_of_at_once
 aaeee2b5b309d1d9 crates/node/src/shown/noticing.rs what_passes_by_itself_is_not_told_and_what_lasts_is_told_once
 d94dfba57fc724e3 crates/node/src/shown/others.rs what_a_node_said_last_is_kept_once_it_is_silent
@@ -549,6 +553,8 @@ d14ea7545cea2989 crates/replication/bft/src/dag/member/tests/settle.rs a_member_
 6237f40aa30786e1 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_is_told_what_one_more_than_the_faults_say_alike
 bc1a629925fdbc66 crates/replication/bft/src/replica/rules/apps/answers/tests.rs an_app_waits_for_the_silent_only_so_long
 ec2940bf4d0ba024 crates/replication/bft/src/replica/rules/apps/bodies/tests.rs a_body_is_made_ready_before_it_is_put_together
+20f5148b1a444705 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_that_nothing_is_brought_of_is_given_up_an_hour_after_its_moment
+38430da97bc2a091 crates/replication/bft/src/replica/rules/apps/errands/tests.rs a_mail_to_a_daemon_that_is_not_let_in_is_refused_at_once
 7f15ad7a7a17a2c1 crates/replication/bft/src/replica/rules/apps/letters/tests.rs a_message_runs_once_on_the_shard_of_its_keys_and_its_reply_is_handed_on
 07bfc82798e1bd43 crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_job_puts_a_candidate_that_a_controller_makes_live
 644788a9984d6d6f crates/replication/bft/src/replica/rules/apps/versions/publishing/tests.rs a_key_counts_once_a_quorum_saw_it_lately
@@ -592,6 +598,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
+dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
 332ab9b87fd52826 crates/replication/keeper/src/keeper/archiving/tests.rs an_archive_comes_back_as_far_as_places_hold_it
@@ -612,6 +619,7 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 918a8f13f91e9139 crates/replication/keeper/src/tests.rs the_last_page_stays_however_old
 4d8fbc62c61d6781 crates/replication/keeper/src/tests.rs what_a_place_damaged_is_put_again
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
+712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
 5c0476cdd4daad00 crates/search/follow/src/record.rs a_record_says_how_to_remove_what_was_made
 e4b58a1d8ec632f2 crates/search/follow/src/wire/address.rs the_password_is_not_shown
 cddbaa96db3c964f crates/search/follow/src/wire/address.rs what_goes_to_another_machine_is_private_unless_told
@@ -633,7 +641,7 @@ d0f80488ce9e6122 crates/storage/src/command/install/daemons.rs a_space_lets_in_s
 e6089bacf31f2e74 crates/storage/src/command/install/limits/pauses.rs with_one_too_many_the_one_that_would_end_first_ends
 b152b908dd123c9c crates/storage/src/command/install/parts/tests.rs a_part_packs_over_the_one_it_replaces
 1d5584ffb22c2a05 crates/storage/src/command/install/parts/tests.rs apps_of_one_engine_share_its_parts_wherever_it_lies
-16f1c3cd310dc14b crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
+10f04f5b5830aafe crates/storage/src/command/kept/outbox.rs there_is_room_for_so_many_mails_and_bytes
 c45db34b0ae4bd18 crates/storage/src/command/kept/running/tests/ahead.rs a_shard_refuses_a_claim_its_keys_do_not_bear_out
 a9a75c7451a9fde1 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_runs_once_until_its_next_turn
 a8a353f95a6e1297 crates/storage/src/command/kept/running/tests/apps.rs a_daemon_s_call_that_only_reads_or_is_of_no_turn_has_no_number
@@ -683,8 +691,8 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
 1875d161b6cb4723 specs/locks/locks.qnt nonePast
 beda9cb175aefbb0 specs/locks/locks.qnt oneAtATime
-7c316025349fcf1b specs/mailbox/mailbox.qnt inOrder
-4390d7e1b921c7d6 specs/mailbox/mailbox.qnt once
+ecb927f5c8051c38 specs/mailbox/mailbox.qnt inOrder
+8914a1c70f07be02 specs/mailbox/mailbox.qnt once
 301a75885afb48f0 specs/numbers/numbers.qnt inTurn
 0490d8fd613e5b76 specs/pages/pages.qnt current
 86eb0b1392344dec specs/pages/pages.qnt ofVersion

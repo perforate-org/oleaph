@@ -1,17 +1,21 @@
 //! Functions of values alone.
 
+use std::sync::Arc;
+
 use leaph_gql::Value;
 use leaph_gql::ast::{
-    CmpOp, Keyword, ListQuantifier, StringPredicateKind, TrimSpec, TruthValue, ValueType,
+    CmpOp, Keyword, ListQuantifier, NormalForm, StringPredicateKind, TrimSpec, TruthValue,
+    ValueType,
 };
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
 use leaph_gql_eval::scalar::{self, ExprEvaluationError};
 use oleaph_graph::GlobalVertexId;
+use unicode_normalization::UnicodeNormalization as _;
 
 use crate::plan::expr::Function;
-use crate::row::element::Element;
+use crate::row::element::{Element, Walk};
 use crate::run::facts::changed::is_new;
 use crate::run::fault::Fault;
 
@@ -49,6 +53,8 @@ pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result
         Function::In => return is_in(arguments),
         Function::IsLike(kind) => return is_like(kind, arguments),
         Function::Trim(spec) => return trim(spec, &arguments),
+        Function::Slice => return slice(arguments),
+        Function::Walk => return walk(&arguments),
         _ => {}
     }
     let mut arguments = arguments.into_iter();
@@ -160,6 +166,10 @@ fn of_one(function: Function, value: &Value) -> Result<Value, Fault> {
         (Function::ByteLength, Value::Bytes(bytes), _) => count(bytes.len()),
         (Function::Cardinality, Value::List(entries), _) => count(entries.len()),
         (Function::Cardinality, Value::Record(fields), _) => count(fields.len()),
+        (Function::Normalize(form), Value::Text(text), _) => Ok(Value::Text(normal(form, text))),
+        (Function::IsNormalized(form), Value::Text(text), _) => {
+            Ok(Value::Bool(normal(form, text) == *text))
+        }
         (Function::PathLength, _, Some(Element::Walk(walk))) => count(walk.len()),
         (Function::Elements, _, Some(Element::Walk(walk))) => Ok(Value::List(walk.elements())),
         (Function::ElementId, _, Some(Element::Node(vertex))) if is_new(*vertex) => {
@@ -207,6 +217,16 @@ fn binary(function: Function, one: Value, other: Value) -> Result<Value, Fault> 
             }
         }
         _ if one == Value::Null || other == Value::Null => Value::Null,
+        Function::Shorten => shorten(one, &other)?,
+        Function::Entry => {
+            let Value::List(entries) = one else {
+                return Err(INVALID);
+            };
+            let at = other.as_i128().ok_or(INVALID)?;
+            let at = usize::try_from(from_start(entries.len(), at)).ok();
+            let entry = at.and_then(|at| entries.into_iter().nth(at));
+            entry.unwrap_or(Value::Null)
+        }
         Function::IsSource | Function::IsDestination => {
             let (Some(node), Some(Element::Edge(edge))) = (
                 Element::of(&one).and_then(Element::vertex),
@@ -374,6 +394,85 @@ fn part(function: Function, text: &Value, length: &Value) -> Result<Value, Fault
     Ok(Value::Text(
         text.chars().skip(skipped).take(length).collect(),
     ))
+}
+
+/// `text` in the normal form `form`.
+fn normal(form: NormalForm, text: &str) -> String {
+    match form {
+        NormalForm::NFC => text.nfc().collect(),
+        NormalForm::NFD => text.nfd().collect(),
+        NormalForm::NFKC => text.nfkc().collect(),
+        NormalForm::NFKD => text.nfkd().collect(),
+    }
+}
+
+/// `list` without so many of its last entries as `count` says, which must be there.
+fn shorten(list: Value, count: &Value) -> Result<Value, Fault> {
+    let count = count
+        .as_i128()
+        .and_then(|count| usize::try_from(count).ok());
+    let (Value::List(mut entries), Some(count)) = (list, count) else {
+        return Err(INVALID);
+    };
+    let left = entries.len().checked_sub(count).ok_or(INVALID)?;
+    entries.truncate(left);
+    Ok(Value::List(entries))
+}
+
+/// The place `at` of `length`, counted from the end if it is negative.
+fn from_start(length: usize, at: i128) -> i128 {
+    let length = i128::try_from(length).unwrap_or(i128::MAX);
+    if at < 0 {
+        length.saturating_add(at)
+    } else {
+        at
+    }
+}
+
+/// The entries of the first of `arguments`, a list, from the second to before
+/// the third, as far as they are there.
+fn slice(arguments: Vec<Value>) -> Result<Value, Fault> {
+    if arguments.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let Ok([Value::List(entries), from, to]) = <[Value; 3]>::try_from(arguments) else {
+        return Err(INVALID);
+    };
+    let place = |end: &Value| {
+        let end = from_start(entries.len(), end.as_i128()?).max(0);
+        Some(usize::try_from(end).unwrap_or(usize::MAX))
+    };
+    let (from, to) = place(&from).zip(place(&to)).ok_or(INVALID)?;
+    let some = entries.into_iter().take(to).skip(from);
+    Ok(Value::List(some.collect()))
+}
+
+/// The walk that `arguments` make up: vertices and edges by turns, each edge at
+/// the vertex before it. For an edge there can be a list of several, whose
+/// vertices go without saying.
+fn walk(arguments: &[Value]) -> Result<Value, Fault> {
+    if arguments.contains(&Value::Null) {
+        return Ok(Value::Null);
+    }
+    let (first, rest) = arguments.split_first().ok_or(INVALID)?;
+    let Some(Element::Node(start)) = Element::of(first) else {
+        return Err(INVALID);
+    };
+    let mut walk = Walk::at(*start);
+    for part in rest {
+        let edges = match (part, Element::of(part)) {
+            (_, Some(Element::Node(vertex))) if *vertex == walk.end() => continue,
+            (Value::List(edges), _) => edges.as_slice(),
+            _ => std::slice::from_ref(part),
+        };
+        for edge in edges {
+            let Some(Element::Edge(edge)) = Element::of(edge) else {
+                return Err(INVALID);
+            };
+            walk = walk.then(*edge).ok_or(INVALID)?;
+        }
+    }
+    Ok(Element::Walk(Arc::new(walk)).into_value())
 }
 
 /// The first of `arguments` without the characters of the second, or

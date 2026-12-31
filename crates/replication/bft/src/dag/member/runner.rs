@@ -7,7 +7,7 @@
 use std::io;
 use std::sync::Arc;
 
-use oleaph_shard::Shard;
+use oleaph_shard::{FieldedShard, Shard};
 use oleaph_storage::Version;
 
 use super::archive::{Archive, Offered, Word};
@@ -337,6 +337,13 @@ pub(super) struct Runner {
     consents: Consents,
     /// Who the member is, in the committee of the epoch it sits in.
     config: Config,
+}
+
+/// The state of its ledger, to let pages of its graph go.
+impl AsMut<FieldedShard> for Runner {
+    fn as_mut(&mut self) -> &mut FieldedShard {
+        self.ledger.paging()
+    }
 }
 
 impl Runner {

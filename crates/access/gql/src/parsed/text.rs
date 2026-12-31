@@ -1,5 +1,6 @@
 //! What someone asks, as they wrote it.
 
+mod beside;
 mod typed;
 
 use std::collections::BTreeMap;
@@ -7,12 +8,13 @@ use std::io;
 
 use super::kept::Key;
 use leaph_gql::Value;
-use leaph_gql::ast::ValueType;
+use leaph_gql::ast::{Enumeration, ValueType};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
+use self::beside::Beside;
 use self::typed::Types;
 use super::said;
-use crate::catalog::name::Path;
+use crate::catalog::name::{Name, Path};
 
 /// The text of a query, and the language it is in.
 ///
@@ -28,6 +30,7 @@ pub struct Text {
     words: String,
     path: Path,
     types: Types,
+    beside: Beside,
 }
 
 impl Key for Text {
@@ -55,6 +58,8 @@ const COUNTED: u8 = 3;
 const ELSEWHERE: u8 = 0x80;
 /// The same of one whose parameters have types that are said.
 const TYPED: u8 = 0x40;
+/// The same of one that knows of views or types by itself.
+const BESIDE: u8 = 0x20;
 
 impl Text {
     /// `text`, which is GQL.
@@ -65,6 +70,7 @@ impl Text {
             words: text.into(),
             path: Path::default(),
             types: Types::default(),
+            beside: Beside::default(),
         }
     }
 
@@ -76,6 +82,7 @@ impl Text {
             words: text.into(),
             path: Path::default(),
             types: Types::default(),
+            beside: Beside::default(),
         }
     }
 
@@ -88,6 +95,7 @@ impl Text {
             words: text.into(),
             path: Path::default(),
             types: Types::default(),
+            beside: Beside::default(),
         }
     }
 
@@ -124,13 +132,39 @@ impl Text {
         Self { types, ..self }
     }
 
+    /// It, whose names are looked for in `schema` before the schemas of its path.
+    #[must_use]
+    pub fn first_within(self, schema: Name) -> Self {
+        let path = self.path.clone().after(schema);
+        self.within(path)
+    }
+
+    /// It, which reads the rows of `query` by the name `name`, that of its schema and a
+    /// dot before it if that is not the usual one: nothing else of that name is found.
+    /// They have these `columns`. A name of [`TEMPORARY`](crate::TEMPORARY) is found where
+    /// none is said.
+    #[must_use]
+    pub fn beside(self, name: Name, query: impl Into<String>, columns: Vec<String>) -> Self {
+        let beside = self.beside.with(name, query.into(), columns);
+        Self { beside, ..self }
+    }
+
+    /// It, which knows the enumerated type `of` whatever the space has by that name.
+    #[must_use]
+    pub fn knowing(self, of: &Enumeration) -> Self {
+        let beside = self.beside.knowing(of);
+        Self { beside, ..self }
+    }
+
     /// `words` in its language, whose names and parameters are as its own.
-    pub(crate) fn saying(&self, words: impl Into<String>) -> Self {
+    #[must_use]
+    pub fn saying(&self, words: impl Into<String>) -> Self {
         Self {
             language: self.language,
             words: words.into(),
             path: self.path.clone(),
             types: self.types.clone(),
+            beside: self.beside.clone(),
         }
     }
 
@@ -163,6 +197,11 @@ impl Text {
         &self.path
     }
 
+    /// The views and the types that nothing else knows of.
+    pub(crate) const fn views(&self) -> &Beside {
+        &self.beside
+    }
+
     /// The type of the parameter `name`, without its `$`, if that is said.
     pub(crate) fn type_of(&self, name: &str) -> Option<ValueType> {
         self.types.get(name)
@@ -173,10 +212,11 @@ impl Text {
         self.language
     }
 
-    /// Appends it: `language u8 | text | path | types`, 1 for GQL, 2 for SQL and 3 for
+    /// Appends it: `language u8 | text | path | types | views`, 1 for GQL, 2 for SQL and 3 for
     /// SQL whose rows are counted. The path is there only when it is not the usual one,
     /// and 128 is added to the language then. So are the types of its parameters only
-    /// when some are said, and 64 is added.
+    /// when some are said, and 64 is added, and the views and types that nothing else knows of
+    /// only when there are any, and 32 is.
     ///
     /// # Errors
     ///
@@ -190,12 +230,14 @@ impl Text {
         let path = Some(&self.path).filter(|path| **path != Path::default());
         let types = Some(&self.types).filter(|types| !types.is_empty());
         let elsewhere = path.map_or(0, |_| ELSEWHERE);
-        out.push(language | elsewhere | types.map_or(0, |_| TYPED));
+        let beside = if self.beside.is_empty() { 0 } else { BESIDE };
+        out.push(language | elsewhere | types.map_or(0, |_| TYPED) | beside);
         put_bytes(out, self.words.as_bytes())?;
         if let Some(path) = path {
             path.encode(out)?;
         }
-        types.map_or(Ok(()), |types| types.encode(out))
+        types.map_or(Ok(()), |types| types.encode(out))?;
+        self.beside.encode(out)
     }
 
     /// Reads what [`Self::encode`] wrote.
@@ -205,7 +247,7 @@ impl Text {
     /// [`DecodeError`].
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let tag = reader.read::<u8>()?;
-        let make: fn(String) -> Self = match (tag & !(ELSEWHERE | TYPED), tag) {
+        let make: fn(String) -> Self = match (tag & !(ELSEWHERE | TYPED | BESIDE), tag) {
             (GQL, GQL) => Self::gql,
             (SQL, _) => Self::sql,
             (COUNTED, _) => Self::counted,
@@ -218,6 +260,9 @@ impl Text {
         }
         if tag & TYPED != 0 {
             text.types = Types::decode(reader)?;
+        }
+        if tag & BESIDE != 0 {
+            text.beside = Beside::decode(reader)?;
         }
         Ok(text)
     }
@@ -238,7 +283,7 @@ mod tests {
     use leaph_gql::Value;
 
     use super::{Text, numbered};
-    use crate::catalog::name::Path;
+    use crate::catalog::name::{Name, Path};
 
     #[test]
     fn a_text_comes_back_in_its_language() {
@@ -251,9 +296,16 @@ mod tests {
         assert_ne!(sql, typed(sql.clone()));
         assert_eq!(typed(sql.clone()).type_of("2"), Some(ValueType::Date));
         assert_eq!(typed(Text::gql("RETURN 1")), Text::gql("RETURN 1"));
+        let beside = |text: Text| {
+            let columns = vec!["a".to_owned(), "b".to_owned()];
+            text.beside(Name::new("pg_temp.t").unwrap(), "SELECT 1, 2", columns)
+        };
+        assert_ne!(sql, beside(sql.clone()));
         for text in [
             Text::gql("RETURN 1"),
             typed(sql.clone()),
+            beside(sql.clone()),
+            beside(typed(within(Text::counted("")))),
             typed(within(Text::counted(""))),
             within(sql.clone()),
             within(Text::counted("")),
@@ -270,7 +322,7 @@ mod tests {
         }
         let read = |bytes: &[u8]| Text::decode(&mut Reader::new(bytes));
         assert_eq!(read(&[4, 0, 0, 0, 0]), Err(DecodeError::Tag(4)));
-        for tag in [0x81, 0x41] {
+        for tag in [0x81, 0x41, 0x21] {
             assert_eq!(read(&[tag, 0, 0, 0, 0]), Err(DecodeError::Tag(tag)));
         }
         let broken = [1, 1, 0, 0, 0, 255];

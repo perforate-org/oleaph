@@ -120,4 +120,23 @@ impl Settled {
             &mut []
         }
     }
+
+    /// What becomes of a proof from another shard, by what became of each
+    /// thing it shows: [`Settled::Carried`] when that took one, or else the
+    /// first tells why not.
+    pub(super) fn of_shown<E>(shown: impl IntoIterator<Item = Result<Self, E>>) -> Result<Self, E> {
+        let mut first = None;
+        let mut took = None;
+        for settled in shown {
+            let settled = settled?;
+            let kept = if settled == Self::Carried {
+                &mut took
+            } else {
+                &mut first
+            };
+            let _first = kept.get_or_insert(settled);
+        }
+        let nothing = || Self::Disallowed(Disallowed::new("it shows nothing"));
+        Ok(took.or(first).unwrap_or_else(nothing))
+    }
 }

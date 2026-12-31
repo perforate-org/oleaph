@@ -16,6 +16,9 @@ pub struct Name(Box<str>);
 /// The schema of whatever says none.
 pub const PUBLIC: &str = "public";
 
+/// The schema of what is there for one connection only.
+pub const TEMPORARY: &str = "pg_temp";
+
 /// What parts the name of a schema from that of what is in it.
 const WITHIN: char = '.';
 
@@ -94,12 +97,12 @@ impl Name {
     }
 
     /// Appends its text.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         put_bytes(out, self.0.as_bytes())
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let text = std::str::from_utf8(reader.bytes()?).map_err(|_| DecodeError::Invalid)?;
         Self::new(text).map_err(|_| DecodeError::Invalid)
     }
@@ -267,6 +270,12 @@ impl Path {
             Name::new(&name).ok().filter(|_| name != "$user")
         });
         Self(names.collect())
+    }
+
+    /// Them, after `schema`.
+    pub(crate) fn after(mut self, schema: Name) -> Self {
+        self.0.insert(0, schema);
+        self
     }
 
     /// Their names, those of which there is none among them.

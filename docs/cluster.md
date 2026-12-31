@@ -67,10 +67,13 @@ logs @node --since 1h
 - It asks every node, and takes the [options of `oleaph logs`](apps.md#read-its-logs) but
   `--follow`. `--level warn` shows only what is wrong.
 - These are told of: a shard without a leader for 3 seconds, a replica of a `bft` shard that is
-  behind for 10 seconds or holds another state than its committee signed, a disk with less than 10%
-  free (an error with less than 5%), a write to the disk that takes a second, a node that does not
-  answer for 20 seconds, and a clock more than half a second apart from another node's. Each is told
-  once, and once more when it is over.
+  behind for 10 seconds or holds another state than its committee signed, a replica of a `cft` shard
+  that stopped by itself, a disk with less than 10% free (an error with less than 5%), a write to the
+  disk that takes a second, a node that does not answer for 20 seconds, and a clock more than half a
+  second apart from another node's. Each is told once, and once more when it is over.
+- A replica of a `cft` shard stops by itself when it cannot do what the others do: its disk failed,
+  or the log holds what its release does not know. The others go on without it. Put right what the
+  log names, then start the node again.
 - What a node tells on its standard error while it runs is there too.
 - None of it holds data of a space. A node keeps it for 7 days, as the logs of apps.
 
@@ -128,12 +131,15 @@ limit, the shard that takes the most memory keeps on disk alone the keys that we
 They come back once they are read again, or all together once there is room for all. The shard goes
 on answering meanwhile.
 
+Graphs count too. When the graph of a shard takes the most, the parts of it that were not used
+lately stay on disk alone. They come back as they are read.
+
 - A read or a write of a key that is on disk alone is slower.
 - The limit is half of the memory the node may use: that of the machine, or of its container if that
   has less. Set another with `--memory <MiB>`. Nodes may differ.
-- The limit counts keys with their values, and in a `cft` space the parts of its files that a node
-  keeps in memory to read keys from. The node takes memory for other things too, such as the graph,
-  and the meta shard stays in memory. Keep the limit well below what the machine has.
+- The limit counts keys with their values, graphs, and in a `cft` space the parts of its files that a
+  node keeps in memory to read keys from. The node takes memory for other things too, and the keys of
+  the meta shard stay in memory. Keep the limit well below what the machine has.
 - To keep a range of a `cft` space on disk alone whatever room there is, [move it to
   pages](commands.md#move-keys).
 

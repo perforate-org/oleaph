@@ -2,8 +2,10 @@
 
 use oleaph_codec::DecodeError;
 use oleaph_storage::Sure as _;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use oleaph_storage::{
@@ -17,10 +19,12 @@ use oleaph_storage::{
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_graph::{
     Answer, Applied as GraphApplied, Change, Ends, Found, GlobalVertexId, GraphRead, Neighbors,
-    Tract, Vgp,
+    PAGE, Swap, Tract, Vgp,
 };
 
-use super::{Admission, Applied, Cursor, Mark, Reading, ShardState, ShardStateOn, Taken, Unsplit};
+use super::{
+    Admission, Applied, Cursor, Mark, Reading, SHED_STEP, ShardState, ShardStateOn, Taken, Unsplit,
+};
 use crate::id::{Epoch, ShardId, SpaceId};
 use crate::shard::{Shard, Split};
 
@@ -74,6 +78,22 @@ fn a_shared_state_holds_the_shard_and_its_keys() {
     );
 }
 
+/// Moves `state` to pages in `dir`.
+fn to_pages(state: &mut ShardStateOn<AnyMedium>, dir: &Path) {
+    let paged = Spans::from(Span::FULL);
+    let budget = Budget::new(NonZeroUsize::MIN);
+    let layering = Layering::new(&paged, budget).with_pages(Paged::open(dir).unwrap());
+    assert_eq!(state.restrata(layering).unwrap(), Restrata::Going);
+}
+
+/// How many files `dir` holds, and the directories in it.
+fn files(dir: &Path) -> usize {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let paths = entries.map(|entry| entry.unwrap().path());
+    let of = |path: PathBuf| if path.is_dir() { files(&path) } else { 1 };
+    paths.map(of).sum()
+}
+
 /// A state in pages is cut into a checkpoint of them, of what it holds then:
 /// from the start again when its pages were refreshed for another meanwhile.
 #[test]
@@ -92,13 +112,10 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
     );
 
     let dir = tempfile::tempdir().unwrap();
-    let paged = Spans::from(Span::FULL);
-    let budget = Budget::new(NonZeroUsize::MIN);
-    let layering = Layering::new(&paged, budget).with_pages(Paged::open(dir.path()).unwrap());
-    assert_eq!(any.restrata(layering).unwrap(), Restrata::Going);
+    to_pages(&mut any, dir.path());
     assert!(any.share_in_memory().is_none(), "over pages");
 
-    let machine = std::cell::RefCell::new(Machine(any));
+    let machine = RefCell::new(Machine(any));
     let (mut locks, mut begun) = (0, 0);
     let lock = || {
         locks += 1;
@@ -120,6 +137,32 @@ fn a_state_in_pages_is_cut_into_a_checkpoint() {
         panic!("no checkpoint: {taken:?}");
     };
     assert_eq!(checkpoint.kv().keys().count(), 2, "both keys");
+}
+
+/// The files its checkpoints leave are merged, and those merged go.
+#[test]
+fn a_state_in_pages_cut_often_keeps_few_files() {
+    let empty = ShardState::default();
+    let kv = empty.kv().clone().into_medium();
+    let mut any: ShardStateOn<AnyMedium> = ShardStateOn::new(empty.shard().clone(), kv);
+    let dir = tempfile::tempdir().unwrap();
+    to_pages(&mut any, dir.path());
+    let machine = RefCell::new(Machine(any));
+    let mut most = 0;
+    for version in 1..=40 {
+        let key = format!("key {version}");
+        let applied = machine
+            .borrow_mut()
+            .0
+            .apply(Version::new(version), put(&key));
+        let _put = applied.unwrap();
+        let took = |held: &Machine<ShardStateOn<AnyMedium>>| (held.0.kv().version(), Vec::new());
+        let (_, taken) = ShardStateOn::cut(|| machine.borrow_mut(), took).unwrap();
+        assert!(matches!(taken, Taken::Checkpoint(_)), "{taken:?}");
+        drop(taken);
+        most = most.max(files(dir.path()));
+    }
+    assert!(most < 20, "{most} files");
 }
 
 #[test]
@@ -157,7 +200,7 @@ fn a_state_of_many_chunks_is_cut_into_them_all() {
     }
     let chunks = chunks(&state);
     assert!(chunks.len() > 2, "its head and several: {}", chunks.len());
-    let machine = std::cell::RefCell::new(Machine(state));
+    let machine = RefCell::new(Machine(state));
     let ((), taken) = ShardState::cut(|| machine.borrow_mut(), |_| ((), Vec::new())).unwrap();
     assert!(
         matches!(&taken, Taken::Chunks(cut) if *cut == chunks),
@@ -180,7 +223,7 @@ fn a_state_that_splits_while_it_is_copied_is_copied_again() {
     for (version, key) in (1..).zip(["apple", "zebra"]) {
         let _applied = state.apply(Version::new(version), put(key)).sure();
     }
-    let machine = std::cell::RefCell::new(Machine(state));
+    let machine = RefCell::new(Machine(state));
     let mut takes = 0;
     let copied = ShardState::copy(
         || machine.borrow_mut(),
@@ -425,6 +468,34 @@ fn vertex(state: &mut ShardState, version: u64, vgp: u32) -> GlobalVertexId {
         panic!("a vertex is added: {applied:?}");
     };
     vertex
+}
+
+#[test]
+fn a_graph_leaves_memory_a_few_pages_at_a_time() {
+    let mut state = ShardState::default();
+    for version in 1..60_000 {
+        let _vertex = vertex(&mut state, version, 1);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let swap = Arc::new(Swap::new(dir.path()).unwrap());
+    let whole = state.graph_in_memory();
+    let step = u64::try_from(SHED_STEP * PAGE).unwrap();
+    assert!(whole > 2 * step, "{whole} takes more than one step");
+    let machine = RefCell::new(Machine(state));
+    let shed = |room| {
+        let mut locked = 0;
+        let lock = || {
+            locked += 1;
+            machine.borrow_mut()
+        };
+        ShardState::shed_graph(lock, (&swap, room)).unwrap();
+        (locked, machine.borrow().0.graph_in_memory())
+    };
+    assert_eq!(shed(whole), (1, whole), "it has room");
+    assert_eq!(shed(0), (2, whole), "what was looked at of late stays");
+    let (locked, left) = shed(0);
+    assert!(left < step, "{left} of {whole}");
+    assert!(locked > 2, "locked {locked} times");
 }
 
 #[test]

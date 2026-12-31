@@ -68,12 +68,17 @@ fn kind(value: &Value) -> Option<Kind> {
         let is_number = eval_compare_expr(value.clone(), CmpOp::Eq, value.clone());
         return (is_number == Ok(Value::Bool(true))).then_some(None);
     }
+    if let Value::Cidr(network) = value {
+        // It is equal to an address that is the same.
+        return kind(&Value::Inet(*network));
+    }
     let is_plain = matches!(
         value,
         Value::Bool(_)
             | Value::Text(_)
             | Value::Bytes(_)
             | Value::Uuid(_)
+            | Value::Inet(_)
             | Value::Date(_)
             | Value::Time(_)
             | Value::LocalTime(_)

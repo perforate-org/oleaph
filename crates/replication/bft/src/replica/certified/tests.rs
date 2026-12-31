@@ -1,3 +1,4 @@
+mod mails;
 mod older;
 
 use std::collections::BTreeSet;

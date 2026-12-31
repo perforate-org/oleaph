@@ -9,7 +9,7 @@ use crate::catalog::table::condition::Condition;
 use crate::catalog::table::key::Key;
 use crate::catalog::table::preset::Occasion;
 use crate::catalog::table::reference::Reference;
-use crate::catalog::table::{Column, Table};
+use crate::catalog::table::{Column, Openness, Table};
 
 /// What is declared of a new column, or of several.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -44,6 +44,8 @@ pub(in crate::catalog) enum Step<'a> {
     Require(&'a Condition),
     /// It is to be without the key, the reference or the condition of this name.
     Unbind(&'a Name),
+    /// It takes what this says from here on.
+    Open(Openness),
     /// Nothing is to get its label any more.
     Leave,
     /// What it began by this mark came through, or came to nothing where it

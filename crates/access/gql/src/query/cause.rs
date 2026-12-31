@@ -75,7 +75,8 @@ impl From<&Why> for Cause {
             | Why::Unmatched(_)
             | Why::Named(_)
             | Why::Unmet(_)
-            | Why::Leaving => Self::Undeclared,
+            | Why::Leaving
+            | Why::Kept => Self::Undeclared,
         }
     }
 }
@@ -198,6 +199,7 @@ mod tests {
             (Why::Undeclared(property), Cause::Undeclared),
             (Why::Ends, Cause::Undeclared),
             (Why::Leaving, Cause::Undeclared),
+            (Why::Kept, Cause::Undeclared),
             (Why::Unmet(0), Cause::Undeclared),
         ] {
             assert_eq!(Cause::from(&why), cause, "{why:?}");

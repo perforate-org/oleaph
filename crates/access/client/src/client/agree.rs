@@ -428,8 +428,7 @@ pub(super) async fn read(
     through: &(impl Asks + Sync),
     time: &impl Time,
     committee: &BTreeSet<NodeId>,
-    call: Call,
-    (shard, floor): (ShardId, Version),
+    (call, (shard, floor)): (Call, (ShardId, Version)),
 ) -> Option<Reply> {
     let asked = |one| agree(through, time, committee, one, (shard, floor));
     let Call::Latest(keys) = call else {
@@ -679,7 +678,7 @@ mod tests {
             let keys = keys.iter().map(|key| key.as_bytes().to_vec()).collect();
             let shard = (ShardId::FIRST, Version::new(floor));
             let time = Stopped::default();
-            read(&Apart, &time, &committee, Call::Latest(keys), shard)
+            read(&Apart, &time, &committee, (Call::Latest(keys), shard))
                 .now_or_never()
                 .unwrap()
         };

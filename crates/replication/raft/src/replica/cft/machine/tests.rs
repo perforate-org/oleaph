@@ -5,9 +5,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use oleaph_cft::{
-    Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
+    Fast, FastId, Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position,
+    Stage as _, Term,
 };
-use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
+use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
 use oleaph_storage::{
     Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, WriteBatch,
 };
@@ -32,7 +33,7 @@ enum Keys {
 }
 
 struct Replica {
-    _root: tempfile::TempDir,
+    root: tempfile::TempDir,
     layout: Layout,
     nursery: Nursery,
     heralds: Heralds,
@@ -47,7 +48,7 @@ impl Replica {
         }
         std::fs::create_dir_all(layout.home(SHARD).log()).unwrap();
         Self {
-            _root: root,
+            root,
             layout,
             nursery: Nursery::driven(Drive::Runtime),
             heralds: Heralds::default(),
@@ -176,11 +177,28 @@ fn the_keys_that_tell_of_words_are_looked_for_past_the_others() {
 }
 
 #[test]
-fn an_order_that_does_not_decode_fails_but_counts_as_applied() {
+fn an_order_that_does_not_decode_fails_and_is_not_applied() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = replica.open();
+    let id = FastId::new(1, 1);
+    let unread = Fast::new(id, [b"k".to_vec()], vec![9]);
     assert!(machine.apply(Index::new(1), &[9]).is_err());
-    assert_eq!(machine.applied(), Index::new(1), "applied all the same");
+    assert!(machine.apply_fast(Index::new(1), &unread).is_err());
+    assert_eq!(machine.applied(), Index::ZERO, "it waits to be read");
+    assert!(!machine.holds(id));
+}
+
+#[test]
+fn a_split_that_the_disk_fails_is_not_applied() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 4);
+    let before = machine.applied();
+    let seeds = replica.root.path().join("seeds");
+    std::fs::remove_dir_all(&seeds).unwrap();
+    std::fs::write(&seeds, "in the way").unwrap();
+    let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+    assert!(applied.is_err(), "{applied:?}");
+    assert_eq!(machine.applied(), before);
 }
 
 /// The members a split names for the new shard.
@@ -476,7 +494,7 @@ fn a_stage_refuses_a_first_chunk_that_is_no_meta() {
 fn held_reads_back_as_written() {
     let peers = [(NodeId::new(1), peer(1)), (NodeId::new(3), peer(3))];
     let mut gates = super::Gates::default();
-    let _new = gates.admit(oleaph_cft::FastId::new(2, 7));
+    let _new = gates.admit(FastId::new(2, 7));
     let mut pledge = super::Pledge::new();
     pledge.raise(Deadline::from_millis(8));
     let unfounded = Held {
@@ -563,15 +581,15 @@ fn pages_that_take_an_image_drop_the_one_stored_before() {
 }
 
 /// The write `id` on the fast path of `command`.
-fn fast_of(id: oleaph_cft::FastId, command: &[u8]) -> oleaph_cft::Fast {
-    oleaph_cft::Fast::new(id, [], command.to_vec())
+fn fast_of(id: FastId, command: &[u8]) -> Fast {
+    Fast::new(id, [], command.to_vec())
 }
 
 #[test]
 fn a_write_on_the_fast_path_applies_once_and_its_image_tells_it_held() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 0);
-    let id = oleaph_cft::FastId::new(4, 1);
+    let id = FastId::new(4, 1);
     assert!(!machine.holds(id));
     assert!(
         machine
@@ -604,7 +622,7 @@ fn a_write_on_the_fast_path_that_changed_nothing_is_not_held() {
     let mut machine = filled(&replica, 0);
     let applied = machine.apply(Index::new(3), &split(9).encode().unwrap());
     assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
-    let id = oleaph_cft::FastId::new(4, 1);
+    let id = FastId::new(4, 1);
     let outside = machine.apply_fast(Index::new(4), &fast_of(id, &put(&[5])));
     assert!(
         matches!(outside, Ok(Applied::Misrouted(_))),
@@ -624,7 +642,7 @@ fn a_write_on_the_fast_path_that_changed_nothing_is_not_held() {
 fn a_write_given_up_on_never_applies_after_a_later_one() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 0);
-    let (given_up, later) = (oleaph_cft::FastId::new(4, 1), oleaph_cft::FastId::new(4, 2));
+    let (given_up, later) = (FastId::new(4, 1), FastId::new(4, 2));
     let after =
         fast_of(later, &put(b"b")).giving_up(std::iter::once(1).collect::<oleaph_cft::GivenUp>());
     assert!(machine.apply_fast(Index::new(3), &after).is_ok());
@@ -641,7 +659,7 @@ fn a_write_given_up_on_never_applies_after_a_later_one() {
 fn a_write_a_leader_dropped_never_applies() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = filled(&replica, 0);
-    let dropped = oleaph_cft::FastId::new(4, 1);
+    let dropped = FastId::new(4, 1);
     machine.withhold(Index::new(3), dropped);
     assert_eq!(machine.applied(), Index::new(3), "it holds the log so far");
     assert!(machine.holds(dropped), "held once the drop applied");
@@ -650,7 +668,7 @@ fn a_write_a_leader_dropped_never_applies() {
         Ok(Applied::Data(Outcome::Aborted(Abort::Withheld)))
     ));
     assert_eq!(keys(&machine).kv().len(), Ok(0), "it changed nothing");
-    let applied = fast_of(oleaph_cft::FastId::new(4, 2), &put(b"b"));
+    let applied = fast_of(FastId::new(4, 2), &put(b"b"));
     assert!(machine.apply_fast(Index::new(5), &applied).is_ok());
     assert!(
         matches!(
@@ -734,6 +752,34 @@ fn pages_open_with_the_graph_their_checkpoint_held() {
 }
 
 #[test]
+fn a_graph_let_go_of_goes_on_as_it_was() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 2);
+    for index in 5..205 {
+        assert!(machine.apply(Index::new(index), &vertex(3)).is_ok());
+    }
+    let kept = graph(&machine);
+    let dir = tempfile::tempdir().unwrap();
+    let swap = Arc::new(oleaph_graph::Swap::new(dir.path()).unwrap());
+    let in_memory = |of: &ShardMachine| of.read(ShardStateOn::graph_in_memory);
+    let before = in_memory(&machine);
+    machine.shed_graph(&swap, before).unwrap();
+    assert_eq!(in_memory(&machine), before, "it has room");
+    // What was looked at stays once.
+    machine.shed_graph(&swap, 0).unwrap();
+    machine.shed_graph(&swap, 0).unwrap();
+    let after = in_memory(&machine);
+    assert!(after < before, "{after} of {before}");
+    assert!(graph(&machine) == kept, "it reads the same");
+    machine.shed_graph(&swap, 0).unwrap();
+    assert!(machine.apply(Index::new(205), &vertex(3)).is_ok());
+    let last = graph(&machine);
+    let _image = machine.image(machine.applied()).unwrap();
+    drop(machine);
+    assert!(graph(&replica.open()) == last, "all of it was kept");
+}
+
+#[test]
 fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
     let replica = Replica::new(Keys::InMemory);
     let mut machine = replica.open();
@@ -754,7 +800,7 @@ fn a_machine_passes_on_only_what_the_last_command_published_if_its_own() {
     machine.proposed_here();
     assert_eq!(heard.so_far(), ["own"], "once, and not another's");
     publish(&mut machine, 5, "another's");
-    let id = oleaph_cft::FastId::new(4, 1);
+    let id = FastId::new(4, 1);
     assert!(
         machine
             .apply_fast(Index::new(6), &fast_of(id, &put(b"a")))
