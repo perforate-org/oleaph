@@ -104,7 +104,9 @@ const fn may_settle(error: &Error, beginning: Beginning) -> bool {
         Error::Unkept(_) => true,
         // Some shard began after the moment to start from.
         Error::Forgotten(_) => matches!(beginning, Beginning::All | Beginning::Now),
-        _ => false,
+        Error::Unmapped(_) | Error::Unanswered(_) | Error::Unread(_) | Error::Failed(..) | _ => {
+            false
+        }
     }
 }
 

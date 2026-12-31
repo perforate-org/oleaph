@@ -1,6 +1,7 @@
 //! What a command did, found as it applies.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::mem;
 
 use oleaph_graph::{Deed, GlobalVertexId};
 use oleaph_shard::ShardStateOn;
@@ -76,24 +77,27 @@ impl Acts {
                 None => return Ok(Done::unknown(state)),
             },
         };
-        let mut by_version: BTreeMap<Version, Vec<Act>> = BTreeMap::new();
-        for (version, act) in self.acts {
-            by_version.entry(version).or_default().push(act);
+        let (mut acts, moment) = (self.acts, state.kv().made_at());
+        acts.sort_by_key(|(version, _)| *version);
+        let mut entries: Vec<Entry> = Vec::new();
+        for (version, act) in acts {
+            match entries.last_mut().filter(|entry| entry.version == version) {
+                Some(entry) => entry.acts.push(act),
+                None => entries.push(Entry::new(version, moment, vec![act])),
+            }
         }
         // What changes the graph applies alone.
-        let mut deeds = deeds.map(|deeds| BTreeMap::from([(last, deeds)]));
-        let _last = by_version.entry(last).or_default();
-        let entries = by_version.into_iter().map(|(version, acts)| {
-            let acts = match &mut deeds {
-                Some(deeds) => with(acts, deeds.remove(&version).unwrap_or_default(), state)?,
-                None => acts,
-            };
-            Ok(Entry::new(version, state.kv().made_at(), acts))
-        });
-        Ok(Done(
-            Did::Changed(entries.collect::<Result<_, _>>()?),
-            clock,
-        ))
+        if let Some(mut deeds) = deeds {
+            if entries.last().is_none_or(|entry| entry.version != last) {
+                entries.push(Entry::new(last, moment, Vec::new()));
+            }
+            for entry in &mut entries {
+                let its = (entry.version == last).then(|| mem::take(&mut deeds));
+                let its = its.unwrap_or_default();
+                entry.acts = with(mem::take(&mut entry.acts), its, state)?;
+            }
+        }
+        Ok(Done(Did::Changed(entries), clock))
     }
 }
 

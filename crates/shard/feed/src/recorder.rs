@@ -107,7 +107,7 @@ impl Recorder {
         (after, until): (Deadline, Deadline),
     ) -> Result<Option<Result<Look, Forgotten>>, Error> {
         let feed = self.feed(state, age)?;
-        Ok(feed.map(|feed| feed.look(after, until)))
+        feed.map(|feed| feed.look(after, until)).transpose()
     }
 
     /// What writes to the disk what is not there yet: most of what
@@ -115,9 +115,9 @@ impl Recorder {
     ///
     /// # Errors
     ///
-    /// When the system has no more files to give.
-    pub fn flusher(&self) -> io::Result<Option<Flusher>> {
-        match &self.kept {
+    /// When it cannot be written, or the system has no more files to give.
+    pub fn flusher(&mut self) -> Result<Option<Flusher>, Error> {
+        match &mut self.kept {
             Kept::Changes(feed) => feed.flusher().map(Some),
             Kept::Unopened | Kept::Nothing => Ok(None),
         }

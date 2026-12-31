@@ -21,6 +21,7 @@ mod done;
 mod entry;
 mod history;
 mod recorder;
+mod waiting;
 
 use std::io;
 use std::path::PathBuf;
@@ -33,6 +34,7 @@ pub use done::{Acts, Done};
 pub use entry::{Act, Entry};
 pub use history::{Found, History, Recorded};
 pub use recorder::{Age, Recorder};
+use waiting::Waiting;
 
 /// How large a file grows before the next begins: what is forgotten goes file
 /// by file.
@@ -40,6 +42,10 @@ const FILE: u64 = 16_777_216;
 
 /// How many files are kept at most: 1 GiB of them.
 const FILES: usize = 64;
+
+/// How many bytes of changes wait for each other at most, to be written at
+/// once.
+const TOGETHER: u64 = 65_536;
 
 /// Why changes could not be kept or read.
 #[derive(Debug, thiserror::Error)]
@@ -80,6 +86,7 @@ pub struct Feed {
     stretches: Vec<Stretch>,
     /// About how many bytes one of them is.
     length: u64,
+    waiting: Waiting,
 }
 
 impl Feed {
@@ -112,7 +119,8 @@ impl Feed {
             }
             let _since = since.get_or_insert(record.clock);
             through = record.noted.version();
-            Stretch::take_in(&mut stretches, length, (lsn, &record, bytes.len()));
+            let taken = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+            Stretch::take_in(&mut stretches, length, (lsn, &record, taken));
             Ok::<_, DecodeError>(())
         })?;
         let mut feed = Self {
@@ -121,6 +129,7 @@ impl Feed {
             through,
             stretches,
             length,
+            waiting: Waiting::default(),
         };
         if since.is_none() || through < version {
             feed.begin(version, from)?;
@@ -166,9 +175,10 @@ impl Feed {
     ///
     /// # Errors
     ///
-    /// When the system has no more files to give.
-    pub fn flusher(&self) -> io::Result<Flusher> {
-        self.files.flusher()
+    /// When it cannot be written, or the system has no more files to give.
+    pub fn flusher(&mut self) -> Result<Flusher, Error> {
+        self.write_waiting()?;
+        Ok(self.files.flusher()?)
     }
 
     /// Puts all of it on the disk, and that it knows what each version up to
@@ -183,6 +193,7 @@ impl Feed {
             let noted = Noted::Through(version);
             self.write(&Record { clock, noted })?;
         }
+        self.write_waiting()?;
         Ok(self.files.sync()?)
     }
 
@@ -191,20 +202,26 @@ impl Feed {
     ///
     /// # Errors
     ///
-    /// When some of it was forgotten, or was never noted.
-    pub fn look(&self, after: Deadline, until: Deadline) -> Result<Look, Forgotten> {
+    /// When it cannot be written. [`Forgotten`] is told when some of it was, or
+    /// was never noted.
+    pub fn look(
+        &mut self,
+        after: Deadline,
+        until: Deadline,
+    ) -> Result<Result<Look, Forgotten>, Error> {
         if after < self.since {
-            return Err(Forgotten(self.since));
+            return Ok(Err(Forgotten(self.since)));
         }
+        self.write_waiting()?;
         // The last of those that began by then may have gone on past it.
         let later = self.stretches.partition_point(|of| of.clock <= after);
         let stretches = self.stretches.get(later.saturating_sub(1)..);
-        Ok(Look {
+        Ok(Ok(Look {
             files: self.files.view(),
             stretches: stretches.unwrap_or_default().to_vec(),
             after,
             until,
-        })
+        }))
     }
 
     /// Forgets what committed before `before`, and the oldest of what is more
@@ -238,11 +255,22 @@ impl Feed {
     }
 
     fn write(&mut self, record: &Record) -> Result<(), Error> {
-        let place = self.files.next_lsn();
-        let bytes = record.encode()?;
-        let taken = (place, record, bytes.len());
-        Stretch::take_in(&mut self.stretches, self.length, taken);
-        let _written = self.files.write_batch([bytes])?;
+        let next = self.files.next_lsn().get();
+        let place = Lsn::new(next.saturating_add(self.waiting.count()));
+        let length = self.waiting.push(record)?;
+        Stretch::take_in(&mut self.stretches, self.length, (place, record, length));
+        if self.waiting.size() < self.length.min(TOGETHER) {
+            return Ok(());
+        }
+        self.write_waiting()
+    }
+
+    /// Writes what waits.
+    fn write_waiting(&mut self) -> Result<(), Error> {
+        if self.files.write_batch(self.waiting.iter())?.is_none() {
+            return Ok(());
+        }
+        self.waiting.clear();
         if self.files.tidiness() == Tidy::Untidy {
             let _left = self.files.tidy()?;
         }
@@ -279,7 +307,7 @@ struct Stretch {
 impl Stretch {
     /// Adds `record`, the newest, at `start` and of `length` bytes, to the last
     /// of `all`, unless that has `most` bytes.
-    fn take_in(all: &mut Vec<Self>, most: u64, (start, record, length): (Lsn, &Record, usize)) {
+    fn take_in(all: &mut Vec<Self>, most: u64, (start, record, length): (Lsn, &Record, u64)) {
         let last = all.pop_if(|last| last.size < most);
         let mut last = last.unwrap_or(Self {
             start,
@@ -287,7 +315,6 @@ impl Stretch {
             earliest: None,
             size: 0,
         });
-        let length = u64::try_from(length).unwrap_or(u64::MAX);
         last.size = last.size.saturating_add(length);
         last.earliest = [last.earliest, record.lateness()]
             .into_iter()
@@ -417,8 +444,8 @@ impl Record {
         Some(entry.moment).filter(|moment| *moment < self.clock)
     }
 
-    fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = self.clock.nanos().to_le_bytes().to_vec();
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.extend_from_slice(&self.clock.nanos().to_le_bytes());
         let mut plain = |tag: u8, version: &Version| {
             out.push(tag);
             out.extend_from_slice(&version.get().to_le_bytes());
@@ -428,10 +455,10 @@ impl Record {
             Noted::Through(version) => plain(THROUGH, version),
             Noted::Changed(entry) => {
                 out.push(CHANGED);
-                entry.encode(&mut out)?;
+                entry.encode(out)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {

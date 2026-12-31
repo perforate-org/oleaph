@@ -661,7 +661,8 @@ impl ShardMachine {
     /// Has the disk take most of what the versions changed, while the replica
     /// goes on applying.
     fn flush_changes(&self) -> io::Result<()> {
-        let flusher = self.0.read().recorder.lock().flusher()?;
+        let flusher = self.0.read().recorder.lock().flusher();
+        let flusher = flusher.map_err(|error| Error::from(error).into_io())?;
         flusher.map_or(Ok(()), Flusher::flush)
     }
 
