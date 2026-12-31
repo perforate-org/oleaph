@@ -31,6 +31,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
+use oleaph_changes::{Change, Verdict};
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::{Cohort, Share};
 use oleaph_consensus::NodeId;
@@ -41,6 +42,7 @@ use oleaph_storage::{
 };
 
 use super::super::super::Disallowed;
+use super::Step;
 use crate::committee::{Committee, Domain};
 use crate::wire::{put_count, put_node, read_count, read_node};
 
@@ -154,6 +156,15 @@ impl Said {
         Self::is_enough(committee, self.failing.union(&self.stopped))
     }
 
+    /// Why it is to be stopped, as most of those say who have it stopped.
+    fn why_it_stops(&self) -> Verdict {
+        if self.failing.len() >= self.stopped.len() {
+            Verdict::Failing
+        } else {
+            Verdict::Elsewhere
+        }
+    }
+
     /// Whether the version may go on from the step that it is at.
     fn goes_on(&self, committee: &Committee) -> bool {
         Self::is_enough(committee, &self.onward)
@@ -246,19 +257,41 @@ impl Outlook {
 /// What a shard does with an app for what its members said of a version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Deed {
-    /// The app has these versions from then on.
-    Has(Editions),
+    /// The app has these versions from then on, by the step if one was taken.
+    Has(Editions, Option<Box<(Step, Verdict)>>),
     /// The app writes its data in the newest format that its version of this
     /// digest knows.
     Writes(Digest),
 }
 
-impl Deed {
-    /// The install that does it to `app`.
-    fn of(self, app: AppName) -> Install {
-        match self {
-            Self::Has(editions) => has(app, editions),
-            Self::Writes(with) => Install::Format { app, with },
+/// What a shard does with a version on its way for what its members said of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Act {
+    app: AppName,
+    deed: Deed,
+}
+
+impl Act {
+    /// The app.
+    pub(crate) const fn app(&self) -> &AppName {
+        &self.app
+    }
+
+    /// The step that a version of the app takes, and what the members found, if
+    /// it takes one.
+    pub(crate) fn step(&self) -> Option<(Step, Verdict)> {
+        match &self.deed {
+            Deed::Has(_, step) => step.as_deref().cloned(),
+            Deed::Writes(_) => None,
+        }
+    }
+
+    /// The install that does it.
+    pub(crate) fn into_install(self) -> Install {
+        let Self { app, deed } = self;
+        match deed {
+            Deed::Has(editions, _) => has(app, editions),
+            Deed::Writes(with) => Install::Format { app, with },
         }
     }
 }
@@ -282,7 +315,7 @@ impl Tracked {
     }
 
     /// Takes the step after `nth` at `now`: the versions of the app, which
-    /// were `editions`, from then on.
+    /// were `editions`, from then on, and the step.
     ///
     /// # Errors
     ///
@@ -292,7 +325,7 @@ impl Tracked {
         mut editions: Editions,
         nth: u8,
         now: Deadline,
-    ) -> Result<Editions, Disallowed> {
+    ) -> Result<(Editions, Step), Disallowed> {
         let next = self.rollout.go_on(nth, now);
         let next = next.map_err(|_stale| overtaken())?;
         // What they found of a step says nothing of the next. That it fails is
@@ -306,24 +339,22 @@ impl Tracked {
             }
         };
         let _wider = editions.widen(share);
-        Ok(editions)
+        Ok((editions, (Change::Shared(share), self.rollout.version())))
     }
 
-    /// Stops it: the versions of the app, which were `editions`, from then on.
-    /// One that everybody has makes room for the version that it set out from,
+    /// Stops it: the versions of the app, which were `editions`, from then on,
+    /// and that some or all got it, if they did. One that everybody has makes room for the version that it set out from,
     /// unless another was chosen since.
-    fn stop(&mut self, mut editions: Editions) -> Editions {
+    fn stop(&mut self, mut editions: Editions) -> (Editions, Option<Step>) {
         self.said = Said::default();
-        match self.rollout.stop() {
-            Phase::Underway(_) => {
-                let _stopped = editions.stop();
-            }
-            Phase::Through if editions.live() == self.rollout.version() => {
-                let _back = editions.switch(self.rollout.base());
-            }
-            Phase::Through | Phase::Stopped => {}
-        }
-        editions
+        let version = self.rollout.version();
+        let is_stopped = match self.rollout.stop() {
+            Phase::Underway(_) => editions.stop(),
+            Phase::Through if editions.live() == version => editions.switch(self.rollout.base()),
+            Phase::Through | Phase::Stopped => false,
+        };
+        let step = is_stopped.then_some((Change::Stopped, version));
+        (editions, step)
     }
 
     /// Whether a shard that gives everybody the version `live` may give them
@@ -348,7 +379,9 @@ impl Tracked {
             return None;
         }
         if self.said.stops(committee) {
-            return Some(Deed::Has(self.stop(editions.clone())));
+            let why = self.said.why_it_stops();
+            let (stopped, step) = self.stop(editions.clone());
+            return Some(Deed::Has(stopped, step.map(|step| Box::new((step, why)))));
         }
         let Phase::Underway(underway) = self.rollout.phase() else {
             self.outlook = Outlook::Settled;
@@ -358,7 +391,8 @@ impl Tracked {
             return (editions.live() == version).then_some(Deed::Writes(version));
         };
         let nth = underway.nth();
-        self.go_on(editions.clone(), nth, now).ok().map(Deed::Has)
+        let (wider, step) = self.go_on(editions.clone(), nth, now).ok()?;
+        Some(Deed::Has(wider, Some(Box::new((step, Verdict::Onward)))))
     }
 
     /// From when on the ledger has something to do with it, by what the
@@ -469,8 +503,9 @@ impl Rollouts {
     }
 
     /// What the shard applies for `steer`, which a controller says at `now` of
-    /// `app` on `kv`: an install of the versions it has from then on. One that
-    /// changes none of them comes to the versions it has.
+    /// `app` on `kv`: an install of the versions it has from then on, and the
+    /// steps that versions of it take. One that changes none of them comes to the
+    /// versions it has.
     ///
     /// # Errors
     ///
@@ -480,11 +515,11 @@ impl Rollouts {
         kv: &FieldedState,
         (app, steer): (AppName, Steer),
         now: Deadline,
-    ) -> Result<Install, Disallowed> {
+    ) -> Result<(Install, Vec<Step>), Disallowed> {
         let mut editions = editions(kv, &app)
             .cloned()
             .ok_or_else(|| Disallowed::new(format_args!("no app {app} is installed")))?;
-        let editions = match steer {
+        let (editions, steps) = match steer {
             Steer::Begin {
                 turn,
                 digest,
@@ -499,27 +534,33 @@ impl Rollouts {
                 if !editions.roles().any(|(_, kept)| kept == digest) {
                     return Err(Disallowed::new("the app keeps no such version"));
                 }
-                self.sets_out_from(kv, (&app, base), &mut editions)?;
+                let back = self.sets_out_from(kv, (&app, base), &mut editions)?;
                 let underway =
                     Underway::new(plan, now).ok_or_else(|| Disallowed::new("a plan has steps"))?;
-                let cohort = Cohort::new(turn, underway.step().share());
+                let share = underway.step().share();
+                let cohort = Cohort::new(turn, share);
                 kv.fits_beside(&app, digest).map_err(ill_fitting)?;
                 if !editions.begin(Candidate::new(digest, cohort)) {
                     return Err(Disallowed::new("everybody has that version already"));
                 }
                 let rollout = Rollout::new(turn, (digest, base), underway);
                 let _last = self.0.insert(app.clone(), Tracked::new(rollout));
-                editions
+                let begun = (Change::Shared(share), digest);
+                (editions, back.into_iter().chain([begun]).collect())
             }
-            Steer::Next { turn, nth } => self.at(&app, turn)?.go_on(editions, nth, now)?,
-            Steer::Hold(turn) => self.pace(&app, turn, Pace::Held).map(|()| editions)?,
-            Steer::Resume(turn) => self.pace(&app, turn, Pace::Going).map(|()| editions)?,
+            Steer::Next { turn, nth } => {
+                let (editions, step) = self.at(&app, turn)?.go_on(editions, nth, now)?;
+                (editions, vec![step])
+            }
+            Steer::Hold(turn) => (editions, self.pace(&app, turn, Pace::Held)?),
+            Steer::Resume(turn) => (editions, self.pace(&app, turn, Pace::Going)?),
             Steer::Stop(turn) => {
                 let tracked = self.at(&app, turn)?;
                 if !matches!(tracked.rollout.phase(), Phase::Underway(_)) {
                     return Err(overtaken());
                 }
-                tracked.stop(editions)
+                let (editions, step) = tracked.stop(editions);
+                (editions, step.into_iter().collect())
             }
             other => {
                 return Err(Disallowed::new(format_args!(
@@ -527,12 +568,13 @@ impl Rollouts {
                 )));
             }
         };
-        Ok(has(app, editions))
+        Ok((has(app, editions), steps))
     }
 
     /// Has everybody get the version `base` of `app` on `kv`, whose versions were
     /// `editions`, for the next one to set out from: this shard went on with the
-    /// one before, and the others did not, or the other way round.
+    /// one before, and the others did not, or the other way round. Tells that it
+    /// switched to `base`, if everybody had another.
     ///
     /// # Errors
     ///
@@ -543,10 +585,10 @@ impl Rollouts {
         kv: &FieldedState,
         (app, base): (&AppName, Digest),
         editions: &mut Editions,
-    ) -> Result<(), Disallowed> {
+    ) -> Result<Option<Step>, Disallowed> {
         let live = editions.live();
         if live == base {
-            return Ok(());
+            return Ok(None);
         }
         let last = self.0.get(app).filter(|last| last.turns_to(live, base));
         if last.is_none() {
@@ -558,7 +600,7 @@ impl Rollouts {
         }
         kv.fits_beside(app, base).map_err(Disallowed::new)?;
         if editions.switch(base) {
-            Ok(())
+            Ok(Some((Change::Switched, base)))
         } else {
             Err(Disallowed::new("the app keeps no such version"))
         }
@@ -572,10 +614,21 @@ impl Rollouts {
             .ok_or_else(overtaken)
     }
 
-    /// Has the one of `app` go on by itself, or not.
-    fn pace(&mut self, app: &AppName, turn: u64, pace: Pace) -> Result<(), Disallowed> {
-        let paced = self.at(app, turn)?.rollout.pace(pace);
-        paced.map_err(|_stale| overtaken())
+    /// Has the one of `app` go on by itself, or not: the step, unless it did
+    /// already.
+    fn pace(&mut self, app: &AppName, turn: u64, pace: Pace) -> Result<Vec<Step>, Disallowed> {
+        let rollout = &mut self.at(app, turn)?.rollout;
+        let before = match rollout.phase() {
+            Phase::Underway(underway) => underway.pace(),
+            Phase::Through | Phase::Stopped => return Err(overtaken()),
+        };
+        rollout.pace(pace).map_err(|_stale| overtaken())?;
+        let change = match pace {
+            Pace::Held => Change::Held,
+            Pace::Going => Change::Resumed,
+        };
+        let step = (before != pace).then(|| (change, rollout.version()));
+        Ok(step.into_iter().collect())
     }
 
     /// Counts `report`, a [`Report`] as it encodes, which `member` signed.
@@ -596,10 +649,11 @@ impl Rollouts {
         kv: &FieldedState,
         committee: &Committee,
         now: Deadline,
-    ) -> Vec<Install> {
+    ) -> Vec<Act> {
         let acted = self.0.iter_mut().filter_map(|(app, tracked)| {
             let deed = tracked.act(editions(kv, app)?, committee, now)?;
-            Some(deed.of(app.clone()))
+            let app = app.clone();
+            Some(Act { app, deed })
         });
         acted.collect()
     }

@@ -16,14 +16,15 @@ pub use self::housing::Housing;
 use self::label::{NAMING, key_of, keys, label, labels};
 use self::layers::Layers;
 pub use self::layers::{Shelf, Shelved, Shelving};
-pub use self::mending::Mend;
+pub use self::mending::{Mend, Mending};
 pub use self::range::FieldedRange;
+use self::stock::digests;
 pub use self::stock::{StateLeaves, Stock};
 use self::tallies::{Crowded, Cutting, Tallies, Tally};
 use super::paged::read;
 use super::sweeping::sweep_in_batches;
 use super::{
-    Areas, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
+    Areas, DueKey, History, Keeping, Keys, Lanes, Medium, Memory, PagedError, Sure as _, Swept,
     areas_of_all, first_holding_of_all, holding_of_all, nth_holding_of_all, reaching_from,
 };
 use crate::command::txn::is_ordered;
@@ -115,7 +116,7 @@ impl Kept {
     /// What each lane goes by of it, parted before each of `cuts`.
     fn part(&mut self, cuts: &[Vec<u8>]) -> Vec<Self> {
         let lanes = self.layers.part(cuts);
-        let each = self.tallies.part(lanes.len());
+        let each = self.tallies.part(cuts);
         lanes
             .into_iter()
             .zip(each)
@@ -183,28 +184,10 @@ impl Fielded {
         self
     }
 
-    /// Makes its keys what `parts` say, no version newer than `newest`, and
-    /// gives those that changed or went.
-    ///
-    /// # Errors
-    ///
-    /// When a content does not decode, and then nothing changed, or a key
-    /// cannot be read.
-    pub fn mend(&mut self, parts: &[Mend], newest: Version) -> Result<Vec<Vec<u8>>, PagedError> {
-        let changes = mending::changes(parts, newest, |start, end| {
-            let held = self.range(start, end, Depth::whole(newest));
-            held.map(|record| Ok(record?.0.into_owned())).collect()
-        })?;
-        let mut keys = Vec::with_capacity(changes.len());
-        for (key, versions) in changes {
-            if versions.is_some() {
-                self.set(&key, newest, versions)?;
-            } else {
-                let _gone = self.sweep_key(&key, newest, |_| true, |_, _| (Swept::Gone, ()))?;
-            }
-            keys.push(key);
-        }
-        Ok(keys)
+    /// As [`Gathers::gathering`], of about `most` bytes.
+    fn gathering_of(&self, most: u64) -> Option<Gathering> {
+        let kept = self.kept.as_ref().filter(|kept| kept.dir == Dir::Own)?;
+        Gathering::most(&kept.fields, &self.changed.0, most)
     }
 
     /// The fields: what the keys held but for those that changed since.
@@ -219,6 +202,16 @@ impl Fielded {
         self.kept.as_ref().filter(|kept| !kept.fields.is_empty())
     }
 
+    /// What a tree over the keys goes by to
+    /// [name](oleaph_field::replant) the files `gathered`, which are
+    /// installed: the fields there are now, and the keys that changed since
+    /// they were gathered. `None` when there are none.
+    #[must_use]
+    pub fn since(&self, gathered: &Gathered) -> Option<(&Fields, Vec<Written>)> {
+        let written = self.written(gathered.merged().bounds());
+        Some((self.fields()?, written))
+    }
+
     /// The keys within `within`, bounds of labels, that changed since they
     /// were gathered, by their labels: what [`oleaph_field::tend`] takes.
     #[must_use]
@@ -228,6 +221,27 @@ impl Fielded {
         written
             .map(|(key, versions)| (label(key), digest(&versions.into())))
             .collect()
+    }
+
+    /// The labels from `first` to `last` of the keys, in order, each with the
+    /// digest that the tree has for its leaf.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn digests(&self, first: &[u8], last: &[u8]) -> Result<Vec<(Vec<u8>, Digest)>, PagedError> {
+        let held = self.fields().map(|fields| digests(fields, first, last));
+        let mut held = held.transpose()?.unwrap_or_default();
+        // No label is between one and that with a 0 after it.
+        let end = [last, &[0]].concat();
+        let within = Bounds::new(first.to_vec(), Some(end));
+        for (label, digest) in self.written(&within) {
+            let _older = match digest {
+                Some(digest) => held.insert(label, digest),
+                None => held.remove(&label),
+            };
+        }
+        Ok(held.into_iter().collect())
     }
 
     /// The keys that `shelf` names in the directory `dir`, no version newer
@@ -296,6 +310,16 @@ impl Fielded {
         };
         let within = (Bound::Included(start.as_slice()), Bound::Excluded(at));
         self.cut(&Cutting::Key(at), within)
+    }
+
+    /// Moves its keys into lanes as [`Lanes::part`] does, each to change most
+    /// of its keys: where one starts, a stretch is read.
+    fn part_apart(&mut self, cuts: &[Vec<u8>]) -> Result<Vec<Self>, PagedError> {
+        if let Some(kept) = &mut self.kept {
+            kept.tallies.apart();
+        }
+        cuts.iter().try_for_each(|cut| self.part_at(cut))?;
+        Ok(self.part(cuts))
     }
 
     /// Cuts the stretch of the keys from `start` to `end` where `cutting` says.
@@ -410,8 +434,7 @@ impl Gathers for Fielded {
     }
 
     fn gathering(&self) -> Option<Gathering> {
-        let kept = self.kept.as_ref().filter(|kept| kept.dir == Dir::Own)?;
-        Gathering::most(&kept.fields, &self.changed.0, kept.taking)
+        self.gathering_of(self.kept.as_ref()?.taking)
     }
 
     fn install(&mut self, gathered: &Gathered) -> Result<(), PagedError> {
@@ -650,6 +673,23 @@ impl Medium for Fielded {
         sweep_in_batches(self, newest, &mut sweep, |fielded, key, versions| {
             fielded.set(key, newest, versions)
         })
+    }
+
+    /// The fields list theirs, and what changed since is in memory. None
+    /// without fields: a sweep of keys in memory changes them where they lie.
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, PagedError> {
+        let Some(kept) = self.gathered() else {
+            return Ok(None);
+        };
+        let held = kept.fields.dated()?;
+        let held = held
+            .iter()
+            .filter_map(|(label, at)| Some((key_of(label)?.to_vec(), Version::new(*at))));
+        let changed = &self.changed.0;
+        let changed = changed.walk(Order::Ascending, Bound::Unbounded, Bound::Unbounded);
+        let changed =
+            changed.filter_map(|(key, versions)| Some((key.to_vec(), versions.whole().due()?)));
+        Ok(Some(held.chain(changed).collect()))
     }
 
     fn sweep_key<R>(

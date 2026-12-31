@@ -18,17 +18,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::NodeId;
-use oleaph_crypto::merkle::Twig;
 
-use self::catchup::Catchup;
+use self::catchup::{Catchup, Spare};
 use super::Message;
 use crate::checkpoint::{ChunkHash, Height, Manifest, Milestone, Succession};
 use crate::committee::Vouchers;
 use crate::dag::{Certificate, Weight};
-use crate::replica::{Haul, Outline, Summary};
+use crate::replica::{Haul, Outline, Owns, Spool, Summary};
 use crate::view::Epoch;
 
 mod catchup;
@@ -181,9 +181,28 @@ pub(in crate::dag) struct Transfer {
     /// The state it takes from the others, with the committee that
     /// named it.
     taking: Option<Catchup<Named>>,
+    /// Where what it takes waits until all of it is there: in memory if
+    /// nowhere else.
+    dir: Option<PathBuf>,
 }
 
 impl Transfer {
+    /// One that has the states it takes wait in the directory `dir`.
+    pub(in crate::dag) fn new(dir: PathBuf) -> Self {
+        Self {
+            dir: Some(dir),
+            ..Self::default()
+        }
+    }
+
+    /// The same, as it was before it heard anything.
+    pub(in crate::dag) fn afresh(&mut self) -> Self {
+        Self {
+            dir: self.dir.take(),
+            ..Self::default()
+        }
+    }
+
     /// Notes what the ledger the member applied at `height` says of
     /// the shard.
     pub(in crate::dag) fn applied(&mut self, height: Height, outline: Outline) {
@@ -228,14 +247,14 @@ impl Transfer {
         &mut self,
         next: Namer,
         succession: &Succession,
-        own: Height,
+        (own, own_keys): (Height, &impl Owns),
     ) -> Vec<(NodeId, Message)> {
         if succession.state().height() <= self.reaches(own) {
             return Vec::new();
         }
         let shown = Message::Succeeded(Box::new(succession.clone()));
         self.begin(Named { by: next, shown }, succession.state());
-        self.asks()
+        self.asks(own_keys)
     }
 
     /// How far the state it takes brings a member whose ledger is at `own`.
@@ -246,23 +265,33 @@ impl Transfer {
     /// Takes `state` from now on, which `named` names, and no other.
     fn begin(&mut self, named: Named, state: Milestone) {
         let spare = self.taking.take().map(Catchup::into_spare);
-        self.taking = Some(Catchup::new(named, state, spare.unwrap_or_default()));
+        let spare = spare.unwrap_or_else(|| {
+            let spool = self.dir.clone().map(Spool::new);
+            Spare::new(spool.unwrap_or_default())
+        });
+        self.taking = Some(Catchup::new(named, state, spare));
     }
 
     /// Starts taking the state `stated` says the shard kept last, if
     /// it is the word of the committee of `vouchers`, the state is
     /// after the height the member applied, `own`, and after the one it
-    /// takes already. Says whether it did.
+    /// takes already, which it goes on with as long as that comes. Says
+    /// whether it did.
     fn shown(&mut self, namers: &[Namer], stated: &Stated, own: Height) -> bool {
-        let taken = self.reaches(own);
+        let passed = self.taking.as_ref().map_or(own, Catchup::passes);
+        let after = own.max(passed);
         let words = namers.iter().map(|namer| (namer, &namer.vouchers));
         let mut kept =
-            words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, taken)?)));
+            words.filter_map(|(namer, vouchers)| Some((namer, stated.kept(vouchers, after)?)));
         let Some((by, state)) = kept.next() else {
             return false;
         };
         let shown = Message::State(Box::new(stated.clone()));
         let by = by.clone();
+        let taking = self.taking.as_mut();
+        if taking.is_some_and(|taking| taking.outlasts(state.height())) {
+            return false;
+        }
         self.begin(Named { by, shown }, state);
         true
     }
@@ -270,11 +299,6 @@ impl Transfer {
     /// The height of the state it takes.
     fn taking(&self) -> Option<Height> {
         self.taking.as_ref().map(Catchup::height)
-    }
-
-    /// Stops taking a state: the member's own blocks brought it as far.
-    fn stop(&mut self) {
-        self.taking = None;
     }
 
     /// Forgets what it asked for of the state it takes, so that it asks
@@ -286,14 +310,15 @@ impl Transfer {
     }
 
     /// What to ask the others of the committee that named the state it
-    /// takes for next, each in turn.
-    fn asks(&mut self) -> Vec<(NodeId, Message)> {
+    /// takes for next, each in turn: its own keys its ledger has, as
+    /// `own_keys` says.
+    fn asks(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
         let Some(taking) = self.taking.as_mut() else {
             return Vec::new();
         };
         let height = taking.height();
         let others = taking.certificate().by.others.clone();
-        let asks = taking.asks(&others).into_iter();
+        let asks = taking.asks(&others, own_keys).into_iter();
         asks.map(|(other, part)| (other, Message::Part(height, part)))
             .collect()
     }
@@ -338,10 +363,7 @@ impl Transfer {
         &mut self,
         heard: Message,
         (own, namers): (Height, &[Namer]),
-        (held, own_keys): (
-            impl Fn(&ChunkHash) -> Option<Vec<u8>>,
-            impl Fn(&Twig) -> bool,
-        ),
+        (held, own_keys): (impl Fn(&ChunkHash) -> Option<Vec<u8>>, &impl Owns),
     ) -> Vec<(NodeId, Message)> {
         match heard {
             Message::State(stated) => {
@@ -351,14 +373,9 @@ impl Transfer {
             }
             Message::Manifest(height, manifest) => self.manifest(height, manifest, held),
             Message::Chunk(height, index, bytes) => self.chunk(height, index, bytes),
-            Message::Twigs(height, way, twigs) => {
+            Message::Portions(height, way, portions) => {
                 if let Some(taking) = self.taking.as_mut() {
-                    let _named = taking.twigs((height, way), twigs, own_keys);
-                }
-            }
-            Message::Leaves(height, way, leaves) => {
-                if let Some(taking) = self.taking.as_mut() {
-                    let _named = taking.leaves((height, way), leaves);
+                    let _named = taking.portions((height, way), portions, own_keys);
                 }
             }
             Message::Blocks(_)
@@ -379,24 +396,28 @@ impl Transfer {
             | Message::Succeeded(_)
             | Message::Awaits => {}
         }
-        self.asks()
+        self.asks(own_keys)
+    }
+
+    /// Notes that the member's own blocks brought its ledger to `own`: it
+    /// takes no state that is no further.
+    pub(in crate::dag) fn reached(&mut self, own: Height) {
+        if self.taking().is_some_and(|taking| taking <= own) {
+            self.taking = None;
+        }
     }
 
     /// What to ask for again of the state it takes, a beat after it
-    /// asked: nothing once the member's own blocks brought its ledger,
-    /// at `own`, as far as that state.
-    pub(in crate::dag) fn beat(&mut self, own: Height) -> Vec<(NodeId, Message)> {
-        if self.taking().is_some_and(|taking| taking <= own) {
-            self.stop();
-        }
+    /// asked: its ledger has the keys that `own_keys` says.
+    pub(in crate::dag) fn beat(&mut self, own_keys: &impl Owns) -> Vec<(NodeId, Message)> {
         self.again();
-        self.asks()
+        self.asks(own_keys)
     }
 
     /// The state it took, once it has every part. The keys it was to take
     /// from its own ledger that ledger still holds, as `own_keys` says, or
     /// it lacks them.
-    pub(in crate::dag) fn taken(&mut self, own_keys: impl Fn(&Twig) -> bool) -> Option<Taken> {
+    pub(in crate::dag) fn taken(&mut self, own_keys: &impl Owns) -> Option<Taken> {
         let taking = self.taking.take()?;
         let state = taking.state();
         match taking.finish(own_keys) {
@@ -418,7 +439,7 @@ mod tests {
 
     use oleaph_consensus::NodeId;
 
-    use super::catchup::Spare;
+    use super::Spare;
     use super::{Catchup, Named, Namer, SAID, Transfer};
     use crate::checkpoint::{ChunkHash, Height, Interval, Manifest, Milestone};
     use crate::dag::{Applied, Certificate, Message, Stated};
@@ -448,6 +469,16 @@ mod tests {
     /// check it can tell.
     fn word(applied: Applied) -> Certificate {
         Certificate::of(applied, &[])
+    }
+
+    #[test]
+    fn one_that_hears_afresh_has_states_wait_where_they_did() {
+        let mut transfer = Transfer::new("waiting".into());
+        let (applied, outline) = said(1).remove(0);
+        transfer.applied(applied.height(), outline);
+        let again = transfer.afresh();
+        assert_eq!(again.dir.as_deref(), Some("waiting".as_ref()));
+        assert!(again.said.is_empty(), "nothing yet");
     }
 
     #[test]
@@ -505,7 +536,7 @@ mod tests {
     fn it_asks_for_no_chunk_its_own_states_hold() {
         let chunks: Vec<Vec<u8>> = (0_u8..5).map(|chunk| vec![chunk; 100]).collect();
         let keys = Twig::root(&[]).unwrap();
-        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice), keys);
+        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice), Vec::new(), keys);
         let height = Height::new(9);
         let state = Milestone::new(height, manifest.root());
         let others = [NodeId::new(2)];
@@ -515,7 +546,7 @@ mod tests {
                 others: others.to_vec(),
             };
             let shown = Message::Awaits;
-            let taking = Some(Catchup::new(Named { by, shown }, state, Spare::new()));
+            let taking = Some(Catchup::new(Named { by, shown }, state, Spare::default()));
             let mut transfer = Transfer {
                 taking,
                 ..Transfer::default()
@@ -525,8 +556,8 @@ mod tests {
                 let held = held.iter().find(|bytes| ChunkHash::of(bytes) == *hash);
                 held.cloned()
             };
-            let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, |_: &Twig| false));
-            (asks.len(), transfer.taken(|_| false).is_some())
+            let asks = transfer.hear(heard, (Height::ZERO, &[]), (chunk, &|_: &Twig| false));
+            (asks.len(), transfer.taken(&|_: &Twig| false).is_some())
         };
         assert_eq!(take(&[]), (5, false), "it asks for each");
         assert_eq!(take(&chunks[1..]), (1, false), "for the one it lacks");

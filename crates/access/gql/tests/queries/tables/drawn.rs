@@ -327,3 +327,24 @@ fn a_graph_that_gives_too_few_numbers_is_found_out() {
     let lost = matches!(error, Some(Failed::Broken(Broken::Lost)));
     assert!(lost, "{error:?}");
 }
+
+#[test]
+fn a_row_that_is_there_is_given_what_the_new_one_would_have_drawn() {
+    let mut asked = people();
+    asked.does(
+        "CREATE TABLE t (id SERIAL, key UUID DEFAULT gen_random_uuid(), a INTEGER PRIMARY KEY)",
+    );
+    asked.changes("INSERT INTO t (id, a) VALUES (41, 1), (42, 2)");
+    let met = "INSERT INTO t (a) VALUES (1), (2), (3) ON CONFLICT (a) \
+               DO UPDATE SET id = excluded.id, key = excluded.key RETURNING a, id";
+    let met = listed(&asked.returned(met));
+    assert_eq!(met, ["1 | 1", "2 | 2", "3 | 3"]);
+    let keys = "SELECT count(DISTINCT key), count(key) FROM t";
+    asked.agrees(&[(keys, "3 | 3")]);
+    // Those that may not be given are the sequence's all the same.
+    asked.does("CREATE TABLE u (id INTEGER GENERATED ALWAYS AS IDENTITY, a INTEGER UNIQUE)");
+    asked.changes("INSERT INTO u (a) VALUES (1)");
+    let filtered = "INSERT INTO u (a) VALUES (1), (2) ON CONFLICT (a) \
+                    DO UPDATE SET a = 9 WHERE excluded.id = u.id RETURNING a, id";
+    assert_eq!(listed(&asked.returned(filtered)), ["9 | 1", "2 | 2"]);
+}

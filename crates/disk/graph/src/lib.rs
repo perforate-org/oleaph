@@ -79,7 +79,7 @@ pub use read::{Common, GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]
-pub use roots::{Listed, Paged, Renewal, Roots, Unpaged, Unrenewed};
+pub use roots::{Listed, Paged, Prints, Renewal, Roots, Unpaged, Unrenewed, patch, patched};
 pub use value::{
     AnyProperty, AtEdge, Bounds, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue,
     UnderProperty, Unkept, ValueType,

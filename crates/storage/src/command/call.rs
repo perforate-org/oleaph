@@ -22,9 +22,10 @@ use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_cohort::Person;
 use oleaph_data::Format;
 use oleaph_logs::{RequestId, Trigger};
+use oleaph_turns::{Sender, Whose};
 
 use super::body::{Access, Digest, Release};
-use super::install::{Config, DaemonName, Edition, Editions, Shown};
+use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::caller::Caller;
 use super::outcall::cause::{Cause, Once};
 use super::outcall::connection::tells;
@@ -96,6 +97,9 @@ struct Beyond {
     /// the word of the node that made the call of it. Shared, as copies of
     /// a call are many and the keys and signatures in it are long.
     proof: Option<Arc<SignedRequest>>,
+    /// Where it comes from. It is no part of what the call does, and not
+    /// written with it.
+    from: Option<Sender>,
 }
 
 /// Whether `key` starts with one of `prefixes`.
@@ -382,6 +386,32 @@ impl Call {
             self.trim();
         }
         self
+    }
+
+    /// The call of an app, asked for from `from`, if that is known: a node
+    /// that has much to do has those who ask take turns by it. It is not
+    /// written with the call. A call by digest is as it was.
+    #[must_use]
+    pub fn sent_from(mut self, from: Option<Sender>) -> Self {
+        if matches!(self.target, Target::App(_)) {
+            self.beyond.get_or_insert_default().from = from;
+            self.trim();
+        }
+        self
+    }
+
+    /// Where it was asked for from, if that is known.
+    #[must_use]
+    pub fn sender(&self) -> Option<Sender> {
+        self.beyond.as_ref().and_then(|beyond| beyond.from)
+    }
+
+    /// Whose it is, in `space`, which is a number that tells spaces apart:
+    /// its app's, or that of all calls by digest there.
+    #[must_use]
+    pub fn whose(&self, space: u32) -> Whose {
+        let app = self.app_name().map(AppName::as_str);
+        Whose::of((space, self.place(), app)).from(self.sender())
     }
 
     /// The number of the request it is made for, if it has one: the
@@ -940,6 +970,29 @@ impl Call {
         (trigger, String::from_utf8_lossy(name).into_owned())
     }
 
+    /// When whoever makes the call may ask again for what it asks of the app,
+    /// where that is one of its `pauses` at `now`. What the app does by itself
+    /// is not paused, nor what other apps ask of it: the shards make such
+    /// calls, of what somebody asked before.
+    ///
+    /// A procedure is asked for by its name, as over HTTP: with `GET` where it
+    /// may not write, or else with `POST`.
+    #[must_use]
+    pub fn paused(&self, pauses: &Pauses, now: Deadline) -> Option<Deadline> {
+        if self.is_by_shard() || self.duty().is_some() {
+            return None;
+        }
+        if let Some(incoming) = self.incoming() {
+            return pauses.until((incoming.method().as_str(), incoming.target()), now);
+        }
+        let method = match self.access {
+            Access::Read => Method::Get,
+            Access::Write => Method::Post,
+        };
+        let name = String::from_utf8_lossy(self.procedure_name()?);
+        pauses.until((method.as_str(), &name), now)
+    }
+
     /// What the call and the moment `now` that it runs at draw: whoever runs
     /// it again draws the same.
     ///
@@ -1066,6 +1119,7 @@ impl Call {
                 request: read_request(reader)?,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
+                from: None,
             };
             (beyond != Beyond::default()).then(|| Box::new(beyond))
         } else {

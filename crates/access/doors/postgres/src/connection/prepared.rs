@@ -4,17 +4,19 @@ use std::collections::BTreeMap;
 use std::iter;
 use std::sync::Arc;
 
+use leaph_gql::type_check::Type;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
 use oleaph_client::Shards;
-use oleaph_gql::{Asks, Parsed, Shape, Unfit};
-use oleaph_query::{Queries, Text, Transaction, Unanswered, Value};
+use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, labels};
+use oleaph_query::{Path, Queries, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
+use oleaph_system::Labelled;
 
 use super::copying::Copying;
 use super::explain::{self, Explaining};
 use crate::frame::{Format, Formats};
-use crate::kind::{Kind, precision};
+use crate::kind::{Kind, meant, precision};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Column, Replies};
 use crate::value::{self, Filled};
@@ -137,21 +139,39 @@ impl Data {
     }
 }
 
-/// What says which tables there are.
+/// What says which tables there are, and where one is looked for that does not say
+/// its schema.
 #[derive(Debug)]
-pub(super) enum Tables<'b, 'a, S> {
+pub(super) struct Tables<'b, 'a, S> {
+    of: Over<'b, 'a, S>,
+    path: Path,
+}
+
+/// What has the tables.
+#[derive(Debug)]
+pub(super) enum Over<'b, 'a, S> {
     /// A space, as far as the client sees it.
     Of(&'b Queries<'a, S>, SpaceId),
     /// A transaction, which may have declared some itself.
     Within(&'b Transaction<'a, S>),
 }
 
-impl<S: Shards> Tables<'_, '_, S> {
+impl<'b, 'a, S: Shards> Tables<'b, 'a, S> {
+    /// Those of `of`, looked for in `path`.
+    pub(super) const fn new(of: Over<'b, 'a, S>, path: Path) -> Self {
+        Self { of, path }
+    }
+
+    /// `text`, whose rows are counted, where its names are looked for so.
+    fn read(&self, text: String) -> Text {
+        Text::counted(text).within(self.path.clone())
+    }
+
     /// What `parsed` takes and gives over them.
     async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        match self {
-            Self::Of(client, space) => client.shape(*space, parsed).await,
-            Self::Within(transaction) => transaction.shape(parsed).await,
+        match &self.of {
+            Over::Of(client, space) => client.shape(*space, parsed).await,
+            Over::Within(transaction) => transaction.shape(parsed).await,
         }
     }
 }
@@ -178,7 +198,7 @@ impl Prepared {
         };
         if let Some(session) = Session::of(&text)? {
             if let Session::Declare { name, held, query } = session {
-                let query = Self::data(&tables, Text::counted(query), told).await?;
+                let query = Self::data(&tables, tables.read(query), told).await?;
                 return Self::declare((name, held), query);
             }
             if let Session::Explain {
@@ -187,7 +207,7 @@ impl Prepared {
                 statement,
             } = session
             {
-                let of = Self::data(&tables, Text::counted(statement), told).await?;
+                let of = Self::data(&tables, tables.read(statement), told).await?;
                 return Self::explain(Explaining::new(outcome, format), of);
             }
             let columns = if let Session::Show(name) = &session {
@@ -207,7 +227,7 @@ impl Prepared {
         if let Some(copy) = CopyStatement::of(&text)? {
             return Self::copy(&tables, copy).await;
         }
-        Self::data(&tables, Text::counted(text), told).await
+        Self::data(&tables, tables.read(text), told).await
     }
 
     /// What keeps the rows of `query` as `name`.
@@ -249,7 +269,7 @@ impl Prepared {
         tables: &Tables<'_, '_, S>,
         copy: CopyStatement,
     ) -> Result<Self, Refusal> {
-        let query = Self::data(tables, Text::counted(copy.query()), &[]).await?;
+        let query = Self::data(tables, tables.read(copy.query()), &[]).await?;
         let Statement::Data(data) = query.statement else {
             return Ok(query);
         };
@@ -262,13 +282,13 @@ impl Prepared {
         let names: Vec<_> = columns.iter().map(|(name, _)| name.clone()).collect();
         if let Some(added) = copy.insert_one(&names) {
             // An end of an edge is given by its key, and read as an id.
-            let added = Self::data(tables, Text::counted(added), &[]).await?;
+            let added = Self::data(tables, tables.read(added), &[]).await?;
             let each = added.parameters.iter().map(|one| one.wanted);
             for ((_, kind), wanted) in columns.iter_mut().zip(each) {
                 *kind = wanted;
             }
         }
-        let copying = Copying::new((copy, data), columns.into_iter())?;
+        let copying = Copying::new((copy, data), columns.into_iter(), &tables.path)?;
         Ok(Self::bare(Statement::Copy(Arc::new(copying))))
     }
 
@@ -278,8 +298,12 @@ impl Prepared {
         text: Text,
         told: &[u32],
     ) -> Result<Self, Refusal> {
+        let kinds = told.iter().map(|oid| Kind::of_oid(*oid));
+        let text = text.typed(kinds.map(|kind| meant(kind?)));
         let parsed = match Parsed::of(&text) {
-            Err(Unfit::Defining(defining)) => return Ok(Self::silent(defining.verb(), text)),
+            Err(Unfit::Defining(defining)) => {
+                return Self::defining(tables, (&defining, text), told).await;
+            }
             Err(Unfit::Granting(permitting)) => return Ok(Self::silent(permitting.verb(), text)),
             parsed => parsed?,
         };
@@ -296,9 +320,14 @@ impl Prepared {
             )
         })?;
         let most = usize::from(most).max(told.len());
+        let labelled = |kind: Kind, ty: &Type| {
+            let since = labels(ty).and_then(|name| shape.labelled.get(name));
+            let of = since.and_then(|since| Labelled::since(*since));
+            of.map_or(kind, |of| kind.labelled(of))
+        };
         let parameters = (1..=most).map(|number| {
             let wanted = shape.parameters.get(&number.to_string());
-            let wanted = wanted.and_then(Kind::of_type);
+            let wanted = wanted.and_then(|ty| Some(labelled(Kind::of_type(ty)?, ty)));
             let told = number.checked_sub(1).and_then(|place| told.get(place));
             let told = told.and_then(|oid| Kind::of_oid(*oid));
             Parameter {
@@ -309,7 +338,7 @@ impl Prepared {
         let columns = shape.columns.iter();
         let columns = columns.map(|column| Known {
             name: column.name.clone(),
-            kind: Kind::of_column(column),
+            kind: Kind::of_column(column).map(|kind| labelled(kind, &column.value_type)),
             precision: precision(&column.value_type),
         });
         Ok(Self {
@@ -324,6 +353,29 @@ impl Prepared {
             parameters: parameters.collect(),
             columns: columns.collect(),
         })
+    }
+
+    /// `text`, which is `defining` something, and gives nothing.
+    async fn defining<S: Shards>(
+        tables: &Tables<'_, '_, S>,
+        (defining, text): (&Defining, Text),
+        told: &[u32],
+    ) -> Result<Self, Refusal> {
+        let mut silent = Self::silent(defining.verb(), text);
+        if let (Some(_), Statement::Data(data)) = (defining.likened(), &mut silent.statement) {
+            // The system tells what others are like, by where names are looked for.
+            data.asks = Asks::Session;
+        }
+        let Some(derived) = defining.derived() else {
+            return Ok(silent);
+        };
+        // It takes what its query does, which may ask about the session by a view.
+        let query = Box::pin(Self::data(tables, derived.query(), told)).await?;
+        if let (Statement::Data(data), Some(of)) = (&mut silent.statement, query.about()) {
+            data.asks = of.asks;
+        }
+        silent.parameters = query.parameters;
+        Ok(silent)
     }
 
     /// `text`, which does `verb` and takes and gives nothing.
@@ -495,7 +547,7 @@ impl Prepared {
         let written = given.iter().map(|value| {
             let kind = Kind::of_values(iter::once(value));
             let mut out = Vec::new();
-            let filled = value::write(kind, Format::Text, (value, 0), &mut out)?;
+            let filled = value::write(kind, Format::Text, (value, 0), None, &mut out)?;
             Ok((filled == Filled::Value).then_some(out))
         });
         let written: Vec<_> = written.collect::<Result<_, Refusal>>()?;

@@ -15,7 +15,7 @@ use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
     Key, Mark, More, Name, Occasion, Otherwise, Reference, Relabelling, Renaming, Rows, Sequence,
-    Sharing, Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
+    Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
 };
 
 use crate::catalogs::Error;
@@ -225,6 +225,14 @@ impl<L: Site> Tabling<L> {
                 *otherwise,
             ),
             TableChange::Rename(change) => self.rename(change).await,
+            TableChange::House(name, otherwise) => {
+                let made = self.with(|held| held.house(name)).await;
+                held(made.map(|_| ()), *otherwise)
+            }
+            TableChange::Unhouse(name, _, otherwise) => {
+                let gone = self.with(|held| held.unhouse(name)).await;
+                held(gone.map(|_| ()), *otherwise)
+            }
             TableChange::Empty(tables, sequences) => Box::pin(self.empty(tables, sequences)).await,
             TableChange::Remark(subject, text) => {
                 let remark = |held: &Catalog| held.remark(subject, text.as_deref());
@@ -262,10 +270,10 @@ impl<L: Site> Tabling<L> {
     /// being declared goes without one, which nothing may be of then.
     async fn rename(&mut self, change: &Renaming) -> Result<(), Unanswered> {
         let held = self.read().await?;
-        if let Some((rows, name)) = change.displaced(&held)
-            && self.site().is_occupied(rows).await?
-        {
-            return Err(Undeclared::Occupied(name).into());
+        for (rows, name) in change.displaced(&held)? {
+            if self.site().is_occupied(rows).await? {
+                return Err(Undeclared::Occupied(name).into());
+            }
         }
         self.site().whole(Whole::Renamed(change.clone())).await
     }
@@ -384,15 +392,13 @@ impl<L: Site> Tabling<L> {
             Err(error) => return Err(error.into()),
         }
         let before = catalog.index_called(key.name(), None);
-        self.indexing
-            .keep(key.name(), (rows.carriers(), key.by()))
-            .await?;
+        self.indexing.keep(rows.carriers(), key).await?;
         let bound = self.with(|held| held.bind(rows, key)).await;
         if bound.is_err() && before.is_none() {
             // Someone else changed the table meanwhile.
             let change = IndexChange::Drop {
                 name: key.name().clone(),
-                finds: Some(Sharing::One.into()),
+                finds: Some(key.sharing().into()),
                 otherwise: Otherwise::Holds,
             };
             self.indexing.change(&change).await?;
@@ -482,8 +488,7 @@ impl<L: Site> Tabling<L> {
             self.site().go_on(sequence, Onward::Past(number)).await?;
         }
         for key in keys {
-            let by = (rows.carriers(), key.by());
-            self.indexing.keep(key.name(), by).await?;
+            self.indexing.keep(rows.carriers(), key).await?;
         }
         self.indexing.serve().await?;
         let _greatest = self.site().each(rows, catalog, Pass::Adapt).await?;
@@ -595,6 +600,8 @@ fn held(done: Result<(), Unanswered>, otherwise: Otherwise) -> Result<(), Unansw
                 | Undeclared::ViewExists(_)
                 | Undeclared::NoView(_)
                 | Undeclared::NoType(_)
+                | Undeclared::SchemaExists(_)
+                | Undeclared::NoSchema(_)
                 | Undeclared::LabelExists(_),
             ))),
             Otherwise::Holds,

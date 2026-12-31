@@ -6,8 +6,11 @@ mod explaining;
 mod hand;
 mod known;
 mod sight;
+mod transaction;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::slice;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,23 +19,26 @@ use oleaph_client::Error::{self, Contended};
 use oleaph_client::{Moment, Shards, Tries, Unmade};
 use oleaph_crypto::Principal;
 use oleaph_gql::{
-    Answer, Catalog, Defining, Explained, Fault, Heeded, IndexChange, Occasion, Pace, Parsed,
-    Permission, Permitting, Query, Sequence, Shape, Statement, SubGraph, Text, USER, Unfit, Value,
+    Answer, Catalog, Defining, Explained, Fault, IndexChange, Occasion, Pace, Parsed, Permission,
+    Permitting, Query, Sequence, Shape, Statement, SubGraph, Tallied, Text, USER, Unfit, Value,
     numbered,
 };
+use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Deadline, Delivery};
 
-pub(crate) use self::access::{Access, told};
-pub(crate) use self::edits::{Editor, Fitted, edits, unlearned};
+pub(crate) use self::access::{Access, Audience};
+pub(crate) use self::edits::{Editor, Fitted, unlearned};
 use self::explaining::explain;
 pub(crate) use self::hand::Hand;
-pub use self::known::Known;
+pub(crate) use self::known::Counted;
+pub use self::known::{Known, Locking};
 use self::sight::{Sight, Tables, When};
+pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
-use crate::sent::Report;
+use crate::sent::{Ran, Report};
 use crate::site::{Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
@@ -68,11 +74,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// is refused, for they would come to nobody.
     #[must_use]
     pub fn heeded(self) -> Self {
-        if self.access.is_trusted() {
-            let heeded = Asking::new(Asker::Trusted(Heeded::Whoever));
-            self.of(heeded.within(self.access.asking().part()))
-        } else {
-            self
+        Self {
+            access: self.access.heeded(),
         }
     }
 
@@ -112,12 +115,23 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         self.of(Asking::new(Asker::Signed(caller, delivery)))
     }
 
+    /// The same, asked by the request with the number `request`, if it has one:
+    /// what is logged of them is found by it.
+    #[must_use]
+    pub fn numbered(self, request: Option<RequestId>) -> Self {
+        Self {
+            access: self.access.numbered(request),
+        }
+    }
+
     /// The same, asked of the part of the graph that is in `sub_graph` alone,
     /// unless that is all of it: the rest is not there, and nothing of it is
     /// changed. Tables, indexes and grants are of no part.
     #[must_use]
     pub fn within(&self, sub_graph: Option<&SubGraph>) -> Self {
-        self.of(self.access.asking().within(sub_graph))
+        Self {
+            access: self.access.within(sub_graph),
+        }
     }
 
     fn of(&self, asking: Asking) -> Self {
@@ -218,6 +232,12 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         statement.answered(ask).await
     }
 
+    /// A transaction of `space` as it is now.
+    #[must_use]
+    pub fn begin(&self, space: SpaceId) -> Transaction<'shards, S> {
+        Transaction::new(self.access(), space)
+    }
+
     /// The answer of `space` to `text`, in the language that it is in:
     /// as [`Self::gql`], also of [`numbered`] parameters.
     ///
@@ -232,12 +252,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     ) -> Result<Answer, Unanswered> {
         // Not around a future of its own: one more within the others is more
         // than the compiler looks into for some who spawn this.
-        let counted = self.access.begin(space, &text);
+        let counted = self.access.begin(space, (&text, parameters));
+        let text = text.typed_by(parameters);
         let answer = match Parsed::of(&text) {
             Err(
                 Unfit::Indexing(_) | Unfit::Defining(_) | Unfit::Granting(_) | Unfit::Explaining(_),
             ) if !self.access.may_declare() => Err(Denial::Declaring.into()),
             Err(Unfit::Indexing(changes)) => Box::pin(self.index(space, changes)).await,
+            Err(Unfit::Defining(defining))
+                if defining.derived().is_some() || defining.likened().is_some() =>
+            {
+                // The transaction that it is counts it.
+                counted.forget();
+                return Box::pin(self.fill(space, &text, parameters)).await;
+            }
             Err(Unfit::Defining(defining)) => {
                 let made = Box::pin(self.define(space, (&defining, parameters))).await;
                 // One that was not made may have left its marks as well.
@@ -261,10 +289,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 if parsed.is_edit() {
                     let edits = [(parsed, parameters)];
                     let editor = Editor::new(&self.access);
-                    let edited = Box::pin(editor.edit(space, &edits)).await;
+                    let edited =
+                        Box::pin(editor.edit(space, &edits, slice::from_ref(&counted))).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
+                    Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
                 }
             }
         };
@@ -293,7 +322,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         queries: &[(Text, &BTreeMap<String, Value>)],
     ) -> Result<Vec<Answer>, Unanswered> {
         let counted = queries.iter();
-        let counted = counted.map(|(text, _)| self.access.begin(space, text));
+        let counted = counted.map(|(text, given)| self.access.begin(space, (text, given)));
         let counted: Vec<_> = counted.collect();
         let now = self.access.now();
         let parsed = queries.iter().map(|(text, parameters)| {
@@ -305,7 +334,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             Ok(parsed) => {
                 let asked = parsed.iter().map(|(one, given)| (one.clone(), &**given));
                 let asked: Vec<_> = asked.collect();
-                Box::pin(Editor::new(&self.access).edit(space, &asked)).await
+                Box::pin(Editor::new(&self.access).edit(space, &asked, &counted)).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -328,19 +357,23 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Once it is begun, it is to come to its end: nobody waits for the
     /// shards it changes meanwhile.
     pub async fn run_sent(&self, queries: &[u8]) -> Vec<u8> {
-        let report = Editor::new(&self.access)
+        let ran = Editor::new(&self.access)
             .report(queries)
             .await
-            .unwrap_or(Report::Declined);
+            .unwrap_or_else(|| Report::Declined.into());
         // What is too large to tell may be asked for.
-        report
-            .encode()
-            .unwrap_or_else(|_| Report::Unknown.encode().unwrap_or_default())
+        ran.encode()
+            .unwrap_or_else(|_| Ran::from(Report::Unknown).encode().unwrap_or_default())
     }
 
     /// The spaces, as whoever asks these may read and change them.
     pub(crate) fn access(&self) -> Access<'shards, S> {
         self.access.again()
+    }
+
+    /// `space` is about to be asked `text`, which waits for locks until then.
+    pub fn locking(&self, space: SpaceId, text: &Text) -> Locking {
+        Locking::new(self.access.begin(space, (text, &BTreeMap::new())))
     }
 
     /// Whether whoever asks may change something of `space`, if only by
@@ -351,8 +384,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// [`Ungranted`], when that cannot be read.
     pub async fn may_write(&self, space: SpaceId) -> Result<bool, Unanswered> {
         let grants = self.access.settled(space).await?;
-        let allowed = self.access.asking().may(&grants);
-        Ok(allowed.is_none_or(|allowed| allowed.may_write()))
+        Ok(self.access.may_write(&grants))
     }
 
     /// As [`Self::ask`], but a query that would change something is refused.
@@ -366,11 +398,11 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let counted = self.access.begin(space, &text);
+        let counted = self.access.begin(space, (&text, parameters));
         let answer = match Parsed::of(&text) {
             Ok(parsed) => {
                 let parameters = &*parsed.timed(parameters, || self.access.now());
-                Box::pin(self.look(space, (&parsed, parameters), When::Now)).await
+                Box::pin(self.look(space, (&parsed, parameters), (When::Now, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -395,13 +427,13 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let counted = self.access.begin(space, &text);
+        let counted = self.access.begin(space, (&text, parameters));
         let answer = match Parsed::of(&text) {
             Ok(parsed) => {
                 let now = || Duration::from_nanos(moment.nanos());
                 let parameters = &*parsed.timed(parameters, now);
                 let when = When::Then(moment);
-                Box::pin(self.look(space, (&parsed, parameters), when)).await
+                Box::pin(self.look(space, (&parsed, parameters), (when, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -417,7 +449,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// As [`Self::gql`], for one that means nothing over the tables there
     /// are.
     pub async fn shape(&self, space: SpaceId, parsed: &Parsed) -> Result<Shape, Unanswered> {
-        let counted = self.access.begin(space, parsed.text());
+        let counted = self.access.begin(space, (parsed.text(), &BTreeMap::new()));
         let shape = self.access.shape(space, parsed).await;
         counted.shaped(&shape);
         shape
@@ -452,6 +484,32 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         names: &[N],
     ) -> Result<Option<Sequence>, Unanswered> {
         self.access.sequence(space, names).await
+    }
+
+    /// Makes the table that `text` says of the rows of a query, or like others, all at
+    /// one moment.
+    async fn fill(
+        &self,
+        space: SpaceId,
+        text: &Text,
+        parameters: &BTreeMap<String, Value>,
+    ) -> Result<Answer, Unanswered> {
+        let mut tries = Tries::default();
+        loop {
+            let mut transaction = self.begin(space);
+            let made = async {
+                let answer = transaction.ask(text.clone(), parameters).await?;
+                transaction.commit().await.map(|()| answer)
+            };
+            match Box::pin(made).await {
+                Err(Unanswered::Broken(Broken::Unread(Contended))) => {
+                    tries
+                        .again(self.access.shards(), Unmade::Outrun(Contended))
+                        .await?;
+                }
+                made => return made,
+            }
+        }
     }
 
     /// Makes the changes that `defining` says to the tables of `space`: one
@@ -526,25 +584,29 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &self,
         space: SpaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
-        when: When,
+        (when, counted): (When, &Counted),
     ) -> Result<Answer, Unanswered> {
         let mut catalog = self.access.latest(space);
         let mut grants = self.access.last_granted(space);
         let mut is_newest = false;
         let mut tables = Tables::Heeded;
         for _ in 0..TRIES {
-            let sight = Sight::of(self.access.asking(), &grants, tables.of(&catalog));
-            let query = Query::new(parsed, sight.names(), parameters);
+            let sight = self.access.sight(&grants, tables.of(&catalog));
+            let audience = Audience::new(sight.names(), (self.access.asker(), &grants));
+            let given = audience.given(parsed, parameters);
+            // The system tells what is declared now.
+            let asks_beside = !matches!(given, Ok(Cow::Borrowed(_)));
+            let query = given.and_then(|given| Query::new(parsed, sight.names(), &given));
             // One that is refused may be right by what was declared since. A
             // name that is unknown may be the field of a record or one that
             // nothing has, and then the answer stands.
             let is_whole = |fit: &Query| fit.unknown().is_empty();
             let is_known = query.as_ref().is_ok_and(is_whole) && sight.is_known(&catalog);
-            let is_behind = !is_newest && !is_known;
+            let is_behind = !is_newest && (asks_beside || !is_known);
             let moment = when.moment(self.access.shards());
             let graph = || Moment::at(self.access.shards(), space, moment);
             let answer = query.as_ref().ok().map(|query| {
-                let answer = self.access.run((space, graph()), query, &sight);
+                let answer = self.run((space, graph()), (query, counted), &sight);
                 Box::pin(answer)
             });
             let is_caller = !self.access.is_trusted();
@@ -552,7 +614,8 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let newer = is_behind.then(|| self.access.catalog(space));
             // Whoever sees all may do so whatever is granted to others, and is
             // told of that by the system alone.
-            let is_told = !is_caller && matches!(query, Err(Unfit::System(_)));
+            let asks = asks_beside || matches!(query, Err(Unfit::System(_)));
+            let is_told = !is_caller && asks;
             let others = is_told.then(|| self.access.granted_now(space));
             let (answer, granted, newer, others) = join4(
                 OptionFuture::from(answer),
@@ -561,13 +624,14 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 OptionFuture::from(others),
             )
             .await;
+            let mut is_outdated = false;
             if let Some(others) = others.transpose()? {
+                is_outdated = asks_beside && others != grants;
                 grants = others;
             }
-            let mut is_outdated = false;
             if let Some(newer) = newer.transpose()? {
                 is_newest = true;
-                is_outdated = newer != catalog;
+                is_outdated |= newer != catalog;
                 catalog = newer;
             }
             match granted.transpose() {
@@ -600,7 +664,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             // What a statement in SQL means is for the tables to say, and it
             // met something of newer ones.
             let holds = |by_older: &Query| {
-                let seen_now = Sight::of(self.access.asking(), &grants, Arc::clone(&newest));
+                let seen_now = self.access.sight(&grants, Arc::clone(&newest));
                 by_older.holds_by(seen_now.names())
             };
             let is_other = if answer.as_ref().is_err_and(is_unlaid) {
@@ -637,6 +701,20 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         } else {
             Ok(self.access.latest(space))
         }
+    }
+
+    /// The answer of `graph`, that of `space`, to `query`, for whoever has
+    /// `sight` of it. What it read is told to where it is `counted`.
+    async fn run(
+        &self,
+        (space, graph): (SpaceId, Moment<'_, S>),
+        (query, counted): (&Query, &Counted),
+        sight: &Sight<'_>,
+    ) -> Result<Option<Answer>, Unanswered> {
+        let graph = Tallied::new(&graph);
+        let answer = self.access.run((space, &graph), query, sight).await;
+        counted.read(graph.rows(), || query.indexes());
+        answer
     }
 }
 

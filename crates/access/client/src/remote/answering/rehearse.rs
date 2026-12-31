@@ -33,6 +33,8 @@ use oleaph_storage::{
 
 use super::held_apart;
 use crate::remote::{REHEARSE, REHEARSED, Reply, put_count};
+use crate::remote::{put_sender, read_sender};
+use oleaph_turns::Whose;
 
 /// The most bytes of keys and values a call across shards reads on the
 /// shard that runs it ahead: with what it reads elsewhere, all goes to
@@ -89,6 +91,7 @@ impl Rehearse {
             .encode()
             .map_err(io::Error::other)?;
         put_bytes(out, encoded.payload())?;
+        put_sender(out, self.call.sender());
         self.read.encode(out).map_err(io::Error::other)
     }
 
@@ -99,6 +102,7 @@ impl Rehearse {
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
+        let call = call.sent_from(read_sender(reader)?);
         Self::new((at, now), call, Scout::decode(reader)?).ok_or(DecodeError::Invalid)
     }
 
@@ -107,8 +111,9 @@ impl Rehearse {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
+        let whose = self.call.whose(replica.shard().space().get());
         held_apart(
-            replica,
+            (replica, whose),
             // What the shard does not hold, the answer says it lacks.
             |_keys| true,
             |reply| reply,
@@ -121,7 +126,7 @@ impl Rehearse {
                             look: state.look(self.at),
                             left: Some(MOST_DRAWN),
                         };
-                        Ok(self.run(kv, home, near)?)
+                        Ok(self.run((kv, whose), home, near)?)
                     }
                     Err(unreadable) => Err(unreadable),
                 })
@@ -130,11 +135,11 @@ impl Rehearse {
         .await
     }
 
-    /// What the call comes to on `kv`, whose keys and all the client read
+    /// What the call, which is `whose`, comes to on `kv`, whose keys and all the client read
     /// `home` holds, and on the shard's graph, `near`.
     fn run<M: Medium>(
         &self,
-        kv: &KvStateOn<M>,
+        (kv, whose): (&KvStateOn<M>, Whose),
         mut home: Home<'_, M>,
         mut near: Near<'_>,
     ) -> Result<Reply, M::Error>
@@ -142,8 +147,8 @@ impl Rehearse {
         M::Error: Send,
     {
         let aborted = |abort| Reply::Applied(Outcome::Aborted(abort));
-        let kept = match kv.resolve(&self.call)? {
-            Ok(kept) => kept.aside(),
+        let kept = match kv.resolve(&self.call, self.now)? {
+            Ok(kept) => kept.aside(whose),
             Err(abort) => return Ok(aborted(abort)),
         };
         let Some(release) = kept.release() else {

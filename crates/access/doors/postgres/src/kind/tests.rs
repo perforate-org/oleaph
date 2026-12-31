@@ -5,7 +5,37 @@ use leaph_gql::value::json::Json;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{Catalog, Parsed, Text};
 
-use super::{Kind, Scalar, Type, Value, ValueType, declared, written};
+use super::{Extent, Kind, Labelled, Scalar, Type, Value, ValueType, declared, meant, written};
+
+#[test]
+fn a_label_is_a_text_with_the_number_of_its_type() {
+    let of = Labelled::since(7).unwrap();
+    let labels = [
+        (
+            Kind::Label(of),
+            of.one(),
+            4,
+            "text",
+            Kind::One(Scalar::Text),
+        ),
+        (
+            Kind::Labels(of),
+            of.many(),
+            -1,
+            "text[]",
+            Kind::Many(Scalar::Text),
+        ),
+    ];
+    for (kind, oid, size, shown, plain) in labels {
+        assert_eq!((kind.oid(), kind.size()), (oid, size));
+        assert_eq!(Kind::of_oid(oid), Some(kind));
+        assert_eq!(kind.to_string(), shown);
+        assert_eq!(plain.labelled(of), kind);
+        assert_eq!(kind.plain(), plain.plain());
+        assert_eq!(meant(kind), None);
+    }
+    assert_eq!(Kind::Label(of).plain(), (Scalar::Text, Extent::One));
+}
 
 #[test]
 fn each_type_goes_by_its_number() {
@@ -127,6 +157,7 @@ fn each_value_is_written_as_the_type_nearest_to_it() {
         (Value::ZonedTime(1, 0), Scalar::TimeTz),
         (Value::LocalDateTime(1, 0), Scalar::Timestamp),
         (Value::DateTime(1, 0), Scalar::TimestampTz),
+        (Value::ZonedDateTime(1, 0, 0), Scalar::TimestampTz),
         (Value::Duration(1, 0), Scalar::Interval),
         (Value::Record(Vec::new()), Scalar::Json),
     ] {
@@ -152,4 +183,21 @@ fn a_column_of_the_system_has_a_type_of_its_own() {
         Scalar::Bool,
     ];
     assert_eq!(kinds, scalars.map(|scalar| Some(Kind::One(scalar))));
+}
+
+#[test]
+fn what_may_be_meant_as_another_type_says_nothing() {
+    for (kind, is_said) in [
+        (Kind::One(Scalar::Int4), true),
+        (Kind::One(Scalar::Date), true),
+        (Kind::One(Scalar::Jsonb), true),
+        (Kind::Many(Scalar::Int4), true),
+        (Kind::One(Scalar::Json), false),
+        (Kind::One(Scalar::Object), false),
+        (Kind::Many(Scalar::Object), false),
+        (Kind::One(Scalar::Class), false),
+        (Kind::One(Scalar::Int2Vector), false),
+    ] {
+        assert_eq!(meant(kind).is_some(), is_said, "{kind:?}");
+    }
 }

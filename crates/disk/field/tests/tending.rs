@@ -49,6 +49,11 @@ fn held(fields: &Fields) -> Model {
         assert!(last.is_none_or(|last| *last < key), "after {last:?}");
         let _none = held.insert(key, content);
     }
+    let digests = held
+        .iter()
+        .map(|(key, held)| (key.clone(), Digest::of(held)));
+    let named = fields.digests(Bound::Unbounded).map(Result::unwrap);
+    assert!(named.eq(digests), "what names each");
     held
 }
 
@@ -535,6 +540,36 @@ fn a_name_that_shows_plots_a_field_lacks_opens_nothing() {
     let lacks = |opened: Result<Fields, FieldError>| matches!(opened, Err(FieldError::Order));
     assert!(lacks(showing(1, 0)), "it ends before it starts");
     assert!(lacks(showing(0, 1 << 20)), "there are fewer");
+}
+
+/// A damaged content that lies apart from its page is given by none who
+/// reads it, whether alone or with those beside it.
+#[test]
+fn a_damaged_long_content_is_not_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut state = State::new(dir.path(), Bounds::ALL);
+    let long = |key: u8| (vec![key], Some(vec![key; 600]));
+    state.write((0..5).map(long).collect());
+    let _merged = state.merge(0..0, BTreeMap::new());
+    assert_eq!(held(&state.fields), state.model);
+    let path = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let path = path.unwrap().path();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let at = bytes.windows(600).position(|run| run == [3; 600]).unwrap();
+    bytes[at + 599] = 4;
+    std::fs::write(&path, bytes).unwrap();
+    let leaves: Vec<_> = state.fields.leaves(Bound::Unbounded).collect();
+    assert!(
+        matches!(leaves[..], [Err(FieldError::Damaged { .. })]),
+        "{leaves:?}"
+    );
+    assert!(state.fields.get(&[3]).is_err());
+    assert_eq!(state.fields.get(&[2]).unwrap(), Some(vec![2; 600]));
+    assert_eq!(
+        state.fields.digests(Bound::Unbounded).count(),
+        5,
+        "their names"
+    );
 }
 
 /// Splitting fields writes nothing: both sides hold all they are of, but for

@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! carried = mark? count u32 ((1 u32(times) | 2 u32(vgp) | 3 | 4) placed)* details afar
+//!           u64(read)
 //! placed  = u32(step) owes? row
 //! owes?   = 0 | 1 u64(vertex)
 //! mark?   = 0 | 1 u64
@@ -167,6 +168,9 @@ pub struct Carried {
     details: Details,
     /// What the hops ahead of the rows want to know of the vertices there.
     afar: Afar,
+    /// How many vertices and edges were read for them, as
+    /// [`Tallied`](crate::Tallied) says.
+    read: u64,
 }
 
 impl FromIterator<Self> for Carried {
@@ -178,6 +182,7 @@ impl FromIterator<Self> for Carried {
             all.rows.extend(part.rows);
             all.details.extend(part.details);
             all.afar.extend(part.afar);
+            all.read = all.read.saturating_add(part.read);
         }
         all
     }
@@ -197,7 +202,18 @@ impl Carried {
             rows,
             details,
             afar,
+            read: 0,
         }
+    }
+
+    /// It, for which `read` vertices and edges were read.
+    pub(super) fn reading(self, read: u64) -> Self {
+        Self { read, ..self }
+    }
+
+    /// How many vertices and edges were read for the rows.
+    pub(crate) const fn read(&self) -> u64 {
+        self.read
     }
 
     /// The last rows of a query, of a graph that has `indexes`, with
@@ -211,6 +227,7 @@ impl Carried {
             rows: rows.collect(),
             details,
             afar: Afar::default(),
+            read: 0,
         }
     }
 
@@ -299,6 +316,7 @@ impl Carried {
         }
         self.details.encode(&mut out)?;
         self.afar.encode(&mut out)?;
+        out.extend_from_slice(&self.read.to_le_bytes());
         Ok(out)
     }
 
@@ -331,12 +349,14 @@ impl Carried {
         }
         let details = Details::decode(&mut reader)?;
         let afar = Afar::decode(&mut reader)?;
+        let read = reader.read()?;
         reader.finish()?;
         Ok(Self {
             indexes,
             rows,
             details,
             afar,
+            read,
         })
     }
 }

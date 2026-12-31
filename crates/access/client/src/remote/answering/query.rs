@@ -19,13 +19,14 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::Reading;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Bodies, Body, Caller, Command, Deadline, Digest, Editions,
-    Face, KvStateOn, Language, Medium, Outcome, Prefix, Readiness, Reads, Searched, Shown, Stamp,
-    Uncatalogued, Unreadable, Version,
+    Face, KvStateOn, Language, Medium, Outcome, Pauses, Prefix, Readiness, Reads, Searched, Shown,
+    Stamp, Uncatalogued, Unreadable, Version,
 };
 
 use super::{answering, held_apart, logs, told};
 use crate::remote::procedure::{spelled, utf8};
 use crate::remote::{FACED, KEPT, QUERY, READIED, READINESS, ROLLED, Reply};
+use crate::remote::{put_sender, read_sender};
 
 const PROCEDURES: u8 = 0;
 const HANDLER: u8 = 1;
@@ -44,6 +45,7 @@ pub struct Faced {
     face: Face,
     bodies: Bodies,
     limits: Rules,
+    pauses: Pauses,
     reads: Reads,
 }
 
@@ -56,6 +58,7 @@ impl Faced {
             face,
             bodies,
             limits: Rules::default(),
+            pauses: Pauses::NONE,
             reads: Reads::Agreed,
         }
     }
@@ -73,6 +76,7 @@ impl Faced {
                 Err(Uncatalogued::Uninterpreted) => Rules::default(),
                 Err(Uncatalogued::Unread(_) | _) => Rules::Unreadable,
             },
+            pauses: Pauses::NONE,
             reads: Reads::Agreed,
         }
     }
@@ -81,6 +85,12 @@ impl Faced {
     #[must_use]
     pub fn limited(self, limits: Rules) -> Self {
         Self { limits, ..self }
+    }
+
+    /// The same, but for what nobody may ask it for a while.
+    #[must_use]
+    pub fn paused(self, pauses: Pauses) -> Self {
+        Self { pauses, ..self }
     }
 
     /// The same, its requests and responses as large as `bodies` lets them be.
@@ -117,6 +127,12 @@ impl Faced {
     #[must_use]
     pub const fn limits(&self) -> &Rules {
         &self.limits
+    }
+
+    /// What nobody may ask it for a while.
+    #[must_use]
+    pub const fn pauses(&self) -> &Pauses {
+        &self.pauses
     }
 }
 
@@ -189,7 +205,9 @@ impl Query {
         let encoded = Command::Call(self.call.clone())
             .encode()
             .map_err(io::Error::other)?;
-        put_bytes(out, encoded.payload())
+        put_bytes(out, encoded.payload())?;
+        put_sender(out, self.call.sender());
+        Ok(())
     }
 
     /// Reads what [`Query::encode`] wrote past its tag.
@@ -199,6 +217,7 @@ impl Query {
         let Command::Call(call) = Command::decode(reader.bytes()?)? else {
             return Err(DecodeError::Invalid);
         };
+        let call = call.sent_from(read_sender(reader)?);
         Self::new(at, now, call).ok_or(DecodeError::Invalid)
     }
 
@@ -215,10 +234,11 @@ impl Query {
         if !self.now.is_near(clock) {
             return Reply::Failed("the client's clock is wrong".to_owned());
         }
+        let whose = self.call.whose(replica.shard().space().get());
         let query = Arc::new(self);
         let asked = Arc::clone(&query);
         held_apart(
-            replica,
+            (replica, whose),
             move |held| asked.call.fits(held),
             |outcome: Option<Outcome>| {
                 outcome.map_or_else(
@@ -247,11 +267,11 @@ impl Query {
             Ok(view) => view,
             Err(unreadable) => return Ok(Err(unreadable)),
         };
-        let kept = match kv.resolve(call)? {
+        let now = self.now.max(view.moment());
+        let kept = match kv.resolve(call, now)? {
             Ok(kept) => answering(state, index, kept, call),
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
         };
-        let now = self.now.max(view.moment());
         let ran = match kept.run_beside(call, now, (&mut view, &mut look))? {
             Ok(ran) => ran,
             Err(abort) => return Ok(Ok(Some(Outcome::Aborted(abort)))),
@@ -280,20 +300,26 @@ pub(crate) fn is_told(call: &oleaph_storage::Call) -> bool {
     call.caller() == Caller::Anonymous || call.proof().is_some()
 }
 
+/// How the reads of an app are answered, and what nobody may ask it for.
+type Stance = (Reads, Pauses);
+
 /// The versions of `app` that `kv` keeps, one of those of `area` or of the
-/// shard's own, what a call of one may use, and how its reads are answered; `None` when none is installed.
+/// shard's own, what a call of one may use, how its reads are answered, and
+/// what nobody may ask for a while; `None` when none is installed.
 fn kept<M: Medium>(
     kv: &KvStateOn<M>,
     area: Option<&Prefix>,
     app: &AppName,
-) -> Result<Option<(Editions, Allowance, Reads)>, M::Error> {
+) -> Result<Option<(Editions, Allowance, Stance)>, M::Error> {
     let Some(area) = area else {
         let kept = kv.apps().find(|(name, _)| *name == app);
-        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance(), kv.reads(app))));
+        let stance = || (kv.reads(app), kv.pauses_of(app));
+        return Ok(kept.map(|(_, kept)| (kept.clone(), kv.allowance(), stance())));
     };
     let installed = kv.installed(area)?;
     let kept = installed.apps().find(|(name, _)| *name == app);
-    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance(), installed.reads(app))))
+    let stance = (installed.reads(app), installed.pauses_of(app));
+    Ok(kept.map(|(_, kept)| (kept.clone(), installed.allowance(), stance)))
 }
 
 /// The answer of `replica` to how the version `shown` of an app of `area`, or
@@ -302,18 +328,18 @@ pub(crate) async fn face(replica: &impl Replicated, area: Option<&Prefix>, shown
     let installed = replica
         .read(|state| {
             kept(state.kv(), area, shown.app()).map(|kept| {
-                let (kept, most, reads) = kept?;
+                let (kept, most, stance) = kept?;
                 let digest = kept.shown(shown.edition())?;
-                Some((digest, oleaph_storage::module(digest), (most, reads)))
+                Some((digest, oleaph_storage::module(digest), (most, stance)))
             })
         })
         .await;
     told(installed.map(|installed| {
         installed.map(|installed| match installed {
-            Some((digest, Some(body), (allowance, reads))) => {
+            Some((digest, Some(body), (allowance, (reads, pauses)))) => {
                 let body = Body::new(digest, &body, allowance);
-                let faced = Faced::read(body, allowance.bodies()).read_by(reads);
-                Reply::Face(digest, faced)
+                let faced = Faced::read(body, allowance.bodies());
+                Reply::Face(digest, faced.read_by(reads).paused(pauses))
             }
             Some((_, None, _)) => Reply::Refused(Abort::Unscripted),
             None => Reply::Refused(Abort::Uninstalled),
@@ -375,6 +401,7 @@ pub(in crate::remote) fn put_face(
     digest.encode(out);
     faced.bodies.encode(out);
     put_bytes(out, faced.limits.to_string().as_bytes())?;
+    put_bytes(out, faced.pauses.to_string().as_bytes())?;
     faced.reads.encode(out);
     Ok(())
 }
@@ -447,6 +474,8 @@ pub(in crate::remote) fn read_face(
     let digest = Digest::decode(reader)?;
     let faced = Faced::new(face, Bodies::decode(reader)?);
     let faced = faced.limited(Rules::read(&utf8(reader)?));
+    let pauses = utf8(reader)?.parse().map_err(|_| DecodeError::Invalid)?;
+    let faced = faced.paused(pauses);
     Ok((digest, faced.read_by(Reads::decode(reader)?)))
 }
 
@@ -455,7 +484,7 @@ mod tests {
     use oleaph_storage::{Access, Call, Caller, Deadline, Digest, Face, RequestHead, Version};
 
     use oleaph_rates::Rules;
-    use oleaph_storage::Bodies;
+    use oleaph_storage::{Bodies, Pauses};
 
     use super::{Faced, Query};
     use crate::fixture::call;
@@ -471,6 +500,9 @@ mod tests {
             (Face::Handler, Bodies::MOST)
         );
         assert_eq!(faced.limits(), &limits);
+        let pauses: Pauses = "/login@9".parse().unwrap();
+        assert_eq!(faced.pauses(), &Pauses::NONE);
+        assert_eq!(faced.paused(pauses.clone()).pauses(), &pauses);
     }
 
     #[test]

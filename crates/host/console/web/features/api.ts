@@ -125,13 +125,23 @@ export interface Logs {
 
 export type Level = "debug" | "info" | "warn" | "error";
 
-/** A call of an app that printed something, failed or took long. */
+/** What a statement did until it was answered. */
+export interface Effort {
+  /** How long it ran in vain, in microseconds. */
+  readonly waited: number;
+  /** How many rows it read. */
+  readonly read: number;
+  /** The names of the indexes that it looked into. */
+  readonly indexes: readonly string[];
+}
+
+/** A call of an app that printed something, failed or took long, or what happened to a node. */
 export interface Call {
   /** When it began, in milliseconds since the Unix epoch. */
   readonly at: number;
   readonly app: string;
-  readonly trigger: "http" | "procedure" | "answer" | "message" | "sql" | "gql" | "redis";
-  /** The path or the procedure that was asked for, or the statement without its values. */
+  readonly trigger: "http" | "procedure" | "answer" | "message" | "sql" | "gql" | "redis" | "login" | "setting" | "node";
+  /** The path or the procedure that was asked for, the statement without its values, or what happened to the node. */
   readonly asked: string;
   /** What it answered an HTTP request with. */
   readonly status: number | null;
@@ -150,6 +160,8 @@ export interface Call {
   readonly times: number;
   /** How long it took, in microseconds. */
   readonly took: number;
+  /** What a slow statement did, if that was told. */
+  readonly effort: Effort | null;
   /** The nodes that ran it. */
   readonly nodes: readonly string[];
   /** How many lines it printed, those that were not kept too. */
@@ -213,11 +225,17 @@ export interface Code {
 export interface Change {
   /** When, in milliseconds since the Unix epoch. */
   readonly at: number;
-  /** What was done with the version: from a percentage on, so many of the people get it. */
-  readonly change: "live" | "tried" | "switched" | "shadow" | `${number}%` | "stopped" | "held" | "resumed";
+  /**
+   * What was done with the version: from a percentage on, so many of the people get it. Or what
+   * nobody may ask the app for until a moment, or may ask again, while the version was live.
+   */
+  readonly change: "live" | "tried" | "switched" | "shadow" | `${number}%` | "stopped" | "held" | "resumed" | Pausing;
   readonly version: string;
   readonly by: Author;
 }
+
+/** What nobody may ask an app for, such as `paused:POST+/login@1767052800000`. */
+export type Pausing = `paused:${string}@${number}` | `unpaused:${string}` | `pauses:${string}`;
 
 /** Who made a change. */
 export type Author =
@@ -225,6 +243,8 @@ export type Author =
   | { readonly kind: "controller"; readonly principal: string }
   /** Nobody: a version on its way moved by itself. */
   | { readonly kind: "rollout"; readonly failed: Failed }
+  /** Nobody: the members of a BFT shard found this of a version on its way. */
+  | { readonly kind: "committee"; readonly found: "onward" | "failing" | "elsewhere" }
   | Job;
 
 /** A version of an app on its way to everybody: `oleaph_node::shown::steering`. */

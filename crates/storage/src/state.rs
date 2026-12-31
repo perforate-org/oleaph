@@ -8,9 +8,9 @@ use std::ops::{Bound, RangeInclusive};
 use std::path::Path;
 
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, Fields};
 use oleaph_graph::{Change, EdgeIntents};
-use oleaph_logs::Entry as LogEntry;
 use oleaph_tree::TreeError;
 
 use crate::across::{Deadline, Stamp, TxnId};
@@ -20,7 +20,6 @@ use crate::command::install::Install;
 use crate::command::kept::Procedures;
 use crate::command::kept::usage::Usage;
 use crate::command::script::Graphing;
-use crate::command::script::asked::Published;
 use crate::command::script::graphing::Graphless;
 use crate::command::script::scout::{Scout, holds_just};
 use crate::command::two_phase::{Collect, Decide, Decided, Decision, Prepare, Way, Whole};
@@ -28,25 +27,25 @@ use crate::command::txn::{KvOp, ReadOnly, ReadSet, Transaction, WriteBatch};
 use crate::group;
 use crate::lifetime::{Lifetime, Stored};
 use crate::outcome::{Abort, Outcome, Stale};
-use crate::span::{Span, Spans};
+use crate::span::Spans;
 use crate::version::{HistoryLimit, Lookback, Retention, Unreadable, Unsettled, Version};
 
 pub use self::chunks::{Chunk, Chunks, Cut, Held, Uncut};
 use self::chunks::{HeldAt, cut_after, put_record, read_record};
 use self::clock::{Clock, Stamped};
-pub use self::holding::{Trials, Tried};
-pub use self::lanes::Notes;
+pub use self::holding::{Notes, Trials, Tried};
 use self::locks::Locks;
 pub use self::medium::InMemory;
 pub use self::medium::{
     Adopted, AnyMedium, AnyRange, Budget, Checkpoints, Depth, Earlier, Fielded, FieldedRange,
     Footprint, Forgotten, Freezing, Gathered, Gathering, Gathers, History, Housing, Keeping,
-    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Merged, Merging,
-    Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh, Refreshed,
-    Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange, Stratified,
-    Sure, Swept, Unshown, Versions, Written,
+    KeyLeaf, Keys, Laid, Lanes, Layering, Medium, Memory, MemoryRange, Mend, Mending, Merged,
+    Merging, Older, Paged, PagedCheckpoint, PagedError, PagedRange, Past, Record, Refresh,
+    Refreshed, Restrata, Room, Shelf, Shelved, Shelving, StateLeaves, Stock, Strata, StrataRange,
+    Stratified, Sure, Swept, Unshown, Versions, Written,
 };
 use self::medium::{Due, Forgetting};
+pub use self::noted::Noted;
 pub use self::parcel::Export;
 pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
@@ -56,10 +55,10 @@ pub use self::view::{Entry, View};
 mod chunks;
 mod clock;
 mod holding;
-mod lanes;
 mod layers;
 mod locks;
 mod medium;
+mod noted;
 mod parcel;
 mod standing;
 mod transit;
@@ -67,56 +66,6 @@ mod view;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;
-
-/// How many bytes `key` and its newest `value` take: none with no value.
-fn taken(key: &[u8], value: Option<&[u8]>) -> u64 {
-    value.map_or(0, |value| {
-        u64::try_from(key.len().saturating_add(value.len())).unwrap_or(u64::MAX)
-    })
-}
-
-/// What applying a command changed, as
-/// [`KvState::apply_noting`] tells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Noted<'key> {
-    /// The versions of this key, with those it holds now: none when it
-    /// went.
-    Key(&'key [u8], Option<&'key Versions>),
-    /// The versions of this key, where they are not at hand: a medium that
-    /// keeps them on disk put one [over](Medium::overlay) the others.
-    Wrote(&'key [u8]),
-    /// A version of this key, with the value it wrote or none for a removal,
-    /// that the state is about to forget: told before the key itself.
-    Forgot(&'key [u8], Version, Option<&'key [u8]>),
-    /// This key was written: it and its newest value took the first of these
-    /// many bytes before, and take the second now, none when it holds no
-    /// value. Its older versions, which a read may still see, are not
-    /// counted.
-    Took(&'key [u8], u64, u64),
-    /// Every key of this span: the shard gave it to another, or took it
-    /// from one. Their versions stay as they are.
-    Handed(&'key Span),
-    /// Where this transaction across shards stands.
-    Txn(TxnId),
-    /// The moment this version was made at, which the state marks or
-    /// forgets: see [`KvState::moment_of`].
-    Moment(Version),
-    /// A partition of the graph a [`Command::Graph`] changed. The keys
-    /// do not hold the graph: the shard's state, which holds both, tells
-    /// it.
-    Partition(oleaph_graph::Vgp),
-    /// A message a call of this app publishes: it changed nothing, and
-    /// the state does not keep it. A replica that applies the call again,
-    /// as from its log, tells it again.
-    Published(&'key AppName, &'key Published),
-    /// The fuel a call burned as it ran, whatever came of it.
-    Burned(u64),
-    /// What a call of this app leaves to be logged, once it came to something:
-    /// it changed nothing. A replica that applies the call again tells it
-    /// again.
-    Logged(&'key AppName, &'key LogEntry),
-}
 
 /// The key-value state, versioned: each key keeps the values it had at
 /// every version its [`Retention`] still reads.
@@ -227,11 +176,27 @@ impl<M: Gathers> Gathers for KvStateOn<M> {
 }
 
 impl KvStateOn<Fielded> {
+    /// The leaves of its keys, as [`Fielded::digests`] gives them.
+    ///
+    /// # Errors
+    ///
+    /// When a file cannot be read.
+    pub fn digests(&self, first: &[u8], last: &[u8]) -> Result<Vec<(Vec<u8>, Digest)>, PagedError> {
+        self.keys.digests(first, last)
+    }
+
     /// The [fields](Fielded::fields) that hold what its keys did but for
     /// those that changed since: `None` while every key is in memory.
     #[must_use]
     pub fn fields(&self) -> Option<&Fields> {
         self.keys.fields()
+    }
+
+    /// What a tree over its keys goes by to name the files `gathered`: see
+    /// [`Fielded::since`].
+    #[must_use]
+    pub fn since(&self, gathered: &Gathered) -> Option<(&Fields, Vec<oleaph_field::Written>)> {
+        self.keys.since(gathered)
     }
 
     /// The keys that changed since they were gathered, as
@@ -888,8 +853,7 @@ impl<M: Keys> KvStateOn<M> {
                 let over = held.map_or(0, <[u8]>::len);
                 superseded = superseded.saturating_add(u64::try_from(over).unwrap_or(u64::MAX));
                 procedures.wrote(&key, held, wrote);
-                let took = taken(&key, held);
-                tell(Noted::Took(&key, took, taken(&key, wrote)));
+                tell(Noted::took(&key, held, wrote));
             };
             let row @ (_, wrote) = (version, value.as_deref());
             if let Laid::Over(at) = self

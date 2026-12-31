@@ -4,7 +4,6 @@ use oleaph_gql::{Need, Sheet, Value};
 
 use super::system::views;
 use crate::cell::{Cell as _, NO, YES};
-use crate::home::Home;
 use crate::schema::Schema;
 use crate::schema::column::Column;
 use crate::schema::constraint::Constraint;
@@ -22,16 +21,16 @@ pub(super) fn rows(
     let database = session.database();
     let constraints = schema.constraints().iter();
     Some(match view {
-        "schemata" => Home::ALL
-            .map(|home| {
+        "schemata" => {
+            let rows = schema.homes().iter().map(|home| {
                 [
                     ("catalog_name", database.cell()),
                     ("schema_name", home.name().cell()),
                     ("schema_owner", roles.owner().cell()),
                 ]
-            })
-            .into_iter()
-            .collect(),
+            });
+            rows.collect()
+        }
         "tables" => {
             let relations = schema.relations();
             let rows = relations.filter_map(|relation| relation.information(database));
@@ -75,7 +74,7 @@ pub(super) fn rows(
                 Shape::Sequence(sequence) => {
                     let names = [
                         ("sequence_catalog", database.cell()),
-                        ("sequence_schema", Home::Public.name().cell()),
+                        ("sequence_schema", relation.home().name().cell()),
                         ("sequence_name", relation.name().cell()),
                     ];
                     Some(names.into_iter().chain(sequence.information()))

@@ -12,21 +12,23 @@ use std::sync::Arc;
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
+use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{
-    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, KvState, Lacked, LogEntry,
-    MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request, SpaceId,
-    Span, Tried, Version, WriteBatch,
+    Abort, AppName, Call, Command, Deadline, Fielded, FieldedState, Footprint, KvState, Lacked,
+    LogEntry, MessageId, Noted, Notes as _, OutcallId, Outcalled, Outcome, Packed, Prefix, Request,
+    SpaceId, Span, Tried, Version, WriteBatch,
 };
 
-use oleaph_crypto::merkle::{Digest, Twig};
+use oleaph_crypto::merkle::Digest;
 use oleaph_field::FieldError;
 use oleaph_storage::{
-    Gathered, Gathering, Gathers as _, Housing as _, Mend, PagedError, Shelf, Shelved, Window,
+    Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
 };
 
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
+pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
@@ -38,8 +40,7 @@ use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
 use super::listing::{self, Directing, Directory, Listed, Unlisted};
-use super::pieces::Grain;
-use super::pieces::Piece;
+use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
     Apps, Brought, Handler, Incoming, Letter, Posted, Putting, Rollouts, Shown, Sitting, Turn,
@@ -52,19 +53,19 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Haul, Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
-use crate::checkpoint::{self, Framed, Height, Interval, Milestone};
+use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Asked, Docket, Forgery, Gist, Illegible, Ingress, IngressId, Order, Passing};
 use crate::rejection::{Fault, Rejection, Undone};
-use crate::view::Epoch;
-use crate::view::Time;
+use crate::view::{Epoch, Time};
 
 mod brought;
 mod course;
 mod group;
+mod haul;
 mod parted;
 mod proofs;
 mod rehearsal;
@@ -72,7 +73,6 @@ mod reunion;
 mod runs;
 mod settled;
 mod slack;
-mod timers;
 
 /// About how many bytes a key in memory takes beside what
 /// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
@@ -221,7 +221,7 @@ impl Ledger {
     pub fn born(parted: Parted) -> Result<Self, Fault> {
         let (state, apps, terms) = parted.into_parts();
         let nothing = (&Receipts::new(), &Imports::default());
-        let tree = StateTree::planted(&state, nothing, apps.all_came_to())?;
+        let tree = StateTree::planted((&state, Roots::default()), nothing, apps.all_came_to())?;
         Ok(Self {
             course: Course::PARTED,
             apps,
@@ -377,10 +377,10 @@ impl Ledger {
     ///
     /// When the kept state does not decode, or a key cannot be read.
     pub(crate) fn resume(self, stored: Stored) -> io::Result<Self> {
-        let ((state, receipts, imports, apps, terms, _annals, callers), kept, held) =
+        let ((state, receipts, imports, apps, terms, _annals, callers), graph, [kept, held]) =
             stored.decode().map_err(undecodable)?;
         Ok(Self {
-            tree: StateTree::planted(&state, (&receipts, &imports), apps.all_came_to())
+            tree: StateTree::planted((&state, graph), (&receipts, &imports), apps.all_came_to())
                 .map_err(Fault::from)?,
             state,
             receipts,
@@ -586,7 +586,7 @@ impl Ledger {
     /// Gives the new versions of apps to more people, to everybody or to
     /// nobody any more, as the members of `committee` have it.
     fn roll(&mut self, committee: &Committee) -> Result<(), Fault> {
-        let now = moment(self.receipts.now());
+        let now = self.receipts.now();
         let installs = self.apps.roll(self.state.kv(), committee, now);
         if installs.is_empty() {
             return Ok(());
@@ -650,7 +650,8 @@ impl Ledger {
     fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
         let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
         if !call.fits(self.state.shard().keys()) {
-            let unmade = self.state.kv().resolve(call)?.err();
+            let kv = self.state.kv();
+            let unmade = kv.resolve(call, kv.now())?.err();
             let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
             return Ok(unmade.map_or(Some(Received::Apart), refused));
         }
@@ -689,7 +690,7 @@ impl Ledger {
     /// for to do at.
     pub(crate) fn errand(&self, committee: &Committee) -> Option<Deadline> {
         let asked = self.apps.errand(self.standing(), committee);
-        let timer = timers::first(self.state.kv(), self.commands.quota());
+        let timer = runs::first_timer(self.state.kv(), self.commands.quota());
         asked.into_iter().chain(timer).min()
     }
 
@@ -769,13 +770,18 @@ impl Ledger {
             &self.callers,
         );
         let mut pieces = leading(own, start, self.kept)?;
-        for chunk in checkpoint::cut(&self.state) {
-            pieces.push(Piece::fresh(chunk?));
-        }
+        pieces.push(Piece::fresh(self.state.head()?));
         self.grow()?;
-        let snapshot = Snapshot::of(self.height, pieces, self.keeps()?)?;
+        let drawn = self.draw();
+        let snapshot = Snapshot::of(self.height, pieces, drawn, self.keeps()?)?;
         self.keeping = Some(snapshot.milestone());
         Ok(snapshot)
+    }
+
+    /// Its graph as it is now, to be kept: its tree is up to date.
+    fn draw(&mut self) -> Drawn {
+        let graph = self.state.graph();
+        Drawn::of(graph, self.tree.printed(graph))
     }
 
     /// Its keys as they are now, to be kept.
@@ -807,9 +813,16 @@ impl Ledger {
     ///
     /// When a key cannot be read.
     pub(crate) fn gathering(&self) -> Result<Option<Gathering>, Fault> {
-        let is_due =
-            matches!(self.share.note(self.in_memory()), Standing::Owes(_)) || self.is_slack()?;
+        let owes = self.owes(self.state.changed(), self.state.waiting());
+        let is_due = owes || self.is_slack()?;
         Ok(is_due.then(|| self.state.gathering()).flatten())
+    }
+
+    /// Whether it is to let keys go from its node's memory, as it holds
+    /// `waiting` keys there, `changed`, in all.
+    fn owes(&self, changed: Footprint, waiting: usize) -> bool {
+        let held = in_memory(changed, waiting);
+        matches!(self.share.note(held), Standing::Owes(_))
     }
 
     /// Whether more changed than may wait for the files it keeps keys in.
@@ -819,15 +832,6 @@ impl Ledger {
         };
         let held = self.state.kv().footprint()?;
         Ok(self.state.changed().bytes() > slack.of(held.bytes()))
-    }
-
-    /// About how many bytes the keys in memory take there, with what the
-    /// tree has of each. The rest of what it holds, which writing keys into
-    /// files makes no less, does not count.
-    fn in_memory(&self) -> u64 {
-        let keys = u64::try_from(self.state.waiting()).unwrap_or(u64::MAX);
-        let beside = keys.saturating_mul(BESIDE_KEY);
-        self.state.changed().bytes().saturating_add(beside)
     }
 
     /// Goes by the files `gathered` for the keys they took, unless the shard
@@ -844,7 +848,9 @@ impl Ledger {
             Err(PagedError::Fields(FieldError::Stale)) => Ok(()),
             installed => {
                 installed?;
-                Ok(self.tree.replant(gathered, self.state.kv())?)
+                Ok(self
+                    .tree
+                    .replant(gathered, self.state.kv().since(gathered))?)
             }
         }
     }
@@ -861,13 +867,6 @@ impl Ledger {
         Ok(cleared.map_err(Fault::from)?)
     }
 
-    /// Whether it held just the keys of the subtree `twig` where that lies
-    /// when it last named its state: they need not be taken from the others.
-    pub(crate) fn holds(&self, twig: &Twig) -> bool {
-        let own = self.tree.twig(twig.first(), twig.last());
-        own.is_some_and(|own| own == *twig)
-    }
-
     /// Moves on to `haul`, the state the shard kept at `state`, as
     /// if it had applied the heights up to it, and returns that state
     /// to keep.
@@ -881,11 +880,8 @@ impl Ledger {
         // What stays of its keys is what they are now.
         self.grow()?;
         let manifest = haul.manifest().map_err(undecodable)?;
-        if manifest.root() != state.root() || self.joined(haul.parts()) != Some(haul.keys()) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the state is not the one named",
-            ));
+        if manifest.root() != state.root() {
+            return Err(Haul::another());
         }
         let height = state.height();
         if height <= self.height {
@@ -894,26 +890,29 @@ impl Ledger {
                 "the state is no further than the ledger's",
             ));
         }
-        let mut keys = self.state.kv().medium().clone();
-        let newest = Version::new(u64::MAX);
-        let changed = keys.mend(haul.parts(), newest).map_err(Fault::from)?;
+        let keys = self.state.kv().medium().clone();
+        let is_due = |mending: &Mending| {
+            self.keeping_in != KeysIn::Memory || self.owes(mending.changed(), mending.waiting())
+        };
+        let (keys, mut tree) = haul.given(keys, (&self.tree, self), is_due)?;
+        let own = self.state.graph();
+        let (graph, roots) = haul.graph(|list| self.tree.renewal(own, list))?;
         let ((shard, receipts, imports, apps, terms, _annals, callers), kept) =
-            decode(haul.framed(), keys).map_err(undecodable)?;
+            decode(haul.framed(), keys, graph).map_err(undecodable)?;
+        let held = (&receipts, &imports);
+        // The tree has the keys by now.
         let mut touched = Touched::default();
-        for key in changed {
-            let versions = shard.kv().versions(&key).map_err(Fault::from)?;
-            touched.whole(key, versions.as_ref());
-        }
         touched.all_but_keys(self.state.kv(), (&self.receipts, &self.imports));
-        touched.all_but_keys(shard.kv(), (&receipts, &imports));
+        touched.all_but_keys(shard.kv(), held);
         for (id, _) in self.apps.all_came_to() {
             touched.taken(id, None);
         }
         for (id, content) in apps.all_came_to() {
             touched.taken(id, Some(content));
         }
-        let held = (&receipts, &imports);
-        self.tree.leap(touched, &shard, held).map_err(Fault::from)?;
+        tree.leap(touched, (&shard, roots), held)
+            .map_err(Fault::from)?;
+        self.tree = tree;
         self.kept = kept;
         self.keeping = Some(state);
         self.state = shard;
@@ -926,18 +925,8 @@ impl Ledger {
         self.course = self.course.taken();
         let chunks = Framed::read(haul.framed()).map_err(undecodable)?.chunks();
         let pieces: Vec<_> = chunks.map(|chunk| Piece::fresh(chunk.to_vec())).collect();
-        Snapshot::of(height, pieces, self.keeps()?)
-    }
-
-    /// The root of the tree over the keys that `parts` are, with its own
-    /// where they stay: `None` when they make no tree.
-    fn joined(&self, parts: &[Mend]) -> Option<Digest> {
-        let twigs = parts.iter().map(|part| match part {
-            Mend::Stay(first, last) => self.tree.twig(first, last),
-            Mend::Are(leaves) => Twig::over(leaves, Fielded::named),
-            _ => None,
-        });
-        Twig::root(&twigs.collect::<Option<Vec<_>>>()?)
+        let drawn = self.draw();
+        Snapshot::of(height, pieces, drawn, self.keeps()?)
     }
 
     /// The state it kept at its height, if a checkpoint fell there.
@@ -1063,11 +1052,19 @@ impl Ledger {
             &self.callers,
         );
         let framed = super::states::encode(parts, start, self.kept).unwrap();
+        let graph = self.state.graph();
+        let list = Roots::of(graph).chunks(graph).into_iter();
+        let pages = list.map(|listed| {
+            let chunk = graph.chunk_from(listed.from()).unwrap();
+            (listed, Spooled::Here(chunk))
+        });
+        let pages = pages.collect();
         let leaves = super::states::leaves(&self.state);
-        let keys = Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
-        let keys = keys.unwrap_or_else(|| Twig::root(&[]).unwrap());
-        let all = (!leaves.is_empty()).then_some(Mend::Are(leaves));
-        Haul::new(framed, keys, all.into_iter().collect())
+        let keys =
+            oleaph_crypto::merkle::Twig::over(&leaves, Fielded::named).map(|twig| twig.hash());
+        let keys = keys.unwrap_or_else(|| oleaph_crypto::merkle::Twig::root(&[]).unwrap());
+        let all = Load::taken(leaves, &mut Spool::default());
+        Haul::new((framed, pages), keys, all.into_iter().collect())
     }
 
     /// What the attested root says of the shard besides its keys and
@@ -1497,7 +1494,7 @@ impl Ledger {
             self.callers.hear_user(&request.keys(), self.receipts.now());
         }
         let kv = self.state.kv();
-        let by = (self.trust.callers(), self.receipts.now());
+        let by = (sender, self.trust.callers(), self.receipts.now());
         let read = if is_shown {
             self.apps.landed(kv, command, by)
         } else {
@@ -1951,6 +1948,15 @@ enum Received {
     Ran(Applied),
     /// It reaches other shards too: members are to run it across them.
     Apart,
+}
+
+/// About how many bytes `waiting` keys that are in memory, `changed`, take
+/// there, with what the tree has of each. The rest of what a ledger holds,
+/// which writing keys into files makes no less, does not count.
+fn in_memory(changed: Footprint, waiting: usize) -> u64 {
+    let waiting = u64::try_from(waiting).unwrap_or(u64::MAX);
+    let beside = waiting.saturating_mul(BESIDE_KEY);
+    changed.bytes().saturating_add(beside)
 }
 
 #[cfg(test)]

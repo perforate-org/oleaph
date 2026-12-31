@@ -5,11 +5,11 @@ use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::FutureExt as _;
-use lara_graph::NodeLabel;
+use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_gql::{
     Allowed, Apart, Carried, Distance, Effort, Fragment, Graph, Listing, Named, Page, Paged,
-    Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Told, Uuid, Uuids,
-    View, Viewed,
+    Parsed, Parted, Posed, Query, Question, RecordOf, Scored, Scoring, Stretch, Tallied, Told,
+    Uuid, Uuids, View, Viewed,
 };
 use oleaph_graph::{Ask, Bounds, GlobalVertexId, Refusal};
 
@@ -214,4 +214,80 @@ fn whoever_does_not_see_all_is_answered_at_once_too() {
         assert!(found.is_ok(), "whatever is there for them");
         assert_eq!(held.trips(), 0, "no rows went from part to part");
     }
+}
+
+#[test]
+fn what_is_read_of_many_vertices_at_once_is_counted_and_told_as_it_is() {
+    let (held, _) = people();
+    let tallied = Tallied::new(&held);
+    let vertices = sure(held.vertices(None));
+    let mut edges = 0;
+    let knows = held.catalog().edge_label(&name("KNOWS")).unwrap().id();
+    // Those with properties go by numbers of their own.
+    for label in (knows..knows + 3).map(EdgeLabel::new) {
+        let way = Direction::Outgoing;
+        let fans = sure(held.fans(&vertices, label, way));
+        edges += fans.as_ref().unwrap().others().len();
+        assert_eq!(sure(tallied.fans(&vertices, label, way)), fans);
+        let degrees = sure(held.degrees(&vertices, label, way));
+        assert_eq!(sure(tallied.degrees(&vertices, label, way)), degrees);
+    }
+    assert!(edges > 0);
+    assert_eq!(tallied.rows(), counted(edges));
+    let mut carrying = 0;
+    for (label, _) in held.catalog().node_labels() {
+        let labeled = sure(held.labeled(&vertices, label));
+        carrying += labeled.iter().flatten().filter(|has| **has).count();
+        assert_eq!(sure(tallied.labeled(&vertices, label)), labeled);
+    }
+    assert!(carrying > 0);
+    let records: Vec<_> = vertices.iter().copied().map(RecordOf::vertex).collect();
+    let mut seen = Vec::new();
+    let see = |_: usize, record: Option<&[u8]>| seen.push(record.map(<[u8]>::to_vec));
+    sure(tallied.see_records(&records, see));
+    assert_eq!(seen, sure(held.records(&records)));
+}
+
+#[test]
+fn what_an_answer_took_is_told_with_it() {
+    let (held, _) = people();
+    let all = Gathered::new(&held);
+    let read = |text| {
+        let query = Query::new(
+            &Parsed::gql(text).unwrap(),
+            held.catalog(),
+            &BTreeMap::new(),
+        );
+        let (query, tallied) = (query.unwrap(), Tallied::new(&all));
+        let found = query.spread(&tallied).now_or_never().unwrap();
+        assert!(found.is_ok(), "{text}");
+        tallied.rows()
+    };
+    let vertices = read("MATCH (a) RETURN a.name");
+    assert_eq!(vertices, counted(sure(held.vertices(None)).len()));
+    assert!(read("MATCH (a)-[:KNOWS]->(b) RETURN b.name") > vertices);
+    assert_eq!(held.trips(), 0, "no rows went from part to part");
+}
+
+#[test]
+fn what_the_parts_read_is_counted_with_the_rest() {
+    let (held, _) = people();
+    let parsed = Parsed::gql("MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name").unwrap();
+    let query = Query::new(&parsed, held.catalog(), &BTreeMap::new()).unwrap();
+    let tallied = Tallied::new(&held);
+    let answered = async {
+        let mut found = query.spread(&tallied).await.unwrap();
+        found.answer(held.catalog()).await.unwrap()
+    };
+    let answer = named(answered.now_or_never().unwrap()).unwrap();
+    let (whole, _) = held.tallied("MATCH (a)-[:KNOWS]->(b)-[:KNOWS]->(c) RETURN c.name");
+    assert_eq!(answer.count(), whole.count());
+    assert!(answer.count() > 0);
+    assert!(held.trips() > 0, "rows went from part to part");
+    let here = counted(sure(held.vertices(None)).len());
+    assert!(tallied.rows() > here, "edges are read there alone");
+}
+
+fn counted(many: usize) -> u64 {
+    u64::try_from(many).unwrap()
 }

@@ -7,6 +7,7 @@ use super::class;
 use super::column::Column;
 use super::constraint::{bare, within};
 use crate::cell::Cell as _;
+use crate::home::{Placed, Searched};
 use crate::object::Oid;
 use crate::said::{Naming, quoted};
 
@@ -14,7 +15,7 @@ use crate::said::{Naming, quoted};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Index {
     /// The table, by its name in SQL too.
-    of: (Oid, String),
+    of: (Oid, Placed),
     columns: Vec<Along>,
     /// What it keeps besides.
     beside: Vec<Column>,
@@ -90,7 +91,7 @@ impl Index {
     /// One by `columns` of the table that is `of`, with those `beside`, of the rows
     /// for which `only` is true.
     pub(crate) fn new(
-        of: (Oid, String),
+        of: (Oid, Placed),
         (columns, beside, only): (Vec<Along>, Vec<Column>, Option<String>),
         role: Role,
         made: Made,
@@ -131,13 +132,17 @@ impl Index {
         along.chain(&self.beside)
     }
 
-    /// The statement that makes it, where it is called `name`.
-    pub(crate) fn definition(&self, name: &str, naming: Naming) -> String {
+    /// The statement that makes it, where it is called `name` and names are looked
+    /// for where `searched` says.
+    pub(crate) fn definition(&self, name: &str, naming: Naming, searched: &Searched) -> String {
         let unique = match self.made.sharing() {
-            Sharing::One => "UNIQUE ",
+            Sharing::One | Sharing::Alone => "UNIQUE ",
             Sharing::Many => "",
         };
-        let home = naming.home();
+        let alike = match self.made.sharing() {
+            Sharing::Alone => " NULLS NOT DISTINCT",
+            Sharing::One | Sharing::Many => "",
+        };
         let columns: Vec<_> = self.columns.iter().map(Along::said).collect();
         let beside: Vec<_> = self.beside.iter().map(|one| quoted(one.name())).collect();
         let beside = if beside.is_empty() {
@@ -151,9 +156,9 @@ impl Index {
             (Some(only), Naming::Short) => format!(" WHERE {}", bare(only.trim())),
         };
         format!(
-            "CREATE {unique}INDEX {} ON {home}{} USING {} ({}){beside}{only}",
+            "CREATE {unique}INDEX {} ON {} USING {} ({}){beside}{alike}{only}",
             quoted(name),
-            quoted(&self.of.1),
+            searched.worded(&self.of.1, naming),
             self.method().name(),
             columns.join(", ")
         )
@@ -175,8 +180,11 @@ impl Index {
             ("indrelid", self.of.0.cell()),
             ("indnatts", count(self.each().count())),
             ("indnkeyatts", count(self.columns.len())),
-            ("indisunique", (self.made.sharing() == Sharing::One).cell()),
-            ("indnullsnotdistinct", false.cell()),
+            ("indisunique", (self.made.sharing() != Sharing::Many).cell()),
+            (
+                "indnullsnotdistinct",
+                (self.made.sharing() == Sharing::Alone).cell(),
+            ),
             ("indisprimary", (self.role == Role::Primary).cell()),
             ("indisexclusion", false.cell()),
             ("indimmediate", true.cell()),

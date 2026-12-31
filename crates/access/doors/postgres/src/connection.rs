@@ -2,6 +2,7 @@
 
 mod block;
 mod copying;
+mod doing;
 mod explain;
 mod listen;
 mod locks;
@@ -15,14 +16,15 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use leaph_gql_eval::postgres::SessionZone;
-use leaph_sql::{Held, Lock, Outcome as Asking, Session, SetOf, Verb};
+use leaph_sql::{Held, Outcome as Asking, Session, SetOf, Tending, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Memory, numbered};
-use oleaph_query::{Broken, Fault, Known, Notice, Queries, Unanswered, Value};
+use oleaph_query::{Broken, Fault, Known, Notice, Path, Queries, Timing, Unanswered, Value};
 use oleaph_shard::SpaceId;
 
 use self::block::{Block, Company};
 use self::copying::{Arriving, Copying, Load, Stage, Then, Way};
+use self::doing::Doing;
 use self::explain::{Came, Explaining};
 pub use self::listen::Channels;
 pub(crate) use self::listen::Gathered;
@@ -269,7 +271,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
             self.run(&mut portal, company, replies).await?;
             let _rows = portal.announce(replies);
-            portal.send(0, replies)?;
+            portal.send(0, self.settings.zone(), replies)?;
         }
         Ok(())
     }
@@ -331,7 +333,7 @@ impl<'a, S: Shards> Connection<'a, S> {
                 }
                 self.run(&mut portal, company, replies).await?;
                 let limit = usize::try_from(limit).unwrap_or(usize::MAX);
-                portal.send(limit, replies)?;
+                portal.send(limit, self.settings.zone(), replies)?;
                 let _none = self.portals.insert(name, portal);
             }
             Message::Close(kept) => {
@@ -389,7 +391,10 @@ impl<'a, S: Shards> Connection<'a, S> {
     /// The one statement in `text`, whose parameters are of the types
     /// numbered `told`, as far as the client says.
     async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
-        let prepared = self.block.prepare(text, told).await?;
+        let prepared = self
+            .block
+            .prepare((text, self.settings.path()), told)
+            .await?;
         if let Some(fetching) = self.fetching(&prepared) {
             return Ok(fetching);
         }
@@ -520,7 +525,7 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<Vec<Value>, Refusal> {
-        let prepared = self.block.prepare(query, &[]).await?;
+        let prepared = self.block.prepare((query, Path::default()), &[]).await?;
         let data = prepared.about().ok_or_else(unkept)?;
         let answer = Box::pin(self.ask((data, &BTreeMap::new()), company, replies)).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
@@ -543,13 +548,8 @@ impl<'a, S: Shards> Connection<'a, S> {
         let types = types.iter().map(|oid| oid.to_string().parse().unwrap_or(0));
         let types: Vec<_> = types.collect();
         let prepared = self.prepare(statement, &types).await?;
-        let data = prepared.about().filter(|data| {
-            let verb = data.verb();
-            matches!(
-                verb,
-                Verb::Select | Verb::Insert | Verb::Update | Verb::Delete
-            )
-        });
+        let data = prepared.about();
+        let data = data.filter(|data| explain::is_planned(data.verb()));
         let _data = data.ok_or_else(unkept)?;
         let _none = self.statements.insert(name.to_owned(), Arc::new(prepared));
         Ok(())
@@ -583,9 +583,10 @@ impl<'a, S: Shards> Connection<'a, S> {
         company: Company,
         replies: &mut Replies,
     ) -> Result<Answer, Refusal> {
-        let locked = match data.locks() {
-            [] => None,
-            locks => Some(self.lock(locks, parameters, replies).await?),
+        let locked = if data.locks().is_empty() {
+            None
+        } else {
+            Some(self.lock(data, parameters, replies).await?)
         };
         let parameters = locked.as_ref().unwrap_or(parameters);
         let recalled = match data.recalls() {
@@ -626,7 +627,7 @@ impl<'a, S: Shards> Connection<'a, S> {
             Way::Out(data) => {
                 let none = BTreeMap::new();
                 let answer = self.ask((data, &none), company, replies).await?;
-                copying.send(&answer, replies)?;
+                copying.send(&answer, self.settings.zone(), replies)?;
                 replies.done(&format!("COPY {}", answer.rows().len()));
                 Ok(Some(then))
             }
@@ -726,16 +727,16 @@ impl<'a, S: Shards> Connection<'a, S> {
         }
     }
 
-    /// Does as `locks` say before what they are of is asked: its `parameters`
-    /// with what came of them.
+    /// Does as `data` says of locks before it is asked: its `parameters` with
+    /// what came of them.
     async fn lock(
         &mut self,
-        locks: &[Lock],
+        data: &Data,
         parameters: &BTreeMap<String, Value>,
         replies: &mut Replies,
     ) -> Result<BTreeMap<String, Value>, Refusal> {
         let with = (&self.entry, &self.settings);
-        let (told, notes) = Box::pin(self.block.lock(locks, parameters, with)).await?;
+        let (told, notes) = Box::pin(self.block.lock(data, parameters, with)).await?;
         for note in &notes {
             replies.noted(note);
         }
@@ -796,10 +797,28 @@ impl<'a, S: Shards> Connection<'a, S> {
                 let _there = self.row(tables, company, replies).await?;
                 "LOCK TABLE"
             }
+            Session::Constraints { named, checked } => {
+                let timing = Timing::new(named.clone(), self.settings.path(), *checked);
+                self.time(&timing, company, replies).await?;
+                "SET CONSTRAINTS"
+            }
+            Session::Tend { kind, tables } => {
+                let tended = (*kind, tables.as_deref());
+                self.tend(tended, company, replies).await?
+            }
             Session::Own { kind, of, owner } => {
                 let of = (of.as_deref(), owner.as_deref());
                 self.own(of, company, replies).await?;
                 return Ok(Outcome::said(format!("ALTER {kind}")));
+            }
+            Session::Do(steps) => {
+                self.steps(steps, company, replies).await?;
+                "DO"
+            }
+            Session::Extend(name) => {
+                self.block.check()?;
+                there(name)?;
+                "CREATE EXTENSION"
             }
             Session::Fetch { .. } | Session::Close(_) => {
                 self.block.check()?;
@@ -818,31 +837,95 @@ impl<'a, S: Shards> Connection<'a, S> {
                 self.block.heed(Word::Leave(channel.clone()), company)?;
                 "UNLISTEN"
             }
-            Session::Deallocate(None) => {
-                self.block.check()?;
-                self.statements.clear();
-                "DEALLOCATE ALL"
-            }
-            Session::Deallocate(Some(name)) => {
-                self.block.check()?;
-                let _known = self.statement(name)?;
-                let _was = self.statements.remove(name);
-                "DEALLOCATE"
-            }
-            session => {
-                let was = self.block.standing();
-                let access = |asked| self.settings.access(asked);
-                let (said, note) = self.block.control(session, access).await?;
-                if let Some(turned) = turned(session, was, self.block.saves()) {
-                    self.turn(turned);
-                }
-                if let Some(note) = note {
-                    replies.noted(&note);
-                }
-                said
-            }
+            Session::Deallocate(name) => self.deallocate(name.as_deref())?,
+            session => self.control(session, replies).await?,
         };
         Ok(Outcome::said(said))
+    }
+
+    /// Begins, ends or goes back in a transaction as `session` says: what was done
+    /// in a word.
+    async fn control(
+        &mut self,
+        session: &Session,
+        replies: &mut Replies,
+    ) -> Result<&'static str, Refusal> {
+        let was = self.block.standing();
+        let access = |asked| self.settings.access(asked);
+        let (said, note) = self.block.control(session, access).await?;
+        if let Some(turned) = turned(session, was, self.block.saves()) {
+            self.turn(turned);
+        }
+        if let Some(note) = note {
+            replies.noted(&note);
+        }
+        Ok(said)
+    }
+
+    /// Has the constraints that may wait be checked as `timing` says.
+    async fn time(
+        &mut self,
+        timing: &Timing,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        let timed = self.block.time(timing, company, &self.entry);
+        if let Some(note) = Box::pin(timed).await? {
+            replies.noted(&note);
+        }
+        Ok(())
+    }
+
+    /// Looks after what is stored, or after some `tables`, as `kind` says: what was
+    /// done in a word. What a planner goes by is read as it plans, and what nobody
+    /// reads any more goes by itself, so there is nothing left to do.
+    async fn tend(
+        &mut self,
+        (kind, tables): (Tending, Option<&str>),
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<&'static str, Refusal> {
+        self.block.check()?;
+        if kind == Tending::Vacuum && self.block.standing() == Standing::Within {
+            let said = "VACUUM cannot run inside a transaction block";
+            return Err(Refusal::new(State::Within, said));
+        }
+        if let Some(tables) = tables {
+            let _there = self.row(tables, company, replies).await?;
+        }
+        Ok(if kind == Tending::Vacuum {
+            "VACUUM"
+        } else {
+            "ANALYZE"
+        })
+    }
+
+    /// Does what `steps` say, which came in `company`: all of it, or nothing.
+    async fn steps(
+        &mut self,
+        steps: &leaph_sql::Block,
+        company: Company,
+        replies: &mut Replies,
+    ) -> Result<(), Refusal> {
+        self.block.check()?;
+        Doing::new(self, replies).all(steps).await?;
+        if company == Company::Alone {
+            // Several statements may have done it.
+            self.block.settle().await?;
+        }
+        Ok(())
+    }
+
+    /// Forgets the statement kept as `name`, or all: what was done in a word.
+    fn deallocate(&mut self, name: Option<&str>) -> Result<&'static str, Refusal> {
+        self.block.check()?;
+        let Some(name) = name else {
+            self.statements.clear();
+            return Ok("DEALLOCATE ALL");
+        };
+        let _known = self.statement(name)?;
+        let _was = self.statements.remove(name);
+        Ok("DEALLOCATE")
     }
 
     /// Leaves the connection as it was when it began.
@@ -914,15 +997,25 @@ fn noticed(channel: &str, payload: &str) -> Result<Notice, Unanswered> {
 #[expect(clippy::wildcard_enum_match_arm, reason = "nothing else ends anything")]
 const fn turned(session: &Session, was: Standing, saves: usize) -> Option<Turned> {
     match session {
-        Session::Commit => Some(match was {
+        Session::Commit(_) => Some(match was {
             Standing::Failed => Turned::Lost,
             Standing::Idle | Standing::Within => Turned::Done,
         }),
-        Session::Rollback => Some(Turned::Lost),
+        Session::Rollback(_) => Some(Turned::Lost),
         Session::RollbackTo(_) => Some(Turned::Back(saves)),
         Session::Release(_) => Some(Turned::Joined(saves)),
         _ => None,
     }
+}
+
+/// Nothing, if what `PostgreSQL` has in the extension called `name` is there
+/// without one.
+fn there(name: &str) -> Result<(), Refusal> {
+    if matches!(name, "plpgsql" | "uuid-ossp" | "pgcrypto") {
+        return Ok(());
+    }
+    let said = format!("extension \"{name}\" is not available");
+    Err(Refusal::new(State::Unsupported, said))
 }
 
 /// That a statement is none that is prepared by name.

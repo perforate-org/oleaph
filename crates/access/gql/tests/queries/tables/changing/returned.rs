@@ -1,6 +1,6 @@
 //! What `PostgreSQL` returns of a change when `RETURNING` asks a query of its own.
 
-use super::people;
+use super::super::people;
 use crate::graph::asked::listed;
 
 /// Changes, and the rows that `PostgreSQL` 16 returns for each, in the order of their text.

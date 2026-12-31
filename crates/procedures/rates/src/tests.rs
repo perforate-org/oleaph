@@ -149,6 +149,17 @@ fn a_path_that_is_written_another_way_is_the_same() {
     assert!(!counts("/%2541", "GET", "/%41"), "once and not twice");
 }
 
+#[test]
+fn what_one_is_about_shows_in_a_kib_at_most() {
+    for (path, longest) in [("a", 1_023), ("%2C", 341)] {
+        let of = |parts: usize| format!("/{}", path.repeat(parts)).parse::<crate::Asked>();
+        assert!(of(longest).is_ok(), "{path}");
+        assert_eq!(of(longest + 1), Err(Unread), "{path}");
+    }
+    let raw = format!("/{}", ",".repeat(342));
+    assert_eq!(raw.parse::<crate::Asked>(), Err(Unread), "as it shows");
+}
+
 proptest! {
     /// A rule reads as it is written, and any target can be asked about.
     #[test]

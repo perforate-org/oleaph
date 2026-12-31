@@ -9,17 +9,19 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use leaph_sql::{Access, Lock, LockAct, Recall, Session, Term, Turn, Verb};
+use leaph_sql::{Access, Lock, LockAct, Next, Recall, Session, Term, Turn, Verb};
 use oleaph_client::Shards;
 use oleaph_gql::{Answer, Asks, Explained, Memory, Sequence};
-use oleaph_query::{Denial, Queries, Saved, Text, Transaction, USER, Unanswered, Value};
+use oleaph_query::{
+    Denial, Path, Queries, Saved, Text, Timing, Transaction, USER, Unanswered, Value,
+};
 use oleaph_shard::SpaceId;
 use oleaph_storage::Deadline;
 use oleaph_system::SETTINGS;
 
 use super::listen::{Listens, Word};
 use super::locks::{self, Locks, Taking, Wish};
-use super::prepared::{Prepared, Tables};
+use super::prepared::{Data, Over, Prepared, Tables};
 use super::settings::Settings;
 use crate::cancel::Entry;
 use crate::guests::Rights;
@@ -96,6 +98,16 @@ enum Work<'a, S> {
 }
 
 impl<S> Work<'_, S> {
+    /// What it may do, as far as someone said.
+    const fn access(&self) -> Access {
+        match self {
+            Self::Nothing(access) => *access,
+            Self::Reads(_, State::ReadOnly) => Access::ReadOnly,
+            Self::Reads(..) => Access::Unsaid,
+            Self::Changes(_) => Access::ReadWrite,
+        }
+    }
+
     /// Why `verb` is not done where it only reads.
     fn may_not(&self, verb: Verb) -> Refusal {
         if matches!(self, Self::Reads(_, State::Forbidden)) {
@@ -136,19 +148,22 @@ impl<'a, S: Shards> Block<'a, S> {
         matches!(self.session.get(USER), Some(Value::Text(user)) if user == name)
     }
 
-    /// The one statement in `text`, as [`Prepared::of`].
+    /// The one statement in `text`, whose names are looked for in `path`, as
+    /// [`Prepared::of`].
     ///
     /// # Errors
     ///
     /// When there are more, or it means nothing.
-    pub(super) async fn prepare(&self, text: &str, told: &[u32]) -> Result<Prepared, Refusal> {
-        let tables = match self.open.as_ref().map(|open| &open.work) {
-            Some(Work::Changes(transaction)) => Tables::Within(transaction),
-            None | Some(Work::Nothing(_) | Work::Reads(..)) => {
-                Tables::Of(&self.queries, self.space)
-            }
+    pub(super) async fn prepare(
+        &self,
+        (text, path): (&str, Path),
+        told: &[u32],
+    ) -> Result<Prepared, Refusal> {
+        let over = match self.open.as_ref().map(|open| &open.work) {
+            Some(Work::Changes(transaction)) => Over::Within(transaction),
+            None | Some(Work::Nothing(_) | Work::Reads(..)) => Over::Of(&self.queries, self.space),
         };
-        Prepared::of(tables, text, told).await
+        Prepared::of(Tables::new(over, path), text, told).await
     }
 
     /// How it is, as the client is told.
@@ -248,22 +263,15 @@ impl<'a, S: Shards> Block<'a, S> {
         let open = self
             .open
             .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
-        if let Work::Nothing(access) = open.work {
-            open.work = if access == Access::ReadOnly {
-                Work::Reads(self.shards.now(), State::ReadOnly)
-            } else if queries.may_write(self.space).await? {
-                open.relies = self.locks.held().collect();
-                Work::Changes(Box::new(Transaction::new(queries, self.space)))
-            } else {
-                Work::Reads(self.shards.now(), State::Forbidden)
-            };
-        }
+        open.start((queries, self.space), (self.shards, &self.locks))
+            .await?;
         match &mut open.work {
             Work::Changes(transaction) => {
                 let asked = transaction.ask(text.clone(), parameters);
                 let answer = entry.unless_stopped(asked).await?;
-                // Whoever said `BEGIN` may go back to a savepoint and on from there.
-                if open.begun != Begun::Unsaid {
+                // Whoever said `BEGIN` may go back to a savepoint and on from there,
+                // and so may `DO`.
+                if open.begun != Begun::Unsaid || !open.saves.is_empty() {
                     entry.unless_stopped(transaction.claim()).await?;
                 }
                 open.words.extend(told(&answer));
@@ -276,6 +284,42 @@ impl<'a, S: Shards> Block<'a, S> {
             }
             work @ (Work::Reads(..) | Work::Nothing(_)) => Err(work.may_not(verb)),
         }
+    }
+
+    /// Has the constraints that may wait be checked as `timing` says for the rest
+    /// of the transaction, which came in `company`: what else there is to say.
+    ///
+    /// # Errors
+    ///
+    /// When there is none of those that it names, or one is to be checked now that
+    /// does not hold. The transaction is then to [fail](Self::fail).
+    pub(super) async fn time(
+        &mut self,
+        timing: &Timing,
+        company: Company,
+        entry: &Entry,
+    ) -> Result<Option<Refusal>, Refusal> {
+        self.check()?;
+        self.locks.check()?;
+        let queries = &self.queries;
+        // Where nothing changes, there is nothing but the names to look at.
+        let mut aside = queries.begin(self.space);
+        if self.open.is_none() && company == Company::Alone {
+            entry.unless_stopped(aside.heed(timing)).await?;
+            let said = "SET CONSTRAINTS can only be used in transaction blocks";
+            return Ok(Some(Refusal::warning(State::NoTransaction, said)));
+        }
+        let open = self
+            .open
+            .get_or_insert_with(|| Open::new(Begun::Unsaid, Access::Unsaid));
+        open.start((queries, self.space), (self.shards, &self.locks))
+            .await?;
+        let transaction = match &mut open.work {
+            Work::Changes(transaction) => transaction,
+            Work::Reads(..) | Work::Nothing(_) => &mut aside,
+        };
+        entry.unless_stopped(transaction.heed(timing)).await?;
+        Ok(None)
     }
 
     /// What time it is.
@@ -321,7 +365,7 @@ impl<'a, S: Shards> Block<'a, S> {
     ) -> Result<(&'static str, Option<Refusal>), Refusal> {
         let is_way_out = matches!(
             session,
-            Session::Commit | Session::Rollback | Session::RollbackTo(_)
+            Session::Commit(_) | Session::Rollback(_) | Session::RollbackTo(_)
         );
         if !is_way_out {
             self.check()?;
@@ -333,52 +377,63 @@ impl<'a, S: Shards> Block<'a, S> {
         match session {
             Session::Begin(asked) => Ok(("BEGIN", self.begin(access(*asked)))),
             Session::Transaction(asked) => Ok(("SET", self.characterize(*asked)?)),
-            Session::Commit => {
+            Session::Commit(next) => {
+                let follows = self.follows(*next, "COMMIT AND CHAIN")?;
                 let done = self.commit().await;
                 self.locks.end(Term::Transaction).await?;
-                done
+                let done = done?;
+                self.open = follows;
+                Ok(done)
             }
-            Session::Rollback => {
+            Session::Rollback(next) => {
+                let follows = self.follows(*next, "ROLLBACK AND CHAIN")?;
                 let open = self.open.take().filter(|open| open.begun != Begun::Unsaid);
                 self.locks.end(Term::Transaction).await?;
+                self.open = follows;
                 Ok(("ROLLBACK", open.is_none().then(nothing_open)))
             }
             Session::Savepoint(name) => {
-                let open = self.said("SAVEPOINT")?;
-                let saved = match &mut open.work {
-                    Work::Changes(transaction) => transaction.save(),
-                    // It is where a transaction begins.
-                    Work::Nothing(_) | Work::Reads(..) => Saved::default(),
-                };
-                open.saves.push((name.clone(), (saved, open.words.len())));
+                self.said("SAVEPOINT")?.save(name.clone());
                 Ok(("SAVEPOINT", None))
             }
             Session::RollbackTo(name) => {
                 let open = self.said("ROLLBACK TO SAVEPOINT")?;
                 let place = open.place(name)?;
-                open.saves.truncate(place.saturating_add(1));
-                let saved = open.saves.last().map(|(_, saved)| *saved);
-                let (saved, words) = saved.unwrap_or_default();
-                open.words.truncate(words);
-                if let Work::Changes(transaction) = &mut open.work {
-                    transaction.back(saved);
-                }
+                open.back(place);
                 open.begun = Begun::Said;
                 Ok(("ROLLBACK", None))
             }
             Session::Release(name) => {
                 let open = self.said("RELEASE SAVEPOINT")?;
                 let place = open.place(name)?;
-                let released = open.saves.split_off(place);
-                if let (Work::Changes(transaction), Some((_, (saved, _)))) =
-                    (&mut open.work, released.first())
-                {
-                    transaction.release(*saved);
-                }
+                open.release(place);
                 Ok(("RELEASE", None))
             }
             _ => Err(Refusal::new(State::Unsupported, "it is not supported yet")),
         }
+    }
+
+    /// What comes next may be [undone](Self::undo) by itself, up to where it
+    /// is [left](Self::leave).
+    pub(super) fn enter(&mut self) {
+        let new = || Open::new(Begun::Unsaid, Access::Unsaid);
+        // No savepoint of a client is called so.
+        self.open.get_or_insert_with(new).save(String::new());
+    }
+
+    /// What was entered last is done.
+    pub(super) fn leave(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.release(open.saves.len().saturating_sub(1));
+        }
+    }
+
+    /// Nothing is done of what was entered last.
+    pub(super) fn undo(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.back(open.saves.len().saturating_sub(1));
+        }
+        self.leave();
     }
 
     /// Makes the changes of statements that came together, once all of
@@ -450,7 +505,7 @@ impl<'a, S: Shards> Block<'a, S> {
         Ok(found.map_or(Found::Unnumbered, Found::Named))
     }
 
-    /// Does as `locks` say, which a statement holds, one after another, as
+    /// Does as `data` says of locks before it is asked, one after another, as
     /// long as [`Taking`] says: the `parameters` with what came of each, and
     /// what else there is to say.
     ///
@@ -460,11 +515,26 @@ impl<'a, S: Shards> Block<'a, S> {
     /// [fail](Self::fail).
     pub(super) async fn lock(
         &mut self,
+        data: &Data,
+        parameters: &BTreeMap<String, Value>,
+        with: (&Entry, &Settings),
+    ) -> Result<(BTreeMap<String, Value>, Vec<Refusal>), Refusal> {
+        self.check()?;
+        let locking = self.queries.locking(self.space, data.text());
+        let locked = self.lock_each(data.locks(), parameters, with).await;
+        match &locked {
+            Ok(_) => locking.done(),
+            Err(refusal) => locking.failed(refusal.state()),
+        }
+        locked
+    }
+
+    async fn lock_each(
+        &mut self,
         locks: &[Lock],
         parameters: &BTreeMap<String, Value>,
         (entry, settings): (&Entry, &Settings),
     ) -> Result<(BTreeMap<String, Value>, Vec<Refusal>), Refusal> {
-        self.check()?;
         let mut notes = Vec::new();
         let mut told = parameters.clone();
         for lock in locks {
@@ -473,7 +543,7 @@ impl<'a, S: Shards> Block<'a, S> {
             let came = self.act(lock.act, &keys, stopping).await?;
             if came == Value::Bool(false) && matches!(lock.act, LockAct::Release(_)) {
                 let said = "you don't own a lock of this kind";
-                notes.push(Refusal::warning(State::Unowned, said));
+                notes.push(Refusal::warning(State::Warned, said));
             }
             let _new = told.insert(lock.parameter.clone(), came);
         }
@@ -494,7 +564,7 @@ impl<'a, S: Shards> Block<'a, S> {
         if lock.keys.is_empty() {
             return Ok(Vec::new());
         }
-        let text = Text::sql(lock.keys.clone());
+        let text = Text::sql(lock.keys.clone()).within(settings.path());
         let placed = settings.placed(self.told(Asks::of(&text), parameters, settings));
         let answer = self.queries.ask(self.space, text, &placed).await?;
         Ok(answer.rows().first().cloned().unwrap_or_default())
@@ -673,6 +743,17 @@ impl<'a, S: Shards> Block<'a, S> {
         self.said(what).map(|_| ())
     }
 
+    /// The transaction that follows the one that `what` ends, as `next` says.
+    fn follows(&mut self, next: Next, what: &str) -> Result<Option<Open<'a, S>>, Refusal> {
+        match next {
+            Next::Nothing => Ok(None),
+            Next::Alike => {
+                let access = self.said(what)?.work.access();
+                Ok(Some(Open::new(Begun::Said, access)))
+            }
+        }
+    }
+
     /// The transaction that `BEGIN` began, for `what`.
     fn said(&mut self, what: &str) -> Result<&mut Open<'a, S>, Refusal> {
         let open = self
@@ -686,7 +767,7 @@ impl<'a, S: Shards> Block<'a, S> {
     }
 }
 
-impl<S: Shards> Open<'_, S> {
+impl<'a, S: Shards> Open<'a, S> {
     /// One that did nothing yet and may do `access`.
     const fn new(begun: Begun, access: Access) -> Self {
         Self {
@@ -695,6 +776,58 @@ impl<S: Shards> Open<'_, S> {
             saves: Vec::new(),
             relies: Vec::new(),
             words: Vec::new(),
+        }
+    }
+
+    /// Has it read, and change if it may, what is in `space`, unless it does so
+    /// already. It relies on the `locks` that are held by then.
+    async fn start(
+        &mut self,
+        (queries, space): (&Queries<'a, S>, SpaceId),
+        (shards, locks): (&S, &Locks<'a, S>),
+    ) -> Result<(), Refusal> {
+        let Work::Nothing(access) = self.work else {
+            return Ok(());
+        };
+        self.work = if access == Access::ReadOnly {
+            Work::Reads(shards.now(), State::ReadOnly)
+        } else if queries.may_write(space).await? {
+            self.relies = locks.held().collect();
+            Work::Changes(Box::new(queries.begin(space)))
+        } else {
+            Work::Reads(shards.now(), State::Forbidden)
+        };
+        Ok(())
+    }
+
+    /// Keeps where it is as `name`.
+    fn save(&mut self, name: String) {
+        let saved = match &mut self.work {
+            Work::Changes(transaction) => transaction.save(),
+            // It is where a transaction begins.
+            Work::Nothing(_) | Work::Reads(..) => Saved::default(),
+        };
+        self.saves.push((name, (saved, self.words.len())));
+    }
+
+    /// Goes back to the savepoint at `place`.
+    fn back(&mut self, place: usize) {
+        self.saves.truncate(place.saturating_add(1));
+        let saved = self.saves.last().map(|(_, saved)| *saved);
+        let (saved, words) = saved.unwrap_or_default();
+        self.words.truncate(words);
+        if let Work::Changes(transaction) = &mut self.work {
+            transaction.back(saved);
+        }
+    }
+
+    /// Forgets the savepoint at `place` and those after it.
+    fn release(&mut self, place: usize) {
+        let released = self.saves.split_off(place);
+        if let (Work::Changes(transaction), Some((_, (saved, _)))) =
+            (&mut self.work, released.first())
+        {
+            transaction.release(*saved);
         }
     }
 

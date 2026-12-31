@@ -61,6 +61,7 @@ use oleaph_storage::{
     MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
     Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
+use oleaph_turns::Sender;
 
 mod answering;
 mod as_of;
@@ -902,6 +903,7 @@ impl Call {
             Self::Propose(command) => {
                 let encoded = command.clone().encode().map_err(io::Error::other)?;
                 put_tagged(out, PROPOSE, encoded.payload())?;
+                put_sender(out, asked_from(command));
             }
             Self::Submit(order) => put_tagged(out, SUBMIT, order)?,
             Self::Status { ingress, expiry } => put_ingress(out, STATUS, ingress, *expiry),
@@ -1055,7 +1057,11 @@ impl Call {
                 at: Version::new(reader.read()?),
                 window: Window::decode(reader)?,
             }),
-            PROPOSE => Ok(Self::Propose(Command::decode(reader.bytes()?)?)),
+            PROPOSE => {
+                let command = Command::decode(reader.bytes()?)?;
+                let from = read_sender(reader)?;
+                Ok(Self::Propose(sent(command, from)))
+            }
             SUBMIT => Ok(Self::Submit(reader.bytes()?.to_vec())),
             STATUS => Ok(Self::Status {
                 ingress: reader.read()?,
@@ -1411,6 +1417,45 @@ fn put_listed(out: &mut Vec<u8>, windows: &[Window], since: Deadline) -> io::Res
     out.extend_from_slice(&since.nanos().to_le_bytes());
     put_count(out, windows.len())?;
     windows.iter().try_for_each(|window| window.encode(out))
+}
+
+/// Appends where a call was asked for `from`, which is no part of the command
+/// that the call is, for [`read_sender`].
+fn put_sender(out: &mut Vec<u8>, from: Option<Sender>) {
+    match from {
+        None => out.push(0),
+        Some(from) => {
+            out.push(1);
+            out.extend_from_slice(&from.get().to_le_bytes());
+        }
+    }
+}
+
+/// Where `command` was asked for from, if it is a call and that is known.
+fn asked_from(command: &Command) -> Option<Sender> {
+    if let Command::Call(call) = command {
+        call.sender()
+    } else {
+        None
+    }
+}
+
+/// `command`, asked for from `from` if it is a call.
+fn sent(command: Command, from: Option<Sender>) -> Command {
+    if let Command::Call(call) = command {
+        Command::Call(call.sent_from(from))
+    } else {
+        command
+    }
+}
+
+/// Reads what [`put_sender`] wrote.
+fn read_sender(reader: &mut Reader<'_>) -> Result<Option<Sender>, DecodeError> {
+    match reader.read::<u8>()? {
+        0 => Ok(None),
+        1 => Ok(Some(Sender::new(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// Appends [`Call::Grounded`] of `command` and `proofs`.

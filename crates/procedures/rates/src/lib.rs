@@ -27,11 +27,11 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use asked::{Asked, Target};
+pub use asked::{Asked, Target};
 
 /// The rules that an app may have.
 const MOST: usize = 64;
-/// The bytes that one may be long.
+/// The bytes that one may be long, and what one is about too.
 const LONGEST: usize = 1 << 10;
 /// The longest time that one counts for.
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);

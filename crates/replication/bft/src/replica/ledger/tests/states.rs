@@ -4,15 +4,19 @@
 mod taken {
     use std::num::NonZeroU64;
 
+    use oleaph_allowance::Allowance;
     use oleaph_codec::Reader;
+    use oleaph_graph::Partitions;
     use oleaph_shard::ShardState;
-    use oleaph_storage::{Command, Fielded, Mend, WriteBatch};
+    use oleaph_storage::{Command, Fielded, Gathers as _, Mend, WriteBatch};
 
     use crate::checkpoint::{Height, Interval, Milestone};
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
+    use crate::replica::ledger::tests::add_vertex;
     use crate::replica::states::{decode, start};
-    use crate::replica::{Haul, Ledger, Outline};
+    use crate::replica::{Haul, Load, Owns as _, Spool};
+    use crate::replica::{KeysIn, Ledger, Outline, Slack};
 
     /// The command that writes `key`, as a block orders it.
     fn write(key: &str) -> Vec<u8> {
@@ -56,10 +60,13 @@ mod taken {
         let before = behind.attested();
         // Not one that is not the state named, nor one that reads as none.
         assert!(behind.leap(kept[0].0, &encoded).is_err(), "another state");
-        let garbage = Haul::new(b"garbage".to_vec(), encoded.keys(), Vec::new());
+        let garbage = Haul::new(
+            (b"garbage".to_vec(), Vec::new()),
+            encoded.keys(),
+            Vec::new(),
+        );
         assert!(behind.leap(fourth, &garbage).is_err(), "none");
-        let framed = encoded.framed().to_vec();
-        let lacking = Haul::new(framed, encoded.keys(), Vec::new());
+        let lacking = encoded.with(Vec::new());
         assert!(behind.leap(fourth, &lacking).is_err(), "without its keys");
         assert_eq!(behind.attested(), before, "as it was");
         let snapshot = behind.leap(fourth, &encoded).unwrap();
@@ -77,12 +84,40 @@ mod taken {
         assert!(further.leap(fourth, &encoded).is_err(), "behind it");
     }
 
+    #[test]
+    fn a_ledger_moves_on_to_the_graph_another_kept() {
+        let vertices = |ledger: &mut Ledger, vgps: &[u32]| {
+            for vgp in vgps {
+                let vertex = Tick::untimed(vec![add_vertex(*vgp, 0)]);
+                let _settled = ledger.apply(&vertex, &vouchers());
+            }
+        };
+        let new = || Ledger::new(ShardState::default());
+        let (mut whole, mut behind, mut none) = (new(), new(), new());
+        vertices(&mut whole, &[3, 3, 5, 9]);
+        vertices(&mut behind, &[3, 5]);
+        let haul = whole.encoded();
+        let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
+        for ledger in [&mut behind, &mut none] {
+            let snapshot = ledger.leap(state, &haul).unwrap();
+            assert_eq!(snapshot.milestone(), state);
+            assert_eq!(ledger.attested(), whole.attested());
+            assert_eq!(ledger.attested(), ledger.afresh());
+            assert_eq!(ledger.state().graph(), whole.state().graph());
+        }
+        let kept = whole.checkpoint_from(&crate::Annals::default(), &[]);
+        assert_eq!(kept.unwrap().milestone(), state);
+        vertices(&mut whole, &[5, 12]);
+        vertices(&mut behind, &[5, 12]);
+        assert_eq!(behind.attested(), whole.attested(), "it goes on");
+    }
+
     /// The subtrees of the keys of `whole` that are cut as far as they go,
     /// as `behind` takes them: those it holds stay. And how many leaves it
     /// takes.
     fn differing(whole: &Ledger, behind: &Ledger) -> (Haul, usize) {
         let all = whole.encoded();
-        let [Mend::Are(leaves)] = all.parts() else {
+        let Some(Ok(Mend::Are(leaves))) = all.parts().next() else {
             panic!("it holds keys");
         };
         let mut taken = 0_usize;
@@ -90,17 +125,17 @@ mod taken {
         let parts = twigs.iter().map(|twig| {
             let (first, last) = (twig.first().to_vec(), twig.last().to_vec());
             if behind.holds(twig) {
-                return Mend::Stay(first, last);
+                return Load::Own(twig.clone());
             }
             let within = leaves
                 .iter()
                 .filter(|(key, _)| (&first..=&last).contains(&key));
             let within: Vec<_> = within.cloned().collect();
             taken = taken.saturating_add(within.len());
-            Mend::Are(within)
+            Load::taken(within, &mut Spool::default()).unwrap()
         });
         let parts = parts.collect();
-        (Haul::new(all.framed().to_vec(), all.keys(), parts), taken)
+        (all.with(parts), taken)
     }
 
     #[test]
@@ -139,7 +174,57 @@ mod taken {
             assert_eq!(snapshot.milestone(), state);
             assert_eq!(moved.attested(), moved.afresh(), "the tree");
             assert_eq!(moved.state().kv(), whole.state().kv(), "the keys");
-            assert_eq!(moved.encoded(), whole.encoded());
+            let same = whole.encoded();
+            assert_eq!(moved.encoded().framed(), same.framed());
+            assert_eq!(moved.encoded().keys(), same.keys());
+        }
+    }
+
+    #[test]
+    fn a_state_larger_than_a_ledger_may_hold_is_in_files_as_it_moves_on() {
+        type Place = fn(Ledger) -> Ledger;
+        // Keys of 512 KiB each, 20 MiB of them.
+        let write = |ledger: &mut Ledger, keys: std::ops::Range<u8>, value: u8| {
+            for key in keys {
+                let batch = WriteBatch::new().put([key], vec![value; 512 << 10]);
+                let command = Command::Kv(batch).encode().unwrap();
+                let order = order(&ingress(1, key, command.payload().to_vec()));
+                let _settled = ledger.apply(&Tick::untimed(vec![order]), &vouchers());
+            }
+        };
+        let mut whole = Ledger::new(ShardState::default());
+        write(&mut whole, 0..41, 1);
+        let places: [(Place, _); 3] = [
+            (|ledger| ledger, false),
+            (
+                |ledger| ledger.within(Allowance::new(1 << 20).share()),
+                true,
+            ),
+            (
+                |ledger| ledger.keeping_in(KeysIn::Files(Slack::DEFAULT)),
+                true,
+            ),
+        ];
+        for (place, in_files) in places {
+            let dir = tempfile::tempdir().unwrap();
+            let behind = Ledger::new(ShardState::default()).housed(dir.path());
+            let mut behind = place(behind.unwrap());
+            write(&mut behind, 0..1, 2);
+            let (haul, _) = differing(&whole, &behind);
+            let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
+            let before = (behind.attested(), behind.state().kv().clone());
+            let mut loads = haul.loads();
+            let _last = loads.pop();
+            let lacking = haul.with(loads);
+            assert!(behind.leap(state, &lacking).is_err(), "without a key");
+            assert_eq!((behind.attested(), behind.state().kv().clone()), before);
+            let _kept = behind.leap(state, &haul).unwrap();
+            assert_eq!(behind.attested(), behind.afresh(), "the tree");
+            assert_eq!(behind.state().kv(), whole.state().kv(), "the keys");
+            assert_eq!(behind.state().waiting() < 41, in_files);
+            // It goes on from there.
+            write(&mut behind, 3..4, 4);
+            assert_eq!(behind.attested(), behind.afresh(), "and after");
         }
     }
 
@@ -167,7 +252,7 @@ mod taken {
         let (state, encoded) = &here[0];
         assert_eq!(start(encoded.framed()).unwrap(), b"here");
         assert!(
-            decode(encoded.framed(), Fielded::default()).is_ok(),
+            decode(encoded.framed(), Fielded::default(), Partitions::default()).is_ok(),
             "the state reads back"
         );
         assert_ne!(*state, there[0].0, "the root covers it");
@@ -195,7 +280,7 @@ mod handed {
     use crate::order::Conveyance;
     use crate::order::{Order, SignedIngress};
     use crate::replica::certified::Claim;
-    use crate::replica::feeds::Feeds;
+    use crate::replica::terms::Feeds;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::view::Time;

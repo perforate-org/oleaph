@@ -1,11 +1,13 @@
 //! What earlier queries learned of the spaces.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use oleaph_client::{Basis, Shards};
-use oleaph_gql::{Answer, Catalog, Shape, Text};
+use oleaph_gql::{Answer, Catalog, Name, Shape, Text, Value};
 use oleaph_grants::Grants;
+use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
 use oleaph_statements::{Asked, Ended, Language, Statements};
 
@@ -66,17 +68,32 @@ impl Known {
         }
     }
 
-    /// `space` is asked `text`, from now on.
-    pub(crate) fn begin(&self, space: SpaceId, text: &Text) -> Counted {
+    /// `space` is asked `text` with the values of `parameters`, from now on.
+    pub(crate) fn begin(
+        &self,
+        space: SpaceId,
+        (text, parameters): (&Text, &BTreeMap<String, Value>),
+    ) -> Counted {
         let language = if text.is_sql() {
             Language::Sql
         } else {
             Language::Gql
         };
         let asked = |statements: &Arc<Statements>| {
-            statements.begin(space.get().into(), (language, text.as_str()))
+            let given = parameters.iter();
+            let asked = statements.begin(space.get().into(), (language, text.as_str()));
+            asked.with(given.map(|(name, value)| format!("${name} = {value}")))
         };
         Counted(self.statements.as_ref().map(asked))
+    }
+
+    /// A client at `from` was not let in to `space`. It was told `state`, and
+    /// `why` says more to those who look after the space.
+    pub fn turned_away(&self, space: SpaceId, from: IpAddr, (state, why): (State, &'static str)) {
+        if let Some(statements) = &self.statements {
+            let why = format!("{}: {why}", state.told());
+            statements.turned_away(space.get().into(), from, why);
+        }
     }
 
     /// The graph of `basis`, on `shards`, which gives new rows their numbers.
@@ -124,11 +141,59 @@ impl Known {
     }
 }
 
+/// A statement that waits for locks before it is asked, as [`Queries::locking`]
+/// says. One that is dropped was given up.
+///
+/// [`Queries::locking`]: crate::Queries::locking
+#[must_use = "it is counted as one that was given up unless it is over"]
+#[derive(Debug)]
+pub struct Locking(Counted);
+
+impl Locking {
+    pub(crate) const fn new(counted: Counted) -> Self {
+        Self(counted)
+    }
+
+    /// It holds them all, and is asked now.
+    pub fn done(self) {
+        self.0.locked();
+    }
+
+    /// It does not get one, as `state` says, and is not asked.
+    pub fn failed(self, state: State) {
+        if let Some(asked) = self.0.0 {
+            asked.end(Ended::Failed(state.told().into()));
+        }
+    }
+}
+
 /// A query that is counted as it ends, if any is.
 #[must_use = "it is counted as it ends"]
+#[derive(Debug)]
 pub(crate) struct Counted(Option<Asked>);
 
 impl Counted {
+    /// The same, asked by the request with the number `request`.
+    pub(crate) fn of(self, request: Option<RequestId>) -> Self {
+        Self(self.0.map(|asked| asked.of(request)))
+    }
+
+    /// It is about to run again, as others were changing what it was to
+    /// change.
+    pub(crate) fn again(&self) {
+        if let Some(asked) = &self.0 {
+            asked.again();
+        }
+    }
+
+    /// It read so many `rows`, by the indexes that `names` gives. They are
+    /// asked for only when somebody is to be told of them.
+    pub(crate) fn read<'n>(&self, rows: u64, names: impl FnOnce() -> BTreeSet<&'n Name>) {
+        if let Some(asked) = self.0.as_ref().filter(|asked| asked.is_noted()) {
+            asked.read(rows, names().into_iter().map(Name::as_str));
+        }
+    }
+
     /// It was answered with `answer`.
     pub(crate) fn answered(self, answer: &Answer) {
         if let Some(asked) = self.0 {
@@ -162,6 +227,13 @@ impl Counted {
         match shape {
             Ok(_) => self.forget(),
             Err(error) => self.unanswered(error),
+        }
+    }
+
+    /// It has the locks that it needs, and only runs from here on.
+    fn locked(self) {
+        if let Some(asked) = self.0 {
+            asked.locked();
         }
     }
 

@@ -13,15 +13,17 @@ pub mod args;
 pub mod charter;
 pub mod chores;
 pub mod client;
+pub mod complaints;
 pub mod console;
 pub mod shown;
-pub mod space;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::env;
 use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +33,7 @@ use oleaph_allowance::Allowance;
 use oleaph_bft::{Directory as _, Listed};
 use oleaph_crypto::{DualKey, KeyPurpose, NodeSecret, Principal, VerifyingKey};
 use oleaph_http::Views;
+use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
@@ -44,11 +47,12 @@ use oleaph_raft::{Backup, Member, NodeId, Peer};
 use oleaph_shard::ShardId;
 use oleaph_statements::Statements;
 use oleaph_storage::{Deadline, Window};
-use tokio::io::{AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader, Lines, Stdin};
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader, Lines, Stdin};
 use tokio::net::TcpListener;
 #[cfg(unix)]
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
 
 use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
@@ -59,14 +63,17 @@ use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Kin, Seat};
 use crate::chores::balance::fare::Witness;
+use crate::chores::balance::space::{self, Uncreated};
 use crate::chores::committees::{self, errand, follow};
 use crate::chores::install::{Unrecorded, finding, shadow, widening};
 use crate::chores::{
     Chore, Rounds, Turns, archive, balance, index, install, outcall, reap, report, split, sweep,
 };
+use crate::complaints::complain;
 use crate::console::{Reply, execute};
+use crate::shown::noticing;
+use crate::shown::others::Others;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
-use crate::space::Uncreated;
 use oleaph_charter::{Charter, Keeps};
 use oleaph_join::Anchors;
 use oleaph_join::secret::SecretFile;
@@ -527,6 +534,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         views,
         me,
         said: restored,
+        journal,
         allowance,
     } = open(&settings, secret, &credentials).await?;
     let mut out = tokio::io::stdout();
@@ -544,6 +552,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
     };
     let searching = engine.as_ref().map(|(listener, _)| listener);
     announce(&mut out, &scrapes, &server, searching).await?;
+    journal.note(Level::Info, &starting_as(settings.listen(), env::args()));
     for line in restored {
         say(&mut out, &line).await?;
     }
@@ -806,11 +815,25 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         stopped = chores => stopped,
         stopped = console => stopped,
     };
+    match &stopped {
+        Ok(()) => journal.note(Level::Info, "stops, as it was told to"),
+        Err(error) => journal.note(Level::Error, &format!("stops: {error}")),
+    }
     stopped?;
     drop((engine, sends, sights, movers, reaping));
     tidying.end().await;
     store.shutdown()?;
     Ok(())
+}
+
+/// What is noted of a node that starts, listens at `addr` and was given `args`:
+/// the names of its options, not their values, some of which are secret.
+fn starting_as(addr: SocketAddr, args: impl Iterator<Item = String>) -> String {
+    let options = args.filter(|arg| arg.starts_with("--"));
+    let options = options.map(|arg| arg.split('=').next().unwrap_or("--").to_owned());
+    let options: Vec<String> = options.collect();
+    let (version, options) = (env!("CARGO_PKG_VERSION"), options.join(" "));
+    format!("oleaph {version} starts at {addr} with {options}")
 }
 
 /// Looks `every` so often that no one waits for, as one does for the
@@ -909,6 +932,8 @@ struct Serving {
     /// Runs the queries that clients send this node.
     #[expect(dead_code, reason = "held, as the server does not hold it")]
     runs: Arc<client::Runs>,
+    /// Notes what happens to the node, until it drops.
+    noticing: JoinSet<()>,
     /// What the apps that run here log and what statements were asked, whose
     /// last is written as this drops.
     #[expect(dead_code, reason = "held for its drop, which writes the last")]
@@ -916,6 +941,22 @@ struct Serving {
 }
 
 impl Serving {
+    /// Has the node, which `me` reaches, look at itself and at the others,
+    /// note in `journal` what happens, and show it all to its operators.
+    async fn look(
+        &mut self,
+        settings: &Settings,
+        me: &Peer,
+        (store, replicas, quic): (&Store, &Replicas, &Quic),
+        journal: &Journal,
+    ) -> Result<(), NodeError> {
+        let (witness, others) = witness(settings, self, (store, replicas, quic));
+        self.noticing =
+            noticing::notice(Arc::clone(&witness), Arc::clone(&others), journal.clone());
+        self.desk = desk(settings, (me, self), (witness, others), quic).await?;
+        Ok(())
+    }
+
     /// Where it takes the requests of each protocol besides its own.
     fn doors(&self) -> Doors {
         let open = [
@@ -936,7 +977,7 @@ impl Serving {
     }
 
     /// Where it serves Redis clients, if it does.
-    fn redis(&self) -> Option<std::net::SocketAddr> {
+    fn redis(&self) -> Option<SocketAddr> {
         self.redis.as_ref().map(client::Inside::addr)
     }
 
@@ -1243,21 +1284,32 @@ async fn s3(
     Ok(Some(client::Buckets::start(listener, client, keyring)?))
 }
 
-/// Has `serving` tell the other nodes how this one fares, and starts serving
-/// the node's console to browsers, if `settings` ask for it.
-async fn desk(
+/// What sees how the node of `serving` fares, which tells the others of it from
+/// now on, and what asks them the same.
+fn witness(
     settings: &Settings,
-    (me, serving): (&Peer, &Serving),
+    serving: &Serving,
     (store, committees, quic): (&Store, &Replicas, &Quic),
-) -> Result<Option<Desk>, NodeError> {
-    let witness = Witness::new(
+) -> (Arc<Witness>, Arc<Others>) {
+    let witness = Arc::new(Witness::new(
         (settings.id(), settings.dir(), settings.upkeep().reserve()),
         store.inbox(),
         committees.clone(),
-    );
-    let witness = Arc::new(witness);
+    ));
     let telling: Arc<dyn Telling> = Arc::<Witness>::clone(&witness);
     serving.server.tell_with(telling);
+    let others = Others::start(Arc::clone(&witness), quic.clone());
+    (witness, Arc::new(others))
+}
+
+/// Starts serving the console of the node of `serving` to browsers, which tells
+/// what was `seen`, if `settings` ask for it.
+async fn desk(
+    settings: &Settings,
+    (me, serving): (&Peer, &Serving),
+    seen: (Arc<Witness>, Arc<Others>),
+    quic: &Quic,
+) -> Result<Option<Desk>, NodeError> {
     let Some(addr) = settings.console() else {
         return Ok(None);
     };
@@ -1266,8 +1318,11 @@ async fn desk(
     let view = View::new(
         (settings.id(), me, settings.dir()),
         serving.doors(),
-        (witness, quic.clone()),
-        client::installing::linking::authorities(vouching)?,
+        seen,
+        (
+            quic.clone(),
+            client::installing::linking::authorities(vouching)?,
+        ),
     );
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
@@ -1309,13 +1364,12 @@ async fn carry_all(net: Net<'_>, replicas: &Replicas, shared: &BTreeMap<ShardId,
 /// What a node left undone whose replica of a new shard did not start.
 const UNSTARTED: &str = "a new shard did not start";
 
-/// Tells on stderr why what the node was to do about a shard that came of
+/// Tells, on stderr and in the node's log, why what the node was to do about a shard that came of
 /// another failed, if it did, after `what` it left undone: it does it as it
 /// starts again.
 async fn tell<T>((what, done): (&str, Result<T, NodeError>)) -> io::Result<()> {
     if let Err(error) = done {
-        let told = format!("oleaph: {what}: {error}\n");
-        tokio::io::stderr().write_all(told.as_bytes()).await?;
+        complain(&format!("{what}: {error}")).await?;
     }
     Ok(())
 }
@@ -1333,11 +1387,11 @@ async fn record(
         match space::charter(store, quic, space.clone()).await {
             Ok(_) => {}
             Err(error @ (Uncreated::Taken(_) | Uncreated::Spent)) => {
-                let told = format!(
-                    "oleaph: the space {} of a charter is not recorded: {error}\n",
-                    space.name()
-                );
-                tokio::io::stderr().write_all(told.as_bytes()).await?;
+                let name = space.name();
+                complain(&format!(
+                    "the space {name} of a charter is not recorded: {error}"
+                ))
+                .await?;
             }
             Err(_) => left.push(space),
         }
@@ -1345,20 +1399,11 @@ async fn record(
     Ok(left)
 }
 
-/// Tells the operator on `out` of a socket that is `cramped`, if the node
-/// starts the replicas of `charters`: only a committee fills one.
-async fn tell_of_room(
-    out: &mut (impl AsyncWrite + Unpin),
-    charters: &[PathBuf],
-    cramped: Option<impl fmt::Display>,
-) -> io::Result<()> {
-    match cramped.filter(|_| !charters.is_empty()) {
-        Some(cramped) => {
-            let told = format!("oleaph: {cramped}\n");
-            out.write_all(told.as_bytes()).await
-        }
-        None => Ok(()),
-    }
+/// What a node that starts the replicas of `charters` tells its operator on
+/// stderr of a socket that is `cramped`: only a committee fills one.
+fn told_of_room(charters: &[PathBuf], cramped: Option<impl fmt::Display>) -> Option<String> {
+    let cramped = cramped.filter(|_| !charters.is_empty())?;
+    Some(cramped.to_string())
 }
 
 /// A node that opened.
@@ -1384,6 +1429,8 @@ struct Opened {
     me: Peer,
     /// What to say of what it was restored from.
     said: Vec<String>,
+    /// Where what happens to it is noted.
+    journal: Journal,
     /// The memory its keys may take together.
     allowance: Allowance,
 }
@@ -1398,11 +1445,15 @@ fn timing(settings: &Settings) -> oleaph_raft::Settings {
     }
 }
 
-/// Where `member`, the node itself, takes what others send.
-fn bound(settings: &Settings, member: &Member) -> Result<Endpoint, NodeError> {
+/// Where `member`, the node itself, takes what others send. The operator is
+/// told if it has too little room for that.
+async fn bound(settings: &Settings, member: &Member) -> Result<Endpoint, NodeError> {
     let peers = settings.peers().iter();
     let bootstrap = peers.map(|(id, peer)| (*id, peer.key().clone()));
     let endpoint = Endpoint::bind(settings.listen(), member.secret(), bootstrap.collect())?;
+    if let Some(told) = told_of_room(settings.charters(), endpoint.cramped()) {
+        complain(&told).await?;
+    }
     Ok(endpoint
         .with_clients(settings.clients().to_vec())
         .with_guests(settings.guests()))
@@ -1415,8 +1466,9 @@ async fn open(
 ) -> Result<Opened, NodeError> {
     speak(settings.dir())?;
     let (mut recorded, statements) = shown::Kept::open(settings.dir())?;
+    let journal = recorded.journal();
     let member = Member::new(settings.id(), secret);
-    let endpoint = bound(settings, &member)?;
+    let endpoint = bound(settings, &member).await?;
     let quic = endpoint.transport();
     let replicas = Replicas::default();
     let (births, born) = mpsc::unbounded_channel();
@@ -1427,8 +1479,6 @@ async fn open(
     let allowance = charter::allowance(settings.upkeep().memory());
     let mut kin = BTreeMap::new();
     let (mut chartered, mut kept, mut said) = (Vec::new(), Vec::new(), Vec::new());
-    let (charters, cramped) = (settings.charters(), endpoint.cramped());
-    tell_of_room(&mut tokio::io::stderr(), charters, cramped).await?;
     for path in settings.charters() {
         kept.push(Charter::read(path)?);
         let within = (&tidings, &allowance);
@@ -1488,9 +1538,12 @@ async fn open(
         tidying,
         aiming,
         runs,
+        noticing: JoinSet::new(),
         recorded,
     };
-    server.desk = desk(settings, (&me, &server), (&store, &replicas, &quic)).await?;
+    server
+        .look(settings, &me, (&store, &replicas, &quic), &journal)
+        .await?;
     Ok(Opened {
         store,
         quic,
@@ -1504,6 +1557,7 @@ async fn open(
         views,
         me,
         said,
+        journal,
         allowance,
     })
 }
@@ -1704,7 +1758,7 @@ mod tests {
     use oleaph_raft::Waiting;
     use oleaph_shard::ShardId;
 
-    use super::{archive, divisible, tell_of_room, timing};
+    use super::{archive, divisible, timing, told_of_room};
     use crate::args::{Invocation, parse};
 
     #[test]
@@ -1724,18 +1778,24 @@ mod tests {
         assert_eq!(told("--archive a"), usual.trailing(kept));
     }
 
-    #[tokio::test]
-    async fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
+    #[test]
+    fn only_a_node_of_a_committee_tells_of_a_cramped_socket() {
         let charters = [PathBuf::from("charter")];
-        let mut out = Vec::new();
-        let little = Some("little room");
-        tell_of_room(&mut out, &[], little).await.unwrap();
-        tell_of_room(&mut out, &charters, None::<&str>)
-            .await
-            .unwrap();
-        assert_eq!(out, b"", "no committee, or room enough");
-        tell_of_room(&mut out, &charters, little).await.unwrap();
-        assert_eq!(out, b"oleaph: little room\n");
+        let told = told_of_room(&charters, Some("little room"));
+        assert_eq!(told.as_deref(), Some("little room"));
+        assert_eq!(told_of_room(&[], Some("little room")), None, "no committee");
+        assert_eq!(told_of_room(&charters, None::<&str>), None, "room enough");
+    }
+
+    #[test]
+    fn a_node_that_starts_tells_its_options_but_not_their_values() {
+        let addr = "127.0.0.1:7".parse().unwrap();
+        let args = ["oleaph", "run", "--id", "1", "--key=s3cret", "x"];
+        let said = super::starting_as(addr, args.map(str::to_owned).into_iter());
+        assert!(
+            said.ends_with(" starts at 127.0.0.1:7 with --id --key"),
+            "{said}"
+        );
     }
 
     #[test]

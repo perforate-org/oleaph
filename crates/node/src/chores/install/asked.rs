@@ -4,12 +4,16 @@
 use std::collections::BTreeMap;
 
 use oleaph_link::Roll;
-use oleaph_meta::{Day, Enrolling, Meta, Publishers, Registry, Rollout, SpaceName, Steering};
+use oleaph_meta::{
+    Day, Enrolling, Meta, Publishers, Registry, Rollout, Space, SpaceName, Steering,
+};
 use oleaph_net::{Quic, Replica};
-use oleaph_storage::{AppName, Curb, Edition, Editions, Grants, Limits, Role, Spent, Start};
+use oleaph_storage::{
+    AppName, Curb, Edition, Editions, Grants, Limits, Pauses, Role, Spent, Start,
+};
 
-use super::versions::{Landed, landed, listed, naming, steered};
-use super::{Unrecorded, enlisted, publishers_told, recordable, recounted, told};
+use super::versions::{Landed, landed, listed, naming, now, steered};
+use super::{Unrecorded, enlisted, paused, publishers_told, recordable, recounted, told};
 use crate::NodeError;
 use crate::args::installation::{Inquiry, Installation, Publishing, Steer, Untold};
 
@@ -36,6 +40,16 @@ impl<'node> Operated<'node> {
             Inquiry::History(app) => self.history(app).await,
             Inquiry::Rollout(app, steer) => self.steer(app, steer).await,
             Inquiry::Migrations(app) => self.migrations(app).await,
+            Inquiry::Pauses(app) => {
+                let registry = self.meta.registry().await?;
+                let _kept = kept(&registry, &self.space, &app)
+                    .ok_or_else(|| Untold::Uninstalled(app.clone()))?;
+                let id = registry.space(&self.space).map(Space::id);
+                let mut pauses = id.into_iter().flat_map(|id| registry.pauses(id));
+                let pauses = pauses.find(|(paused, _)| **paused == app);
+                let pauses = pauses.map(|(_, pauses)| pauses.clone()).unwrap_or_default();
+                Ok(paused(&app, &pauses, now()))
+            }
             Inquiry::Publishers(publishing) => publishers(&self, &self.space, publishing).await,
         }
     }
@@ -131,6 +145,7 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                 let grants: BTreeMap<&AppName, &Grants> = registry.grants(id).collect();
                 let spent: BTreeMap<&AppName, Spent> = registry.spent(id).collect();
                 let limits: BTreeMap<&AppName, Limits> = registry.limits(id).collect();
+                let pauses: BTreeMap<&AppName, &Pauses> = registry.pauses(id).collect();
                 let curbs: BTreeMap<&AppName, Curb> = registry.curbs(id, Day::today()).collect();
                 let installed: Vec<String> = registry
                     .apps(id)
@@ -145,6 +160,8 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                         let curbed = curbs
                             .get(app)
                             .map_or_else(String::new, |curb| format!(" curbed {curb}"));
+                        let barred = pauses.get(app).and_then(|all| all.at(now()).next());
+                        let barred = barred.map_or("", |_one| " paused");
                         let beside: Vec<String> = editions
                             .roles()
                             .filter(|(role, _)| *role != Role::Live)
@@ -156,7 +173,7 @@ pub(crate) async fn apps(meta: &Meta<'_, Replica, Quic>) -> String {
                             Start::Starting(_) => " starting",
                         };
                         format!(
-                            "{app} {}{starting}{beside}{granted} burned {} stores {}{limited}{curbed}",
+                            "{app} {}{starting}{beside}{granted} burned {} stores {}{limited}{curbed}{barred}",
                             editions.live().hex(),
                             used.fuel(),
                             used.stored()

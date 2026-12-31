@@ -6,8 +6,10 @@ use std::mem;
 use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
-use oleaph_field::{FieldError, Fields, cut as cut_tree, plant, replant, tend};
-use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
+use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, tend};
+use oleaph_graph::{
+    GraphRead, Listed, Partitions, Prints, Renewal, Roots as GraphRoots, Unrenewed, Vgp,
+};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
     Earlier, Fielded, FieldedState, Forgotten, Gathered, History, KvStateOn, Medium, MessageId,
@@ -118,14 +120,6 @@ impl Touched {
     /// now on, or is gone.
     pub(crate) fn taken(&mut self, id: MessageId, content: Option<Vec<u8>>) {
         let _before = self.taken.insert(id, content);
-    }
-
-    /// `key`'s leaf, which holds `versions` now, however many.
-    pub(crate) fn whole(&mut self, key: Vec<u8>, versions: Option<&History<'_>>) {
-        let digest = versions.map(History::digest);
-        let _before = self
-            .keys
-            .insert(key, digest.map_or(Known::Gone, Known::Digest));
     }
 
     /// Every leaf there is over `kv`, `receipts` and `imports`, but those
@@ -297,17 +291,23 @@ impl StateTree {
             let _new = batch.insert(&key_label(&key), versions.digest());
         }
         drop(batch);
-        Ok(Self::over(tree, state, (receipts, imports), taken))
+        Ok(Self::over(
+            tree,
+            (state, GraphRoots::default()),
+            (receipts, imports),
+            taken,
+        ))
     }
 
     /// The same tree, of a state whose keys may be in files: it reads the
-    /// index of each, and of the keys only what changed since.
+    /// index of each, and of the keys only what changed since. `graph` are
+    /// the trees over its graph, as far as they are known.
     ///
     /// # Errors
     ///
     /// When a file cannot be read.
     pub(crate) fn planted(
-        state: &FieldedShard,
+        (state, graph): (&FieldedShard, GraphRoots),
         held: (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, PagedError> {
@@ -318,14 +318,14 @@ impl StateTree {
         let mut tree = Tree::new();
         let since = kv.ungathered(None);
         plant(&mut tree, (fields, &since), oleaph_hands::most())?;
-        Ok(Self::over(tree, state, held, taken))
+        Ok(Self::over(tree, (state, graph), held, taken))
     }
 
     /// `tree`, that of the keys of `state`, with everything else that
     /// [`StateTree::of`] says.
     fn over<M: Medium>(
         mut tree: Tree,
-        state: &ShardStateOn<M>,
+        (state, mut graph): (&ShardStateOn<M>, GraphRoots),
         (receipts, imports): (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Self {
@@ -352,13 +352,33 @@ impl StateTree {
             let _new = sent.insert(id);
         }
         drop(batch);
+        graph.update(state.graph(), []);
         Self {
             tree,
-            graph: GraphRoots::of(state.graph()),
+            graph,
             sent,
             olders: Olders::default(),
             recent: VecDeque::new(),
         }
+    }
+
+    /// Begins from `graph`, whose trees it has, to get to the one of which
+    /// `list` has each chunk.
+    ///
+    /// # Errors
+    ///
+    /// When it is no such list.
+    pub(crate) fn renewal(
+        &self,
+        graph: &Partitions,
+        list: Vec<Listed>,
+    ) -> Result<Renewal, Unrenewed> {
+        Renewal::new(graph, &self.graph, list)
+    }
+
+    /// Each chunk of `graph`, whose trees it has, in order.
+    pub(crate) fn printed(&mut self, graph: &Partitions) -> Vec<(Listed, Prints)> {
+        self.graph.printed(graph)
     }
 
     /// The subtrees of the tree over the keys alone, side by side, all of
@@ -370,15 +390,38 @@ impl StateTree {
             .unwrap_or_default()
     }
 
+    /// The root of the tree over the keys alone.
+    pub(crate) fn whole(&self) -> Option<Digest> {
+        Twig::root(&self.keys(|_, _| false))
+    }
+
     /// The subtree of all its labels from `first` to `last`, if they make
     /// one.
     pub(crate) fn twig(&self, first: &[u8], last: &[u8]) -> Option<Twig> {
         self.tree.twigs((first, last), |_, _| false)?.pop()
     }
 
+    /// Whether the subtree `twig` is one of its own.
+    pub(crate) fn holds(&self, twig: &Twig) -> bool {
+        self.twig(twig.first(), twig.last()).as_ref() == Some(twig)
+    }
+
+    /// The hashes of the small subtrees it keeps apart among its labels from
+    /// `first` to `last`.
+    pub(crate) fn tips(&self, first: &[u8], last: &[u8]) -> Vec<Digest> {
+        self.tree.tips(first, last)
+    }
+
+    /// Whether it is sure to have no label after `before` and before `first`,
+    /// which it has.
+    pub(crate) fn adjoins(&self, before: &[u8], first: &[u8]) -> bool {
+        self.tree.after(before) == Some(first)
+    }
+
     /// Makes it the tree of `state`, `receipts` and `imports`, which another
     /// replica reached: `touched` names every leaf that may differ. It
-    /// proves nothing of the heights before.
+    /// proves nothing of the heights before. `graph` are the trees over its
+    /// graph.
     ///
     /// # Errors
     ///
@@ -386,32 +429,32 @@ impl StateTree {
     pub(crate) fn leap(
         &mut self,
         touched: Touched,
-        state: &FieldedShard,
+        (state, graph): (&FieldedShard, GraphRoots),
         held: (&Receipts, &Imports),
     ) -> Result<(), PagedError> {
         self.olders.clear();
         self.recent.clear();
+        self.graph = graph;
         self.update(touched, state, held)?;
-        self.graph = GraphRoots::of(state.graph());
         let now = self.tree.seal();
         self.tree.release(&now);
         Ok(())
     }
 
     /// Names the files `gathered` in place of the keys they took, once they
-    /// are installed in `kv`, whose tree it is: it holds the same.
+    /// are installed: `now` is what the keys whose tree it is say
+    /// [since](Fielded::since). It holds the same.
     ///
     /// # Errors
     ///
-    /// When a key cannot be read, or they do not hold what `kv` did.
+    /// When a key cannot be read, or they do not hold what the keys did.
     pub(crate) fn replant(
         &mut self,
         gathered: &Gathered,
-        kv: &FieldedState,
+        now: Option<(&Fields, Vec<Written>)>,
     ) -> Result<(), PagedError> {
         let merged = gathered.merged();
-        let fields = kv.fields().ok_or(FieldError::Stale)?;
-        let since = kv.ungathered(Some(merged.bounds()));
+        let (fields, since) = now.ok_or(FieldError::Stale)?;
         Ok(replant(
             &mut self.tree,
             merged,
@@ -796,9 +839,23 @@ impl StateTree {
         let pages = pages.into_iter();
         written.extend(pages.map(|page| (page_label(page), receipts.digest(page))));
         written.sort_unstable();
-        match kv.fields() {
-            Some(fields) => tend(&mut self.tree, &written, fields, oleaph_hands::most())?,
-            None => write(&mut self.tree, &written, oleaph_hands::most()),
+        self.write(&written, kv.fields())
+    }
+
+    /// Brings the leaves `written` names, in order, up to date: `fields` are
+    /// those of the keys it is the tree of.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn write(
+        &mut self,
+        written: &[Written],
+        fields: Option<&Fields>,
+    ) -> Result<(), PagedError> {
+        match fields {
+            Some(fields) => tend(&mut self.tree, written, fields, oleaph_hands::most())?,
+            None => write(&mut self.tree, written, oleaph_hands::most()),
         }
         Ok(())
     }

@@ -9,10 +9,10 @@ use std::str::FromStr;
 use oleaph_crypto::Principal;
 use oleaph_jobs::{Origin, PublisherId};
 use oleaph_rollout::{SHADOW, Tally};
-use oleaph_storage::{Edition, Share};
+use oleaph_storage::{Edition, Pausing, Share};
 
 /// What an entry says was done with its version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Change {
     /// It was put, and runs from then on.
@@ -31,6 +31,8 @@ pub enum Change {
     Held,
     /// It goes on to more people, after it was held.
     Resumed,
+    /// It ran while what nobody may ask the app changed so.
+    Pausing(Pausing),
 }
 
 /// Who changed the versions of an app.
@@ -46,14 +48,31 @@ pub enum Author {
     /// Nobody: a version on its way took its next step, was held or was
     /// stopped by itself, when it and the one before had failed so many.
     Rollout(Tally),
+    /// Nobody: enough members of a shard's committee found this of a version on
+    /// its way. Each knows only whom it answered itself, so no count is told.
+    Committee(Verdict),
+}
+
+/// What the members of a committee found of a version on its way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Verdict {
+    /// It may take its next step.
+    Onward,
+    /// It fails more people than the version before.
+    Failing,
+    /// Another shard of the space stopped it.
+    Elsewhere,
 }
 
 /// One change of an app's versions.
 ///
 /// Its text form is a line: when, in seconds since 1970, `live`, `tried`,
-/// `switched`, `stopped`, `held`, `resumed`, `shadow` or a share such as `5%`, the version,
+/// `switched`, `stopped`, `held`, `resumed`, `shadow`, a share such as `5%` or
+/// a [`Pausing`], the version,
 /// and `operator`, `controller <principal>`, `publisher <number>` and where
-/// the version [came from](Origin), or `rollout` and a [`Tally`].
+/// the version [came from](Origin), `rollout` and a [`Tally`], or `committee`
+/// and `onward`, `failing` or `elsewhere`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Entry {
     at: u64,
@@ -71,7 +90,7 @@ pub struct BadEntry;
 impl Entry {
     /// That `by` made `change` with `version` at `at`, in seconds since 1970.
     #[must_use]
-    pub const fn new(at: u64, (change, version): (Change, Edition), by: Author) -> Self {
+    pub fn new(at: u64, (change, version): (Change, Edition), by: Author) -> Self {
         Self {
             at,
             change,
@@ -89,8 +108,8 @@ impl Entry {
 
     /// What was done with the version.
     #[must_use]
-    pub const fn change(&self) -> Change {
-        self.change
+    pub const fn change(&self) -> &Change {
+        &self.change
     }
 
     /// The version.
@@ -116,6 +135,10 @@ const OPERATOR: &str = "operator";
 const CONTROLLER: &str = "controller";
 const PUBLISHER: &str = "publisher";
 const ROLLOUT: &str = "rollout";
+const COMMITTEE: &str = "committee";
+const ONWARD: &str = "onward";
+const FAILING: &str = "failing";
+const ELSEWHERE: &str = "elsewhere";
 
 impl fmt::Display for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -128,6 +151,7 @@ impl fmt::Display for Change {
             Self::Stopped => STOPPED,
             Self::Held => HELD,
             Self::Resumed => RESUMED,
+            Self::Pausing(pausing) => return pausing.fmt(f),
         })
     }
 }
@@ -144,7 +168,33 @@ impl FromStr for Change {
             HELD => Ok(Self::Held),
             RESUMED => Ok(Self::Resumed),
             SHADOW => Ok(Self::Shared(Share::NOBODY)),
-            share => share.parse().map(Self::Shared).map_err(|_| BadEntry),
+            other => {
+                let shared = other.parse().map(Self::Shared);
+                shared.or_else(|_| other.parse().map(Self::Pausing).map_err(|_| BadEntry))
+            }
+        }
+    }
+}
+
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Onward => ONWARD,
+            Self::Failing => FAILING,
+            Self::Elsewhere => ELSEWHERE,
+        })
+    }
+}
+
+impl FromStr for Verdict {
+    type Err = BadEntry;
+
+    fn from_str(text: &str) -> Result<Self, BadEntry> {
+        match text {
+            ONWARD => Ok(Self::Onward),
+            FAILING => Ok(Self::Failing),
+            ELSEWHERE => Ok(Self::Elsewhere),
+            _ => Err(BadEntry),
         }
     }
 }
@@ -156,6 +206,7 @@ impl fmt::Display for Author {
             Self::Controller(principal) => write!(f, "{CONTROLLER} {principal}"),
             Self::Publisher(id, origin) => write!(f, "{PUBLISHER} {id} {origin}"),
             Self::Rollout(tally) => write!(f, "{ROLLOUT} {tally}"),
+            Self::Committee(verdict) => write!(f, "{COMMITTEE} {verdict}"),
         }
     }
 }
@@ -168,6 +219,7 @@ impl FromStr for Author {
             None => (text == OPERATOR).then_some(Self::Operator),
             Some((CONTROLLER, principal)) => principal.parse().ok().map(Self::Controller),
             Some((ROLLOUT, tally)) => tally.parse().ok().map(Self::Rollout),
+            Some((COMMITTEE, verdict)) => verdict.parse().ok().map(Self::Committee),
             Some((PUBLISHER, rest)) => {
                 let (id, origin) = rest.split_once(' ')?;
                 Some(Self::Publisher(id.parse().ok()?, origin.parse().ok()?))

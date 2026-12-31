@@ -76,12 +76,21 @@ impl Databases for Server {
 
 /// Runs `test` over a server that holds nothing.
 pub(super) fn over<F: Future<Output = ()>>(seed: u64, test: impl FnOnce(&'static Server) -> F) {
+    over_known(seed, Known::nothing(), test);
+}
+
+/// The same, where `known` is what the server knows already.
+pub(super) fn over_known<F: Future<Output = ()>>(
+    seed: u64,
+    known: Known,
+    test: impl FnOnce(&'static Server) -> F,
+) {
     SimRuntime::with_seed(seed).block_on(async {
         let mut cluster = Cluster::start(seed, 3, Faults::default()).unwrap();
         cluster.settle().await.unwrap();
         test(Box::leak(Box::new(Server {
             cluster,
-            known: Arc::new(Known::nothing()),
+            known: Arc::new(known),
             running: Arc::default(),
             channels: Arc::default(),
         })))
@@ -210,6 +219,7 @@ impl Client {
                 databases: server,
                 guard: &guard,
                 running: &server.running,
+                from: [192, 0, 2, 1].into(),
             };
             // What goes wrong here ends the connection, as the client sees.
             if let Ok(Some((line, connection))) = Box::pin(meets.begin(far, privacy)).await {
@@ -320,18 +330,19 @@ impl Client {
         }
     }
 
-    /// The fields of the error that `sql` comes to, each after its letter, but
-    /// for those that every error has.
+    /// The fields of what `sql` fails with or has said, each after its letter,
+    /// but for those that every error has.
     pub(super) async fn fields(&mut self, sql: &str) -> Vec<String> {
         self.send(Asks::default().query(sql)).await;
         let mut fields = Vec::new();
         loop {
             let (tag, body) = soon(self.message()).await.unwrap();
             let mut body = Body(&body);
+            let common: &[u8] = if tag == b'E' { b"SVC" } else { b"SC" };
             match tag {
-                b'E' => {
+                b'E' | b'N' => {
                     let all = std::iter::from_fn(|| body.field());
-                    let own = all.filter(|(letter, _)| !b"SVC".contains(letter));
+                    let own = all.filter(|(letter, _)| !common.contains(letter));
                     fields
                         .extend(own.map(|(letter, said)| format!("{} {said}", char::from(letter))));
                 }

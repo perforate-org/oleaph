@@ -140,6 +140,7 @@ impl Installer<'_> {
                 | Install::Removal(_)
                 | Install::Grants { .. }
                 | Install::Config { .. }
+                | Install::Pause { .. }
                 | Install::Reads { .. }
                 | Install::Writers(_)
         );

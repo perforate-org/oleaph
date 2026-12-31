@@ -17,7 +17,7 @@ pub(crate) async fn called(
     (space, call): (SpaceId, Call),
     tab: &Tab,
 ) -> (Option<RequestId>, Result<Interpreted, Error>) {
-    let call = numbered(call, apps.now());
+    let call = numbered(call, apps.now()).sent_from(tab.sender());
     let request = call.request();
     let ran = apps.call(space, call).await;
     (request, ran.map(|ran| tab.put(ran)))
@@ -30,11 +30,15 @@ pub(crate) fn numbered(call: Call, now: SystemTime) -> Call {
     if call.request().is_some() {
         return call;
     }
-    let mut random = [0; 10];
-    if getrandom::fill(&mut random).is_err() {
+    match drawn(now) {
+        Some(request) => call.numbered(request),
         // What is logged of it is found by when it was.
-        return call;
+        None => call,
     }
-    let now = Moment::from_millis(Deadline::of(now).millis());
-    call.numbered(RequestId::issued(now, random))
+}
+
+/// The number of a request that comes in at `now`, unless the system has
+/// nothing random to make it of.
+pub(crate) fn drawn(now: SystemTime) -> Option<RequestId> {
+    RequestId::drawn(Moment::from_millis(Deadline::of(now).millis()))
 }

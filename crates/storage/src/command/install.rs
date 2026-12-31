@@ -28,7 +28,6 @@ mod grants;
 mod limits;
 mod lineup;
 mod parts;
-mod reads;
 mod settings;
 mod steer;
 
@@ -37,13 +36,14 @@ pub use config::{BadConfig, Config};
 pub use daemons::{BadDaemonName, BadDaemons, DaemonName, Daemons};
 pub use editions::{BadEdition, BadShown, Candidate, Debut, Edition, Editions, Role, Shown, Start};
 pub use grants::{BadGrant, Grant, Grants};
-pub use limits::{BadCurb, BadLimits, Curb, Limits};
+pub(crate) use limits::Readings;
+pub use limits::{
+    BadCurb, BadLimits, BadPauses, BadReads, Curb, Limits, Pause, Pauses, Pausing, Reads,
+};
 pub use lineup::{Lineup, Listed, Revision};
 pub use parts::{
     Backed, BadPart, BadSizes, Exceeds, Lacked, Manifest, Measure, Packed, Sizes, Unmade, Unpacked,
 };
-pub(crate) use reads::Readings;
-pub use reads::{BadReads, Reads};
 pub(crate) use settings::Settings;
 pub use settings::{
     Allowance, BadBodies, BadDestination, BadHeap, BadSearchable, Bodies, Destination,
@@ -331,6 +331,13 @@ pub enum Install {
         /// What it may spend.
         limits: Limits,
     },
+    /// What nobody may ask the app for a while, from now on.
+    Pause {
+        /// The app.
+        app: AppName,
+        /// What changes of that.
+        pausing: Pausing,
+    },
     /// How many nodes answer the calls of the app that only read from now on.
     /// A Byzantine fault tolerant shard keeps it for the nodes that ask: how
     /// it applies calls does not change.
@@ -548,6 +555,8 @@ const WITHIN: u8 = 29;
 const DAEMONS: u8 = 30;
 /// The tag of [`Install::Reads`].
 const READS: u8 = 31;
+/// The tag of [`Install::Pause`].
+const PAUSE: u8 = 32;
 
 /// Appends `tag | app`, which what is about one app begins with.
 fn put_app(out: &mut Vec<u8>, tag: u8, app: &AppName) -> Result<()> {
@@ -678,6 +687,7 @@ impl Install {
             | Self::Config { .. }
             | Self::Curb { .. }
             | Self::Limits { .. }
+            | Self::Pause { .. }
             | Self::Sizes(_)
             | Self::Part(_)
             | Self::Assembly { .. }
@@ -721,7 +731,8 @@ impl Install {
     /// on its way to everybody, `28 | name | body | format u32` for a version
     /// that leaves that format for good, `29 | prefix | change` for a change in
     /// an area, `30 | daemons` for which daemons may call apps, or
-    /// `31 | name | reads` for how many nodes answer the reads of one, the name,
+    /// `31 | name | reads` for how many nodes answer the reads of one, or
+    /// `32 | name | pausing` for what nobody may ask an app, the name,
     /// the body, the config, the line and the prefix length prefixed.
     ///
     /// # Errors
@@ -763,6 +774,10 @@ impl Install {
             Self::Limits { app, limits } => {
                 put_app(out, LIMITS, app)?;
                 limits.encode(out);
+            }
+            Self::Pause { app, pausing } => {
+                put_app(out, PAUSE, app)?;
+                pausing.encode(out)?;
             }
             Self::Reads { app, reads } => put_reads(out, app, *reads)?,
             Self::Sizes(sizes) => put_setting(out, SIZES, |out| sizes.encode(out)),
@@ -855,6 +870,10 @@ impl Install {
             CURB => Ok(Self::Curb {
                 app: AppName::decode(reader)?,
                 curb: Curb::decode(reader)?,
+            }),
+            PAUSE => Ok(Self::Pause {
+                app: AppName::decode(reader)?,
+                pausing: Pausing::decode(reader)?,
             }),
             LIMITS => Ok(Self::Limits {
                 app: AppName::decode(reader)?,

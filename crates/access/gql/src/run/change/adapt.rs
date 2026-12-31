@@ -268,7 +268,15 @@ fn adapted<'p>(
         .map(|(property, value)| (property, value.to_vec()));
     let whole = Record::of(values.chain(missing.cloned())).map_err(|_| Fault::NotKept)?;
     let whole = sight.facts().adapted(rows, (now, whole), reckoner)?;
-    meet(reckoner, sight.facts().unmet(rows, &whole))?;
+    // It was there before: which of the rows does not meet it is of no matter.
+    let met = meet(reckoner, sight.facts().unmet(rows, &whole));
+    met.map_err(|fault| {
+        if let Fault::Breach(breach) = fault {
+            Fault::Breach(breach.unheld())
+        } else {
+            fault
+        }
+    })?;
     if let Owner::Edge(edge) = owner {
         super::conform::joins(sight, edge)??;
     }

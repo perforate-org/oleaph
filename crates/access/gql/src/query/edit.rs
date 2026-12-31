@@ -1,7 +1,7 @@
 //! A query that changes the graph, on its way from its text to what it
 //! changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leaph_gql::Value;
 use oleaph_graph::GlobalVertexId;
@@ -12,14 +12,17 @@ use super::heading::heading;
 use crate::catalog::Catalog;
 use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
 use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::Moving;
+use crate::catalog::table::reference::timing::Timed;
 use crate::catalog::table::sequence::Sequence;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::change::Drawing;
 use crate::plan::column::ResultColumn;
 use crate::plan::lower::{Ending, Lowered, Purpose};
 use crate::run::change::reckon::Reckoner;
+use crate::run::change::refer;
 use crate::run::change::within::{self, Whereabouts};
 use crate::run::facts::Facts;
 use crate::run::facts::changed::Changes;
@@ -62,6 +65,12 @@ impl Edit {
     #[must_use]
     pub fn unknown(&self) -> &[String] {
         &self.lowered.unknown
+    }
+
+    /// As [`Query::indexes`](crate::Query::indexes).
+    #[must_use]
+    pub fn indexes(&self) -> BTreeSet<&Name> {
+        self.lowered.plan.indexes()
     }
 
     /// As [`Query::holds_by`](crate::Query::holds_by).
@@ -231,6 +240,16 @@ impl<'q, G: Graph> Draft<'q, G> {
         tables: &BTreeMap<Rows, Whereabouts>,
     ) -> Result<(), Broken<G::Error>> {
         within::emptied(self.run.known(), tables).await
+    }
+
+    /// Has rows be held against what they name as `timed` says from here on, as far
+    /// as that may wait: now, where they waited and do not any more.
+    ///
+    /// # Errors
+    ///
+    /// [`Broken`]: with [`Fault::Breach`] when some name what is not there.
+    pub async fn heed(&mut self, timed: &Timed) -> Result<(), Broken<G::Error>> {
+        refer::heed(self.run.known(), timed).await
     }
 
     /// What is to be changed by all the edits, which are over: rows name others

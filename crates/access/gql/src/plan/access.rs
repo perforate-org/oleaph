@@ -18,9 +18,10 @@ use super::early::reads;
 use super::expr::{Expr, Function, Labels, Property};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
+use crate::catalog::index::Sharing;
 use crate::catalog::index::part::Part;
 use crate::catalog::index::readable::Readable;
-use crate::catalog::index::{Carriers, End, Sharing, Sought};
+use crate::catalog::index::{Carriers, End, Sought};
 use crate::catalog::source::Clause;
 
 /// A way to find vertices.
@@ -78,7 +79,7 @@ impl Access {
 pub(super) fn extent(lookup: &Lookup) -> Extent {
     let is = |wanted: &[CmpOp]| lookup.by.iter().any(|(op, _)| wanted.contains(op));
     let is_whole = lookup.alike.len() >= lookup.index.by().sorted().len();
-    if is_whole && lookup.index.sharing() == Sharing::One {
+    if is_whole && lookup.index.sharing() != Sharing::Many {
         Extent::One
     } else if !lookup.alike.is_empty() {
         Extent::Alike

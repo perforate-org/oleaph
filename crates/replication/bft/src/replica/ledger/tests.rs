@@ -32,7 +32,7 @@ use crate::replica::Haul;
 use crate::replica::terms::{Setting, Terms};
 use crate::view::Epoch;
 use crate::view::Time;
-use oleaph_crypto::merkle::Digest;
+use oleaph_crypto::merkle::Twig;
 
 use std::num::NonZeroU64;
 
@@ -648,7 +648,11 @@ fn a_ledger_starts_again_from_the_state_it_kept() {
         .resume(ledger.encoded().stored(ledger.height()))
         .unwrap();
     assert!(!awaited.course().awaits(), "it holds the state");
-    let garbage = Haul::new(b"garbage".to_vec(), Digest::new([0; 32]), Vec::new());
+    let garbage = Haul::new(
+        (b"garbage".to_vec(), Vec::new()),
+        Twig::root(&[]).unwrap(),
+        Vec::new(),
+    );
     assert!(
         Ledger::new(ShardState::default())
             .resume(garbage.stored(ledger.height()))
@@ -712,7 +716,7 @@ fn the_root_says_the_state_last_kept_before_its_height() {
     // state says, of the state kept before it.
     let resumed = Ledger::new(ShardState::default())
         .every(every)
-        .resume(taken.clone().stored(Height::new(4)))
+        .resume(taken.stored(Height::new(4)))
         .unwrap();
     assert_eq!(resumed.summary().kept(), second);
     assert_eq!(resumed.attested(), ledger.attested());

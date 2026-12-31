@@ -1,5 +1,6 @@
-//! The states of its ledger a member keeps at checkpoints, and the one it
-//! hands whoever lags.
+//! The states of its ledger a member tells the others of: which its headers
+//! say it applied ([`Attesting`]), those it keeps at checkpoints, and the one
+//! it hands whoever lags.
 //!
 //! It settles on a state once a quorum's word shows that to others
 //! (`specs/settle/settle.qnt`): whoever lags takes the blocks after the one
@@ -10,6 +11,12 @@ use std::io;
 use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
 use crate::replica::{Depot, Ledger, Snapshot, Whole};
+
+mod attesting;
+mod lending;
+
+pub use self::attesting::Attesting;
+pub(super) use self::lending::Lending;
 
 /// What shows others the state kept at a height.
 pub(super) type Word = (Height, Message);
@@ -35,6 +42,7 @@ impl Offered {
     }
 
     /// What shows it to others.
+    #[cfg(test)]
     pub(super) const fn shown(&self) -> &Message {
         &self.shown
     }

@@ -7,11 +7,14 @@
 //! runs, so that none stops halfway for want of it.
 //!
 //! A shard applies nothing while it waits for a call, so those that only
-//! their callers wait for leave some of it to the others.
+//! their callers wait for leave some of it to the others. Those take turns at
+//! the rest ([`Gate`]), so that a crowd at one app keeps nobody else waiting.
 
+use std::sync::mpsc;
 use std::sync::{Condvar, Mutex, PoisonError};
 
 use oleaph_storage::{Awaited, Body};
+use oleaph_turns::{Gate, Room as Share, Whose};
 
 use crate::limits::Limits;
 
@@ -20,7 +23,7 @@ use crate::limits::Limits;
 pub(crate) struct Slots {
     all: Pool,
     /// The most of it that calls take which only their callers wait for.
-    callers: Pool,
+    callers: Gate,
 }
 
 /// How many more calls may run at once, and what they may hold.
@@ -79,7 +82,7 @@ impl Slots {
     pub(crate) fn new(limits: Limits) -> Self {
         Self {
             all: Pool::new(limits),
-            callers: Pool::new(limits.for_callers()),
+            callers: limits.for_callers(),
         }
     }
 
@@ -88,7 +91,7 @@ impl Slots {
     pub(crate) fn take(&self, body: &Body<'_>) -> Slot<'_> {
         let memory = body.heap().bytes();
         let caller = match body.awaited() {
-            Awaited::ByCaller => Some(self.callers.take(memory)),
+            Awaited::ByCaller(whose) => self.turn(whose, memory),
             Awaited::ByShard | _ => None,
         };
         Slot {
@@ -96,12 +99,24 @@ impl Slots {
             _all: self.all.take(memory),
         }
     }
+
+    /// Room for a call that is `whose` and may hold `memory` bytes, once its
+    /// turn comes.
+    fn turn(&self, whose: Whose, memory: usize) -> Option<oleaph_turns::Place> {
+        let (told, turn) = mpsc::channel();
+        let _asked = self
+            .callers
+            .ask(whose, Share::new(1, memory), move |place| {
+                drop(told.send(place));
+            });
+        turn.recv().ok()
+    }
 }
 
 /// Room for one call while it runs.
 #[derive(Debug)]
 pub(crate) struct Slot<'slots> {
-    _caller: Option<Place<'slots>>,
+    _caller: Option<oleaph_turns::Place>,
     _all: Place<'slots>,
 }
 
@@ -165,6 +180,7 @@ mod tests {
     use std::time::Duration;
 
     use oleaph_storage::{Allowance, Awaited, Bodies, Body, Digest, Fuel, Heap, ReadFuel};
+    use oleaph_turns::Whose;
 
     use super::{Limits, Slots};
 
@@ -184,7 +200,7 @@ mod tests {
 
     /// The same, of a call that its caller alone waits for.
     fn asked(mebibytes: u16) -> Body<'static> {
-        heap(mebibytes).awaited_so(Awaited::ByCaller)
+        heap(mebibytes).awaited_so(Awaited::ByCaller(Whose::of(mebibytes)))
     }
 
     /// Hears once the call of `body` took room from `slots` and
@@ -253,6 +269,9 @@ mod tests {
         drop(held);
         assert!(comes(&large) && comes(&small), "one after another");
     }
+
+    //= docs/protection.md#calls-of-apps
+    //# **What is being written has a quarter of the room to itself.**
     #[test]
     fn calls_that_only_their_callers_wait_for_leave_room_for_a_shard_s() {
         let slots = slots(8, 9);
@@ -264,5 +283,16 @@ mod tests {
         assert!(comes(&waiter), "freed");
         let of_one = self::slots(8, 1);
         assert!(comes(&taking(&of_one, asked(8))), "all there is to such");
+    }
+
+    #[test]
+    fn a_crowd_of_calls_leaves_room_to_others() {
+        let slots = slots(8, 4);
+        let held = slots.take(&asked(1));
+        let crowd = taking(&slots, asked(1));
+        assert!(waits(&crowd), "as much again is left");
+        assert!(comes(&taking(&slots, asked(2))), "to another");
+        drop(held);
+        assert!(comes(&crowd));
     }
 }

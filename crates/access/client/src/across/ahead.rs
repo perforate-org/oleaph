@@ -34,7 +34,9 @@ pub(crate) async fn run<S: Shards>(
     if coordinator.shards.assurance(space) == Some(Assurance::Cft) {
         let mut txn = coordinator.begin_for(space, call).await;
         // Each shard finds whether the app may do what it did in the graph.
-        let kept = kept()?.aside().reaching(Some(Access::Write));
+        let kept = kept()?
+            .aside(call.whose(space.get()))
+            .reaching(Some(Access::Write));
         let ran = txn
             .run_on(Scout::new(settling), (space, call), &kept)
             .await?;

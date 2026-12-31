@@ -9,9 +9,10 @@
 //! the committee's word for the ledger, and so for the state it kept.
 //!
 //! A root names the state by its [`Manifest`]: the hash of each chunk of
-//! all that is not a key, and the root of the tree over the shard's keys,
-//! which the shard's attested root covers too, so that a replica has it
-//! as it applies. It says nothing of how a replica keeps its keys, which
+//! all that is neither a key nor of the graph, what each chunk of the graph's
+//! pages holds, and the root of the tree over the shard's keys. The shard's
+//! attested root covers the pages and the keys too, so that a replica has the
+//! hashes of both as it applies: a checkpoint reads neither. It says nothing of how a replica keeps its keys, which
 //! each does its own way.
 //!
 //! A replica catching up can take each chunk from anyone and check it, and
@@ -19,6 +20,7 @@
 //! or those of the subtrees it is made of, whatever parts the one that
 //! hands it over cut it into. It takes only what its own states lack.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, Write};
 use std::num::NonZeroU64;
@@ -28,6 +30,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::SigningKey;
 use oleaph_crypto::merkle::{Digest, Path};
+use oleaph_graph::Listed;
 use oleaph_shard::FieldedShard;
 
 use crate::committee::{Change, Domain, Signatures, Vouchers};
@@ -44,8 +47,8 @@ impl Interval {
     /// Two thousand blocks.
     ///
     /// A checkpoint stops a replica while it cuts and hashes the chunks
-    /// of all but the keys; what the blocks since the last one wrote to
-    /// the keys is written behind, once each however often. The
+    /// of all but the keys and the graph; what the blocks since the last one
+    /// wrote to those is written behind, once each however often. The
     /// blocks since the last certified checkpoint are what a replica that
     /// fell behind can take one by one, at tens of microseconds each,
     /// rather than the whole state, which costs it seconds to rebuild;
@@ -338,10 +341,64 @@ const ROOT_CONTEXT: &str = "oleaph 2026-12 bft state root";
 pub enum Part {
     /// Its manifest.
     Manifest,
-    /// Its chunk of this index, from 0.
+    /// Its chunk of this index, from 0: those of its graph's pages come last.
     Chunk(u32),
-    /// The subtree this leads to in the tree over its keys.
-    Keys(Path),
+    /// The subtree this leads to in the tree over its keys, but for the
+    /// subtrees of these that the asker has.
+    Keys(Path, Tips),
+}
+
+/// Subtrees that a replica has, by the starts of their hashes: enough to
+/// tell which it need not be sent. Should another start alike, it asks for
+/// that again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Tips(BTreeSet<[u8; Self::LEN]>);
+
+impl Tips {
+    /// How many bytes of a hash it goes by.
+    const LEN: usize = 8;
+
+    /// Those of these hashes.
+    #[must_use]
+    pub fn of(hashes: impl IntoIterator<Item = Digest>) -> Self {
+        Self(hashes.into_iter().filter_map(Self::start).collect())
+    }
+
+    const fn start(hash: Digest) -> Option<[u8; Self::LEN]> {
+        hash.as_bytes().first_chunk().copied()
+    }
+
+    /// Whether the subtree of hash `hash` is one of them.
+    #[must_use]
+    pub fn hold(&self, hash: Digest) -> bool {
+        Self::start(hash).is_some_and(|start| self.0.contains(&start))
+    }
+
+    /// Whether there are none.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Writes how many there are, `u32`, then each.
+    ///
+    /// # Errors
+    ///
+    /// When `out` fails or there are too many for their count.
+    pub fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
+        put_count(out, self.0.len())?;
+        self.0.iter().try_for_each(|start| out.write_all(start))
+    }
+
+    /// Reads what [`Tips::encode`] wrote.
+    ///
+    /// # Errors
+    ///
+    /// When the bytes end early.
+    pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let starts = (0..read_count(reader)?).map(|_| reader.read());
+        Ok(Self(starts.collect::<Result<_, _>>()?))
+    }
 }
 
 /// Names one chunk of a state: a hash of its bytes.
@@ -366,6 +423,19 @@ impl ChunkHash {
         )
     }
 
+    /// The name of the chunk `listed` of a graph's pages.
+    #[must_use]
+    pub const fn listed(listed: &Listed) -> Self {
+        Self(*listed.name().as_bytes())
+    }
+
+    /// Whether it is the name of `chunk`, of a graph's pages or another.
+    #[must_use]
+    pub fn names(&self, chunk: &[u8]) -> bool {
+        let pages = || Listed::named(chunk).is_some_and(|name| *name.as_bytes() == self.0);
+        *self == Self::of(chunk) || pages()
+    }
+
     /// The 32 bytes.
     #[must_use]
     pub const fn as_bytes(&self) -> &[u8; 32] {
@@ -380,7 +450,7 @@ impl fmt::Display for ChunkHash {
     }
 }
 
-/// All of a state at a checkpoint but its keys, in chunks, framed as one
+/// All of a state at a checkpoint but its keys and its graph, in chunks, framed as one
 /// run of bytes:
 ///
 /// ```text
@@ -469,24 +539,34 @@ impl<'a> Framed<'a> {
 }
 
 /// What names a shard's state at a checkpoint: the hash of each chunk of
-/// all but its keys, and the root of the tree over those.
+/// all but its graph and its keys, what each chunk of the graph's pages holds,
+/// and the root of the tree over the keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
     chunks: Vec<ChunkHash>,
+    pages: Vec<Listed>,
     keys: Digest,
 }
 
 impl Manifest {
-    /// The manifest of `chunks`, in order, and of keys whose tree has the
-    /// root `keys`.
-    pub(crate) fn over<'a>(chunks: impl IntoIterator<Item = &'a [u8]>, keys: Digest) -> Self {
-        Self::named(chunks.into_iter().map(ChunkHash::of).collect(), keys)
+    /// The manifest of `chunks`, in order, of a graph whose chunks are
+    /// `pages`, and of keys whose tree has the root `keys`.
+    pub(crate) fn over<'a>(
+        chunks: impl IntoIterator<Item = &'a [u8]>,
+        pages: Vec<Listed>,
+        keys: Digest,
+    ) -> Self {
+        Self::named(chunks.into_iter().map(ChunkHash::of).collect(), pages, keys)
     }
 
-    /// The manifest of the chunks `chunks` name, in order, and of keys
-    /// whose tree has the root `keys`.
-    pub(crate) const fn named(chunks: Vec<ChunkHash>, keys: Digest) -> Self {
-        Self { chunks, keys }
+    /// The manifest of the chunks `chunks` name, in order, of a graph whose
+    /// chunks are `pages`, and of keys whose tree has the root `keys`.
+    pub(crate) const fn named(chunks: Vec<ChunkHash>, pages: Vec<Listed>, keys: Digest) -> Self {
+        Self {
+            chunks,
+            pages,
+            keys,
+        }
     }
 
     /// The root of the tree over the keys alone.
@@ -495,65 +575,89 @@ impl Manifest {
         self.keys
     }
 
-    /// The hash of each chunk, in order.
+    /// The hash of each chunk but those of the graph, in order.
     #[must_use]
     pub fn chunks(&self) -> &[ChunkHash] {
         &self.chunks
     }
 
+    /// What each chunk of the graph's pages holds, in order.
+    #[must_use]
+    pub fn pages(&self) -> &[Listed] {
+        &self.pages
+    }
+
+    /// The name of each chunk of the state, in order: those of the graph
+    /// last.
+    pub fn names(&self) -> impl Iterator<Item = ChunkHash> + '_ {
+        let pages = self.pages.iter().map(ChunkHash::listed);
+        self.chunks.iter().copied().chain(pages)
+    }
+
+    /// The name of chunk `index` of the state.
+    #[must_use]
+    pub fn name(&self, index: u32) -> Option<ChunkHash> {
+        self.names().nth(usize::try_from(index).ok()?)
+    }
+
     /// How many chunks the state takes besides its keys.
     #[must_use]
     pub const fn count(&self) -> usize {
-        self.chunks.len()
+        self.chunks.len().saturating_add(self.pages.len())
     }
 
     /// Whether `bytes` are chunk `index` of the state.
     #[must_use]
     pub fn holds(&self, index: u32, bytes: &[u8]) -> bool {
-        usize::try_from(index)
-            .ok()
-            .and_then(|index| self.chunks.get(index))
-            .is_some_and(|hash| *hash == ChunkHash::of(bytes))
+        self.name(index).is_some_and(|name| name.names(bytes))
     }
 
+    /// Writes the hashes after their count, `u32`, then the chunks of the
+    /// graph likewise, then the root of the keys.
     pub(crate) fn encode(&self, out: &mut dyn Write) -> io::Result<()> {
         put_count(out, self.chunks.len())?;
         self.chunks
             .iter()
             .try_for_each(|hash| out.write_all(hash.as_bytes()))?;
+        put_count(out, self.pages.len())?;
+        out.write_all(&self.listed())?;
         out.write_all(self.keys.as_bytes())
     }
 
     /// Reads a manifest, which names at least the head.
     pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let count = read_count(reader)?;
-        if count == 0 {
+        // Each is read before there is room for the next: a count past what
+        // is left is a lie, and takes no memory.
+        let chunks = (0..read_count(reader)?).map(|_| reader.read().map(ChunkHash));
+        let chunks: Vec<_> = chunks.collect::<Result<_, _>>()?;
+        if chunks.is_empty() {
             return Err(DecodeError::Invalid);
         }
-        // Each hash takes 32 bytes, the keys' last: a count past what is left
-        // is a lie.
-        let bytes = usize::try_from(count)
-            .ok()
-            .and_then(|count| count.checked_add(1)?.checked_mul(32));
-        if bytes.is_none_or(|bytes| bytes > reader.remaining()) {
-            return Err(DecodeError::Truncated);
-        }
-        let chunks = (0..count)
-            .map(|_| reader.read().map(ChunkHash))
-            .collect::<Result<_, _>>()?;
+        let pages = (0..read_count(reader)?).map(|_| Listed::decode(reader));
+        let pages = pages.collect::<Result<_, _>>()?;
         let keys = Digest::new(reader.read()?);
-        Ok(Self { chunks, keys })
+        Ok(Self::named(chunks, pages, keys))
+    }
+
+    /// The chunks of the graph, one after another.
+    fn listed(&self) -> Vec<u8> {
+        let mut listed = Vec::new();
+        self.pages.iter().for_each(|of| of.encode(&mut listed));
+        listed
     }
 
     /// The root that names the state.
     #[must_use]
     pub fn root(&self) -> StateRoot {
         let mut hasher = blake3::Hasher::new_derive_key(ROOT_CONTEXT);
-        let count = u64::try_from(self.chunks.len()).unwrap_or(u64::MAX);
-        let _count = hasher.update(&count.to_le_bytes());
+        let sizes = [self.chunks.len(), self.pages.len()];
+        for count in sizes.map(|count| u64::try_from(count).unwrap_or(u64::MAX)) {
+            let _count = hasher.update(&count.to_le_bytes());
+        }
         for chunk in &self.chunks {
             let _chunk = hasher.update(chunk.as_bytes());
         }
+        let _pages = hasher.update(&self.listed());
         let _keys = hasher.update(self.keys.as_bytes());
         StateRoot::new(*hasher.finalize().as_bytes())
     }
@@ -566,10 +670,11 @@ mod tests {
     use oleaph_codec::{DecodeError, Reader};
     use oleaph_consensus::NodeId;
     use oleaph_crypto::merkle::Digest;
+    use oleaph_graph::{Change, Listed, Partitions, Roots, Vgp};
     use oleaph_shard::FieldedShard;
     use oleaph_storage::{Version, WriteBatch};
 
-    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, cut};
+    use super::{Framed, Height, Interval, Manifest, Milestone, Succession, Tips, cut};
     use crate::committee::{Domain, Endorsement, Signatures, Vouchers};
     use crate::fixture::{DOMAIN, change_to, closed_in, closed_to, committee, key, vouchers};
     use crate::rejection::Rejection;
@@ -586,6 +691,14 @@ mod tests {
     /// nodes 1 to 3 closed the one before with.
     fn succession_in(domain: Domain, epoch: u64, members: &[u64]) -> Succession {
         closed_in(domain, epoch, members, &[1, 2, 3])
+    }
+
+    #[test]
+    fn tips_tell_which_subtrees_they_are_and_whether_any() {
+        let [one, other] = [1, 2].map(|byte| Digest::new([byte; 32]));
+        let tips = Tips::of([one]);
+        assert!(tips.hold(one) && !tips.hold(other) && !tips.is_empty());
+        assert!(Tips::default().is_empty() && !Tips::default().hold(one));
     }
 
     #[test]
@@ -709,7 +822,7 @@ mod tests {
     fn the_root_names_the_state() {
         let of = |state: &FieldedShard, keys| {
             let chunks: Vec<_> = cut(state).map(Result::unwrap).collect();
-            Manifest::over(chunks.iter().map(Vec::as_slice), keys)
+            Manifest::over(chunks.iter().map(Vec::as_slice), Vec::new(), keys)
         };
         let (no_keys, a_key) = (Digest::new([0; 32]), Digest::new([1; 32]));
         let empty = of(&FieldedShard::default(), no_keys);
@@ -731,22 +844,62 @@ mod tests {
     #[test]
     fn the_root_names_each_chunk_in_order() {
         let chunks: [&[u8]; 3] = [b"head", b"keys", b"keys"];
-        let manifest = Manifest::over(chunks, KEYS);
+        let manifest = Manifest::over(chunks, Vec::new(), KEYS);
         assert_eq!(manifest.count(), 3, "three");
         assert_eq!(manifest.chunks()[1], manifest.chunks()[2], "same bytes");
         assert_ne!(manifest.chunks()[0], manifest.chunks()[1], "other bytes");
         assert!(manifest.holds(0, b"head"), "holds the head");
         assert!(!manifest.holds(0, b"keys"), "not at that index");
         assert!(!manifest.holds(3, b"keys"), "past the end");
-        let shorter = Manifest::over(chunks.into_iter().take(2), KEYS);
+        let shorter = Manifest::over(chunks.into_iter().take(2), Vec::new(), KEYS);
         assert_ne!(shorter.root(), manifest.root(), "the count counts");
-        let reordered = Manifest::over(chunks.into_iter().rev(), KEYS);
+        let reordered = Manifest::over(chunks.into_iter().rev(), Vec::new(), KEYS);
         assert_ne!(reordered.root(), manifest.root(), "the order counts");
+    }
+
+    /// A graph of one vertex, of `labels`, with its chunks and what each
+    /// holds.
+    fn graph(labels: Vec<lara_graph::NodeLabel>) -> (Vec<Vec<u8>>, Vec<Listed>) {
+        let mut graph = Partitions::default();
+        let vgp = Vgp::new(3);
+        let _added = graph.apply(&Change::AddNode { vgp, labels }).unwrap();
+        let list = Roots::of(&graph).chunks(&graph);
+        let chunks = list.iter().map(|listed| graph.chunk_from(listed.from()));
+        (chunks.map(Option::unwrap).collect(), list)
+    }
+
+    #[test]
+    fn the_chunks_of_the_graph_come_after_the_others() {
+        let (chunks, list) = graph(Vec::new());
+        let own: [&[u8]; 2] = [b"head", b"rest"];
+        let manifest = Manifest::over(own, list, KEYS);
+        assert_eq!(manifest.count(), 2 + chunks.len());
+        for (index, chunk) in (2..).zip(&chunks) {
+            assert!(manifest.holds(index, chunk), "{index}");
+            assert!(manifest.name(index).unwrap().names(chunk));
+            assert!(!manifest.holds(0, chunk) && !manifest.holds(index, b"head"));
+        }
+        assert_eq!(manifest.names().count(), manifest.count());
+        assert_eq!(manifest.name(u32::MAX), None);
+        // Whatever the graph holds, and that it is the graph's, counts.
+        let roots = [
+            Manifest::over(own, Vec::new(), KEYS),
+            Manifest::over(own, graph(vec![lara_graph::NodeLabel::new(1)]).1, KEYS),
+            Manifest::named(manifest.names().collect(), Vec::new(), KEYS),
+        ];
+        for other in roots {
+            assert_ne!(other.root(), manifest.root());
+        }
+        let mut encoded = Vec::new();
+        manifest.encode(&mut encoded).unwrap();
+        let mut reader = Reader::new(&encoded);
+        assert_eq!(Manifest::decode(&mut reader), Ok(manifest));
+        reader.finish().unwrap();
     }
 
     #[test]
     fn a_manifest_names_its_head_at_least() {
-        let manifest = Manifest::over([b"head".as_slice(), b"keys"], KEYS);
+        let manifest = Manifest::over([b"head".as_slice(), b"keys"], Vec::new(), KEYS);
         let mut encoded = Vec::new();
         manifest.encode(&mut encoded).unwrap();
         let mut reader = Reader::new(&encoded);

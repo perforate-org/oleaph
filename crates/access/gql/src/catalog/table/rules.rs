@@ -10,21 +10,25 @@ use leaph_gql_eval::store::NotStored;
 use oleaph_data::{PropertyId, Record};
 
 use super::preset::Giving;
+use super::reference::Reference;
 use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Doubled, Seen};
 use crate::catalog::index::part::{Part, Reckons};
-use crate::catalog::name::Name;
+use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::source::Clause;
 
 /// What of a table something would break. Nothing is changed then.
 ///
 /// It knows numbers alone: [`Self::told`] says it by names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Breach {
     /// The table.
     rows: Rows,
     why: Why,
+    /// What the row keeps that it is about, or what of that is known. `None` when
+    /// it is any row of the table that was there before this was asked of it.
+    held: Option<Box<Record>>,
 }
 
 /// Why something does not keep to a table.
@@ -59,12 +63,37 @@ pub enum Why {
 impl Breach {
     /// That `why` something does not keep to the table of `rows`.
     pub(crate) const fn new(rows: Rows, why: Why) -> Self {
-        Self { rows, why }
+        Self {
+            rows,
+            why,
+            held: None,
+        }
     }
 
-    /// The table.
+    /// It, of a row that keeps `held`.
+    pub(crate) fn of(self, held: Record) -> Self {
+        let held = Some(Box::new(held));
+        Self { held, ..self }
+    }
+
+    /// It, whatever the row keeps.
+    pub(crate) fn unheld(self) -> Self {
+        Self { held: None, ..self }
+    }
+
+    /// The table that something does not keep to.
     pub(crate) const fn rows(&self) -> Rows {
         self.rows
+    }
+
+    /// The table of the row that it is about, by `catalog`: one that rows of the
+    /// other name is of the table that they refer to.
+    pub(crate) fn holder(&self, catalog: &Catalog) -> Rows {
+        let Why::Named(place) = self.why else {
+            return self.rows;
+        };
+        let reference = self.referred(catalog, place);
+        reference.map_or(self.rows, |reference| Rows::Nodes(reference.to()))
     }
 
     /// Why it is one.
@@ -134,6 +163,7 @@ impl Breach {
     #[must_use]
     pub fn about(&self, catalog: &Catalog) -> About {
         let table = catalog.table(self.rows);
+        let holder = catalog.table(self.holder(catalog));
         let part = match self.why {
             Why::Null(property)
             | Why::Value(property, _)
@@ -141,9 +171,9 @@ impl Breach {
             | Why::Undeclared(property)
             | Why::Fixed(property) => catalog.property_name(property).cloned().map(Blamed::Column),
             Why::Unmatched(place) | Why::Named(place) => {
-                let reference = table.and_then(|table| table.references().get(place));
-                reference.map(|reference| {
+                self.referred(catalog, place).map(|reference| {
                     let to = catalog.called(Rows::Nodes(reference.to()));
+                    let (_, to) = catalog.parts(&to);
                     Blamed::Reference(reference.name().clone(), to)
                 })
             }
@@ -153,14 +183,49 @@ impl Breach {
             }
             Why::Ends | Why::Leaving => None,
         };
-        About::new(catalog.called(self.rows), part)
+        let about = About::new(self.rows, part, catalog);
+        let Some((holder, held)) = holder.zip(self.held.as_deref()) else {
+            return about;
+        };
+        let by = match self.why {
+            Why::Unmatched(place) => self.referred(catalog, place).map(Reference::by),
+            Why::Named(place) => self.referred(catalog, place).map(Reference::key),
+            Why::Null(_)
+            | Why::Value(..)
+            | Why::Unlabelled(_)
+            | Why::Undeclared(_)
+            | Why::Fixed(_)
+            | Why::Unmet(_)
+            | Why::Ends
+            | Why::Leaving => None,
+        };
+        let columns: Vec<_> = by.map_or_else(
+            || holder.columns().iter().collect(),
+            |by| {
+                let columns = by.properties().map(|property| holder.column(property));
+                columns.flatten().collect()
+            },
+        );
+        let values = columns.into_iter().map(|column| {
+            let value = held.get(column.property);
+            let value = value.map(Value::from_binary_bytes).transpose().ok()?;
+            Some(Shown {
+                name: catalog.property_name(column.property)?.to_string(),
+                column: Some(column.clone()),
+                value: value.unwrap_or(Value::Null),
+            })
+        });
+        about.of(values.collect::<Option<_>>().unwrap_or_default())
+    }
+
+    /// The reference in `place` among those of the table, as `catalog` has it.
+    fn referred<'c>(&self, catalog: &'c Catalog, place: usize) -> Option<&'c Reference> {
+        catalog.table(self.rows)?.references().get(place)
     }
 
     /// What the reference in `place` among those of the table is called.
     fn reference(&self, catalog: &Catalog, place: usize) -> String {
-        let table = catalog.table(self.rows);
-        let reference = table.and_then(|table| table.references().get(place));
-        reference.map_or_else(
+        self.referred(catalog, place).map_or_else(
             || place.to_string(),
             |reference| reference.name().to_string(),
         )
@@ -298,7 +363,7 @@ pub(crate) fn check(
         }
         let is_new = |property| was.is_none_or(|was| was.get(property) != now.get(property));
         if let Some(property) = missing(table, now).find(|property| is_new(*property)) {
-            return refuse(Why::Null(property));
+            return Err(Breach::new(rows, Why::Null(property)).of(now.clone()));
         }
         if let Some(property) = was.and_then(|was| renumbered(table, was, now)) {
             return refuse(Why::Fixed(property));
@@ -537,9 +602,39 @@ fn missing(table: &Table, record: &Record) -> impl Iterator<Item = PropertyId> {
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
 pub struct About {
+    /// The schema of the table, if it is not `public`.
+    schema: Option<Name>,
     table: Option<Name>,
     part: Option<Blamed>,
-    values: Vec<(String, Value)>,
+    values: Vec<Shown>,
+}
+
+/// What a row has in a column, or by a term over its columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    name: String,
+    column: Option<Column>,
+    value: Value,
+}
+
+impl Shown {
+    /// What the column is called, or the term.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The column; `None` for a term.
+    #[must_use]
+    pub const fn column(&self) -> Option<&Column> {
+        self.column.as_ref()
+    }
+
+    /// What it has there: [`Value::Null`] for nothing.
+    #[must_use]
+    pub const fn value(&self) -> &Value {
+        &self.value
+    }
 }
 
 /// A part of a table.
@@ -558,9 +653,11 @@ pub enum Blamed {
 }
 
 impl About {
-    /// `part` of the table called `table`.
-    pub(crate) const fn new(table: Name, part: Option<Blamed>) -> Self {
+    /// `part` of the table of `rows`, by the names in `catalog`.
+    fn new(rows: Rows, part: Option<Blamed>, catalog: &Catalog) -> Self {
+        let (schema, table) = catalog.parts(&catalog.called(rows));
         Self {
+            schema,
             table: Some(table),
             part,
             values: Vec::new(),
@@ -573,24 +670,40 @@ impl About {
     pub fn doubled(doubled: &Doubled, catalog: &Catalog) -> Option<Self> {
         let (id, values) = doubled.told()?;
         let index = catalog.index_of(id)?;
-        let names = index.by().parts().map(|part| match part {
-            Part::Property(one) => catalog.property_name(*one).map(ToString::to_string),
-            Part::Computed(clause) => Some(clause.term()),
-        });
-        let names = names.collect::<Option<Vec<_>>>()?;
-        let table = catalog.called(Rows::under(index.carriers()));
-        let about = Self::new(table, Some(Blamed::Constraint(index.name().clone())));
-        let values = names.into_iter().zip(values.unwrap_or_default());
-        Some(about.of(values.collect()))
+        let rows = Rows::under(index.carriers());
+        let table = catalog.table(rows);
+        let told = |(part, value): (&Part, Value)| {
+            let (name, column) = match part {
+                Part::Property(one) => (
+                    catalog.property_name(*one)?.to_string(),
+                    table.and_then(|table| table.column(*one)).cloned(),
+                ),
+                Part::Computed(clause) => (clause.term(), None),
+            };
+            Some(Shown {
+                name,
+                column,
+                value,
+            })
+        };
+        let values = index.by().parts().zip(values.unwrap_or_default());
+        let values = values.map(told).collect::<Option<_>>()?;
+        let part = Blamed::Constraint(catalog.parts(index.name()).1);
+        Some(Self::new(rows, Some(part), catalog).of(values))
     }
 
-    /// It, where a row has `values`, each in the column of the name, or
-    /// computed so.
-    pub(crate) fn of(self, values: Vec<(String, Value)>) -> Self {
+    /// It, where a row has `values`.
+    fn of(self, values: Vec<Shown>) -> Self {
         Self { values, ..self }
     }
 
-    /// What the table is called.
+    /// The schema that the table is in.
+    #[must_use]
+    pub fn schema(&self) -> &str {
+        self.schema.as_ref().map_or(PUBLIC, Name::as_str)
+    }
+
+    /// What the table is called there.
     #[must_use]
     pub const fn table(&self) -> Option<&Name> {
         self.table.as_ref()
@@ -602,11 +715,11 @@ impl About {
         self.part.as_ref()
     }
 
-    /// What a row has that it is about, each with the column, or
-    /// with what it is computed by; nothing where
-    /// that is not known.
+    /// What a row has that it is about: under a key or a reference, or in all of the
+    /// columns of the table. Nothing where that is not known, or it is about any row
+    /// that was there before.
     #[must_use]
-    pub fn values(&self) -> &[(String, Value)] {
+    pub fn values(&self) -> &[Shown] {
         &self.values
     }
 }
@@ -619,12 +732,14 @@ mod tests {
     use leaph_gql_eval::store::NotStored;
     use oleaph_data::{PropertyId, Record};
 
-    use super::{Breach, Why, check, holds, typed};
+    use super::{About, Breach, Why, check, holds, typed};
+    use crate::catalog::Catalog;
     use crate::catalog::index::entry::Seen;
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::source::Spoken as _;
     use crate::catalog::table::kind::Kind;
+    use crate::catalog::table::tests::done;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);
@@ -733,7 +848,7 @@ mod tests {
         let painted = record(&[(ID, Value::Int32(1)), red()]);
         let new = Seen::Node(&[PERSON], &one);
         assert_eq!(check(&settled, None, new), Ok(()));
-        let null = Err(person(Why::Null(ID)));
+        let null = Err(person(Why::Null(ID)).of(nothing.clone()));
         let bare = Seen::Node(&[PERSON], &nothing);
         assert_eq!(check(&settled, None, bare), null);
         assert_eq!(check(&settled, Some(new), bare), null);
@@ -769,5 +884,17 @@ mod tests {
         assert_eq!(holds(&tables(), rows, both), Ok(()));
         // A column that was dropped leaves some.
         assert_eq!(holds(&settled()[0], rows, coloured), Ok(()));
+    }
+
+    #[test]
+    fn what_is_about_a_table_says_its_schema() {
+        let housed = Catalog::default().house(&Name::new("shop").unwrap());
+        let (catalog, plain) = done(&housed.unwrap(), "CREATE TABLE t (id INT)");
+        let (catalog, within) = done(&catalog, "CREATE TABLE shop.t (id INT)");
+        for (rows, schema) in [(plain, "public"), (within, "shop")] {
+            let about = About::new(rows, None, &catalog);
+            assert_eq!(about.schema(), schema);
+            assert_eq!(about.table().map(Name::as_str), Some("t"));
+        }
     }
 }

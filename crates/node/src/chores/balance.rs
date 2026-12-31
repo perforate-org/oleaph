@@ -21,6 +21,7 @@
 pub mod fare;
 pub mod homes;
 pub mod seat;
+pub mod space;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};

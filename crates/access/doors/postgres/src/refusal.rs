@@ -21,6 +21,8 @@ enum Severity {
     Warning,
     /// The same, and nothing to worry about.
     Notice,
+    /// The same, which was asked for.
+    Info,
 }
 
 /// Why something was not done, or what there is to say of what was.
@@ -46,6 +48,11 @@ impl Refusal {
             place: None,
             blamed: Vec::new(),
         }
+    }
+
+    /// What came of it.
+    pub(crate) const fn state(&self) -> State {
+        self.state
     }
 
     /// Whether the pass that a client showed did not hold.
@@ -85,12 +92,25 @@ impl Refusal {
         }
     }
 
+    /// The same, where it is what the client wants to know.
+    pub(crate) fn info(said: impl Into<String>) -> Self {
+        Self {
+            severity: Severity::Info,
+            ..Self::notice(said)
+        }
+    }
+
     /// The same of what does nothing, by `state`.
     pub(crate) fn warning(state: State, said: impl Into<String>) -> Self {
         Self {
             severity: Severity::Warning,
             ..Self::new(state, said)
         }
+    }
+
+    /// The five letters of why.
+    pub(crate) fn code(&self) -> &'static str {
+        self.state.code()
     }
 
     /// Its fields, each by the letter that a client knows it by.
@@ -100,10 +120,11 @@ impl Refusal {
             Severity::Fatal => "FATAL",
             Severity::Warning => "WARNING",
             Severity::Notice => "NOTICE",
+            Severity::Info => "INFO",
         };
         let code = match self.severity {
             // One of success.
-            Severity::Notice => "00000",
+            Severity::Notice | Severity::Info => "00000",
             Severity::Error | Severity::Fatal | Severity::Warning => self.state.code(),
         };
         let mut fields = vec![

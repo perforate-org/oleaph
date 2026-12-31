@@ -22,6 +22,7 @@ use oleaph_storage::{
     Abort, Barred, Collect, Command as Write, Deadline, Digest, End, Install, KvState, Lacked,
     Outcome, Packed, SpaceId, Span, Version, WriteBatch,
 };
+use oleaph_turns::Whose;
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -69,6 +70,8 @@ const TRAIL: u64 = 1 << 20;
 const EXPIRY: u64 = 1_000_000_000;
 
 mod crowded;
+mod held;
+mod hosts;
 mod letters;
 mod publishing;
 
@@ -457,7 +460,7 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
-            let apart = replica.read_apart(|state| {
+            let apart = replica.read_apart(Whose::of(1), |state| {
                 let value = state.kv().get(b"a").unwrap().map(|value| value.to_vec());
                 (state.source(), value)
             });
@@ -1643,37 +1646,11 @@ fn a_replica_checks_ahead_while_its_state_is_held_and_no_block_twice() {
     assert!(!Arc::ptr_eq(&before, &after), "as the member does now");
 }
 
-/// A host with the clock every host has unless it brings its own.
-#[derive(Debug)]
-struct Idle(SigningKey);
-
-impl Host for Idle {
-    fn send(&self, _to: NodeId, _message: &Message) {}
-
-    fn meet(&self, _node: NodeId, _peer: &Peer) {}
-
-    fn parting(&self) -> Parting {
-        Parting::new(|_parted| {})
-    }
-
-    fn post(&self, _space: SpaceId, _posted: &Posted) {}
-
-    fn wake(&self, _round: Round, _after: Duration) {}
-
-    fn caller(&self) -> &SigningKey {
-        &self.0
-    }
-}
-
 #[test]
-fn a_host_tells_the_time_of_its_nodes_clock() {
-    // The first of December 2026, before this test was written.
-    let written = Time::of(SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_083_200));
-    let now = Idle(caller()).now();
-    assert!(
-        now > written,
-        "{now} is the present, not {written} or before"
-    );
+fn a_replica_says_that_it_sits_in_its_epoch() {
+    let cluster = Cluster::new();
+    let presence = cluster.replica(2).presence();
+    assert!(presence.is_some(), "it is of the committee");
 }
 
 #[test]
@@ -1699,12 +1676,6 @@ fn whoever_waits_for_a_proof_has_it_once_it_shows_what_they_ask() {
     assert!(other.as_mut().poll(&mut context).is_pending(), "not shown");
     replica.halt(&mut replica.inner.lock(), &full());
     assert_eq!(other.as_mut().poll(&mut context), Poll::Ready(None));
-}
-
-#[test]
-fn what_learns_of_the_shards_split_off_says_what_it_is() {
-    let parting = Idle(caller()).parting();
-    assert_eq!(format!("{parting:?}"), "Parting");
 }
 
 #[test]
@@ -1921,6 +1892,7 @@ mod rollouts;
 mod sharing;
 mod split;
 mod stolen;
+mod strays;
 
 #[test]
 fn a_shard_that_rests_lets_keys_go_from_its_nodes_memory() {

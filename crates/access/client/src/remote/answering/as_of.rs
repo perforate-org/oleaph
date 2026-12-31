@@ -16,6 +16,7 @@ use oleaph_gql::{Posed, Stage};
 use oleaph_graph::Found;
 use oleaph_shard::Reading;
 use oleaph_storage::{Deadline, Keys, Unsettled};
+use oleaph_turns::Whose;
 
 use self::part::{Part, Unread};
 use self::query::Begun;
@@ -234,7 +235,8 @@ async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> 
             Ok(Seen::Long(posed)) => posed,
             Err(reply) => return reply,
         };
-        let apart = replica.read_apart(move |state| {
+        let whose = Whose::of((replica.shard().space(), "queries"));
+        let apart = replica.read_apart(whose, move |state| {
             let state = state.pledged(pledged);
             told(
                 state,
