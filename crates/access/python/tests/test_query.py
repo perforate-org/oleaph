@@ -3,6 +3,7 @@ import json
 import math
 from dataclasses import dataclass
 from decimal import Decimal
+from ipaddress import ip_address, ip_interface, ip_network
 from typing import Any
 from uuid import UUID
 
@@ -41,6 +42,10 @@ GIVEN: dict[str, QueryParameter] = {
     "unsigned256": (1 << 256) - 1,
     "price": Decimal("-12.5"),
     "id": UUID("a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11"),
+    "address": ip_interface("10.1.2.3/8"),
+    "long_address": ip_interface("2001:db8::1"),
+    "network": ip_network("10.0.0.0/8"),
+    "long_network": ip_network("::/0"),
     "longest": Decimal("0." + "9" * 38),
     "list": [1, "two", [False]],
     "record": {"a": 1, "b": {"c": None}},
@@ -56,6 +61,14 @@ GIVEN: dict[str, QueryParameter] = {
     "zoned_time": temporal.ZonedTime(5, 3600),
     "duration": temporal.Duration(-1, -5),
 }
+
+
+def test_an_address_lies_as_the_server_keeps_it() -> None:
+    assert encode_value(ip_interface("10.1.2.3/8")) == bytes((40, 8, 4, 10, 1, 2, 3))
+    assert encode_value(ip_address("10.1.2.3")) == bytes((40, 32, 4, 10, 1, 2, 3))
+    assert encode_value(ip_network("::/0")) == bytes((41, 0, 6)) + bytes(16)
+    with pytest.raises(ValueError, match="of one machine"):
+        encode_value(ip_address("fe80::1%eth0"))
 
 
 def laid(value: object) -> bytes:

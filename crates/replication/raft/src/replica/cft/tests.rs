@@ -586,6 +586,29 @@ fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
 }
 
 #[test]
+fn a_replica_lets_go_of_a_graph_that_nobody_looks_at() {
+    SimRuntime::with_seed(6).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let add = Command::Graph(oleaph_graph::Change::AddNode {
+            vgp: oleaph_graph::Vgp::new(1),
+            labels: Vec::new(),
+        });
+        let _added = leader.replicate(add).await.unwrap();
+        let in_memory = || leader.read_local(oleaph_shard::ShardStateOn::graph_in_memory);
+        let before = in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let swap = Arc::new(oleaph_graph::Swap::new(dir.path()).unwrap());
+        // What was looked at stays once.
+        leader.shed_graph(&swap, 0).unwrap();
+        leader.shed_graph(&swap, 0).unwrap();
+        let after = in_memory();
+        assert!(after < before, "{after} of {before}");
+    });
+}
+
+#[test]
 fn a_replica_that_crashed_comes_back_from_its_journal() {
     SimRuntime::with_seed(4).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);

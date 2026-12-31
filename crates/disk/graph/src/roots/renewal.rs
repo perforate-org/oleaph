@@ -109,8 +109,8 @@ impl Renewal {
         for (page, bytes) in pages.each() {
             // One that is the same stays shared with the graph it began
             // from, so that its hash is known.
-            let held = usize::try_from(page).ok().and_then(|at| memory.page(at));
-            if held.is_none_or(|held| held.as_slice() != bytes) {
+            let held = usize::try_from(page).ok().and_then(|at| memory.glance(at));
+            if held.is_none_or(|held| held != bytes) {
                 let size = u64::try_from(PAGE).unwrap_or(u64::MAX);
                 memory.write(u64::from(page).saturating_mul(size), bytes);
             }

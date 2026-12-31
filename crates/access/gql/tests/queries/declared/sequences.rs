@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
     Catalog, Definition, Edit, Memory, Name, Pace, Parsed, Recalled, Rows, Sequence, Table,
-    TableChange, Text, Undeclared, Unfit,
+    TableChange, Text, Undeclared, Unfit, Whose,
 };
 
 use crate::graph::asked::{Asked, listed};
@@ -238,14 +238,23 @@ fn a_session_recalls_the_numbers_it_had_last() {
     let asked = having(&["CREATE SEQUENCE s", "CREATE SEQUENCE r"]);
     let [s, r] = ["s", "r"].map(|named| sequence(asked.held().catalog(), named));
     let mut memory = Memory::default();
-    let has = |of: &Memory| (of.current(&s), of.current(&r), of.last());
+    let has = |of: &Memory| {
+        (
+            of.current(&s, Whose::Shared),
+            of.current(&r, Whose::Shared),
+            of.last(),
+        )
+    };
     assert_eq!(has(&memory), (None, None, None));
     // One that is set is none that was given last.
-    memory.keep(&[Recalled::set(&s, 30)]);
+    memory.keep(&[Recalled::set(&s, 30)], Whose::Shared);
     assert_eq!(has(&memory), (Some(30), None, None));
-    memory.keep(&[Recalled::given(&s, 31), Recalled::given(&r, 7)]);
+    memory.keep(
+        &[Recalled::given(&s, 31), Recalled::given(&r, 7)],
+        Whose::Shared,
+    );
     assert_eq!(has(&memory), (Some(31), Some(7), Some(7)));
-    memory.keep(&[Recalled::set(&s, 50)]);
+    memory.keep(&[Recalled::set(&s, 50)], Whose::Shared);
     assert_eq!(has(&memory), (Some(50), Some(7), Some(7)));
     memory.forget();
     assert_eq!(has(&memory), (None, None, None));

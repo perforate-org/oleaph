@@ -182,7 +182,7 @@ same members only change their keys.
   for as many as the committee survives.
 - The next three say when a member counts as stopped or lagging (50, 8 and 3 unless given).
 - `<split above>` is the size at which shards split, such as `1GiB` (the default). A shard also splits
-  once its graph alone takes more than 128 MiB, as the graph stays in memory.
+  once its graph alone takes more than 128 MiB, as each checkpoint reads the whole graph.
 - `<key period>` is how long a committee keeps its vote keys, such as `12h` or `7d` (the default).
 
 ### Replacing members automatically

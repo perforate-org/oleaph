@@ -42,7 +42,7 @@ impl Shards for Silent {
     }
 
     async fn pause(&self, length: Duration) {
-        tokio::time::sleep(length).await;
+        tokio::time::advance(length).await;
         *self.0.lock() += length;
     }
 
@@ -97,7 +97,7 @@ async fn an_answer_that_is_the_same_is_told_once() {
     assert!(session.answer(&"a".to_owned()).is_none());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn it_listens_for_as_long_as_it_is_polled() {
     let live = live();
     assert!(live.listen().now_or_never().is_none());

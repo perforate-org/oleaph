@@ -311,3 +311,126 @@ fn what_may_ask_for_the_time_is_told_it() {
     assert!(!is_told(&Text::gql("MATCH (n) RETURN n.id")));
     assert!(is_told(&Text::gql("INSERT (:team {id: 1})")));
 }
+
+/// Pay by team, and a table for what a query says of it that was not asked yet.
+fn paid() -> Asked {
+    let mut asked = Asked::default();
+    asked.together(&[
+        "CREATE TABLE pay (id INTEGER PRIMARY KEY, team TEXT, amount INTEGER)",
+        "INSERT INTO pay VALUES (1, 'a', 5), (2, 'b', 7), (3, 'a', 9)",
+        "CREATE TABLE \"to`tal\" (team TEXT, paid NUMERIC(9, 2))",
+    ]);
+    asked.does(
+        "CREATE MATERIALIZED VIEW \"to`tal\" AS SELECT team, sum(amount) AS paid FROM pay \
+         GROUP BY team WITH NO DATA",
+    );
+    asked
+}
+
+const REFRESH: &str = "REFRESH MATERIALIZED VIEW \"to`tal\"";
+
+fn refreshed(asked: &mut Asked) -> usize {
+    let steps = asked.held_mut().refresh(REFRESH);
+    steps.unwrap_or_else(|error| panic!("{}", asked.told(&error)))
+}
+
+#[test]
+fn what_a_query_said_is_there_until_it_is_asked_again() {
+    let mut asked = paid();
+    let rows = "SELECT * FROM \"to`tal\" ORDER BY team";
+    assert_eq!(refreshed(&mut asked), 1, "there are only new ones");
+    let ids = asked.sql("SELECT _id FROM \"to`tal\" ORDER BY team");
+    asked.agrees(&[(rows, "a | 14 ; b | 7")]);
+    assert_eq!(refreshed(&mut asked), 0, "it says the same");
+    asked.changes("INSERT INTO pay VALUES (4, 'b', 1), (5, 'c', 2)");
+    asked.agrees(&[(rows, "a | 14 ; b | 7")]);
+    assert_eq!(refreshed(&mut asked), 2);
+    asked.agrees(&[(rows, "a | 14 ; b | 8 ; c | 2")]);
+    let after = asked.sql("SELECT _id FROM \"to`tal\" ORDER BY team");
+    assert_eq!(after[0], ids[0]);
+    assert_ne!(after[1], ids[1]);
+    asked.changes("DELETE FROM pay WHERE team <> 'a'");
+    assert_eq!(refreshed(&mut asked), 1);
+    asked.agrees(&[(rows, "a | 14")]);
+    let text = "INSERT INTO pay SELECT n, 't' || n, 1 FROM generate_series(10, 4200) AS g(n)";
+    asked.changes(text);
+    assert_eq!(refreshed(&mut asked), 2, "they are many");
+    asked.agrees(&[("SELECT count(*) FROM \"to`tal\"", "4192")]);
+}
+
+#[test]
+fn a_query_alone_says_what_is_in_its_table() {
+    let mut asked = paid();
+    let kept = "cannot change materialized view \"to`tal\"";
+    let blank = "materialized view \"to`tal\" has not been populated";
+    for (filled, reading) in [(false, Some(blank)), (true, None)] {
+        if filled {
+            let _steps = refreshed(&mut asked);
+        }
+        for text in [
+            "INSERT INTO \"to`tal\" VALUES ('z', 1)",
+            "UPDATE \"to`tal\" SET paid = 1",
+            "DELETE FROM \"to`tal\" WHERE false",
+        ] {
+            asked.change_fails(text, kept);
+        }
+        asked.gql_fails("INSERT (:`to``tal` {team: 'z'})", kept);
+        asked.gql_fails("MATCH (p:pay) SET p:`to``tal`", kept);
+        for text in [
+            "DROP TABLE \"to`tal\"",
+            "TRUNCATE \"to`tal\"",
+            "ALTER TABLE \"to`tal\" ADD COLUMN more INTEGER",
+            "CREATE EDGE TABLE of (FROM pay TO \"to`tal\")",
+        ] {
+            asked.sql_fails(text, "\"to`tal\" is not a table");
+        }
+        asked.sql_fails("DROP TABLE pay", "the view to`tal needs that");
+        asked.sql_fails("ALTER TABLE pay DROP COLUMN team", "the view to`tal needs");
+        let read = asked
+            .held()
+            .sql("SELECT paid FROM \"to`tal\"", &BTreeMap::new());
+        let why = read.err().map(|error| error.to_string());
+        assert_eq!(why.as_deref(), reading);
+    }
+    asked.gql_fails("MATCH (t:`to``tal`) SET t.team = 'z'", kept);
+    asked.gql_fails("MATCH (t:`to``tal`) DELETE t", kept);
+}
+
+#[test]
+fn only_what_a_query_fills_is_a_materialized_view() {
+    let mut asked = paid();
+    asked.does("CREATE VIEW seen AS SELECT team FROM \"to`tal\"");
+    for name in ["pay", "seen"] {
+        let why = format!("\"{name}\" is not a materialized view");
+        for text in [
+            format!("DROP MATERIALIZED VIEW {name}"),
+            format!("REFRESH MATERIALIZED VIEW {name} WITH NO DATA"),
+            format!("COMMENT ON MATERIALIZED VIEW {name} IS 'x'"),
+        ] {
+            asked.sql_fails(&text, &why);
+        }
+    }
+    asked.sql_fails(
+        "DROP MATERIALIZED VIEW nope",
+        "there is no table called nope",
+    );
+    asked.does("DROP MATERIALIZED VIEW IF EXISTS nope");
+    asked.sql_fails("DROP VIEW \"to`tal\"", "no view called to`tal");
+    asked.sql_fails(
+        "DROP MATERIALIZED VIEW \"to`tal\"",
+        "the view seen needs that",
+    );
+    let itself = "CREATE MATERIALIZED VIEW pay AS SELECT * FROM seen WITH NO DATA";
+    asked.sql_fails(itself, "itself");
+    assert!(
+        asked
+            .held()
+            .catalog()
+            .views()
+            .all(|(name, _)| name.as_str() == "seen")
+    );
+    asked.does("DROP VIEW seen");
+    asked.does("DROP MATERIALIZED VIEW \"to`tal\"");
+    asked.changes("DELETE FROM pay");
+    asked.does("DROP TABLE pay");
+}

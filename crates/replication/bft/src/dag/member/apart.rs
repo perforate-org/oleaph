@@ -497,7 +497,7 @@ fn work(
     tell: &Sender<io::Result<Executed>>,
     call: impl Fn(),
 ) {
-    for due in heights {
+    while let Ok(due) = oleaph_idle::next(heights) {
         let size = due.load().size();
         let executed = stage.apply(due);
         room.give(size);

@@ -9,7 +9,7 @@ use oleaph_cft::{
     Stage as _, Term,
 };
 use oleaph_graph::{Change, Roster, Spot, Vgp};
-use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
+use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, ShardStateOn, SpaceId, Split};
 use oleaph_storage::{
     Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, Witness as _,
     WriteBatch,
@@ -752,6 +752,34 @@ fn pages_open_with_the_graph_their_checkpoint_held() {
         second.footprints().map(|(vgp, _)| vgp).collect::<Vec<_>>(),
         [3, 8].map(Vgp::new)
     );
+}
+
+#[test]
+fn a_graph_let_go_of_goes_on_as_it_was() {
+    let replica = Replica::new(Keys::InPages);
+    let mut machine = filled(&replica, 2);
+    for index in 5..205 {
+        assert!(machine.apply(Index::new(index), &vertex(3)).is_ok());
+    }
+    let kept = graph(&machine);
+    let dir = tempfile::tempdir().unwrap();
+    let swap = Arc::new(oleaph_graph::Swap::new(dir.path()).unwrap());
+    let in_memory = |of: &ShardMachine| of.read(ShardStateOn::graph_in_memory);
+    let before = in_memory(&machine);
+    machine.shed_graph(&swap, before).unwrap();
+    assert_eq!(in_memory(&machine), before, "it has room");
+    // What was looked at stays once.
+    machine.shed_graph(&swap, 0).unwrap();
+    machine.shed_graph(&swap, 0).unwrap();
+    let after = in_memory(&machine);
+    assert!(after < before, "{after} of {before}");
+    assert!(graph(&machine) == kept, "it reads the same");
+    machine.shed_graph(&swap, 0).unwrap();
+    assert!(machine.apply(Index::new(205), &vertex(3)).is_ok());
+    let last = graph(&machine);
+    let _image = machine.image(machine.applied()).unwrap();
+    drop(machine);
+    assert!(graph(&replica.open()) == last, "all of it was kept");
 }
 
 #[test]

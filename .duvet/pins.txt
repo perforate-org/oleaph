@@ -1,3 +1,4 @@
+e1030847e0882ebd crates/access/client/live/src/tests/told.rs a_change_is_told_soon_and_that_there_is_none_from_time_to_time
 d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fenced_before_any_forgets
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
 f163be3b820f90e5 crates/access/client/src/across/tests.rs assurances_mix_only_with_leave
@@ -30,7 +31,6 @@ b5735d672b004aa5 crates/access/doors/postgres/src/serve/tests.rs tables_are_decl
 6c79e5008ac5b05b crates/access/doors/postgres/src/serve/tests/copying.rs edges_come_between_the_rows_that_they_name
 31a6c734b3ffe9f6 crates/access/doors/postgres/src/serve/tests/copying.rs rows_come_in_as_lines_all_or_none
 73c67c63aa633335 crates/access/doors/postgres/src/serve/tests/copying.rs rows_keep_the_numbers_that_they_come_with
-69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/enums.rs labels_go_as_texts
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
 820759033dc9d012 crates/access/doors/postgres/src/serve/tests/guarded.rs a_pass_is_taken_over_what_is_encrypted
 f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reader_changes_nothing
@@ -42,6 +42,7 @@ d919bdb427b16731 crates/access/doors/postgres/src/serve/tests/guarded.rs who_loo
 ec66cdfe32069e77 crates/access/doors/postgres/src/serve/tests/locks.rs what_began_with_a_lock_that_is_gone_is_not_done
 92f67c19d6875935 crates/access/doors/postgres/src/serve/tests/locks.rs who_waits_too_long_is_told_so
 88f0c100417f10ac crates/access/doors/postgres/src/serve/tests/numbers.rs a_transaction_that_is_undone_gives_no_number_back
+69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/tables/enums.rs labels_go_as_texts
 eec32d1a76db973e crates/access/doors/resp/src/connection/tests.rs a_failing_command_fails_the_whole_transaction
 9f63db409085e55d crates/access/doors/resp/src/connection/tests.rs an_add_out_of_bounds_fails_the_whole_transaction
 41de0b50766e668d crates/access/doors/resp/src/connection/tests.rs an_add_within_bounds_spends_only_what_is_there
@@ -131,8 +132,8 @@ fda43b125a45edfe crates/access/http/src/calls/outcall/tests.rs only_places_named
 47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
 fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
 3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
-6d7cecba7148bb29 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
-31664b1f49b15a9f crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
+13df39c68ece9c68 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
+d96288e95665959e crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
 e6a332abb4528e2d crates/access/http/src/tests.rs a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one
 59ff16588a56eb8d crates/access/http/src/tests.rs that_a_signature_does_not_hold_goes_on_record
@@ -251,6 +252,7 @@ e6d4a03b035c4e7e crates/disk/statements/src/statements.rs those_past_the_room_ar
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
 72b74232b6f292e9 crates/host/acme/src/tests.rs servers_that_share_the_records_have_one_certificate_made
 4eb84918c8db791c crates/host/acme/src/turn.rs each_refusal_makes_the_next_turn_wait_longer
+4affe75ed21705e0 crates/host/allowance/src/lib.rs the_largest_lets_go_until_there_is_room_to_spare
 15a12886215fbd53 crates/host/allowance/src/lib.rs the_one_that_holds_the_most_lets_some_go
 d774fb61e1e24405 crates/host/coding/src/taking.rs what_another_site_may_have_a_user_ask_goes_as_it_is
 f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
@@ -403,7 +405,7 @@ caa26504f8a2df00 crates/node/src/chores/balance/homes/plan/tests.rs a_shard_move
 3f052d4ea2922f95 crates/node/src/chores/balance/homes/plan/tests.rs voters_stand_in_as_many_data_centers_as_they_can
 244d359ee3221801 crates/node/src/chores/balance/homes/roll.rs a_node_is_lost_once_it_is_silent_for_long_or_drained
 f0eeb8fbf51c1fc3 crates/node/src/chores/balance/homes/tests.rs a_round_tells_its_pace_and_how_many_shards_are_stuck
-ec0fa6120fd3b5dd crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
+30538b8b107b9cd9 crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 9b8cfc17d3b12e2f crates/node/src/chores/index.rs what_tells_of_the_graph_is_not_indexed
 865583958ce948b4 crates/node/src/chores/outcall/shared.rs a_plain_response_keeps_the_kind_of_its_body_and_no_other_header
 13982716d119c88d crates/node/src/client.rs a_balance_says_when_what_nobody_pays_for_is_erased

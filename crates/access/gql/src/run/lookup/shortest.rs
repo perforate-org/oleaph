@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use futures_util::future::try_join;
+use leaph_gql_planner::plan::PathEnds;
 use oleaph_graph::GlobalVertexId;
 use oleaph_paths::{Kept, Ring, Shortest, Side, Taking as Taken};
 
-use super::trail::{Taking, longer, walked, ways};
-use crate::plan::{Along, Chosen, Hop, Landing, Repeats, Walks};
+use super::walks::walked;
+use crate::plan::{Along, Chosen, Hop, Landing, Once, Walks};
 use crate::row::Row;
 use crate::row::element::{Edge, Walk};
 use crate::run::facts::Facts;
@@ -20,19 +21,16 @@ type Lead = HashMap<GlobalVertexId, Vec<(Edge, GlobalVertexId)>>;
 /// Where walks begin and end.
 type Ends = (GlobalVertexId, GlobalVertexId);
 
-/// A row for each of the `chosen` of the `walks` that `hop` takes from the
+/// A row for each of `walks`, which are the shortest, that `hop` takes from the
 /// vertex beside one of `starts` to the one that the row wants, or to any.
 pub(super) async fn shortest<G: Graph>(
     source: (&G, &Facts),
-    (hop, walks, chosen): (&Hop, &Walks, Chosen),
+    (hop, walks): (&Hop, &Walks),
     starts: &[(&Row, GlobalVertexId)],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
-    let kept = match chosen {
-        Chosen::One if walks.least <= 1 => Kept::One,
-        Chosen::All if walks.least <= 1 => Kept::All,
-        Chosen::One | Chosen::All | Chosen::First(_) | Chosen::Lengths(_) => {
-            return listed(source, (hop, walks, chosen), starts).await;
-        }
+    let kept = match walks.chosen {
+        Chosen::Paths(_) => Kept::One,
+        Chosen::All | Chosen::Lengths(_) => Kept::All,
     };
     let aim = |(row, start): &(&Row, GlobalVertexId)| match hop.to {
         Landing::Meet(slot) => row.held(slot).vertex().map(|end| (*start, end)),
@@ -51,7 +49,7 @@ pub(super) async fn shortest<G: Graph>(
     let search = searched(source, hop, search).await?;
     let roots = starts.iter().filter(|start| {
         let end = aim(start).unwrap_or((start.1, start.1));
-        is_ring(walks, end)
+        is_ring(walks, end) && walks.once != Once::Vertices(PathEnds::Apart)
     });
     let roots: BTreeSet<_> = roots.map(|(_, root)| *root).collect();
     let mut rings = BTreeMap::new();
@@ -61,8 +59,12 @@ pub(super) async fn shortest<G: Graph>(
     }
     let ways = |between: Ends| {
         let most = MOST_ROWS.saturating_add(1);
-        let ring = rings.get(&between.0).filter(|_| is_ring(walks, between));
-        ring.map_or_else(|| search.ways(between, most), |ring| ring.ways(most))
+        if is_ring(walks, between) {
+            let ring = rings.get(&between.0);
+            ring.map(|ring| ring.ways(most)).unwrap_or_default()
+        } else {
+            search.ways(between, most)
+        }
     };
     let mut found = Vec::new();
     for start in starts {
@@ -75,7 +77,8 @@ pub(super) async fn shortest<G: Graph>(
         };
         for ends in aims {
             let taken = ways(ends).into_iter();
-            let taken = taken.map(|way| Walk::through(ends.0, way));
+            let begun = || Walk::at(ends.0);
+            let taken = taken.filter_map(|way| way.into_iter().try_fold(begun(), Walk::then));
             found.extend(taken.filter_map(|walk| walked(hop, walks, start.0, &walk)));
             found = within_bounds(found)?;
         }
@@ -118,8 +121,9 @@ async fn ring<G: Graph>(
     (root, kept): (GlobalVertexId, Kept),
 ) -> Result<Ring<GlobalVertexId, Edge>, Broken<G::Error>> {
     let taken = match hop.along {
-        Along::Out | Along::In | Along::Neither => Taken::OneWay,
-        Along::Either => Taken::EitherWay,
+        // The others may go back the way they came.
+        Along::Either if walks.once == Once::Edges => Taken::EitherWay,
+        Along::Out | Along::In | Along::Neither | Along::Either => Taken::OneWay,
     };
     let mut ring = Ring::new(root, taken, kept, walks.most);
     loop {
@@ -147,99 +151,11 @@ async fn lead<G: Graph>(
     let edges = facts.edges(graph, vertices, along, &hop.taken).await?;
     let lead = edges.into_iter().map(|(vertex, edges)| {
         let steps = edges.into_iter().filter_map(|edge| {
-            let mut ways = ways(along, edge);
+            let mut ways = along.ways((edge.from(), edge.to()));
             let (_, far) = ways.find(|(near, _)| *near == vertex)?;
             Some((edge, far))
         });
         (vertex, steps.collect())
     });
     Ok(lead.collect())
-}
-
-/// How many walks to a vertex a row has.
-#[derive(Debug, Default)]
-struct Had {
-    walks: usize,
-    /// Of how many lengths they are, and the last of these.
-    lengths: usize,
-    length: Option<usize>,
-}
-
-impl Had {
-    /// Whether one more of `length`, which is no less than the last, is among
-    /// the `chosen`. It is then had too.
-    const fn takes(&mut self, chosen: Chosen, length: usize) -> bool {
-        let lengths = match self.length {
-            Some(last) if last == length => self.lengths,
-            _ => self.lengths.saturating_add(1),
-        };
-        let is_taken = match chosen {
-            Chosen::One => self.walks < 1,
-            Chosen::All => lengths <= 1,
-            Chosen::First(most) => self.walks < most,
-            Chosen::Lengths(most) => lengths <= most,
-        };
-        if is_taken {
-            *self = Self {
-                walks: self.walks.saturating_add(1),
-                lengths,
-                length: Some(length),
-            };
-        }
-        is_taken
-    }
-}
-
-/// As [`shortest`], of walks that are not simply the shortest: all are gone
-/// through, the short before the long.
-async fn listed<G: Graph>(
-    source: (&G, &Facts),
-    (hop, walks, chosen): (&Hop, &Walks, Chosen),
-    starts: &[(&Row, GlobalVertexId)],
-) -> Result<Vec<Row>, Broken<G::Error>> {
-    let mut had: HashMap<(usize, GlobalVertexId), Had> = HashMap::new();
-    let mut found = Vec::new();
-    let mut ahead: Vec<_> = Taking::begun(starts).collect();
-    for length in 0..=walks.most.unwrap_or_default() {
-        if length > 0 {
-            ahead = longer(source, hop, Repeats::Dropped, &ahead).await?;
-        }
-        if ahead.is_empty() {
-            break;
-        }
-        if length >= walks.least {
-            let taken = ahead.iter().filter_map(|taking| {
-                let ((nth, row), walk) = taking.parts();
-                let taken = walked(hop, walks, row, walk)?;
-                let had = had.entry((nth, walk.end())).or_default();
-                had.takes(chosen, length).then_some(taken)
-            });
-            found.extend(taken);
-            found = within_bounds(found)?;
-        }
-    }
-    Ok(found)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Chosen, Had};
-
-    /// Which walks are taken of those of `lengths`.
-    fn taken(chosen: Chosen, lengths: &[usize]) -> Vec<usize> {
-        let mut had = Had::default();
-        let taken = lengths.iter().filter(|length| had.takes(chosen, **length));
-        taken.copied().collect()
-    }
-
-    #[test]
-    fn as_many_walks_are_taken_as_are_chosen() {
-        let lengths = [2, 2, 3, 3, 5];
-        assert_eq!(taken(Chosen::One, &lengths), [2]);
-        assert_eq!(taken(Chosen::All, &lengths), [2, 2]);
-        assert_eq!(taken(Chosen::First(3), &lengths), [2, 2, 3]);
-        assert_eq!(taken(Chosen::First(0), &lengths), [0; 0]);
-        assert_eq!(taken(Chosen::Lengths(2), &lengths), [2, 2, 3, 3]);
-        assert_eq!(taken(Chosen::Lengths(3), &lengths), lengths);
-    }
 }
