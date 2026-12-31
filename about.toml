@@ -2,6 +2,7 @@
 # .github/workflows/packages.yml lists them, and fails on any other.
 accepted = [
     "Apache-2.0",
+    "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "MIT",

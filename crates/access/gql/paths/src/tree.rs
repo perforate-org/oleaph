@@ -60,7 +60,7 @@ impl<V: Copy + Ord + Hash, E: Copy> Tree<V, E> {
 
     /// Whether it reaches `vertex`.
     pub(super) fn has(&self, vertex: V) -> bool {
-        self.reached.has(vertex)
+        self.reached.has(&vertex)
     }
 
     /// Every vertex that it reaches.

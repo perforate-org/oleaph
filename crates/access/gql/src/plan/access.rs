@@ -16,7 +16,7 @@ use oleaph_data::PropertyId;
 
 use self::implied::is_implied;
 use self::told::{Told, either};
-use super::early::reads;
+use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
 use super::looking::{Alike, Holding, Lookup, Way};
 use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Taken};

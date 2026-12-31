@@ -16,9 +16,10 @@ use leaph_gql::ast::AggregateFunc;
 
 use crate::catalog::Catalog;
 use crate::catalog::index::End;
-use crate::plan::early::{mentions, reads};
+use crate::plan::early::mentions;
+use crate::plan::expr::reads;
 use crate::plan::expr::{Expr, Fold};
-use crate::plan::told::Said;
+use crate::plan::lower::tables::Said;
 use crate::plan::{Along, Hop, Landing, Listed, Reach, Repeats, Slot, Step, Taken};
 
 /// `steps`, with a [`Step::Alike`] before each that makes many rows of one
@@ -241,6 +242,7 @@ const fn is_widening(step: &Step) -> bool {
             | Step::Lookup(..)
             | Step::Worded(_)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Along(..)
             | Step::Near(..)
             | Step::Unnest { .. }

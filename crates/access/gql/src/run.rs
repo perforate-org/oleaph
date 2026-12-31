@@ -36,7 +36,7 @@ use self::facts::changed::Changes;
 use self::fault::Fault;
 use self::group::wanted::{self, Wanted, last};
 use self::lookup::paged::Ahead;
-use self::lookup::{near, paged, scored, walk, worded};
+use self::lookup::{near, paged, parted, scored, walk, worded};
 use crate::catalog::Catalog;
 use crate::catalog::layout::Layouts;
 use crate::catalog::mark::Mark;
@@ -328,6 +328,7 @@ impl<'run, G: Graph> Run<'run, G> {
             }
             Step::Along(hop, lookup) => apart(|| self.along(hop, lookup, &rows)).await,
             Step::Hop(hop) => apart(|| walk::hop(&mut self.known, hop, &rows)).await,
+            Step::Search(search) => apart(|| parted::search(&mut self.known, search, &rows)).await,
             Step::Near(hop, lookup) => {
                 apart(|| near::near(&mut self.known, hop, lookup, &rows)).await
             }

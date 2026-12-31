@@ -785,8 +785,9 @@ fn alike(
         Err(broken) => Err(broken.to_string()),
     };
     let (one, other) = (rows(one), rows(other));
-    // Which rows are the first may be told by no order.
-    let is_cut = ["LIMIT", "OFFSET", "FETCH"];
+    // Which rows are the first may be told by no order, and which of the paths that
+    // are as long as each other a search chooses by nothing at all.
+    let is_cut = ["LIMIT", "OFFSET", "FETCH", "chosen: Paths("];
     if is_cut.iter().any(|cut| format!("{query:?}").contains(cut)) {
         let many = |shown: Result<Vec<_>, _>| shown.map(|all| all.len());
         assert_eq!(many(one), many(other), "{query:?}");

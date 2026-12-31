@@ -12,7 +12,7 @@ use leaph_gql::ast::{
     TrimSpec, ValueType, WhenClause,
 };
 use leaph_gql::json::JsonFunction;
-use leaph_gql::postgres::{CatalogFunction, PostgresFunction};
+use leaph_gql::postgres::{CatalogFunction, PostgresFunction, PostgresResult};
 use leaph_gql::spelling;
 use leaph_gql::spelling::IntervalStyle;
 use leaph_gql::types::LabelExpr;
@@ -506,6 +506,10 @@ impl<'q> Terms<'q> {
             ExprKind::IsNotNull(of) => self.expr(of, scope).map(is_there),
             ExprKind::And(left, right) => self.pair(left, right, scope).map(Expr::And),
             ExprKind::Or(left, right) => self.pair(left, right, scope).map(Expr::Or),
+            ExprKind::Cast {
+                target: ValueType::TsVector | ValueType::TsQuery,
+                ..
+            } => Err(Refused::unsupported("a full-text search in SQL")),
             ExprKind::Cast { expr: of, target } => {
                 let of = self.expr(of, scope)?;
                 let target = match (&of, self.speech) {
@@ -997,10 +1001,18 @@ fn refused(kind: &ExprKind) -> Refused {
     })
 }
 
+/// Whether `function` is of the full-text search of `PostgreSQL`, which nothing here
+/// keeps or tells yet. The others that are of it take what one of these makes.
+fn is_of_search(function: PostgresFunction) -> bool {
+    let result = function.result();
+    function.has_language() || matches!(result, PostgresResult::TsVector | PostgresResult::TsQuery)
+}
+
 /// The function that is called by `name` in a plain call.
 fn function(name: &str) -> Option<Function> {
     let json = JsonFunction::named(name).map(Function::Json);
-    json.or_else(|| PostgresFunction::named(name).map(Function::Postgres))
+    let postgres = || PostgresFunction::named(name).filter(|function| !is_of_search(*function));
+    json.or_else(|| postgres().map(Function::Postgres))
         .or_else(|| CatalogFunction::named(name).map(Function::System))
 }
 
