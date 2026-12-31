@@ -117,7 +117,7 @@ This is for a `cft` space whose [durability](#durability) is `sync` or `fast`:
 | What fails | Answered writes lost | How long new writes wait |
 | --- | --- | --- |
 | a node that leads no shard | none | they do not |
-| the node that leads the shard | none | until another leads: in tests, 0.3 seconds at most |
+| the node that leads the shard | none | until another leads: in tests, mostly within 0.3 seconds |
 | the network, between the nodes | none | the same, on the side with a majority; on the other side, until it is back |
 | the power of all nodes | none | until a majority runs again |
 | a disk loses data, while the disks of a majority hold theirs | none | as if its node had stopped |
@@ -128,7 +128,12 @@ It stays so while nodes are added and removed. The second column is
 [proved](../lean/Raft/README.md) for any number of replicas and any order of failures. Nothing can
 prove the third, as it depends on the network and the machines: it is
 [measured](../crates/checks/sim/tests/sim/standstill.rs) in simulated clusters of three and five
-nodes with a millisecond between them.
+nodes with a millisecond between them. When we killed the leader of three real nodes on one machine
+40 times, the first write after it was answered within 0.25 seconds half of the time, and within
+0.47 seconds always.
+
+A write that the leader has yet to answer when it stops may get the answer that it may or may not
+have applied. The client does not make it again by itself.
 
 Under `interval` and `leader`, a power loss of a majority loses the last writes, and a disk that
 loses data may take some with it.

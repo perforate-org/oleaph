@@ -93,14 +93,16 @@ structure Instance where
   commands may wait, which the theorems leave out. -/
   refuses : Bool := true
 
-def instanceOf (trace : String) : Instance :=
+/-- The instance that the name of a trace begins with. -/
+def instanceOf (trace : String) : Read Instance :=
   match (trace.splitOn "-").head! with
-  | "n4f0g" => { depth := 3 }
-  | "n4f0p" => { depth := 2 }
-  | "n4f1w" => { refuses := false }
-  | "n4f1p0" => { spare := some 0 }
-  | "n4f1k2" => { ranks := 2 }
-  | _ => {}
+  | "n4f0g" => .ok { depth := 3 }
+  | "n4f0p" => .ok { depth := 2 }
+  | "n4f1w" => .ok { refuses := false }
+  | "n4f1p0" => .ok { spare := some 0 }
+  | "n4f1k2" => .ok { ranks := 2 }
+  | "n4f0" | "n4f1" | "n7f2" | "n9f2" => .ok {}
+  | other => .error s!"no instance of the model: {other}"
 
 /-- The earlier rounds first. -/
 def sorted (bs : List Name) : List Name :=
@@ -196,7 +198,7 @@ def follow (K : Committee) (of : Instance) (states : List Snapshot) : Read Tally
 def replay (path : System.FilePath) : IO Tally := do
   let states ← Itf.states path snapshot
   IO.ofExcept do
-    let of := instanceOf (path.fileName.getD "")
+    let of ← instanceOf (path.fileName.getD "")
     let some initial := states.head? | throw "no states"
     follow (← committee initial.blocks.length of) of states
 

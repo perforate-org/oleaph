@@ -87,6 +87,8 @@ done
 
 # Records random runs of a model: `record TO SPEC OPTIONS...`.
 recording=()
+mkdir "$scratch/dag" "$scratch/raft"
+
 record() {
   local to="$1" spec="$2"
   shift 2
@@ -113,35 +115,36 @@ step "the rules along recorded runs of specs/dag/dag.qnt"
 traces=(../specs/dag/traces/*.itf.json)
 if command -v quint > /dev/null; then
   for instance in n4f0 n4f0g n4f0p n4f1 n4f1p0 n4f1k2 n4f1w n7f2 n9f2; do
-    record "dag-$instance" ../specs/dag/dag.qnt --main "$instance"
+    record "dag/$instance" ../specs/dag/dag.qnt --main "$instance"
   done
   recorded
-  traces+=("$scratch"/dag-*.itf.json)
+  traces+=("$scratch"/dag/*.itf.json)
 fi
 .lake/build/bin/replay "${traces[@]}"
 
 # A replica of the model may keep its log in memory alone, which the proofs
 # leave out, so the runs recorded here have none that does. In half of them
-# disks fail and replicas crash far more often than in the model's own runs.
+# disks fail and replicas crash far more often than in the model's own runs;
+# followers give their leader up no more often, as that takes long to simulate.
 step "the rules along recorded runs of specs/raft/raft.qnt"
 traces=(../specs/raft/traces/*.itf.json)
 if command -v quint > /dev/null; then
   firm="$scratch/firm.qnt" rough="$scratch/rough.qnt"
   sed -E '/^ *(loosen\(r\)|all \{ rare == 0, loosen\(r\) \}),$/d; s/^( *nondet was = Set\()Forgetful, /\1/' \
     ../specs/raft/raft.qnt > "$firm"
-  sed -E 's/^( *nondet rare = )0\.to\(5\)/\10.to(3)/; s/^( *nondet rarer = )0\.to\(100\)/\10.to(12)/' \
+  sed -E 's/^( *nondet rare = )0\.to\(5\)/\10.to(3)/; s/^( *nondet rarer = )0\.to\(100\)/\10.to(12)/; s/^( *all \{ )rarer == 0(, timeout\(r\) \},)/\1rare == 0, rarer == 0\2/' \
     "$firm" > "$rough"
   if cmp -s ../specs/raft/raft.qnt "$firm" || cmp -s "$firm" "$rough"; then
     echo "the changes to raft.qnt change nothing"
     exit 1
   fi
   for spec in "$firm" "$rough"; do
-    name="raft-$(basename "$spec" .qnt)"
+    name="raft/$(basename "$spec" .qnt)"
     record "$name-n3" "$spec" --main n3 --step progress
     record "$name-m4" "$spec" --main m4 --init ledInit --step progress
     record "$name-left" "$spec" --main m4 --init leftInit --step progress
   done
   recorded
-  traces+=("$scratch"/raft-*.itf.json)
+  traces+=("$scratch"/raft/*.itf.json)
 fi
 .lake/build/bin/raft-replay "${traces[@]}"

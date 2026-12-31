@@ -71,7 +71,7 @@ quote = "a node that leads no shard"
 
 [[spec]]
 target = "docs/cluster.md#what-a-failure-costs"
-quote = "until another leads: in tests, 0.3 seconds at most"
+quote = "until another leads: in tests, mostly within 0.3 seconds"
 
 [[spec]]
 target = "docs/cluster.md#what-a-failure-costs"

@@ -316,7 +316,7 @@ below are covered so far.
 | The replicas on it stop, and the others go on. | Test: [`a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |
 | The node tries them again after a second, then less and less often, up to every 30 seconds. | Test: [`a_replica_that_fails_again_and_again_is_opened_less_and_less_often`](../crates/replication/raft/src/replica/cft/store/ward.rs) |
 | a node that leads no shard | Test: [`a_shard_goes_on_when_a_follower_goes`](../crates/checks/sim/tests/sim/standstill.rs) |
-| until another leads: in tests, 0.3 seconds at most | Test: [`a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer`](../crates/checks/sim/tests/sim/standstill.rs) |
+| until another leads: in tests, mostly within 0.3 seconds | Test: [`a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer`](../crates/checks/sim/tests/sim/standstill.rs) |
 | none, however many | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Proof: [`never_lost`](../lean/Raft/Theorems.lean) |
 | It stays so while nodes are added and removed. | Proof: [`fast_never_lost`](../lean/Raft/Theorems.lean); Proof: [`never_lost`](../lean/Raft/Theorems.lean) |
 | the replica takes what it lacks from the other nodes. | Test: [`a_node_whose_disk_is_new_has_nobody_lose_what_was_written`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs); Test: [`a_replica_whose_state_does_not_read_takes_it_from_the_others`](../crates/replication/raft/src/replica/cft/store/tests/mending.rs) |

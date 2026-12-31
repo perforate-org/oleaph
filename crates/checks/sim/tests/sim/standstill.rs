@@ -118,7 +118,7 @@ fn standstills(runs: u64, size: u64, gone: Gone, load: Load) -> Vec<Duration> {
 }
 
 //= docs/cluster.md#what-a-failure-costs
-//# until another leads: in tests, 0.3 seconds at most
+//# until another leads: in tests, mostly within 0.3 seconds
 /// A new leader needs a majority that stopped waiting for the old one, and
 /// one of these has all that was answered.
 #[test]

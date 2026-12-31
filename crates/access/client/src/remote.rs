@@ -681,6 +681,12 @@ pub enum Reply {
 }
 
 impl Request {
+    /// Whether it is not to be made again when it is not known whether it
+    /// was carried out.
+    pub(crate) const fn is_once(&self) -> bool {
+        matches!(self, Self::Shard(_, call) if !call.is_repeatable())
+    }
+
     /// Encodes the request.
     ///
     /// # Errors
