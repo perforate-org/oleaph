@@ -101,6 +101,10 @@ pub(crate) fn told(settled: Settled) -> Status {
         Settled::Imported(_) | Settled::Asked(_) => Status::Imported,
         Settled::Drafted(_, part) => Status::Drafted(part),
         Settled::Unimported(unimported) => Status::Unimported(unimported),
+        // Nothing is settled: the block that held it was made by a clock that
+        // was behind, as after most members were cut off, and another that
+        // holds it may apply it yet, until it expires.
+        Settled::Untimely => Status::Pending,
         Settled::Applied(_)
         | Settled::Garbled
         | Settled::Exhausted
@@ -110,7 +114,6 @@ pub(crate) fn told(settled: Settled) -> Status {
         | Settled::Carried
         | Settled::Ticked
         | Settled::Refused(_)
-        | Settled::Untimely
         | Settled::Forged(_)
         | _ => Status::Unapplied,
     }
@@ -214,7 +217,7 @@ mod tests {
                 Settled::Ungrounded(Ungrounded::Undecided),
                 Status::Ungrounded,
             ),
-            (Settled::Untimely, Status::Unapplied),
+            (Settled::Untimely, Status::Pending),
             (Settled::Garbled, Status::Unapplied),
             (
                 Settled::Disallowed(Disallowed::new("not by these rules")),
