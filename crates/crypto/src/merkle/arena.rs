@@ -91,8 +91,8 @@ struct Was<W> {
 #[derive(Debug, Clone)]
 struct Past<W> {
     kept: VecDeque<Was<W>>,
-    /// How many before those `kept` were let go.
-    forgotten: u64,
+    /// How many turns there were: that of the last of those `kept`.
+    turns: u64,
     /// The last generation a node was made in, and the turn of all those
     /// made in it.
     made: Option<(Generation, Turn)>,
@@ -102,27 +102,24 @@ impl<W> Past<W> {
     const fn new() -> Self {
         Self {
             kept: VecDeque::new(),
-            forgotten: 0,
+            turns: 0,
             made: None,
         }
     }
 
     /// What was replaced at `turn`, unless it was let go.
     fn get(&self, turn: Turn) -> Option<&Was<W>> {
-        let kept = turn.get().checked_sub(self.forgotten)?.checked_sub(1)?;
-        self.kept.get(usize::try_from(kept).ok()?)
-    }
-
-    /// How many turns there were.
-    fn turns(&self) -> u64 {
-        let kept = u64::try_from(self.kept.len()).unwrap_or(u64::MAX);
-        self.forgotten.saturating_add(kept)
+        let since = self.turns.checked_sub(turn.get())?;
+        let last = self.kept.len().checked_sub(1)?;
+        let at = last.checked_sub(usize::try_from(since).ok()?)?;
+        self.kept.get(at)
     }
 
     /// Takes a turn in generation `now`: that at which a node that held
     /// `held` since `since` holds something else.
     fn keep(&mut self, now: Generation, since: Option<Turn>, held: Option<W>) -> Option<Turn> {
-        let turn = Turn::MIN.checked_add(self.turns())?;
+        let turn = Turn::MIN.checked_add(self.turns)?;
+        self.turns = turn.get();
         self.kept.push_back(Was {
             since: since.unwrap_or(turn),
             replaced: now,
@@ -152,7 +149,6 @@ impl<W> Past<W> {
             && was.replaced <= kept
         {
             let _forgotten = self.kept.pop_front();
-            self.forgotten = self.forgotten.saturating_add(1);
         }
     }
 }
@@ -208,7 +204,7 @@ impl<N: Node> Arena<N> {
     pub(super) fn shared(&self) -> (Self, Vec<At>) {
         let past = Past {
             kept: VecDeque::new(),
-            forgotten: self.past.turns(),
+            turns: self.past.turns,
             made: None,
         };
         let shared = Self {

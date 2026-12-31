@@ -6,9 +6,9 @@
 //! for it only once it is far behind.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::io;
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
+use std::{io, iter};
 
 use oleaph_hands::give_way;
 use parking_lot::Mutex;
@@ -44,6 +44,8 @@ struct Thread {
     jobs: Option<Sender<Job>>,
     /// Never locked: it is only taken from by who has all of this.
     done: Mutex<Receiver<io::Result<Done>>>,
+    /// How many of its jobs were not heard of yet.
+    owed: usize,
     works: Option<JoinHandle<()>>,
 }
 
@@ -66,22 +68,44 @@ impl Thread {
         Ok(Self {
             jobs: Some(jobs),
             done: Mutex::new(done),
+            owed: 0,
             works: Some(thread.spawn(work)?),
         })
     }
 
-    /// What it did next, if that is done.
-    fn did(&mut self) -> io::Result<Option<Done>> {
-        match self.done.get_mut().try_recv() {
-            Ok(done) => done.map(Some),
-            Err(TryRecvError::Empty) => Ok(None),
-            Err(TryRecvError::Disconnected) => Err(ended()),
-        }
+    /// Tells it to do `job`.
+    ///
+    /// # Errors
+    ///
+    /// When it ended.
+    fn tell(&mut self, job: Job) -> io::Result<()> {
+        let jobs = self.jobs.as_ref().ok_or_else(ended)?;
+        jobs.send(job).map_err(|_| ended())?;
+        self.owed = self.owed.saturating_add(1);
+        Ok(())
     }
 
-    /// What it did next, once it is done.
-    fn does(&mut self) -> io::Result<Done> {
-        self.done.get_mut().recv().map_err(|_| ended())?
+    /// All that it did by now and was not heard of.
+    fn did(&mut self) -> io::Result<Vec<Done>> {
+        let done = self.done.get_mut();
+        let did = iter::from_fn(|| match done.try_recv() {
+            Ok(done) => Some(done),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(ended())),
+        });
+        let did = did.collect::<io::Result<Vec<_>>>()?;
+        self.owed = self.owed.saturating_sub(did.len());
+        Ok(did)
+    }
+
+    /// What it did next, once it is done: `None` when it did all of its jobs.
+    fn does(&mut self) -> io::Result<Option<Done>> {
+        let Some(owed) = self.owed.checked_sub(1) else {
+            return Ok(None);
+        };
+        let done = self.done.get_mut().recv().map_err(|_| ended())??;
+        self.owed = owed;
+        Ok(Some(done))
     }
 }
 
@@ -172,9 +196,12 @@ impl Scribe {
     ///
     /// When one could not be written, or states before it not be deleted.
     pub(super) fn written(&mut self, behind: usize) -> io::Result<Option<Written>> {
-        while self.hear()? {}
-        while self.written.is_empty() && self.writes > behind {
-            self.wait()?;
+        self.hear()?;
+        while self.written.is_empty()
+            && self.writes > behind
+            && let Some(done) = self.does()?
+        {
+            self.note(done);
         }
         Ok(self.written.pop_front())
     }
@@ -185,7 +212,7 @@ impl Scribe {
     ///
     /// As [`Scribe::written`].
     pub(super) fn retained(&mut self) -> io::Result<u64> {
-        while self.hear()? {}
+        self.hear()?;
         Ok(self.retained)
     }
 
@@ -196,8 +223,8 @@ impl Scribe {
     ///
     /// As [`Scribe::written`].
     pub(super) fn finish(&mut self) -> io::Result<()> {
-        while self.writes > 0 || self.retained < self.retains {
-            self.wait()?;
+        while let Some(done) = self.does()? {
+            self.note(done);
         }
         Ok(())
     }
@@ -207,25 +234,27 @@ impl Scribe {
             Some(thread) => thread,
             None => Thread::start(self.states.clone(), std::mem::take(&mut self.lasts))?,
         };
-        let jobs = self.thread.insert(thread).jobs.as_ref();
-        let told = jobs.is_some_and(|jobs| jobs.send(job).is_ok());
-        // It ends early only as it fails: what of comes first.
-        while !told && self.hear()? {}
-        if told { Ok(()) } else { Err(ended()) }
+        let told = self.thread.insert(thread).tell(job);
+        if told.is_err() {
+            // It ends early only as it fails: what of comes first.
+            self.hear()?;
+        }
+        told
     }
 
-    /// Takes in one thing it did, if there is one, and says whether there was.
-    fn hear(&mut self) -> io::Result<bool> {
+    /// Takes in all that it did by now.
+    fn hear(&mut self) -> io::Result<()> {
         let did = self.thread.as_mut().map(Thread::did).transpose()?;
-        let did = did.flatten().map(|done| self.note(done));
-        Ok(did.is_some())
+        for done in did.into_iter().flatten() {
+            self.note(done);
+        }
+        Ok(())
     }
 
-    /// Waits until it did one thing more.
-    fn wait(&mut self) -> io::Result<()> {
-        let done = self.thread.as_mut().ok_or_else(ended)?.does()?;
-        self.note(done);
-        Ok(())
+    /// What it did next, once it is done, if there is any more.
+    fn does(&mut self) -> io::Result<Option<Done>> {
+        let done = self.thread.as_mut().map(Thread::does).transpose()?;
+        Ok(done.flatten())
     }
 
     fn note(&mut self, done: Done) {
@@ -246,22 +275,74 @@ fn ended() -> io::Error {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
+    use std::sync::mpsc::channel;
+    use std::thread;
+    use std::time::Duration;
 
-    use super::{Lasts, Scribe, States};
+    use parking_lot::Mutex;
+
+    use super::{Done, Lasts, Scribe, States, Thread, ended};
     use crate::view::Height;
+
+    fn scribe(dir: &tempfile::TempDir) -> Scribe {
+        let states = States::open(dir.path().join("states")).unwrap();
+        Scribe::new(states, Lasts::default())
+    }
 
     /// The member learns what the thread did without waiting for it.
     #[test]
     fn a_scribe_hears_of_what_is_done() {
         let dir = tempfile::tempdir().unwrap();
-        let states = States::open(dir.path().join("states")).unwrap();
-        let mut scribe = Scribe::new(states, Lasts::default());
-        assert!(!scribe.hear().unwrap(), "it was told nothing");
+        let mut scribe = scribe(&dir);
+        assert_eq!(scribe.retained().unwrap(), 0, "it was told nothing");
+        let (answers, done) = channel();
+        scribe.thread = Some(Thread {
+            jobs: None,
+            done: Mutex::new(done),
+            owed: 3,
+            works: None,
+        });
+        answers.send(Ok(Done::Retained)).unwrap();
+        answers.send(Ok(Done::Retained)).unwrap();
+        assert_eq!(scribe.retained().unwrap(), 2);
+        assert_eq!(scribe.thread.as_ref().unwrap().owed, 1, "one is not done");
+        drop(answers);
+        assert!(scribe.retained().is_err(), "it ended before it was done");
+    }
+
+    #[test]
+    fn a_scribe_finishes_all_it_was_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scribe = scribe(&dir);
+        scribe.finish().unwrap();
         assert_eq!(scribe.retain(BTreeSet::new(), Height::ZERO).unwrap(), 1);
-        let thread = scribe.thread.as_mut().unwrap();
-        thread.jobs = None;
-        thread.works.take().unwrap().join().unwrap();
-        assert!(scribe.hear().unwrap());
-        assert_eq!(scribe.retained, 1);
+        assert_eq!(scribe.retain(BTreeSet::new(), Height::ZERO).unwrap(), 2);
+        scribe.finish().unwrap();
+        assert_eq!(scribe.retained, 2);
+        scribe.finish().unwrap();
+    }
+
+    /// The member waits for a state only while too many are to be written.
+    #[test]
+    fn a_scribe_not_far_behind_is_not_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut scribe = scribe(&dir);
+        let (answers, done) = channel();
+        let (go, told) = channel::<()>();
+        let works = thread::spawn(move || {
+            // Who waits for it nonetheless is told so in the end.
+            let _go = told.recv_timeout(Duration::from_secs(5));
+            answers.send(Err(ended())).unwrap();
+        });
+        scribe.thread = Some(Thread {
+            jobs: None,
+            done: Mutex::new(done),
+            owed: 1,
+            works: Some(works),
+        });
+        scribe.writes = 1;
+        assert!(scribe.written(1).unwrap().is_none());
+        drop(go);
+        assert!(scribe.written(0).is_err(), "it is waited for");
     }
 }
