@@ -430,11 +430,6 @@ impl Held {
         within::within(self, texts)
     }
 
-    /// How many nodes carry `label`.
-    fn nodes_of(&self, label: NodeLabel) -> usize {
-        self.with_label(label).len()
-    }
-
     /// The nodes that carry `label`.
     fn with_label(&self, label: NodeLabel) -> Vec<GlobalVertexId> {
         let carries = |vertex: &&GlobalVertexId| {

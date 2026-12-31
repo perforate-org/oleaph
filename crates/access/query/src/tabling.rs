@@ -15,8 +15,7 @@ use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Binds, Catalog, Column, Condition, Defining, Definition, Dependents, Fault,
     IndexChange, Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference, Relabelling,
-    Renaming, Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted,
-    unenumerated,
+    Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted, unenumerated,
 };
 
 use crate::catalogs::Error;
@@ -121,7 +120,9 @@ impl<L: Site> Tabling<L> {
                     let _latest = self.with(unnumber).await?;
                 }
                 (
-                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Viewed(name)))),
+                    Err(Unanswered::Catalog(Error::Undeclared(
+                        Undeclared::Viewed(name) | Undeclared::Needed(name),
+                    ))),
                     Dependents::Go,
                 ) => {
                     let held = self.read().await?;
@@ -210,8 +211,8 @@ impl<L: Site> Tabling<L> {
                 let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
                 held(gone, *otherwise)
             }
-            TableChange::Drop(rows, _, otherwise) => {
-                held(Box::pin(self.drop(*rows)).await, *otherwise)
+            TableChange::Drop(rows, dependents, otherwise) => {
+                held(Box::pin(self.drop(*rows, *dependents)).await, *otherwise)
             }
             TableChange::Index(change) => self.indexing.change(change).await,
             TableChange::Count(name, separate, otherwise) => {
@@ -269,7 +270,7 @@ impl<L: Site> Tabling<L> {
                 self.viewed(|held| unenumerated(held, name)).await,
                 *otherwise,
             ),
-            TableChange::Rename(change) => self.rename(change).await,
+            TableChange::Rename(change) => self.site().whole(Whole::Renamed(change.clone())).await,
             TableChange::House(name, otherwise) => {
                 let made = self.with(|held| held.house(name)).await;
                 held(made.map(|_| ()), *otherwise)
@@ -311,25 +312,15 @@ impl<L: Site> Tabling<L> {
         self.viewed(|held| change.done(held)).await
     }
 
-    /// Has something be called as `change` says. What had the name before without
-    /// being declared goes without one, which nothing may be of then.
-    async fn rename(&mut self, change: &Renaming) -> Result<(), Unanswered> {
-        let held = self.read().await?;
-        for (rows, name) in change.displaced(&held)? {
-            if self.site().is_occupied(rows).await? {
-                return Err(Undeclared::Occupied(name).into());
-            }
-        }
-        self.site().whole(Whole::Renamed(change.clone())).await
-    }
-
     /// Has none of `tables` have a row, and `sequences` begin again.
     async fn empty(
         &mut self,
         tables: &BTreeSet<Rows>,
         sequences: &[Sequence],
     ) -> Result<(), Unanswered> {
-        self.site().whole(Whole::Emptied(tables.clone())).await?;
+        self.site()
+            .whole(Whole::Emptied(tables.clone(), Dependents::Hold))
+            .await?;
         for sequence in sequences {
             let first = Onward::With(sequence.steps().start());
             self.site().go_on(*sequence, first).await?;
@@ -340,7 +331,7 @@ impl<L: Site> Tabling<L> {
     /// Has the table of `rows`, which a query fills, have no row, and take some.
     async fn blank(&mut self, rows: Rows) -> Result<(), Unanswered> {
         let _latest = self.with(|held| held.open(rows, Openness::Strict)).await?;
-        let work = Whole::Emptied(BTreeSet::from([rows]));
+        let work = Whole::Emptied(BTreeSet::from([rows]), Dependents::Hold);
         Box::pin(self.site().whole(work)).await
     }
 
@@ -606,8 +597,8 @@ impl<L: Site> Tabling<L> {
         self.site().forget(gone).await
     }
 
-    /// Drops the table of `rows`, unless it has any that no query could say again.
-    async fn drop(&mut self, rows: Rows) -> Result<(), Unanswered> {
+    /// Drops the table of `rows`, and those with it, or none of it where they stay.
+    async fn drop(&mut self, rows: Rows, dependents: Dependents) -> Result<(), Unanswered> {
         let mut catalog = self.read().await?;
         let table = catalog.table(rows);
         if table.is_some_and(|table| table.openness().is_of_query()) {
@@ -624,9 +615,9 @@ impl<L: Site> Tabling<L> {
         let leaving = self.with(|held| held.leave(rows)).await?;
         let begun = since(&leaving, rows);
         self.site().mark(&leaving).await?;
-        if self.site().is_occupied(rows).await? {
+        if let Err(kept) = self.site().vacate(rows, dependents).await {
             self.settled(rows, begun).await?;
-            return Err(Undeclared::Occupied(catalog.called(rows)).into());
+            return Err(kept);
         }
         self.without(rows, |held| held.undeclare(rows, begun))
             .await?;

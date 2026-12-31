@@ -528,7 +528,7 @@ below are covered so far.
 | An index on edges finds the edges and both of their ends | Test: [`edges_of_a_value_are_found_in_their_index_with_both_ends`](../crates/access/gql/tests/queries/lookups.rs) |
 | reads only as many edges as the answer needs | Test: [`a_few_edges_of_a_node_are_read_and_no_others`](../crates/access/gql/tests/queries/lookups/beside.rs) |
 | With a uniqueness constraint, a statement that makes a second node with the same value fails. | Model: [`oneEach`](../specs/indexes/indexes.qnt); Test: [`a_value_that_only_one_may_have_is_given_once`](../crates/access/query/tests/queries/indexes.rs) |
-| A value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
+| An infinite number, and a value without an order, such as NaN, cannot be written to an indexed property. | Test: [`a_value_that_has_no_place_in_an_index_is_not_kept`](../crates/access/gql/tests/queries/edits.rs) |
 | how often each statement was asked on all nodes together | Test: [`what_all_nodes_counted_is_one_line_for_each_statement`](../crates/node/src/client/watch/statements.rs) |
 | Statements that differ in values alone are one, with a `?` for each value. | Test: [`statements_that_differ_in_values_alone_are_the_same`](../crates/disk/statements/src/shape.rs) |
 | Those of a pipeline share its time evenly | Test: [`commands_are_counted_by_name_with_an_even_share_of_the_time`](../crates/access/doors/resp/src/serve/tests.rs) |
@@ -727,7 +727,7 @@ below are covered so far.
 | End the declaration with `STRICT` to refuse them. | Test: [`a_strict_table_has_nothing_but_its_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | If one cannot be, the declaration is undone and no value changes. | Test: [`what_was_there_is_made_to_keep_to_a_table_or_there_is_none`](../crates/access/gql/tests/queries/declared.rs) |
 | `CHECK (price > 0)` refuses rows for which the condition is false. A row whose missing value leaves it unknown passes. | Test: [`a_row_for_which_a_condition_is_false_does_not_come_to_be`](../crates/access/gql/tests/queries/declared/conditions.rs) |
-| `DROP TABLE` needs an empty table. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_once_nothing_is_in_it`](../crates/access/gql/tests/queries/declared.rs) |
+| `DROP TABLE` removes the rows with the table, in one transaction. | Model: [`noneIsLeft`](../specs/tables/tables.qnt); Test: [`a_table_goes_with_its_rows`](../crates/access/gql/tests/queries/declared.rs) |
 | `DROP COLUMN` removes the declaration, and the values stay as properties. | Test: [`a_table_gets_and_loses_columns`](../crates/access/gql/tests/queries/declared.rs) |
 | `DROP TABLE team, person` drops all of them or none, whatever they need of each other. | Test: [`all_of_it_goes_whatever_it_needs_of_each_other`](../crates/access/gql/tests/queries/declared/gone.rs); Test: [`none_of_it_goes_where_one_of_it_is_needed_or_is_not_there`](../crates/access/gql/tests/queries/declared/gone.rs) |
 | Rows with a NULL among those columns may repeat. | Test: [`a_row_shares_no_key_of_several_and_a_null_with_none`](../crates/access/gql/tests/queries/declared.rs) |

@@ -33,7 +33,8 @@ curl -X POST 'http://127.0.0.1:8080/default/_sql' \
 ```
 
 Pass values as parameters, never inside the text of the query. A query that is wrong or not
-supported answers `400`. One that cannot compute with the values it found, or that would break a
+supported answers `400`. Where the text stops making sense, the message ends with the place, such as
+`at line 2, column 1`. A query that cannot compute with the values it found, or that would break a
 constraint, answers `422`.
 
 A [signed](apps.md) request may also [change what its signer was granted](#changing-the-graph), in
@@ -201,7 +202,9 @@ DROP CONSTRAINT names
   For the edges that come in, write `(n)<-[e:WROTE]-()`.
 - With a uniqueness constraint, a statement that makes a second node with the same value fails. If
   two have the same value already, the constraint is not created.
-- A value without an order, such as NaN, cannot be written to an indexed property.
+- An infinite number, and a value without an order, such as NaN, cannot be written to an indexed
+  property. Elsewhere, an infinity compares and sorts as more, or less, than every other number, and
+  a query that compares NaN fails.
 - Labels that a program numbered itself through the typed graph API cannot be indexed.
 
 Create the indexes for an app's queries when you install the app.
