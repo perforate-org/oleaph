@@ -254,8 +254,11 @@ impl Domains {
     pub(crate) fn chain(&self, name: &Name) -> Vec<&Domain> {
         let mut chain = Vec::new();
         let mut next = Some(name);
-        // None is one of a later one.
-        while let Some((_, domain)) = next.and_then(|over| self.get(over)) {
+        // None is one of a later one, so there are no more steps than domains.
+        for _ in 0..self.0.len() {
+            let Some((_, domain)) = next.and_then(|over| self.get(over)) else {
+                break;
+            };
             chain.insert(0, domain);
             next = domain.over.as_ref();
         }
