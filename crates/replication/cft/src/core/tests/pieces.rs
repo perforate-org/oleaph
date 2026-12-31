@@ -144,6 +144,33 @@ fn a_follower_that_does_not_answer_is_sent_no_more_than_a_window() {
     assert_eq!(next[0].prev().index(), last);
 }
 
+/// An append takes more than its entries: many small ones fill the window too.
+#[test]
+fn a_follower_that_does_not_answer_is_sent_so_many_small_appends() {
+    let mut cluster = committed_at_1000();
+    cluster.flight.clear();
+    let mut count = 0;
+    for _ in 0..(16 << 10) + 100 {
+        let leader = cluster.replicas.get_mut(&node(1)).unwrap();
+        let (_, step) = leader.core.propose([vec![7_u8]]).unwrap();
+        cluster.carry(node(1), step);
+        count += entries(&sent(&mut cluster));
+    }
+    assert!((15 << 10..=16 << 10).contains(&count), "{count} appends");
+}
+
+/// That a follower still holds what it held as the leader went back says
+/// nothing of what was sent since.
+#[test]
+fn a_leader_waits_for_an_answer_to_what_it_sent_since_it_went_back() {
+    let mut cluster = behind(3 * 4);
+    let (end, at) = (Index::new(2), Time::from_millis(1000));
+    answer(&mut cluster, Answer::Lacks(end), at);
+    assert_eq!(entries(&sent(&mut cluster)), 4);
+    answer(&mut cluster, Answer::Holds(end), at);
+    assert_eq!(entries(&sent(&mut cluster)), 0);
+}
+
 #[test]
 fn a_leader_goes_back_once_for_what_was_lost_together() {
     let mut cluster = behind(3 * 4);

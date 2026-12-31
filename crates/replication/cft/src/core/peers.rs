@@ -38,7 +38,7 @@ impl Ack {
 
 /// What an append takes besides its entries, about: so that a leader has no
 /// more than so many small ones under way either.
-const BESIDES: usize = 1 << 10;
+const BESIDES: usize = 1024;
 
 /// Whether a follower is known to take what it is sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
