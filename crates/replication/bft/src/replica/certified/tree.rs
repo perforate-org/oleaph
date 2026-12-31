@@ -7,7 +7,9 @@ use std::ops::Bound;
 
 use oleaph_crypto::merkle::{Batch, Digest, Leaves, Plot, Sealed, Tree, Twig, Witness, write};
 use oleaph_field::{FieldError, Fields, Written, cut as cut_tree, plant, replant, tend};
-use oleaph_graph::{GraphRead, Partitions, Roots as GraphRoots, Vgp};
+use oleaph_graph::{
+    GraphRead, Listed, Partitions, Prints, Renewal, Roots as GraphRoots, Unrenewed, Vgp,
+};
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
     DaemonName, Earlier, Fielded, FieldedState, Forgotten, Gathered, History, Medium, MessageId,
@@ -289,17 +291,23 @@ impl StateTree {
             let _new = batch.insert(&key_label(&key), versions.digest());
         }
         drop(batch);
-        Ok(Self::over(tree, state, (receipts, imports), taken))
+        Ok(Self::over(
+            tree,
+            (state, GraphRoots::default()),
+            (receipts, imports),
+            taken,
+        ))
     }
 
     /// The same tree, of a state whose keys may be in files: it reads the
-    /// index of each, and of the keys only what changed since.
+    /// index of each, and of the keys only what changed since. `graph` are
+    /// the trees over its graph, as far as they are known.
     ///
     /// # Errors
     ///
     /// When a file cannot be read.
     pub(crate) fn planted(
-        state: &FieldedShard,
+        (state, graph): (&FieldedShard, GraphRoots),
         held: (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, PagedError> {
@@ -310,14 +318,14 @@ impl StateTree {
         let mut tree = Tree::new();
         let since = kv.ungathered(None);
         plant(&mut tree, (fields, &since), oleaph_hands::most())?;
-        Ok(Self::over(tree, state, held, taken))
+        Ok(Self::over(tree, (state, graph), held, taken))
     }
 
     /// `tree`, that of the keys of `state`, with everything else that
     /// [`StateTree::of`] says.
     fn over<M: Medium>(
         mut tree: Tree,
-        state: &ShardStateOn<M>,
+        (state, mut graph): (&ShardStateOn<M>, GraphRoots),
         (receipts, imports): (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Self {
@@ -341,13 +349,33 @@ impl StateTree {
         let mut outgoing = Outgoing::default();
         outgoing.follow(kv, |label, content| set(&mut batch, &label, content));
         drop(batch);
+        graph.update(state.graph(), []);
         Self {
             tree,
-            graph: GraphRoots::of(state.graph()),
+            graph,
             outgoing,
             olders: Olders::default(),
             recent: VecDeque::new(),
         }
+    }
+
+    /// Begins from `graph`, whose trees it has, to get to the one of which
+    /// `list` has each chunk.
+    ///
+    /// # Errors
+    ///
+    /// When it is no such list.
+    pub(crate) fn renewal(
+        &self,
+        graph: &Partitions,
+        list: Vec<Listed>,
+    ) -> Result<Renewal, Unrenewed> {
+        Renewal::new(graph, &self.graph, list)
+    }
+
+    /// Each chunk of `graph`, whose trees it has, in order.
+    pub(crate) fn printed(&mut self, graph: &Partitions) -> Vec<(Listed, Prints)> {
+        self.graph.printed(graph)
     }
 
     /// The subtrees of the tree over the keys alone, side by side, all of
@@ -389,7 +417,8 @@ impl StateTree {
 
     /// Makes it the tree of `state`, `receipts` and `imports`, which another
     /// replica reached: `touched` names every leaf that may differ. It
-    /// proves nothing of the heights before.
+    /// proves nothing of the heights before. `graph` are the trees over its
+    /// graph.
     ///
     /// # Errors
     ///
@@ -397,13 +426,13 @@ impl StateTree {
     pub(crate) fn leap(
         &mut self,
         touched: Touched,
-        state: &FieldedShard,
+        (state, graph): (&FieldedShard, GraphRoots),
         held: (&Receipts, &Imports),
     ) -> Result<(), PagedError> {
         self.olders.clear();
         self.recent.clear();
+        self.graph = graph;
         self.update(touched, state, held)?;
-        self.graph = GraphRoots::of(state.graph());
         let now = self.tree.seal();
         self.tree.release(&now);
         Ok(())
