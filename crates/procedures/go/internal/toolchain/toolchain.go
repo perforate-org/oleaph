@@ -44,7 +44,9 @@ type Toolchain struct {
 	kept string
 	// cache is where what other versions are made of lies too.
 	cache string
-	env   []string
+	// program is the go that is run, with env.
+	program string
+	env     []string
 }
 
 // The files in kept.
@@ -57,8 +59,16 @@ const (
 
 // Ready is the toolchain, built if this machine has none for this version of Go yet.
 func Ready(ctx context.Context) (*Toolchain, error) {
-	t := &Toolchain{env: append(os.Environ(), "GOTOOLCHAIN="+Go)}
-	root, err := t.output(ctx, "env", "GOROOT")
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return nil, err
+	}
+	t := &Toolchain{
+		cache:   filepath.Join(cache, "oleaph-go"),
+		program: "go",
+		env:     append(os.Environ(), "GOTOOLCHAIN="+Go),
+	}
+	root, err := t.rooted(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -66,12 +76,7 @@ func Ready(ctx context.Context) (*Toolchain, error) {
 	if err != nil {
 		return nil, err
 	}
-	cache, err := os.UserCacheDir()
-	if err != nil {
-		return nil, err
-	}
 	// The overlay names files in GOROOT, so another has another.
-	t.cache = filepath.Join(cache, "oleaph-go")
 	t.kept = filepath.Join(t.cache, fmt.Sprintf("%s-%x", name, sha256.Sum256([]byte(root)))[:40])
 	if _, err := os.Stat(filepath.Join(t.kept, baseFile)); err == nil {
 		return t, nil
@@ -82,6 +87,64 @@ func Ready(ctx context.Context) (*Toolchain, error) {
 		return nil, err
 	}
 	return t, t.make(ctx, root)
+}
+
+// rooted is GOROOT, outside the module cache: a Go that another one has downloaded lies there, where go
+// lets no overlay replace a file. That one is run from a place of its own.
+func (t *Toolchain) rooted(ctx context.Context) (string, error) {
+	root, err := t.output(ctx, "env", "GOROOT")
+	if err != nil {
+		return "", err
+	}
+	modules, err := t.output(ctx, "env", "GOMODCACHE")
+	if err != nil {
+		return "", err
+	}
+	if within, err := filepath.Rel(modules, root); err != nil || !filepath.IsLocal(within) {
+		return root, nil
+	}
+	own := filepath.Join(t.cache, fmt.Sprintf("%s-%x", Go, sha256.Sum256([]byte(root)))[:20])
+	if err := placed(root, own); err != nil {
+		return "", fmt.Errorf("cannot place %s: %w", Go, err)
+	}
+	t.program = filepath.Join(own, "bin", "go")
+	t.env = append(t.env, "GOTOOLCHAIN=local", "GOROOT="+own)
+	return own, nil
+}
+
+// placed has root at own too: by a link, or a copy where the system lets this user make none.
+func placed(root, own string) error {
+	if _, err := os.Stat(filepath.Join(own, "VERSION")); err == nil {
+		return nil
+	}
+	dir := filepath.Dir(own)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	// By a rename, as another build may do the same at this moment.
+	partial, err := os.MkdirTemp(dir, "go")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(partial)
+	made := filepath.Join(partial, Go)
+	if err := os.Symlink(root, made); err != nil {
+		if err := os.CopyFS(made, os.DirFS(root)); err != nil {
+			return err
+		}
+	}
+	// A link whose Go is gone from the module cache.
+	if at, err := os.Lstat(own); err == nil && at.Mode()&os.ModeSymlink != 0 {
+		if err := os.Remove(own); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(made, own); err != nil {
+		if _, there := os.Stat(filepath.Join(own, "VERSION")); there != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // made names what the toolchain is made from.
@@ -240,7 +303,7 @@ func (t *Toolchain) at(file string) string { return filepath.Join(t.kept, file) 
 
 // command is go, for the machine that runs apps.
 func (t *Toolchain) command(ctx context.Context, args ...string) *exec.Cmd {
-	c := exec.CommandContext(ctx, "go", args...)
+	c := exec.CommandContext(ctx, t.program, args...)
 	c.Env = append(t.env, "GOOS=wasip1", "GOARCH=wasm")
 	c.Stdout, c.Stderr = os.Stderr, os.Stderr
 	return c
