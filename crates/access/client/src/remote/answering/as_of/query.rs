@@ -8,7 +8,7 @@ use oleaph_gql::{
     Apart, Carried, Distance, Effort, Graph, Listing, Mark, Page, Paged, Posed, Question, RecordOf,
     Stretch, Told,
 };
-use oleaph_graph::{Ask, Fans, GlobalVertexId, Refusal, Vgp};
+use oleaph_graph::{Ask, Bounds, Fans, GlobalVertexId, Refusal, Vgp};
 use oleaph_shard::Source;
 use oleaph_storage::group::roster;
 use oleaph_storage::{Keys, Order};
@@ -176,6 +176,19 @@ impl<M: Keys> Graph for Whole<'_, '_, M> {
         Ok(listed.ok_or(Unread::TooMuch)?)
     }
 
+    async fn sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+    ) -> Result<Vec<GlobalVertexId>, Self::Error> {
+        // It looks at each of them, however few it lists.
+        let all = self.part.count_listed(&roster(Some(label)))?;
+        if usize::try_from(all).map_or(true, |all| all > self.most) {
+            return Err(Unread::TooMuch.into());
+        }
+        Ok(self.part.list_sifted(label, bounds)?)
+    }
+
     async fn count(&self, label: Option<NodeLabel>) -> Result<u64, Self::Error> {
         Ok(self.part.count_listed(&roster(label))?)
     }
@@ -198,7 +211,10 @@ mod tests {
     use futures_util::FutureExt as _;
     use lara_graph::{Direction, EdgeLabel, NodeLabel};
     use oleaph_gql::{Apart, Graph as _, Mark, Page, RecordOf, Stretch};
-    use oleaph_graph::{Answer, Applied as Changed, Change, Ends, GlobalVertexId, Vgp};
+    use oleaph_graph::{
+        Answer, AnyProperty, Applied as Changed, Bounds, Change, Ends, GlobalVertexId,
+        PropertyValue, Vgp,
+    };
     use oleaph_shard::{Applied, ShardState};
     use oleaph_storage::{Command, Deadline, Order, Outcome, Sure as _, Version, WriteBatch};
 
@@ -271,6 +287,43 @@ mod tests {
             .now_or_never();
         let record = Some(b"record".to_vec());
         assert_eq!(records.unwrap().unwrap(), [None, None, record]);
+    }
+
+    #[test]
+    fn the_whole_graph_sifts_as_many_vertices_as_it_may_and_no_more() {
+        let (mut state, [first, _, last]) = held();
+        let size = AnyProperty::new(5);
+        let value = |value: u32| PropertyValue::of(&value).unwrap();
+        let set = Change::SetProperty {
+            vertex: first,
+            property: size,
+            value: value(3),
+        };
+        let later = Deadline::from_millis(30);
+        // Only what is before the last change is settled.
+        for (version, moment, command) in [
+            (9, later, Command::Graph(set)),
+            (
+                10,
+                Deadline::from_millis(40),
+                Command::Kv(WriteBatch::new()),
+            ),
+        ] {
+            let _done = state
+                .apply_noting(Version::new(version), moment, command, |_| {})
+                .sure();
+        }
+        let sifted = |moment, most| {
+            let part = Part::new((&state).into(), moment);
+            let whole = Whole { part: &part, most };
+            let bounds = Bounds::new(size, value(4), value(5));
+            whole.sifted(LABEL, &[bounds]).now_or_never().unwrap()
+        };
+        assert_eq!(sifted(later, 2).unwrap(), [last]);
+        assert_eq!(sifted(THEN, 2).unwrap(), [first, last], "it had none");
+        let more = sifted(later, 1);
+        let is_too_much = matches!(more, Err(Apart::Unread(Unread::TooMuch)));
+        assert!(is_too_much, "it looks at both: {more:?}");
     }
 
     #[test]

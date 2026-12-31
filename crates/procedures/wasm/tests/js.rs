@@ -754,6 +754,24 @@ impl Scribe for Forgetful {
     fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
 }
 
+/// The engine counts too, and throws before it is stopped.
+#[test]
+fn a_js_function_that_goes_too_deep_throws() {
+    let mut state = installed();
+    let ways = [
+        ("plain", 50_000),
+        ("mapped", 20_000),
+        ("sorted", 150),
+        ("written", 150),
+    ];
+    for (at, (way, least)) in (2_u64..).zip(ways) {
+        let (status, said) = get(&mut state, at, &format!("/deep/{way}"));
+        let (deep, why) = said.split_once(' ').unwrap();
+        assert_eq!((status, why), (200, "too much recursion"), "{way}");
+        assert!(deep.parse::<u32>().unwrap() > least, "{way}: {deep}");
+    }
+}
+
 #[test]
 fn what_a_js_app_says_on_its_console_is_logged() {
     let scribe: Arc<dyn Scribe> = Arc::new(Forgetful);

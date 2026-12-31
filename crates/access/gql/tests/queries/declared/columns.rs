@@ -279,6 +279,7 @@ proptest! {
             }
             asked.does(&format!("ALTER TABLE item ADD COLUMN size INTEGER {stored}"));
             let mut seen = Vec::new();
+            let mut found = Vec::new();
             for (doing, no) in &after {
                 asked.writes(&doing.told(*no));
                 seen.push(asked.gql(
@@ -286,11 +287,95 @@ proptest! {
                      CAST(n.size AS STRING) AS b, n.name, n IS LABELED item AS c \
                      ORDER BY n.no, a, b, n.name, c",
                 ));
+                found.extend(
+                    [
+                        "n.much > 0",
+                        "n.much <= 1.5 AND n.no >= 1",
+                        "n.much = 1",
+                        "5 < n.size",
+                        "n.size >= -3 AND n.size < 3 AND n.much <> 1",
+                        "n.much < 1 OR n.size > 1",
+                    ]
+                    .map(|so| {
+                        asked.gql(&format!(
+                            "MATCH (n:item) WHERE {so} RETURN n.no, n.much, n.size \
+                             ORDER BY n.no, n.much, n.size"
+                        ))
+                    }),
+                );
             }
-            (seen, asked.held().lying())
+            ((seen, found), asked.held().lying())
         });
         prop_assert_eq!(plain.0, inline.0);
         prop_assert_eq!(plain.1[1], 0);
         prop_assert_eq!(plain.1[0], inline.1[0] + inline.1[1]);
+    }
+}
+
+#[test]
+fn those_out_of_bounds_take_no_effort() {
+    let mut asked = Asked::default();
+    asked.does(
+        "CREATE TABLE item (no BIGINT, much BIGINT STORAGE INLINE, size REAL STORAGE INLINE)",
+    );
+    for no in 0..100 {
+        asked.writes(&format!(
+            "INSERT (:item {{no: {no}, much: {no}, size: {no}.5}})"
+        ));
+    }
+    let strained = |so: &str| {
+        let text = format!("MATCH (i:item) WHERE {so} RETURN i.no ORDER BY i.no");
+        let (rows, strained) = asked.held().effort(&text);
+        assert_eq!(rows, asked.gql(&text), "{so}");
+        (rows.len(), strained)
+    };
+    for so in [
+        "i.much > 98",
+        "99 <= i.much",
+        "i.much >= 40 AND i.much < 41",
+        "i.much = 40 + 1",
+        "i.much > 96.5 AND i.size < 98",
+        "i.size < 1.5",
+    ] {
+        let (rows, strained) = strained(so);
+        assert_eq!((rows, strained), (1, 0), "{so}");
+    }
+    // Nothing tells of these at once.
+    for so in [
+        "i.no > 97",
+        "i.much <> 1 AND i.no = 5",
+        "i.much > i.no - 1 AND i.no = 7",
+    ] {
+        assert_eq!(strained(so).1, 1, "{so}");
+    }
+}
+
+/// A node of no table beside the table `item`, whose column of floats is stored
+/// as `how` says: under the same name it has `odd`, which the table refuses.
+fn odd_one(how: &str, odd: f64) -> Asked {
+    let mut asked = Asked::default();
+    asked.does(&format!("CREATE TABLE item (size DOUBLE PRECISION{how})"));
+    asked.writes("INSERT (:loose {no: 1, size: 1.5}), (:loose {no: 2, size: 9.5})");
+    let given = BTreeMap::from([("odd".to_owned(), Value::Float64(odd))]);
+    let text = "INSERT (:loose {no: 3, size: $odd})";
+    let _written = asked.held_mut().edit(text, &given).unwrap();
+    asked
+}
+
+/// Neither how a property is stored nor who reads it shows in the answer.
+#[test]
+fn what_compares_with_nothing_fails_a_query_however_it_is_stored() {
+    let odd = [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+    let all = odd.map(|odd| ["", " STORAGE INLINE"].map(|how| odd_one(how, odd)));
+    for asked in all.iter().flatten() {
+        for so in ["< 5", "<= 5", "> 5", ">= 5", "= 9.5", "<> 9.5"] {
+            let text = format!("MATCH (i:loose) WHERE i.size {so} RETURN i.no");
+            let (one, _) = asked.held().at_one_shard(&text);
+            let apart = asked.held().gql(&text, &BTreeMap::new());
+            for answer in [one, apart] {
+                let told = answer.unwrap_err().to_string();
+                assert_eq!(told, "incomparable values", "{so}");
+            }
+        }
     }
 }

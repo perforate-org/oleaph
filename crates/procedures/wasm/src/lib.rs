@@ -46,6 +46,7 @@ use oleaph_storage::{
 };
 use wasmtime::{Engine, Store, Trap};
 
+use crate::components::depth::is_too_deep;
 use crate::components::{Components, Procedural};
 use crate::host::{Host, ProceduresPre};
 use crate::mailbox::{Errand, Mailbox};
@@ -514,6 +515,7 @@ impl From<Ran> for Interpreted {
 /// names the trap but none of the backtrace.
 fn trapped(error: &wasmtime::Error) -> String {
     match error.downcast_ref::<Trap>() {
+        Some(_) if is_too_deep(error) => "ERR the procedure called too deep".to_owned(),
         Some(Trap::OutOfFuel) => "ERR the procedure ran out of fuel".to_owned(),
         Some(trap) => format!("ERR the procedure trapped: {trap}"),
         None => "ERR the procedure could not be instantiated".to_owned(),

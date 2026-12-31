@@ -2461,7 +2461,8 @@ module n3 {
   run aCutLogHealsNothingTest =
     electAndCommitTest
       .then(damage("n2", 2))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 2, stamp: 0, incarnation: 1 }))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 2, stamp: 0, incarnation: 2 }))
+      .expect(replicas.get("n2").healing == 3)
       .then(receiveAppend("n2", { term: 2, from: "n3", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 2, payload: Blank }, { term: 2, payload: Command("b") }], commit: 2, stamp: 0, incarnation: 0 }))
       .then(sync("n2"))
       .expect(replicas.get("n2").recall == Damaged)
@@ -2715,7 +2716,7 @@ module n3 {
   /// voter's vote makes it the leader. It may have voted for a candidate of
   /// a later term before. So it counts itself for nothing, and is not whole,
   /// before n1 and n3 hold an entry of its own.
-  run anEmptyLeaderIsWholeOnceVouchedForTest =
+  run n2LeadsEmpty =
     electAndCommitTest
       .then(sendAppend("n1", "n3", 0))
       .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
@@ -2733,6 +2734,11 @@ module n3 {
       .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 0), ("n3", 0)), incarnation: 10 }))
       .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 10 }))
       .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 10 }))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Empty)
+
+  /// n2 is whole once n1 and n3 hold an entry of its own.
+  run anEmptyLeaderIsWholeOnceVouchedForTest =
+    n2LeadsEmpty
       .then(sync("n2"))
       .then(receiveAck("n2", { term: 2, from: "n1", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
       .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Empty)
@@ -2740,13 +2746,29 @@ module n3 {
       .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
       .expect(replicas.get("n2").recall == Whole and commits("n2", replicas.get("n2"), 4))
 
+  /// n1 and n3 hold an entry of n2's own, which n2 commits by them before
+  /// its own disk holds it: it holds no lease until then.
+  run anEmptyLeaderHoldsNoLeaseTest =
+    n2LeadsEmpty
+      .then(sendAppend("n2", "n1", 3))
+      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n1"))
+      .then(sendAppend("n2", "n3", 3))
+      .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [{ term: 2, payload: Blank }], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(receiveAck("n2", { term: 2, from: "n1", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
+      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
+      .then(advanceCommit("n2", 4))
+      .expect(replicas.get("n2").recall == Empty and not(holdsLease("n2")))
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and holdsLease("n2") and safety)
+
   pure val B2: Entry = { term: 2, payload: Blank }
   pure val B3: Entry = { term: 3, payload: Blank }
 
-  /// The snapshot of n1 ends in an entry of term 1 that it committed as the
-  /// leader of term 3. Its disk loses its term, and a late append of the
-  /// leader of term 2 is not to put another in the place of that one.
-  run aLateAppendCutsNothingCommittedTest =
+  /// n1 leads term 1, and n2 leads term 2. n1 then commits an entry of
+  /// term 1 as the leader of term 3, and its snapshot ends in it.
+  run aSnapshotOfAnEarlierTerm =
     electN1
       .then(sync("n1"))
       .then(sendAppend("n1", "n2", 0))
@@ -2780,6 +2802,20 @@ module n3 {
       .then(receiveAck("n1", { term: 3, from: "n3", to: "n1", index: 4, stamp: 3, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 4))
       .then(compact("n1", 3))
+
+  /// The snapshot takes the place of a log of n2 that ends in a later term.
+  /// n2 may have acknowledged that log, so it keeps in mind where it ended.
+  run aSnapshotLeavesWhereTheLogEndedTest =
+    aSnapshotOfAnEarlierTerm
+      .then(sync("n2"))
+      .then(receiveSnapshot("n2", { term: 3, from: "n1", to: "n2", base: 3, state: [F, B1, A1] }))
+      .expect(replicas.get("n2").log == [F, B1, A1] and replicas.get("n2").ended == { term: 2, index: 3 })
+      .expect(not(eligible("n2", replicas.get("n2"))) and safety)
+
+  /// The disk of n1 loses its term, and a late append of the leader of
+  /// term 2 is not to put another entry in the place of the committed one.
+  run aLateAppendCutsNothingCommittedTest =
+    aSnapshotOfAnEarlierTerm
       .then(wipe("n1", 3))
       .expect(safety and replicas.get("n1").commit == 3)
       .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B2], commit: 0, stamp: 3, incarnation: -1 }))

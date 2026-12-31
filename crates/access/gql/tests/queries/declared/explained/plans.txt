@@ -269,9 +269,9 @@ Nested Loop
         Direction: Forward
         Beside: person
         Edges: 1..
+        Edge Filter: (knows.since > 3) AND (knows.near.age < knows.far.age)
         Path Mode: TRAIL
         Shortest: 2 paths
-        Edge Filter: (knows.since > 3) AND (knows.near.age < knows.far.age)
 
 SELECT a, b FROM GRAPH_TABLE (MATCH ALL SHORTEST (p:person)-[k:knows]->*(q:person) COLUMNS (p.id AS a, q.id AS b))
 Nested Loop
@@ -282,6 +282,24 @@ Nested Loop
         Beside: person
         Edges: 0..
         Shortest: all
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY SHORTEST TRAIL (p:person)-[k:knows WHERE k.since > 3]->*(q WHERE q.age > 30)<-[l:knows]-(r:person) COLUMNS (p.id AS a, r.id AS b))
+Nested Loop
+  Filter: (knows.from IS LABELED person)
+  ->  Seq Scan on person
+  ->  Path Scan
+        Path Mode: TRAIL
+        Shortest: one
+        ->  Edge Scan on knows
+              Direction: Forward
+              Beside: person
+              Edges: 0..
+              Edge Filter: (knows.since > 3)
+              Filter: (knows.to.age > 30)
+        ->  Edge Scan on knows
+              Direction: Backward
+              Beside: knows.to
+              Edges: 1..1
 
 SELECT a, b FROM GRAPH_TABLE (MATCH SIMPLE (p:person)-[k:knows]->{2,3}(q)-[l:knows]->(r) COLUMNS (p.id AS a, r.id AS b))
 Nested Loop

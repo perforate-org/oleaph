@@ -18,12 +18,12 @@ use std::sync::Arc;
 use futures_util::future::try_join;
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use leaph_gql::Value;
-use leaph_gql::ast::Expr;
+use leaph_gql::ast::{CmpOp, Expr as Said};
 use leaph_gql::postgres::CatalogFunction;
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{
-    Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident, Neighbors,
-    PropertiesOf,
+    Bounds, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends, GlobalVertexId, Incident,
+    Neighbors, PropertiesOf,
 };
 
 use self::afar::Afar;
@@ -164,6 +164,15 @@ impl Facts {
     /// What other parts of the graph told of theirs.
     pub(super) fn afar(&self) -> &Afar {
         &self.afar
+    }
+
+    /// Where the columns for `property` have what compares as `compared` says.
+    pub(super) fn bounds(
+        &self,
+        property: PropertyId,
+        compared: &[(CmpOp, Value)],
+    ) -> impl Iterator<Item = Bounds> {
+        self.properties.bounds(property, compared)
     }
 
     /// The value of the query's parameter `name`.
@@ -611,7 +620,7 @@ impl Facts {
 
     /// What a row of the table of `rows` has under `property` that says nothing
     /// of it, if that is the same each time.
-    pub(super) fn preset(&self, rows: Rows, property: PropertyId) -> Option<&Expr> {
+    pub(super) fn preset(&self, rows: Rows, property: PropertyId) -> Option<&Said> {
         self.tables.get(rows)?.column(property)?.preset()
     }
 

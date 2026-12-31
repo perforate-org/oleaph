@@ -48,6 +48,9 @@ cargo build --release -p oleaph-node
 target/release/oleaph --version
 ```
 
+A node built so runs without its [console in a browser](browser.md#open-it), whose page is made
+before.
+
 ## Run one node for a program
 
 A program that uses the [TypeScript](../crates/access/napi/README.md) or the
@@ -73,3 +76,8 @@ Then [run three nodes](cluster.md), which go on when one stops.
 Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are
 the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. Otherwise a
 client fails with `incompatible-release`.
+
+The same goes for what a node keeps. A node refuses a directory, a backup or an archive that another
+version wrote, unless the two go together in this way. Before 0.1.0 there is no way to take data from
+one trial version to the next: start the new version on an empty directory, with an archive of its
+own.

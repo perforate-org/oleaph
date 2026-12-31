@@ -13,7 +13,8 @@ use lara_graph::NodeLabel;
 use oleaph_data::PropertyId;
 
 use super::access::{beside, labeled, property_of};
-use super::early::{mentions, reads};
+use super::early::mentions;
+use super::expr::reads;
 use super::expr::{Expr, Order, is_down};
 use super::{
     Along, Best, Hop, Leading, Listed, Lookup, Paging, Repeats, Score, Slot, Step, Worded,

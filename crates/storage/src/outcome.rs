@@ -340,26 +340,26 @@ pub enum Answer {
 pub enum Failure {
     /// [`Op::Add`](crate::Op::Add) found a value that is not an integer in
     /// decimal.
-    #[error("{0:?} does not hold an integer")]
+    #[error("`{}` does not hold an integer", .0.escape_ascii())]
     NotInteger(Vec<u8>),
     /// [`Op::Add`](crate::Op::Add) would pass the bounds of an `i64`, or
     /// [`Op::Append`](crate::Op::Append) those of a length.
-    #[error("{0:?} would overflow")]
+    #[error("`{}` would overflow", .0.escape_ascii())]
     Overflow(Vec<u8>),
     /// [`Op::Add`](crate::Op::Add) would leave the sum outside the
     /// [`Bounds`](crate::Bounds) it keeps it in: a balance that is not
     /// enough to spend from.
-    #[error("{0:?} would leave its bounds")]
+    #[error("`{}` would leave its bounds", .0.escape_ascii())]
     OutOfBounds(Vec<u8>),
     /// [`Op::Refuse`](crate::Op::Refuse) found the key holding a value:
     /// what the script meant to make is already there as something else,
     /// as a Redis string where a hash was to be.
-    #[error("{0:?} holds a value already")]
+    #[error("`{}` holds a value already", .0.escape_ascii())]
     Taken(Vec<u8>),
     /// [`Op::Score`](crate::Op::Score) found a member that holds no
     /// score, or would leave one that is not a number: infinities of
     /// opposite signs added.
-    #[error("{0:?} holds no score, or would hold one that is not a number")]
+    #[error("`{}` holds no score, or would hold one that is not a number", .0.escape_ascii())]
     NotANumber(Vec<u8>),
 }
 
@@ -369,7 +369,7 @@ pub enum Failure {
 pub enum Abort {
     /// A command after the read version wrote a key the transaction read.
     /// Running it again, at a newer version, may succeed.
-    #[error("{key:?} changed at {version}, after the transaction read it")]
+    #[error("`{}` changed at {version}, after the transaction read it", .key.escape_ascii())]
     Conflict {
         /// The key.
         key: Vec<u8>,
@@ -379,7 +379,7 @@ pub enum Abort {
     /// A transaction across shards that is prepared but not decided yet
     /// holds `key`: it may write it, or it read it. Running again once the
     /// transaction `by` is decided at `primary` may succeed.
-    #[error("{key:?} is locked by {by}, prepared but not decided yet")]
+    #[error("`{}` is locked by {by}, prepared but not decided yet", .key.escape_ascii())]
     Locked {
         /// The key.
         key: Vec<u8>,
@@ -437,7 +437,7 @@ pub enum Abort {
     /// others while the transaction still saw it: so such a part is not
     /// prepared. Running it again fails the same way while the value has
     /// a deadline.
-    #[error("{0:?} expires, and a transaction across shards cannot hold it")]
+    #[error("`{}` expires, and a transaction across shards cannot hold it", .0.escape_ascii())]
     Expiring(Vec<u8>),
     /// A write on the fast path that its gateway gave up on, or that the
     /// shard's leader dropped, having never appended it: the shard never
@@ -461,7 +461,7 @@ pub enum Abort {
     /// declares: it wrote nothing. Running it again fails the same way.
     ///
     /// [`Command::Call`]: crate::Command::Call
-    #[error("the script touched {0:?}, of no name it declares")]
+    #[error("the script touched `{}`, of no name it declares", .0.escape_ascii())]
     Undeclared(Vec<u8>),
     /// The shard's replica runs no scripts of another language: its
     /// process was given no [`Interpret`](crate::Interpret).
@@ -626,7 +626,7 @@ pub enum Abort {
 pub enum Stale {
     /// A command after the read version wrote `key`, or its value expired
     /// since.
-    #[error("{key:?} changed at {version}")]
+    #[error("`{}` changed at {version}", .key.escape_ascii())]
     Written {
         /// The key.
         key: Vec<u8>,
@@ -1233,6 +1233,20 @@ mod tests {
         let ran = Metered::new(Interpreted::Replied(b"ok".to_vec()), 7);
         assert_eq!(ran.burned(), 7);
         assert_eq!(ran.into_reply(), Interpreted::Replied(b"ok".to_vec()));
+    }
+
+    #[test]
+    fn an_error_names_its_key_as_text() {
+        let taken = Failure::Taken(b"users\0\x01alice".to_vec());
+        assert_eq!(
+            taken.to_string(),
+            r"`users\x00\x01alice` holds a value already"
+        );
+        let stale = Stale::Written {
+            key: b"a".to_vec(),
+            version: Version::new(7),
+        };
+        assert_eq!(stale.to_string(), "`a` changed at v7");
     }
 
     fn abort() -> impl Strategy<Value = Abort> {
