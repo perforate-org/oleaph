@@ -183,8 +183,9 @@ The folder is `dist/oleaph`, or the one that `--from` names. Another framework c
 | `app.json` | `{"format": 1, "bucket": "site", "families": {"/page.*.js": ["<file>"]}}` |
 
 `bucket` is the one that the app [answers from](#files-from-oleaph-storage). An app without files
-needs neither it nor `files`. `families` is optional: it says which files take each other's place from one version to the next. Every file is checked
-against its name before anything is sent, and links are not followed.
+needs neither it nor `files`. `families` is optional: it says which files take each other's place
+from one version to the next. Every file is checked against its name before anything is sent, and
+links are not followed.
 
 ## Let a CI service publish an app
 
