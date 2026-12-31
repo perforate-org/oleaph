@@ -152,8 +152,8 @@ fn what_a_disk_lost_stays_until_the_member_votes_again() {
     let cluster = cluster.again(SHEDDING);
     assert_eq!(cluster.replica(4).mute(), None);
     // A thread of its own removes it.
-    let gone = (0..1000).any(|_| {
-        thread::sleep(Duration::from_millis(10));
+    let gone = (0..1_000_000).any(|_| {
+        thread::yield_now();
         !damaged.exists()
     });
     assert!(gone);

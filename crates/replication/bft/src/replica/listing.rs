@@ -1068,7 +1068,7 @@ mod tests {
         let next = [1, 2, 3, 5];
         let mut bytes = Vec::new();
         closed_to(1, &next).encode(&mut bytes).unwrap();
-        let heed = |terms: Terms| {
+        let start = |terms: Terms| {
             let mut ledger = follower(terms);
             let block = Tick::untimed(vec![Order::Succeed(bytes.clone()).encode()]);
             let settled = ledger.apply(&block, &vouchers()).remove(0);
@@ -1084,7 +1084,7 @@ mod tests {
             .with(peer(1, elsewhere.clone()))
             .with(peer(2, vouchers()));
 
-        let (settled, ledger) = heed(terms.clone());
+        let (settled, ledger) = start(terms.clone());
         assert_eq!(settled, Settled::Succeeded(Term::new(1)));
         let change = change_to(1, &next).change().clone();
         let believed: Vec<_> = ledger.terms().peers().collect();
@@ -1092,12 +1092,12 @@ mod tests {
         let whom = [(ShardId::new(1), &elsewhere), (ShardId::new(2), &after)];
         assert_eq!(believed, whom, "the one that said so alone");
 
-        let (settled, ledger) = heed(terms.with(Setting::Follow(ShardId::new(1))));
+        let (refused, follows) = start(terms.with(Setting::Follow(ShardId::new(1))));
         assert!(matches!(
-            settled,
+            refused,
             Settled::Unlisted(Unlisted::Uncertified(_))
         ));
-        let held = ledger.terms().believes(ShardId::new(2));
+        let held = follows.terms().believes(ShardId::new(2));
         assert_eq!(held, Some(&vouchers()), "the registry is to list it");
     }
 

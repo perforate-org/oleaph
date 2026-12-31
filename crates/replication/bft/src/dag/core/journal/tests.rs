@@ -238,8 +238,8 @@ fn damage_to_the_last_block_is_told_once_the_member_rests() {
         let mut logs = std::fs::read_dir(dir.path()).unwrap();
         let log = logs.next().unwrap().unwrap().path();
         // The file is longer than what is written to it.
-        let bytes = std::fs::read(&log).unwrap();
-        let end = bytes.iter().rposition(|byte| *byte != 0).unwrap();
+        let written = std::fs::read(&log).unwrap();
+        let end = written.iter().rposition(|byte| *byte != 0).unwrap();
         if rests {
             journal.settle().unwrap();
         }
@@ -248,9 +248,9 @@ fn damage_to_the_last_block_is_told_once_the_member_rests() {
         bytes[end - 40] ^= 1;
         std::fs::write(&log, bytes).unwrap();
         match Journal::open(dir.path(), Options::default()) {
-            Ok((_, kept)) => {
+            Ok((_, again)) => {
                 assert!(!rests, "nobody can tell");
-                assert_eq!(kept.blocks(), []);
+                assert_eq!(again.blocks(), []);
             }
             Err(error) => assert!(rests, "{error}"),
         }
