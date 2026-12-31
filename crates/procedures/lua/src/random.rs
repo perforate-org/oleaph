@@ -67,7 +67,8 @@ fn drawing(lua: &mlua::Lua) -> mlua::Result<mlua::AppDataRef<'_, Drawing>> {
 /// low 32 bits count.
 fn started(seed: i64) -> u64 {
     let [first, second, third, fourth, ..] = seed.to_le_bytes();
-    (u64::from(u32::from_le_bytes([first, second, third, fourth])) << 16) | 0x330E
+    // As POSIX's `srand48` puts them, over 0x330E.
+    u64::from_le_bytes([0x0E, 0x33, first, second, third, fourth, 0, 0])
 }
 
 /// The next draw from `state`, as Lua's `math.random` takes `bounds`:
