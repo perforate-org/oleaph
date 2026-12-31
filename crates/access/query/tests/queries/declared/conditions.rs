@@ -70,3 +70,73 @@ fn no_row_breaks_a_condition_that_comes_while_others_write() {
         });
     }
 }
+
+#[test]
+fn a_condition_binds_what_is_written_and_later_all() {
+    over(783, async |cluster| {
+        let asked = Asked(cluster);
+        asked.does(ITEM).await;
+        asked.does("INSERT INTO item VALUES (1, 5), (2, 10)").await;
+        asked.does(&format!("{CHEAP} NOT VALID")).await;
+        let unmet = "a row of the table item does not meet cheap";
+        asked
+            .sql_fails("INSERT INTO item VALUES (3, 11)", unmet)
+            .await;
+        asked
+            .sql_fails("UPDATE item SET no = 4 WHERE no = 2", unmet)
+            .await;
+        let all = "ALTER TABLE item VALIDATE CONSTRAINT cheap";
+        asked.sql_fails(all, unmet).await;
+        // It is as it was, and may be asked for again.
+        asked
+            .sql_fails("INSERT INTO item VALUES (3, 11)", unmet)
+            .await;
+        asked.does("INSERT INTO item VALUES (3, 9)").await;
+        asked.does("DELETE FROM item WHERE no = 2").await;
+        asked.does(all).await;
+        asked.does(all).await;
+        asked
+            .sql_fails("INSERT INTO item VALUES (2, 10)", unmet)
+            .await;
+        asked.does("CREATE UNIQUE INDEX one ON item (price)").await;
+        asked
+            .sql_fails("ALTER TABLE item ADD PRIMARY KEY USING INDEX one", "key")
+            .await;
+        asked.does("INSERT INTO item VALUES (5, NULL)").await;
+        asked
+            .does("ALTER TABLE item ADD CONSTRAINT price UNIQUE USING INDEX one")
+            .await;
+        asked.sql_fails("DROP INDEX price", "table item").await;
+        asked.does("ALTER TABLE item DROP CONSTRAINT price").await;
+        asked.does("INSERT INTO item VALUES (4, 9)").await;
+    });
+}
+
+#[test]
+fn no_row_breaks_a_condition_that_comes_to_bind_all_while_others_write() {
+    for seed in 784..786 {
+        over(seed, async |cluster| {
+            let asked = Asked(cluster);
+            asked.does(ITEM).await;
+            asked.does("INSERT INTO item VALUES (100, 5)").await;
+            let prices = (0..7).chain([10]).enumerate();
+            let items = prices.map(|(no, x)| format!("INSERT INTO item VALUES ({no}, {x})"));
+            let write = busy(cluster, items.collect());
+            let bind = async {
+                let _coming = asked.ask(Text::sql(format!("{CHEAP} NOT VALID"))).await?;
+                let all = "ALTER TABLE item VALIDATE CONSTRAINT cheap";
+                asked.ask(Text::sql(all)).await
+            };
+            let (done, bound) = Box::pin(join(write, bind)).await;
+            assert!(done >= 7, "{done} were written");
+            let dear = asked.sql("SELECT no FROM item WHERE price >= 10").await;
+            match bound {
+                Ok(_) => assert_eq!(dear, Vec::<Vec<Value>>::new()),
+                Err(Unanswered::Broken(_) | Unanswered::Breach { .. }) => {
+                    assert_eq!(dear, [[Value::Int32(7)]]);
+                }
+                Err(error) => panic!("{CHEAP}: {error}"),
+            }
+        });
+    }
+}

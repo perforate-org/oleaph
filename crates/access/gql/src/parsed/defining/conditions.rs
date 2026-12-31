@@ -2,7 +2,7 @@
 
 use leaph_sql::Lowered;
 use leaph_sql::schema::{
-    Constraint, DomainChange, Formula, Rule, SchemaChange, TableChange as Altered,
+    Binding, Constraint, DomainChange, Formula, Rule, SchemaChange, TableChange as Altered,
 };
 use oleaph_data::PropertyId;
 
@@ -15,7 +15,7 @@ use crate::catalog::source::Clause;
 use crate::catalog::source::Source;
 use crate::catalog::table::alteration::Alteration;
 use crate::catalog::table::column::Under;
-use crate::catalog::table::condition::Condition;
+use crate::catalog::table::condition::{Binds, Condition};
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::{Column, More, Need, Rows, Table};
@@ -57,7 +57,7 @@ impl<'c> Requiring<'c> {
         let mut conditions = Vec::new();
         for constraint in constraints {
             if let Rule::Check(check) = constraint.rule() {
-                let condition = self.one(constraint.name(), check)?;
+                let condition = self.one(constraint, check)?;
                 self.taken.push(condition.name().clone());
                 conditions.push(condition);
             }
@@ -65,9 +65,9 @@ impl<'c> Requiring<'c> {
         Ok(conditions)
     }
 
-    /// What `check` says, which is to be `called` so.
-    fn one(&self, called: Option<&str>, check: &Formula) -> Result<Condition, Refused> {
-        let called = if let Some(called) = called {
+    /// What `constraint` declares, which says `check`.
+    fn one(&self, constraint: &Constraint, check: &Formula) -> Result<Condition, Refused> {
+        let called = if let Some(called) = constraint.name() {
             name(called)?
         } else {
             let of = match check.columns() {
@@ -78,7 +78,17 @@ impl<'c> Requiring<'c> {
             let table = plain(&self.table, self.catalog);
             free(&[table.as_str(), of, "check"], is_taken)?
         };
-        Ok(Condition::new(called, clause(check, self.catalog)?))
+        let says = clause(check, self.catalog)?;
+        Ok(Condition::new(called, says, binds(constraint)?))
+    }
+}
+
+/// The rows that `constraint` is to bind.
+pub(super) fn binds(constraint: &Constraint) -> Result<Binds, Refused> {
+    match constraint.binds() {
+        Binding::All => Ok(Binds::All),
+        Binding::Written => Ok(Binds::Written),
+        _ => Err(refused("a constraint of these rows")),
     }
 }
 
@@ -128,7 +138,7 @@ pub(super) fn retyped(
     catalog: &Catalog,
 ) -> Result<Alteration, Refused> {
     let property = alteration.after().property();
-    if alteration.before().kind() == alteration.after().kind() {
+    if !alteration.is_worked() && alteration.before().kind() == alteration.after().kind() {
         return Ok(alteration);
     }
     is_computed_of(property, (rows, table), catalog)?;

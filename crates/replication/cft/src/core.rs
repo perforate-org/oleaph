@@ -288,6 +288,15 @@ impl Core {
         core
     }
 
+    /// Learns, as [`Core::recover`] started it, that its machine applied the
+    /// log up to `applied` before it stopped: those entries committed, as
+    /// far as its disk still holds them. A leader that did not know so would
+    /// put no snapshot in place of what only its machine holds, and commit
+    /// nothing if the others wait for that snapshot.
+    pub fn resume(&mut self, applied: Index) {
+        self.commit_to(applied.min(self.log.last_index()));
+    }
+
     /// Starts it, as [`Core::recover`] did from a disk that held nothing
     /// but the seed of a new shard, as `sprout` says. No leader of the
     /// shard heard from it, so it echoed no stamp that a lease counts on:

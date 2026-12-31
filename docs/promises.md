@@ -160,6 +160,11 @@ below are covered so far.
 | The query of a URL is never kept | Test: [`a_request_leaves_its_path_without_its_query`](../crates/storage/tests/logged.rs) |
 | A call keeps its first and last 128 lines | Test: [`the_beginning_and_the_end_are_kept_of_many_lines`](../crates/disk/logs/src/lines.rs) |
 | `oleaph logs` says how many | Test: [`what_was_not_kept_is_counted`](../crates/disk/logs/src/writer.rs) |
+| A service is sent what is new at once. | Test: [`a_file_is_to_have_some_of_it_and_a_service_is_not`](../crates/node/src/client/watch/forwarding.rs); Test: [`a_collector_is_sent_what_comes_as_it_does`](../crates/node/tests/console/apps/logs.rs) |
+| `<space>/<day>/<time>-<hash>.jsonl.gz` | Test: [`files_lie_in_the_folder_of_their_day`](../crates/node/src/client/watch/forwarding/sending.rs) |
+| The number of the request is the id of the trace, `service.name` is the app and `service.namespace` the space. | Test: [`a_line_and_what_its_call_came_to_are_records_of_the_app`](../crates/host/telemetry/otlp/src/record.rs) |
+| goes on from there when it starts again. | Test: [`a_controller_sends_what_a_space_logged_on`](../crates/node/tests/console/apps/logs.rs) |
+| A record that a service calls malformed is left out, and it says so. | Test: [`a_call_that_is_refused_holds_up_no_other`](../crates/node/src/client/watch/forwarding/sending.rs) |
 | Whoever visits sees a `500`; the reason is the operator's alone. | Test: [`an_operator_reads_why_an_app_failed_and_how_long_its_pages_took`](../crates/node/tests/console/apps.rs) |
 | the app then sees who made it. Without one, the caller is nobody. | Test: [`a_signed_query_calls_as_its_signer_and_an_unsigned_call_as_no_one`](../crates/access/http/src/tests.rs) |
 | Every member checks the signature and derives the call from the request, so the node in between can change neither the caller nor what was asked. | Test: [`a_call_is_whose_signed_request_it_carries_whoever_hands_it_over`](../crates/replication/bft/src/replica/rules/calls/tests.rs) |
@@ -646,6 +651,7 @@ below are covered so far.
 | A request carries the same `Idempotency-Key` wherever its space moves. | Test: [`a_space_takes_what_it_asked_the_web_along`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
 | The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
 | A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
+| sends the logs of such a space on too. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
 | [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
 | The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
@@ -723,6 +729,8 @@ below are covered so far.
 | allow only values that the other table has | Model: [`eachIsThere`](../specs/references/references.qnt); Test: [`a_row_names_only_what_is_there`](../crates/access/gql/tests/queries/declared/references.rs) |
 | The check comes at the end of the statement, or of the transaction with `DEFERRABLE INITIALLY DEFERRED`. | Test: [`a_statement_is_looked_at_as_a_whole`](../crates/access/gql/tests/queries/declared/references.rs); Test: [`some_wait_until_all_is_over`](../crates/access/gql/tests/queries/declared/references.rs) |
 | A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`. | Test: [`edges_go_between_the_rows_they_are_declared_to`](../crates/access/gql/tests/queries/declared.rs) |
+| With `NOT VALID`, a check or a foreign key binds the rows that are written from then on, and those that are there are not read. | Test: [`a_condition_binds_what_is_written_and_later_all`](../crates/access/gql/tests/queries/declared/conditions.rs) |
+| With `USING INDEX`, a unique index that is there becomes a key of its table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`. | Test: [`an_index_comes_to_be_of_a_key`](../crates/access/gql/tests/queries/declared/keys.rs) |
 | an index that starts with `src` or `dst` keeps the edges of each node in order | Test: [`the_edges_of_a_node_have_an_index_of_their_own`](../crates/access/gql/tests/queries/declared/keys.rs) |
 | No number repeats | Model: [`inTurn`](../specs/numbers/numbers.qnt); Test: [`a_column_numbers_the_rows_that_say_nothing_of_it`](../crates/access/query/tests/queries/declared.rs) |
 | A `GENERATED ALWAYS` column takes a value only from `COPY` and from `INSERT … OVERRIDING SYSTEM VALUE` | Test: [`rows_keep_the_numbers_that_they_come_with`](../crates/access/doors/postgres/src/serve/tests/copying.rs); Test: [`a_column_that_numbers_for_good_takes_no_other_number`](../crates/access/gql/tests/queries/declared.rs); Test: [`a_row_may_say_that_it_keeps_its_number_or_has_another`](../crates/access/gql/tests/queries/declared.rs) |

@@ -39,6 +39,10 @@ last of its own state (`relapse`).
 - **A replica may stand under the last change of members it knows is committed**, as well as under
   the newest one in its log. Otherwise a replica that is being removed could block every election
   without being able to stand itself.
+- **A replica that starts again knows committed what its state holds** (`crashApplied`), and not its
+  snapshot alone. Otherwise one that leads could not compact what it applied since. If all the
+  others lacked entries it no longer has, they would wait for a snapshot that never comes, and
+  nothing would commit again. The simulation of whole clusters found this.
 - **A leader forgets a replica once it is removed.** If that replica comes back, the leader starts
   over with it.
 - **A removed replica asks before it drops its log, and the leader answers.** The leader lets it go

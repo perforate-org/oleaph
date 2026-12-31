@@ -27,6 +27,7 @@ if runs mutants; then
     "a look before all partitions are marked|s/isAll\(task.found, Partitions.filter\(q => marks.get\(q\) >= task.begun\)\)/marks.get(p) >= task.begun/"
     "a row left not found|s/      here.forall\(v => there.contains\(names.get\(v\)\)\),\n//"
     "a reference settled before all was looked at|s/        isAt\(c\),\n        isAll\(tasks.get\(c\).found, tasks.get\(c\).seen\),/        isAt(c),/"
+    "a reference that comes to bind all rows without a look|s/      phase == Unproven and said == Declared,/      phase == Unproven and Set(Declared, Settled).contains(said),/"
     "what was seen of an earlier one counted|s/begun > 0 and catalogs.indices\(\).forall\(n => n >= begun implies catalogs\[n\] == phase\)/begun > 0/"
   )
   check_mutants "$spec" many

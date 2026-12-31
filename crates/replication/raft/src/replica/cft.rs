@@ -477,6 +477,12 @@ impl<C: Config> Replica<C> {
         })
     }
 
+    /// Takes the seed of its shard, now written, as the state on its disk, if
+    /// the replica opened before that was.
+    pub(crate) fn seed(&self) -> Result<()> {
+        self.machine.seed()
+    }
+
     /// Splits the shard at `at` into the new shard `right`, whose replicas
     /// start where this shard's members are. Returns the two halves.
     ///
