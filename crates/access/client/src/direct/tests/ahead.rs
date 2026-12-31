@@ -273,7 +273,7 @@ fn each_call_across_shards_has_a_number_of_its_own() {
         let sent = mem::take(&mut *pair.sent.lock());
         let asked = sent.iter().filter_map(|(_, command)| match command {
             Command::Ahead(ahead) => Some(ahead.call().request()),
-            _ => None,
+            Command::Kv(_) | _ => None,
         });
         asked.collect::<Vec<_>>()
     };

@@ -286,6 +286,20 @@ impl Locks {
             .map(Held::in_the_way)
     }
 
+    /// What keeps a call from committing that read `reads`, wrote `writes` and
+    /// `touched` the graph. What it leaves for its first key, `home`, besides
+    /// its writes, stays there.
+    pub(super) fn bars(
+        &self,
+        home: &[u8],
+        (reads, writes): (&ReadSet, &WriteBatch),
+        touched: &Touched,
+    ) -> Option<Abort> {
+        self.conflict(reads, writes)
+            .or_else(|| self.shuts(home))
+            .or_else(|| self.holds_touched(touched))
+    }
+
     /// The first part prepared that is in the way of what a call `touched`
     /// in the graph, or what holds a partition of it still for a handover.
     pub(super) fn holds_touched(&self, touched: &Touched) -> Option<Abort> {

@@ -828,14 +828,10 @@ impl<M: Medium> KvStateOn<M> {
         ran.add_reads(&mut reads);
         let logged = ran.logged().cloned();
         let (reply, writes, asked, stopped) = ran.into_parts();
-        if let Some(abort) = self.locks.conflict(&reads, &writes) {
-            return Ok(Outcome::Aborted(abort));
-        }
-        // What it leaves for its first key, besides its writes, stays there.
-        if let Some(abort) = self.locks.shuts(&call.home()) {
-            return Ok(Outcome::Aborted(abort));
-        }
-        if let Some(abort) = self.locks.holds_touched(graph.touched()) {
+        let barred = self
+            .locks
+            .bars(&call.home(), (&reads, &writes), graph.touched());
+        if let Some(abort) = barred {
             return Ok(Outcome::Aborted(abort));
         }
         if let Some(abort) = stopped {

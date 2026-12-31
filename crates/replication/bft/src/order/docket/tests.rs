@@ -48,7 +48,7 @@ fn by_itself(ingress: &Ingress) -> Ingress {
 fn a_call_that_nothing_tells_apart_is_by_its_ingress() {
     let app = "shop".parse().unwrap();
     let call = Call::app(app, Vec::new(), Vec::new(), Vec::new());
-    let command = |call| Command::Call(call).encode().unwrap().payload().to_vec();
+    let command = |of| Command::Call(of).encode().unwrap().payload().to_vec();
     let asks = |ingress: &Ingress| Asked::of(ingress).call().and_then(Call::request);
     let first = ingress(1, 1, command(call.clone()));
     let told = asks(&first);

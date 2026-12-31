@@ -331,13 +331,12 @@ impl Asked {
     /// number made of the ingress's id, so that it runs the same before its
     /// turn and in it.
     pub(crate) fn of(ingress: &Ingress) -> Self {
-        let command = Command::decode(ingress.command()).ok();
         let told_apart = |command| match command {
             Command::Call(call) => Command::Call(call.told_apart(ingress.id().start())),
-            other => other,
+            other @ (Command::Kv(_) | _) => other,
         };
         Self {
-            command: command.map(told_apart),
+            command: Command::decode(ingress.command()).ok().map(told_apart),
             by_user: OnceLock::new(),
         }
     }
