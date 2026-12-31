@@ -30,7 +30,7 @@ use oleaph_storage::{
 use self::brought::Shares as _;
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
-pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
+pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled, in_memory};
 pub use self::parted::Parted;
 use self::parted::issued;
 use self::rehearsal::Upkeep;
@@ -38,8 +38,6 @@ pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 use self::runs::Received;
 pub use self::settled::Settled;
-use self::slack::in_memory;
-pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
 use super::imports::{ImportId, ImportStep, Imports, Taken, Unimported, moment};
@@ -57,7 +55,7 @@ use super::rules::shared::{Grown, Quota, Tenant};
 use super::rules::spaces::Spaces;
 use super::rules::writers::{Admit, Writers};
 use super::rules::{Asker, Commands, Credence, Disallowed, Proofs, Reaps, Rules, Unread, Wanted};
-use super::states::{Drawn, Keeps, Snapshot, Stored, decode, leading, undecodable};
+use super::states::{Drawn, Keeps, KeysIn, Snapshot, Stored, decode, leading, undecodable};
 use super::terms::{Taking, Terms};
 use crate::checkpoint::{Framed, Height, Interval, Milestone};
 use crate::committee::{Committee, Vouchers};
@@ -76,7 +74,8 @@ mod rehearsal;
 mod reunion;
 mod runs;
 mod settled;
-mod slack;
+mod telling;
+pub(crate) use self::telling::Stood;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -1872,6 +1871,9 @@ impl Ledger {
         };
         let now = moment(self.receipts.now());
         let area = command.place().cloned();
+        if matches!(command, Command::Install(_)) {
+            self.touched.install(next);
+        }
         if let Brink::Ahead(to) = self.brink
             && self.state.now_after(now, &command) > to
         {

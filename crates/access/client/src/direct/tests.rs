@@ -155,7 +155,11 @@ impl Shards for Scripted {
 
     fn fast(&self, _shard: ShardId) -> Option<Witnesses> {
         let replicas = self.witnesses.as_ref()?.keys().copied().collect();
-        Some(Witnesses::new(FastId::new(9, 1), replicas).giving_up(self.given_up.clone()))
+        Some(Witnesses::new(
+            FastId::new(9, 1),
+            replicas,
+            self.given_up.clone(),
+        ))
     }
 
     fn holders(&self, _shard: ShardId) -> Option<BTreeSet<NodeId>> {

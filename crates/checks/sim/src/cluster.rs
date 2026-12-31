@@ -1604,7 +1604,7 @@ impl Shards for Cluster {
         let mut last = self.fast_writes.lock();
         *last = last.saturating_add(1);
         let given_up = self.given_up.lock().iter().copied().collect::<GivenUp>();
-        Some(Witnesses::new(FastId::new(GATE, *last), replicas).giving_up(given_up))
+        Some(Witnesses::new(FastId::new(GATE, *last), replicas, given_up))
     }
 
     /// As a client does: names a write given up on in every write after,

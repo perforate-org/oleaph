@@ -4,10 +4,10 @@ use std::future::Future;
 use std::sync::Arc;
 
 use oleaph_client::Direct;
-use oleaph_query::{Queries, Statement};
+use oleaph_meta::SpaceName;
 use oleaph_sdk::{Raw, Watched};
 use oleaph_shard::SpaceId;
-use oleaph_storage::{Deadline, KeyValue, Window};
+use oleaph_storage::{KeyValue, Window};
 
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
@@ -23,16 +23,31 @@ const PAGE: u64 = 1 << 20;
 pub struct Space {
     link: Link,
     id: SpaceId,
+    name: SpaceName,
 }
 
 impl Space {
-    pub(crate) const fn new(link: Link, id: SpaceId) -> Self {
-        Self { link, id }
+    pub(crate) const fn new(link: Link, id: SpaceId, name: SpaceName) -> Self {
+        Self { link, id, name }
+    }
+
+    /// What it is called.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.name.as_str()
+    }
+
+    pub(crate) const fn id(&self) -> SpaceId {
+        self.id
+    }
+
+    pub(crate) fn joined(&self) -> Result<Arc<Joined>, Failure> {
+        self.link.joined()
     }
 
     /// What `work` ends with on the cluster, if it is not left yet: leaving
     /// it later does not fail the call.
-    fn answer<A, W>(&self, work: A) -> impl Future<Output = Answer> + Send + use<A, W>
+    pub(crate) fn answer<A, W>(&self, work: A) -> impl Future<Output = Answer> + Send + use<A, W>
     where
         A: FnOnce(SpaceId, Arc<Joined>) -> W + Send + 'static,
         W: Future<Output = Answer> + Send + 'static,
@@ -107,32 +122,6 @@ impl Space {
         })
     }
 
-    /// What the statement of the frame `asked` comes to, as a frame, unless
-    /// `stop` comes first to one that changes nothing.
-    pub fn query(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
-        let asked = Statement::decode(asked);
-        self.answer(move |here, joined| async move {
-            let asked = asked?;
-            let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = Box::pin(stop.or(queries.answer(here, &asked), || asked.only_reads()));
-            Ok(Some(oleaph_query::frame::answer(&answer.await?)?))
-        })
-    }
-
-    /// The graph as it is now, for reads that agree with each other.
-    ///
-    /// # Errors
-    ///
-    /// When the cluster was left.
-    pub fn snapshot(&self) -> Result<Snapshot, Failure> {
-        let joined = self.link.joined()?;
-        let now = oleaph_client::Snapshot::now(joined.client(), self.id);
-        Ok(Snapshot {
-            space: self.clone(),
-            moment: now.moment(),
-        })
-    }
-
     /// A transaction of the space.
     ///
     /// # Errors
@@ -177,31 +166,6 @@ fn rest(window: &Window, entries: &[KeyValue]) -> Option<Window> {
         .fold(window.limit(), |left, (key, value)| left.after(key, value));
     let (last, _) = entries.last().filter(|_| !limit.is_reached())?;
     Some(Window::new(window.past(last)?, window.order(), limit))
-}
-
-/// The graph of a space as of one moment.
-#[derive(Debug, Clone)]
-pub struct Snapshot {
-    space: Space,
-    moment: Deadline,
-}
-
-impl Snapshot {
-    /// What the statement of the frame `asked` finds, as a frame, unless `stop`
-    /// comes first. One that changes the graph fails.
-    pub fn query(&self, asked: &[u8], stop: Stop) -> impl Future<Output = Answer> + Send + use<> {
-        let (moment, asked) = (self.moment, Statement::decode(asked));
-        self.space.answer(move |here, joined| async move {
-            let asked = asked?;
-            let queries = Queries::knowing(joined.client(), joined.known());
-            let answer = asked.answered(async |within, text, parameters| {
-                let queries = queries.within(within);
-                Ok::<_, Failure>(queries.read_at((here, moment), text, parameters).await?)
-            });
-            let answer = stop.or(answer, || true).await?;
-            Ok(Some(oleaph_query::frame::answer(&answer)?))
-        })
-    }
 }
 
 /// What a key held as it was looked at.

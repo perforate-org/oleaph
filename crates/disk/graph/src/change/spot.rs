@@ -8,9 +8,10 @@
 //!
 //! ```text
 //! 127       120 119     112 111           96 95     32 31           0
-//! | LISTED    | 0         | label, 1 up    | vertex  | 0            |
-//! | VALUED    | 0         | property       | vertex  | 0            |
-//! | OF_VERTEX | 0         | 0              | vertex  | facet        |
+//! | 0         | 0         | 0              | vertex  | facet        |
+//! | 1, listed | 0, of all | 0              | vertex  | 0            |
+//! | 1, listed | 1, of one | label          | vertex  | 0            |
+//! | 2, valued | 0         | property       | vertex  | 0            |
 //! ```
 
 use std::ops::RangeInclusive;
@@ -26,16 +27,14 @@ use crate::value::Bounds;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Facet(u32);
 
-const PROPERTY: u32 = 1 << 24;
-const EDGES: u32 = 2 << 24;
-
 impl Facet {
     const FIRST: Self = Self::LABELS;
     const LABELS: Self = Self(0);
+    const FIRST_EDGES: Self = Self::laid(2, 0, 0);
     const LAST: Self = Self(u32::MAX);
 
     const fn property(id: u16) -> Self {
-        Self(PROPERTY | widened(id))
+        Self::laid(1, 0, id)
     }
 
     const fn properties() -> RangeInclusive<Self> {
@@ -45,17 +44,16 @@ impl Facet {
     const fn edges(step: Step) -> Self {
         let direction = match step.direction() {
             Direction::Outgoing => 0,
-            Direction::Incoming => 1 << 16,
-            Direction::Undirected => 2 << 16,
+            Direction::Incoming => 1,
+            Direction::Undirected => 2,
         };
-        Self(EDGES | direction | widened(step.label().id()))
+        Self::laid(2, direction, step.label().id())
     }
-}
 
-/// `id`, wider.
-const fn widened(id: u16) -> u32 {
-    let [low, high] = id.to_le_bytes();
-    u32::from_le_bytes([low, high, 0, 0])
+    const fn laid(kind: u8, direction: u8, id: u16) -> Self {
+        let [low, high] = id.to_le_bytes();
+        Self(u32::from_le_bytes([low, high, direction, kind]))
+    }
 }
 
 /// One place a read of a graph looks at, and a change of it shows at. What
@@ -66,9 +64,6 @@ pub struct Spot(u128);
 
 /// Some spots, one after another.
 pub type Spots = RangeInclusive<Spot>;
-
-const LISTED: u128 = 1 << 120;
-const VALUED: u128 = 2 << 120;
 
 impl Spot {
     /// The spot after it; `None` after the last there may be.
@@ -92,7 +87,7 @@ impl Spot {
             GraphRead::Property(vertex, property) => Self::at_property(*vertex, property.id()),
             GraphRead::Properties(vertex) => within(*vertex, Facet::properties()),
             GraphRead::Labels(vertex) => Self::at_labels(*vertex),
-            GraphRead::Incident(vertex, _) => within(*vertex, Facet(EDGES)..=Facet::LAST),
+            GraphRead::Incident(vertex, _) => within(*vertex, Facet::FIRST_EDGES..=Facet::LAST),
             GraphRead::Room(_) => return None,
         })
     }
@@ -130,18 +125,32 @@ impl Spot {
     }
 
     fn of(vertex: GlobalVertexId, facet: Facet) -> Self {
-        Self(u128::from(vertex.to_bits()) << 32 | u128::from(facet.0))
+        Self::laid([0; 4], vertex, facet)
+    }
+
+    /// What `kind` says of `facet` of `vertex`.
+    fn laid(kind: [u8; 4], vertex: GlobalVertexId, facet: Facet) -> Self {
+        let mut bytes = [0; 16];
+        let parts = kind.into_iter().chain(vertex.to_bits().to_be_bytes());
+        let parts = parts.chain(facet.0.to_be_bytes());
+        bytes
+            .iter_mut()
+            .zip(parts)
+            .for_each(|(to, from)| *to = from);
+        Self(u128::from_be_bytes(bytes))
     }
 
     /// Where `vertex` is listed among those with `label`, or among all.
     fn listed(label: Option<NodeLabel>, vertex: GlobalVertexId) -> Self {
-        let label = label.map_or(0, |label| widened(label.id()).saturating_add(1));
-        Self(LISTED | u128::from(label) << 96 | u128::from(vertex.to_bits()) << 32)
+        let label = label.map(|label| label.id().to_be_bytes());
+        let kind = label.map_or([1, 0, 0, 0], |[high, low]| [1, 1, high, low]);
+        Self::laid(kind, vertex, Facet::FIRST)
     }
 
     /// Where the property `id` of `vertex` is among those of all vertices.
     fn valued(id: u16, vertex: GlobalVertexId) -> Self {
-        Self(VALUED | u128::from(id) << 96 | u128::from(vertex.to_bits()) << 32)
+        let [high, low] = id.to_be_bytes();
+        Self::laid([2, 0, high, low], vertex, Facet::FIRST)
     }
 
     /// The one spot of `vertex` where an edge along `step` shows.
@@ -212,6 +221,8 @@ mod tests {
             Spot::at_list(Some(NodeLabel::new(0)), v),
             Spot::at_all(w),
             Spot::at_value(w, 7),
+            Spot::at_edges(v, step(7, Direction::Incoming)),
+            Spot::at_edges(v, step(7, Direction::Undirected)),
         ];
         let seen = |spots: &Spots| -> Vec<usize> {
             let seen = changes.iter().enumerate();
@@ -228,9 +239,9 @@ mod tests {
             (GraphRead::Neighbors(along(knows)), vec![3]),
             (
                 GraphRead::Degree(along(step(7, Direction::Incoming))),
-                vec![],
+                vec![9],
             ),
-            (GraphRead::Incident(v, 1), vec![3, 4]),
+            (GraphRead::Incident(v, 1), vec![3, 4, 9, 10]),
             (GraphRead::Incident(w, 1), vec![7]),
         ] {
             assert_eq!(seen(&Spot::read_by(&read).unwrap()), sees, "{read:?}");
@@ -240,7 +251,7 @@ mod tests {
         assert_eq!(seen(&roster(None)), [5]);
         assert_eq!(seen(&roster(Some(NodeLabel::new(0)))), [6]);
         assert_eq!(seen(&roster(Some(NodeLabel::new(1)))), [0_usize; 0]);
-        assert_eq!(seen(&Spot::at_all(v)), [0, 1, 2, 3, 4]);
+        assert_eq!(seen(&Spot::at_all(v)), [0, 1, 2, 3, 4, 9, 10]);
         let every = Roster::new(None, Vgp::new(3)..=Vgp::new(3), 1);
         let before = vertex(0);
         for (page, sees) in [(&[][..], vec![5]), (&[before], vec![]), (&[v], vec![5])] {

@@ -61,6 +61,20 @@ pub fn new_key(py: Python<'_>) -> PyResult<(String, String)> {
     oleaph_driver::new_key().map_err(|failure| raised(py, &failure))
 }
 
+/// The principal of the user whom the program knows as `id`.
+#[pyfunction]
+#[must_use]
+pub fn principal_of(id: &str) -> String {
+    oleaph_driver::principal_of(id)
+}
+
+/// The query `text`, in `"sql"` or `"gql"`, with a `?` for each value in it.
+#[pyfunction]
+#[must_use]
+pub fn shape(language: &str, text: &str) -> String {
+    oleaph_driver::shape(language, text)
+}
+
 /// A cluster joined.
 #[pyclass(frozen, module = "oleaph._native")]
 #[derive(Debug)]
@@ -100,6 +114,13 @@ pub struct Space {
 
 #[pymethods]
 impl Space {
+    /// What it is called.
+    #[getter]
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.here.name()
+    }
+
     /// The value `key` holds, or nothing.
     pub fn get<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.get(key))
@@ -127,19 +148,13 @@ impl Space {
         self.answers.bytes(py, self.here.write(writes))
     }
 
-    /// What the statement of the frame `asked` comes to.
-    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.long(py, |stop| self.here.query(asked, stop))
-    }
-
-    /// The graph as it is now, for reads that agree with each other.
-    pub fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
-        let then = self
-            .here
-            .snapshot()
-            .map_err(|failure| raised(py, &failure))?;
-        let answers = self.answers.clone();
-        Ok(Snapshot { then, answers })
+    /// The space's graph, all of it.
+    #[must_use]
+    pub fn graph(&self) -> Graph {
+        Graph {
+            graph: oleaph_driver::Graph::new(self.here.clone()),
+            answers: self.answers.clone(),
+        }
     }
 
     /// A transaction of the space.
@@ -182,6 +197,11 @@ impl Transaction {
         self.answers.bytes(py, self.begun.range(writes, asked))
     }
 
+    /// What the statement of the frame `asked` comes to.
+    pub fn query<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.query(writes, asked))
+    }
+
     /// Commits all it wrote, or none.
     pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.begun.commit(writes))
@@ -190,6 +210,42 @@ impl Transaction {
     /// Ends it without a write: whether what it read stood at one moment.
     pub fn verify<'py>(&self, py: Python<'py>) -> Future<'py> {
         self.answers.bytes(py, self.begun.verify())
+    }
+}
+
+/// The graph of a space: each call is as `oleaph_driver::Graph` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Graph {
+    graph: oleaph_driver::Graph,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Graph {
+    /// The same, as the user whose principal is `user` sees and changes it, or
+    /// one who did not sign in.
+    #[pyo3(signature = (user))]
+    pub fn for_user(&self, py: Python<'_>, user: Option<&str>) -> PyResult<Self> {
+        let graph = self.graph.for_user(user);
+        Ok(Self {
+            graph: graph.map_err(|failure| raised(py, &failure))?,
+            answers: self.answers.clone(),
+        })
+    }
+
+    /// What the statement of the frame `asked` comes to.
+    pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
+        self.answers.long(py, |stop| self.graph.query(asked, stop))
+    }
+
+    /// The graph as it is now, for reads that agree with each other.
+    pub fn snapshot(&self, py: Python<'_>) -> PyResult<Snapshot> {
+        let then = self.graph.snapshot();
+        Ok(Snapshot {
+            then: then.map_err(|failure| raised(py, &failure))?,
+            answers: self.answers.clone(),
+        })
     }
 }
 

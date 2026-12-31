@@ -240,7 +240,7 @@ impl State {
                 let served = before.map_or(Served::First, |_| Served::Renewed);
                 Some((Arc::clone(page), served))
             }
-            Drawn::Passing(_) => {
+            Drawn::Unwatched(_) | Drawn::Passing(_) => {
                 self.page = None;
                 None
             }

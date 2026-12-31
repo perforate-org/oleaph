@@ -147,7 +147,7 @@ impl Cluster {
             let name = name.map_or(Ok(usual), |name| name.parse());
             let name = name.map_err(|error| unfit(&error))?;
             let id = resolve(joined?.client(), &name).await?;
-            Ok(Space::new(link, id))
+            Ok(Space::new(link, id, name))
         }
     }
 

@@ -14,6 +14,7 @@ categories.workspace = true
 futures-util.workspace = true
 oleaph-client.workspace = true
 oleaph-doors.workspace = true
+oleaph-live.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
 oleaph-storage.workspace = true

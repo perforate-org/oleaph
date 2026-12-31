@@ -4,7 +4,8 @@
 //! what the questions answer as of the moment it is told of, and soon after
 //! the last write they are what the shards hold.
 //!
-//! `specs/live/live.qnt` is the model of it.
+//! `specs/live/live.qnt` is the model of it, and `specs/live/committee.qnt` of
+//! the same on a Byzantine fault tolerant shard ([`lied`]).
 //!
 //! `OLEAPH_SIM_SEEDS=<n>` runs more seeds than the default, and
 //! `OLEAPH_SIM_SEED=<seed>` runs just one, to reproduce a failure.
@@ -14,6 +15,8 @@
     clippy::arithmetic_side_effects,
     reason = "test code: a failure should panic with context"
 )]
+
+mod lied;
 
 use std::collections::BTreeMap;
 use std::pin::pin;
@@ -42,6 +45,7 @@ type Values = Vec<Option<Vec<u8>>>;
 
 /// Reads two keys, and two more that depend on what the first holds.
 struct Chosen {
+    space: SpaceId,
     ran: Arc<AtomicU64>,
 }
 
@@ -65,7 +69,7 @@ impl<S: Shards> Source<S> for Chosen {
         let direct = Direct::new(shards);
         let [first, _] = read(*ask, None);
         let get = async |key: &str| {
-            let value = direct.get(SpaceId::DEFAULT, key.as_bytes()).await;
+            let value = direct.get(self.space, key.as_bytes()).await;
             value.map_err(|_| Unfound::new())
         };
         let one = get(first).await?;
@@ -75,9 +79,12 @@ impl<S: Shards> Source<S> for Chosen {
     }
 }
 
-/// What the questions answer as of `moment`, read once and for all.
-async fn truth(cluster: &Cluster, moment: Deadline) -> BTreeMap<usize, Values> {
-    let snapshot = Snapshot::at(cluster, SpaceId::DEFAULT, moment);
+/// What the questions of `space` answer as of `moment`, read once and for all.
+async fn truth(
+    (shards, space): (&impl Shards, SpaceId),
+    moment: Deadline,
+) -> BTreeMap<usize, Values> {
+    let snapshot = Snapshot::at(shards, space, moment);
     let held = loop {
         let keys = KEYS.map(|key| key.as_bytes().to_vec());
         match snapshot.values(keys).await {
@@ -134,9 +141,10 @@ async fn disturb(cluster: &Cluster, rng: &mut Rng) -> Deadline {
 
 /// Follows every question of `keeper` until it was told of a moment after
 /// `last`, and checks each answer it has: how many times it was told another.
-async fn follow(
+async fn follow<S: Shards + Send>(
     seed: u64,
-    (cluster, keeper): (&Arc<Cluster>, &Arc<Keeper<Arc<Cluster>, Chosen>>),
+    (shards, space): (&impl Shards, SpaceId),
+    keeper: &Arc<Keeper<S, Chosen>>,
     last: &AtomicU64,
 ) -> usize {
     let mut chance = Rng::new(seed.wrapping_add(1));
@@ -155,7 +163,7 @@ async fn follow(
             moment, changed, ..
         }) = news
         else {
-            let now = Shards::now(cluster);
+            let now = shards.now();
             assert!(
                 last == Deadline::ZERO || now.since(last) < SOON,
                 "seed {seed}: told of {before} at {now}, written until {last}"
@@ -165,7 +173,7 @@ async fn follow(
         assert!(moment >= before, "seed {seed}: time goes on");
         before = moment;
         told += changed.len();
-        for (ask, answer) in &truth(cluster, moment).await {
+        for (ask, answer) in &truth((shards, space), moment).await {
             let has = session.answer(ask);
             assert_eq!(has, Some(answer), "seed {seed}: {ask} at {moment}");
         }
@@ -187,6 +195,7 @@ fn run(seed: u64) -> (usize, u64) {
         let cluster = Arc::new(cluster);
         let ran = Arc::new(AtomicU64::new(0));
         let source = Chosen {
+            space: SpaceId::DEFAULT,
             ran: Arc::clone(&ran),
         };
         let keeper = Arc::new(Keeper::new(Arc::clone(&cluster), source).unwrap());
@@ -197,7 +206,10 @@ fn run(seed: u64) -> (usize, u64) {
                 let end = disturb(&cluster, &mut rng).await;
                 last.store(end.nanos(), Ordering::Relaxed);
             };
-            let both = pin!(join(follow(seed, (&cluster, &keeper), &last), disturbing));
+            let both = pin!(join(
+                follow(seed, (&cluster, SpaceId::DEFAULT), &keeper, &last),
+                disturbing
+            ));
             match select(both, listening).await {
                 Either::Left(((told, ()), _)) => told,
                 Either::Right(_) => panic!("seed {seed}: nobody listens"),

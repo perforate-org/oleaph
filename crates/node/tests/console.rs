@@ -1838,6 +1838,11 @@ fn a_charter_makes_a_bft_space_clients_are_routed_to() {
     assert!(read, "reads: {shown}");
     assert_eq!(shown.lines().next(), Some("a = chartered"), "{shown}");
     assert_eq!(console.ask("get a", 1), "plain", "apart from the default");
+    let joins = &common[..common.len() - 2];
+    let (mut gateway, serves) = redis(joins, "ledger");
+    drop(redis::hears_of_changes(&serves));
+    gateway.kill().unwrap();
+    let _status = gateway.wait().unwrap();
     daemon::no_daemon_in(&common, dir.path());
     assert_eq!(
         console.ask("spaces", 2),
