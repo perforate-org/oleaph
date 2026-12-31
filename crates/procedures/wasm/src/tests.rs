@@ -17,6 +17,7 @@ use oleaph_storage::{
     Version, catalog, interpret_with, limits,
 };
 
+use super::components::depth::counted;
 use super::{Limits, Wasm};
 
 /// The procedures of `tests/guest/src/lib.rs`, built by its `build.sh`.
@@ -655,7 +656,8 @@ fn a_wasm_interpreter_keeps_what_it_compiles_where_it_is_told() {
     kept.sort();
     assert_eq!(kept.len(), 2, "the guest, parted and compiled: {kept:?}");
     assert!(
-        kept[0].starts_with(&Digest::component(GUEST).hex()) && kept[0].contains("-parted-"),
+        kept[0].starts_with(&Digest::component(&counted(GUEST).unwrap()).hex())
+            && kept[0].contains("-parted-"),
         "the component: {kept:?}"
     );
     assert!(kept[1].starts_with("oleaph-code-h"), "its code: {kept:?}");

@@ -815,6 +815,40 @@ fn ask_for(console: &mut Console, line: &str, lines: usize, expected: &str) -> S
     answer
 }
 
+//= docs/install.md#which-versions-go-together
+//# A node refuses a directory, a backup or an archive that another version
+//# wrote, unless the two go together in this way.
+#[test]
+fn a_node_refuses_the_data_of_another_release() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
+    let mut console = Console::start(&start, dir.path());
+    drop(ask_for(&mut console, "put apple red", 1, "ok at"));
+    assert!(console.quit().is_empty(), "nothing more");
+    let refused = || {
+        let mut node = Command::new(OLEAPH);
+        let output = node.arg("run").args(start).arg("--dir").arg(dir.path());
+        let output = output.stdin(Stdio::null()).output().unwrap();
+        assert!(!output.status.success(), "it does not start");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let release = dir.path().join("release");
+    let own = release.join(env!("CARGO_PKG_VERSION"));
+    std::fs::rename(&own, release.join("7.7.0-alpha.1")).unwrap();
+    let of_another = refused();
+    let named = of_another.contains("is of Oleaph 7.7.0-alpha.1");
+    assert!(named, "{of_another}");
+    std::fs::remove_dir_all(&release).unwrap();
+    let of_none = refused();
+    let unnamed = of_none.contains("does not say which release");
+    assert!(unnamed, "{of_none}");
+    std::fs::create_dir_all(&release).unwrap();
+    std::fs::write(&own, "").unwrap();
+    let mut again = Console::start(&start, dir.path());
+    assert_eq!(ask_for(&mut again, "get apple", 1, "red"), "red");
+    assert!(again.quit().is_empty(), "nothing more");
+}
+
 #[test]
 fn a_backup_restores_as_a_new_cluster() {
     let (old, new, backups) = (
