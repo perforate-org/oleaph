@@ -21,7 +21,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::apart::Closing;
+use crate::apart::{Apart, Closing};
 use crate::at::At as _;
 
 #[cfg(feature = "power-loss")]
@@ -153,13 +153,20 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes the file at `path`, as [`remove_file`] does: one that whoever has
+/// it open has as an [`Apart`].
+///
+/// # Errors
+///
+/// As [`remove_file`].
+pub fn remove_apart(path: &Path) -> io::Result<()> {
+    unlink(path, || Apart::open(path)).map(drop)
+}
+
 /// Removes the file at `path`, which `open` opens, and gives that: its space
 /// is free once nobody has it open, and this is the last to, if all others
 /// are done with it.
-pub(crate) fn unlink<T>(
-    path: &Path,
-    open: impl FnOnce() -> io::Result<T>,
-) -> io::Result<Option<T>> {
+fn unlink<T>(path: &Path, open: impl FnOnce() -> io::Result<T>) -> io::Result<Option<T>> {
     note(Event::Removing(path))?;
     // Windows keeps the name of a file that is open.
     let last = cfg!(unix).then(open).and_then(Result::ok);
@@ -475,7 +482,25 @@ fn parent(path: &Path) -> &Path {
 
 #[cfg(test)]
 mod tests {
-    use super::{AHEAD, Appender, SHORT};
+    use std::io::ErrorKind;
+
+    use super::{AHEAD, Appender, SHORT, remove_apart};
+    use crate::{Apart, At as _};
+
+    #[test]
+    fn a_removed_file_is_gone_but_for_whoever_has_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        std::fs::write(&path, b"held").unwrap();
+        let held = Apart::open(&path).unwrap();
+        remove_apart(&path).unwrap();
+        assert_eq!(Apart::open(&path).unwrap_err().kind(), ErrorKind::NotFound);
+        if cfg!(unix) {
+            let mut read = [0; 4];
+            held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
+            assert_eq!(&read, b"held");
+        }
+    }
 
     #[test]
     fn every_write_ends_with_the_mark_and_goes_over_what_the_file_has() {

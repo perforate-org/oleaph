@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Format, put_bytes};
 use oleaph_cow::Sharing;
-use oleaph_wal::{Apart, disk};
+use oleaph_wal::disk;
 
 use crate::cache::{Cache, DEFAULT_PAGES};
 use crate::layer::{Base, Overlay};
@@ -219,7 +219,7 @@ impl Pages {
         let checkpoint = Checkpoint { seq, meta };
         pages.list(pages.base.as_ref(), &pages.overlays, &checkpoint, None)?;
         pages.checkpoint = checkpoint;
-        Apart::remove(&dir.join(overlay_name(last.number)))?;
+        disk::remove_apart(&dir.join(overlay_name(last.number)))?;
         disk::sync_dir(dir)?;
         Ok(pages)
     }
@@ -593,7 +593,7 @@ impl Pages {
             .into_iter()
             .chain(merged.folded.iter().map(|number| overlay_name(*number)));
         for name in old {
-            Apart::remove(&self.dir.join(name))?;
+            disk::remove_apart(&self.dir.join(name))?;
         }
         disk::sync_dir(&self.dir)?;
         Ok(())
@@ -872,7 +872,7 @@ fn remove_unlisted(dir: &Path, listed: &Listed) -> io::Result<()> {
         let name = entry.file_name();
         let named = kept.iter().any(|kept| name.as_os_str() == kept.as_str());
         if !named && !entry.file_type()?.is_dir() {
-            Apart::remove(&entry.path())?;
+            disk::remove_apart(&entry.path())?;
             removed = true;
         }
     }

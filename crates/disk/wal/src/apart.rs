@@ -15,8 +15,6 @@ use std::thread;
 
 use oleaph_hands::give_way;
 
-use crate::disk;
-
 /// How much of a file is freed at a time: other syncs wait some milliseconds
 /// for this much.
 const CUT: u64 = 8 << 20;
@@ -126,16 +124,6 @@ impl Apart {
         Ok(Self::new(file))
     }
 
-    /// Removes the file at `path`, as [`disk::remove_file`] does: one that
-    /// whoever has it open has as this.
-    ///
-    /// # Errors
-    ///
-    /// As [`disk::remove_file`].
-    pub fn remove(path: &Path) -> io::Result<()> {
-        disk::unlink(path, || Self::open(path)).map(drop)
-    }
-
     /// What it holds.
     ///
     /// # Errors
@@ -157,12 +145,9 @@ impl Drop for Apart {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::fs;
-    use std::io::ErrorKind;
-    use std::thread;
-    use std::time::Duration;
+    use std::fs::{self, File};
 
-    use super::{Apart, CUT, cuts, free};
+    use super::{CUT, cuts, free};
     use crate::At as _;
 
     #[test]
@@ -179,41 +164,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         fs::write(&path, b"held").unwrap();
-        let [one, other] = [(); 2].map(|()| Apart::open(&path).unwrap());
-        let file = one.get().unwrap();
+        let open = || File::options().read(true).write(true).open(&path);
+        let [file, other] = [(); 2].map(|()| open().unwrap());
+        file.lock_shared().unwrap();
+        other.lock_shared().unwrap();
         let len = || file.metadata().unwrap().len();
         fs::hard_link(&path, dir.path().join("too")).unwrap();
         fs::remove_file(&path).unwrap();
-        free(file).unwrap();
+        free(&file).unwrap();
         assert_eq!(len(), 4, "it has a name still");
         fs::remove_file(dir.path().join("too")).unwrap();
-        free(file).unwrap();
+        free(&file).unwrap();
         assert_eq!(len(), 4, "another has it open");
         let mut held = [0; 4];
-        other.get().unwrap().read_exact_at(&mut held, 0).unwrap();
+        other.read_exact_at(&mut held, 0).unwrap();
         assert_eq!(&held, b"held");
         drop(other);
-        // It is closed on another thread, soon.
-        for _ in 0..1000 {
-            free(file).unwrap();
-            if len() == 0 {
-                return;
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-        panic!("not freed");
-    }
-
-    #[test]
-    fn a_removed_file_is_gone_for_whoever_does_not_have_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file");
-        fs::write(&path, b"held").unwrap();
-        let held = Apart::open(&path).unwrap();
-        Apart::remove(&path).unwrap();
-        assert_eq!(Apart::open(&path).unwrap_err().kind(), ErrorKind::NotFound);
-        let mut read = [0; 4];
-        held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
-        assert_eq!(&read, b"held");
+        free(&file).unwrap();
+        assert_eq!(len(), 0);
     }
 }
