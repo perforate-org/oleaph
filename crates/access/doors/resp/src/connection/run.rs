@@ -85,9 +85,9 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
         let mut stride = row.stride();
         while let 2.. = stride {
             self.pass(row).await;
-            let done = row.done();
-            if !done.is_empty() {
-                return done;
+            let ran = row.done();
+            if !ran.is_empty() {
+                return ran;
             }
             stride = fewer(stride).min(row.stride());
         }

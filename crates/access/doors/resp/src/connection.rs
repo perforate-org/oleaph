@@ -601,17 +601,18 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         let mut weight = 0_usize;
         while weight < ENOUGH {
             let before = answered.len();
-            let more = if asked.row.is_empty() {
-                match self.next(asked) {
-                    Some(due) => vec![self.settle(due).await],
-                    None if asked.row.is_empty() => break,
-                    None => Vec::new(),
-                }
+            let due = if asked.row.is_empty() {
+                self.next(asked)
             } else {
-                let more = self.runner().advance(&mut asked.row).await;
-                let Some(_) = more.first() else { break };
-                more
+                None
             };
+            let more = match due {
+                Some(due) => vec![self.settle(due).await],
+                None => self.runner().advance(&mut asked.row).await,
+            };
+            if more.is_empty() {
+                break;
+            }
             weight = more.iter().fold(weight, |weight, one| {
                 weight.saturating_add(one.reply().weight())
             });
