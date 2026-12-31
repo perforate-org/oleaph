@@ -23,6 +23,7 @@ base64.workspace = true
 getrandom.workspace = true
 hickory-resolver.workspace = true
 oleaph-allowance.workspace = true
+oleaph-idle.workspace = true
 oleaph-bft.workspace = true
 oleaph-charter.workspace = true
 oleaph-changes.workspace = true
@@ -50,6 +51,7 @@ oleaph-logs.workspace = true
 oleaph-lua = { workspace = true, optional = true }
 oleaph-wasm = { workspace = true, optional = true }
 oleaph-query = { workspace = true, features = ["json"] }
+oleaph-graph.workspace = true
 oleaph-raft.workspace = true
 oleaph-resp.workspace = true
 oleaph-http.workspace = true
@@ -68,6 +70,7 @@ oleaph-search.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
 oleaph-storage.workspace = true
+oleaph-turns.workspace = true
 oleaph-tls.workspace = true
 rustls.workspace = true
 oleaph-vault.workspace = true
@@ -103,7 +106,6 @@ lua = ["dep:oleaph-lua"]
 wasm = ["dep:oleaph-wasm"]
 
 [dev-dependencies]
-oleaph-graph.workspace = true
 aws-lc-rs.workspace = true
 hmac.workspace = true
 http-body-util.workspace = true

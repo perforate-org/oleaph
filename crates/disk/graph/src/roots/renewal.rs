@@ -109,8 +109,8 @@ impl Renewal {
         for (page, bytes) in pages.each() {
             // One that is the same stays shared with the graph it began
             // from, so that its hash is known.
-            let held = usize::try_from(page).ok().and_then(|at| memory.page(at));
-            if held.is_none_or(|held| held.as_slice() != bytes) {
+            let held = usize::try_from(page).ok().and_then(|at| memory.glance(at));
+            if held.is_none_or(|held| held != bytes) {
                 let size = u64::try_from(PAGE).unwrap_or(u64::MAX);
                 memory.write(u64::from(page).saturating_mul(size), bytes);
             }
@@ -223,9 +223,12 @@ mod tests {
         while let Some(from) = missing.pop() {
             assert_eq!(renewal.clone().finish().err(), Some(Unrenewed::Missing));
             let chunk = new.chunk_from(from).unwrap();
-            let mut forged = chunk.clone();
-            forged[20] ^= 1;
-            assert_eq!(renewal.put(&forged), Err(Unrenewed::Chunk), "forged");
+            // How many pages it has, and what is in the last.
+            for at in [20, chunk.len().saturating_sub(1)] {
+                let mut forged = chunk.clone();
+                forged[at] ^= 1;
+                assert_eq!(renewal.put(&forged), Err(Unrenewed::Chunk), "forged");
+            }
             assert_eq!(renewal.put(&chunk), Ok(from));
             assert_eq!(renewal.put(&chunk), Err(Unrenewed::Chunk), "it is in");
         }

@@ -1013,6 +1013,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cty"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b365fabc795046672053e29c954733ec3b05e4be654ab130fe8f1f94d7051f35"
+
+[[package]]
 name = "curve25519-dalek"
 version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2630,6 +2636,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a45a52f43e1c16f667ccfe4dd8c85b7f7c204fd5e3bf46c5b0db9a5c3c0b8e9"
 dependencies = [
  "cc",
+ "cty",
 ]
 
 [[package]]
@@ -3098,6 +3105,7 @@ dependencies = [
 name = "oleaph-aside"
 version = "0.0.1"
 dependencies = [
+ "oleaph-turns",
  "thiserror",
  "tokio",
 ]
@@ -3126,12 +3134,14 @@ dependencies = [
  "oleaph-field",
  "oleaph-graph",
  "oleaph-hands",
+ "oleaph-idle",
  "oleaph-itf",
  "oleaph-jobs",
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "parking_lot",
@@ -3149,6 +3159,7 @@ dependencies = [
  "oleaph-codec",
  "oleaph-consensus",
  "oleaph-crypto",
+ "oleaph-idle",
  "oleaph-itf",
  "oleaph-wal",
  "proptest",
@@ -3207,6 +3218,7 @@ dependencies = [
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "proptest",
@@ -3258,6 +3270,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "proptest",
  "thiserror",
  "verus_builtin_macros",
@@ -3517,6 +3530,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "bytes",
+ "crc32c",
  "criterion",
  "lara-graph",
  "leb128fmt",
@@ -3524,6 +3538,8 @@ dependencies = [
  "oleaph-cow",
  "oleaph-crypto",
  "oleaph-pages",
+ "oleaph-wal",
+ "parking_lot",
  "proptest",
  "serde_json",
  "tempfile",
@@ -3571,6 +3587,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-web",
  "parking_lot",
  "serde",
@@ -3582,6 +3599,14 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "oleaph-idle"
+version = "0.0.1"
+dependencies = [
+ "libmimalloc-sys",
+ "mimalloc",
 ]
 
 [[package]]
@@ -3845,12 +3870,14 @@ dependencies = [
  "oleaph-doors",
  "oleaph-gql",
  "oleaph-graph",
+ "oleaph-idle",
  "oleaph-meta",
  "oleaph-net",
  "oleaph-raft",
  "oleaph-shard",
  "oleaph-shares",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-wal",
  "oleaph-web",
  "openraft-rt-tokio",
@@ -3903,6 +3930,7 @@ dependencies = [
  "oleaph-follow",
  "oleaph-graph",
  "oleaph-http",
+ "oleaph-idle",
  "oleaph-index",
  "oleaph-infer",
  "oleaph-jobs",
@@ -3931,6 +3959,7 @@ dependencies = [
  "oleaph-statements",
  "oleaph-storage",
  "oleaph-tls",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "oleaph-wasm",
@@ -4170,6 +4199,7 @@ dependencies = [
  "oleaph-metrics",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
  "openraft-rt",
@@ -4374,6 +4404,7 @@ dependencies = [
  "oleaph-pages",
  "oleaph-rates",
  "oleaph-tree",
+ "oleaph-turns",
  "oleaph-wal",
  "parking_lot",
  "proptest",
@@ -4425,6 +4456,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "oleaph-turns"
+version = "0.0.1"
+dependencies = [
+ "oleaph-shares",
+ "parking_lot",
+ "proptest",
+]
+
+[[package]]
 name = "oleaph-vault"
 version = "0.0.1"
 dependencies = [
@@ -4468,6 +4508,7 @@ dependencies = [
  "oleaph-rates",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-turns",
  "rand 0.10.4",
  "rayon",
  "serde_json",

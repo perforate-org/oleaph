@@ -6,7 +6,9 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use oleaph_graph::{Applied, Change, Partitions, Vgp};
+use std::sync::Arc;
+
+use oleaph_graph::{Applied, Change, Partitions, Swap, Vgp};
 use oleaph_storage::{AnyMedium, Medium as _, Paged, PagedError, Pages, Sure as _, Tree};
 
 /// Partitions holding a vertex in each of `vgps`.
@@ -94,6 +96,32 @@ fn keys_open_with_the_graph_of_their_checkpoint() {
         second,
         "the graph of the checkpoint"
     );
+}
+
+#[test]
+fn a_graph_finds_its_pages_in_its_checkpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut keys = Paged::open(dir.path()).unwrap();
+    let kept = partitions(&[1, 2]);
+    checkpoint(&mut keys, b"first", &kept, Crash::Never);
+    let checkpoints = keys.checkpoints().unwrap();
+
+    let mut graph = kept.clone();
+    checkpoints.rest(&mut graph).unwrap();
+    assert_eq!(graph.resident(), kept.resident(), "they are in memory too");
+    let swap = Arc::new(Swap::new(dir.path()).unwrap());
+    // Those looked at of late stay the first time.
+    for _ in 0..2 {
+        let _shed = graph.shed(&swap, 0, usize::MAX).unwrap();
+    }
+    assert!(graph.resident() < kept.resident(), "they left memory");
+    assert_eq!(swap.size().unwrap(), 0, "for the checkpoint has them");
+    assert_eq!(graph, kept, "as they were");
+
+    let mut graph = kept.clone();
+    checkpoints.rest_alone(&mut graph).unwrap();
+    assert!(graph.resident() < kept.resident(), "they left at once");
+    assert_eq!(graph, kept, "as they were");
 }
 
 /// Pages in a new `dir` whose keys were checkpointed with `meta` alone.

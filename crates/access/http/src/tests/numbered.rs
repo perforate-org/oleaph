@@ -1,10 +1,16 @@
 //! The numbers of requests, which their calls carry and their answers tell.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
+use oleaph_doors::Network;
 use oleaph_logs::{Moment, RequestId};
+use oleaph_storage::Call;
 
-use super::{Echo, NOW, exchange, request, request_with, signer_of, soon};
+use crate::asked::numbered::called;
+use crate::asked::rates::Tab;
+
+use super::{Echo, GAMES, NOW, exchange, request, request_with, signer_of, soon};
 
 /// The number that `response` tells.
 fn told(response: &str) -> RequestId {
@@ -64,4 +70,19 @@ async fn what_calls_no_app_has_no_number() {
         let response = exchange(&apps, &request("GET", target, "")).await;
         assert!(!response.contains("oleaph-request"), "{response}");
     }
+}
+
+#[tokio::test]
+async fn a_call_says_where_it_is_asked_for_from() {
+    let apps = Echo::default();
+    let from = Network::of(IpAddr::from(Ipv4Addr::new(198, 51, 100, 1))).unwrap();
+    for tab in [Tab::of(Some(from)), Tab::of(None)] {
+        let shop = "shop".parse().unwrap();
+        let call = Call::app(shop, Vec::new(), Vec::new(), Vec::new());
+        let (_, ran) = called(&apps, (GAMES, call), &tab).await;
+        assert!(ran.is_ok(), "{ran:?}");
+    }
+    let calls = apps.calls.lock().unwrap().clone();
+    let senders: Vec<_> = calls.iter().map(|(_, call)| call.sender()).collect();
+    assert!(matches!(senders[..], [Some(_), None]), "{senders:?}");
 }

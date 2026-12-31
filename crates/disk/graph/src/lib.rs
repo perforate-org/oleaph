@@ -69,6 +69,8 @@ pub use partitions::apart::past::Past;
 pub use partitions::chunks::{Assembly, CHUNK_PAGES, Keeping, Mark, Taken};
 pub use partitions::draft::{Draft, Drafted, Touched};
 pub use partitions::gathered::Gathered;
+#[cfg(feature = "replica")]
+pub use partitions::memory::Swap;
 pub use partitions::memory::{PAGE, SharedMemory};
 pub use partitions::sheet::{Layer, Sheet};
 #[cfg(feature = "replica")]
@@ -79,7 +81,7 @@ pub use read::{Common, GraphRead, Neighbors, Roster};
 pub use refusal::{Failure, Refusal};
 pub use removal::{MOST_EDGES, Removal};
 #[cfg(feature = "replica")]
-pub use roots::{Listed, Paged, Renewal, Roots, Unpaged, Unrenewed};
+pub use roots::{Listed, Paged, Prints, Renewal, Roots, Unpaged, Unrenewed, patch, patched};
 pub use value::{
     AnyProperty, AtEdge, EdgeType, EdgeValue, Keeper, PropertyType, PropertyValue, UnderProperty,
     Unkept, ValueType,

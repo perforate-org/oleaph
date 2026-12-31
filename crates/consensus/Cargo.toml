@@ -15,6 +15,7 @@ oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
+oleaph-turns.workspace = true
 thiserror.workspace = true
 verus_builtin_macros.workspace = true
 vstd = { workspace = true, optional = true }
