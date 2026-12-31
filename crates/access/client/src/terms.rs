@@ -6,7 +6,7 @@ use oleaph_bft::{Claim, IngressId, Lookup, Receipt, Settled, Time};
 use oleaph_shard::Applied;
 use oleaph_storage::{End, Span};
 
-use crate::remote::{Call, Status};
+use crate::remote::{Call, Sought, Status};
 
 /// Whether a member that proves the answer to `call` waits with it until there
 /// is one.
@@ -25,7 +25,8 @@ pub(crate) fn claim(call: &Call) -> Option<Claim> {
         }
         Call::Txn(id, _) => Claim::Txn(*id),
         Call::Deliver(ids, _) => Claim::Taken(ids.clone()),
-        Call::Mails(daemon, after) => Claim::Mails(daemon.clone(), *after),
+        Call::Mails(Sought::Shard(daemon, after)) => Claim::Mails(daemon.clone(), *after),
+        Call::Mails(sought @ Sought::Area(..)) => Claim::Keys(sought.window()?),
         Call::LatestGraph(read) => Claim::Graph(*read),
         Call::Latest(keys, _) => Claim::Newest(keys.iter().cloned().collect()),
         Call::LatestRange(_)

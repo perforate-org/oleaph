@@ -27,8 +27,9 @@ use oleaph_consensus::{NodeId, Peer, Tolerance};
 use oleaph_shard::{Shard, ShardId};
 use oleaph_storage::{Abort, Digest, Unreadable, Version};
 
-use super::{Missed, Time};
+use super::Time;
 use crate::remote::{Call, Reply, Request, Takes};
+use crate::shards::reach::Missed;
 use crate::signed::STATUS_PAUSE;
 use crate::signed::easing::{Easing, SHORT};
 

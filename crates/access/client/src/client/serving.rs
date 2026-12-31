@@ -1,7 +1,7 @@
 //! What the client does for those that carry keys through it, and that find
 //! and open spaces through it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use oleaph_bft::{Entries, Grounds, Listed, Vouchers};
 use oleaph_consensus::{NodeId, Peer};
@@ -17,9 +17,9 @@ use super::anchor::Anchor;
 use super::carry::{Carries, Lands};
 use super::hand::{Budget, Hands, Usual};
 use super::tenant::{At, Home, Lodges, UNALLOWED, Unresolved};
-use super::{Client, Missed, Time};
+use super::{Client, Time};
 use crate::remote::{Call, Reply, Request};
-use crate::shards::reach::Reach;
+use crate::shards::reach::{Missed, Reach};
 use crate::signed::Signer;
 
 impl<R: Reach, T: Time> Lands for Client<R, T> {
@@ -62,6 +62,14 @@ impl<R: Reach, T: Time> Lodges for Client<R, T> {
 
     fn believes(&self, shard: ShardId) -> bool {
         self.known.lock().anchors.contains_key(&shard)
+    }
+
+    fn kept_by(&self, shard: ShardId) -> Option<BTreeMap<NodeId, Peer>> {
+        let known = self.known.lock();
+        known
+            .anchors
+            .get(&shard)
+            .map(|anchor| anchor.peers().clone())
     }
 
     fn believe(&self, shard: ShardId, standing: Standing) {

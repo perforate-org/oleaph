@@ -140,11 +140,14 @@ impl<'ledger> Credence<'ledger> {
 }
 
 /// Who `daemon`, which `call` says it is by, signs as, if the space whose app
-/// it calls lets it in. Those that share a shard let none in yet, whichever
-/// the shard itself does.
+/// it calls lets it in: whichever the shard itself does, one that shares it says
+/// so of its own.
 fn let_in(kv: &FieldedState, call: &Call, daemon: &DaemonName) -> Option<Principal> {
     match call.place() {
-        Some(_) => None,
+        Some(area) => {
+            let apps = kv.installed(area).ok()?;
+            apps.outsiders().principal(daemon)
+        }
         None => kv.outsiders().principal(daemon),
     }
 }

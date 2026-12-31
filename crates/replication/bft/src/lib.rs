@@ -59,7 +59,7 @@ pub use order::{
 pub use rejection::{Fault, Rejection, Undone};
 pub use replica::{
     Account, Awaited, Burden, Credits, Deposit, Errand, Leaving, Meter, Move, Overdue, Prices,
-    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Usage,
+    Quota, Residence, Roll, Shared, Standing, Stored, Strain, Tenancy, Tenant, Till, Trace, Usage,
     second_of,
 };
 pub use replica::{
@@ -72,12 +72,13 @@ pub use replica::{
 pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
-pub use replica::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
+pub use replica::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
 pub use replica::{Directory, Entries, Fate, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{
     Disallowed, Due, Finding, Handler, Letter, Makeup, Posted, Proofs, Question, Reaps, Report,
     Rules, Sight, Turn,
 };
+pub use replica::{Enrolled, Publishers, Roster};
 pub use replica::{KeysIn, Slack};
 pub use view::{Epoch, Pace, Rank, Time};
 

@@ -1,7 +1,7 @@
 //! What other shards hold, as the proofs that come with a command show it.
 
 use oleaph_shard::ShardId;
-use oleaph_storage::{End, Span, Version, Window};
+use oleaph_storage::{Deadline, End, Span, Version, Window};
 
 use super::grounds::Grounds;
 use crate::committee::Weight;
@@ -14,18 +14,20 @@ use crate::view::Time;
 #[derive(Debug, Clone, Copy)]
 pub struct Proofs<'order> {
     here: ShardId,
+    now: Deadline,
     terms: &'order Terms,
     grounds: &'order Grounds,
 }
 
 impl<'order> Proofs<'order> {
-    /// `grounds`, as shard `here`, on its `terms`, takes them.
+    /// `grounds`, as shard `here`, on its `terms`, takes them at `now`.
     pub(crate) const fn new(
-        (here, terms): (ShardId, &'order Terms),
+        (here, terms, now): (ShardId, &'order Terms, Deadline),
         grounds: &'order Grounds,
     ) -> Self {
         Self {
             here,
+            now,
             terms,
             grounds,
         }
@@ -35,6 +37,12 @@ impl<'order> Proofs<'order> {
     #[must_use]
     pub const fn here(&self) -> ShardId {
         self.here
+    }
+
+    /// When they are shown, by the shard's clock.
+    #[must_use]
+    pub const fn now(&self) -> Deadline {
+        self.now
     }
 
     /// The shard that goes on in place of `shard`, if a quorum of the committee

@@ -194,7 +194,7 @@ struct Owed {
 /// outbox of `kv`, if one does.
 pub(super) fn handing(kv: &FieldedState, outcalled: &Outcalled) -> Option<Call> {
     let sent = kv.awaited(outcalled.id())?;
-    Some(Call::answering(outcalled, sent.clone()))
+    Some(Call::answering(outcalled, sent))
 }
 
 /// What a shard owes handlers that run across shards.

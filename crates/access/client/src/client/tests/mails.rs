@@ -5,7 +5,7 @@ use oleaph_storage::{Command, DaemonName, Install, OutcallId, Version};
 
 use super::{Node, committee, ledger};
 use crate::proved::fixture::{ATTESTED, certified, encoded, ledger_after};
-use crate::remote::Reply;
+use crate::remote::{MailPlace, Reply};
 
 /// What one member keeps to itself, another tells: the client asks as many
 /// at once as hold one that is honest.
@@ -34,10 +34,10 @@ fn mails_are_shown_by_one_member_whatever_another_says() {
     let mails = |after| {
         let shard = ledger().id();
         let mails = client.mails(shard, &bot, after).now_or_never().unwrap();
-        let ids: Vec<OutcallId> = mails.into_iter().map(|(id, _)| id).collect();
+        let ids: Vec<MailPlace> = mails.into_iter().map(|(id, _)| id).collect();
         (ids, client.reach.calls())
     };
-    let id = OutcallId::new(Version::new(5), 0);
+    let id = MailPlace::Outcall(OutcallId::new(Version::new(5), 0));
     assert_eq!(
         mails(None),
         (vec![id], vec![1, 2]),

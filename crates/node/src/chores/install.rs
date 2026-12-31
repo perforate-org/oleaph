@@ -91,6 +91,9 @@ pub enum Unrecorded {
          only put candidates without that"
     )]
     Forgeable(SpaceName),
+    /// The space shares its shard, whose spaces have no such publisher.
+    #[error("{0} did not take it: {1}")]
+    Crowded(SpaceName, String),
     /// The app of that name stands in for another one for a pull request.
     #[error(
         "{0} had an app of that name for a pull request, or has: it is free for another two \

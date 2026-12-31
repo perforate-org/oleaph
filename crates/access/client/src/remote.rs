@@ -57,9 +57,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, DaemonName, Deadline, Digest, Editions, End, Fate, Hit,
-    KeyValue, Lock, MessageId, OutcallId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota,
-    Readiness, Shown, Span, Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
+    MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown, Span,
+    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -74,6 +74,7 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::mails::{MailPlace, Sought};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
 #[cfg(not(feature = "bft"))]
@@ -81,9 +82,9 @@ use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
+use self::answering::shown;
 pub use self::answering::status::Status;
 pub use self::answering::{answer, answer_indexed};
-use self::answering::{mails, shown};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
 pub(crate) use self::as_of::Reached;
@@ -408,11 +409,10 @@ pub enum Call {
     /// The committee is to have said so at this moment or later: a member
     /// of one that rests, as no one writes to its shard, has it say so anew.
     Listed(Vec<Window>, Deadline),
-    /// The first mails that the apps of a Byzantine fault tolerant shard sent
-    /// a daemon past an outcall, or of all, and await answers to: a
-    /// [`Reply::Certified`] of them. The member waits a moment for one to
-    /// come.
-    Mails(DaemonName, Option<OutcallId>),
+    /// The first of these mails that the apps of a Byzantine fault tolerant
+    /// shard sent a daemon, and await answers to: a [`Reply::Certified`] of
+    /// them. The member waits a moment for one to come.
+    Mails(Sought),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -811,7 +811,7 @@ impl Call {
             | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(..)
-            | Self::Mails(..)
+            | Self::Mails(_)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -932,7 +932,7 @@ impl Call {
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
-            Self::Mails(daemon, after) => mails::put(out, daemon, *after)?,
+            Self::Mails(sought) => sought.put(out)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -979,7 +979,7 @@ impl Call {
             | Self::Certified(_)
             | Self::Grounded(..)
             | Self::Listed(..)
-            | Self::Mails(..)
+            | Self::Mails(_)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -1021,7 +1021,14 @@ impl Call {
             WITHIN => {
                 let area = Prefix::new(reader.bytes()?);
                 let asked = Self::decode_plain(reader.read()?, reader)?;
-                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                if matches!(
+                    asked,
+                    Self::Face(_)
+                        | Self::Editions(_)
+                        | Self::Rollout(_)
+                        | Self::Parting(_)
+                        | Self::Publish(_)
+                ) {
                     Ok(Self::Within(area, Box::new(asked)))
                 } else {
                     Err(DecodeError::Invalid)
@@ -1087,7 +1094,7 @@ impl Call {
             GROUNDED => shown::read_grounded(reader)
                 .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
             LIST => read_listed(reader),
-            MAILS => mails::read(reader).map(|(daemon, after)| Self::Mails(daemon, after)),
+            MAILS => Sought::read(reader).map(Self::Mails),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),

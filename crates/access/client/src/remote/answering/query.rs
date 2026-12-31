@@ -281,7 +281,7 @@ impl Query {
         Ok(Ok(match stopped {
             Some(abort) => Some(Outcome::Aborted(abort)),
             None if asked.is_empty() => {
-                kv.answered(call, &reply, now);
+                kv.answered((call, &kept), &reply, now);
                 logs(state, call, logged);
                 Some(Outcome::Called {
                     at: Stamp::new(self.at, now),
