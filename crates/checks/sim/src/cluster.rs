@@ -22,7 +22,8 @@ use oleaph_meta::{
 };
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_raft::{
-    Compaction, Error, Member, NodeId, Peer, Progress, Replica, Role, Settings, Status, Store, Txn,
+    Compaction, Error, Member, NodeId, Peer, Progress, Recall, Replica, Role, Settings, Status,
+    Store, Txn,
 };
 use oleaph_shard::{Halves, Shard, ShardId, ShardMap, ShardState, SpaceId};
 use oleaph_storage::{
@@ -1003,6 +1004,39 @@ impl Cluster {
         self.replicas(shard)
             .find(|(id, _)| *id == leader)
             .map(|(_, replica)| replica)
+    }
+
+    /// Has every node go on without what its disk lost in the shards that no
+    /// one leads, as an operator does who has no other disk to bring back.
+    ///
+    /// # Errors
+    ///
+    /// When a node cannot note it on its disk, or read it.
+    pub async fn forfeit(&self) -> Result<(), SimError> {
+        let stuck = self.groups().into_iter();
+        let stuck: Vec<ShardId> = stuck
+            .filter(|shard| self.leader_of(*shard).is_none())
+            .collect();
+        for (id, store) in &self.up {
+            let lost = store.replicas().into_iter().filter(|replica| {
+                stuck.contains(&replica.shard_id()) && replica.status().recall() == Recall::Lost
+            });
+            for replica in lost {
+                store
+                    .forfeit(replica.shard_id())
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+        }
+        for _ in 0..30 {
+            for (id, store) in &self.up {
+                let _notices = store
+                    .inbox()
+                    .mend()
+                    .map_err(|source| SimError::Replica { node: *id, source })?;
+            }
+            SimRuntime::sleep(Duration::from_millis(100)).await;
+        }
+        Ok(())
     }
 
     /// The meta shard, then every shard the client knows of.
