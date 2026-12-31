@@ -217,6 +217,7 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
         Look::Common(common) => Ok(Sight::Vertex(
             walk::common(part, common)?.map(Found::Neighbors),
         )),
+        Look::Mind(mind) => part.mind(mind)?.map(Sight::Minded).ok_or(Blind::Elsewhere),
         Look::Vertex(_)
         | Look::Vertices(_)
         | Look::Count(_)

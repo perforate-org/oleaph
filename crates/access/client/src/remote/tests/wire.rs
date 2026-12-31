@@ -64,6 +64,10 @@ fn look() -> impl Strategy<Value = Look> {
         bytes().prop_map(Look::Value),
         bytes().prop_map(Look::Start),
         bytes().prop_map(Look::Query),
+        (bytes(), proptest::collection::vec(bytes(), 0..3)).prop_map(|(start, ends)| {
+            let span = Span::new(start, End::Unbounded).unwrap();
+            Look::Mind(crate::Mind::new(span, ends))
+        }),
         (partition(), any::<u32>()).prop_map(move |(vgp, node)| Look::Walk(crate::Walk::new(
             vec![vertex(vgp, node)],
             vec![step]
@@ -105,6 +109,7 @@ pub(super) fn sight() -> impl Strategy<Value = Sight> {
             )
         }),
         any::<u64>().prop_map(Sight::Count),
+        any::<u64>().prop_map(|at| Sight::Minded(Version::new(at))),
         proptest::option::of(bytes()).prop_map(Sight::Value),
         (any::<u64>(), any::<u64>()).prop_map(|(epoch, at)| Sight::Start {
             shard: Shard::new(

@@ -53,7 +53,9 @@ An unknown command is refused with `ERR unknown command`, and an option that is 
 | `LPOP` and `SPOP` of several | yes | `LPOP l 3` `SPOP s 3` `SRANDMEMBER s -3` |
 | `HELLO` for RESP3 | yes | `HELLO 3 SETNAME me` |
 | `CLIENT` | yes | `CLIENT SETNAME me` `CLIENT GETNAME` `CLIENT ID` `CLIENT SETINFO LIB-NAME me` |
-| `CLIENT` for tracking and for other connections | no | `CLIENT TRACKING ON` `CLIENT LIST` `CLIENT KILL ID 1` |
+| `CLIENT` for tracking, in RESP3 | yes | `CLIENT TRACKING ON` `CLIENT TRACKING ON OPTIN` `CLIENT TRACKING ON OPTOUT` `CLIENT TRACKING OFF` `CLIENT CACHING YES` `CLIENT TRACKINGINFO` `CLIENT GETREDIR` |
+| `CLIENT TRACKING` of prefixes, or through another connection | no | `CLIENT TRACKING ON BCAST` `CLIENT TRACKING ON BCAST PREFIX a` `CLIENT TRACKING ON REDIRECT 4` `CLIENT TRACKING ON NOLOOP` |
+| `CLIENT` for other connections | no | `CLIENT LIST` `CLIENT KILL ID 1` |
 | `CONFIG GET`, which finds no setting | yes | `CONFIG GET maxmemory` |
 | `CONFIG SET` | no | `CONFIG SET maxmemory 1` |
 | `SCRIPT` and `FUNCTION` | yes | `SCRIPT LOAD x` `SCRIPT EXISTS a` `SCRIPT FLUSH` `FUNCTION LOAD REPLACE x` `FUNCTION LIST WITHCODE` `FUNCTION DELETE x` `FUNCTION FLUSH` |

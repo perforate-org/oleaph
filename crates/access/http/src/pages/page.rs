@@ -11,13 +11,16 @@ use hyper::StatusCode;
 use hyper::body::Bytes;
 use hyper::header::{ACCEPT_ENCODING, HeaderMap, IF_NONE_MATCH};
 use oleaph_coding::{Accepted, Coding, Packed};
-use oleaph_storage::{CDN_CACHE_CONTROL, DRAWN_BY, Digest, Header, KEPT_WHILE, drawn_by};
+use oleaph_storage::{
+    CDN_CACHE_CONTROL, DRAWN_BY, Digest, Header, KEPT_WHILE, KEPT_WHILE_READ, drawn_by,
+};
 use tokio::time::Instant;
 
 pub(crate) use self::stored::{decode, encode};
 use super::Address;
 use crate::Apps;
 use crate::answer::{Answer, REQUEST, names};
+use crate::pages::watched::Remains;
 
 /// The most keys a page may name in [`KEPT_WHILE`]: each is read before the
 /// page is served again.
@@ -68,8 +71,7 @@ pub(crate) struct Page {
     tag: String,
     /// The version of the app that drew it.
     by: Vec<u8>,
-    /// The keys of the app that are to hold what they held.
-    while_: Vec<Held>,
+    while_: While,
     lasts: Lasts,
     /// How old it was at `drawn`: none, unless it was read from disk then.
     before: Duration,
@@ -78,6 +80,40 @@ pub(crate) struct Page {
 
 /// A key within an app's area, and the value it held, if any.
 type Held = (Vec<u8>, Option<Vec<u8>>);
+
+/// What a page was drawn from, as far as that is to be as it was.
+#[derive(Debug)]
+enum While {
+    /// The keys of the app that are to hold what they held.
+    Keys(Vec<Held>),
+    /// All that was read to draw it.
+    Read(Arc<dyn Remains>),
+    /// The same, of which nobody tells whether it changed.
+    Unwatched,
+}
+
+impl PartialEq for While {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Keys(keys), Self::Keys(others)) => keys == others,
+            (Self::Read(read), Self::Read(other)) => Arc::ptr_eq(read, other),
+            (Self::Unwatched, Self::Unwatched) => true,
+            (Self::Keys(_) | Self::Read(_) | Self::Unwatched, _) => false,
+        }
+    }
+}
+
+impl Eq for While {}
+
+impl While {
+    /// The keys that it names.
+    fn keys(&self) -> &[Held] {
+        match self {
+            Self::Keys(keys) => keys,
+            Self::Read(_) | Self::Unwatched => &[],
+        }
+    }
+}
 
 /// How long a page may be served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +149,9 @@ pub(crate) enum Fit {
 pub(crate) enum Drawn {
     /// A page that may be kept.
     Page(Arc<Page>),
+    /// One that may be kept if somebody tells once what it was drawn from
+    /// changes, which nobody does.
+    Unwatched(Arc<Page>),
     /// An answer that may not be.
     Passing(Answer),
     /// The handler failed, or did not run: a page kept is still better.
@@ -124,7 +163,7 @@ impl Drawn {
     pub(crate) fn is_long(&self) -> bool {
         match self {
             Self::Page(page) => page.is_packable(),
-            Self::Passing(_) | Self::Failed(_) => false,
+            Self::Unwatched(_) | Self::Passing(_) | Self::Failed(_) => false,
         }
     }
 
@@ -134,12 +173,13 @@ impl Drawn {
             Self::Page(page) => Self::Page(
                 Arc::try_unwrap(page).map_or_else(|shared| shared, |page| Arc::new(page.packed())),
             ),
-            other @ (Self::Passing(_) | Self::Failed(_)) => other,
+            other @ (Self::Unwatched(_) | Self::Passing(_) | Self::Failed(_)) => other,
         }
     }
 
-    /// What `answer`, of a handler asked for a page now, is.
-    pub(crate) fn of(answer: Answer) -> Self {
+    /// What `answer`, of a handler asked for a page now, is, where `read` tells
+    /// whether what it read changed, if anything does.
+    pub(crate) fn of(answer: Answer, read: Option<Arc<dyn Remains>>) -> Self {
         let (status, headers, body) = match answer.into_visited() {
             Ok(visited) => visited,
             Err(other) => return Self::Failed(other),
@@ -148,7 +188,12 @@ impl Drawn {
             return Self::Failed(Answer::responded(status, headers, body));
         }
         match Saying::of(status, &headers) {
-            Some(saying) => Self::Page(Arc::new(saying.page(status, headers, body))),
+            Some(saying) => {
+                let page = saying.page((status, headers, body), read);
+                let is_told = page.while_ != While::Unwatched;
+                let kept = if is_told { Self::Page } else { Self::Unwatched };
+                kept(Arc::new(page))
+            }
             None => Self::Passing(Answer::responded(status, headers, body)),
         }
     }
@@ -157,8 +202,38 @@ impl Drawn {
 /// What a response says of how it may be kept.
 struct Saying {
     by: Vec<u8>,
-    while_: Vec<Held>,
+    while_: Named,
     lasts: Lasts,
+}
+
+/// What a response says is to be as it was for it to be kept.
+enum Named {
+    /// These keys.
+    Keys(Vec<Held>),
+    /// All that was read for it.
+    Read,
+}
+
+impl Named {
+    /// What `headers` say in [`KEPT_WHILE`], if they are not malformed.
+    fn of(headers: &[Header]) -> Option<Self> {
+        let items = listed(headers, KEPT_WHILE)?;
+        // Whatever else it names was read too, or is of no matter.
+        if items.contains(&KEPT_WHILE_READ) {
+            return Some(Self::Read);
+        }
+        let keys = items.into_iter().filter(|item| !item.is_empty()).map(held);
+        let keys = keys.collect::<Option<Vec<_>>>()?;
+        (keys.len() <= MOST_KEYS).then_some(Self::Keys(keys))
+    }
+
+    /// Whether it says nothing.
+    const fn is_empty(&self) -> bool {
+        match self {
+            Self::Keys(keys) => keys.is_empty(),
+            Self::Read => false,
+        }
+    }
 }
 
 impl Saying {
@@ -181,11 +256,8 @@ impl Saying {
         {
             return None;
         }
-        let while_ = listed(headers, KEPT_WHILE)?.into_iter();
-        let while_ = while_.filter(|held| !held.is_empty()).map(held);
-        let while_: Vec<Held> = while_.collect::<Option<_>>()?;
+        let while_ = Named::of(headers)?;
         let lasts = Lasts::of(&listed(headers, CDN_CACHE_CONTROL)?, &while_)?;
-        (while_.len() <= MOST_KEYS).then_some(())?;
         Some(Self {
             by: valued(headers, DRAWN_BY).next()?.to_vec(),
             while_,
@@ -193,10 +265,15 @@ impl Saying {
         })
     }
 
-    /// The page of `status`, `headers` and `body`, drawn now. A browser that
+    /// The page of a status, headers and a body, drawn now, where `read` tells
+    /// whether what it was drawn from changed, if anything does. A browser that
     /// keeps it asks each time whether it is the newest, unless the app says
     /// otherwise.
-    fn page(self, status: StatusCode, mut headers: Vec<Header>, body: Bytes) -> Page {
+    fn page(
+        self,
+        (status, mut headers, body): (StatusCode, Vec<Header>, Bytes),
+        read: Option<Arc<dyn Remains>>,
+    ) -> Page {
         // What tells the node alone, and the number of the request it was drawn
         // for, which is not that of those it is served to.
         let number = REQUEST;
@@ -218,7 +295,10 @@ impl Saying {
             body: Body::Plain(body),
             tag,
             by: self.by,
-            while_: self.while_,
+            while_: match self.while_ {
+                Named::Keys(keys) => While::Keys(keys),
+                Named::Read => read.map_or(While::Unwatched, While::Read),
+            },
             lasts: self.lasts,
             before: Duration::ZERO,
             drawn: Instant::now(),
@@ -228,9 +308,9 @@ impl Saying {
 
 impl Lasts {
     /// How long the directives of [`CDN_CACHE_CONTROL`] let a page be kept,
-    /// if at all, when it is also to be kept only while the keys `while_`
-    /// names hold what they held.
-    fn of(directives: &[&str], while_: &[Held]) -> Option<Self> {
+    /// if at all, when it is also to be kept only while what `while_` names
+    /// is as it was.
+    fn of(directives: &[&str], while_: &Named) -> Option<Self> {
         let denies = |name: &&str| ["no-store", "no-cache", "private"].contains(name);
         if directives.iter().any(denies) {
             return None;
@@ -294,9 +374,15 @@ impl Page {
     /// Whether the version of the app that drew the page is installed, and
     /// the keys it names hold what they held, as `apps` tells now.
     pub(super) async fn check(&self, apps: &impl Apps, address: &Address) -> Holds {
-        let keys = self.while_.iter().map(|(key, _)| key.as_slice());
+        let held = match &self.while_ {
+            While::Keys(held) => held,
+            // Which version of the app is installed was read too.
+            While::Read(read) if read.remains().await => return Holds::Yes,
+            While::Read(_) | While::Unwatched => return Holds::No,
+        };
+        let keys = held.iter().map(|(key, _)| key.as_slice());
         match address.standing(apps, keys).await {
-            Ok(told) if told.is(&self.by, self.while_.iter().map(|(_, value)| value)) => Holds::Yes,
+            Ok(told) if told.is(&self.by, held.iter().map(|(_, value)| value)) => Holds::Yes,
             Ok(_) | Err(_) => Holds::No,
         }
     }
@@ -350,6 +436,14 @@ impl Page {
         Answer::responded(self.status, headers, body)
     }
 
+    /// Whether what it was drawn from is told of only while this node runs.
+    pub(super) const fn is_of_this_run(&self) -> bool {
+        match self.while_ {
+            While::Keys(_) => false,
+            While::Read(_) | While::Unwatched => true,
+        }
+    }
+
     /// How long ago it was drawn.
     fn age(&self) -> Duration {
         self.before.saturating_add(self.drawn.elapsed())
@@ -359,7 +453,7 @@ impl Page {
     pub(super) fn size(&self) -> usize {
         let headers = self.headers.iter();
         let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
-        let held = self.while_.iter();
+        let held = self.while_.keys().iter();
         let held = held.map(|(key, value)| {
             let value = value.as_ref().map_or(0, Vec::len);
             key.len().saturating_add(value)

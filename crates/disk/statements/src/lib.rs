@@ -30,6 +30,7 @@ mod summary;
 
 pub use language::Language;
 pub use remarks::Noted;
+pub use shape::shape;
 pub use statement::Statement;
 pub use statements::{Asked, Statements};
 pub use summary::{Ended, Summary, Times};

@@ -41,7 +41,8 @@ npx oleaph-js build app.ts app.wasm
   types of keys and values, such as `t.json()` for objects.
 - The app runs on every replica alike: `Date.now()` reads the call's
   moment and stands still, `Math.random()` and `crypto` are seeded from
-  the call, `fetch` is refused (send an outcall with `db.callOut`,
+  the call, its number and its moment, so that no two calls draw the same
+  though whoever knows these can work out what one draws, `fetch` is refused (send an outcall with `db.callOut`,
   or ask a daemon with `db.callDaemon`), and a
   timer waits forever (set one with `db.schedule`).
 - While the app is built there is no call and no host to ask:
@@ -271,8 +272,24 @@ await signer.fetch(`/_objects/pictures/${key}?voucher=${secret}`, { method: "PUT
 ## Pages kept until they change
 
 A node keeps a page and serves it again to all who ask for it, without
-running the app, until what it shows changes (ISR). Name what it shows by
-tags with `cached`, and `invalidate` them in the call that changes it:
+running the app, until what it shows changes (ISR). `cached` asks for that:
+
+```ts
+import { cached } from "@oleaph/app/cache";
+
+app.get("/items/:id", (c) => {
+  return c.html(page(db.get(items, c.req.param("id"))), 200, cached());
+});
+```
+
+The node has all that the call read watched, and draws the page again once any
+of it changed. There is nothing to invalidate. The time and chance are not
+data, so a page that shows them needs a `maxAge` too:
+`cached({ until: "changed", maxAge: 60 })`.
+
+A page that reads much which it does not show, such as a list that changes all the
+time, is better kept by tags. Name what it shows with `cached`, and
+`invalidate` that in the call that changes it:
 
 ```ts
 import { cached, invalidate } from "@oleaph/app/cache";
@@ -290,8 +307,8 @@ app.put("/items/:id", async (c) => {
 ```
 
 - Whoever asks after a change was answered gets a page that shows it, on
-  every node: the change and its tags apply in one commit, and a node looks
-  at the tags before it serves a page.
+  every node: a node asks for changes, or looks at the tags, before it serves
+  a page. A change and its tags apply in one commit.
 - `maxAge` and `swr`, in seconds, also bound how long a page is served, and
   for how long after that it is served as another is drawn.
 - A page is drawn to be kept from a request with none of the visitor's
@@ -302,6 +319,7 @@ app.put("/items/:id", async (c) => {
 - A new version of the app has every page drawn again.
 - A node keeps pages in memory and on its disk, those asked for most, so they
   are still there once it starts again. `--http-pages` says how much of each.
+  Those without tags are in memory only.
 - A procedure called with key prefixes of its own must declare
   `oleaph.tags` too, to `invalidate`.
 

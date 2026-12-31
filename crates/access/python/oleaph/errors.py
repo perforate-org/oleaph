@@ -157,7 +157,10 @@ class ResultLostError(OleaphError):
 
 
 class RejectedError(OleaphError):
-    """The shard refused, as it does a client that may not write."""
+    """The shard refused, as it does a client that may not write.
+
+    So does a change that a user was not granted (``Space.for_user``).
+    """
 
     code = "rejected"
 
