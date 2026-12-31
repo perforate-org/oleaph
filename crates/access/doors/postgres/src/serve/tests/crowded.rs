@@ -72,17 +72,17 @@ fn a_client_keeps_as_many_statements_as_there_is_room_for() {
         let (store, load) = megabyte();
         let mut client = Client::within(server, load).await;
         let sql = format!("SELECT '{}' AS a", letters(50_000));
-        let mut kept = 0;
-        loop {
-            let asks = Asks::default().parse(&format!("s{kept}"), &sql, &[]);
-            let told = client.told(asks.sync()).await;
-            if told != "parsed, idle" {
-                assert_eq!(told, "error 53200, idle");
-                break;
-            }
-            kept += 1;
+        let mut told = Vec::new();
+        for next in 0..6 {
+            let asks = Asks::default().parse(&format!("s{next}"), &sql, &[]);
+            told.push(client.told(asks.sync()).await);
         }
+        let kept = told
+            .iter()
+            .take_while(|told| *told == "parsed, idle")
+            .count();
         assert!((3..=5).contains(&kept), "{kept} of a hundred thousand each");
+        assert_eq!(told[kept], "error 53200, idle");
         let full = left(&store);
         let closed = client.told(Asks::default().close("Ss0").sync()).await;
         assert_eq!(closed, "closed, idle");
