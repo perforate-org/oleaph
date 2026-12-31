@@ -10,12 +10,12 @@ use oleaph_cow::Weight;
 use oleaph_field::FieldError;
 use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
-use oleaph_tree::{Change, Checkpointed, Life, Tally, Tree, TreeError, Value, Values};
+use oleaph_tree::{Change, Checkpointed, Life, Tally, Tree, TreeError, Upkeep, Value, Values};
 
 use super::checkpoints::GRAPH;
 use super::sweeping::sweep_in_batches;
 use super::{
-    Checkpoints, Depth, History, Keeping, Keys, Laid, Measure, Medium, Record, Swept, split,
+    Checkpoints, Depth, DueKey, History, Keeping, Keys, Laid, Measure, Medium, Record, Swept, split,
 };
 use crate::command::txn::is_ordered;
 use crate::state::medium::versions::{Front, Stored};
@@ -172,7 +172,10 @@ pub(super) fn decode(bytes: &[u8], newest: Version) -> Result<Versions, PagedErr
 
 /// `versions` in place of all a tree keeps for a key.
 fn whole(versions: &Versions) -> Result<Change, PagedError> {
-    Ok(Change::whole(encode(versions)?).being(life(versions.value())))
+    let change = Change::whole(encode(versions)?);
+    Ok(change
+        .being(life(versions.value()))
+        .needing(upkeep(versions.due())))
 }
 
 /// Whether a key whose last version wrote `last` holds something: a tree
@@ -181,6 +184,15 @@ const fn life(last: Option<&[u8]>) -> Life {
     match last {
         Some(_) => Life::Live,
         None => Life::Dead,
+    }
+}
+
+/// Whether a key whose versions are due at `due` has some to forget once a
+/// horizon comes there: a tree then counts it as due.
+const fn upkeep(due: Option<Version>) -> Upkeep {
+    match due {
+        Some(_) => Upkeep::Due,
+        None => Upkeep::None,
     }
 }
 
@@ -203,7 +215,10 @@ fn laid_over(
     if front.newest() < version {
         let (first, put) = front.under(version, wrote).map_err(PagedError::Encode)?;
         return Ok((
-            Change::front(first, put).being(life(wrote)),
+            // The one before is to be forgotten.
+            Change::front(first, put)
+                .being(life(wrote))
+                .needing(Upkeep::Due),
             front.due_under(version),
         ));
     }
@@ -394,6 +409,18 @@ impl Medium for Paged {
         })
     }
 
+    /// Its tree counts them, so it reads the pages that hold some and no
+    /// others.
+    fn listed(&self) -> Result<Option<Vec<DueKey>>, PagedError> {
+        let all = self.tree.range(Bound::Unbounded, Bound::Unbounded);
+        let mut listed = Vec::new();
+        for read in all.due() {
+            let (key, value) = read?;
+            listed.extend(Stored::due(&value).map(|at| (key, at)));
+        }
+        Ok(Some(listed))
+    }
+
     fn sweep_key<R>(
         &mut self,
         key: &[u8],
@@ -498,6 +525,8 @@ impl<'a> Iterator for PagedRange<'a> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_tree::Upkeep;
+
     use super::{Change, Front, Keys as _, Medium as _, Paged, encode, laid_over};
     use crate::state::{Depth, Version, Versions};
 
@@ -515,7 +544,8 @@ mod tests {
         let (count, put) = Front::read(&bytes).unwrap().under(row.0, row.1).unwrap();
         let mut value = pages.tree.value(b"key").unwrap().unwrap();
         let (change, due) = laid_over(Some(&mut value), row, |_| {}).unwrap();
-        assert_eq!(change, Change::front(count, put), "the front alone goes");
+        let front = Change::front(count, put).needing(Upkeep::Due);
+        assert_eq!(change, front, "the front alone goes");
         assert_eq!(due, Some(later), "the first is due from then on");
 
         let _laid = pages.overlay(b"key", row, |_| {}).unwrap();
