@@ -300,9 +300,11 @@ below are covered so far.
 | or too busy (`--split-busier`) | Test: [`a_shard_is_busy_enough_to_split_by_writes_or_by_reads`](../crates/node/src/args/tests.rs) |
 | a shard without a leader for 3 seconds | Test: [`what_passes_by_itself_is_not_told_and_what_lasts_is_told_once`](../crates/node/src/shown/noticing.rs) |
 | holds another state than its committee signed | Test: [`a_replica_that_goes_astray_is_told_of_at_once`](../crates/node/src/shown/noticing.rs) |
+| a replica of a `cft` shard that stopped by itself | Test: [`a_replica_that_broke_is_told_of_at_once_with_what_broke_it`](../crates/node/src/shown/noticing.rs) |
 | a disk with less than 10% free (an error with less than 5%), a write to the disk that takes a second | Test: [`a_disk_that_fills_up_is_told_of_until_there_is_room_to_spare`](../crates/node/src/shown/noticing.rs) |
 | a node that does not answer for 20 seconds, and a clock more than half a second apart from another node's. | Test: [`a_node_that_is_silent_or_whose_clock_goes_apart_is_told_of`](../crates/node/src/shown/noticing.rs) |
 | Each is told once, and once more when it is over. | Test: [`what_passes_by_itself_is_not_told_and_what_lasts_is_told_once`](../crates/node/src/shown/noticing.rs) |
+| A replica of a `cft` shard stops by itself when it cannot do what the others do | Test: [`a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it`](../crates/replication/cft/src/node/tests.rs); Test: [`a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it`](../crates/replication/raft/src/replica/cft/tests.rs) |
 | `cannot vote yet` until the node has caught up. | Test: [`a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum`](../crates/checks/sim/tests/sim/layout/membership.rs) |
 | Once three do, the node takes in `s0` alone, and shards move to it on their own. | Test: [`a_shard_moves_from_a_full_node_to_an_empty_one`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
 | The other nodes take its replicas over first, so every shard keeps three replicas throughout. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_fourth_node_takes_over_for_one_that_is_lost_and_one_that_is_drained`](../crates/node/tests/console/nodes.rs) |
@@ -318,6 +320,7 @@ below are covered so far.
 | A replica is copied before the one it replaces goes, and both change places in one step, so a shard never counts on fewer votes than before. | Test: [`a_cluster_settles_with_every_shard_on_nodes_that_stay`](../crates/node/src/chores/balance/homes/plan/tests.rs); Test: [`a_lost_node_is_replaced_by_the_one_that_holds_the_least`](../crates/node/src/chores/balance/homes/plan/tests.rs) |
 | Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately. | Test: [`the_one_that_holds_the_most_lets_some_go`](../crates/host/allowance/src/lib.rs) |
 | or all together once there is room for all. | Test: [`keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit`](../crates/node/src/chores/balance/space.rs) |
+| When the graph of a shard takes the most, the parts of it that were not used lately stay on disk alone. | Test: [`the_largest_lets_go_until_there_is_room_to_spare`](../crates/host/allowance/src/lib.rs) |
 | The same key, such as `user/1`, is different data in another space. | Test: [`a_space_holds_its_own_keys_on_every_voter`](../crates/checks/sim/tests/sim/layout/spaces.rs) |
 | A shard keeps working while a majority of them run | Test: [`another_replica_leads_once_the_leader_stops`](../crates/replication/cft/src/node/tests.rs) |
 | the data stays correct even if fewer than a third of them fail or lie | Proof: [`agreement`](../lean/Dag/Theorems.lean); Proof: [`one_ledger`](../lean/Dag/Theorems.lean) |

@@ -586,6 +586,29 @@ fn a_replica_short_of_room_writes_the_image_its_keys_wait_for() {
 }
 
 #[test]
+fn a_replica_lets_go_of_a_graph_that_nobody_looks_at() {
+    SimRuntime::with_seed(6).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        let add = Command::Graph(oleaph_graph::Change::AddNode {
+            vgp: oleaph_graph::Vgp::new(1),
+            labels: Vec::new(),
+        });
+        let _added = leader.replicate(add).await.unwrap();
+        let in_memory = || leader.read_local(oleaph_shard::ShardStateOn::graph_in_memory);
+        let before = in_memory();
+        let dir = tempfile::tempdir().unwrap();
+        let swap = Arc::new(oleaph_graph::Swap::new(dir.path()).unwrap());
+        // What was looked at stays once.
+        leader.shed_graph(&swap, 0).unwrap();
+        leader.shed_graph(&swap, 0).unwrap();
+        let after = in_memory();
+        assert!(after < before, "{after} of {before}");
+    });
+}
+
+#[test]
 fn a_replica_that_crashed_comes_back_from_its_journal() {
     SimRuntime::with_seed(4).block_on(async {
         let cluster = Cluster::founded(&[1, 2, 3]);
@@ -844,6 +867,35 @@ fn a_lone_voter_answers_a_write_without_waiting_for_its_clock() {
         assert!(
             matches!(once(write.as_mut()).await, Some(Ok(_))),
             "answered at once"
+        );
+    });
+}
+
+//= docs/cluster.md#what-happened-to-the-nodes
+//# A replica of a `cft` shard stops by itself when it cannot do what the
+//# others do
+#[test]
+fn a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it() {
+    SimRuntime::with_seed(22).block_on(async {
+        let cluster = Cluster::founded(&[1]);
+        let _started = cluster.start(1);
+        let leader = cluster.leader().await;
+        assert!(leader.replicate(put("a")).await.is_ok());
+        assert_eq!(leader.broke(), None, "it runs");
+        let _unanswered = leader.handle.propose(vec![0xff]);
+        let mut broke = None;
+        for _ in 0..100 {
+            broke = leader.broke();
+            if broke.is_some() {
+                break;
+            }
+            SimRuntime::sleep(Duration::from_millis(10)).await;
+        }
+        let broke = broke.unwrap();
+        assert!(broke.starts_with("the machine failed: "), "{broke}");
+        assert!(
+            leader.replicate(put("b")).await.is_err(),
+            "it serves no more"
         );
     });
 }
