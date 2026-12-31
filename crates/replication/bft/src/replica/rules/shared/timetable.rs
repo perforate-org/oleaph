@@ -11,6 +11,8 @@
 //! 0x05, nine times | moment, 8 bytes | number, 8 bytes    empty
 //! 0x06, nine times | number, 8 bytes                      moment, 8 bytes
 //! 0x07, nine times | number, 8 bytes                      empty
+//! 0x08, nine times | service, 1 byte | number, 8 bytes    empty
+//! 0x09, nine times | number, 8 bytes                      empty
 //! ```
 //!
 //! Both numbers and moments are high byte first. The first byte repeats so
@@ -22,21 +24,27 @@
 //! timers, one that went is not looked at any more, and one that is taken off
 //! the list as nothing is left of what was paid for it is back once more is.
 //!
-//! The last names each space listed whose apps await an answer of the web, so
+//! The third names each space listed whose apps await an answer of the web, so
 //! that the members that are to send the requests need not look in every one.
+//! The fourth names those that have the jobs of a CI [service](Common) publish
+//! their apps, for the members to look at its keys while there is one. The last
+//! names those with a new version of an app on its way to everybody, for the
+//! members to look at how it fares.
 
 use std::collections::BTreeSet;
 use std::ops::Bound;
 use std::time::Duration;
 
+use oleaph_jobs::Issuer;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, End, FieldedState, Inquiry, Outcome, Replied, Timer,
+    Abort, Barred, Command, Deadline, End, FieldedState, Outcome, Prefix, Replied, Timer,
     WriteBatch,
 };
 
 use super::{Residence, Standing, Tenant};
 use crate::rejection::{Fault, Undone};
 use crate::replica::rules::Disallowed;
+use crate::replica::rules::roster::{Common, Roster};
 
 /// What the keys of the list start with, past every space's and the shard's
 /// other keys.
@@ -48,6 +56,14 @@ const PLACED: [u8; 9] = [0x06; 9];
 /// What the keys that name the spaces whose apps await an answer of the web
 /// start with.
 const ASKING: [u8; 9] = [0x07; 9];
+
+/// What the keys that name the spaces whose apps the jobs of a CI service
+/// publish start with, before the service.
+const PUBLISHING: [u8; 9] = [0x08; 9];
+
+/// What the keys that name the spaces with a version on its way to everybody
+/// start with.
+const ROLLING: [u8; 9] = [0x09; 9];
 
 /// The most timers that one height fires, however little they burn: the rest
 /// wait for the next.
@@ -112,20 +128,20 @@ impl Appointment {
         let (at, gone) = match first.filter(|timer| timer.due() <= now) {
             None => (due, None),
             Some(timer) => {
-                let (key, length) = (timer.key().to_vec(), timer.length());
+                let (fired, length) = (timer.gone(), timer.length());
                 let task = timer.into_command(now);
                 let admitted = match &task {
                     Some((call, _letter)) => ledger.admit(call, length)?,
                     None => Ok(()),
                 };
                 match admitted {
-                    Ok(()) => (then, Some((key, task))),
+                    Ok(()) => (then, Some((fired, task))),
                     Err(again) => (again, None),
                 }
             }
         };
         let (batch, task) = match gone {
-            Some((key, task)) => (WriteBatch::new().delete(key), task),
+            Some((fired, task)) => (fired, task),
             None => (WriteBatch::new(), None),
         };
         let batch = meet(ledger.held(), (tenant, at), batch)?;
@@ -235,45 +251,62 @@ fn meet(
 ///
 /// When `kv` cannot be read.
 pub(crate) fn asking(kv: &FieldedState) -> Result<Vec<Tenant>, Fault> {
-    let past = End::past_prefix(&ASKING);
+    named(kv, &ASKING)
+}
+
+/// Those with a version of an app on its way to everybody.
+///
+/// # Errors
+///
+/// When `kv` cannot be read.
+pub(crate) fn rolling(kv: &FieldedState) -> Result<Vec<Tenant>, Fault> {
+    named(kv, &ROLLING)
+}
+
+/// The spaces that the keys of `kv` name that start with `list`.
+fn named(kv: &FieldedState, list: &[u8; 9]) -> Result<Vec<Tenant>, Fault> {
+    let past = End::past_prefix(list);
     let mut tenants = Vec::new();
-    for entry in kv.range(Bound::Included(&ASKING), past.bound()) {
+    for entry in kv.range(Bound::Included(list), past.bound()) {
         let (key, _empty) = entry?;
-        let number = key.strip_prefix(&ASKING).map(<[u8; 8]>::try_from);
+        let number = key.strip_prefix(list).map(<[u8; 8]>::try_from);
         let number = number.and_then(Result::ok).map(u64::from_be_bytes);
         tenants.extend(number.map(Tenant::new));
     }
     Ok(tenants)
 }
 
-/// `batch`, which also has the shard whose state is `kv` name `tenant` among
-/// those [`asking`], or not, as it `asks`.
+/// `batch`, which also has `key` be in `kv` if there is a `reason` for it, and
+/// not be there if there is none.
 ///
 /// # Errors
 ///
 /// When `kv` cannot be read.
-fn name(
+fn mark<T>(
     kv: &FieldedState,
-    (tenant, asks): (Tenant, Option<Inquiry>),
+    (key, reason): (Vec<u8>, Option<T>),
     batch: WriteBatch,
 ) -> Result<WriteBatch, Fault> {
-    let key = [ASKING.as_slice(), &tenant.get().to_be_bytes()].concat();
-    let named = kv.get(&key)?.is_some();
-    Ok(match asks {
-        Some(_) if !named => batch.put(key, []),
-        None if named => batch.delete(key),
-        Some(_) | None => batch,
+    let is_there = kv.get(&key)?.is_some();
+    Ok(match (reason.is_some(), is_there) {
+        (true, false) => batch.put(key, []),
+        (false, true) => batch.delete(key),
+        (true, true) | (false, false) => batch,
     })
 }
 
+/// Whether a new version of an app of the space of an area is on its way to
+/// everybody, by the state of its shard.
+pub(crate) type Rolls = fn(&FieldedState, &Prefix) -> Result<bool, Fault>;
+
 /// `batch`, which also lists each of `tenants` as its timers, what its apps
-/// asked the web and its record in `kv` have it.
+/// asked the web, whether it `rolls` and its record in `kv` have it.
 ///
 /// # Errors
 ///
 /// When `kv` cannot be read.
 pub(super) fn list(
-    kv: &FieldedState,
+    (kv, rolls): (&FieldedState, Rolls),
     tenants: &BTreeSet<Tenant>,
     batch: WriteBatch,
 ) -> Result<WriteBatch, Fault> {
@@ -283,16 +316,50 @@ pub(super) fn list(
             .ok()
             .flatten();
         let area = tenant.prefix();
-        let (at, asks) = if tenancy.is_some_and(|kept| kept.standing() != Standing::Ended) {
+        let is_there = tenancy.is_some_and(|kept| kept.standing() != Standing::Ended);
+        let (at, asks, roster, rollouts) = if is_there {
             let first = kv.timers(&area, 1)?;
             let asked = kv.requests(&area, 1)?;
-            (first.first().map(Timer::due), asked.into_iter().next())
+            let roster = Undone::apart(Roster::of(kv, &area))?;
+            (
+                first.first().map(Timer::due),
+                asked.into_iter().next(),
+                roster.unwrap_or_default(),
+                rolls(kv, &area)?.then_some(()),
+            )
         } else {
-            (None, None)
+            (None, None, Roster::default(), None)
         };
+        let number = tenant.get().to_be_bytes();
+        let in_list = |list: &[u8; 9]| [list.as_slice(), &number].concat();
         let batch = meet(kv, (*tenant, at), batch)?;
-        name(kv, (*tenant, asks), batch)
+        let batch = mark(kv, (in_list(&ASKING), asks), batch)?;
+        let batch = mark(kv, (in_list(&ROLLING), rollouts), batch)?;
+        Common::ALL.into_iter().try_fold(batch, |batch, service| {
+            let key = [PUBLISHING.as_slice(), &[service.tag()], &number].concat();
+            let publishes = roster.services().find(|one| *one == service);
+            mark(kv, (key, publishes), batch)
+        })
     })
+}
+
+/// The CI services whose jobs publish apps of spaces of the shard whose state
+/// is `kv`.
+///
+/// # Errors
+///
+/// When `kv` cannot be read.
+pub(crate) fn services(kv: &FieldedState) -> Result<Vec<Issuer>, Fault> {
+    let mut found = Vec::new();
+    for service in Common::ALL {
+        let first = [PUBLISHING.as_slice(), &[service.tag()]].concat();
+        let past = End::past_prefix(&first);
+        let named = kv.range(Bound::Included(&first), past.bound()).next();
+        if named.transpose()?.is_some() {
+            found.extend(service.issuer());
+        }
+    }
+    Ok(found)
 }
 
 /// When to look again at the timers of a space whose next call is `refused` at

@@ -26,10 +26,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use oleaph_storage::{Command, FieldedState, Inquiry, Install, Noted, Notes, Timer, WriteBatch};
+use oleaph_storage::{
+    Command, FieldedState, Inquiry, Install, Installed, Noted, Notes, Timer, WriteBatch,
+};
 
 use super::strain::Tally;
 use super::tenant::{SPARE_USED, Tenant};
+use super::timetable::Rolls;
 use super::usage::{Growth, Usage};
 use super::{Account, Disallowed, Prices, Residence, Tenancy, timetable};
 use crate::rejection::{Fault, Faulty as _, Undone};
@@ -116,7 +119,8 @@ impl Quota {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Grown {
     each: BTreeMap<Tenant, Written>,
-    /// Those whose timers or record the height wrote.
+    /// Those of which the height wrote what the shard [lists](timetable) them
+    /// by: the timers or the record, for one.
     stirred: BTreeSet<Tenant>,
 }
 
@@ -140,18 +144,25 @@ impl Grown {
         self.add(tenant, growth, []);
     }
 
-    /// `batch`, which also has the shard whose state is `kv`, as the height
-    /// left it, go by the timers those have now whose timers or record it wrote.
+    /// `batch`, which also has the shard go `by` its state, as the height left
+    /// it, for the timers those have now whose timers or record it wrote.
     ///
     /// # Errors
     ///
-    /// When `kv` cannot be read.
+    /// When the state cannot be read.
     pub(crate) fn listing(
         &self,
-        kv: &FieldedState,
+        by: (&FieldedState, Rolls),
         batch: WriteBatch,
     ) -> Result<WriteBatch, Fault> {
-        timetable::list(kv, &self.stirred, batch)
+        timetable::list(by, &self.stirred, batch)
+    }
+
+    /// Those that something of was written.
+    pub(crate) fn written(&self) -> impl Iterator<Item = Tenant> {
+        let none = Written::default();
+        let written = self.each.iter().filter(move |(_, one)| **one != none);
+        written.map(|(tenant, _)| *tenant)
     }
 
     /// By how much what all of them hold did.
@@ -203,7 +214,8 @@ impl Notes for Grown {
         };
         if let Some((tenant, own)) = Tenant::split(key) {
             self.add(tenant, Growth::new(put, gone), [key.to_vec()]);
-            let is_listed = Timer::is_under(own) || Inquiry::is_under(own);
+            let is_listed =
+                Timer::is_under(own) || Inquiry::is_under(own) || Installed::is_for_members(own);
             self.stirred.extend(is_listed.then_some(tenant));
         } else {
             self.stirred.extend(Tenant::recorded(key));
@@ -229,6 +241,12 @@ struct Tab {
 }
 
 impl Tab {
+    /// What to write down at the end of a height in `second` that had what it
+    /// holds grow by `growth`.
+    fn closed(self, growth: Growth, second: u64) -> (Usage, Account) {
+        (self.usage.grown(growth, second), self.account)
+    }
+
     /// Of one that `tenancy` is of, billed by `quota` for what it held until
     /// `second`.
     fn open(tenancy: &Tenancy, quota: Quota, second: u64) -> Self {
@@ -419,18 +437,28 @@ impl Meter {
     /// What records in `kv`, as the height's commands left it, what they
     /// used and by how much what the spaces hold has `grown`, and of one
     /// that leaves the shard what they wrote: nothing of a space erased
-    /// since.
+    /// since. One that used nothing may have grown too, as what the shard does
+    /// by itself for its apps does.
     ///
     /// # Errors
     ///
     /// When `kv` cannot be read, or a record does not read or encode.
     pub(crate) fn close(
-        self,
+        mut self,
         kv: &FieldedState,
         grown: &Grown,
     ) -> Result<WriteBatch, Undone<Disallowed>> {
         let unwritten = |error: io::Error| Disallowed::new(error);
         let mut batch = WriteBatch::new();
+        for tenant in grown.written() {
+            if self.used.contains_key(&tenant) {
+                continue;
+            }
+            if let Some(tenancy) = Residence::tenancy(kv, tenant)? {
+                let tab = Tab::open(&tenancy, self.quota, self.second);
+                let _none = self.used.insert(tenant, tab);
+            }
+        }
         if !self.used.is_empty() {
             let mut spare = Vec::new();
             let tally = self.spare.grown(grown.total());
@@ -443,9 +471,9 @@ impl Meter {
                 let Some(residence) = Residence::of(kv, tenant)? else {
                     return Ok(batch);
                 };
-                let usage = tab.usage.grown(grown.of(tenant), self.second);
                 let wrote = (grown.keys(tenant), self.quota.most);
-                let used = residence.having_used(usage, tab.account);
+                let (usage, account) = tab.closed(grown.of(tenant), self.second);
+                let used = residence.having_used(usage, account);
                 used.close((kv, tenant), wrote, batch)
             })
     }
@@ -764,7 +792,9 @@ mod tests {
             });
         }
         let mut notes = Grown::default();
-        notes.note(Noted::Took(&SHOP.key(b"1"), 0, grown));
+        if judged.contains(&None) {
+            notes.note(Noted::Took(&SHOP.key(b"1"), 0, grown));
+        }
         let batch = meter.close(kv, &notes).unwrap();
         put(kv, batch);
         judged

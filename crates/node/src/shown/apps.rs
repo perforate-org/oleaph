@@ -194,10 +194,10 @@ fn of_shard(replica: &BftReplica) -> Option<BTreeMap<AppName, App>> {
         .ok()?;
     let mut apps: BTreeMap<AppName, App> = BTreeMap::new();
     for (name, editions) in kept {
-        let history = replica.history(&name);
+        let history = replica.history((None, &name)).unwrap_or_default();
         apps.entry(name).or_default().put(&editions, &history);
     }
-    for (id, enrolled) in replica.publishers() {
+    for (id, enrolled) in replica.publishers().iter() {
         let app = apps.entry(enrolled.app().clone()).or_default();
         app.add(id, enrolled.publisher(), enrolled.bucket());
     }

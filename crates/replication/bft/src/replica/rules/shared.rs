@@ -10,7 +10,7 @@ pub use self::arrears::Overdue;
 pub use self::errand::Errand;
 pub(crate) use self::meter::{Grown, Remade};
 pub use self::meter::{Meter, Quota};
-pub use self::moves::Move;
+pub use self::moves::{Move, Trace};
 pub use self::residence::{Awaited, Residence};
 pub use self::roll::Roll;
 pub use self::standing::Standing;
@@ -42,7 +42,9 @@ use std::time::Duration;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_crypto::Principal;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Command, Deadline, FieldedState, Install, Span, WriteBatch};
+use oleaph_storage::{
+    Command, Deadline, FieldedState, Install, Mailed, Posting, Prefix, Span, WriteBatch,
+};
 
 #[cfg(doc)]
 use super::makeup::Makeup;
@@ -59,13 +61,15 @@ pub const fn second_of(now: Deadline) -> u64 {
 /// What a shard keeps of one of the spaces that share it.
 ///
 /// It encodes as the count of its writers, `u32`, then each, in order, then
-/// its [`Usage`], then its [`Account`], then its [`Standing`].
+/// its [`Usage`], then its [`Account`], then its [`Standing`], then its
+/// [`Trace`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tenancy {
     writers: BTreeSet<Principal>,
     usage: Usage,
     account: Account,
     standing: Standing,
+    trace: Trace,
 }
 
 impl Tenancy {
@@ -77,6 +81,7 @@ impl Tenancy {
             usage: Usage::default(),
             account: Account::default(),
             standing: Standing::default(),
+            trace: Trace::default(),
         }
     }
 
@@ -117,6 +122,19 @@ impl Tenancy {
     #[must_use]
     pub const fn standing(&self) -> Standing {
         self.standing
+    }
+
+    /// The shards it left lately.
+    #[must_use]
+    pub const fn trace(&self) -> &Trace {
+        &self.trace
+    }
+
+    /// The same, once it went from one shard to another, `from` the first to
+    /// the second, in `second`.
+    fn moved(self, from: (ShardId, ShardId), second: u64) -> Self {
+        let trace = self.trace.on(from, second);
+        Self { trace, ..self }
     }
 
     /// What it has left in `second` of its shard's clock, at `prices`.
@@ -197,7 +215,8 @@ impl Tenancy {
             .try_for_each(|writer| put_principal(out, writer))?;
         self.usage.encode(out)?;
         self.account.encode(out)?;
-        self.standing.encode(out)
+        self.standing.encode(out)?;
+        self.trace.encode(out)
     }
 
     /// Reads what [`Tenancy::encode`] wrote off the front of `reader`.
@@ -220,6 +239,7 @@ impl Tenancy {
             usage: Usage::decode(reader)?,
             account: Account::decode(reader)?,
             standing: Standing::decode(reader)?,
+            trace: Trace::decode(reader)?,
         })
     }
 }
@@ -356,6 +376,15 @@ fn lasting(tenancy: &Tenancy, tenant: Tenant) -> Result<(), Disallowed> {
     }
 }
 
+/// That `tenant` is on the shard whose state is `kv`, and did not end.
+///
+/// # Errors
+///
+/// Why it may use nothing there, or when `kv` cannot be read.
+pub(crate) fn lasts(kv: &FieldedState, tenant: Tenant) -> Result<(), Undone<Disallowed>> {
+    Ok(lasting(&here(kv, tenant)?, tenant)?)
+}
+
 impl Rules for Shared {
     fn read(
         &self,
@@ -388,6 +417,9 @@ impl Rules for Shared {
         if matches!(command, Command::Call(_)) {
             // An app asks who calls it, if it is to matter.
             return Ok(command);
+        }
+        if let Command::Mailed(mailed) = command {
+            return mailed_within(kv, (&tenant.prefix(), sender), (mailed, now));
         }
         if !tenancy.admits(sender) {
             return Err(Disallowed::new(format_args!("{sender} may not write to {tenant}")).into());
@@ -432,11 +464,11 @@ impl Rules for Shared {
         errand.step(kv)
     }
 
-    /// What a space holds, its writers read, wherever it is on its way
-    /// to: what came of it so far, and what the shard keeps of it once it gave
-    /// it away, too. Whom they pay
-    /// reads the record alone, which says what was paid. How many errands the
-    /// shard ran tells of no space: whoever opens one looks there.
+    /// What a space holds, its writers read, wherever it is on its way to: what
+    /// came of it so far, and what the shard keeps of it once it gave it away,
+    /// too. What its apps ask of a daemon that it lets in, that one reads. Whom
+    /// they pay reads the record alone, which says what was paid. How many
+    /// errands the shard ran tells of no space: whoever opens one looks there.
     fn shows(
         &self,
         kv: &FieldedState,
@@ -458,6 +490,9 @@ impl Rules for Shared {
             if tenancy.is_some_and(|tenancy| tenancy.admits(guest)) {
                 return Ok(());
             }
+            if reads(kv, (&tenant.prefix(), guest), span)? {
+                return Ok(());
+            }
             Err(Disallowed::new(format_args!("{guest} may not read {tenant}")).into())
         })
     }
@@ -468,15 +503,57 @@ impl Rules for Shared {
     }
 
     /// Who may write to a space, as its record says, and which apps are
-    /// installed there: no write of a [`Tenant`]'s reaches either. A [`Deposit`] and a [`Overdue`] are read by what was
-    /// paid before them.
+    /// installed there: no write of a [`Tenant`]'s reaches either. A [`Deposit`]
+    /// and a [`Overdue`] are read by what was paid before them, and what came of
+    /// a mail by whether an app awaits it still.
     fn sight(&self, command: &[u8]) -> Sight {
-        if Deposit::from_bytes(command).is_some() || Overdue::from_bytes(command).is_some() {
+        if Deposit::from_bytes(command).is_some()
+            || Overdue::from_bytes(command).is_some()
+            || Command::says_mailed(command)
+        {
             Sight::Whole
         } else {
             Sight::Apart
         }
     }
+}
+
+/// What came at `now` of a mail that an app of `area` sent, if `kv` awaits it and
+/// `sender` is the daemon it was for: the change of the keys of `area` that has
+/// its handler told.
+fn mailed_within(
+    kv: &FieldedState,
+    (area, sender): (&Prefix, Principal),
+    (mailed, now): (Mailed, Deadline),
+) -> Result<Command, Undone<Disallowed>> {
+    let apps = kv.installed(area).faulty()?;
+    let mut daemons = apps.outsiders().signing_as(sender).peekable();
+    if daemons.peek().is_none() {
+        return Err(Disallowed::new(calls::NOT_LET_IN).into());
+    }
+    for daemon in daemons {
+        let told = kv
+            .mailed_within((area, daemon), mailed.clone(), now)
+            .faulty()?;
+        let told = told.map_err(|_too_long| Disallowed::new("the answer is too long to keep"))?;
+        if let Some(told) = told {
+            return Ok(Command::Kv(told));
+        }
+    }
+    Err(Disallowed::unawaited(calls::UNAWAITED).into())
+}
+
+/// Whether `reader` is the daemon that alone the mails are for that `span`
+/// holds, one of the keys of `area`, and the space lets it in.
+fn reads(
+    kv: &FieldedState,
+    (area, reader): (&Prefix, Principal),
+    span: &Span,
+) -> Result<bool, Undone<Disallowed>> {
+    let Some(daemon) = area.within(span).as_ref().and_then(Posting::reader) else {
+        return Ok(false);
+    };
+    Ok(kv.installed(area).faulty()?.outsiders().principal(&daemon) == Some(reader))
 }
 
 #[cfg(test)]

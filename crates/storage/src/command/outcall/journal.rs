@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oleaph_cohort::{Failed, Failing, Person};
+use oleaph_cohort::{Failed, Failing, Person, Share};
 use oleaph_logs::{Level, Lines, RequestId, plain};
 use oleaph_metrics::Histogram;
 use parking_lot::Mutex;
@@ -21,7 +21,7 @@ use parking_lot::Mutex;
 use self::others::{Answered, Lately};
 use super::{Header, Response};
 use crate::across::Deadline;
-use crate::command::app::AppName;
+use crate::command::app::Resident;
 use crate::command::body::Digest;
 use crate::command::install::{Candidate, Edition};
 
@@ -34,6 +34,8 @@ pub use others::Others;
 /// and takes it off the response.
 pub const ROUTE: &str = "oleaph-route";
 
+/// Of how many apps of areas a shard's journal tells.
+const MOST_HOUSED: usize = 256;
 /// How many kinds of failure an app's journal keeps.
 const MOST_FAULTS: usize = 64;
 /// How many kinds of page an app's journal keeps, besides
@@ -50,8 +52,11 @@ const MOST_PRINTED: usize = 4 << 10;
 const OTHERS: &str = "other";
 
 /// What a shard's apps answered here, by app. Its copies share it.
+///
+/// Of the apps of areas, it keeps [`MOST_HOUSED`] alone, those that answered
+/// last, as anybody may have one.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Journal(Arc<Mutex<BTreeMap<AppName, Diary>>>);
+pub(crate) struct Journal(Arc<Mutex<BTreeMap<Resident, Diary>>>);
 
 /// The journal is no part of the state it lies in.
 impl PartialEq for Journal {
@@ -64,23 +69,39 @@ impl Eq for Journal {}
 
 impl Journal {
     /// Where what `app` answers is noted.
-    pub(crate) fn of(&self, app: &AppName) -> Noting {
+    pub(crate) fn of(&self, app: Resident) -> Noting {
         Noting {
             journal: self.clone(),
-            app: app.clone(),
+            app,
             whose: Whose::Everybody,
         }
     }
 
     /// What `app` answered so far.
-    pub(crate) fn told(&self, app: &AppName) -> Told {
+    pub(crate) fn told(&self, app: &Resident) -> Told {
         let diaries = self.0.lock();
         diaries.get(app).map_or_else(Told::default, Diary::told)
     }
 
     /// Forgets what `app`, which is gone, answered.
-    pub(crate) fn forget(&self, app: &AppName) {
+    pub(crate) fn forget(&self, app: &Resident) {
         let _gone = self.0.lock().remove(app);
+    }
+}
+
+/// Has `diaries` have room for one of `app`: of those of areas, the one that
+/// answered longest ago goes.
+fn make_room(diaries: &mut BTreeMap<Resident, Diary>, app: &Resident) {
+    if !app.is_housed() || diaries.contains_key(app) {
+        return;
+    }
+    let housed = || diaries.iter().filter(|(of, _)| of.is_housed());
+    if housed().count() < MOST_HOUSED {
+        return;
+    }
+    let oldest = housed().min_by_key(|(_, diary)| diary.last);
+    if let Some(oldest) = oldest.map(|(of, _)| of.clone()) {
+        let _gone = diaries.remove(&oldest);
     }
 }
 
@@ -88,7 +109,7 @@ impl Journal {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Noting {
     journal: Journal,
-    app: AppName,
+    app: Resident,
     whose: Whose,
 }
 
@@ -134,13 +155,21 @@ impl<'call> Asked<'call> {
 }
 
 impl Noting {
-    /// The same, where `person` gets `candidate` or the version that it is
-    /// to replace: whom either fails is counted, to compare the two.
-    pub(crate) fn comparing(self, candidate: Candidate, person: Person) -> Self {
-        Self {
-            whose: Whose::Either(candidate, person),
-            ..self
-        }
+    /// The same, for a request of `person` for the version `named`, if it
+    /// names one. Else `person` gets `candidate`, if there is one, or the
+    /// version that it is to replace: whom either fails is counted, to
+    /// compare the two.
+    pub(crate) fn serving(
+        self,
+        (named, person): (Option<Edition>, Person),
+        candidate: Option<Candidate>,
+    ) -> Self {
+        let whose = match (named, candidate) {
+            (Some(_), _) => Whose::Trial,
+            (None, Some(candidate)) => Whose::Either(candidate, person),
+            (None, None) => self.whose,
+        };
+        Self { whose, ..self }
     }
 
     /// The same, where `candidate` is tried in the shadow on a request of
@@ -152,11 +181,13 @@ impl Noting {
         }
     }
 
-    /// The same, for requests that name the version they are for.
-    pub(crate) fn trying(self) -> Self {
-        Self {
-            whose: Whose::Trial,
-            ..self
+    /// The version that nobody gets yet, if what is noted is to be compared
+    /// with it.
+    pub(crate) fn untried(&self) -> Option<Candidate> {
+        let nobody = |its: &Candidate| its.cohort().share() == Share::NOBODY;
+        match self.whose {
+            Whose::Either(candidate, _) => Some(candidate).filter(nobody),
+            Whose::Trial | Whose::Everybody | Whose::Nobody(..) => None,
         }
     }
 
@@ -175,8 +206,9 @@ impl Noting {
             Err(reason) => Some(String::from_utf8_lossy(reason).into_owned()),
         };
         let why = failed.map(|reason| joined(&printed.end(Level::Error, MOST_PRINTED), &reason));
-        let app = self.app.clone();
-        self.journal.0.lock().entry(app).or_default().note(
+        let mut diaries = self.journal.0.lock();
+        make_room(&mut diaries, &self.app);
+        diaries.entry(self.app.clone()).or_default().note(
             asked,
             (route.as_deref(), took),
             (why, self.whose),
@@ -207,6 +239,8 @@ fn joined(printed: &str, reason: &str) -> String {
 /// What one app answered.
 #[derive(Debug, Default)]
 struct Diary {
+    /// When it answered last, once it did.
+    last: Option<Deadline>,
     /// How many failed, those of kinds forgotten too.
     failed: u64,
     faults: BTreeMap<Kind, Fault>,
@@ -224,6 +258,7 @@ impl Diary {
         (route, took): (Option<&str>, Duration),
         (failure, whose): (Option<String>, Whose),
     ) {
+        self.last = self.last.max(Some(asked.at));
         if let Whose::Nobody(candidate, person) = whose {
             if let Some(why) = failure {
                 self.count(candidate, Failed::InShadow(person));
@@ -534,14 +569,14 @@ mod tests {
     use oleaph_logs::{Moment, RequestId};
 
     use super::{
-        Asked, Candidate, Digest, Journal, Lines, MOST_FAULTS, MOST_ROUTES, ROUTE, Response, Told,
-        Toll,
+        Asked, Candidate, Digest, Journal, Lines, MOST_FAULTS, MOST_HOUSED, MOST_ROUTES, ROUTE,
+        Resident, Response, Told, Toll,
     };
     use crate::across::Deadline;
 
     /// The app that answers.
-    fn shop() -> crate::AppName {
-        "shop".parse().unwrap()
+    fn shop() -> Resident {
+        Resident::new(None, &"shop".parse().unwrap())
     }
 
     /// The lines of `text`.
@@ -566,7 +601,7 @@ mod tests {
         let asked = Asked::new(target, Digest::component(version), (at, number));
         let took = Duration::from_millis(3);
         journal
-            .of(&shop())
+            .of(shop())
             .note(asked, took, (&mut visited, &lines(printed)));
         visited
     }
@@ -635,7 +670,7 @@ mod tests {
                 Digest::component(b"two"),
                 (Deadline::from_millis(1), RequestId::hashed([1; 16])),
             );
-            let noting = journal.of(&shop());
+            let noting = journal.of(shop());
             let noting = noting.shadowing(two, Person::named(person));
             let mut visited = Ok(answered(status, None));
             noting.note(
@@ -770,7 +805,7 @@ mod tests {
     fn an_app_that_is_gone_is_forgotten() {
         let journal = Journal::default();
         let _response = note(&journal, (b"a", "/", 1), Ok(answered(500, None)), "");
-        journal.forget(&"blog".parse().unwrap());
+        journal.forget(&Resident::new(None, &"blog".parse().unwrap()));
         assert_eq!(journal.told(&shop()).faults().len(), 1);
         journal.forget(&shop());
         assert!(journal.told(&shop()).faults().is_empty());
@@ -790,5 +825,31 @@ mod tests {
             Some(2),
             "shared"
         );
+    }
+
+    #[test]
+    fn of_the_apps_of_areas_those_that_answered_last_are_told_of() {
+        let journal = Journal::default();
+        let of = |area: usize| {
+            let area = crate::Prefix::new(area.to_be_bytes());
+            Resident::new(Some(&area), &"shop".parse().unwrap())
+        };
+        let fail = |app: &Resident, at| {
+            let at = Deadline::from_millis(at);
+            let number = RequestId::issued(Moment::from_millis(0), [0; 10]);
+            let asked = Asked::new("/", Digest::component(b"a"), (at, number));
+            let mut visited = Err(Vec::new());
+            let noting = journal.of(app.clone());
+            noting.note(asked, Duration::ZERO, (&mut visited, &Lines::NONE));
+        };
+        fail(&shop(), 0);
+        for area in 0..MOST_HOUSED {
+            fail(&of(area), 1);
+        }
+        fail(&of(0), 2);
+        fail(&of(MOST_HOUSED), 2);
+        let failed = |app: &Resident| journal.told(app).failed();
+        assert_eq!([0, 1, MOST_HOUSED].map(|area| failed(&of(area))), [2, 0, 1]);
+        assert_eq!(failed(&shop()), 1, "the shard's own stay");
     }
 }

@@ -2,6 +2,7 @@
 
 use oleaph_allowance::{Share, Standing};
 use oleaph_storage::Sure as _;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::io;
 use std::mem;
@@ -11,6 +12,7 @@ use std::sync::Arc;
 
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
+use oleaph_jobs::Issuer;
 
 use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
@@ -26,6 +28,7 @@ use oleaph_storage::{
     Gathered, Gathering, Gathers as _, Housing as _, Mending, PagedError, Shelf, Shelved, Window,
 };
 
+use self::brought::Shares as _;
 pub(crate) use self::course::Course;
 use self::group::{Becomes, Group, Tries};
 pub(crate) use self::haul::{Haul, Load, Owns, Paged, Placed, Spool, Spooled};
@@ -36,6 +39,7 @@ pub(crate) use self::rehearsal::{Rehearsed, Rehearsing};
 pub use self::reunion::{Unwhole, reunite};
 use self::runs::Received;
 pub use self::settled::Settled;
+use self::slack::in_memory;
 pub use self::slack::{KeysIn, Slack};
 use super::annals::Annals;
 use super::certified::{Claim, Outline, Proof, StateTree, Summary, Touched};
@@ -44,8 +48,8 @@ use super::listing::{self, Directing, Directory, Listed, Unlisted};
 use super::pieces::{Grain, Piece};
 use super::receipts::{Admission, Lookup, Receipt, Receipts};
 use super::rules::apps::{
-    Apps, Brought, Handler, Incoming, Letter, Logged, Posted, Putting, Question, Rollouts, Shown,
-    Sitting, Turn, Unbrought,
+    Apps, Arrival, Brought, Handler, Incoming, Letter, Logged, Owed, Posted, Question, Rollouts,
+    Shown, Sitting, Turn, Unbrought,
 };
 use super::rules::calls::may;
 use super::rules::grounds::{self, Grounds, Ungrounded};
@@ -74,11 +78,6 @@ mod reunion;
 mod runs;
 mod settled;
 mod slack;
-
-/// About how many bytes a key in memory takes beside what
-/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
-/// part of the branches above that, and what is left free around both.
-const BESIDE_KEY: u64 = 128;
 
 /// A shard's state as of the last decided block: each block's commands
 /// applied in order.
@@ -463,8 +462,10 @@ impl Ledger {
         self.kept = self.keeping.take().unwrap_or(self.kept);
         let touched = &mut self.touched;
         self.receipts.advance(time, |page| touched.page(page));
+        let theirs = self.services()?;
         let held = (self.state.shard(), self.state.kv());
-        for forgotten in self.apps.advance(held, self.receipts.now()) {
+        let on = (self.receipts.now(), theirs.as_slice());
+        for forgotten in self.apps.advance(held, on) {
             self.touched.taken(forgotten, None);
         }
         let mut dropped = Vec::new();
@@ -530,7 +531,8 @@ impl Ledger {
     /// height, and what they hold after it: once, after its commands, and
     /// before each errand among them.
     fn record_used(&mut self) -> Result<(), Fault> {
-        let batch = self.spaces.used(self.state.kv(), self.commands.quota())?;
+        let on = (self.state.kv(), moment(self.receipts.now()));
+        let batch = self.spaces.used(on, self.commands.quota())?;
         self.record(batch).map(|()| self.spaces.written())
     }
 
@@ -604,9 +606,12 @@ impl Ledger {
         Ok(())
     }
 
-    /// The last version of each app that some people got before everybody did.
-    pub(crate) const fn rollouts(&self) -> &Rollouts {
-        self.apps.rollouts()
+    /// As [`Apps::rollouts`], by its state.
+    pub(crate) fn rollouts(
+        &self,
+        area: Option<&Prefix>,
+    ) -> Result<Cow<'_, Rollouts>, Undone<Disallowed>> {
+        self.apps.rollouts(self.kv(), area)
     }
 
     /// Hands `outcalled` to the handler that awaits it, here, or has the
@@ -1032,25 +1037,25 @@ impl Ledger {
     /// the tree it keeps as it applies must match.
     #[cfg(test)]
     pub(crate) fn afresh(&self) -> Digest {
-        let held = (&self.receipts, &self.imports);
-        let tree = StateTree::of(&self.state, held, self.apps.all_came_to());
-        tree.unwrap().attested(&self.summary())
+        self.afresh_of(&self.state, &self.imports)
     }
 
     /// As [`Ledger::afresh`], as if no import were open.
     #[cfg(test)]
     pub(crate) fn afresh_without_imports(&self) -> Digest {
-        let held = (&self.receipts, &Imports::default());
-        let tree = StateTree::of(&self.state, held, self.apps.all_came_to());
-        tree.unwrap().attested(&self.summary())
+        self.afresh_of(&self.state, &Imports::default())
     }
 
     /// As [`Ledger::afresh`], as if the shard held no graph.
     #[cfg(test)]
     pub(crate) fn afresh_without_graph(&self) -> Digest {
         let bare = FieldedShard::new(self.state.shard().clone(), self.state.kv().clone());
-        let held = (&self.receipts, &self.imports);
-        let tree = StateTree::of(&bare, held, self.apps.all_came_to());
+        self.afresh_of(&bare, &self.imports)
+    }
+
+    #[cfg(test)]
+    fn afresh_of(&self, state: &FieldedShard, imports: &Imports) -> Digest {
+        let tree = StateTree::of(state, (&self.receipts, imports), self.apps.all_came_to());
         tree.unwrap().attested(&self.summary())
     }
 
@@ -1261,26 +1266,35 @@ impl Ledger {
                 let on = (self.state.kv(), vouchers, self.receipts.now());
                 let (answered, tenant) = brought::answered(&mut self.apps, (answer, by), on);
                 if let Some(tenant) = tenant {
-                    self.count_burned(tenant)?;
+                    self.burn(tenant)?;
                 }
                 answered
             }
             Order::Report(report, by) => {
                 self.write_gathered()?;
-                brought::reported(&mut self.apps, (report, by), vouchers)
+                let now = self.receipts.now();
+                brought::reported(self, (report, by), (vouchers, now))?
             }
             Order::Carry(carried) => {
                 self.write_gathered()?;
                 self.carry(carried)?
             }
             Order::Seen(sighting, by) => {
-                let on = (vouchers, self.receipts.now());
-                brought::saw(&mut self.apps, (sighting, by), on)
-            }
-            Order::Deliver(delivery) => {
                 self.write_gathered()?;
-                let on = (vouchers, self.receipts.now());
-                brought::place(self, delivery, on)?
+                let theirs = self.services()?;
+                let on = (self.receipts.now(), theirs.as_slice());
+                brought::saw(&mut self.apps, (sighting, by), (vouchers, on))
+            }
+            Order::Deliver(arrival) => {
+                self.write_gathered()?;
+                let on = (vouchers.committee(), self.receipts.now());
+                match Arrival::decode(arrival) {
+                    Err(_) => Settled::Garbled,
+                    Ok(Arrival::Own(delivery)) => brought::place(self, delivery, on)?,
+                    Ok(Arrival::Of(tenant, consignment)) => {
+                        brought::consign(self, (tenant, &consignment, arrival.len()), on)?
+                    }
+                }
             }
             Order::Tick => Settled::Ticked,
             Order::Amend(bytes) => {
@@ -1439,6 +1453,37 @@ impl Ledger {
         }
     }
 
+    /// The CI services whose jobs publish apps of the spaces that share the
+    /// shard.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(crate) fn services(&self) -> Result<Vec<Issuer>, Fault> {
+        self.shared().map_or(Ok(Vec::new()), timetable::services)
+    }
+
+    /// Its state, if spaces share the shard.
+    pub(crate) fn shared(&self) -> Option<&FieldedState> {
+        self.commands.quota().map(|_| self.state.kv())
+    }
+
+    /// What it would have to do for `arrival` in a block of a committee at a
+    /// time.
+    ///
+    /// # Errors
+    ///
+    /// Why it would not take it, but for what counts for a space and what the
+    /// parts come to.
+    pub(crate) fn awaits(
+        &self,
+        arrival: &Arrival,
+        on: (&Committee, Time),
+    ) -> Result<Owed, Undone<Disallowed>> {
+        let held = (&self.apps, self.state.kv(), self.commands.quota());
+        brought::awaits(held, arrival, on)
+    }
+
     /// Whether `sender`, who asks `asked`, changes what the shard has
     /// installed as one of its controllers, who need not write its data.
     fn installs(&self, sender: Principal, asked: &Asked) -> bool {
@@ -1479,11 +1524,12 @@ impl Ledger {
             // away, with all that it used.
             self.record_used()?;
         }
-        let signed = (Asker::of(sender, &self.terms), moment(self.receipts.now()));
+        let now = moment(self.receipts.now());
+        let signed = (Asker::of(sender, &self.terms), now);
         let credence = self.credence(asked);
         let credence = credence.owing(self.state.shard(), &self.apps);
         let seen = (self.state.kv(), self.passing(), credence);
-        let proofs = Proofs::new((self.state.shard().id(), &self.terms), grounds);
+        let proofs = Proofs::new((self.state.shard().id(), &self.terms, now), grounds);
         let command = match wanted.read(seen, signed, &proofs) {
             Ok(command) => command,
             Err(Unread::Garbled) => {
@@ -1508,9 +1554,8 @@ impl Ledger {
         };
         let putting = match &command {
             Command::Install(install) => {
-                let by = Author::Controller(sender);
-                let putting = Putting::of(install, by, self.receipts.now());
-                Some(putting.map(|putting| putting.over(self.state.kv())))
+                let by = (Author::Controller(sender), self.receipts.now());
+                Some(Apps::putting(self.state.kv(), install, by)?)
             }
             Command::Tick | _ => None,
         };
@@ -1526,7 +1571,7 @@ impl Ledger {
         } else {
             self.apps.read(kv, command, by)
         };
-        let whole = match read {
+        let whole = match Undone::apart(read)? {
             Ok(read) => read,
             Err(disallowed) => {
                 self.keep(id, expiry, &Receipt::Data(disallowed.outcome()));
@@ -1564,47 +1609,20 @@ impl Ledger {
         }
         let tenant = area.as_ref().and_then(Tenant::placed);
         if let Some(tenant) = tenant {
-            self.count_burned(tenant)?;
+            self.burn(tenant)?;
         }
         if let Some(putting) = putting {
-            self.go_by_apps(tenant, putting.as_ref())?;
+            match tenant {
+                None => self.apps.installed(self.state.kv(), putting.as_ref()),
+                Some(tenant) => self.follow(tenant, putting.as_ref())?,
+            }
         }
         self.keep(id, expiry, &Receipt::of(&applied));
         Ok(Settled::Applied(applied))
     }
 
-    /// Counts what the apps of `tenant` burned as a command ran.
-    fn count_burned(&mut self, tenant: Tenant) -> Result<(), Fault> {
-        let fuel = self.apps.take_owed(&tenant.prefix());
-        let Some(quota) = self.commands.quota().filter(|_| fuel != 0) else {
-            return Ok(());
-        };
-        let on = (self.state.kv(), moment(self.receipts.now()));
-        self.spaces.burn(on, quota, (tenant, fuel))
-    }
-
-    /// Goes by what the apps of `tenant` are, or the shard's own.
-    fn go_by_apps(
-        &mut self,
-        tenant: Option<Tenant>,
-        putting: Option<&Putting>,
-    ) -> Result<(), Fault> {
-        let Some(tenant) = tenant else {
-            self.apps.installed(self.state.kv(), putting);
-            return Ok(());
-        };
-        let made = self.apps.installed_in(self.state.kv(), tenant);
-        if let Ok(Some((batch, remade))) = Undone::apart(made)? {
-            self.record(batch)?;
-            self.spaces.remade(remade);
-        }
-        Ok(())
-    }
-
     /// What becomes of `carried`, a proof from another shard: messages for
-    /// apps here, or the replies to some that apps here sent. It takes each as
-    /// if it came alone: [`Settled::Carried`] says that it took one, or else
-    /// the first tells why not.
+    /// apps here, or the replies to some that apps here sent.
     fn carry(&mut self, carried: &[u8]) -> Result<Settled, Fault> {
         let shown = match Apps::open(self.standing(), carried) {
             Ok(shown) => shown,
@@ -1966,15 +1984,6 @@ impl Ledger {
         let at = self.imports.asked()?;
         self.shard().keys().split_at(at).is_some().then_some(at)
     }
-}
-
-/// About how many bytes `waiting` keys that are in memory, `changed`, take
-/// there, with what the tree has of each. The rest of what a ledger holds,
-/// which writing keys into files makes no less, does not count.
-fn in_memory(changed: Footprint, waiting: usize) -> u64 {
-    let waiting = u64::try_from(waiting).unwrap_or(u64::MAX);
-    let beside = waiting.saturating_mul(BESIDE_KEY);
-    changed.bytes().saturating_add(beside)
 }
 
 #[cfg(test)]

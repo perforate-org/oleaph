@@ -28,7 +28,7 @@ use super::super::{Chunk, ChunkName, Part, Proof, Share, Sharing};
 use super::super::{DIGESTED, MAX_DIGESTS};
 use super::super::{Depth, Hit, Search};
 use super::super::{Known, Slicing};
-use super::super::{Noted, Parted, Parting, Publishing};
+use super::super::{Noted, Parted, Parting, Publishing, Sought};
 use super::{left, neighbors_of, vertex};
 
 fn depth() -> impl Strategy<Value = Depth> {
@@ -143,10 +143,16 @@ fn deliver() -> impl Strategy<Value = Call> {
 
 fn mails() -> impl Strategy<Value = Call> {
     let place = proptest::option::of(any::<(u64, u32)>());
-    ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
+    let own = ("[a-z0-9._-]{1,20}", place).prop_map(|(daemon, after)| {
         let id = |(at, index)| oleaph_storage::OutcallId::new(Version::new(at), index);
-        Call::Mails(daemon.parse().unwrap(), after.map(id))
-    })
+        Sought::Shard(daemon.parse().unwrap(), after.map(id))
+    });
+    let mail = proptest::option::of(any::<[u8; oleaph_storage::MailId::LEN]>());
+    let area = (bytes(), "[a-z0-9._-]{1,20}", mail).prop_map(|(area, daemon, after)| {
+        let after = after.map(oleaph_storage::MailId::from);
+        Sought::Area(Prefix::new(area), daemon.parse().unwrap(), after)
+    });
+    prop_oneof![own, area].prop_map(Call::Mails)
 }
 
 fn txn() -> impl Strategy<Value = Call> {
@@ -880,11 +886,13 @@ fn only_what_is_asked_of_apps_is_asked_of_an_area_s() {
     for asked in [
         face(),
         Call::Editions(crate::fixture::shop()),
+        Call::Rollout(crate::fixture::shop()),
         Call::Parting(Parting::Held(Digest::component(b"part"))),
         Call::Parting(Parting::Lacking {
             app: None,
             parts: Vec::new(),
         }),
+        Call::Publish(Publishing::Turn(crate::fixture::shop())),
     ] {
         let request = within(asked);
         assert_eq!(read(&request), Ok(request));

@@ -188,7 +188,7 @@ fn a_shard_prepares_only_the_very_call_it_owes_the_handler() {
     let handler = handler(&here);
     let other = Outcalled::fired(OutcallId::new(Version::new(9), 0));
     let (_, sent) = here.kv().outbox().next().unwrap();
-    let another = Call::answering(&other, sent.clone());
+    let another = Call::answering(&other, sent);
     let refused = tells(&mut here, 1, &parts(&another, 0)[0], &[], 3);
     assert!(matches!(refused, Settled::Disallowed(_)), "{refused:?}");
 

@@ -1,13 +1,17 @@
 //! What a call of an app of an area asks for beside its writes: keys of the area
-//! say each, the [requests](super::requests) to the web apart from the
-//! [rest](super::timers).
+//! say each, the [requests](super::requests) to the web and the
+//! [mails](super::mails) to daemons apart from the [rest](super::timers).
 
+use super::mails::{Mails, Numbering};
 use super::requests::{Inquiry, MOST, Requests};
 use super::timers::{Timer, Timers};
 use crate::across::Deadline;
 use crate::command::app::AppName;
-use crate::command::outcall::{OutcallId, Sent};
+use crate::command::install::Daemons;
+use crate::command::outcall::mail::Mail;
+use crate::command::outcall::{OutcallId, Outcalled, Sent, Unanswered};
 use crate::command::txn::WriteBatch;
+use crate::error::Result;
 use crate::outcome::Abort;
 use crate::span::{End, Prefix};
 use crate::version::Version;
@@ -51,10 +55,10 @@ impl<'a> Asks<'a> {
         Timers::of(self.0).go_on(writes, on)
     }
 
-    /// `writes`, and what the call which makes them `sent`, applied at `at` on
+    /// `writes`, and what the call which makes them `asked` for, applied at `at` on
     /// the shard's clock `now`, each under a key that is not `held`: one that
     /// came from another shard with the area may have the name that this one is
-    /// to get.
+    /// to get. A mail to a daemon that is none of `daemons` is refused.
     ///
     /// # Errors
     ///
@@ -63,30 +67,71 @@ impl<'a> Asks<'a> {
     pub(crate) fn note<E>(
         self,
         mut writes: WriteBatch,
-        ((at, now), sent): ((Version, Deadline), Vec<Sent>),
-        mut held: impl FnMut(&[u8]) -> Result<bool, E>,
-    ) -> Result<Result<WriteBatch, Abort>, E> {
+        ((at, now), asked): ((Version, Deadline), Vec<Sent>),
+        (daemons, mut held): (
+            &Daemons,
+            impl FnMut(&[u8]) -> std::result::Result<Option<Vec<u8>>, E>,
+        ),
+    ) -> std::result::Result<std::result::Result<WriteBatch, Abort>, E> {
+        let is_refused = |mail: &Mail| mail.addressee(daemons).is_none();
+        let mails = asked.iter().filter_map(|sent| sent.outcall().mail());
+        let taken: Vec<_> = mails.filter(|mail| !is_refused(mail)).collect();
+        let mut numbering = Numbering::of(self.0, &taken, &mut held)?;
         let mut index = 0_u32;
-        for timer in sent {
-            let place = |which| {
-                let id = OutcallId::new(at, which);
-                match timer.outcall().request() {
-                    Some(_) => Requests::of(self.0).key(now, id),
-                    None => Timers::of(self.0).key(timer.outcall().due().unwrap_or(now), id),
-                }
+        for sent in asked {
+            let mail = sent.outcall().mail();
+            let whose = mail.map(is_refused);
+            let sent = match whose {
+                Some(false) => numbering.number(sent, ((at, index), now)),
+                Some(true) | None => sent,
             };
-            let mut key = place(index);
-            while held(&key)? {
+            let (mut id, mut key) = self.place(&sent, (at, index), now);
+            while held(&key)?.is_some() {
                 index = index.saturating_add(1);
-                key = place(index);
+                (id, key) = self.place(&sent, (at, index), now);
             }
             index = index.saturating_add(1);
-            let mut value = Vec::new();
-            if timer.encode(&mut value).is_err() {
+            let noted = match whose {
+                Some(true) => refusing(sent, id).map(|value| writes.put(key, value)),
+                Some(false) => Mails::of(self.0).post(writes, (key, id), sent),
+                None => {
+                    let mut value = Vec::new();
+                    sent.encode(&mut value).map(|()| writes.put(key, value))
+                }
+            };
+            let Ok(noted) = noted else {
                 return Ok(Err(Abort::Full));
-            }
-            writes = writes.put(key, value);
+            };
+            writes = noted;
         }
-        Ok(Ok(writes))
+        Ok(Ok(numbering.noted(writes)))
     }
+
+    /// The name of `sent`, asked for at `at` on the shard's clock `now`, and
+    /// the key it is kept under.
+    fn place(
+        self,
+        sent: &Sent,
+        (at, index): (Version, u32),
+        now: Deadline,
+    ) -> (OutcallId, Vec<u8>) {
+        let id = OutcallId::new(at, index);
+        let outcall = sent.outcall();
+        let key = if outcall.request().is_some() {
+            Requests::of(self.0).key(now, id)
+        } else {
+            let kept = || Some(outcall.mail()?.posted()?.given_up());
+            Timers::of(self.0).key(outcall.due().or_else(kept).unwrap_or(now), id)
+        };
+        (id, key)
+    }
+}
+
+/// What has the shard tell the handler of `sent`, the mail `id`, that no
+/// daemon takes it.
+fn refusing(sent: Sent, id: OutcallId) -> Result<Vec<u8>> {
+    let mut value = Vec::new();
+    sent.emptied().encode(&mut value)?;
+    Outcalled::new(id, Err(Unanswered::Refused)).encode(&mut value)?;
+    Ok(value)
 }
