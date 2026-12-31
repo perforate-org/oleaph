@@ -30,7 +30,8 @@ use parking_lot::Mutex;
 mod apps;
 mod mails;
 
-use super::{Home, Homes, Lodges, Lodging, MOST_STEPS, Sight, Unopened};
+use super::patience::MOST_STEPS;
+use super::{Home, Homes, Lodges, Lodging, Sight, Unopened};
 use crate::proved::fixture::{self, ATTESTED, certified, certified_by, encoded, vouchers};
 use crate::remote::{Call, Reply, Request};
 use crate::shards::reach::Reach;
@@ -875,6 +876,23 @@ fn a_client_tells_the_spaces_it_knows_of_the_shards_they_share() {
     ready(steward.lodging().rehouse(&name("shop"), WEST)).unwrap();
     ready(ann.learn_committees());
     assert_eq!([EAST, WEST].map(occupants), [None, Some(shop)]);
+}
+
+#[test]
+fn a_client_learns_where_a_space_was_and_goes_to_where_it_is() {
+    let town = Town::new();
+    shares(&town, WEST);
+    let ann = client(&town, 1);
+    let shop = opens(&ann, "shop").unwrap();
+    let left = || {
+        let left = ready(ann.lodging().left(&name("shop"), 0)).unwrap();
+        left.into_keys().collect::<Vec<_>>()
+    };
+    assert_eq!(left(), [], "it never moved");
+    ready(steward(&town).lodging().rehouse(&name("shop"), WEST)).unwrap();
+    assert_eq!(ann.home(shop), Some((EAST, SHOP)), "none told it");
+    assert_eq!(left(), [EAST]);
+    assert_eq!(ann.home(shop), Some((WEST, SHOP)));
 }
 
 #[test]

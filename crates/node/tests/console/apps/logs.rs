@@ -93,7 +93,7 @@ fn a_controller_reads_what_an_app_logged_for_a_request() {
 }
 
 /// The text of each file in `dir`, and in what is in it, by its path there.
-fn files(dir: &Path) -> Vec<(String, String)> {
+pub(in super::super) fn files(dir: &Path) -> Vec<(String, String)> {
     let mut found = Vec::new();
     for entry in fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
@@ -183,7 +183,7 @@ fn a_controller_sends_what_a_space_logged_on() {
 }
 
 /// A program that runs until this is gone.
-struct Running(Child);
+pub(in super::super) struct Running(pub Child);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -194,7 +194,7 @@ impl Drop for Running {
 
 /// What the next request to `listener` says, once it was answered with
 /// `status`.
-fn sent_to(listener: &TcpListener, status: &'static str) -> (String, String) {
+pub(in super::super) fn sent_to(listener: &TcpListener, status: &'static str) -> (String, String) {
     let listener = listener.try_clone().unwrap();
     let (says, said) = channel();
     let _answering = thread::spawn(move || says.send(answered(&listener, status)));
