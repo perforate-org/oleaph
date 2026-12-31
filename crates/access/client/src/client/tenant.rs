@@ -373,6 +373,7 @@ fn placed(prefix: &Prefix, call: Call) -> Option<Call> {
         | Call::Procedures
         | Call::Within(..)
         | Call::Rollout(_)
+        | Call::Live(_)
         | Call::Publish(_)
         | Call::Rehearse(_)
         | Call::Share(_)
@@ -431,6 +432,7 @@ fn told(prefix: &Prefix, reply: Reply) -> Option<Reply> {
         | Reply::Routed(_)
         | Reply::Procedures(_)
         | Reply::Rollout(_)
+        | Reply::Told(_)
         | Reply::Rehearsed(_)
         | Reply::Held(_)
         | Reply::Shares(_)

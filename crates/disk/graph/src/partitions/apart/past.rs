@@ -24,6 +24,7 @@ pub(in crate::partitions) use self::done::Done;
 use self::kept::Kept;
 use crate::ask::Ask as _;
 use crate::change::Change;
+use crate::change::spot::{Spot, Spots};
 use crate::found::Fans;
 use crate::found::{Finding, Found};
 use crate::id::{GlobalVertexId, Vgp};
@@ -107,6 +108,15 @@ impl Past {
             self.note_edge(version, &intent, effect);
         }
         self.note_removal(version, effect);
+    }
+
+    /// Where in `graph`, as it is now, the changes past `version` show;
+    /// `None` when it does not hold all of them.
+    #[must_use]
+    pub fn spots(&self, graph: &Partitions, version: u64) -> Option<impl Iterator<Item = Spots>> {
+        let kept = self.reaches(version).then_some(&self.kept)?;
+        let done = kept.newest_past(version);
+        Some(done.flat_map(|(vertex, _, done)| spots(graph, vertex, &done)))
     }
 
     /// Notes at `version`, the newest, what went with the vertex that a
@@ -422,6 +432,25 @@ impl Past {
             });
         }
         Ok(unseen)
+    }
+}
+
+/// Where in `graph` it shows that `vertex` was `done`: at the lists of its
+/// labels too when it was added with some, and has them.
+fn spots(graph: &Partitions, vertex: GlobalVertexId, done: &Done) -> Vec<Spots> {
+    match done {
+        Done::Vertex => {
+            let labels = graph.node_labels(vertex).unwrap_or_default();
+            let lists = labels.into_iter().map(Some).chain([None]);
+            let lists = lists.map(|label| Spot::at_list(label, vertex));
+            lists.chain([Spot::at_all(vertex)]).collect()
+        }
+        Done::Added(side) | Done::Removed(side) => vec![Spot::at_edges(vertex, side.step())],
+        Done::Valued { property, .. } => vec![Spot::at_property(vertex, *property)],
+        Done::Labeled(label) | Done::Unlabeled(label) => {
+            vec![Spot::at_labels(vertex), Spot::at_list(Some(*label), vertex)]
+        }
+        Done::Gone => vec![Spot::at_list(None, vertex), Spot::at_all(vertex)],
     }
 }
 

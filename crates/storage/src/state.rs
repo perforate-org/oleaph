@@ -51,6 +51,7 @@ pub use self::standing::{Fate, Lock, Sought, Stage, Standing};
 pub use self::transit::{Belongings, Moving, Tile};
 use self::transit::{Kept, Mover, Transit};
 pub use self::view::{Entry, View};
+pub use self::witness::Witness;
 
 mod chunks;
 mod clock;
@@ -63,6 +64,7 @@ mod parcel;
 mod standing;
 mod transit;
 mod view;
+mod witness;
 
 /// The most keys that one command erases of an app.
 const MOST_ERASED: usize = 1024;
@@ -1430,6 +1432,13 @@ impl<M: Keys> KvStateOn<M> {
         // One that aborts as skewed moves it no further.
         let commits = self.commits_at((now, moment), decide).ok().flatten();
         commits.map_or(now, |at| at.max(now))
+    }
+
+    /// From which moment on the newest version reads as it does: that of its
+    /// commit, if it was one the shard was told of late.
+    #[must_use]
+    pub fn made_at(&self) -> Deadline {
+        self.clock.made_at(self.version)
     }
 
     /// The moment the version `marked` was made at, if the state keeps it

@@ -22,6 +22,7 @@ members = [
     "crates/search/*",
     "crates/shard",
     "crates/storage",
+    "crates/watches",
     "specs/itf",
 ]
 # The JS SDK of Oleaph Apps is an npm package, not a crate, `doors` holds
@@ -53,6 +54,7 @@ oleaph-keeper = { path = "crates/replication/keeper" }
 oleaph-vault = { path = "crates/disk/vault" }
 oleaph-storage = { path = "crates/storage" }
 oleaph-shard = { path = "crates/shard" }
+oleaph-watches = { path = "crates/watches" }
 oleaph-consensus = { path = "crates/consensus" }
 oleaph-bft = { path = "crates/replication/bft" }
 oleaph-cft = { path = "crates/replication/cft" }

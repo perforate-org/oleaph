@@ -8,6 +8,7 @@ use std::ops::Bound;
 
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
+use oleaph_watches::Watches;
 
 use crate::error::Result;
 use crate::fast::FastPath;
@@ -218,6 +219,13 @@ pub trait Replicated: FastPath + Send + Sync {
     /// does not lead.
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send;
 
+    /// What this replica watches for the nodes that keep answers up to date;
+    /// `None` when it cannot be asked to: its word alone is not to be
+    /// believed.
+    fn watches(&self) -> Option<Arc<Watches>> {
+        None
+    }
+
     /// Replicates `command` and applies it, and returns what applying it
     /// did. An abort is an [`Outcome::Aborted`], not an error: the
     /// command ordered and applied, writing nothing.
@@ -323,6 +331,10 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
     fn pledge(&self, moment: Deadline) -> impl Future<Output = Result<Deadline>> + Send {
         T::pledge(self, moment)
+    }
+
+    fn watches(&self) -> Option<Arc<Watches>> {
+        T::watches(self)
     }
 
     fn propose(&self, command: Command) -> impl Future<Output = Result<Outcome>> + Send {

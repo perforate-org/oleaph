@@ -7,10 +7,13 @@ use std::sync::Arc;
 use oleaph_cft::{
     Image as _, Imaged, Imaging as _, Index, Machine as _, Members, Position, Stage as _, Term,
 };
+use oleaph_graph::{Change, Roster, Vgp};
 use oleaph_shard::{Applied, Epoch, Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, WriteBatch,
+    Abort, Command, Deadline, End, Install, Lineup, Outcome, Revision, Span, Spans, Witness as _,
+    WriteBatch,
 };
+use oleaph_watches::{Heard as WordsHeard, Holder, Number, Placed, Recorder, Reign, Seen};
 
 use super::herald::testing::{Heard, install, logged, say};
 use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
@@ -688,8 +691,8 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
 
 /// An order that adds a vertex to partition `vgp`.
 fn vertex(vgp: u32) -> Vec<u8> {
-    let change = oleaph_graph::Change::AddNode {
-        vgp: oleaph_graph::Vgp::new(vgp),
+    let change = Change::AddNode {
+        vgp: Vgp::new(vgp),
         labels: Vec::new(),
     };
     Order::Command(Proposal::new(Command::Graph(change), Deadline::from_millis(1)).unwrap())
@@ -729,7 +732,7 @@ fn pages_open_with_the_graph_their_checkpoint_held() {
     assert!(graph(&again) == second, "the second checkpoint");
     assert_eq!(
         second.footprints().map(|(vgp, _)| vgp).collect::<Vec<_>>(),
-        [3, 8].map(oleaph_graph::Vgp::new)
+        [3, 8].map(Vgp::new)
     );
 }
 
@@ -816,4 +819,92 @@ fn a_machine_in_memory_tells_what_its_disk_says() {
 #[test]
 fn a_machine_in_pages_tells_what_its_disk_says() {
     a_machine_tells_what_its_disk_says(Keys::InPages);
+}
+
+/// A node that keeps answers up to date.
+const NODE: Holder = Holder::new(7);
+
+/// The words that `machine` has for [`NODE`] of `reign`; `None` when it reigns
+/// no more.
+fn told(machine: &ShardMachine, reign: Reign) -> Option<Vec<u64>> {
+    let words = machine
+        .watches()
+        .words(NODE, (reign, WordsHeard::default()), Deadline::ZERO);
+    let numbers = words.words.iter().map(|word| word.number.get());
+    (words.reign == reign).then(|| numbers.collect())
+}
+
+/// Has `machine` watch the key of each of `numbers` as of now.
+fn watch(machine: &ShardMachine, numbers: &[u8]) -> Reign {
+    let watches = machine.watches();
+    let reign = watches.hold(NODE, Deadline::ZERO);
+    for number in numbers {
+        let recorder = Recorder::default();
+        recorder.key(&[*number]);
+        let placed = machine.read(|state| {
+            let at = state.kv().version();
+            let watch = (Number::new((*number).into()), recorder.recorded().reads);
+            watches.place((NODE, reign), watch, &Seen::new(at, at, |_| false))
+        });
+        assert_eq!(placed, Placed::Watching);
+    }
+    reign
+}
+
+#[test]
+fn a_machine_tells_once_of_what_is_written_that_it_watches() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let reign = watch(&machine, &[1, 2, 9]);
+    for (index, key) in [(6, 0), (7, 9), (8, 1), (9, 1)] {
+        assert!(machine.apply(Index::new(index), &put(&[key])).is_ok());
+    }
+    assert_eq!(told(&machine, reign), Some(vec![9, 1]));
+}
+
+#[test]
+fn a_machine_tells_of_a_vertex_that_changes() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 0);
+    let vgp = Vgp::new(3);
+    let add = || {
+        order(Command::Graph(Change::AddNode {
+            vgp,
+            labels: vec![],
+        }))
+    };
+    assert!(machine.apply(Index::new(3), &add()).is_ok());
+    let watches = machine.watches();
+    let reign = watches.hold(NODE, Deadline::ZERO);
+    for (number, vgp) in [(1, 3), (2, 4)] {
+        let recorder = Recorder::default();
+        recorder.spots(Roster::new(None, Vgp::new(vgp)..=Vgp::new(vgp), 9).spots());
+        machine.read(|state| {
+            let at = state.kv().version();
+            let watch = (Number::new(number), recorder.recorded().reads);
+            let placed = watches.place((NODE, reign), watch, &Seen::new(at, at, |_| false));
+            assert_eq!(placed, Placed::Watching);
+        });
+    }
+    assert!(machine.apply(Index::new(4), &add()).is_ok());
+    assert_eq!(told(&machine, reign), Some(vec![1]));
+}
+
+#[test]
+fn a_machine_watches_nothing_any_more_once_its_apps_or_its_state_change() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = filled(&replica, 3);
+    let reign = watch(&machine, &[1]);
+    assert_eq!(told(&machine, reign), Some(vec![]));
+    assert!(machine.apply(Index::new(6), &order(install())).is_ok());
+    assert_eq!(told(&machine, reign), None, "an app was installed");
+    let reign = watch(&machine, &[1]);
+    let split = split(5).encode().unwrap();
+    assert!(machine.apply(Index::new(7), &split).is_ok());
+    assert_eq!(told(&machine, reign), None, "half of it is another shard's");
+    let another = Replica::new(Keys::InMemory);
+    let mut other = filled(&another, 4);
+    let reign = watch(&other, &[1]);
+    send(&mut machine, &mut other);
+    assert_eq!(told(&other, reign), None, "it took another's state");
 }

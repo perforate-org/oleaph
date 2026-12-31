@@ -58,7 +58,7 @@ pub use oleaph_storage::Uncut;
 pub use pass::{LookOn, ReapPass, Reapable};
 pub use reading::{Reading, Source};
 pub use shard::{Halves, Handover, Shard, Split};
-pub use sketch::{Look, Sketch};
+pub use sketch::{Glance, Look, Sketch};
 pub use state::{
     Admission, Applied, FieldedShard, Mark, Opened, ShardCheckpoint, ShardState, ShardStateOn,
     Taken, Unheld, Unopened, Unsplit,

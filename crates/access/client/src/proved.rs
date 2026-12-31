@@ -106,6 +106,7 @@ pub(crate) fn answer(
         | Call::Face(_)
         | Call::Editions(_)
         | Call::Rollout(_)
+        | Call::Live(_)
         | Call::Readiness(_)
         | Call::Parting(_)
         | Call::Publish(_)

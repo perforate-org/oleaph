@@ -151,6 +151,11 @@ ael.Component("shard") {
     statement = "Key spans, shard maps for routing, and the state of one shard with its splits."
 }
 
+ael.Component("watches") {
+    title = "Watches of what was read"
+    statement = "What a shard's leader watches for the nodes that keep answers up to date: what a question read there. The first write to some of it is told once. It is in memory alone, and a node learns when it is gone."
+}
+
 ael.Component("consensus") {
     title = "Consensus boundary"
     statement = "What a replicated shard offers, whatever protocol replicates it."
@@ -509,6 +514,7 @@ impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
 impl.Bind(ref.component("field")) { owns = [impl.glob("crates/disk/field/**")] }
 impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
 impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
+impl.Bind(ref.component("watches")) { owns = [impl.glob("crates/watches/**")] }
 impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }
 impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")] }
 impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**")] }

@@ -3195,6 +3195,7 @@ dependencies = [
  "oleaph-rollout",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-watches",
  "oleaph-web",
  "parking_lot",
  "proptest",
@@ -3246,6 +3247,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-shard",
  "oleaph-storage",
+ "oleaph-watches",
  "proptest",
  "thiserror",
  "verus_builtin_macros",
@@ -4157,6 +4159,7 @@ dependencies = [
  "oleaph-storage",
  "oleaph-vault",
  "oleaph-wal",
+ "oleaph-watches",
  "openraft-rt",
  "openraft-rt-sim",
  "openraft-rt-tokio",
@@ -4464,6 +4467,18 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wasmtime-wasi-http",
+]
+
+[[package]]
+name = "oleaph-watches"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "oleaph-graph",
+ "oleaph-storage",
+ "parking_lot",
+ "proptest",
+ "tokio",
 ]
 
 [[package]]

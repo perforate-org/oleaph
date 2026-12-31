@@ -12,7 +12,7 @@ use std::sync::Arc;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
     Answer, Change, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError, Keeping,
-    Partitions, Past, Removal, StoredError, Tract, Vgp, Writing,
+    Partitions, Past, Removal, Spots, StoredError, Tract, Vgp, Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
@@ -958,6 +958,13 @@ impl<M: Keys> ShardStateOn<M> {
         let answer = Answer::from(changed.map(|effect| effect.applied()));
         self.past.forget(self.kv.horizon().get());
         answer
+    }
+
+    /// Where in the graph what applied past `version` shows; `None` when this
+    /// replica does not know all of it.
+    #[must_use]
+    pub fn touched(&self, version: Version) -> Option<impl Iterator<Item = Spots>> {
+        self.past.spots(&self.graph, version.get())
     }
 
     /// Takes in what a call made of the graph, at `version`.

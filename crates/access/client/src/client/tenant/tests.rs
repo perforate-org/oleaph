@@ -227,6 +227,7 @@ impl Town {
             | Call::Face(_)
             | Call::Editions(_)
             | Call::Rollout(_)
+            | Call::Live(_)
             | Call::Publish(_)
             | Call::Run(_)
             | Call::Rehearse(_)

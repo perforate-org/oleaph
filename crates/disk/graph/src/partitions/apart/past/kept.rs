@@ -122,6 +122,14 @@ impl Kept {
         all.filter(move |(_, version, _)| *version > until)
     }
 
+    /// What was done by the versions past `until`, the newest few.
+    pub(super) fn newest_past(&self, until: u64) -> impl Iterator<Item = Thing> {
+        let young = self.young.iter().rev().copied();
+        let young = young.take_while(move |(_, version, _)| *version > until);
+        let settled = self.past(until).iter().flat_map(|run| run.all());
+        young.chain(settled.filter(move |(_, version, _)| *version > until))
+    }
+
     /// What was done at `vertex` past the version `until`, the oldest first,
     /// each with its version.
     pub(super) fn at(

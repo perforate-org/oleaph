@@ -923,6 +923,13 @@ async fn answered(request: Request, serving: &Serving) -> Reply {
                 if let oleaph_client::Call::Await { keys, within } = call {
                     awaited(&replica, keys, within).await
                 } else {
+                    if let oleaph_client::Call::Live(asked) = &call
+                        && let Some(within) = asked.within()
+                    {
+                        let stirred = asked.stirred(&replica);
+                        let within = within.min(MOST_AWAIT);
+                        let _stirred = tokio::time::timeout(within, stirred).await;
+                    }
                     let searching = serving.searching.get();
                     let index = searching.map(|searching| searching.index(shard));
                     oleaph_client::answer_indexed(&replica, index.unwrap_or_default(), call).await

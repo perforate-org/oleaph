@@ -17,6 +17,7 @@ use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
 
 pub(super) mod as_of;
+pub(super) mod live;
 pub(super) mod parting;
 pub(crate) mod publishing;
 pub(crate) mod query;
@@ -58,7 +59,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::LatestIndexing(indexing) => latest_indexing(replica, &indexing).await,
         Call::LatestGraph(read) => latest_graph(replica, &read).await,
         // Boxed as a proposal is: it may move the shard's clock on.
-        Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked)).await,
+        Call::AsOf(asked) => Box::pin(as_of::lead(replica, &asked, None)).await,
         Call::Moving(asked) => Box::pin(asked.answer(replica)).await,
         Call::Fate(lock) => fate(replica, &lock).await,
         Call::Locked(spans) => locked::answer(replica, &spans).await,
@@ -69,6 +70,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => Box::pin(asked.answer(replica, searched, replica.moment())).await,
+        Call::Live(asked) => Box::pin(asked.answer(replica, searched)).await,
         Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
         Call::Face(app) => query::face(replica, None, &app).await,
         Call::Editions(app) => query::editions(replica, None, app).await,

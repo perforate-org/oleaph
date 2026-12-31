@@ -59,6 +59,7 @@ pub use ask::{
 pub use change::intents::EdgeIntents;
 pub use change::place::{Opening, Place};
 pub use change::seen::Sightings;
+pub use change::spot::{Spot, Spots};
 pub use change::{Change, TooManyLabels};
 pub use found::{Fans, Finding, Found, TooMany};
 pub use id::{Ends, FIRST_NAMED, GlobalVertexId, Step, Tract, Vgp, is_named};

@@ -6,13 +6,14 @@
     reason = "test code: a failure should panic with context"
 )]
 
-use lara_graph::{Direction, EdgeLabel, NodeLabel};
+use lara_graph::{Direction, EdgeLabel, NodeId, NodeLabel};
 use oleaph_codec as _;
 use oleaph_crypto as _;
 use oleaph_graph::{
     AnyProperty, Applied, Ask, Change, Degree, EdgeValue, EdgesBetween, EdgesDirected, Ends,
-    Failure, Fans, Finding, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels, Partitions,
-    Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster, Vgp,
+    Failure, Fans, Finding, Found, GlobalVertexId, GraphRead, Incident, Neighbors, NodeLabels,
+    Partitions, Past, PropertiesOf, PropertyOf, PropertyType, PropertyValue, Refusal, Roster,
+    Spots, Vgp,
 };
 use oleaph_pages as _;
 use proptest::prelude::*;
@@ -290,6 +291,15 @@ fn what_is_forgotten_is_not_reached() {
 }
 
 #[test]
+fn changes_since_what_is_forgotten_show_nowhere() {
+    let mut shard = Shard::new();
+    let _vertices = [1, 1].map(|vgp| shard.vertex(vgp));
+    shard.past.forget(1);
+    let shown = |version| Some(shard.past.spots(&shard.graph, version)?.count());
+    assert_eq!([0, 1, 2].map(shown), [None, Some(2), Some(0)]);
+}
+
+#[test]
 fn each_half_of_a_split_shard_forgets_its_own_changes() {
     let mut left = Shard::new();
     let first = Vgp::new(2);
@@ -484,7 +494,75 @@ fn reads(vertices: &[GlobalVertexId]) -> impl Iterator<Item = (Neighbors, Ends)>
     })
 }
 
+/// What a read finds, however it is refused, or the vertices a roster lists.
+type Seen = Result<Option<Found>, Vec<GlobalVertexId>>;
+
+/// What each read of the first few vertices there may be finds in `graph`, and
+/// where it looks.
+fn found_at(graph: &Partitions) -> Vec<(Spots, Seen)> {
+    let nodes = |vgp| (0..6).map(move |node| GlobalVertexId::new(Vgp::new(vgp), NodeId::new(node)));
+    let vertices: Vec<_> = (0..3).flat_map(nodes).collect();
+    let directed = reads(&vertices).flat_map(|(of, ends)| {
+        [
+            GraphRead::Neighbors(of),
+            GraphRead::Edges(of),
+            GraphRead::Degree(of),
+            GraphRead::Between(ends),
+        ]
+    });
+    let whole = vertices.iter().flat_map(|vertex| {
+        [
+            GraphRead::Property(*vertex, AGE),
+            GraphRead::Properties(*vertex),
+            GraphRead::Labels(*vertex),
+            GraphRead::Incident(*vertex, 2),
+        ]
+    });
+    let found = directed.chain(whole);
+    let found = found.map(|read| (read.spots().unwrap(), Ok(graph.read(&read).ok())));
+    let labels = [None, Some(0), Some(1), Some(2)];
+    let rosters = labels.into_iter().flat_map(|label| {
+        let label = label.map(NodeLabel::new);
+        [(0, 2), (1, 1)].map(|(from, to)| Roster::new(label, Vgp::new(from)..=Vgp::new(to), 9))
+    });
+    let past = Past::since(0);
+    let listed = rosters.map(|roster| {
+        let listed = past.list(graph, &roster, (0, |_| true));
+        (roster.spots(), Err(listed))
+    });
+    found.chain(listed).collect()
+}
+
 proptest! {
+    /// Whatever a read finds changes only when a change shows where it looks.
+    #[test]
+    fn a_change_shows_where_the_reads_it_changes_look(
+        ops in proptest::collection::vec(op(), 1..40),
+        at_once in 1_usize..4,
+    ) {
+        let mut shard = Shard::new();
+        let mut vertices = Vec::new();
+        for ops in ops.chunks(at_once) {
+            let (before, version) = (found_at(&shard.graph), shard.version);
+            for op in ops {
+                if let Op::Vertex(vgp) = op {
+                    vertices.push(shard.vertex(*vgp));
+                } else if let Some(change) = op.clone().change(&vertices)
+                    && shard.takes(&change)
+                {
+                    let _applied = shard.apply(&change);
+                }
+            }
+            let shown: Vec<Spots> = shard.past.spots(&shard.graph, version).unwrap().collect();
+            for ((spots, before), (_, now)) in before.into_iter().zip(found_at(&shard.graph)) {
+                let shows = |change: &Spots| {
+                    change.start() <= spots.end() && spots.start() <= change.end()
+                };
+                prop_assert!(before == now || shown.iter().any(shows), "{:?} {:?}", before, now);
+            }
+        }
+    }
+
     #[test]
     fn the_past_reads_as_the_graph_did(
         ops in proptest::collection::vec(op(), 1..40),

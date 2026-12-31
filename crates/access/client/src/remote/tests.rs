@@ -25,6 +25,7 @@ use super::{Known, Sliced, Slicing};
 use super::{Moved, Moving, Parting};
 
 /// How calls and replies are encoded.
+mod live;
 mod wire;
 
 /// Of what a [`Fake`] has reads that take longer read.

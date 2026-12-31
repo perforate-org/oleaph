@@ -15,6 +15,7 @@
 //! leader's snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -36,6 +37,7 @@ use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, 
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
+use oleaph_watches::Watches;
 use openraft_rt::{AsyncRuntime as _, Instant as _};
 use parking_lot::Mutex;
 
@@ -1188,6 +1190,10 @@ impl<C: Config> Replicated for Replica<C> {
             return Ok(Deadline::ZERO);
         }
         Ok(moment)
+    }
+
+    fn watches(&self) -> Option<Arc<Watches>> {
+        Some(self.machine.watches())
     }
 
     async fn propose(&self, command: Command) -> oleaph_consensus::Result<oleaph_storage::Outcome> {

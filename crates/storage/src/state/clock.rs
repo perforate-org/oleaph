@@ -108,6 +108,13 @@ impl Clock {
             .map_or(Deadline::ZERO, |&(_, moment)| moment)
     }
 
+    /// The moment that `version`, the newest, committed at: before the clock's,
+    /// for one that came late.
+    pub(super) fn made_at(&self, version: Version) -> Deadline {
+        let late = self.late.last().filter(|(made, _)| *made == version);
+        late.map_or(self.now, |&(_, at)| at)
+    }
+
     /// Notes that `version`, the newest, applies writes that committed at
     /// `at`: the clock moves up to it, or, being past it already, notes
     /// the version as late.

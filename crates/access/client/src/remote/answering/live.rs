@@ -1,0 +1,511 @@
+//! Reads whose answers a node keeps up to date, as
+//! [`Call::Live`](crate::remote::Call::Live) asks for them.
+//!
+//! ```text
+//! asked   = u128(holder) (1 u64(number) read | 2 heed)
+//! read    = 1 as-of | 2 u64(moment) bytes(command)
+//! heed    = u64(reign) u64(heard) u64(past) u64(within, ms)
+//!           count u32 u64(number)*
+//! told    = u64(reign) (1 kept bytes(reply) | 2 heard)
+//! kept    = (1 watching | 2 changed | 3 full) (0 | 1 u64(until))
+//! heard   = u64(heard) u64(quiet) count u32 (u64(number) u64(moment))*
+//! ```
+//!
+//! The leader watches what a read looked at, and tells of the first change of
+//! it to the node that reads: [`oleaph_watches`].
+
+use std::io;
+use std::sync::Arc;
+use std::time::Duration;
+
+use oleaph_codec::{DecodeError, Reader, put_bytes};
+use oleaph_consensus::Replicated;
+use oleaph_storage::{Access, Command, Deadline, KvStateOn, Searched, Unsettled};
+use oleaph_watches::{
+    Heard, Holder, Number, Placed, Recorded, Recorder, Reign, Seen, Watches, Word, Words,
+};
+
+use super::{as_of, query};
+use crate::remote::{AS_OF, AsOf, LIVE, NONE, Reply, SOME, TOLD, failed, millis, put_count};
+
+const READ: u8 = 1;
+const HEED: u8 = 2;
+
+const LOOKS: u8 = 1;
+const APP: u8 = 2;
+
+const WATCHING: u8 = 1;
+const CHANGED: u8 = 2;
+const FULL: u8 = 3;
+
+/// How many watches one [`Heed`] gives up at most.
+pub const MOST_LEFT: usize = 1 << 16;
+
+/// What a node that keeps answers up to date asks the leader of a shard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Live {
+    holder: Holder,
+    asked: Asked,
+}
+
+/// What of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Asked {
+    Read(Number, Read),
+    Heed(Heed),
+}
+
+/// A read as of a moment, whose answer is to be kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Read {
+    /// Of keys and of the graph.
+    Looks(AsOf),
+    /// By an app, which only reads.
+    App(Deadline, Box<oleaph_storage::Call>),
+}
+
+impl Read {
+    /// By `call` of an app, as of `moment`; `None` when it is of none, or may
+    /// write, or runs once.
+    #[must_use]
+    pub fn app(moment: Deadline, call: oleaph_storage::Call) -> Option<Self> {
+        let reads = call.access() == Access::Read
+            && call.app_name().is_some()
+            && call.body().is_none()
+            && call.cause().is_none();
+        reads.then(|| Self::App(moment, Box::new(call)))
+    }
+
+    /// As of when it reads.
+    #[must_use]
+    pub const fn moment(&self) -> Deadline {
+        match self {
+            Self::Looks(asked) => asked.moment(),
+            Self::App(moment, _) => *moment,
+        }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::Looks(asked) => {
+                out.push(LOOKS);
+                asked.encode(out)
+            }
+            Self::App(moment, call) => {
+                out.push(APP);
+                put_moment(out, *moment);
+                let command = Command::Call((**call).clone());
+                let encoded = command.encode().map_err(io::Error::other)?;
+                put_bytes(out, encoded.payload())
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read::<u8>()? {
+            LOOKS => match reader.read::<u8>()? {
+                AS_OF => Ok(Self::Looks(AsOf::decode(reader)?)),
+                other => Err(DecodeError::Tag(other)),
+            },
+            APP => {
+                let moment = Deadline::from_nanos(reader.read()?);
+                let Command::Call(call) = Command::decode(reader.bytes()?)? else {
+                    return Err(DecodeError::Invalid);
+                };
+                Self::app(moment, call).ok_or(DecodeError::Invalid)
+            }
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+}
+
+/// A question for what changed of what is watched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Heed {
+    /// Whose words it heard last, and how many of them.
+    pub heard: (Reign, Heard),
+    /// The moment up to which, at least, it wants to know of every change.
+    pub past: Deadline,
+    /// How long it waits for a change, if there is none yet.
+    pub within: Duration,
+    /// What the leader need not watch any longer, at most [`MOST_LEFT`].
+    pub left: Vec<Number>,
+}
+
+impl Heed {
+    /// Of every change up to `past` that is not `heard`: at once.
+    #[must_use]
+    pub const fn new(heard: (Reign, Heard), past: Deadline) -> Self {
+        Self {
+            heard,
+            past,
+            within: Duration::ZERO,
+            left: Vec::new(),
+        }
+    }
+
+    /// The same, once there is a change, or `within` passed.
+    #[must_use]
+    pub fn waiting(self, within: Duration) -> Self {
+        Self { within, ..self }
+    }
+
+    /// The same, which gives the watches `left` up.
+    #[must_use]
+    pub fn leaving(self, left: Vec<Number>) -> Self {
+        Self { left, ..self }
+    }
+
+    fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        let (reign, heard) = self.heard;
+        put_u64(out, reign.get());
+        put_u64(out, heard.get());
+        put_moment(out, self.past);
+        put_u64(out, millis(self.within));
+        put_count(out, self.left.len())?;
+        self.left
+            .iter()
+            .for_each(|number| put_u64(out, number.get()));
+        Ok(())
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let heard = (Reign::new(reader.read()?), Heard::new(reader.read()?));
+        let past = Deadline::from_nanos(reader.read()?);
+        let within = Duration::from_millis(reader.read()?);
+        let count = reader.read::<u32>()?;
+        if usize::try_from(count).map_or(true, |count| count > MOST_LEFT) {
+            return Err(DecodeError::Invalid);
+        }
+        let left = (0..count).map(|_| Ok(Number::new(reader.read()?)));
+        let left = left.collect::<Result<_, DecodeError>>()?;
+        Ok(Self::new(heard, past).waiting(within).leaving(left))
+    }
+}
+
+impl Live {
+    /// `read`, by `holder`, who numbers the watch of what it looks at
+    /// `number`.
+    #[must_use]
+    pub const fn read(holder: Holder, number: Number, read: Read) -> Self {
+        let asked = Asked::Read(number, read);
+        Self { holder, asked }
+    }
+
+    /// `heed`, by `holder`.
+    #[must_use]
+    pub const fn heed(holder: Holder, heed: Heed) -> Self {
+        let asked = Asked::Heed(heed);
+        Self { holder, asked }
+    }
+
+    /// How long whoever asks waits for a change: `None` when it reads.
+    #[must_use]
+    pub const fn within(&self) -> Option<Duration> {
+        match &self.asked {
+            Asked::Heed(heed) => Some(heed.within),
+            Asked::Read(..) => None,
+        }
+    }
+
+    /// Waits until the leader's `replica` has something to tell whoever asks,
+    /// if it asks for changes. Its answer is to be read after that.
+    pub async fn stirred(&self, replica: &impl Replicated) {
+        let (Asked::Heed(heed), Some(watches)) = (&self.asked, replica.watches()) else {
+            return;
+        };
+        watches.leave(self.holder, &heed.left);
+        loop {
+            let now = replica.moment();
+            let bell = watches.bell(self.holder, now);
+            let words = watches.words(self.holder, heed.heard, now);
+            if words.reign != heed.heard.0 || !words.words.is_empty() {
+                return;
+            }
+            bell.notified().await;
+        }
+    }
+
+    /// Whether the node asked runs an app to answer it.
+    pub(crate) const fn runs_an_app(&self) -> bool {
+        matches!(self.asked, Asked::Read(_, Read::App(..)))
+    }
+
+    /// Appends it, tagged.
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(LIVE);
+        out.extend_from_slice(&self.holder.get().to_le_bytes());
+        match &self.asked {
+            Asked::Read(number, read) => {
+                out.push(READ);
+                put_u64(out, number.get());
+                read.encode(out)
+            }
+            Asked::Heed(heed) => {
+                out.push(HEED);
+                heed.encode(out)
+            }
+        }
+    }
+
+    /// Reads what [`Self::encode`] wrote past its tag.
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let holder = Holder::new(reader.read()?);
+        match reader.read::<u8>()? {
+            READ => {
+                let number = Number::new(reader.read()?);
+                Ok(Self::read(holder, number, Read::decode(reader)?))
+            }
+            HEED => Ok(Self::heed(holder, Heed::decode(reader)?)),
+            other => Err(DecodeError::Tag(other)),
+        }
+    }
+
+    /// The answer of `replica`, which leads its shard. An app may search
+    /// `index`, which the node keeps of the shard.
+    pub(super) async fn answer(self, replica: &impl Replicated, index: Searched) -> Reply {
+        let Some(watches) = replica.watches() else {
+            return Reply::Failed("a leader is asked to watch, not a committee".to_owned());
+        };
+        match self.asked {
+            Asked::Read(number, read) => {
+                let watch = (self.holder, number);
+                kept(replica, (&watches, watch), (read, index)).await
+            }
+            Asked::Heed(heed) => heeded(replica, (&watches, self.holder), &heed).await,
+        }
+    }
+}
+
+/// What a leader tells a node that keeps answers up to date.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Told {
+    /// Since when it watches for the node: what was watched in another reign
+    /// is not any more.
+    reign: Reign,
+    what: What,
+}
+
+/// What of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum What {
+    /// What a read came to.
+    Kept(Kept),
+    /// What changed.
+    Changes(Changes),
+}
+
+/// What a read came to that is to be kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Kept {
+    /// Whether what it looked at is watched.
+    pub placed: Placed,
+    /// The first moment at which some of what it found is there no more
+    /// though nothing changes, if there is one.
+    pub until: Option<Deadline>,
+    /// What it found, as the read alone is answered.
+    pub reply: Box<Reply>,
+}
+
+/// What changed of what is watched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Changes {
+    /// Every change up to `quiet` that was not heard, and maybe later ones.
+    pub words: Vec<Word>,
+    /// How many are heard once these are.
+    pub heard: Heard,
+    /// The moment up to which these are all.
+    pub quiet: Deadline,
+}
+
+impl Told {
+    pub(in crate::remote) const fn new(reign: Reign, what: What) -> Self {
+        Self { reign, what }
+    }
+
+    /// `words`, which are all up to `quiet`.
+    fn changes(
+        Words {
+            reign,
+            words,
+            heard,
+            ..
+        }: Words,
+        quiet: Deadline,
+    ) -> Self {
+        let changes = Changes {
+            words,
+            heard,
+            quiet,
+        };
+        Self::new(reign, What::Changes(changes))
+    }
+
+    /// Since when the leader watches, and what it tells.
+    #[must_use]
+    pub fn into_parts(self) -> (Reign, What) {
+        (self.reign, self.what)
+    }
+
+    /// Appends it, tagged.
+    pub(in crate::remote) fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
+        out.push(TOLD);
+        put_u64(out, self.reign.get());
+        match &self.what {
+            What::Kept(kept) => {
+                out.push(READ);
+                out.push(match kept.placed {
+                    Placed::Watching => WATCHING,
+                    Placed::Changed => CHANGED,
+                    Placed::Full | _ => FULL,
+                });
+                match kept.until {
+                    None => out.push(NONE),
+                    Some(until) => {
+                        out.push(SOME);
+                        put_moment(out, until);
+                    }
+                }
+                put_bytes(out, &kept.reply.encode()?)
+            }
+            What::Changes(changes) => {
+                out.push(HEED);
+                put_u64(out, changes.heard.get());
+                put_moment(out, changes.quiet);
+                put_count(out, changes.words.len())?;
+                for word in &changes.words {
+                    put_u64(out, word.number.get());
+                    put_moment(out, word.moment);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Reads what [`Self::encode`] wrote past its tag. What it holds is no
+    /// such reply itself.
+    pub(in crate::remote) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let reign = Reign::new(reader.read()?);
+        let what = match reader.read::<u8>()? {
+            READ => {
+                let placed = match reader.read::<u8>()? {
+                    WATCHING => Placed::Watching,
+                    CHANGED => Placed::Changed,
+                    FULL => Placed::Full,
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                let until = match reader.read::<u8>()? {
+                    NONE => None,
+                    SOME => Some(Deadline::from_nanos(reader.read()?)),
+                    other => return Err(DecodeError::Tag(other)),
+                };
+                let reply = reader.bytes()?;
+                if reply.first() == Some(&TOLD) {
+                    return Err(DecodeError::Invalid);
+                }
+                What::Kept(Kept {
+                    placed,
+                    until,
+                    reply: Box::new(Reply::decode(reply)?),
+                })
+            }
+            HEED => {
+                let heard = Heard::new(reader.read()?);
+                let quiet = Deadline::from_nanos(reader.read()?);
+                let mut words = Vec::new();
+                for _ in 0..reader.read::<u32>()? {
+                    let number = Number::new(reader.read()?);
+                    words.push(Word::new(number, Deadline::from_nanos(reader.read()?)));
+                }
+                What::Changes(Changes {
+                    words,
+                    heard,
+                    quiet,
+                })
+            }
+            other => return Err(DecodeError::Tag(other)),
+        };
+        Ok(Self::new(reign, what))
+    }
+}
+
+fn put_u64(out: &mut Vec<u8>, number: u64) {
+    out.extend_from_slice(&number.to_le_bytes());
+}
+
+fn put_moment(out: &mut Vec<u8>, moment: Deadline) {
+    put_u64(out, moment.nanos());
+}
+
+/// What `read` comes to on `replica`, and whether what it looked at is
+/// watched from then on. A read that finds nothing out is answered as it is
+/// alone.
+async fn kept(
+    replica: &impl Replicated,
+    (watches, (holder, number)): (&Watches, (Holder, Number)),
+    (read, index): (Read, Searched),
+) -> Reply {
+    // What applies from now on is compared with what the read looks at.
+    let reign = watches.hold(holder, replica.moment());
+    let moment = read.moment();
+    let recorder = Arc::new(Recorder::default());
+    let reply = match read {
+        Read::Looks(asked) => as_of::lead(replica, &asked, Some(&recorder)).await,
+        // The node that asks checked who calls, as for any call of an app.
+        Read::App(moment, call) => query::lead(replica, index, (moment, *call), &recorder).await,
+    };
+    if !matches!(reply, Reply::AsOf(_) | Reply::Applied(_)) {
+        return reply;
+    }
+    let Recorded { reads, until, .. } = recorder.recorded();
+    let placed = replica.read(|state| {
+        // It told what was as of the moment, so nothing commits by then.
+        let Ok(view) = state.pledged(moment).as_of(moment) else {
+            return Placed::Changed;
+        };
+        let newest = KvStateOn::version(state.kv());
+        let seen = Seen::new(view.at(), newest, |version| view.sees(version));
+        watches.place((holder, reign), (number, reads), &seen)
+    });
+    match placed.await {
+        Ok(placed) => {
+            let kept = Kept {
+                placed,
+                until,
+                reply: Box::new(reply),
+            };
+            Reply::Told(Told::new(reign, What::Kept(kept)))
+        }
+        Err(error) => failed(error),
+    }
+}
+
+/// What changed of what `holder` has watched, as `heed` asks: it does not
+/// wait.
+async fn heeded(
+    replica: &impl Replicated,
+    (watches, holder): (&Watches, Holder),
+    heed: &Heed,
+) -> Reply {
+    watches.leave(holder, &heed.left);
+    let past = heed.past.max(replica.moment());
+    let pledged = match replica.pledge(past).await {
+        Ok(pledged) => pledged,
+        Err(error) => return failed(error),
+    };
+    // The words are read after the moment is closed: they are all by then.
+    let told = replica.read(|state| {
+        let quiet = match state.pledged(pledged).as_of(past) {
+            Ok(_) => past,
+            Err(Unsettled::Open { closed }) => closed,
+            Err(Unsettled::Forgotten | _) => Deadline::ZERO,
+        };
+        Told::changes(watches.words(holder, heed.heard, replica.moment()), quiet)
+    });
+    told.await.map_or_else(failed, Reply::Told)
+}
