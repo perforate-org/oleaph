@@ -88,3 +88,11 @@ quote = "Every machine that runs the daemon signs as the same one"
 [[spec]]
 target = "docs/daemons.md#apps-of-a-bft-space"
 quote = "replaces the whole list, of 64 at most"
+
+[[spec]]
+target = "docs/daemons.md#requests-from-a-bft-space"
+quote = "No single node of the `bft` space is believed: a request counts only with its committee's proof."
+
+[[spec]]
+target = "docs/daemons.md#requests-from-a-bft-space"
+quote = "the same promises hold"

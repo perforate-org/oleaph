@@ -103,6 +103,7 @@ impl Changed {
             | Call::Deliver(..)
             | Call::Grounded(..)
             | Call::Listed(..)
+            | Call::Mails(..)
             | Call::Successions(_)
             | Call::Reshaped
             | Call::Parcel { .. }
@@ -148,6 +149,7 @@ impl Changed {
             | Command::Collect(_)
             | Command::Install(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Hand(_)
             | Command::Tick
             | _ => false,

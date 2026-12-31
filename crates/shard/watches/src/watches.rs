@@ -324,11 +324,8 @@ impl Inner {
         for held in self.holders.values() {
             held.bell.notify_one();
         }
-        *self = Self {
-            counted: self.counted,
-            reigns: self.reigns.clone(),
-            ..Self::default()
-        };
+        // Its reigns are hashed by other keys from here on.
+        *self = Self::default();
     }
 
     /// What it has of `holder`, heard from `now`.

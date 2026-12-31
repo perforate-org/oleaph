@@ -154,12 +154,12 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
     let _wrote = replica.apply(Command::Call(call("put", &["app/shop/a"])));
     // Nothing more commits before this.
     replica.tick(NOW + 100);
-    let found = |millis| {
+    let asked = |millis| {
         let live = Live::read(HOLDER, Number::new(millis), app_read(millis));
-        ask(&replica, Call::Live(Box::new(live)))
+        Call::Live(Box::new(live))
     };
     for (millis, value) in [(NOW, ""), (NOW + 50, "1")] {
-        let Reply::Told(told) = found(millis) else {
+        let Reply::Told(told) = ask(&replica, asked(millis)) else {
             panic!("told as of {millis}");
         };
         let (_, What::Kept(kept)) = told.into_parts() else {
@@ -171,14 +171,14 @@ fn an_app_reads_as_of_a_moment_that_the_shard_may_not_have_come_to() {
         let expected = format!("{value}@{millis}").into_bytes();
         assert_eq!(reply, Interpreted::Replied(expected));
     }
-    let late = found(NOW + 200);
+    let late = ask(&replica, asked(NOW + 200));
     assert!(matches!(late, Reply::Unsettled(_)), "{late:?}");
 
     // Without the keys of the app.
     let span = Span::new("m", End::Unbounded).unwrap();
     let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(5), span, Epoch::new(1));
     let elsewhere = Fake::of(shard, Route::Here).watching();
-    let refused = found(&elsewhere, NOW);
+    let refused = ask(&elsewhere, asked(NOW));
     assert!(matches!(refused, Reply::Misrouted(_)), "{refused:?}");
 }
 

@@ -9,8 +9,8 @@ use crate::across::Deadline;
 use crate::command::Command;
 use crate::command::body::Digest;
 use crate::command::call::Call;
+use crate::command::call::Caller;
 use crate::command::install::Candidate;
-use crate::command::outcall::caller::Caller;
 use crate::command::outcall::message::Message;
 use crate::command::outcall::{Outcall, OutcallId, Outcalled, Recipient, Sent};
 use crate::command::txn::WriteBatch;
@@ -95,7 +95,9 @@ fn what_a_call_asks_for_is_of_the_same_person() {
     let message = Message::new(shop(), b"p", Vec::new(), Vec::new());
     let sent = Sent::new(shop(), Outcall::to(Recipient::App(message), b"h"))
         .of_person(person)
-        .stamped(b"home", (Version::new(1), 0), Deadline::ZERO);
+        .stamped((b"home", (Version::new(1), 0), Deadline::ZERO), |to| {
+            panic!("no mail to {to}")
+        });
     assert_eq!(Call::delivered(&sent).unwrap().person(), person);
 }
 

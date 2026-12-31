@@ -19,10 +19,12 @@ use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds
 
 pub(super) mod as_of;
 pub(super) mod live;
+pub(super) mod mails;
 pub(super) mod parting;
 pub(crate) mod publishing;
 pub(crate) mod query;
 pub(super) mod rehearse;
+pub(super) mod shown;
 pub(super) mod status;
 mod writers;
 
@@ -133,6 +135,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
+        | Call::Mails(..)
         | Call::Successions(_)
         | Call::Reshaped => {
             Reply::Failed("only a Byzantine fault tolerant shard proves its state".to_owned())
