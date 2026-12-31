@@ -34,7 +34,6 @@ c247c8187eb8f4d6 crates/access/doors/postgres/src/serve/tests/crowded.rs a_chang
 2a8c1b1c2c3e30ad crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_has_as_many_rows_waiting_as_there_is_room_for
 10bcbc20c296bdfb crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_keeps_as_many_statements_as_there_is_room_for
 528948dded6ff978 crates/access/doors/postgres/src/serve/tests/crowded.rs a_client_that_sends_more_than_there_is_room_for_is_told_and_left
-69eec4532b3bad4d crates/access/doors/postgres/src/serve/tests/enums.rs labels_go_as_texts
 0a5c86b1a2143340 crates/access/doors/postgres/src/serve/tests/guarded.rs a_certificate_is_renewed_as_it_runs
 820759033dc9d012 crates/access/doors/postgres/src/serve/tests/guarded.rs a_pass_is_taken_over_what_is_encrypted
 f296d0a6d94a5de4 crates/access/doors/postgres/src/serve/tests/guarded.rs a_reader_changes_nothing
@@ -207,7 +206,7 @@ d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_a
 61183916b872e944 crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
 c60debc3b5661947 crates/access/system/tests/clients/granted.rs numbers_are_for_whoever_may_make_or_write_what_has_them
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
-3f010c9120729abe crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
+512dcb34dae4f051 crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
 4788b453a74bbbce crates/checks/sim/tests/sim/direct.rs concurrent_increments_apply_once_each
 aa8d9de98121903f crates/checks/sim/tests/sim/fast.rs a_write_on_the_fast_path_takes_one_round_trip
 98660cc5cc3882cf crates/checks/sim/tests/sim/fast.rs a_write_on_the_fast_path_that_was_done_stays
