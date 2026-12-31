@@ -64,6 +64,7 @@ then not look at who asks. Without the header each person's answer is made on it
 | --- | --- | --- |
 | answers that one connection follows | 100 | the next is refused |
 | the size of an answer | 1 MiB | `413` |
+| what a node holds of answers and requests | a share of its [memory for requests](protection.md#memory-for-requests) | `503` |
 
 To follow counts as one request for the [limits on requests](apps.md#limit-how-often-each-may-ask).
 Making an answer anew burns the [fuel](apps.md#limit-how-much-fuel-each-may-burn) of whoever follows

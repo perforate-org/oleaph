@@ -208,7 +208,7 @@ fn a_change_of_the_graph_is_told() {
         assert_eq!(placed, Placed::Watching);
     }
     note(&watches, 1, |noting| {
-        noting.spots(&labels(2).spots().unwrap())
+        noting.spots(&labels(2).spots().unwrap());
     });
     assert_eq!(heard(&watches, reign, 0), [(2, 1)]);
     let mut late = Reads::default();
@@ -301,7 +301,7 @@ proptest! {
                 wrote.iter().any(|key| reads.looked_keys().looks_at(&key.as_slice().into()))
                     || over.iter().any(|span| reads.looked_keys().meets(&Stretch::from(span)))
             });
-            let first = { changes }.map(|(_, version)| version).find(|version| version > seen);
+            let first = { changes }.map(|(_, at)| at).find(|at| at > seen);
             let is_late = first.is_some_and(|first| first <= when);
             let expected = if is_late { Placed::Changed } else { Placed::Watching };
             prop_assert_eq!(came, expected, "{}", number);

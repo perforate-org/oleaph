@@ -12,7 +12,7 @@ use super::{ANSWER_TIMEOUT, Console, ask_for};
 fn served(dir: &std::path::Path) -> (Console, String) {
     let node = ["--id", "1", "--listen", "127.0.0.1:0", "--found"];
     let web = ["--http", "127.0.0.1:0", "--http-gql", "default"];
-    let mut console = Console::start(&[node.as_slice(), &web].concat(), dir);
+    let console = Console::start(&[node.as_slice(), &web].concat(), dir);
     let calling = console.read(1);
     let addr = calling
         .strip_prefix("calling apps over HTTP at http://")
@@ -81,7 +81,7 @@ fn what_a_client_follows_is_sent_again_whenever_it_is_another() {
         json!({"follow": "count", "path": "/default/site/count"}),
         json!({"follow": "notes", "method": "POST", "path": "/default/_gql", "body": COUNT}),
     ];
-    let mut hear = |socket: &mut TcpStream| {
+    let hear = |socket: &mut TcpStream| {
         let mut reader = socket.try_clone().unwrap();
         bodies(|| serde_json::from_str(&heard(&mut reader)).unwrap())
     };

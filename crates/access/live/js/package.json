@@ -11,7 +11,8 @@
   ],
   "scripts": {
     "check": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "test:node": "node --test test/*.node.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",

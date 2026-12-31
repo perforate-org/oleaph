@@ -32,8 +32,8 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn span() -> impl Strategy<Value = Span> {
-        let end = proptest::option::weighted(0.8, key());
-        (key(), end).prop_map(|(one, other)| {
+        let other = proptest::option::weighted(0.8, key());
+        (key(), other).prop_map(|(one, other)| {
             let (start, end) = match other {
                 Some(other) if other != one => {
                     (one.clone().min(other.clone()), End::Before(one.max(other)))

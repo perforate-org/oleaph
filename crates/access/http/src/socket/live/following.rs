@@ -5,12 +5,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::{HeaderMap, StatusCode};
+use oleaph_doors::Load;
 use oleaph_edge::Asker;
 use oleaph_storage::Deadline;
 use tokio::time::Instant;
 
 use super::asks::{Followed, Question, Said};
-use super::reader::{Follows, Live, Name, Whose};
+use super::reader::{CROWDED, Follows, Live, Name, Whose};
 use crate::Apps;
 use crate::asked::rates::Rates;
 
@@ -38,6 +39,8 @@ pub(super) struct Following<A> {
 struct Asked {
     question: Question,
     by: By,
+    /// What the node holds of it.
+    _load: Load,
 }
 
 /// How a question is asked.
@@ -89,6 +92,11 @@ impl<A: Apps> Following<A> {
             let why = format!("a connection follows {MOST} requests at most");
             return Some(ended(&name, (StatusCode::TOO_MANY_REQUESTS, &why)));
         }
+        let mut load = Load::from(self.whom.network());
+        if load.hold(followed.len()).is_err() {
+            self.leave(&name);
+            return Some(ended(&name, (StatusCode::SERVICE_UNAVAILABLE, CROWDED)));
+        }
         let asking = (self.apps.as_ref(), &self.rates);
         let sent = (self.headers.clone(), self.whom);
         let question = match followed.question(asking, sent).await {
@@ -100,8 +108,12 @@ impl<A: Apps> Following<A> {
             }
         };
         self.session.follow(name.clone(), question.own().clone());
-        let by = By::Client;
-        let _former = self.questions.insert(name, Asked { question, by });
+        let asked = Asked {
+            question,
+            by: By::Client,
+            _load: load,
+        };
+        let _former = self.questions.insert(name, asked);
         None
     }
 

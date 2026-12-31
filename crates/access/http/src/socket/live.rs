@@ -43,6 +43,8 @@
 mod asks;
 mod following;
 mod reader;
+#[cfg(test)]
+mod tests;
 
 use std::convert::Infallible;
 use std::sync::Arc;

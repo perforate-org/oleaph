@@ -150,6 +150,7 @@ pub(super) struct Ask {
     name: [u8; 32],
     what: Arc<What>,
     tab: Tab,
+    whom: Asker,
 }
 
 /// What is asked.
@@ -183,6 +184,11 @@ impl Ask {
     /// Who pays for what the answer burns.
     pub(super) const fn tab(&self) -> &Tab {
         &self.tab
+    }
+
+    /// Who first asked it, who the node holds the answer for.
+    pub(super) const fn whom(&self) -> Asker {
+        self.whom
     }
 }
 
@@ -262,6 +268,17 @@ impl Followed {
     /// The name that the client gave it.
     pub(super) fn name(&self) -> &str {
         &self.name
+    }
+
+    /// How many bytes there are to hold of it.
+    pub(super) fn len(&self) -> usize {
+        let headers = self.headers.iter();
+        let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
+        [&self.name, &self.path, &self.body]
+            .into_iter()
+            .map(String::len)
+            .chain(headers)
+            .fold(0, usize::saturating_add)
     }
 
     /// The request that it is, with `headers`, those of the one that opened
@@ -346,7 +363,10 @@ impl Followable {
         };
         let signer = signing.map(Signing::sender);
         let Some(visit) = visit else {
-            return Ok((self.apart((apps, signer), Tab::default()).await?, None));
+            return Ok((
+                self.apart((apps, signer), Tab::default(), whom).await?,
+                None,
+            ));
         };
         let Some((space, faced)) = visit.met(apps).await else {
             return Err(Answer::unnamed(visit.space()));
@@ -363,7 +383,7 @@ impl Followable {
         let limits = (&before, faced.limits());
         let tab = rates.known(known, limits, signer).map_err(refused)?;
         if faced.face() != Face::Handler {
-            return Ok((self.apart((apps, signer), tab).await?, None));
+            return Ok((self.apart((apps, signer), tab, whom).await?, None));
         }
         if ![
             Method::GET,
@@ -388,6 +408,7 @@ impl Followable {
                 name,
                 what: Arc::new(What::Call(space, signed::by(call, by), Face::Handler)),
                 tab: tab.clone(),
+                whom,
             })
         };
         // What says who asks is the client's own to be asked with.
@@ -399,11 +420,12 @@ impl Followable {
     }
 
     /// The question it is of an app of procedures or of a space's graph, by
-    /// `signer`, which `tab` pays for.
+    /// `signer`, which `tab` pays for and `whom` asked first.
     async fn apart<A: Apps>(
         self,
         (apps, signer): (&A, Option<&Principal>),
         tab: Tab,
+        whom: Asker,
     ) -> Result<Ask, Answer> {
         let naming = Naming::new().put(oleaph_edge::target_of(&self.uri).as_bytes());
         let naming = naming.put(&self.body).signer(signer);
@@ -437,6 +459,7 @@ impl Followable {
             name: naming.put(&space.get().to_le_bytes()).done(),
             what: Arc::new(what),
             tab,
+            whom,
         })
     }
 }

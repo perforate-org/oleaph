@@ -14,6 +14,7 @@ use hyper::StatusCode;
 use hyper::body::Bytes;
 use hyper::header::{CACHE_CONTROL, RETRY_AFTER, SET_COOKIE, VARY};
 use oleaph_client::{Direct, Shards};
+use oleaph_doors::{Full, Load};
 use oleaph_live::{Ears, Found, Keeper, Listening, News, Session, Source, Unfound};
 use oleaph_query::{Known, Queries};
 use oleaph_storage::{Face, Reads};
@@ -38,6 +39,14 @@ pub(super) type Name = String;
 /// connections of all servers that are given the same share the answers.
 #[derive(Clone)]
 pub struct Live(Arc<dyn Keeps>);
+
+#[cfg(test)]
+impl Live {
+    /// What `keeps` keeps up to date.
+    pub(super) fn kept_by(keeps: impl Keeps + 'static) -> Self {
+        Self(Arc::new(keeps))
+    }
+}
 
 impl Live {
     /// What `shards` hold. What is counted of the queries, each of those
@@ -76,10 +85,10 @@ impl fmt::Debug for Live {
 }
 
 /// A future that borrows what it is of.
-type Later<'of, T> = Pin<Box<dyn Future<Output = T> + Send + 'of>>;
+pub(super) type Later<'of, T> = Pin<Box<dyn Future<Output = T> + Send + 'of>>;
 
 /// A [`Keeper`], whatever its shards are.
-trait Keeps: Send + Sync {
+pub(super) trait Keeps: Send + Sync {
     fn listen(&self) -> Later<'_, ()>;
     fn session(&self) -> Box<dyn Follows>;
 }
@@ -166,9 +175,17 @@ impl<S: Shards + Send> Source<S> for Reader {
                 (Answer::queried(answered), ages)
             }
         };
-        let told = Told::of(answer).await?;
-        let found = Found::new(told.0);
-        Ok(match (ages, told.1) {
+        let (told, fate) = Told::of(answer).await?;
+        let (told, fate) = match told.held(Load::from(ask.whom().network())) {
+            Ok(told) => (told, fate),
+            // Whoever holds less by then hears of it.
+            Err(_full) => {
+                let why = Told::why(StatusCode::SERVICE_UNAVAILABLE, CROWDED);
+                (why.await, Fate::Later)
+            }
+        };
+        let found = Found::new(told);
+        Ok(match (ages, fate) {
             (_, Fate::Later) => found.within(LATER),
             (Some(ages), Fate::Stands) => found.within(ages),
             (None, Fate::Stands) => found,
@@ -176,21 +193,39 @@ impl<S: Shards + Send> Source<S> for Reader {
     }
 }
 
+/// Why nothing more is held for a client.
+pub(super) const CROWDED: &str = "too much is followed at once: follow less, or try again";
+
 /// How long an answer stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Fate {
+pub(super) enum Fate {
     Stands,
     /// It says to ask again.
     Later,
 }
 
+/// What the node holds of an answer, which says nothing of the answer.
+#[derive(Debug)]
+struct Held {
+    _load: Option<Load>,
+}
+
+impl PartialEq for Held {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Held {}
+
 /// An answer, as a client is told it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Told {
     status: StatusCode,
     headers: BTreeMap<String, String>,
     body: Bytes,
     whose: Whose,
+    load: Held,
 }
 
 /// Whom an answer may be told.
@@ -208,7 +243,7 @@ impl Told {
     /// # Errors
     ///
     /// When it says that the shards did not answer for now.
-    async fn of(answer: Answer) -> Result<(Self, Fate), Unfound> {
+    pub(super) async fn of(answer: Answer) -> Result<(Self, Fate), Unfound> {
         if answer.points() {
             let why = "an answer that points to an object is not followed";
             return Ok((
@@ -274,8 +309,18 @@ impl Told {
             headers,
             body,
             whose,
+            load: Held { _load: None },
         };
         (told, fate)
+    }
+
+    /// The answer, whose bytes `load` counts for as long as it is held.
+    fn held(mut self, mut load: Load) -> Result<Self, Full> {
+        let headers = self.headers.iter();
+        let headers = headers.map(|(name, value)| name.len().saturating_add(value.len()));
+        load.hold(headers.fold(self.body.len(), usize::saturating_add))?;
+        self.load = Held { _load: Some(load) };
+        Ok(self)
     }
 
     pub(super) const fn whose(&self) -> Whose {

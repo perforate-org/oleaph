@@ -30,7 +30,7 @@ use super::{Apps, Door, Entrance, Handed, MOST_AHEAD, MOUNTED, Signer, Standing,
 /// One space, `games`, whose app answers each call with what it was
 /// given, and remembers the calls.
 #[derive(Debug, Default)]
-struct Echo {
+pub(crate) struct Echo {
     calls: Mutex<Vec<(SpaceId, Call)>>,
     /// The number of the request each of them was made for.
     numbers: Mutex<Vec<Option<RequestId>>>,
@@ -48,11 +48,27 @@ struct Echo {
     /// How often each may ask the apps, and that version, once a test says.
     limits: std::sync::OnceLock<Rules>,
     of_candidate: std::sync::OnceLock<Rules>,
+    /// How many milliseconds passed since [`NOW`].
+    passed: std::sync::atomic::AtomicU64,
     /// What nobody may ask the apps for a while, once a test says.
     pauses: std::sync::OnceLock<Pauses>,
 }
 
 impl Echo {
+    /// Has `passed` pass.
+    pub(crate) fn pass(&self, passed: std::time::Duration) {
+        let passed = u64::try_from(passed.as_millis()).unwrap();
+        let _before = self
+            .passed
+            .fetch_add(passed, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Has its spaces believe `witness`.
+    pub(crate) fn believing(self, witness: super::Witness) -> Self {
+        self.witness.set(witness).unwrap();
+        self
+    }
+
     /// The number of the request of each call.
     fn numbers(&self) -> Vec<Option<RequestId>> {
         self.numbers.lock().unwrap().clone()
@@ -225,7 +241,9 @@ impl Apps for Echo {
 
     fn now(&self) -> std::time::SystemTime {
         std::time::UNIX_EPOCH
-            .checked_add(std::time::Duration::from_millis(NOW))
+            .checked_add(std::time::Duration::from_millis(
+                NOW + self.passed.load(std::sync::atomic::Ordering::Relaxed),
+            ))
             .unwrap()
     }
 
@@ -734,7 +752,7 @@ async fn a_handler_that_gives_no_response_answers_why() {
 
 /// A signer whose key speaks for itself, of an algorithm that stands
 /// against a quantum computer, and the principal it signs as.
-fn signer_of(seed: u8) -> (Signer, Principal) {
+pub(crate) fn signer_of(seed: u8) -> (Signer, Principal) {
     use oleaph_crypto::{Algorithm, Chain, SigningKey};
     let key = SigningKey::from_seed(Algorithm::MlDsa65, [seed; 32]);
     let principal = Principal::of(&key.verifying_key());
@@ -758,7 +776,7 @@ fn request_with(method: &str, target: &str, body: &str, headers: &hyper::HeaderM
 }
 
 /// A moment a minute after [`NOW`].
-const fn soon() -> oleaph_storage::Deadline {
+pub(crate) const fn soon() -> oleaph_storage::Deadline {
     oleaph_storage::Deadline::from_millis(NOW + 60_000)
 }
 

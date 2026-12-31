@@ -53,6 +53,14 @@ pub struct News<K> {
     pub changed: Vec<K>,
 }
 
+impl<K> News<K> {
+    /// That those of `changed` are others, all of them as of `moment`.
+    #[must_use]
+    pub const fn new(moment: Deadline, changed: Vec<K>) -> Self {
+        Self { moment, changed }
+    }
+}
+
 impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q, K> {
     /// One that follows nothing, of what `keeper` keeps.
     #[must_use]
@@ -121,7 +129,7 @@ impl<S: Shards + Send, Q: Source<S>, K: Clone + Ord + Send + Sync> Session<S, Q,
             let changed: Vec<K> = changed.collect();
             if !changed.is_empty() || moment.since(self.told) >= BEAT {
                 self.told = self.told.max(moment);
-                return News { moment, changed };
+                return News::new(moment, changed);
             }
             self.wait().await;
         }
