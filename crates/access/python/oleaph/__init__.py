@@ -7,6 +7,7 @@ It reads and writes in as few round trips as each operation allows. See
 from . import errors, nodes, t, temporal
 from ._json import Json
 from .batch import Batch
+from .cached import CachedSpace
 from .client import (
     DELETE,
     Cluster,
@@ -39,6 +40,7 @@ __all__ = [
     "DELETE",
     "Batch",
     "Bounds",
+    "CachedSpace",
     "Cluster",
     "DecodeError",
     "Direction",

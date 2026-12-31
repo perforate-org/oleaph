@@ -145,12 +145,12 @@ pub(crate) enum Writes {
     Guarded(Guarded),
 }
 
-/// The writes `frame` holds, on `space`.
+/// The writes `frame` holds, on `space`, and their keys.
 ///
 /// # Errors
 ///
 /// When the frame does not read.
-pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError> {
+pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<(Writes, Vec<Raw>), DecodeError> {
     let map = whole(space);
     let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
     let plain = acts.iter().try_fold(Batch::new(), |batch, act| match act {
@@ -162,7 +162,8 @@ pub(crate) fn writes(space: SpaceId, frame: &[u8]) -> Result<Writes, DecodeError
         Act::Delete { key } => Some(batch.remove(&map, key)),
         Act::Insert { .. } | Act::Add { .. } => None,
     });
-    Ok(plain.map_or_else(|| Writes::Guarded(together(space, &acts)), Writes::Plain))
+    let writes = plain.map_or_else(|| Writes::Guarded(together(space, &acts)), Writes::Plain);
+    Ok((writes, keys_of(acts)))
 }
 
 /// The writes `frame` holds, each a put or a delete.
@@ -186,14 +187,25 @@ pub(crate) fn plain(frame: &[u8]) -> Result<WriteBatch, DecodeError> {
 }
 
 /// The writes `frame` holds, on `space`, for one shard to apply
-/// whether or not they have conditions.
+/// whether or not they have conditions, and their keys.
 ///
 /// # Errors
 ///
 /// When the frame does not read.
-pub(crate) fn guarded(space: SpaceId, frame: &[u8]) -> Result<Guarded, DecodeError> {
+pub(crate) fn guarded(space: SpaceId, frame: &[u8]) -> Result<(Guarded, Vec<Raw>), DecodeError> {
     let acts: Vec<Act> = acts(frame).collect::<Result<_, _>>()?;
-    Ok(together(space, &acts))
+    Ok((together(space, &acts), keys_of(acts)))
+}
+
+/// The keys that `acts` write.
+fn keys_of(acts: Vec<Act>) -> Vec<Raw> {
+    let key = |act| match act {
+        Act::Put { key, .. }
+        | Act::Delete { key }
+        | Act::Insert { key, .. }
+        | Act::Add { key, .. } => key,
+    };
+    acts.into_iter().map(key).collect()
 }
 
 /// `acts`, on `space`, to run as one.
@@ -267,10 +279,10 @@ fn put_failure(out: &mut Vec<u8>, failure: &Failure) -> io::Result<()> {
 /// # Errors
 ///
 /// When a value is longer than a frame can say.
-pub(crate) fn values(held: &[Option<Vec<u8>>]) -> io::Result<Vec<u8>> {
+pub(crate) fn values<V: AsRef<[u8]>>(held: &[Option<V>]) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     for value in held {
-        put_held(&mut out, value.as_deref())?;
+        put_held(&mut out, value.as_ref().map(AsRef::as_ref))?;
     }
     Ok(out)
 }
@@ -477,7 +489,8 @@ mod tests {
             .put(&map, &Raw::new("a"), &b"1".to_vec())
             .remove(&map, &Raw::new("b"))
             .put_expiring(&map, &Raw::new("c"), &b"2".to_vec(), length);
-        let read = writes(HERE, &frame).unwrap();
+        let (read, keys) = writes(HERE, &frame).unwrap();
+        assert_eq!(keys, ["a", "b", "c"].map(Raw::new));
         let expected = Writes::Plain(expected);
         assert_eq!(format!("{read:?}"), format!("{expected:?}"));
     }
@@ -520,11 +533,13 @@ mod tests {
                 expected().add_within(&counters, &key, 4, within),
             ),
         ] {
-            let read = writes(HERE, &[plain(), laid].concat()).unwrap();
+            let (read, keys) = writes(HERE, &[plain(), laid].concat()).unwrap();
+            assert_eq!(keys.get(..3), Some(&["a", "b", "c"].map(Raw::new)[..]));
             let whole = Writes::Guarded(whole);
             assert_eq!(format!("{read:?}"), format!("{whole:?}"));
         }
-        let read = guarded(HERE, &plain()).unwrap();
+        let (read, keys) = guarded(HERE, &plain()).unwrap();
+        assert_eq!(keys, ["a", "b"].map(Raw::new));
         assert_eq!(format!("{read:?}"), format!("{:?}", expected()));
     }
 

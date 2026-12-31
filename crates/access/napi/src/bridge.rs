@@ -62,20 +62,31 @@ impl Holding {
     }
 }
 
+/// What else a client joins a cluster with.
+#[napi(object, object_to_js = false)]
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct Joining {
+    /// The files of the charters it believes.
+    pub charters: Vec<String>,
+    /// How many bytes of copies there is room for.
+    pub cache: Option<u32>,
+}
+
 /// Joins the cluster at `url`, whose calls hand their answers to `take`, as the
-/// client that goes by the key of `holding`, believing the charters in the
-/// files `charters`.
+/// client that goes by the key of `holding`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
     url: Option<String>,
     holding: Holding,
-    charters: Vec<String>,
+    joining: Joining,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
-    let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(url, holding.given(), charters);
+    let charters = joining.charters.into_iter().map(PathBuf::from).collect();
+    let cache = joining.cache.and_then(|bytes| usize::try_from(bytes).ok());
+    let work = oleaph_driver::Cluster::join(url, holding.given(), charters, cache);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
@@ -187,6 +198,19 @@ impl Space {
     #[napi]
     pub fn get_many(&self, id: u32, keys: &[u8]) {
         self.answers.answer(id, self.here.get_many(keys));
+    }
+
+    /// The same, if a copy that is good is kept of each.
+    #[napi]
+    #[must_use]
+    pub fn copies(&self, keys: &[u8]) -> Option<Buffer> {
+        self.here.copies(keys).map(Buffer::from)
+    }
+
+    /// The same, by the copies that are good.
+    #[napi]
+    pub fn cached(&self, id: u32, keys: &[u8]) {
+        self.answers.answer(id, self.here.cached(keys));
     }
 
     /// The entries the window of the frame `asked` asks for.

@@ -1,16 +1,18 @@
 //! What reaches a cluster, until it is cut.
 
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use oleaph_client::Client;
 use oleaph_net::{Endpoint, Quic, Wall};
 use oleaph_query::Known;
-use oleaph_sdk::Db;
+use oleaph_sdk::{Db, Raw};
+use oleaph_shard::SpaceId;
 use parking_lot::Mutex;
 use tokio::sync::watch;
 
 use crate::failure::{Code, Failure};
 use crate::kept::Kept;
+use crate::near::Near;
 
 /// What a cluster is reached through: the client, the endpoint it has its
 /// connections on, and the names its queries have read.
@@ -20,6 +22,10 @@ pub(crate) struct Joined {
     known: Arc<Known>,
     /// What keeps the answers that somebody follows, while anybody does.
     kept: Mutex<Weak<Kept>>,
+    /// The copies of what the program reads, once it asks for any, and how many
+    /// bytes of them there is room for.
+    near: OnceLock<Near>,
+    room: usize,
     _endpoint: Endpoint,
 }
 
@@ -46,6 +52,29 @@ impl Joined {
         Ok(kept)
     }
 
+    /// The copies of what the program reads. It is to be called on Tokio's
+    /// threads.
+    pub(crate) fn near(&self) -> Result<&Near, Failure> {
+        if let Some(near) = self.near.get() {
+            return Ok(near);
+        }
+        let near = Near::new(&self.client, self.room)?;
+        Ok(self.near.get_or_init(|| near))
+    }
+
+    /// The same, if there are any.
+    pub(crate) fn copies(&self) -> Option<&Near> {
+        self.near.get()
+    }
+
+    /// Notes that the program wrote `keys` of `space`, as far as it knows: it is
+    /// to read what it wrote.
+    pub(crate) fn wrote(&self, space: SpaceId, keys: &[Raw]) {
+        if let Some(near) = self.copies() {
+            near.forget(space, keys);
+        }
+    }
+
     /// What a call `came` to, as [`Failure::explained`] says why it failed.
     pub(crate) async fn explained<T>(&self, came: Result<T, Failure>) -> Result<T, Failure> {
         match came {
@@ -68,11 +97,14 @@ pub(crate) struct Link {
 }
 
 impl Link {
-    pub(crate) fn new(endpoint: Endpoint, client: Client<Quic, Wall>) -> Self {
+    /// Through `client` on `endpoint`, with room for `room` bytes of copies.
+    pub(crate) fn new(endpoint: Endpoint, client: Client<Quic, Wall>, room: usize) -> Self {
         let joined = Joined {
             client: Arc::new(client),
             known: Arc::new(Known::nothing()),
             kept: Mutex::default(),
+            near: OnceLock::new(),
+            room,
             _endpoint: endpoint,
         };
         Self {
@@ -140,7 +172,7 @@ mod tests {
         let own = bound(&NodeSecret::from_seed([2; 32]));
         let entry = BTreeMap::from([(NodeId::new(1), peer)]);
         let client = Client::new(own.transport(), Wall::default(), entry, 1);
-        let joined = Link::new(own, client).joined().unwrap();
+        let joined = Link::new(own, client, 0).joined().unwrap();
         let code = async |code| {
             let failed = Failure::new(code, &"why");
             joined

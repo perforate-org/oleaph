@@ -53,6 +53,7 @@ export type {
   ValueType,
 } from "@oleaph/data";
 export { Batch, type PutOptions, type SumLimits } from "./batch.ts";
+export { type CachedSpace } from "./cached.ts";
 export {
   Cluster,
   connect,

@@ -14,6 +14,7 @@ use std::sync::Arc;
 use oleaph_client::{Across, Coordinator, Error, Transacted};
 use oleaph_net::{Quic, Wall};
 use oleaph_query::{Queries, Statement};
+use oleaph_sdk::Raw;
 use oleaph_shard::SpaceId;
 use oleaph_storage::{Abort, Window, WriteBatch};
 use parking_lot::Mutex;
@@ -174,12 +175,14 @@ async fn run(start: Start) {
     let mut across = Coordinator::new(joined.client()).begin(space);
     let queries = Queries::knowing(joined.client(), joined.known());
     let mut graph = None;
+    let mut wrote = Vec::new();
     while let Some(Ask {
         writes,
         act,
         answer,
     }) = asked.recv().await
     {
+        wrote.extend(writes.ops().iter().map(|op| Raw::new(op.key())));
         let written = across.write_in(space, &writes).await;
         let came = match (written, act) {
             (Err(error), _) => Err(Failure::of_read(error)),
@@ -198,6 +201,7 @@ async fn run(start: Start) {
                     None if across.writes() => ended(across.try_commit().await),
                     None => ended(across.try_verify().await),
                 };
+                joined.wrote(space, &wrote);
                 let _told = answer.send(joined.explained(came).await);
                 return;
             }

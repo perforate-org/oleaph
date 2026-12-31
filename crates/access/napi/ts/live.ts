@@ -8,7 +8,7 @@ import type { Calls } from "./calls.ts";
 import { returned } from "./error.ts";
 import { Answer } from "./frame.ts";
 import type { CallOptions } from "./options.ts";
-import { encodeWindow, entries } from "./window.ts";
+import { encodeWindow, entries, value } from "./window.ts";
 
 /** What is asked, and how what answers it is read. */
 type Question = {
@@ -230,9 +230,4 @@ export class LiveSpace extends LiveView {
       options,
     );
   }
-}
-
-function value<K, V>(map: TypedMap<K, V>, read: Answer): V | undefined {
-  const held = read.held();
-  return held === undefined ? undefined : map.value.fromBytes(held);
 }

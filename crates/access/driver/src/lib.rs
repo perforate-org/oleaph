@@ -28,6 +28,7 @@ mod graph;
 mod kept;
 mod link;
 mod live;
+mod near;
 mod rows;
 mod shape;
 mod space;

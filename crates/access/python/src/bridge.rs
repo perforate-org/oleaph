@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
+use pyo3::types::PyBytes;
 use pyo3::{IntoPyObjectExt as _, intern};
 
 use oleaph_driver::GivenKey;
@@ -23,20 +24,22 @@ type Future<'py> = PyResult<Bound<'py, PyAny>>;
 
 /// Joins the cluster at `url`.
 ///
-/// It is joined as the client that holds `key`, or the secret in `key_dir`,
-/// believing the charters in the files `charters`.
+/// It is joined as the client that holds a key, or the secret in a directory,
+/// believing the charters in the files `charters`, with room for `cache` bytes
+/// of copies.
 #[pyfunction]
 pub fn connect(
     py: Python<'_>,
     url: Option<String>,
-    key: Option<String>,
-    key_dir: Option<PathBuf>,
+    holding: (Option<String>, Option<PathBuf>),
     charters: Vec<PathBuf>,
+    cache: Option<usize>,
 ) -> Future<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters);
+    let (key, key_dir) = holding;
+    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters, cache);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
         Cluster { joined, answers }.into_py_any(py)
@@ -129,6 +132,18 @@ impl Space {
     /// The values the keys of the frame `keys` hold, as a frame.
     pub fn get_many<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
         self.answers.bytes(py, self.here.get_many(keys))
+    }
+
+    /// The same, if a copy that is good is kept of each.
+    #[must_use]
+    pub fn copies<'py>(&self, py: Python<'py>, keys: &[u8]) -> Option<Bound<'py, PyBytes>> {
+        let copies = self.here.copies(keys)?;
+        Some(PyBytes::new(py, &copies))
+    }
+
+    /// The same, by the copies that are good.
+    pub fn cached<'py>(&self, py: Python<'py>, keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.here.cached(keys))
     }
 
     /// The entries the window of the frame `asked` asks for.

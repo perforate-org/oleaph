@@ -288,6 +288,28 @@ for await (const row of db.stream.gql("MATCH (o:Order) RETURN o.id AS id, o.item
 - What a query has to gather before its first row, for `ORDER BY`, `DISTINCT` or
   a sum, still has to fit into the [memory of one query](https://github.com/perforate-org/oleaph/blob/main/docs/protection.md).
 
+## Copies of what is read often
+
+`db.cached` reads maps as `db` does, and keeps a copy of what it read in the
+program. The next read of the same key takes microseconds, and asks no node:
+
+```ts
+const settings = await db.cached.get(tenants, tenantId);
+```
+
+- A copy goes as soon as the shard tells that somebody wrote the key, wherever
+  they did. Word of that takes about as long as an answer does, so a read in that
+  moment may still get the value before. While a shard cannot be reached, its
+  copies are good for 20 seconds.
+- What your program wrote through the same `cluster`, it reads at once.
+- `db.get`, `update` and `transact` never use a copy. Use those where you write by
+  what you read.
+- The copies of a cluster take up to 16 MiB, or the `cacheBytes` that `connect` is
+  given. Past that, those go that are used the least for their size.
+
+It has `get` and `getMany`. Read what changes about as often as it is read with
+`db.get`: a copy that is never used only costs.
+
 ## Answers that keep up
 
 `db.live` asks the same as the methods of `db`, and gives the answer again

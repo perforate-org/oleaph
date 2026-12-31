@@ -1,6 +1,7 @@
 //! What a listener is told of a shard that a simulated cluster keeps, how soon,
 //! and how often its questions run for that.
 
+mod copies;
 mod once;
 mod tidings;
 

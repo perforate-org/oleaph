@@ -20,6 +20,7 @@ from ._frame import LONG, Reader, sized
 from ._trace import told
 from ._window import encode_window, entries, read_value
 from .batch import Batch, replacement
+from .cached import CachedSpace
 from .errors import ConflictError
 from .graph import SpaceView
 from .live import LiveSpace
@@ -88,6 +89,7 @@ def connect(
     key: str | None = None,
     key_dir: _Path | None = None,
     charters: Iterable[_Path] = (),
+    cache_bytes: int | None = None,
 ) -> "Connecting":
     """Joins a cluster, and leaves it at the end of an ``async with``.
 
@@ -110,9 +112,13 @@ def connect(
     ``charters`` are the files of the charters it believes, of Byzantine fault
     tolerant spaces or of the global registry that names them. With one,
     ``url`` may be left out, for those spaces.
+
+    ``cache_bytes`` is how many bytes the copies may take that ``Space.cached``
+    keeps: 16 MiB without it. About 1 KiB of that goes with each copy, however
+    small it is.
     """
     files = [fspath(charter) for charter in charters]
-    return Connecting(url, key, _path(key_dir), files)
+    return Connecting(url, key, _path(key_dir), files, cache_bytes)
 
 
 def _path(path: _Path | None) -> str | None:
@@ -125,9 +131,14 @@ class Connecting:
     __slots__ = ("_asked", "_cluster")
 
     def __init__(
-        self, url: str | None, key: str | None, key_dir: str | None, charters: list[str]
+        self,
+        url: str | None,
+        key: str | None,
+        key_dir: str | None,
+        charters: list[str],
+        cache: int | None,
     ) -> None:
-        self._asked = (url, key, key_dir, charters)
+        self._asked = (url, (key, key_dir), charters, cache)
         self._cluster: Cluster | None = None
 
     async def _join(self) -> "Cluster":
@@ -225,6 +236,19 @@ class Space(SpaceView):
         See :class:`Live`.
         """
         return LiveSpace(self._inner)
+
+    @property
+    def cached(self) -> CachedSpace:
+        """Reads that are answered from copies in the program.
+
+        They are for what is read often and seldom written::
+
+            settings = await db.cached.get(tenants, tenant_id)
+
+        The next that asks for the same takes microseconds. See
+        :class:`CachedSpace`.
+        """
+        return CachedSpace(self._told, self._inner)
 
     async def get[K, V](self, map: Map[K, V], key: K) -> V | None:
         """The value ``key`` of ``map`` holds, or ``None`` if it holds none."""
