@@ -171,7 +171,7 @@ fn read() -> impl Strategy<Value = Read> {
 type Write = (Vec<u8>, Option<(u8, Option<u64>)>);
 
 fn writes(most: usize) -> impl Strategy<Value = Vec<Write>> {
-    let value = (0_u8..3, proptest::option::weighted(0.3, 21_u64..40));
+    let value = (0_u8..3, proptest::option::weighted(0.3, 20_u64..40));
     vec((key(), proptest::option::weighted(0.7, value)), 0..most)
 }
 
@@ -224,6 +224,7 @@ proptest! {
         prop_assert_eq!(past.looked(), looked);
         let later = Deadline::from_millis(later);
         let ends = notes.ends.lock().unwrap();
+        prop_assert!(ends.iter().all(|end| *end > now), "what is gone goes no more: {:?}", ends);
         if ends.iter().all(|end| *end > later) {
             prop_assert_eq!(found, read.of(state.latest_by(later)), "at {:?}", later);
         }

@@ -15,7 +15,8 @@ use oleaph_storage::{
     Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Span, Stamp,
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
-use std::sync::Mutex;
+use oleaph_watches::Watches;
+use std::sync::{Arc, Mutex};
 
 use super::Chunk;
 use super::Search;
@@ -48,6 +49,8 @@ pub(crate) struct Fake {
     /// The moment its next command applies at.
     clock: Mutex<Deadline>,
     apart: ReadApart,
+    /// What nodes have it watch, if it does that.
+    watches: Option<Arc<Watches>>,
 }
 
 /// No transactions: a client builds its own.
@@ -98,6 +101,15 @@ impl Fake {
             shard,
             clock: Mutex::new(Deadline::ZERO),
             apart: ReadApart::Copy,
+            watches: None,
+        }
+    }
+
+    /// It, as one that watches what nodes read.
+    fn watching(self) -> Self {
+        Self {
+            watches: Some(Arc::default()),
+            ..self
         }
     }
 
@@ -218,7 +230,11 @@ impl Replicated for Fake {
     }
 }
 
-impl Watched for Fake {}
+impl Watched for Fake {
+    fn watches(&self) -> Option<Arc<Watches>> {
+        self.watches.clone()
+    }
+}
 
 impl FastPath for Fake {
     /// Appended in term 1 at index 9 among nodes 1 to 3, if it may
@@ -977,8 +993,7 @@ impl oleaph_storage::Interpret for Words {
 }
 
 fn script_call(body: &str, args: &[&str]) -> oleaph_storage::Call {
-    let _given =
-        oleaph_storage::interpret_with(oleaph_storage::Language::Lua, std::sync::Arc::new(Words));
+    let _given = oleaph_storage::interpret_with(oleaph_storage::Language::Lua, Arc::new(Words));
     oleaph_storage::Call::new(
         oleaph_storage::Digest::of(body.as_bytes()),
         vec![b"k".to_vec()],

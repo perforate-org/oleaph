@@ -135,8 +135,8 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         })
     }
 
-    /// Hears what changes, for as long as it is polled. Without it that is
-    /// heard only when somebody asks for a moment.
+    /// Hears what changes, for as long as it is polled. Without it a session
+    /// hears of that only as it follows one more question.
     pub async fn listen(&self) {
         self.ears.listen(&self.shards).await;
     }
@@ -167,7 +167,7 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
     }
 
     /// An answer of `kept` that stands at `moment`, or, if somebody was told
-    /// of a newer one, that.
+    /// of a newer one, that: what it rests on stood when it was made.
     pub(crate) async fn at(
         &self,
         kept: &Kept<Q::Ask, Q::Answer>,
@@ -176,7 +176,7 @@ impl<S: Shards, Q: Source<S>> Keeper<S, Q> {
         loop {
             let newest = kept.newest();
             if let Some(newest) = &newest
-                && (newest.made > moment || self.stands(newest, moment).await)
+                && self.stands(newest, moment).await
             {
                 return Arc::clone(newest);
             }
@@ -364,5 +364,24 @@ impl<A> Run<A> {
     pub(crate) fn quiet(&self) -> Deadline {
         let quiet = self.watches.iter().map(Watch::quiet);
         quiet.max().unwrap_or(self.made)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::{AllKept, kept_of};
+
+    #[test]
+    fn what_nobody_follows_is_kept_no_longer() {
+        let mut all = AllKept::<_, ()>::new();
+        let one = kept_of(&mut all, "one");
+        assert!(Arc::ptr_eq(&one, &kept_of(&mut all, "one")));
+        let _two = kept_of(&mut all, "two");
+        assert_eq!(all.len(), 2);
+        drop(one);
+        let _three = kept_of(&mut all, "three");
+        assert_eq!(all.len(), 2, "the first is gone");
     }
 }

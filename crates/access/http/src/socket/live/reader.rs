@@ -67,7 +67,7 @@ impl Live {
     }
 
     /// Hears what changes, for as long as it is polled: without it those who
-    /// follow hear of a change only when they look.
+    /// follow hear of a change only as they follow more.
     pub async fn listen(&self) {
         self.0.listen().await;
     }

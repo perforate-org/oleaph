@@ -153,3 +153,18 @@ fn an_ear_is_idle_once_nothing_is_watched_for_long() {
     assert!(!ear.is_idle(long, at(1049)));
     assert!(ear.is_idle(long, at(1050)));
 }
+
+#[test]
+fn a_bell_forgets_the_listeners_that_are_gone() {
+    let bell = Bell::default();
+    let (one, two) = (Arc::default(), Arc::default());
+    bell.add(&one);
+    bell.add(&two);
+    assert_eq!(bell.0.lock().len(), 2);
+    drop(one);
+    let three = Arc::default();
+    bell.add(&three);
+    assert_eq!(bell.0.lock().len(), 2);
+    bell.ring();
+    assert!(is_woken(&two) && is_woken(&three));
+}

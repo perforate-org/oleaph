@@ -36,7 +36,6 @@ pub(crate) enum Left {
 impl Ids {
     fn add(&mut self, id: WatchId) {
         match self {
-            Self::One(one) if *one == id => {}
             Self::One(one) => *self = Self::Many([*one, id].into()),
             Self::Many(many) => {
                 let _new = many.insert(id);

@@ -107,8 +107,9 @@ impl Ears {
         })
     }
 
-    /// Listens to the leaders of `shards`, for as long as it is polled. Without it what changed is heard
-    /// only when somebody asks for a moment.
+    /// Listens to the leaders of `shards`, for as long as it is polled. Without
+    /// it what changed is heard only as somebody asks for a moment
+    /// ([`Self::hear`]).
     pub(crate) async fn listen(&self, shards: &impl Shards) {
         let mut listening = FuturesUnordered::new();
         loop {

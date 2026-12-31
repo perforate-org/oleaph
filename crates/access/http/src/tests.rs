@@ -1031,5 +1031,5 @@ mod numbered;
 mod objects;
 mod proven;
 mod rollout;
-mod socket;
+pub(crate) mod socket;
 mod speaking;

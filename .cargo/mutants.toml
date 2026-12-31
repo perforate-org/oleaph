@@ -95,6 +95,12 @@ exclude_re = [
     # When the index merges its segments changes what it costs, not what
     # it finds: merging at the limit or one past it finds the same.
     "replace > with (==|>=) in Lexical::push",
+    # What a spot of the graph is made of are bits of its own each, so or-ing
+    # and xor-ing them are the same.
+    "replace \\| with \\^ in Spot::(of|listed)",
+    # No question to a leader has two answers, so none of another reign has the
+    # number of the one that told of this.
+    "replace < with <= in State::hear",
     # The fraction's bits stop twelve short of the exponent's, so or-ing
     # them in and xor-ing them in are the same.
     "replace \\| with \\^ in fraction",

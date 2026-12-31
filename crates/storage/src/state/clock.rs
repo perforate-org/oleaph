@@ -366,6 +366,16 @@ mod tests {
     }
 
     #[test]
+    fn the_newest_version_was_made_when_it_committed() {
+        let mut clock = Clock::default();
+        clock.commit(Version::new(1), Deadline::from_millis(10));
+        assert_eq!(clock.made_at(Version::new(1)).millis(), 10);
+        clock.commit(Version::new(2), Deadline::from_millis(7));
+        assert_eq!(clock.made_at(Version::new(2)).millis(), 7, "late");
+        assert_eq!(clock.made_at(Version::new(3)).millis(), 10, "after that");
+    }
+
+    #[test]
     fn versions_read_the_moment_they_were_made_at() {
         let mut clock = Clock::default();
         assert_eq!(clock.now(), Deadline::ZERO, "the start");

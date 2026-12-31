@@ -103,3 +103,32 @@ impl Recent {
 const fn after(version: Version) -> Version {
     Version::new(version.get().saturating_add(1))
 }
+
+#[cfg(test)]
+mod tests {
+    use oleaph_storage::Version;
+
+    use super::{MOST, MOST_BYTES, Recent, Touch};
+
+    /// The changes of `count` versions, each of a key of `length` bytes, and
+    /// whether the first of them is kept.
+    fn is_first_kept(count: usize, length: usize) -> bool {
+        let mut recent = Recent::default();
+        let versions = (1..).map(Version::new).take(count);
+        let newest = versions.clone().last().unwrap();
+        for version in versions {
+            recent.begin(version);
+            recent.push(version, Touch::Key(vec![0; length].into()));
+        }
+        recent.has_past(Version::ZERO, newest)
+    }
+
+    #[test]
+    fn as_many_changes_are_kept_as_there_is_room_for() {
+        assert!(is_first_kept(MOST, 1));
+        assert!(!is_first_kept(MOST + 1, 1), "too many");
+        let eighth = MOST_BYTES / 8;
+        assert!(is_first_kept(7, eighth));
+        assert!(!is_first_kept(9, eighth), "too long");
+    }
+}

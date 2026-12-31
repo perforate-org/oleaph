@@ -20,3 +20,6 @@ mod session;
 pub use answered::{Found, Keeper, Source, Unfound};
 pub use listening::Listening;
 pub use session::{News, Session};
+
+#[cfg(test)]
+mod tests;

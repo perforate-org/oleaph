@@ -293,6 +293,15 @@ mod tests {
     }
 
     #[test]
+    fn a_recorder_notes_the_keys_between_two() {
+        let recorder = Recorder::default();
+        recorder.keys(Bound::Included(b"b"), Bound::Excluded(b"d"));
+        let reads = recorder.recorded().reads;
+        let looked = [&b"a"[..], b"b", b"c", b"d"].map(|key| reads.keys.looks_at(&key.into()));
+        assert_eq!(looked, [false, true, true, false]);
+    }
+
+    #[test]
     fn a_recorder_knows_when_the_first_of_what_was_found_goes() {
         let recorder = Recorder::default();
         for end in [7, 5, 6] {

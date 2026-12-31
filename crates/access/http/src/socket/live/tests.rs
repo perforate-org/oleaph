@@ -1,6 +1,9 @@
 //! What a client that follows answers is told, by a stand-in for what keeps
 //! them up to date.
 
+mod kept;
+mod served;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -9,13 +12,13 @@ use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, StatusCode};
 use oleaph_edge::Asker;
 use oleaph_live::News;
-use oleaph_storage::Deadline;
+use oleaph_storage::{Deadline, Interpreted};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use super::apart;
-use super::asks::{Ask, Said, bare};
+use super::asks::{Ask, Said, What, bare};
 use super::following::Following;
 use super::reader::{Follows, Keeps, Later, Live, Name, Told};
 use crate::Witness;
@@ -220,6 +223,13 @@ async fn what_is_everybodys_is_asked_once_for_all_until_it_is_not() {
         assert_eq!(following.next().await.len(), 2);
         let anyones = asked(&script.acts());
         assert_ne!(own, anyones);
+        // It is asked of the same host, by nobody.
+        let What::Call(_, call, _) = anyones.what() else {
+            panic!("{anyones:?}");
+        };
+        let (_, _, headers, _) = call.incoming().expect("a request").into_parts();
+        assert!(headers.contains(&("host".into(), b"x".to_vec())));
+        assert!(headers.iter().all(|(name, _)| &**name != "cookie"));
 
         // Nobody is told what was made for nobody in particular, once the app
         // says that it is not for everybody.
@@ -388,6 +398,54 @@ fn a_page_of_another_origin_brings_nobody() {
     }
 }
 
+#[tokio::test]
+async fn a_question_is_put_down_to_who_asked_it_first() {
+    use std::hash::BuildHasher as _;
+
+    let network = oleaph_doors::Network::of([192, 0, 2, 1].into());
+    let whom = Asker::from(network);
+    let apps = Arc::new(Echo::default());
+    let mut asks = Vec::new();
+    for (asker, path) in [
+        (whom, "/games/site/a"),
+        (whom, "/games/site/b"),
+        (Asker::default(), "/games/site/a"),
+    ] {
+        let script = Script::default();
+        let live = Live::kept_by(script.clone());
+        let headers = HeaderMap::from_iter([(hyper::header::HOST, HeaderValue::from_static("x"))]);
+        let opened = (headers, asker);
+        let mut following = Following::new((Arc::clone(&apps), &live), Arc::default(), opened);
+        let follow = json!({"follow": "a", "path": path});
+        assert!(say(&mut following, follow).await.is_empty());
+        asks.push(asked(&script.acts()));
+    }
+    let [one, other, same] = asks.as_slice() else {
+        panic!("{asks:?}");
+    };
+    assert_eq!(one.whom().network(), network);
+    assert!(one.tab().sender().is_some());
+    assert_eq!(same.whom().network(), None);
+    // Whoever asks, it is the same question.
+    let state = std::hash::RandomState::new();
+    assert_eq!((one, state.hash_one(one)), (same, state.hash_one(same)));
+    assert_ne!(state.hash_one(one), state.hash_one(other));
+}
+
+#[test]
+fn all_that_a_client_says_is_held() {
+    let said = json!({
+        "follow": "ab",
+        "path": "/cde",
+        "headers": {"fghij": "klmnop"},
+        "body": "qrstuvw",
+    });
+    let Some(Said::Follow(followed)) = Said::read(&said.to_string()) else {
+        panic!("a message");
+    };
+    assert_eq!(followed.len(), 2 + 4 + 5 + 6 + 7);
+}
+
 #[test]
 fn what_a_client_says_is_read_strictly() {
     for wrong in [
@@ -445,6 +503,12 @@ async fn an_answer_that_is_too_long_says_so() {
     let (told, _fate) = Told::of(bytes).await.unwrap();
     let line: Value = serde_json::from_str(&told.line("a")).unwrap();
     assert_eq!((&line["base64"], line.get("body")), (&json!("/w=="), None));
+    let pointer = vec![("x-accel-redirect".into(), b"/_objects/files/a".to_vec())];
+    let points = oleaph_storage::Response::new(200, pointer, Vec::new());
+    let points = Interpreted::Replied(Vec::try_from(&points).unwrap());
+    let (told, _fate) = Told::of(Answer::visited((None, Ok(points)))).await.unwrap();
+    let line: Value = serde_json::from_str(&told.line("a")).unwrap();
+    assert_eq!(line["status"], 501, "an object is not followed");
     let passing = Answer::why(StatusCode::SERVICE_UNAVAILABLE, String::new());
     assert!(Told::of(passing).await.is_err(), "it is asked again");
 }
