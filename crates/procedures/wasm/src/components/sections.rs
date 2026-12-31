@@ -44,11 +44,6 @@ impl<'a> Section<'a> {
         BinaryReader::new(self.bytes, 0)
     }
 
-    /// What it holds, if it is a custom section: its name first.
-    pub(super) fn custom(self) -> Option<&'a [u8]> {
-        (self.id == id::CUSTOM).then_some(self.bytes)
-    }
-
     /// It, as it is written.
     pub(super) const fn raw(self) -> RawSection<'a> {
         RawSection {
@@ -56,6 +51,19 @@ impl<'a> Section<'a> {
             data: self.bytes,
         }
     }
+}
+
+/// What the custom section `name` among `sections` holds.
+pub(super) fn named<'a>(sections: &[Section<'a>], name: &str) -> Option<&'a [u8]> {
+    let mut custom = sections
+        .iter()
+        .filter(|section| section.id == id::CUSTOM)
+        .map(|section| section.reader());
+    custom.find_map(|mut held| {
+        let named = held.read_string().ok()? == name;
+        let rest = held.bytes_remaining();
+        named.then(|| held.read_bytes(rest).ok()).flatten()
+    })
 }
 
 /// The sections of the component `bytes`, if it is one.

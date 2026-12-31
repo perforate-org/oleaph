@@ -275,24 +275,6 @@ impl Question {
         Self { place, of, query }
     }
 
-    /// The same of them, but what `query` asks for.
-    #[must_use]
-    pub fn asking(&self, query: Query) -> Self {
-        Self {
-            query,
-            ..self.clone()
-        }
-    }
-
-    /// The same, of those that are kept in `place`.
-    #[must_use]
-    pub fn at(&self, place: Place) -> Self {
-        Self {
-            place,
-            ..self.clone()
-        }
-    }
-
     /// The place, whose logs they are, and what is asked for of them.
     pub(crate) fn into_parts(self) -> (Place, Of, Query) {
         (self.place, self.of, self.query)
@@ -466,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_question_reads_as_it_was_written() {
-        let more = question(shop()).asking(Query::last(4));
+        let more = Question::new(games(), shop(), Query::last(4));
         assert_eq!(more.into_parts(), (games(), shop(), Query::last(4)));
         let counting = |name| {
             let space = (SpaceId::new(7), name);
