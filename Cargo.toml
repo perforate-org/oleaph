@@ -14,6 +14,7 @@ members = [
     "crates/crypto/jobs",
     "crates/disk/*",
     "crates/host/*",
+    "crates/host/allowance/idle",
     "crates/procedures/*",
     "crates/meta",
     "crates/net",
@@ -102,7 +103,7 @@ oleaph-tls = { path = "crates/host/tls" }
 oleaph-rates = { path = "crates/procedures/rates" }
 oleaph-shares = { path = "crates/host/shares" }
 oleaph-hands = { path = "crates/host/hands" }
-oleaph-idle = { path = "crates/host/idle" }
+oleaph-idle = { path = "crates/host/allowance/idle" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-allowance = { path = "crates/host/allowance" }
 oleaph-aside = { path = "crates/host/aside" }
