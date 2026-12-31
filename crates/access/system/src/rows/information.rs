@@ -79,7 +79,7 @@ pub(super) fn rows(
                     ];
                     Some(names.into_iter().chain(sequence.information()))
                 }
-                Shape::Table(..) | Shape::View(_) | Shape::Index(_) => None,
+                Shape::Table(..) | Shape::View(_) | Shape::Kept(..) | Shape::Index(_) => None,
             });
             rows.collect()
         }

@@ -25,6 +25,7 @@ oleaph-paths.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
+unicode-normalization.workspace = true
 
 [features]
 # Queries and their answers as JSON, as an HTTP client writes and reads them.

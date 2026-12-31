@@ -265,9 +265,9 @@ mod tests {
     #[test]
     fn a_step_changes_a_page() {
         let mut half = reached(100_000, &[], 0);
-        let was = half.kept.clone();
+        let was = half.kept.marks();
         half.pass();
-        let changed = |now: &SharedMemory| now.unshared(&was).count();
+        let changed = |now: &SharedMemory| now.since(&was).count();
         assert_eq!(changed(&half.kept), 1);
         half.reach(99_999);
         assert_eq!(changed(&half.kept), 2, "and one with the node");

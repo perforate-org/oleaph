@@ -7,6 +7,8 @@
 //! newest checkpoint names the graph's that goes with it, which
 //! [`Stored::open_at`] opens: see [`Paged::open`](crate::Paged::open).
 
+use std::io;
+
 use oleaph_graph::{Partitions, Stored, StoredError};
 use oleaph_pages::PagesError;
 
@@ -68,6 +70,26 @@ impl<'t> Checkpoints<'t> {
         self.graph.stage(written.graph)?;
         self.keys.install(written.keys)?;
         self.graph.settle()
+    }
+
+    /// Has `partitions`, those that were frozen or a copy of them as it went
+    /// on, find their pages in the files of the newest checkpoint: see
+    /// [`Stored::rest`].
+    ///
+    /// # Errors
+    ///
+    /// When a graph does not open again.
+    pub fn rest(&self, partitions: &mut Partitions) -> io::Result<()> {
+        self.graph.rest(partitions)
+    }
+
+    /// As [`Checkpoints::rest`], and those pages leave memory.
+    ///
+    /// # Errors
+    ///
+    /// As [`Checkpoints::rest`].
+    pub fn rest_alone(&self, partitions: &mut Partitions) -> io::Result<()> {
+        self.graph.rest_alone(partitions)
     }
 
     /// A merge of the files of the keys and of the graph, once enough

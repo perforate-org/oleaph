@@ -10,16 +10,24 @@
 //! chunks of a memory come in order, from page 0, and so do the memories. A chunk whose pages did not change since
 //! the last time it was cut is the same bytes again.
 
+#[cfg(feature = "replica")]
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+#[cfg(feature = "replica")]
+use std::io;
 use std::num::NonZeroU32;
 use std::ops::RangeInclusive;
+#[cfg(feature = "replica")]
+use std::sync::Arc;
 
 use lara_graph::OpenError;
 use lara_graph::memory::{Memory as _, PAGE_SIZE};
 use oleaph_codec::{DecodeError, Reader};
 
 use crate::id::{Tract, Vgp};
+#[cfg(feature = "replica")]
+use crate::partitions::memory::Swap;
 use crate::partitions::memory::{PAGE, SharedMemory};
 use crate::partitions::sheet::{Layer, Layers, Sheet};
 use crate::partitions::tract::TractGraph;
@@ -103,6 +111,61 @@ pub enum Keeping {
 }
 
 impl Partitions<SharedMemory> {
+    /// The bytes of the graphs held that are in memory.
+    #[cfg(feature = "replica")]
+    #[must_use]
+    pub fn resident(&self) -> u64 {
+        let each = self.held.iter().map(TractGraph::resident);
+        each.fold(0, u64::saturating_add)
+    }
+
+    /// Lets go from memory of up to `most` pages of the graphs held, while
+    /// they take more than `room` bytes: how many bytes. They go to `swap`, those
+    /// first that were not looked at lately, of the graph that takes the most,
+    /// and come back when they are looked at.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    #[cfg(feature = "replica")]
+    pub fn shed(&mut self, swap: &Arc<Swap>, room: u64, most: usize) -> io::Result<u64> {
+        let over = self.resident().saturating_sub(room).div_ceil(PAGE_BYTES);
+        let most = usize::try_from(over).unwrap_or(usize::MAX).min(most);
+        if most == 0 {
+            return Ok(0);
+        }
+        let mut shed = 0_usize;
+        let mut tracts: Vec<_> = self.held.iter_mut().collect();
+        tracts.sort_by_key(|tract| Reverse(tract.resident()));
+        for tract in tracts {
+            let left = most.saturating_sub(shed);
+            if left == 0 {
+                break;
+            }
+            shed = shed.saturating_add(tract.shed(swap, left)?);
+        }
+        let shed = u64::try_from(shed).unwrap_or(u64::MAX);
+        Ok(shed.saturating_mul(PAGE_BYTES))
+    }
+
+    /// Has `change` move the pages of each graph held, told which it is.
+    ///
+    /// # Errors
+    ///
+    /// When `change` fails: the pages of that graph and of those after it stay
+    /// where they were then.
+    #[cfg(feature = "replica")]
+    pub(crate) fn moved(
+        &mut self,
+        change: impl Fn(Sheet, &mut SharedMemory) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for held in self.held.iter_mut() {
+            let tract = held.tract();
+            held.moved(|layer, memory| change(Sheet::new(tract, layer), memory))?;
+        }
+        Ok(())
+    }
+
     /// The partitions with vertices held here, ascending, each with the bytes
     /// it takes of its graph's, as its vertices and their edges are of all in
     /// it; and those on their way in, all that come together as the first.
@@ -228,7 +291,7 @@ impl Partitions<SharedMemory> {
         head.encode(&mut chunk);
         chunk.reserve_exact(bytes);
         for page in first..head.end()? {
-            chunk.extend_from_slice(memory.page(usize::try_from(page).ok()?)?);
+            chunk.extend_from_slice(&memory.glance(usize::try_from(page).ok()?)?);
         }
         let last = head.end()?.checked_sub(1)?;
         Some((chunk, Mark::new(sheet, last)))

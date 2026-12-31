@@ -2,30 +2,93 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use leaph_gql::spelling::IntervalStyle;
+use leaph_gql::value::network::Network;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{Access, Setting};
-use oleaph_query::{INTERVALS, Path, USER, Value, ZONE};
+use oleaph_query::{INTERVALS, Path, USER, Value, ZONE, time};
+use oleaph_system::{ACTIVITY, SETTINGS};
 
+use crate::frame::Key;
 use crate::refusal::{Refusal, State};
 use crate::startup::Startup;
 
 /// The version of `PostgreSQL` whose clients are answered as they expect.
 const VERSION: &str = concat!("16.0 (Oleaph DB ", env!("CARGO_PKG_VERSION"), ")");
 
-/// What a statement is told that asks about the connection which began as
-/// `startup` says, by the names of the parameters that it asks for.
-pub(super) fn session(startup: &Startup) -> BTreeMap<String, Value> {
-    let version = format!("PostgreSQL {VERSION}");
-    let said = [
-        (USER, startup.user.as_str()),
-        (Setting::Version.parameter(), version.as_str()),
-        (Setting::Database.parameter(), startup.database.as_str()),
-    ];
-    let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
-    said.into_iter().chain(searched(SEARCHED.1)).collect()
+/// What a statement is told that asks about the connection.
+#[derive(Debug)]
+pub(super) struct Presence {
+    /// By the names of the parameters that it asks for.
+    told: BTreeMap<String, Value>,
+    /// When it began.
+    since: Duration,
+}
+
+impl Presence {
+    /// That of the connection which began as `startup` says `since` the Unix epoch, and
+    /// which `key` names.
+    pub(super) fn new(startup: &Startup, key: Key, since: Duration) -> Self {
+        let version = format!("PostgreSQL {VERSION}");
+        let said = [
+            (USER, startup.user.as_str()),
+            (Setting::Version.parameter(), version.as_str()),
+            (Setting::Database.parameter(), startup.database.as_str()),
+        ];
+        let said = said.map(|(name, value)| (name.to_owned(), Value::Text(value.to_owned())));
+        let client = startup.ends.map(|ends| ends.client);
+        let server = startup.ends.map(|ends| ends.server);
+        let address = |end: Option<SocketAddr>| {
+            end.map_or(Value::Null, |end| Value::Inet(Network::host(end.ip())))
+        };
+        let port = |end: Option<SocketAddr>| {
+            end.map_or(Value::Null, |end| Value::Int32(i32::from(end.port())))
+        };
+        let found = [
+            (Setting::Backend, Value::Int32(key.process.cast_signed())),
+            (Setting::Client, address(client)),
+            (Setting::ClientPort, port(client)),
+            (Setting::Server, address(server)),
+            (Setting::ServerPort, port(server)),
+        ];
+        let found = found.map(|(setting, value)| (setting.parameter().to_owned(), value));
+        let told = said.into_iter().chain(found);
+        Self {
+            told: told.chain(searched(SEARCHED.1)).collect(),
+            since,
+        }
+    }
+
+    /// Whether the client is who is called `name`.
+    pub(super) fn is_of(&self, name: &str) -> bool {
+        matches!(self.told.get(USER), Some(Value::Text(user)) if user == name)
+    }
+
+    /// The same with these `settings`, for the statement `text` that is asked `now`,
+    /// within a transaction that began at `begun`.
+    pub(super) fn during(
+        &self,
+        settings: &Settings,
+        text: &str,
+        (now, begun): (Duration, Duration),
+    ) -> BTreeMap<String, Value> {
+        let activity = [
+            ("backend_start", time(self.since)),
+            ("query", Value::Text(text.to_owned())),
+            ("query_start", time(now)),
+            ("xact_start", time(begun)),
+        ];
+        let activity = activity.map(|(name, value)| (name.to_owned(), value));
+        let mut told = self.told.clone();
+        told.extend([
+            (SETTINGS.to_owned(), settings.all()),
+            (ACTIVITY.to_owned(), Value::Record(activity.into())),
+        ]);
+        told
+    }
 }
 
 /// The parameters that tell of the schemas whose names need not say them, where they

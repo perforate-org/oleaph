@@ -35,7 +35,7 @@
 //! oleaph carry <places> from <place> to <place>
 //! oleaph check <places> [at <place>]... [--mend]
 //! oleaph prune <places> --seal <file> [at <place>]... [--days <n>]
-//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve) [--serve] [--redis <addr>] [--app <app>[.<space>]]... -- <program> [<argument>]...
+//! oleaph daemon <daemon> --dir <dir> (--peer <n>=<addr>,<key> | --charter <charter>)... [--space <name>] (--discord-token <file> [--discord <gateway>,<api>] | --slack-tokens <file> [--slack <url>] | --telegram-token <file> [--telegram <url>] | --twitch-credentials <file> [--twitch <url>] | --serve | --serve-space <space>) [--serve] [--serve-space <space>]... [--redis <addr>] [--app <app>[.<space>]]... -- <program> [<argument>]...
 //! ```
 //!
 //! A client's operations run as one transaction, across every shard they
@@ -180,6 +180,8 @@
 //! `--serve` hands the program what the apps of its space ask of it, one
 //! request after the other. It takes them with an HTTP server of its own at
 //! the port in `PORT`. A program that only does this needs no chat service.
+//! `--serve-space` does so for the apps of a BFT space too. That space has to
+//! let the daemon in with `daemons`, as for `--app` below.
 //! `--app` lets the program call an app of the same space, by requests to
 //! `http://<app>.oleaph.internal/`. What it changes there as it handles an
 //! event is changed once, however often it starts over. `--app <app>.<space>`
@@ -358,10 +360,10 @@
 //! hash to `<sha256>`. The node starts it again whenever it stops, and
 //! stops it as the node stops. Unless given, the node judges no search.
 //!
-//! `--memory` says how many MiB of memory the keys of the shards of this node
-//! may take together: past that, the shard that takes the most keeps some on
-//! disk alone, those that were read or written lately last. Unless given,
-//! half the memory the node may use.
+//! `--memory` says how many MiB of memory the keys and the graphs of the
+//! shards of this node may take together: past that, the shard that takes the
+//! most keeps some on disk alone, what was read or written lately last. Unless
+//! given, half the memory the node may use.
 //!
 //! `--lost-after` says how many seconds a node of a cluster of more than
 //! three may be silent before others take over its shards: half an hour,

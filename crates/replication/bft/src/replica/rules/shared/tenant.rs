@@ -250,6 +250,7 @@ impl Tenant {
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Outcalled(_)
+            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick

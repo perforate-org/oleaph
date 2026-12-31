@@ -118,7 +118,7 @@ impl Queue {
     }
 
     fn recv(&self) -> Result<Job, RecvTimeoutError> {
-        self.jobs.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        oleaph_idle::next(&self.jobs).map_err(|_| RecvTimeoutError::Disconnected)
     }
 
     fn try_iter(&self) -> mpsc::TryIter<'_, Job> {

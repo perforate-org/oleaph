@@ -27,7 +27,7 @@ pub fn patch((now, base): (&Prints, &Prints), graph: &Partitions) -> Option<Vec<
     for place in places {
         let page = now.from().page().checked_add(place)?;
         patch.extend_from_slice(&place.to_le_bytes());
-        patch.extend_from_slice(memory.page(usize::try_from(page).ok()?)?);
+        patch.extend_from_slice(&memory.glance(usize::try_from(page).ok()?)?);
     }
     Some(patch)
 }

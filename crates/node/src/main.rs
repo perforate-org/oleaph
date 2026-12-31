@@ -24,7 +24,12 @@ const LINGER: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     let mut runtime = runtime::Builder::new_multi_thread();
-    let outcome = match runtime.enable_all().thread_keep_alive(LINGER).build() {
+    let outcome = match runtime
+        .enable_all()
+        .thread_keep_alive(LINGER)
+        .on_thread_park(oleaph_idle::tidy)
+        .build()
+    {
         Ok(runtime) => runtime.block_on(asked()),
         Err(error) => Err(error.to_string()),
     };

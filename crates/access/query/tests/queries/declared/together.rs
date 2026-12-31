@@ -1,6 +1,7 @@
 //! Tables and indexes that a transaction changes among other things.
 
 mod earlier;
+mod kept;
 mod notices;
 
 use std::collections::BTreeMap;
@@ -750,5 +751,28 @@ fn rows_that_are_new_are_told_apart_before_they_have_ids() {
             assert_eq!(answer.expect(query), expected);
         }
         within.commit().await;
+    });
+}
+
+#[test]
+fn a_row_whose_id_was_told_may_go_before_others_come() {
+    over(779, async |cluster| {
+        let asked = Asked::of(cluster);
+        asked.does("CREATE TABLE seat (no INT, team INT)").await;
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        let more = "INSERT INTO seat VALUES (1, 7), (2, 7), (3, 7) RETURNING _id";
+        let told = within.ask(more).await.unwrap();
+        within.does(&["DELETE FROM seat WHERE no <> 2"]).await;
+        let last = "INSERT INTO seat VALUES (4, 8) RETURNING _id";
+        let last = within.ask(last).await.unwrap();
+        assert!(!told.contains(&last[0]), "it has a number of its own");
+        within.commit().await;
+        let left = asked.sql("SELECT _id FROM seat ORDER BY no").await;
+        assert_eq!(left, [told[1].clone(), last[0].clone()]);
+        assert_eq!(
+            asked.gql("MATCH (n) RETURN count(*)").await,
+            [[Value::Int64(2)]]
+        );
     });
 }

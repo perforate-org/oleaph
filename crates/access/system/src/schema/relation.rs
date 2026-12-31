@@ -1,6 +1,6 @@
 //! What has columns: tables, and what `PostgreSQL` keeps along with them.
 
-use oleaph_gql::Value;
+use oleaph_gql::{Openness, Value};
 
 use super::Method;
 use super::column::Column;
@@ -27,6 +27,8 @@ pub(crate) enum Shape {
     Table(Oid, Oid),
     /// The rows of a query.
     View(View),
+    /// Those that one had when it was asked last, as a table has them, and whether it was.
+    Kept(Oid, Oid, View, Openness),
     Index(Index),
     Sequence(Sequence),
 }
@@ -49,7 +51,7 @@ impl Company {
         }
     }
 
-    fn cell(self) -> Value {
+    pub(crate) fn cell(self) -> Value {
         (self == Self::Some).cell()
     }
 }
@@ -95,6 +97,29 @@ impl Relation {
         &self.shape
     }
 
+    /// The type of its rows and that of arrays of them, if it has rows of its own.
+    pub(crate) const fn types(&self) -> Option<(Oid, Oid)> {
+        match self.shape {
+            Shape::Table(row, rows) | Shape::Kept(row, rows, ..) => Some((row, rows)),
+            Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => None,
+        }
+    }
+
+    /// The query that its rows are of, if there is one.
+    pub(crate) const fn view(&self) -> Option<&View> {
+        match &self.shape {
+            Shape::View(view) | Shape::Kept(_, _, view, _) => Some(view),
+            Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
+        }
+    }
+
+    /// Has its rows be those that `view` had, if `openness` says that it was asked.
+    pub(crate) fn keep(&mut self, view: View, openness: Openness) {
+        if let Shape::Table(row, rows) = self.shape {
+            self.shape = Shape::Kept(row, rows, view, openness);
+        }
+    }
+
     /// Its row of `pg_class`, where it belongs to `owner` and has `indexes`,
     /// `ties` to other tables, and so many `checks`.
     pub(crate) fn row(
@@ -107,13 +132,12 @@ impl Relation {
             Shape::Table(..) if self.home().is_open() => ('r', Method::Heap.oid(), 'd'),
             Shape::Table(..) => ('r', Method::Heap.oid(), 'n'),
             Shape::View(_) => ('v', Oid::NONE, 'n'),
+            Shape::Kept(..) => ('m', Method::Heap.oid(), 'd'),
             Shape::Index(index) => ('i', index.method().oid(), 'n'),
             Shape::Sequence(_) => ('S', Oid::NONE, 'n'),
         };
-        let row = match self.shape {
-            Shape::Table(row, _) => row,
-            Shape::View(_) | Shape::Index(_) | Shape::Sequence(_) => Oid::NONE,
-        };
+        let row = self.types().map_or(Oid::NONE, |(row, _)| row);
+        let is_blank = matches!(self.shape, Shape::Kept(_, _, _, Openness::Blank));
         let columns = i16::try_from(self.columns.len()).unwrap_or(i16::MAX);
         [
             ("oid", self.id.cell()),
@@ -136,11 +160,11 @@ impl Relation {
             ("relkind", kind.cell()),
             ("relnatts", columns.cell()),
             ("relchecks", checks.cell()),
-            ("relhasrules", matches!(self.shape, Shape::View(_)).cell()),
+            ("relhasrules", self.view().is_some().cell()),
             ("relhastriggers", ties.cell()),
             ("relhassubclass", false.cell()),
             ("relforcerowsecurity", false.cell()),
-            ("relispopulated", true.cell()),
+            ("relispopulated", (!is_blank).cell()),
             ("relreplident", replica.cell()),
             ("relispartition", false.cell()),
             ("relrewrite", Oid::NONE.cell()),
@@ -155,7 +179,8 @@ impl Relation {
         match self.shape {
             Shape::Table(..) => Some("BASE TABLE"),
             Shape::View(_) => Some("VIEW"),
-            Shape::Index(_) | Shape::Sequence(_) => None,
+            // The standard has no such thing.
+            Shape::Kept(..) | Shape::Index(_) | Shape::Sequence(_) => None,
         }
     }
 

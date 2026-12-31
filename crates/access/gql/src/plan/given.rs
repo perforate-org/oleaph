@@ -47,7 +47,8 @@ pub const INTERVALS: &str = "session.intervals";
 pub const USER: &str = "session.user";
 
 /// The time `since` the Unix epoch, as [`NOW`] says it.
-pub(crate) fn time(since: Duration) -> Value {
+#[must_use]
+pub fn time(since: Duration) -> Value {
     let seconds = i64::try_from(since.as_secs()).unwrap_or(i64::MAX);
     Value::ZonedDateTime(seconds, since.subsec_nanos(), 0)
 }

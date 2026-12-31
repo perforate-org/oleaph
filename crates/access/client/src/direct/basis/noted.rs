@@ -7,7 +7,7 @@ use oleaph_gql::RecordOf;
 use oleaph_graph::{Finding, Gathered, GlobalVertexId, GraphRead, Roster, Sightings};
 use oleaph_storage::Span;
 
-use crate::direct::swept::Entries;
+use crate::direct::snapshot::swept::Entries;
 use crate::shards::Error;
 
 /// The most that a query may read and change something: vertices listed,

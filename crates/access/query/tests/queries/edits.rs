@@ -137,6 +137,9 @@ fn an_edge_keeps_its_properties_beside_the_node_it_leaves() {
         assert_eq!(ask(&cluster, sums).await, numbers([3, 3]));
         let back = "MATCH (b {name: 'Bob'})<-[e:KNOWS {since: 1}]-(a) RETURN e.how || a.name AS how";
         assert_eq!(ask(&cluster, back).await, text("workAnn"));
+        let path = "MATCH (a {name: 'Ann'})-[k:KNOWS]->{2}(b) \
+                    RETURN MAX(SUM(k.since)) AS most, MIN(SUM(k.since)) AS least";
+        assert_eq!(ask(&cluster, path).await, numbers([6, 4]));
 
         // The one without properties gets some, and one of those with some
         // gets others.

@@ -37,7 +37,7 @@ pub use catalog::index::{
 pub use catalog::layout::Unlaid;
 pub use catalog::layout::{Bond, Numbered};
 pub use catalog::mark::Mark;
-pub use catalog::name::{BadName, Name, PUBLIC, Path};
+pub use catalog::name::{BadName, Name, PUBLIC, Path, TEMPORARY};
 pub use catalog::permit::condition::{
     Comparison, Heading, Leg, Proviso, Test, Tip, Trail, Unconditional,
 };
@@ -76,6 +76,7 @@ pub use leaph_sql::Verb;
 pub use leaph_sql::catalog::{ColumnType, Namespace, SystemTable};
 pub use parsed::defining::derived::Derived;
 pub use parsed::defining::likened::Likened;
+pub use parsed::defining::refreshed::Refill;
 pub use parsed::defining::renames::Renaming;
 pub use parsed::defining::types::Relabelling;
 pub use parsed::defining::{Defining, Definition, Pace, Piece, TableChange};
@@ -89,7 +90,7 @@ pub use parsed::views::qualified;
 pub use parsed::{Parsed, Unfit};
 pub use plan::SystemQuery;
 pub use plan::column::ResultColumn;
-pub use plan::given::{INTERVALS, NOW, USER, ZONE};
+pub use plan::given::{INTERVALS, NOW, USER, ZONE, time};
 pub use plan::lower::Refused;
 pub use query::aftermath::Aftermath;
 pub use query::answer::{Answer, Answered, Unplaced};
@@ -98,7 +99,7 @@ pub use query::edit::{Draft, Edit, Edited, Written};
 pub use query::frame;
 #[cfg(feature = "json")]
 pub use query::json;
-pub use query::recalled::{Memory, Recalled};
+pub use query::recalled::{Memory, Recalled, Whose};
 pub use query::statement::explained::{Explained, Telling};
 pub use query::statement::{Hop, Misread, Missing, Statement, Way};
 pub use query::system::tell;

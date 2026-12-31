@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import fields, is_dataclass
 from decimal import Decimal
 from functools import lru_cache
+from ipaddress import IPv4Interface, IPv4Network, IPv6Interface, IPv6Network
 from types import NoneType, UnionType
 from typing import (
     Any,
@@ -23,7 +24,8 @@ from .errors import DecodeError
 type Read[T] = Callable[[Any], T]
 """Gives a value the type it is expected to have, or fails as ``DecodeError``."""
 
-_PLAIN = (bool, bytes, str, list, dict, Decimal, UUID, NoneType)
+_NETWORKS = (IPv4Interface, IPv6Interface, IPv4Network, IPv6Network)
+_PLAIN = (bool, bytes, str, list, dict, Decimal, UUID, *_NETWORKS, NoneType)
 _TEMPORAL = (*get_args(temporal.Temporal.__value__),)
 _PYTHON_TEMPORAL = (*get_args(temporal.PythonTemporal.__value__),)
 

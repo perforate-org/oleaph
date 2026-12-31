@@ -185,7 +185,9 @@ unknown one is refused with `0A000`.
 | `CREATE TABLE … AS` | yes | `CREATE TABLE copied AS SELECT * FROM person` |
 | `CREATE TABLE … (LIKE …)` | yes | `CREATE TABLE copied (LIKE person INCLUDING ALL)` |
 | `INHERITS` | no | `CREATE TABLE copied (age INT) INHERITS (person)` |
-| `CREATE TEMPORARY TABLE` and `UNLOGGED` | no | `CREATE TEMPORARY TABLE scratch (id INT PRIMARY KEY)` `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
+| `CREATE TEMPORARY TABLE` with `ON COMMIT`, [for one connection](../postgresql.md#temporary-tables) | yes | `CREATE TEMPORARY TABLE scratch (id INT PRIMARY KEY)` `CREATE TEMP TABLE IF NOT EXISTS scratch (id INT) ON COMMIT DELETE ROWS` `CREATE TEMP TABLE scratch ON COMMIT DROP AS SELECT * FROM person` |
+| `CREATE TEMPORARY VIEW` and `SEQUENCE` | no | `CREATE TEMP VIEW scratch AS SELECT 1 AS a` `CREATE TEMP SEQUENCE scratch` |
+| `CREATE UNLOGGED TABLE` | yes | `CREATE UNLOGGED TABLE scratch (id INT PRIMARY KEY)` |
 | `PRIMARY KEY` and `UNIQUE`, over several columns | yes | `CREATE TABLE line (book INT, nth INT, note TEXT UNIQUE, PRIMARY KEY (book, nth))` |
 | `UNIQUE NULLS NOT DISTINCT` | yes | `CREATE TABLE seat (room INT, nth INT, UNIQUE NULLS NOT DISTINCT (room, nth))` `CREATE UNIQUE INDEX ON person (age, name) NULLS NOT DISTINCT` |
 | A table without a primary key | yes | `CREATE TABLE log (line TEXT)` |
@@ -213,7 +215,7 @@ unknown one is refused with `0A000`.
 | `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
-| `CREATE MATERIALIZED VIEW` | no | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person` |
+| `CREATE MATERIALIZED VIEW` and [`REFRESH`](../tables.md#materialized-views) | yes | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person; REFRESH MATERIALIZED VIEW old` `CREATE MATERIALIZED VIEW ages AS SELECT age FROM person WITH NO DATA; DROP MATERIALIZED VIEW ages` |
 | `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
 | `CREATE CAST … WITH INOUT` between a type of `CREATE TYPE` and text, which change into each other without it | yes | `CREATE TYPE mood AS ENUM ('ok'); CREATE CAST (varchar AS mood) WITH INOUT AS IMPLICIT` |
 | `CREATE CAST` by a function | no | `CREATE CAST (int AS text) WITH FUNCTION f(int)` |
@@ -252,7 +254,8 @@ unknown one is refused with `0A000`.
 | `json` and `jsonb`, which are one type | yes | `SELECT '{"a": 1}'::json, '{"a": 1}'::jsonb` |
 | Arrays | yes | `SELECT '{1,2}'::int[]` |
 | Ranges | no | `SELECT int4range(1, 3)` `SELECT '[1,3)'::int4range` |
-| `inet`, `cidr` | no | `SELECT '127.0.0.1'::inet` |
+| `inet`, `cidr`, their operators and `host`, `masklen`, `network`, `broadcast` and the like | yes | `SELECT '10.1.2.3/8'::inet, '10.1'::cidr` `SELECT inet '10.1.2.3' << cidr '10.0.0.0/8', network('10.1.2.3/8'::inet), inet '10.0.0.1' + 5` |
+| `macaddr` | no | `SELECT '08:00:2b:01:02:03'::macaddr` |
 | `xml` | no | `SELECT '<a/>'::xml` |
 | `point` and other shapes | no | `SELECT '(1,2)'::point` |
 | `bit` | no | `SELECT B'101'` |
@@ -290,6 +293,9 @@ unknown one is refused with `0A000`.
 | Functions of `pg_catalog` beside tables of your own | yes | `SELECT name FROM person WHERE name = current_setting('TimeZone')` `SELECT 'person'::regclass, name FROM person` |
 | The same, called with what each row has | no | `SELECT name::regclass FROM person` |
 | `version`, `current_user` and `current_database` | yes | `SELECT version(), current_user, current_database()` |
+| `pg_backend_pid`, and the addresses of both ends of the connection | yes | `SELECT pg_backend_pid(), inet_client_addr(), inet_server_port()` |
+| Your own connection in `pg_stat_activity` | yes | `SELECT pid, query FROM pg_stat_activity` |
+| Other connections, to see or to end | no | `SELECT pg_terminate_backend(7)` |
 
 ## Graph
 
