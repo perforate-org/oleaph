@@ -47,6 +47,7 @@ oleaph-shard.workspace = true
 oleaph-shares.workspace = true
 oleaph-storage.workspace = true
 oleaph-turns.workspace = true
+oleaph-watches.workspace = true
 parking_lot.workspace = true
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true

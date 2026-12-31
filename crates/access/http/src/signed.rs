@@ -13,7 +13,7 @@ use oleaph_codec::Reader;
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, Trust};
 use oleaph_edge::{host, target_of};
 use oleaph_storage::{
-    Call, Clock, Deadline, Delivery, Error, Face, Header, RequestHead, SignedRequest,
+    Call, Caller, Clock, Deadline, Delivery, Error, Face, Header, RequestHead, SignedRequest,
 };
 use oleaph_web::{Unasked, called_by, proven};
 
@@ -246,6 +246,11 @@ impl Signing {
         &self.sender
     }
 
+    /// Whether it still speaks for its caller, as `trust` checks at `now`.
+    pub(crate) fn stands(&self, (now, trust): (Deadline, &Trust)) -> bool {
+        self.request.stands(Clock::Node(now), trust).is_ok()
+    }
+
     /// Who signed the request, and what tells it from all others.
     ///
     /// # Errors
@@ -279,6 +284,26 @@ impl Signing {
                 called_by(&self.request, &self.body, call).map_err(|_| Unasked::Malformed)
             }
         }
+    }
+}
+
+/// Whether the header `name` is one that names a request's caller.
+pub(crate) fn is_of_signature(name: &HeaderName) -> bool {
+    [CHAIN, SIGNATURE, EXPIRY, COVERED].contains(name)
+}
+
+/// Takes those from `headers`.
+pub(crate) fn unsign(headers: &mut HeaderMap) {
+    for name in [CHAIN, SIGNATURE, EXPIRY, COVERED] {
+        let _gone = headers.remove(name);
+    }
+}
+
+/// `call`, which only reads, made by `signer`, if there is one.
+pub(crate) fn by(call: Call, signer: Option<&Principal>) -> Call {
+    match signer {
+        Some(signer) => call.by(Caller::Principal(*signer)),
+        None => call,
     }
 }
 

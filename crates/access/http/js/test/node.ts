@@ -1,4 +1,4 @@
-/** A real node with an app that says who calls it, for the browser's tests. */
+/** A real node with an app that says who calls it, for the tests of what a page does. */
 
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -18,28 +18,26 @@ const CALLING = "calling apps over HTTP at http://127.0.0.1:";
 
 /** A cluster of one node, whose space `default` has the app `web`. */
 export class Node implements AsyncDisposable {
-  readonly #dir = mkdtempSync(join(tmpdir(), "oleaph-signer-"));
+  readonly #dir = mkdtempSync(join(tmpdir(), "oleaph-page-"));
   readonly #process: ChildProcessWithoutNullStreams;
   readonly #lines: AsyncIterator<string>;
   /** Where it answers HTTP: passkeys work at `localhost`, not at an address. */
   origin = "";
 
-  private constructor(rootKey: string) {
+  private constructor(options: readonly string[]) {
     const args = ["run", "--id", "1", "--dir", this.#dir, "--listen", "127.0.0.1:0", "--found"];
-    args.push("--http", "127.0.0.1:0", "--http-callers", "classical");
-    args.push("--http-ic-root-key", rootKey);
+    args.push("--http", "127.0.0.1:0", ...options);
     this.#process = spawn(OLEAPH, args);
     this.#process.stderr.pipe(process.stderr);
     this.#lines = createInterface({ input: this.#process.stdout })[Symbol.asyncIterator]();
   }
 
-  /** Starts one that trusts the Internet Computer whose root key is `rootKey`. */
-  static async start(rootKey: string): Promise<Node> {
-    const node = new Node(rootKey);
+  /** Starts one with `options` besides. */
+  static async start(...options: readonly string[]): Promise<Node> {
+    const node = new Node(options);
     const calling = await node.#hear(CALLING);
     node.origin = `http://localhost:${calling.slice(CALLING.length)}`;
-    node.#process.stdin.write(`install default web ${APP}\n`);
-    await node.#hear("ok: default's shards install it");
+    await node.say(`install default web ${APP}`, "ok: default's shards install it");
     const end = Date.now() + 10_000;
     while (!(await fetch(`${node.origin}/default/web/`)).ok) {
       if (Date.now() > end) {
@@ -48,6 +46,12 @@ export class Node implements AsyncDisposable {
       await setTimeout(20);
     }
     return node;
+  }
+
+  /** Says `line` to its console, which answers with what starts with `expected`. */
+  async say(line: string, expected: string): Promise<string> {
+    this.#process.stdin.write(`${line}\n`);
+    return this.#hear(expected);
   }
 
   /** The next line the console says that starts with `expected`. */
