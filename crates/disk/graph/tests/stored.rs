@@ -269,9 +269,13 @@ fn the_files_of_many_checkpoints_are_merged_into_few() {
             .unwrap()
             .remove()
             .unwrap();
-        while let Some(merging) = stored.merging() {
-            stored.install_merge(merging.write().unwrap()).unwrap();
+        // Each installed leaves fewer files, so few are due at once.
+        for _ in 0..8 {
+            if let Some(merging) = stored.merging() {
+                stored.install_merge(merging.write().unwrap()).unwrap();
+            }
         }
+        assert!(stored.merging().is_none(), "those installed are done");
     }
     let files = std::fs::read_dir(dir.path()).unwrap().count();
     assert!(files < 10, "24 checkpoints in {files} files");
