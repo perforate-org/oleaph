@@ -137,12 +137,15 @@ module changes {
   }
 
   /// `s` hears, however late, that `t` committed.
-  action hear(t: str, s: str): bool = all {
-    isCommitted(t),
-    shards.get(s).prepared.keys().contains(t),
-    shards' = shards.set(s, applying(s, commits.filter(c => c.by == t).getOnlyElement())),
-    splits' = splits, commits' = commits,
-    followerSame,
+  action hear(t: str, s: str): bool = {
+    // The only one of its own.
+    nondet c = commits.filter(c => c.by == t).oneOf()
+    all {
+      shards.get(s).prepared.keys().contains(t),
+      shards' = shards.set(s, applying(s, c)),
+      splits' = splits, commits' = commits,
+      followerSame,
+    }
   }
 
   /// `y` goes to a shard of its own, which one that holds a transaction back
