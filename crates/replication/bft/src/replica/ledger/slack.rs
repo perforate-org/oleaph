@@ -1,5 +1,12 @@
 //! Where a ledger keeps its keys, and how many of them stay in memory.
 
+use oleaph_storage::Footprint;
+
+/// About how many bytes a key in memory takes beside what
+/// [`Footprint`](oleaph_storage::Footprint) counts: its leaf in the tree, a
+/// part of the branches above that, and what is left free around both.
+const BESIDE_KEY: u64 = 128;
+
 /// Where a [`Ledger`](super::Ledger) keeps its keys.
 ///
 /// Both are kept through a restart alike. What is in files already is read
@@ -44,6 +51,15 @@ impl Slack {
     pub(super) fn of(self, held: u64) -> u64 {
         self.least.max(held.div_ceil(Self::PART))
     }
+}
+
+/// About how many bytes `waiting` keys that are in memory, `changed`, take
+/// there, with what the tree has of each. The rest of what a ledger holds,
+/// which writing keys into files makes no less, does not count.
+pub(super) fn in_memory(changed: Footprint, waiting: usize) -> u64 {
+    let waiting = u64::try_from(waiting).unwrap_or(u64::MAX);
+    let beside = waiting.saturating_mul(BESIDE_KEY);
+    changed.bytes().saturating_add(beside)
 }
 
 #[cfg(test)]

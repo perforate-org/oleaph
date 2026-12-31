@@ -161,7 +161,7 @@ fn sightings(replica: &Replica) -> Seen {
         let (space, kv) = (state.shard().space(), state.kv());
         let saw = |(app, editions): (&AppName, &Editions)| {
             let candidate = editions.candidate()?;
-            let (shard, told) = (replica.shard_id(), kv.told(app));
+            let (shard, told) = (replica.shard_id(), kv.told((None, app)));
             let sighting = Sighting::new(shard, (space, app.clone()), &candidate, &told);
             Some(((shard, app.clone()), sighting))
         };

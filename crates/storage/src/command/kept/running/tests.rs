@@ -99,7 +99,7 @@ fn asked(call: &Call, session: &mut Calling<'_, '_>, words: &[&[u8]]) -> bool {
             (Recipient::Web(request), prefix)
         }
         [b"mail", prefix] => {
-            let request = Request::new(Method::Post, "", 1);
+            let request = Request::new(Method::Post, "/asked", 1);
             let mail = Mail::new("bot".parse().unwrap(), request);
             (Recipient::Daemon(mail), prefix)
         }
@@ -1003,6 +1003,7 @@ fn a_transaction_that_holds_a_procedures_keys_holds_it_back() {
 mod ahead;
 mod apps;
 mod area;
+mod mails;
 mod rewriting;
 mod rollout;
 mod setup;

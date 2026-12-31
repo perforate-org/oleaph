@@ -28,9 +28,9 @@ use oleaph_turns::{Sender, Whose};
 use super::body::{Access, Digest, Release};
 use super::install::{Config, DaemonName, Edition, Editions, Pauses, Shown};
 use super::outcall::cause::{Cause, Once};
-use super::outcall::daemon::{DaemonCall, Served};
+use super::outcall::daemon::DaemonCall;
 use super::outcall::inbound::Incoming;
-use super::outcall::message::{Delivery, Took};
+use super::outcall::message::Delivery;
 use super::outcall::signed::SignedRequest;
 use super::outcall::{Header, Method, Outcalled, Response, Sent};
 use super::txn::{KeyRange, ReadSet};
@@ -238,14 +238,14 @@ impl Call {
     /// The call that hands `outcalled` to the handler `sent` names, once:
     /// the shard's own.
     #[must_use]
-    pub fn answering(outcalled: &Outcalled, sent: Sent) -> Self {
+    pub fn answering(outcalled: &Outcalled, sent: &Sent) -> Self {
         Self::handed(outcalled, sent).brought(Cause::Answer(outcalled.id()))
     }
 
     /// The same, by which nothing keeps it from running twice.
-    pub(crate) fn handed(outcalled: &Outcalled, sent: Sent) -> Self {
+    pub(crate) fn handed(outcalled: &Outcalled, sent: &Sent) -> Self {
         let person = sent.person();
-        let (app, handler, prefixes, args) = outcalled.handing(sent);
+        let (app, handler, prefixes, args) = Outcalled::handing(Some(outcalled), sent);
         Self::app(app, handler, prefixes, args)
             .by(Caller::Shard)
             .of_person(person)
@@ -615,22 +615,16 @@ impl Call {
     /// caller signed a request that tells another shard so.
     #[must_use]
     pub fn is_by_shard(&self) -> bool {
-        self.cause().is_some_and(Cause::is_shards) && self.proof().is_none()
+        let of_what_it_holds = match self.cause() {
+            Some(Cause::Message(_) | Cause::Answer(_)) => true,
+            Some(Cause::Daemon(_)) | None => false,
+        };
+        of_what_it_holds && self.proof().is_none()
     }
 
     /// That it ran and replied `reply`, if it is to run once.
     pub(crate) fn once(&self, reply: &Interpreted) -> Option<Once> {
-        Some(match self.cause()? {
-            Cause::Message(delivery) => {
-                Once::Message(Took::new(*delivery, self.home(), reply.clone()))
-            }
-            Cause::Answer(id) => Once::Answer(*id),
-            Cause::Daemon(call) => Once::Daemon(Served::new(
-                call.clone(),
-                self.app_name()?.clone(),
-                reply.clone(),
-            )),
-        })
+        self.cause()?.once((self.app_name(), || self.home()), reply)
     }
 
     /// The prefixes of the keys outside its app's area it declares.
@@ -646,7 +640,7 @@ impl Call {
     /// [`home`](Self::home) awaits the answer.
     #[must_use]
     pub fn handling(sent: &Sent) -> Self {
-        let (app, handler, prefixes, args) = sent.handing();
+        let (app, handler, prefixes, args) = Outcalled::handing(None, sent);
         Self::app(app, handler, prefixes, args).by(Caller::Shard)
     }
 

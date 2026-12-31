@@ -7,11 +7,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use lenticel_core::PlotStore as _;
-use oleaph_client::Error;
+use oleaph_client::{Error, MailPlace};
 use oleaph_codec::Reader;
 use oleaph_lenticel::{Fetcher, Round, Running, Senders};
 use oleaph_shard::ShardId;
-use oleaph_storage::{Abort, Command, Dispatch, MAIL_LIFE, Mailed, OutcallId, Outcome};
+use oleaph_storage::{Abort, Command, Dispatch, MAIL_LIFE, Mailed, Outcome};
 use tokio::runtime::{Builder, Runtime};
 use tokio::time::{advance, timeout};
 
@@ -50,13 +50,17 @@ impl Space {
         }
     }
 
-    fn after(&self, after: Option<OutcallId>) -> Vec<(OutcallId, Dispatch)> {
+    fn after(&self, after: Option<MailPlace>) -> Vec<(MailPlace, Dispatch)> {
         let state = &self.shard.state.lock().0;
         let ids = state.outbox().map(|(id, _)| id);
-        let ids = ids.filter(|id| after.is_none_or(|after| *id > after));
+        let past = |last, id| matches!(last, MailPlace::Outcall(last) if id > last);
+        let ids = ids.filter(|id| after.is_none_or(|last| past(last, *id)));
         let mails = ids.take(2).map(|id| {
             let shown = state.dispatched(id).unwrap();
-            (id, Dispatch::decode(&mut Reader::new(&shown)).unwrap())
+            (
+                MailPlace::Outcall(id),
+                Dispatch::decode(&mut Reader::new(&shown)).unwrap(),
+            )
         });
         mails.collect()
     }
@@ -67,7 +71,7 @@ impl Senders for Space {
         vec![ShardId::FIRST]
     }
 
-    async fn mails(&self, _: ShardId, after: Option<OutcallId>) -> Vec<(OutcallId, Dispatch)> {
+    async fn mails(&self, _: ShardId, after: Option<MailPlace>) -> Vec<(MailPlace, Dispatch)> {
         let _times = self.asked.fetch_add(1, Ordering::Relaxed);
         let shown = self.after(after);
         let mails = if shown.is_empty() {

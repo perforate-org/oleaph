@@ -4,10 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use oleaph_bft::Residence;
+use oleaph_bft::{Residence, Tenancy};
 use oleaph_consensus::Replicated as _;
 use oleaph_logs::{Logs, Owner, Place};
 use oleaph_net::{Inbox, Replicas};
@@ -15,12 +15,15 @@ use oleaph_shard::Shard;
 use oleaph_storage::{AppName, FieldedState, KvStateOn};
 use tokio::task::JoinSet;
 
-use super::tenant_in;
+use super::{tenant_in, whose};
 use crate::chores::balance::fare::{SCARCE, lacks};
 use crate::complaints::complain;
 
 /// How often it is seen to.
 const EVERY: Duration = Duration::from_secs(600);
+/// How often it is noted whose the areas are that have logs since: sooner than
+/// a space moves on that just came.
+const NOTED: Duration = Duration::from_secs(5);
 /// How often the disk is looked at.
 const ROOM: Duration = Duration::from_secs(10);
 
@@ -35,9 +38,18 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
     let (logs, mut task) = (Arc::downgrade(logs), JoinSet::new());
     let _started = task.spawn(async move {
         let mut rounds = tokio::time::interval(EVERY);
+        let mut notes = tokio::time::interval(NOTED);
         let mut absent = BTreeSet::new();
         loop {
-            let _now = rounds.tick().await;
+            let _now = tokio::select! {
+                now = rounds.tick() => now,
+                _now = notes.tick() => {
+                    if note(&logs, &committees).await.is_none() {
+                        return;
+                    }
+                    continue;
+                }
+            };
             let Some(owners) = logs.upgrade().map(|logs| logs.owners()) else {
                 return;
             };
@@ -57,6 +69,33 @@ pub(crate) fn tidy(logs: &Arc<Logs>, inbox: Inbox, committees: Replicas) -> Join
         }
     });
     task
+}
+
+/// Has `logs` keep whose the areas are that have some and do not say, as
+/// `committees` know. `None` once they are closed.
+async fn note(logs: &Weak<Logs>, committees: &Replicas) -> Option<()> {
+    for place in unsaid(&*logs.upgrade()?) {
+        if let Some(tenancy) = whose(committees, &place).await {
+            let mut writers = Vec::new();
+            let known = Tenancy::new(tenancy.writers()).encode(&mut writers);
+            // What is not written now is on the next round.
+            let _next = known.and_then(|()| {
+                let logs = logs.upgrade();
+                logs.map_or(Ok(()), |logs| logs.own(&place, &writers))
+            });
+        }
+    }
+    Some(())
+}
+
+/// The areas that `logs` has some of and does not say whose they are.
+fn unsaid(logs: &Logs) -> BTreeSet<Place> {
+    // One that is not listed is looked for on the next round.
+    let owners = logs.owners().unwrap_or_default();
+    let places = owners.iter().filter_map(Owner::place);
+    let areas = places.filter(|place| matches!(place, Place::Area { .. }));
+    let unsaid = areas.filter(|place| matches!(logs.whose(place), Ok(None)));
+    unsaid.cloned().collect()
 }
 
 /// Removes the oldest of `logs` whenever the disk that `dir` is on is about to
@@ -169,7 +208,7 @@ mod tests {
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
     use oleaph_storage::{Command, End, FieldedState, Install, Span, Version, WriteBatch};
 
-    use super::{Installed, installed, known, make_room, round, tidy};
+    use super::{Installed, installed, known, make_room, round, tidy, unsaid};
 
     fn owner(space: u64, app: &str) -> Owner {
         Owner::new(Place::Space(space), app).unwrap()
@@ -202,6 +241,26 @@ mod tests {
         round(&logs, &without, &mut absent).unwrap();
         assert_eq!(logs.owners().unwrap(), all[1..]);
         assert!(absent.is_empty());
+    }
+
+    #[test]
+    fn whose_an_area_is_is_noted_once_it_has_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = Logs::open(dir.path(), Limits::default()).unwrap();
+        assert_eq!(unsaid(&logs), BTreeSet::new());
+        let area = oleaph_storage::place_of(90, &Tenant::new(7).prefix());
+        let shop = Owner::new(area.clone(), "shop").unwrap();
+        for owner in [owner(1, "shop"), shop] {
+            let work = Work::new([0; 32], Trigger::Http, "/");
+            let failed = Outcome::Failed("why".to_owned());
+            let now = Moment::from_millis(u64::MAX >> 16);
+            let entry = Entry::new(now, work, failed, oleaph_logs::Lines::NONE);
+            logs.of(owner).keep(entry);
+        }
+        assert_eq!(unsaid(&logs), BTreeSet::from([area.clone()]));
+        logs.own(&area, b"ann").unwrap();
+        assert_eq!(logs.whose(&area).unwrap().unwrap(), b"ann");
+        assert_eq!(unsaid(&logs), BTreeSet::new());
     }
 
     /// The logs of a space that left are those of the shard it was on.
