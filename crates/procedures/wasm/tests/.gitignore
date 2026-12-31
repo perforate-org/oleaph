@@ -1,4 +1,8 @@
 engine.wasm
+go-app.wasm
+go-chi.wasm
+go-echo.wasm
+go-gin.wasm
 gql-guest.wasm
 js-guest.wasm
 js-node.wasm

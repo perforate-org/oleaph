@@ -2,7 +2,8 @@
 //! them.
 //!
 //! ```text
-//! sent   = errand asker part counted u8 count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! sent   = task asker part counted u8 count u32 (text count u32 (bytes(name) bytes(value))*)*
+//! task   = 0 errand | 1 u64(space) u64(moment)
 //! counted = 0 where they run | 1 where they were asked
 //! asker  = 0 trusted | 1 nobody who signed | 2 bytes(principal)
 //!        | 3 bytes(principal) delivery [28]
@@ -20,7 +21,8 @@ use oleaph_client::Errand;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_crypto::Principal;
 use oleaph_gql::{Answer, Heeded, Parsed, SubGraph, Text, Value};
-use oleaph_storage::Delivery;
+use oleaph_shard::SpaceId;
+use oleaph_storage::{Deadline, Delivery};
 
 use crate::asker::{Asker, Asking};
 
@@ -28,7 +30,46 @@ use crate::asker::{Asker, Asking};
 pub(crate) type Asked<'a> = (Parsed, &'a BTreeMap<String, Value>);
 
 /// A query as it is written and its parameters.
-type Written = (Text, BTreeMap<String, Value>);
+pub(crate) type Written = (Text, BTreeMap<String, Value>);
+
+/// What queries are sent for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Task {
+    /// They may change the graph, by this errand.
+    Change(Errand),
+    /// They read a space as of a moment, and change nothing.
+    Read(SpaceId, Deadline),
+}
+
+impl Task {
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Change(errand) => {
+                out.push(CHANGE);
+                errand.encode(out);
+            }
+            Self::Read(space, moment) => {
+                out.push(READ);
+                out.extend_from_slice(&space.get().to_le_bytes());
+                out.extend_from_slice(&moment.nanos().to_le_bytes());
+            }
+        }
+    }
+
+    fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read::<u8>()? {
+            CHANGE => Self::Change(Errand::decode(reader)?),
+            READ => Self::Read(
+                SpaceId::new(reader.read()?),
+                Deadline::from_nanos(reader.read()?),
+            ),
+            tag => return Err(DecodeError::Tag(tag)),
+        })
+    }
+}
+
+const CHANGE: u8 = 0;
+const READ: u8 = 1;
 
 /// Where queries that are sent are counted: once, whoever they come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,15 +93,15 @@ const DECLINED: u8 = 3;
 const UNKNOWN: u8 = 4;
 const ALIKE: u8 = 5;
 
-/// `errand` and the queries `asked` that it runs, one after another, for
+/// `task` and the queries `asked` that it is for, one after another, for
 /// whoever is `asking`, and that are counted at `counting`.
 pub(crate) fn encode(
-    errand: &Errand,
+    task: &Task,
     (asking, counting): (&Asking, Counting),
     asked: &[Asked<'_>],
 ) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
-    errand.encode(&mut out);
+    task.encode(&mut out);
     match asking.asker() {
         Asker::Trusted(Heeded::Nobody) => out.push(TRUSTED),
         Asker::Trusted(Heeded::Whoever) => out.push(HEEDED),
@@ -98,12 +139,12 @@ pub(crate) fn encode(
 }
 
 /// Queries that were sent: what for, for whom, and whether to count them.
-type Sent = (Errand, (Asking, Counting), Vec<Written>);
+pub(crate) type Sent = (Task, (Asking, Counting), Vec<Written>);
 
 /// Reads what [`encode`] wrote, all of `bytes`.
 pub(crate) fn decode(bytes: &[u8]) -> Result<Sent, DecodeError> {
     let mut reader = Reader::new(bytes);
-    let errand = Errand::decode(&mut reader)?;
+    let task = Task::decode(&mut reader)?;
     let who = match reader.read::<u8>()? {
         TRUSTED => Asker::Trusted(Heeded::Nobody),
         HEEDED => Asker::Trusted(Heeded::Whoever),
@@ -137,7 +178,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Sent, DecodeError> {
     let texts = texts.collect::<Result<_, _>>()?;
     reader.finish()?;
     let asking = Asking::new(who).within(within.as_ref());
-    Ok((errand, (asking, counting), texts))
+    Ok((task, (asking, counting), texts))
 }
 
 /// What a node says of the queries it was sent.

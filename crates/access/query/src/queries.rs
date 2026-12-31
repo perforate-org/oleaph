@@ -5,6 +5,7 @@ mod edits;
 mod explaining;
 mod hand;
 mod known;
+mod near;
 mod paging;
 mod sight;
 mod transaction;
@@ -34,13 +35,14 @@ use self::explaining::explain;
 pub(crate) use self::hand::Hand;
 pub(crate) use self::known::Counted;
 pub use self::known::{Known, Locking};
+use self::near::Noting;
 pub use self::paging::Paging;
 use self::sight::{Sight, Tables, When};
 pub use self::transaction::{Saved, Transaction};
 use crate::asker::{Asker, Asking};
 use crate::grants::{self, Ungranted};
 use crate::indexing::Indexing;
-use crate::sent::{Ran, Report};
+use crate::sent::{self, Ran, Report, Task};
 use crate::site::{Clearing, Own, Within};
 use crate::tabling::Tabling;
 use crate::unanswered::{Broken, Denial, Unanswered};
@@ -306,7 +308,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                         apart(|| editor.edit(space, &edits, slice::from_ref(&counted))).await;
                     edited.map(|answers| answers.into_iter().next_back().unwrap_or_default())
                 } else {
-                    apart(|| self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                    apart(|| self.seen(space, (&parsed, parameters), (When::Now, &counted))).await
                 }
             }
         };
@@ -371,13 +373,24 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     /// Once it is begun, it is to come to its end: nobody waits for the
     /// shards it changes meanwhile.
     pub async fn run_sent(&self, queries: &[u8]) -> Vec<u8> {
-        let ran = Editor::new(&self.access)
-            .report(queries)
-            .await
-            .unwrap_or_else(|| Report::Declined.into());
+        let ran = self.ran(queries).await;
+        let ran = ran.unwrap_or_else(|| Report::Declined.into());
         // What is too large to tell may be asked for.
         ran.encode()
             .unwrap_or_else(|_| Ran::from(Report::Unknown).encode().unwrap_or_default())
+    }
+
+    /// What becomes of `queries`; `None` when they cannot run here.
+    async fn ran(&self, queries: &[u8]) -> Option<Ran> {
+        let (task, whose, texts) = sent::decode(queries).ok()?;
+        match task {
+            Task::Change(errand) => {
+                Editor::new(&self.access)
+                    .report(&errand, whose, &texts)
+                    .await
+            }
+            Task::Read(space, moment) => self.report((space, moment), whose, &texts).await,
+        }
     }
 
     /// The spaces, as whoever asks these may read and change them.
@@ -416,7 +429,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         let answer = match self.access.parsed(&text) {
             Ok(parsed) => {
                 let parameters = &*parsed.timed(parameters, || self.access.now());
-                apart(|| self.look(space, (&parsed, parameters), (When::Now, &counted))).await
+                apart(|| self.seen(space, (&parsed, parameters), (When::Now, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -470,7 +483,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
                 let now = || Duration::from_nanos(moment.nanos());
                 let parameters = &*parsed.timed(parameters, now);
                 let when = When::Then(moment);
-                apart(|| self.look(space, (&parsed, parameters), (when, &counted))).await
+                apart(|| self.seen(space, (&parsed, parameters), (when, &counted))).await
             }
             Err(unfit) => Err(unfit.into()),
         };
@@ -638,7 +651,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
         &self,
         space: SpaceId,
         (parsed, parameters): (&Parsed, &BTreeMap<String, Value>),
-        (when, counted): (When, &Counted),
+        (when, noting): (When, &impl Noting),
     ) -> Result<Answer, Unanswered> {
         let mut catalog = self.access.latest(space);
         let mut grants = self.access.last_granted(space);
@@ -661,7 +674,7 @@ impl<'shards, S: Shards> Queries<'shards, S> {
             let moment = when.moment(self.access.shards());
             let graph = || Moment::at(self.access.shards(), space, moment);
             let answer = query.as_ref().ok().map(|query| {
-                let answer = self.run((space, graph()), (query, counted), &sight);
+                let answer = self.run((space, graph()), (query, noting), &sight);
                 Box::pin(answer)
             });
             let is_caller = !self.access.is_trusted();
@@ -759,16 +772,16 @@ impl<'shards, S: Shards> Queries<'shards, S> {
     }
 
     /// The answer of `graph`, that of `space`, to `query`, for whoever has
-    /// `sight` of it. What it read is told to where it is `counted`.
+    /// `sight` of it. What it read is told to `noting`.
     async fn run(
         &self,
         (space, graph): (SpaceId, Moment<'_, S>),
-        (query, counted): (&Query, &Counted),
+        (query, noting): (&Query, &impl Noting),
         sight: &Sight<'_>,
     ) -> Result<Option<Answer>, Unanswered> {
         let graph = Tallied::new(&graph);
         let answer = self.access.run((space, &graph), query, sight).await;
-        counted.read(graph.rows(), || query.indexes());
+        noting.note(graph.rows(), query);
         answer
     }
 }

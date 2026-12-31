@@ -9,8 +9,7 @@ use futures_util::future::{Either, join3, select};
 use oleaph_client::Error::{self, Contended, Uncertain};
 use oleaph_client::{Basis, Errand, Fate, Returned, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Text, Unfit, Unplaced, Value,
-    Writer,
+    Answer, Answered, Changes, Draft, Edit, Named, Refused, Staying, Unfit, Unplaced, Value, Writer,
 };
 use oleaph_grants::Grants;
 use oleaph_graph::GlobalVertexId;
@@ -24,13 +23,13 @@ use super::hand::Hand;
 use crate::asker::Asking;
 use crate::numbers::Numbering;
 use crate::queries::known::Counted;
-use crate::sent::{self, Asked, Counting, Ran, Report};
+use crate::sent::{Asked, Counting, Ran, Report, Task, Written};
 use crate::unanswered::{Broken, Denial, Unanswered};
 
 /// How long a node runs queries that were sent to it, before it changes
 /// anything: the rest of what a client waits for an answer, three seconds,
 /// is for that. Queries that take longer run where they were asked.
-const PATIENCE: Duration = Duration::from_secs(2);
+pub(super) const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Queries by the names that whoever asks them knows.
 #[derive(Debug)]
@@ -228,7 +227,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         let once = self.access.delivery();
         let home = home.map(GlobalVertexId::vgp);
         let errand = Errand::new(self.access.shards(), space, home, tries);
-        let Ok(encoded) = self.access.encode(&errand, asked) else {
+        let Ok(encoded) = self.access.encode(&Task::Change(errand), asked) else {
             return Ok(None);
         };
         let Ran { report, reads } = match errand.send(self.access.shards(), encoded).await {
@@ -254,13 +253,18 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         }
     }
 
-    /// What becomes of `queries`; `None` when they cannot run here.
-    pub(super) async fn report(&self, sent: &[u8]) -> Option<Ran> {
-        let (errand, (asking, counting), texts) = sent::decode(sent).ok()?;
+    /// What becomes of `texts`, which came with `errand`; `None` when they
+    /// cannot run here.
+    pub(super) async fn report(
+        &self,
+        errand: &Errand,
+        (asking, counting): (Asking, Counting),
+        texts: &[Written],
+    ) -> Option<Ran> {
         let counted = texts.iter().filter(|_| counting == Counting::Run);
         let counted = counted.map(|(text, given)| self.access.begin(errand.space(), (text, given)));
         let counted: Vec<_> = counted.collect();
-        let ran = self.reported(&errand, asking, &texts).await;
+        let ran = self.reported(errand, asking, texts).await;
         if let Some(Ran {
             report: Report::Done(answers),
             ..
@@ -276,12 +280,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         ran
     }
 
-    async fn reported(
-        &self,
-        errand: &Errand,
-        asking: Asking,
-        texts: &[(Text, BTreeMap<String, Value>)],
-    ) -> Option<Ran> {
+    async fn reported(&self, errand: &Errand, asking: Asking, texts: &[Written]) -> Option<Ran> {
         let access = self.access.of(asking);
         let theirs = Editor::new(&access);
         let report = self.reported_by(&theirs, errand, texts).await?;
@@ -296,7 +295,7 @@ impl<'q, 'shards, S: Shards> Editor<'q, 'shards, S> {
         &self,
         theirs: &Editor<'_, 'shards, S>,
         errand: &Errand,
-        texts: &[(Text, BTreeMap<String, Value>)],
+        texts: &[Written],
     ) -> Option<Report> {
         let asked = texts
             .iter()

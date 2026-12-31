@@ -9,7 +9,7 @@ use std::time::Duration;
 use futures_util::future::{OptionFuture, join, try_join};
 use leaph_gql::type_check::Type;
 use oleaph_client::Error::{self, Contended};
-use oleaph_client::{Basis, Errand, Shards, Snapshot, Unmade};
+use oleaph_client::{Basis, Shards, Snapshot, Unmade};
 use oleaph_gql::{
     Answer, Answered, Catalog, Edit, Explained, Fault, Found, Graph, Heeded, Mark, Named, Parsed,
     Parted, Query, Refused, Room, Sequence, Shape, SubGraph, SystemQuery, Text, Unfit, Value,
@@ -30,7 +30,7 @@ use crate::grants::{Ungranted, standing};
 use crate::numbers::Numbering;
 use crate::queries::hand::Hand;
 use crate::queries::known::{Counted, Known};
-use crate::sent::{self, Asked};
+use crate::sent::{self, Asked, Task};
 use crate::site::Live;
 use crate::unanswered::{Broken, Denial, Unanswered};
 
@@ -135,10 +135,10 @@ impl<'shards, S: Shards> Access<'shards, S> {
         Hand::new(&self.asking, grants, self.latest(space))
     }
 
-    /// `errand` and the queries `asked` that it runs, for a node that does as
+    /// `task` and the queries `asked` that it is for, for a node that does as
     /// this one would.
-    pub(super) fn encode(&self, errand: &Errand, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
-        sent::encode(errand, (&self.asking, self.known.counting_at()), asked)
+    pub(super) fn encode(&self, task: &Task, asked: &[Asked<'_>]) -> io::Result<Vec<u8>> {
+        sent::encode(task, (&self.asking, self.known.counting_at()), asked)
     }
 
     /// What they see by `grants`, and by what names, those in `catalog`.
@@ -224,6 +224,18 @@ impl<'shards, S: Shards> Access<'shards, S> {
     /// from before a sequence was set here.
     pub(super) fn is_apart(&self, space: SpaceId) -> bool {
         self.known.is_apart(space, self.shards.now())
+    }
+
+    /// Whether a node may run the query `text` of `space` as well as this one,
+    /// which knows of nothing there that no other does, and of no reason why it
+    /// would take too long.
+    pub(super) fn is_for_another(&self, space: SpaceId, text: &Text) -> bool {
+        !self.is_apart(space) && !self.known.is_lengthy(space, text, self.shards.now())
+    }
+
+    /// No node came to the end of `text` in time.
+    pub(super) fn lasted(&self, space: SpaceId, text: &Text) {
+        self.known.lasted(space, text, self.shards.now());
     }
 
     /// The names known of `space`.

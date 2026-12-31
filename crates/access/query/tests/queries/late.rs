@@ -90,8 +90,9 @@ impl Shards for Slow<'_> {
         self.cluster.located(space, key)
     }
 
-    fn assurance(&self, space: SpaceId) -> Option<Assurance> {
-        self.cluster.assurance(space)
+    fn assurance(&self, _: SpaceId) -> Option<Assurance> {
+        // Of what a committee keeps, whoever asks runs the queries.
+        Some(Assurance::Bft)
     }
 
     async fn refresh(&self) -> Vec<Shard> {
