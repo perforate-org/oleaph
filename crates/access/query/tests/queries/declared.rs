@@ -307,7 +307,7 @@ fn a_table_goes_with_its_rows() {
 const MANY: u32 = 8_000;
 
 /// How many vertices the graph itself has, whoever sees them.
-async fn held(cluster: &Cluster) -> usize {
+pub(super) async fn held(cluster: &Cluster) -> usize {
     let graph = Snapshot::now(cluster, HERE);
     graph.vertices(None).await.unwrap().len()
 }

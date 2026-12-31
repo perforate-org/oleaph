@@ -11,6 +11,7 @@
 
 #[cfg(feature = "gql-guest")]
 mod app;
+mod cleared;
 mod counted;
 mod declared;
 mod documented;

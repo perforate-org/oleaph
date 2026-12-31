@@ -7,6 +7,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::Duration;
 
 use futures_util::future::{BoxFuture, try_join_all};
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
@@ -37,6 +38,14 @@ const AT_ONCE: usize = 8;
 /// How many vertices' entries are read and added in a go: enough to keep
 /// [`AT_ONCE`] transactions of [`EACH`] under way.
 const IN_A_GO: usize = 4096;
+
+/// How long nothing more is cleared away of a shard for each row that went: a shard
+/// keeps what was removed for those who read on at a moment before, up to so many
+/// bytes, and at this pace that lasts them for some ten seconds.
+const ROW: Duration = Duration::from_micros(100);
+
+/// As [`ROW`], for each entry of an index.
+const ENTRY: Duration = Duration::from_micros(40);
 
 /// What a roster of a shard listed.
 type Listed = (Roster, Vec<GlobalVertexId>);
@@ -89,6 +98,27 @@ impl Clearing {
             Self::All => usize::MAX,
         }
     }
+
+    /// How long to rest after `gone` rows or entries went, `each` of which asks for
+    /// so much: whoever waits for a few does not rest.
+    fn rest(self, gone: usize, each: Duration) -> Option<Duration> {
+        match self {
+            Self::Some => None,
+            Self::All => Some(each.saturating_mul(u32::try_from(gone).unwrap_or(u32::MAX))),
+        }
+    }
+}
+
+/// The first `most` vertices of `pages`, each with those of its own page.
+fn first_of(pages: Vec<Listed>, most: usize) -> Vec<Vec<GlobalVertexId>> {
+    let mut room = most;
+    let mut first = Vec::new();
+    for (_, mut page) in pages {
+        page.truncate(room);
+        room = room.saturating_sub(page.len());
+        first.push(page);
+    }
+    first
 }
 
 /// What is gone of the entries of an index.
@@ -224,7 +254,7 @@ impl<S: Shards> Site for Live<'_, S> {
 
     async fn forget(&mut self, sequences: Vec<Sequence>) -> Result<(), Unanswered> {
         let keys: Vec<_> = sequences.into_iter().map(numbers::key).collect();
-        self.remove(&keys).await
+        self.remove(&keys, Clearing::Some).await
     }
 }
 
@@ -303,7 +333,7 @@ impl<'shards, S: Shards> Live<'shards, S> {
             let mut left = some.to_vec();
             while !left.is_empty() && most.is_some() {
                 let removed;
-                (removed, left) = self.clear_first(left).await?;
+                (removed, left) = self.clear_first(left, pace).await?;
                 most = most.and_then(|most| most.checked_sub(removed));
             }
         }
@@ -312,7 +342,11 @@ impl<'shards, S: Shards> Live<'shards, S> {
 
     /// Removes the entries of `pages`, and says how many there were and where there
     /// may be others.
-    async fn clear_first(&self, pages: Vec<Page>) -> Result<(usize, Vec<Page>), Unanswered> {
+    async fn clear_first(
+        &self,
+        pages: Vec<Page>,
+        pace: Clearing,
+    ) -> Result<(usize, Vec<Page>), Unanswered> {
         let found = self.paged(&pages).await?;
         let mut rest = Vec::new();
         let mut keys = Vec::new();
@@ -326,20 +360,28 @@ impl<'shards, S: Shards> Live<'shards, S> {
             }
             keys.extend(there.entries.into_iter().map(|(key, _)| key));
         }
-        self.remove(&keys).await?;
+        self.remove(&keys, pace).await?;
         Ok((keys.len(), rest))
     }
 
-    /// Removes `keys`.
-    async fn remove(&self, keys: &[Vec<u8>]) -> Result<(), Unanswered> {
+    /// Removes `keys` at `pace`.
+    async fn remove(&self, keys: &[Vec<u8>], pace: Clearing) -> Result<(), Unanswered> {
         let direct = Direct::new(self.shards);
         for some in keys.chunks(EACH) {
             let batch = some.iter().cloned();
             let batch = batch.fold(WriteBatch::new(), WriteBatch::delete);
             let gone = direct.write(self.space, batch).await;
             let _at = gone.map_err(Broken::Unread)?;
+            self.rest(pace.rest(some.len(), ENTRY)).await;
         }
         Ok(())
+    }
+
+    /// Waits so long, if at all.
+    async fn rest(&self, length: Option<Duration>) {
+        if let Some(length) = length {
+            self.shards.pause(length).await;
+        }
     }
 
     /// What there is now where each of `pages` is.
@@ -408,10 +450,9 @@ impl<'shards, S: Shards> Live<'shards, S> {
         for (mut left, of) in [(nodes, None), (everywhere, Some(&*edges))] {
             while let (false, Some(some)) = (left.is_empty(), most) {
                 let (pages, rest) = self.page(&left, Whom::All).await?;
-                let mut vertices: Vec<_> = pages.into_iter().flat_map(|(_, page)| page).collect();
-                most = some.checked_sub(vertices.len());
-                vertices.truncate(some);
-                self.clear_each(&vertices, of, &catalog).await?;
+                most = some.checked_sub(pages.iter().map(|(_, page)| page.len()).sum());
+                self.clear_pages(&first_of(pages, some), of, &catalog, pace)
+                    .await?;
                 left = rest;
             }
         }
@@ -422,41 +463,64 @@ impl<'shards, S: Shards> Live<'shards, S> {
         Ok(())
     }
 
-    /// As [`Self::clear_at`], a part of `vertices` after another.
+    /// As [`Self::clear_each`], of several `pages` at once. Each is of another shard,
+    /// and it is a shard that is to rest.
+    async fn clear_pages(
+        &self,
+        pages: &[Vec<GlobalVertexId>],
+        edges: Option<&[Rows]>,
+        catalog: &Arc<Catalog>,
+        pace: Clearing,
+    ) -> Result<(), Unanswered> {
+        for some in pages.chunks(AT_ONCE) {
+            let done = some.iter().map(|page| -> BoxFuture<'_, _> {
+                apart(|| self.clear_each(page, edges, catalog, pace))
+            });
+            let _done: Vec<()> = try_join_all(done).await?;
+        }
+        Ok(())
+    }
+
+    /// As [`Self::clear_at`], a part of `vertices` after another at `pace`.
     async fn clear_each(
         &self,
         vertices: &[GlobalVertexId],
         edges: Option<&[Rows]>,
         catalog: &Arc<Catalog>,
+        pace: Clearing,
     ) -> Result<(), Unanswered> {
         for some in vertices.chunks(IN_A_GO) {
-            self.clear_at(some, edges, catalog).await?;
+            let gone = self.clear_at(some, edges, catalog).await?;
+            self.rest(pace.rest(gone, ROW)).await;
         }
         Ok(())
     }
 
     /// Clears away the edges of `edges` that leave `vertices`, or without those the
     /// vertices themselves as far as they are there for a label that is discarded in
-    /// `catalog`, and what edges they have.
+    /// `catalog`, and what edges they have: how many of both.
     async fn clear_at(
         &self,
         vertices: &[GlobalVertexId],
         edges: Option<&[Rows]>,
         catalog: &Arc<Catalog>,
-    ) -> Result<(), Unanswered> {
+    ) -> Result<usize, Unanswered> {
         let Some(edges) = edges else {
             let ends = self.ends_at(vertices, catalog).await?;
             let beside = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
             self.carry_out(&beside, catalog).await?;
             let work = Work::each(vertices, |each| Work::Clear(Part::Nodes(each)));
-            return self.carry_out(&work, catalog).await;
+            self.carry_out(&work, catalog).await?;
+            return Ok(ends.len().saturating_add(vertices.len()));
         };
+        let mut gone = 0_usize;
         for rows in edges {
             let ends = self.ends(*rows, vertices).await?;
             let work = Work::each(&ends, |each| Work::Clear(Part::Edges(each)));
             self.carry_out(&work, catalog).await?;
+            gone = gone.saturating_add(ends.len());
         }
-        Ok(())
+        Ok(gone)
     }
 
     /// The ends of all edges that go with those of `vertices` which are to be
