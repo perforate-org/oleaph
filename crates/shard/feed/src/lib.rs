@@ -24,7 +24,7 @@ use std::path::PathBuf;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_storage::{Deadline, Version};
-use oleaph_wal::{Lsn, Options, Start, View, Wal};
+use oleaph_wal::{Flusher, Lsn, Options, Start, Tidy, View, Wal};
 
 pub use entry::{Act, Entry};
 
@@ -155,6 +155,16 @@ impl Feed {
         self.write(&Record { clock, noted })
     }
 
+    /// What has the disk take what was noted so far, while the feed goes on:
+    /// [`Self::sync`] takes less after it.
+    ///
+    /// # Errors
+    ///
+    /// When the system has no more files to give.
+    pub fn flusher(&self) -> io::Result<Flusher> {
+        self.files.flusher()
+    }
+
     /// Puts all of it on the disk, and that it knows what each version up to
     /// `version` changed: before the state of that is stored.
     ///
@@ -227,6 +237,9 @@ impl Feed {
         let taken = (place, record, bytes.len());
         Stretch::take_in(&mut self.stretches, self.length, taken);
         let _written = self.files.write_batch([bytes])?;
+        if self.files.tidiness() == Tidy::Untidy {
+            let _left = self.files.tidy()?;
+        }
         Ok(())
     }
 }

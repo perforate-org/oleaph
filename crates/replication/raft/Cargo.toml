@@ -19,6 +19,7 @@ oleaph-codec.workspace = true
 oleaph-consensus.workspace = true
 oleaph-cft.workspace = true
 oleaph-crypto.workspace = true
+oleaph-feed.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true

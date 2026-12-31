@@ -30,6 +30,8 @@ use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::NodeId;
 use crate::types::testing::peer;
 
+mod changes;
+
 const SHARD: ShardId = ShardId::new(4);
 
 /// A replica's place, in memory or in pages.

@@ -13,7 +13,7 @@ use crate::lsn::{Lsn, LsnRange};
 use oleaph_crypto::{SigningKey, VerifyingKey};
 use oleaph_metrics::Histogram;
 
-use crate::disk::{self, Appender, sync_dir};
+use crate::disk::{self, Appender, Flusher, sync_dir};
 use crate::marks::Marks;
 use crate::seal::{
     Digest, Head, Integrity, Keyring, Opened, Protection, Seal, SealDamage, Sealing, Signer,
@@ -892,6 +892,16 @@ impl Wal {
         self.active = file;
         self.active_len = len_u64(format.header_len());
         Ok(())
+    }
+
+    /// What has the disk take the records written so far, apart from the log:
+    /// [`Wal::sync`] takes less after it.
+    ///
+    /// # Errors
+    ///
+    /// When the system has no more files to give.
+    pub fn flusher(&self) -> std::io::Result<Flusher> {
+        self.active.flusher()
     }
 
     /// Makes every record written so far durable with one `fdatasync`.

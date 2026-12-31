@@ -21,12 +21,13 @@ use oleaph_cft::{
     Term,
 };
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_feed::{Forgotten, Look};
 use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Command, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
 };
-use oleaph_wal::disk;
+use oleaph_wal::{Flusher, disk};
 use oleaph_watches::{Noting, Watches};
 use parking_lot::{Mutex, RwLock};
 
@@ -48,6 +49,7 @@ pub(crate) use self::herald::Heralds;
 pub use self::imprint::Footing;
 pub(crate) use self::imprint::Imprint;
 use self::nursery::{InPages, Start};
+use self::recorder::{Age, Recorder};
 use super::order::Logged;
 use super::pledge::Pledge;
 
@@ -56,6 +58,7 @@ mod gates;
 pub(crate) mod herald;
 mod imprint;
 mod nursery;
+mod recorder;
 
 /// What a replica's state holds besides its keys: how far it holds the
 /// log, where the shard's members are reached and, for the first state of
@@ -192,6 +195,8 @@ struct Inner {
     feeds: Feeds,
     /// What it watches for the nodes that keep answers up to date.
     watches: Arc<Watches>,
+    /// What each version changed, while its space has that kept.
+    recorder: Mutex<Recorder>,
     /// What the last command published.
     announcing: Announcing,
     /// The term of the entries from the next one it applies on, if it has
@@ -410,6 +415,7 @@ impl ShardMachine {
             imprint: Imprint::of(&state),
             home: home.clone(),
         }));
+        let recorder = Mutex::new(Recorder::at(home.changes()));
         Self(Arc::new(RwLock::new(Inner {
             state,
             held,
@@ -418,6 +424,7 @@ impl ShardMachine {
             snapshots,
             feeds: Feeds::default(),
             watches: Arc::default(),
+            recorder,
             announcing: Announcing::through(Heralds::default()),
             entering: None,
             lies,
@@ -469,6 +476,19 @@ impl ShardMachine {
         let took = follow(state, followed);
         drop(inner);
         took
+    }
+
+    /// What committed here after `after`, up to where nothing can commit any
+    /// more, to read apart from the machine: `None` when the space does not have
+    /// that kept.
+    pub(crate) fn changes(
+        &self,
+        after: Deadline,
+    ) -> Result<Option<std::result::Result<Look, Forgotten>>> {
+        let inner = self.0.read();
+        let until = inner.state.kv().closed().max(after);
+        let state = (&inner.state, inner.age());
+        inner.recorder.lock().look(state, (after, until))
     }
 
     /// Some of the keys of [`Following::Words`] in `span` that the state has as
@@ -591,21 +611,34 @@ impl ShardMachine {
         loop {
             nursery.sown_through(shard, Index::new(u64::MAX))?;
             let _held = checkpointing.lock();
+            self.flush_changes()?;
+            let mut stored = Ok(());
             let cut = ShardStateOn::cut(
                 || self.0.write(),
                 |inner: &Inner| {
                     let (held, meta) = meta_of(&inner.held);
                     let sown = nursery.is_sown_through(shard, held.applied);
-                    sown.then(|| ((held, Imprint::of(&inner.state)), meta))
+                    if sown {
+                        stored = inner.store_changes();
+                    }
+                    (sown && stored.is_ok()).then(|| ((held, Imprint::of(&inner.state)), meta))
                 },
             )
             .map_err(|error| Error::from(error).into_io())?;
+            stored.map_err(Error::into_io)?;
             // Another split came first where there is none.
             if let Some(taken) = cut {
                 self.settle().map_err(Error::into_io)?;
                 return Ok(taken);
             }
         }
+    }
+
+    /// Has the disk take most of what the versions changed, while the replica
+    /// goes on applying.
+    fn flush_changes(&self) -> io::Result<()> {
+        let flusher = self.0.read().recorder.lock().flusher()?;
+        flusher.map_or(Ok(()), Flusher::flush)
     }
 
     /// Takes the seed of its shard, now written, as the state on its disk,
@@ -793,17 +826,24 @@ impl Inner {
         (mut noting, before): (Option<Noting<'_>>, Version),
     ) -> Result<Applied> {
         let is_install = matches!(command, Command::Install(_));
+        let age = self.age();
+        let recorder = self.recorder.get_mut();
+        let mut acts = recorder.begin(&self.state, age)?;
         let (feeds, announcing) = (&mut self.feeds, &mut self.announcing);
         let applied = self
             .state
             .apply_noting(version, moment, command, |noted| {
                 feeds.noted(noted);
                 announcing.noted(noted);
+                if let Some(acts) = &mut acts {
+                    acts.noted(noted);
+                }
                 if let Some(noting) = &mut noting {
                     noting.noted(noted);
                 }
             })
             .map_err(Error::Medium)?;
+        recorder.end(&self.state, before, acts)?;
         if let Some(noting) = noting {
             // What an app answers changes with the app, and nothing noted tells.
             let touched = self.state.touched(before).filter(|_| !is_install);
@@ -816,6 +856,20 @@ impl Inner {
     fn lose(&mut self) {
         self.feeds.lose();
         self.watches.lose();
+    }
+
+    /// Has the disk hold what each version changed, before it holds the state.
+    fn store_changes(&self) -> Result<()> {
+        self.recorder.lock().store(&self.state)
+    }
+
+    /// Whether anything was done to the state yet.
+    const fn age(&self) -> Age {
+        if self.held.founding.is_some() {
+            Age::First
+        } else {
+            Age::Later
+        }
     }
 
     /// Splits the shard at `index` and sows the right half: its state as
@@ -870,6 +924,7 @@ impl Inner {
         }
         let shard = self.state.shard().id();
         self.lose();
+        self.recorder.get_mut().lose();
         drop(mem::take(&mut self.state));
         self.home.take_incoming()?;
         self.lies = Lies::AtHome;
@@ -896,6 +951,7 @@ impl Inner {
     /// applied one is kept on.
     fn install(&mut self, state: ShardState) -> Result<()> {
         self.lose();
+        self.recorder.get_mut().lose();
         drop(mem::take(&mut self.state));
         let (_, installed, _) = ShardStateOn::open(
             keys_at(&self.home)?,
@@ -1105,6 +1161,9 @@ impl Imaging for ShardImaging {
     fn take(self) -> io::Result<Imaged<ShardImage>> {
         let Self { machine, shared } = self;
         if let Some(Frozen { state, held }) = shared {
+            machine.flush_changes()?;
+            let stored = machine.0.read().store_changes();
+            stored.map_err(Error::into_io)?;
             return machine.store_image((&held, Imprint::of(&state)), cut(&state));
         }
         let ((held, imprint), taken) = machine.checkpoint()?;

@@ -6,6 +6,8 @@
 //! <root>/shards/<id>/snapshot/   its latest snapshot, in memory
 //! <root>/shards/<id>/pages/      its keys, when it keeps them in pages,
 //!                                whose newest checkpoint is its snapshot
+//! <root>/shards/<id>/changes/    what each version changed, while its space
+//!                                has that kept
 //! <root>/shards/<id>/pages.new/  a snapshot it is sent, put in pages
 //! <root>/shards/<id>/pages.old/  the pages that one took the place of
 //! <root>/seeds/<id>/snapshot     the first snapshot of a shard a split made,
@@ -57,6 +59,7 @@ const LOG: &str = "log";
 const SNAPSHOT: &str = "snapshot";
 const LEFT: &str = "left";
 const UNSEEDED: &str = "unseeded";
+const CHANGES: &str = "changes";
 const PAGES: &str = "pages";
 /// Pages a snapshot is received into, until they take the place of
 /// [`PAGES`].
@@ -355,6 +358,11 @@ impl Home {
         self.dir.join(SNAPSHOT)
     }
 
+    /// Where the replica keeps what each version changed.
+    pub(crate) fn changes(&self) -> PathBuf {
+        self.dir.join(CHANGES)
+    }
+
     /// Whether a snapshot is stored there: a seed planted, or one of the
     /// replica's own.
     pub(crate) fn holds_snapshot(&self) -> bool {
@@ -388,6 +396,7 @@ impl Home {
             self.dir.join(OUTGOING),
             self.pages(),
             self.snapshot(),
+            self.changes(),
             self.dir.join(UNSEEDED),
         ] {
             remove(&state)?;

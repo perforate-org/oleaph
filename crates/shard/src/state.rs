@@ -11,8 +11,9 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_graph::{
-    Answer, Change, Checkpointed, Drafted, EdgeIntent, EdgeIntents, Effect, Error as GraphError,
-    Keeping, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap, Tract, Vgp, Writing,
+    Answer, Change, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
+    Error as GraphError, Keeping, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap, Tract,
+    Vgp, Writing,
 };
 use oleaph_storage::group::{beside, holds_partitions, partitions};
 use oleaph_storage::{
