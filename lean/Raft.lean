@@ -9,4 +9,6 @@ import Raft.Pool
 import Raft.Talk
 import Raft.Lead
 import Raft.Kept
+import Raft.Since
+import Raft.Firm
 import Raft.Sim
