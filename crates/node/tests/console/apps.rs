@@ -25,6 +25,8 @@ mod calls;
 mod deploying;
 #[path = "apps/ledger.rs"]
 mod ledger;
+#[path = "apps/live.rs"]
+mod live;
 #[path = "apps/logs.rs"]
 mod logs;
 #[path = "apps/migrations.rs"]
@@ -1235,7 +1237,7 @@ pub(super) fn websocket(addr: &str, target: &str) -> std::net::TcpStream {
 }
 
 /// As [`websocket`], asked for with `headers` too.
-fn websocket_with(addr: &str, target: &str, headers: &str) -> std::net::TcpStream {
+pub(super) fn websocket_with(addr: &str, target: &str, headers: &str) -> std::net::TcpStream {
     let mut stream = std::net::TcpStream::connect(addr).unwrap();
     stream.set_read_timeout(Some(ANSWER_TIMEOUT)).unwrap();
     write!(

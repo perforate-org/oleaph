@@ -9,6 +9,7 @@ use std::ops::Bound;
 use oleaph_shard::{Reading, Shard};
 use oleaph_storage::{Command, Deadline, KeyValue, Medium, Outcome, Version};
 use oleaph_turns::Whose;
+use oleaph_watches::Watched;
 
 use crate::error::Result;
 use crate::fast::FastPath;
@@ -136,7 +137,7 @@ impl Members {
 /// A replica of one shard, as the layers above consensus see it.
 ///
 /// Its writes in one round trip are its [`FastPath`].
-pub trait Replicated: FastPath + Send + Sync {
+pub trait Replicated: FastPath + Watched + Send + Sync {
     /// Where the replica keeps the shard's keys: what
     /// [`Replicated::read`] reads from.
     type Medium: Medium;
@@ -336,6 +337,7 @@ impl<T: Replicated + ?Sized> Replicated for Arc<T> {
 
 #[cfg(test)]
 mod tests {
+    use oleaph_watches::Watched;
     use std::collections::{BTreeMap, BTreeSet};
     use std::net::{Ipv4Addr, SocketAddr};
     use std::ops::Bound;
@@ -388,6 +390,8 @@ mod tests {
     }
 
     impl FastPath for Fixed {}
+
+    impl Watched for Fixed {}
 
     impl Replicated for Fixed {
         type Medium = Memory;

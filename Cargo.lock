@@ -3253,6 +3253,7 @@ dependencies = [
  "oleaph-shares",
  "oleaph-storage",
  "oleaph-turns",
+ "oleaph-watches",
  "oleaph-web",
  "parking_lot",
  "proptest",
@@ -3305,6 +3306,7 @@ dependencies = [
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-turns",
+ "oleaph-watches",
  "proptest",
  "thiserror",
  "verus_builtin_macros",
@@ -3617,6 +3619,7 @@ dependencies = [
  "oleaph-doors",
  "oleaph-edge",
  "oleaph-fetch",
+ "oleaph-live",
  "oleaph-logs",
  "oleaph-meta",
  "oleaph-objects",
@@ -3807,6 +3810,28 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "oleaph-live"
+version = "0.0.1"
+dependencies = [
+ "futures-util",
+ "getrandom 0.4.3",
+ "lara-graph",
+ "oleaph-client",
+ "oleaph-consensus",
+ "oleaph-graph",
+ "oleaph-meta",
+ "oleaph-raft",
+ "oleaph-shard",
+ "oleaph-sim",
+ "oleaph-storage",
+ "oleaph-watches",
+ "openraft-rt-sim",
+ "parking_lot",
  "thiserror",
  "tokio",
 ]
@@ -4250,6 +4275,7 @@ version = "0.0.1"
 dependencies = [
  "blake3",
  "futures-util",
+ "lara-graph",
  "oleaph-aside",
  "oleaph-cft",
  "oleaph-codec",
@@ -4264,6 +4290,7 @@ dependencies = [
  "oleaph-turns",
  "oleaph-vault",
  "oleaph-wal",
+ "oleaph-watches",
  "openraft-rt",
  "openraft-rt-sim",
  "openraft-rt-tokio",
@@ -4428,6 +4455,7 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-graph",
  "oleaph-history",
+ "oleaph-live",
  "oleaph-meta",
  "oleaph-raft",
  "oleaph-resp",
@@ -4594,6 +4622,18 @@ dependencies = [
  "wasmtime-wasi",
  "wasmtime-wasi-http",
  "wat",
+]
+
+[[package]]
+name = "oleaph-watches"
+version = "0.0.1"
+dependencies = [
+ "lara-graph",
+ "oleaph-graph",
+ "oleaph-storage",
+ "parking_lot",
+ "proptest",
+ "tokio",
 ]
 
 [[package]]
