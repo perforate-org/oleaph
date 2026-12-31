@@ -365,7 +365,7 @@ fn a_loose_paced_replica_commits_before_it_syncs_and_comes_back_forgetful() {
     let (_, recovered) = Journal::open(&journal, Options::default()).unwrap();
     assert_eq!(
         recovered.hard.incarnation().get(),
-        1,
+        2,
         "its new incarnation is on its disk before it starts"
     );
 }

@@ -186,7 +186,7 @@ impl Lanes {
             let ready = self.loose >= Section::FULL
                 && self.sealed.room() >= Section::LIMIT
                 && self.turn(u64::MAX) == Turn::Commands;
-            if !ready || !self.pack() {
+            if !ready || !self.pack(Batch::LIMIT) {
                 break;
             }
         }
@@ -202,8 +202,9 @@ impl Lanes {
 
     /// What goes with a block made at `now`, with room for `room` bytes: a
     /// parcel, when it is the turn of one no longer than that, and else as
-    /// many commands as a block carries, if there is room for a whole batch,
-    /// whatever they come to.
+    /// many commands as fit. None go while there is no room for all that is
+    /// sealed, or for the longest section: blocks of a few commands each would
+    /// use up how many may wait.
     ///
     /// While others' commands go, there may never be room for a long
     /// parcel. So once they took as many bytes as it is long since its
@@ -227,11 +228,14 @@ impl Lanes {
             self.level_out();
             return Load::Apart(parcel);
         }
-        if room < batch_limit() {
+        // More than a `usize` holds is more than a batch does.
+        let room = usize::try_from(room).unwrap_or(Batch::LIMIT);
+        if room < self.sealed.size().max(Section::LIMIT) {
             return Load::Along(Batch::EMPTY);
         }
         if turn == Turn::Commands {
-            let _sealed = (0..Batch::SECTIONS).take_while(|_| self.pack()).count();
+            let packed = (0..Batch::SECTIONS).take_while(|_| self.pack(room));
+            let _sealed = packed.count();
         }
         Load::Along(std::mem::take(&mut self.sealed))
     }
@@ -259,9 +263,9 @@ impl Lanes {
     }
 
     /// Seals a section of the first commands, by whose turn it is, that fit
-    /// with those sealed: whether there were any.
-    fn pack(&mut self) -> bool {
-        let section = Section::gather(self.sealed.room(), |room| {
+    /// with those sealed in `most` bytes: whether there were any.
+    fn pack(&mut self, most: usize) -> bool {
+        let section = Section::gather(self.sealed.room_within(most), |room| {
             let command = self.next(room)?;
             self.loose = self.loose.saturating_sub(command.framed());
             Some(command)
@@ -345,11 +349,6 @@ impl Lanes {
         self.queues
             .retain(|_, backlog| !backlog.queue.is_empty() || backlog.taken > level);
     }
-}
-
-/// How many bytes a batch is at most.
-fn batch_limit() -> u64 {
-    u64::try_from(Batch::LIMIT).unwrap_or(u64::MAX)
 }
 
 /// What goes with the next block.
@@ -496,18 +495,22 @@ mod tests {
     const SHOP: Lane = Lane::Tenant(7);
     const GAME: Lane = Lane::Tenant(8);
     /// So much that 256 of them fill a batch.
-    const PART: usize = 4 * 1024;
+    const PART: usize = 16 * 1024;
+    /// How many of the longest commands fill a batch.
+    const LONGEST: usize = 16;
     /// A batch, in bytes.
-    const BATCH: u64 = 1024 * 1024;
+    const BATCH: u64 = 4 * 1024 * 1024;
+    /// The longest section, in bytes.
+    const SECTION: u64 = 256 * 1024;
 
     /// A command of `len` bytes of a batch, each `tag`.
     fn command(tag: u8, len: usize) -> Command {
         Command::new(vec![tag; len.saturating_sub(4)]).unwrap()
     }
 
-    /// A parcel `over` bytes longer than a batch.
+    /// A parcel `over` bytes longer than a quarter of a batch.
     fn parcel(tag: u8, over: usize) -> Parcel {
-        Parcel::new(&vec![tag; Batch::LIMIT.saturating_add(over)]).unwrap()
+        Parcel::new(&vec![tag; (Batch::LIMIT >> 2).saturating_add(over)]).unwrap()
     }
 
     fn size(parcel: &Parcel) -> u64 {
@@ -536,9 +539,16 @@ mod tests {
 
     /// Gives `lane` as many commands, each `tag`, as fill a batch.
     fn give_batch(lanes: &mut Lanes, lane: Lane, tag: u8) {
-        for _ in 0..4 {
+        for _ in 0..LONGEST {
             give(lanes, lane, command(tag, Section::LIMIT));
         }
+    }
+
+    /// `first`, and `rest` as often as the longest commands fill a batch.
+    fn filled(first: &[u8], rest: u8) -> Vec<u8> {
+        let mut tags = first.to_vec();
+        tags.resize(LONGEST, rest);
+        tags
     }
 
     fn count(tags: &[u8], tag: u8) -> usize {
@@ -549,14 +559,17 @@ mod tests {
     fn the_commands_of_one_lane_go_in_the_order_they_came() {
         let mut lanes = Lanes::default();
         assert!(lanes.is_empty() && !lanes.holds(Lane::Node));
-        for tag in 0..5 {
+        for tag in 0..20 {
             give(&mut lanes, Lane::Node, command(tag, Section::LIMIT));
         }
         assert!(lanes.holds(Lane::Node) && !lanes.holds(SHOP));
-        assert_eq!(along(&mut lanes, BATCH), [0, 1, 2, 3]);
+        let first: Vec<u8> = (0..16).collect();
+        assert_eq!(along(&mut lanes, u64::MAX), first, "a batch, however much");
         assert!(!lanes.is_empty());
-        assert_eq!(along(&mut lanes, BATCH - 1), [0; 0], "no room");
-        assert_eq!(along(&mut lanes, BATCH), [4]);
+        assert_eq!(along(&mut lanes, SECTION - 1), [0; 0], "no room");
+        assert_eq!(along(&mut lanes, SECTION), [16]);
+        assert_eq!(along(&mut lanes, 3 * SECTION - 1), [17, 18], "what fits");
+        assert_eq!(along(&mut lanes, BATCH), [19]);
         assert!(lanes.is_empty() && !lanes.holds(Lane::Node));
         assert_eq!(along(&mut lanes, BATCH), [0; 0]);
     }
@@ -609,7 +622,6 @@ mod tests {
         // bytes.
         give(&mut lanes, SHOP, long.clone());
         assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
-        assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
         assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
     }
 
@@ -632,11 +644,11 @@ mod tests {
         let mut lanes = Lanes::default();
         give(&mut lanes, SHOP, command(1, Section::LIMIT));
         give_batch(&mut lanes, GAME, 2);
-        assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 2, 2]);
+        assert_eq!(along(&mut lanes, u64::MAX), filled(&[1], 2));
         assert_eq!(lanes.queues.len(), 1);
         give(&mut lanes, SHOP, command(1, Section::LIMIT));
         give_batch(&mut lanes, GAME, 2);
-        assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 2, 2]);
+        assert_eq!(along(&mut lanes, u64::MAX), filled(&[1], 2));
         assert_eq!(lanes.queues.len(), 1);
         // A third takes its turn too: the others are only level with it now.
         let mut three = Lanes::default();
@@ -656,11 +668,8 @@ mod tests {
         give(&mut lanes, Lane::Node, first.clone());
         give(&mut lanes, Lane::Node, second.clone());
         give_batch(&mut lanes, Lane::Node, 2);
-        assert_eq!(
-            along(&mut lanes, u64::MAX),
-            [1, 2, 2, 2],
-            "it was given before"
-        );
+        let given = along(&mut lanes, u64::MAX);
+        assert_eq!(given, filled(&[1], 2), "it was given before");
         // A command given after a parcel goes before it when there is room
         // for that alone.
         assert_eq!(along(&mut lanes, size(&first).saturating_sub(1)), [2]);
@@ -685,16 +694,16 @@ mod tests {
     #[test]
     fn a_parcel_others_leave_no_room_for_gets_it_in_the_end() {
         let mut lanes = Lanes::default();
-        let long = parcel(9, Batch::LIMIT);
+        let long = Parcel::new(&vec![9; Batch::LIMIT]).unwrap();
         give(&mut lanes, SHOP, long.clone());
         for _ in 0..4096 {
             give(&mut lanes, GAME, command(2, PART));
         }
-        // Twice a batch, and what the last command counts for.
-        let went: Vec<usize> = (0..5)
+        // A batch but for a byte, and what the last command counts for.
+        let went: Vec<usize> = (0..4)
             .map(|_| count(&along(&mut lanes, size(&long).saturating_sub(1)), 2))
             .collect();
-        assert_eq!(went, [256, 256, 256, 0, 0]);
+        assert_eq!(went, [255, 255, 0, 0]);
         assert_eq!(lade(&mut lanes, size(&long)), Load::Apart(long));
         assert_eq!(count(&along(&mut lanes, u64::MAX), 2), 256);
     }
@@ -708,10 +717,10 @@ mod tests {
         // Three blocks, the latest first.
         lanes.restore(&[command(3, 9)], None);
         lanes.restore(&[], Some(long.clone()));
-        lanes.restore(&vec![command(2, Section::LIMIT); 4], None);
+        lanes.restore(&vec![command(2, Section::LIMIT); LONGEST], None);
         lanes.restore(&[command(1, 9)], None);
         assert!(lanes.holds(GAME), "whichever lane it was of");
-        assert_eq!(along(&mut lanes, u64::MAX), [1, 2, 2, 2]);
+        assert_eq!(along(&mut lanes, u64::MAX), filled(&[1], 2));
         assert_eq!(along(&mut lanes, u64::MAX), [2, 3, 5]);
         assert_eq!(lade(&mut lanes, u64::MAX), Load::Apart(long));
         assert!(!lanes.is_empty() && !lanes.holds(SHOP));
@@ -744,8 +753,8 @@ mod tests {
         assert!(!lanes.is_empty() && lanes.holds(GAME), "they wait yet");
         give(&mut lanes, SHOP, command(4, 9));
         assert_eq!(sealed(&mut lanes), [[0; 0]; 0], "each counts once");
-        assert_eq!(along(&mut lanes, BATCH - 1), [0; 0], "no room");
-        assert_eq!(along(&mut lanes, BATCH), [1, 2, 3, 4]);
+        assert_eq!(along(&mut lanes, SECTION - 1), [0; 0], "no room");
+        assert_eq!(along(&mut lanes, SECTION), [1, 2, 3, 4]);
         assert_eq!(sealed(&mut lanes), [[4]], "what went in the end");
         assert!(lanes.is_empty() && !lanes.holds(SHOP));
         assert_eq!(lanes.loose, 0);
@@ -754,13 +763,15 @@ mod tests {
     #[test]
     fn no_more_is_sealed_than_a_block_carries() {
         let mut lanes = Lanes::default();
-        for tag in 0..32 {
+        for tag in 0..128 {
             give(&mut lanes, SHOP, command(tag, Section::FULL));
         }
         // The last may be as long as a section is at most.
-        assert_eq!(sealed(&mut lanes).len(), 13);
-        assert_eq!(along(&mut lanes, BATCH).len(), 16);
-        assert_eq!(sealed(&mut lanes).len(), 16, "3 with the block");
+        assert_eq!(sealed(&mut lanes).len(), 61);
+        let less = 61 * u64::try_from(Section::FULL).unwrap() - 1;
+        assert_eq!(along(&mut lanes, less), [0; 0], "no room for all of them");
+        assert_eq!(along(&mut lanes, BATCH).len(), 64);
+        assert_eq!(sealed(&mut lanes).len(), 64, "3 with the block");
     }
 
     #[test]

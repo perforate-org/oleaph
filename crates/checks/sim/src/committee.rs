@@ -324,14 +324,15 @@ impl Committee {
     /// When a member cannot post its key.
     pub async fn divisions(&self) -> Result<Vec<Option<Division>>, SimError> {
         let span = Tenure::Heir(self.shard.epoch());
-        let mut divisions = Vec::new();
         for member in self.members.values() {
             if member.outgrows(Ceiling::BFT) {
                 member.renew(span).await.map_err(io::Error::other)?;
             }
-            divisions.push(member.division(Ceiling::BFT));
         }
-        Ok(divisions)
+        let members = self.members.values();
+        Ok(members
+            .map(|member| member.division(Ceiling::BFT))
+            .collect())
     }
 
     /// Cuts `id` off from every other member.

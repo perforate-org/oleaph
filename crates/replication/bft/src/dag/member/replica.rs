@@ -9,7 +9,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::io;
-use std::ops::Bound;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -17,7 +16,7 @@ use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Recorded, Replicated, Result, Route,
-    Transaction, Watched,
+    Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -26,9 +25,8 @@ use oleaph_jobs::{Issuer, ServiceKey};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Applied, Ceiling, Reading, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Destinations, Digest, Draft, Fetched, Fielded, Finished,
-    KeyValue, Lacked, MessageId, OutcallId, Outcome, Packed, PagedError, Prefix, Request, Span,
-    Version, Window,
+    AppName, Call, Command, Deadline, Destinations, Digest, Fetched, Fielded, Lacked, MessageId,
+    OutcallId, Outcome, Packed, Prefix, Request, Span, Window,
 };
 use oleaph_turns::Whose;
 use oleaph_watches::Watches;
@@ -43,6 +41,7 @@ use self::listeners::Listeners;
 pub use self::listeners::Parting;
 use self::moves::Moves;
 use self::room::Room;
+pub use self::txn::Txn;
 use self::usher::Usher;
 use super::super::sync::Arrivals;
 use super::{Applying, Course, Done, Holding, Member, Told, Track};
@@ -55,7 +54,7 @@ use crate::dag::{
 use crate::order::{Addressee, Docket, Gist, Ingress, IngressId, Nonce, Order};
 use crate::order::{Consented, Division, Founding, Reshaping};
 use crate::order::{SignedBatch, SignedIngress};
-use crate::rejection::{Fault, Rejection, Undone};
+use crate::rejection::{Rejection, Undone};
 use crate::replica::{
     Amendment, AmendmentCertificate, Carried, Certified, Claim, DRIFT, Disallowed, Grounds,
     Handler, LIFETIME, Ledger, Letter, Listed, Lookup, Posted, Question, Receipt, Report, Settled,
@@ -719,8 +718,46 @@ impl<H: Host> Replica<H> {
     /// import's sender asked so, or its state is above `ceiling`.
     #[must_use]
     pub fn outgrows(&self, ceiling: Ceiling) -> bool {
-        let point = self.holding.split_point(ceiling);
+        let point = self.holding.split_point((ceiling, Ceiling::GRAPH));
         matches!(point, Ok(Some(_)))
+    }
+
+    /// Whether a shard that [outgrows](Self::outgrows) `ceiling` is to split
+    /// now: every member posted the key it votes with in the new shard
+    /// ([`Replica::renew`]), or the shard waited for long enough
+    /// ([`Ceiling::waiting`]). One that posted none has no vote there until
+    /// that shard's committee knows it by another key.
+    #[must_use]
+    pub fn is_split_due(&self, ceiling: Ceiling) -> bool {
+        let tenure = Tenure::Heir(self.shard().epoch());
+        let late = (ceiling.waiting(), Ceiling::GRAPH.waiting());
+        self.has_all(tenure, None) || matches!(self.holding.split_point(late), Ok(Some(_)))
+    }
+
+    /// Whether this replica need wait for no more keys to endorse a split of
+    /// the shard with: every member posted its own, or it endorsed the one of
+    /// [`Replica::division`] already.
+    #[must_use]
+    pub fn knows_heirs(&self, ceiling: Ceiling) -> bool {
+        let tenure = Tenure::Heir(self.shard().epoch());
+        self.has_all(tenure, self.division(ceiling).map(Reshaping::Split))
+    }
+
+    /// The same to found `shard` with, of [`Replica::founding`] in `round`.
+    #[must_use]
+    pub fn knows_founders(&self, shard: ShardId, round: u64) -> bool {
+        let founding = self.founding(shard, round).map(Reshaping::Found);
+        self.has_all(Tenure::Founder(round), founding)
+    }
+
+    /// Whether every member posted its key for `tenure`, or this replica
+    /// endorsed `made`.
+    fn has_all(&self, tenure: Tenure, made: Option<Reshaping>) -> bool {
+        let is_made = made.is_some_and(|made| self.reshapes(&made));
+        is_made
+            || self
+                .holding
+                .consent(|consent| consent.all_renewed_for(tenure))
     }
 
     /// The split of the shard to endorse, as this replica applied it,
@@ -732,7 +769,7 @@ impl<H: Host> Replica<H> {
     /// shard ([`Replica::renew`]).
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
-        let (at, shard) = self.holding.split_point(ceiling).ok()??;
+        let (at, shard) = self.holding.split_point((ceiling, Ceiling::GRAPH)).ok()??;
         self.holding.consent(|consent| consent.division(&shard, at))
     }
 
@@ -1755,8 +1792,6 @@ fn is_news(time: Time, now: Time) -> bool {
 /// their own.
 impl<H: Host> FastPath for Replica<H> {}
 
-/// The word of one member is not to be believed: whoever asks it asks as many
-/// more as one honest one takes.
 impl<H: Host> Recorded for Replica<H> {
     fn changed(
         &self,
@@ -1767,6 +1802,8 @@ impl<H: Host> Recorded for Replica<H> {
     }
 }
 
+/// The word of one member is not to be believed: whoever asks it asks as many
+/// more as one honest one takes.
 impl<H: Host> Watched for Replica<H> {
     fn watches(&self) -> Option<Arc<Watches>> {
         Some(self.holding.watches())
@@ -1816,13 +1853,9 @@ impl<H: Host> Replicated for Replica<H> {
 
     async fn begin(&self) -> Result<Txn<'_, H>> {
         let ledger = self.holding.ledger();
-        let (shard, read_at) = (ledger.shard().clone(), ledger.kv().version());
+        let on = (ledger.shard().clone(), ledger.kv().version());
         drop(ledger);
-        Ok(Txn {
-            replica: self,
-            shard,
-            draft: Draft::new(read_at),
-        })
+        Ok(Txn::new(self, on))
     }
 
     async fn read<R: Send>(
@@ -1884,70 +1917,6 @@ impl<H: Host> Replicated for Replica<H> {
     }
 }
 
-/// A transaction on the state a replica's heights made.
-#[derive(Debug)]
-pub struct Txn<'replica, H> {
-    replica: &'replica Replica<H>,
-    shard: Shard,
-    draft: Draft,
-}
-
-impl<H: Host> Transaction for Txn<'_, H> {
-    fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-        if !self.shard.keys().contains(key) {
-            return Err(misrouted(self.shard.clone()));
-        }
-        let holding = &self.replica.holding;
-        let value = holding
-            .read(|state| self.draft.get(state.kv(), key))
-            .map_err(unread)?;
-        Ok(value.map_err(oleaph_storage::Error::from)?)
-    }
-
-    fn range(&mut self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<Vec<KeyValue>> {
-        let held = self.shard.keys();
-        let holding = &self.replica.holding;
-        let read = holding.read(|state| self.draft.range_in(held, state.kv(), start, end));
-        Ok(read.map_err(unread)?.map_err(oleaph_storage::Error::from)?)
-    }
-
-    fn put(&mut self, key: impl Into<Vec<u8>>, value: impl Into<Vec<u8>>) {
-        self.draft.put(key, value);
-    }
-
-    fn delete(&mut self, key: impl Into<Vec<u8>>) {
-        self.draft.delete(key);
-    }
-
-    async fn commit(self) -> Result<Version> {
-        let transaction = match self.draft.finish() {
-            Finished::Writes(transaction) => transaction,
-            Finished::Reads(read) => {
-                let holding = &self.replica.holding;
-                let confirmed = holding.read(|state| state.kv().confirm(&read));
-                return Ok(confirmed
-                    .map_err(unread)?
-                    .map_err(oleaph_storage::Error::from)?);
-            }
-        };
-        let outcome = self.replica.propose(Command::Txn(transaction)).await?;
-        if let Outcome::Committed(version) = outcome {
-            return Ok(version);
-        }
-        if let Outcome::Aborted(abort) = outcome {
-            return Err(oleaph_storage::Error::from(abort).into());
-        }
-        Err(Error::Failed(
-            format!("a transaction settled as {outcome:?}").into(),
-        ))
-    }
-}
-
-/// The failure of a read of keys the replica could not read.
-fn unread(error: PagedError) -> Error {
-    Error::Failed(Fault::from(error).into())
-}
-
 /// The failure of a command given for keys of `shard`, another's.
 fn misrouted(shard: Shard) -> Error {
     Error::Misrouted {
@@ -1964,4 +1933,5 @@ mod moves;
 mod room;
 #[cfg(test)]
 mod tests;
+mod txn;
 mod usher;

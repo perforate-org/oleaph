@@ -9,19 +9,24 @@
 //! one kind of damage a crash can leave: a partly written record at the end
 //! of the newest segment. That tail is cut off and reported in
 //! [`RecoveryReport`]. Damage anywhere else is [`Error::Corrupt`], because a
-//! crash cannot explain it.
+//! crash cannot explain it: in an older segment, and in the newest one before
+//! a mark, written once the records before it were synced, that says so.
+//! [`OnDamage::SetAside`] opens the log up to the damage instead.
 //!
 //! # On-disk format
 //!
 //! Segment file `<first lsn as 20 digits>.wal`:
 //!
 //! ```text
-//! header: magic "OLWL" | version u16 | flags u16 | first lsn u64
+//! header: magic "OLWL" | version u16 | flags u16 | first lsn u64 | salt u64 | crc32c u32
 //! frame:  payload len u32 | crc32c u32 | lsn u64 | payload
+//! mark:   magic "OLSY" | crc32c u32 | lsn u64
 //! ```
 //!
 //! Integers are little endian. The checksum covers the length, the lsn and
-//! the payload.
+//! the payload; that of a mark, which stands between batches and says that
+//! every record before its lsn was synced, covers its magic, the lsn and the
+//! salt, drawn for each segment.
 //!
 //! # Signed logs
 //!
@@ -31,7 +36,7 @@
 //! over its own digest, `BLAKE3(lsn | prev | payload)`. Through
 //! the chain, that signature covers the whole batch, so signing costs one
 //! signature per sync rather than one per record. Flag bit 0 of the segment
-//! header marks such a segment, and its header ends with the digest its
+//! header marks such a segment, and its header has the digest its
 //! chain starts from, so purging old segments keeps the rest checkable.
 //!
 //! [`Wal::open`] replays a batch only once its signature checks out. A
@@ -41,7 +46,7 @@
 //! [`Corruption::Seal`], because a crash cannot explain it.
 //!
 //! ```text
-//! signed header: magic | version | flags = 1 | first lsn | anchor [32]
+//! signed header: magic | version | flags = 1 | first lsn | salt | anchor [32] | crc32c
 //! linked frame:  len | crc32c | lsn | payload | prev [32] | 0
 //! signed frame:  len | crc32c | lsn | payload | prev [32] | signature | algorithm u8 | 1
 //! ```
@@ -64,20 +69,20 @@ pub mod disk;
 mod error;
 mod frame;
 mod log;
+pub mod loss;
 mod lsn;
-mod marks;
 mod seal;
-mod segment;
-mod view;
 
 pub use at::At;
 pub use disk::apart::{Apart, drop_apart};
 pub use disk::sync_dir;
 pub use error::{Corruption, Error, InvalidFrame, Result};
 pub use frame::{MAX_PAYLOAD_LEN, Payload};
-pub use log::{Flusher, Options, RecoveryReport, Start, TailDamage, Tidy, TruncatedTail, Wal};
+pub use log::{
+    Damage, Flusher, OnDamage, Options, Records, RecoveryReport, Start, TailDamage, Tidy,
+    TruncatedTail, View, Wal,
+};
 pub use lsn::{Lsn, LsnFiles, LsnRange};
 pub use seal::{
     BadProtection, Digest, Integrity, Keyring, Protection, SealDamage, Sealing, Signer,
 };
-pub use view::{Records, View};

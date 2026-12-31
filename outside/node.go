@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -105,4 +106,30 @@ func (n *Node) Ask(line, prefix string, lines int) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("node %d does not answer %q with %q: %s", n.ID, line, prefix, text[len(before):])
+}
+
+// shard is a line of the console's status: the shard, and how the node's
+// replica of it stands.
+var shard = regexp.MustCompile(`(?m)^(s\d+)\b(.*)$`)
+
+// Standing is how the node's replica of each shard stands, as its console's
+// status tells.
+func (n *Node) Standing() (map[string]string, error) {
+	before, err := os.ReadFile(n.log.Name())
+	if err != nil {
+		return nil, err
+	}
+	// The help comes after the whole status.
+	if _, err := n.Ask("status\nhelp", "commands:", 1); err != nil {
+		return nil, err
+	}
+	text, err := os.ReadFile(n.log.Name())
+	if err != nil {
+		return nil, err
+	}
+	standing := map[string]string{}
+	for _, line := range shard.FindAllStringSubmatch(string(text[len(before):]), -1) {
+		standing[line[1]] = line[2]
+	}
+	return standing, nil
 }

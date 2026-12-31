@@ -16,6 +16,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
 29228275ee8ca20c crates/access/client/src/client/tests.rs one_member_s_proof_answers_a_read
 105961adc1751e50 crates/access/client/src/client/tests/attending.rs a_node_that_is_believed_alone_tells_of_changes_alone
+9d733ba2725dd1b7 crates/access/client/src/client/tests/kept.rs a_call_goes_on_from_a_silent_node_to_the_leader_another_names
 3081ac10e545fc6b crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
@@ -682,6 +683,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
+45c37191c75264b1 crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
 b68974aba329af97 crates/replication/keeper/src/keeper/archiving/tests.rs a_file_that_is_gone_or_damaged_fails_the_copy
@@ -705,6 +707,13 @@ ad3ddd3439c828a0 crates/replication/keeper/src/tests.rs nothing_is_put_where_fil
 7d2916642b69365a crates/replication/keeper/src/tests.rs what_all_places_damaged_is_copied_anew
 5fd531737426c55c crates/replication/raft/src/backup.rs a_backup_of_another_release_is_refused
 3219297b02dac215 crates/replication/raft/src/replica/cft/store/tests/archive.rs an_archive_of_another_release_is_refused
+9ff9d5502d4e2320 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_node_whose_disk_is_new_has_nobody_lose_what_was_written
+8bff00529b982a12 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_does_not_open_keeps_no_other_from_it_and_opens_once_it_can
+0bad3d123d572bfa crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_that_finds_a_page_damaged_as_it_runs_takes_its_state_from_the_others
+5c19f93d3aa23657 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_disk_lost_a_part_of_its_log_has_nobody_lose_what_was_written
+d46ab4d4eb70edaf crates/replication/raft/src/replica/cft/store/tests/mending.rs a_replica_whose_state_does_not_read_takes_it_from_the_others
+c851b3b46eb7bb83 crates/replication/raft/src/replica/cft/store/tests/mending.rs a_shard_that_lost_most_of_its_disks_goes_on_once_its_operator_gives_them_up
+c3fc37c2efd10e4e crates/replication/raft/src/replica/cft/store/ward.rs a_replica_that_fails_again_and_again_is_opened_less_and_less_often
 712f6985c4bedd72 crates/replication/raft/src/replica/cft/tests.rs a_replica_whose_log_holds_what_it_cannot_read_says_what_broke_it
 5c0476cdd4daad00 crates/search/follow/src/record.rs a_record_says_how_to_remove_what_was_made
 e4b58a1d8ec632f2 crates/search/follow/src/wire/address.rs the_password_is_not_shown
@@ -796,7 +805,7 @@ dbacbd0bcf58b380 specs/pieces/pieces.qnt outlasts
 49a3c93082062101 specs/publish/publish.qnt approved
 f01f6de236d19e8c specs/publish/publish.qnt meant
 add822154bbc528f specs/publish/publish.qnt once
-ca604927e53f8f63 specs/raft/raft.qnt durability
+662cc6752a97b1ea specs/raft/raft.qnt durability
 2810b0efebdc19c1 specs/raft/raft.qnt stateMachineSafety
 5903aaaa5452a53f specs/references/references.qnt eachIsThere
 bd5437629581b646 specs/registry/registry.qnt advancing

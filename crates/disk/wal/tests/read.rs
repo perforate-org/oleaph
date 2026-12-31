@@ -110,6 +110,22 @@ fn a_record_of_a_signed_log_reads_back_without_its_seal() {
 }
 
 #[test]
+fn records_synced_one_by_one_read_in_a_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut wal = open(dir.path(), Integrity::Checksum);
+    // The log marks each sync in front of what comes after it.
+    for lsn in 1..=9 {
+        let _written = wal.append_batch([payload(lsn)]).unwrap();
+    }
+    for first in [1, 2, 9] {
+        let after: Vec<_> = (first..=9).map(|lsn| (lsn, payload(lsn))).collect();
+        assert_eq!(from(&wal, first), after, "from {first}");
+    }
+    let all: Vec<_> = (1..=9).map(|lsn| Some(payload(lsn))).collect();
+    assert_eq!(held(&wal, 1..=9), all, "one by one");
+}
+
+#[test]
 fn a_record_damaged_since_is_no_record() {
     let dir = tempfile::tempdir().unwrap();
     let mut wal = open(dir.path(), Integrity::Checksum);
@@ -122,13 +138,13 @@ fn a_record_damaged_since_is_no_record() {
         fs::write(&path, bytes).unwrap();
         wal.read(Lsn::new(2))
     };
-    // A header of 16 bytes, then frames of a header of 16 and 3 bytes.
-    let (second, lsn, payload) = (35, 35 + 8, 35 + 16);
+    // A header of 28 bytes, then frames of a header of 16 and 3 bytes.
+    let (second, lsn, payload) = (47, 47 + 8, 47 + 16);
     assert!(
         matches!(
             damaged(payload),
             Err(Error::Corrupt {
-                offset: 35,
+                offset: 47,
                 reason: Corruption::Frame(InvalidFrame::ChecksumMismatch),
                 ..
             })
@@ -139,7 +155,7 @@ fn a_record_damaged_since_is_no_record() {
     assert!(
         matches!(
             damaged(lsn),
-            Err(Error::Corrupt { offset: 35, reason: Corruption::LsnMismatch { expected, found: other }, .. })
+            Err(Error::Corrupt { offset: 47, reason: Corruption::LsnMismatch { expected, found: other }, .. })
                 if expected == Lsn::new(2) && other == found
         ),
         "its position"
@@ -173,9 +189,9 @@ fn a_record_far_into_a_segment_is_found_without_those_before_it() {
     let path = dir.path().join("00000000000000000001.wal");
     let whole = fs::read(&path).unwrap();
     // The length of the first record, right after the segment's header
-    // of 16 bytes.
+    // of 28 bytes.
     let mut damaged = whole.clone();
-    if let Some(length) = damaged.get_mut(17) {
+    if let Some(length) = damaged.get_mut(29) {
         *length ^= 1;
     }
     let last = Lsn::new(9);

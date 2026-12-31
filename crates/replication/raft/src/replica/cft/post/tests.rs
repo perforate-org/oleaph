@@ -4,15 +4,16 @@ use std::task::{Context, Poll};
 
 use futures_util::FutureExt as _;
 use futures_util::task::noop_waker_ref;
-use oleaph_cft::{Mail, Message, Term, Verdict};
+use oleaph_cft::{Disk, Incarnation, Mail, Message, Term, Verdict};
 
 use super::{Outbox, Pile, QUEUED};
 
 fn mail(term: u64) -> Mail {
     Mail::Core(Message::Vote {
         term: Term::new(term),
-        verdict: Verdict::Granted,
+        verdict: Verdict::Granted(Disk::Kept),
         testimony: Vec::new(),
+        asked: Incarnation::new(0),
     })
 }
 

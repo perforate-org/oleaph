@@ -3,13 +3,13 @@
 use std::fs::File;
 use std::vec;
 
+use super::segment::{Segment, Stands};
 use crate::At as _;
 use crate::bytes::len_u64;
 use crate::error::Result;
-use crate::frame::HEADER_LEN;
+use crate::frame::{HEADER_LEN, SyncMark};
 use crate::lsn::Lsn;
 use crate::seal::Sealing;
-use crate::segment::Segment;
 
 /// How much of a file is read at once, unless a record is longer.
 const AT_ONCE: usize = 1 << 18;
@@ -94,11 +94,19 @@ impl Reading {
         Ok(None)
     }
 
-    /// The next record's payload, or `None` when it is before `from`.
+    /// The next record's payload, or `None` when it is before `from` or a
+    /// mark stands in front of it.
     fn read(&mut self, from: Lsn) -> Result<Option<Vec<u8>>> {
         let (lsn, at) = self.next;
         let head = self.window.look(at, HEADER_LEN)?;
-        let len = self.segment.frame_len(head.first_chunk(), self.next)?;
+        let len = match self.segment.stands(head.first_chunk(), self.next)? {
+            Stands::Mark => {
+                self.window.pass(SyncMark::LEN);
+                self.next = (lsn, at.saturating_add(len_u64(SyncMark::LEN)));
+                return Ok(None);
+            }
+            Stands::Frame(len) => len,
+        };
         let payload = if lsn < from {
             None
         } else {

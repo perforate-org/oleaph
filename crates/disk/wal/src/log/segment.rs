@@ -5,29 +5,34 @@
 //! written over: see [`Segment::recycle`].
 //!
 //! ```text
-//! header: magic "OLWL" | version u16 | flags u16 | first lsn u64 | anchor?
+//! header: magic "OLWL" | version u16 | flags u16 | first lsn u64 | salt u64 | anchor? | crc32c u32
 //! ```
 //!
-//! Flag bit 0 marks a signed segment, whose header ends with the 32-byte
+//! The salt is drawn for each segment: see [`Salt`]. The checksum covers
+//! the rest of the header.
+//!
+//! Flag bit 0 marks a signed segment, whose header has the 32-byte
 //! digest of the record before its first one: the anchor its chain starts
 //! from.
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use super::marks::Marks;
 use crate::at::At as _;
 use crate::bytes;
+use crate::checksum::crc32c;
 use crate::disk::{self, Appender, sync_dir};
 use crate::error::{Corruption, Error, Result};
-use crate::frame::{self, Decoded};
+use crate::frame::{self, Decoded, Salt, SyncMark};
 use crate::lsn::{Lsn, LsnFiles};
-use crate::marks::Marks;
 use crate::seal::{self, Digest, Sealing};
 
 /// Size of the fixed part of the header in bytes.
-const BASE_LEN: usize = 16;
+const BASE_LEN: usize = 16 + Salt::LEN;
 const ANCHOR_LEN: usize = 32;
+const CRC_LEN: usize = 4;
 /// Size of the longest header in bytes.
 const LONGEST: usize = Format::Signed {
     anchor: Digest::GENESIS,
@@ -40,6 +45,7 @@ const FLAG_SIGNED: u16 = 1;
 const FILES: LsnFiles = LsnFiles::new(".wal");
 const PURGED: LsnFiles = LsnFiles::new(".purged");
 const SPARE: LsnFiles = LsnFiles::new(".spare");
+const DAMAGED: LsnFiles = LsnFiles::new(".damaged");
 
 /// How much of a purged segment one [`Purged::shrink`] cuts off. Freeing
 /// a file's blocks takes time in proportion to how many there are (13 to
@@ -61,8 +67,8 @@ impl Format {
     /// Size of the header of a segment in this format.
     pub(crate) const fn header_len(self) -> usize {
         match self {
-            Self::Checksummed => BASE_LEN,
-            Self::Signed { .. } => BASE_LEN + ANCHOR_LEN,
+            Self::Checksummed => BASE_LEN + CRC_LEN,
+            Self::Signed { .. } => BASE_LEN + ANCHOR_LEN + CRC_LEN,
         }
     }
 
@@ -78,6 +84,7 @@ impl Format {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Header {
     first: Lsn,
+    salt: Salt,
     format: Format,
 }
 
@@ -86,9 +93,22 @@ impl Header {
         self.first
     }
 
+    pub(crate) const fn salt(self) -> Salt {
+        self.salt
+    }
+
     pub(crate) const fn format(self) -> Format {
         self.format
     }
+}
+
+/// What stands at a place between two records of a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stands {
+    /// A [`SyncMark`].
+    Mark,
+    /// The frame of the next record, this long.
+    Frame(usize),
 }
 
 /// One segment file, named by the first record it holds.
@@ -96,6 +116,8 @@ impl Header {
 pub(crate) struct Segment {
     first: Lsn,
     path: PathBuf,
+    /// As its header says, once that was read or written.
+    salt: Salt,
     /// Where some of its records are, for [`Segment::read`].
     marks: Marks,
 }
@@ -105,6 +127,7 @@ impl Segment {
         Self {
             first,
             path: dir.join(FILES.name(first)),
+            salt: Salt::default(),
             marks: Marks::default(),
         }
     }
@@ -119,13 +142,19 @@ impl Segment {
         &self.path
     }
 
+    /// What its sync marks are salted with.
+    pub(crate) const fn salt(&self) -> Salt {
+        self.salt
+    }
+
     /// Notes that the frame of record `lsn` starts at `offset`.
     pub(crate) fn mark(&mut self, lsn: Lsn, offset: u64) {
         self.marks.note(lsn, offset);
     }
 
-    /// Takes `marks`, found by reading all of the segment.
-    pub(crate) fn index(&mut self, marks: Marks) {
+    /// Takes `salt` and `marks`, found by reading all of the segment.
+    pub(crate) fn index(&mut self, salt: Salt, marks: Marks) {
+        self.salt = salt;
         self.marks = marks;
     }
 
@@ -140,7 +169,13 @@ impl Segment {
             let (found, at) = next;
             let mut head = [0; frame::HEADER_LEN];
             file.read_exact_at(&mut head, at)?;
-            let len = self.frame_len(Some(&head), next)?;
+            let len = match self.stands(Some(&head), next)? {
+                Stands::Mark => {
+                    next = (found, at.saturating_add(bytes::len_u64(SyncMark::LEN)));
+                    continue;
+                }
+                Stands::Frame(len) => len,
+            };
             if found == lsn {
                 let mut whole = vec![0; len];
                 file.read_exact_at(&mut whole, at)?;
@@ -158,25 +193,28 @@ impl Segment {
         let read = file.read_at(&mut start, 0)?;
         let header = parse_header(start.get(..read).unwrap_or_default());
         let format = header
-            .ok_or_else(|| self.corrupt(0, Corruption::BadHeader))?
+            .ok_or_else(|| self.corrupt(0, unread_header(&start)))?
             .format();
         let first = (self.first, bytes::len_u64(format.header_len()));
         let before = self.marks.before(lsn).unwrap_or(first);
         Ok((file, format.sealing(), before))
     }
 
-    /// How long the frame at `at` is, which starts with `head` and is to be
-    /// of the record `expected`.
-    pub(crate) fn frame_len(
+    /// What stands at `at`, which starts with `head`: a mark, or else the
+    /// frame of the record `expected`.
+    pub(crate) fn stands(
         &self,
         head: Option<&[u8; frame::HEADER_LEN]>,
         (expected, at): (Lsn, u64),
-    ) -> Result<usize> {
+    ) -> Result<Stands> {
+        if head.is_some_and(SyncMark::starts) {
+            return Ok(Stands::Mark);
+        }
         let (found, len) = head.and_then(frame::peek).unwrap_or((Lsn::ZERO, 0));
         if found != expected {
             return Err(self.corrupt(at, Corruption::LsnMismatch { expected, found }));
         }
-        Ok(frame::HEADER_LEN.saturating_add(len))
+        Ok(Stands::Frame(frame::HEADER_LEN.saturating_add(len)))
     }
 
     /// The payload of record `lsn`, whose frame at `at` is `whole`,
@@ -225,6 +263,7 @@ impl Segment {
                 segments.push(Self {
                     first,
                     path: entry.path(),
+                    salt: Salt::default(),
                     marks: Marks::default(),
                 });
             } else if let Some(first) = PURGED.parse(&name) {
@@ -275,9 +314,10 @@ impl Segment {
     /// Creates the segment for `first` in `dir`, writes and syncs its header,
     /// and syncs `dir` so that the file survives a crash.
     pub(crate) fn create(dir: &Path, first: Lsn, format: Format) -> io::Result<(Self, Appender)> {
-        let segment = Self::in_dir(dir, first);
+        let mut segment = Self::in_dir(dir, first);
+        segment.salt = Salt::draw()?;
         let mut file = Appender::create_new(&segment.path)?;
-        file.write_all(&header(first, format))?;
+        file.write_all(&header(first, segment.salt, format))?;
         file.sync_all()?;
         sync_dir(dir)?;
         Ok((segment, file))
@@ -299,10 +339,11 @@ impl Segment {
         first: Lsn,
         format: Format,
     ) -> io::Result<(Self, Appender)> {
-        let segment = Self::in_dir(dir, first);
+        let mut segment = Self::in_dir(dir, first);
+        segment.salt = Salt::draw()?;
         let Spare { path, .. } = spare;
         let mut file = Appender::overwrite(&path)?;
-        file.write_marked(&mut header(first, format), &frame::END)?;
+        file.write_marked(&mut header(first, segment.salt, format), &frame::END)?;
         file.sync_data()?;
         file.rename(&segment.path)?;
         sync_dir(dir)?;
@@ -317,6 +358,26 @@ impl Segment {
             file.truncate(len)?;
         }
         Ok(file)
+    }
+
+    /// Takes the segment out of the log for good, and keeps its file for
+    /// whoever looks into the damage it holds. The rename is durable once
+    /// the directory is synced.
+    pub(crate) fn set_aside(&self) -> io::Result<()> {
+        match disk::rename(&self.path, &self.aside()) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
+    /// Makes the segment again in `dir`, whose file was set aside, with
+    /// only the `valid` bytes at its start, header and all.
+    pub(crate) fn restore(&self, dir: &Path, valid: &[u8]) -> io::Result<()> {
+        disk::replace(dir, &self.path, ".restored-", |file| file.write_all(valid))
+    }
+
+    fn aside(&self) -> PathBuf {
+        self.path.with_file_name(DAMAGED.name(self.first))
     }
 
     /// Deletes the file. A file that is already gone counts as deleted.
@@ -397,7 +458,7 @@ impl Purged {
     }
 }
 
-fn header(first: Lsn, format: Format) -> Vec<u8> {
+fn header(first: Lsn, salt: Salt, format: Format) -> Vec<u8> {
     let flags = match format {
         Format::Checksummed => 0,
         Format::Signed { .. } => FLAG_SIGNED,
@@ -407,9 +468,12 @@ fn header(first: Lsn, format: Format) -> Vec<u8> {
         header.extend_from_slice(part);
     }
     header.extend_from_slice(&first.get().to_le_bytes());
+    header.extend_from_slice(&salt.to_bytes());
     if let Format::Signed { anchor } = format {
         header.extend_from_slice(&anchor.to_bytes());
     }
+    let crc = crc32c(&[&header]);
+    header.extend_from_slice(&crc.to_le_bytes());
     header
 }
 
@@ -427,12 +491,42 @@ pub(crate) fn parse_header(buf: &[u8]) -> Option<Header> {
         _ => return None,
     };
     let first = Lsn::new(bytes::u64_at(buf, 8)?);
-    Some(Header { first, format })
+    let salt = Salt::new(bytes::u64_at(buf, 16)?);
+    let (header, crc) = buf.split_at_checked(format.header_len().checked_sub(CRC_LEN)?)?;
+    if bytes::u32_at(crc, 0)? != crc32c(&[header]) {
+        return None;
+    }
+    Some(Header {
+        first,
+        salt,
+        format,
+    })
+}
+
+/// What is wrong with the start of `buf`, which [`parse_header`] does not
+/// read. A later version of the format keeps a header's length and where its
+/// checksum lies, so that this one tells it from a damaged header.
+pub(crate) fn unread_header(buf: &[u8]) -> Corruption {
+    let checks = |len: usize| {
+        let (header, crc) = buf.split_at_checked(len)?;
+        (bytes::u32_at(crc, 0)? == crc32c(&[header])).then_some(())
+    };
+    let whole = checks(BASE_LEN).or_else(|| checks(LONGEST.saturating_sub(CRC_LEN)));
+    match (bytes::array_at::<4>(buf, 0), bytes::u16_at(buf, 4)) {
+        (Some(MAGIC), Some(version)) if whole.is_some() => Corruption::Version(version),
+        _ => Corruption::BadHeader,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{FILES, Format, Header, Purged, STEP, Segment, Shrunk, header, parse_header};
+    use super::{
+        CRC_LEN, FILES, Format, Header, Purged, STEP, Segment, Shrunk, header, parse_header,
+        unread_header,
+    };
+    use crate::checksum::crc32c;
+    use crate::error::Corruption;
+    use crate::frame::Salt;
     use crate::lsn::Lsn;
     use crate::seal::{Digest, Sealing};
 
@@ -441,20 +535,37 @@ mod tests {
     };
 
     #[test]
+    fn a_header_of_another_version_is_told_from_a_damaged_one() {
+        let mut bytes = header(Lsn::new(1), Salt::new(77), Format::Checksummed);
+        bytes[4] = 9;
+        assert_eq!(unread_header(&bytes), Corruption::BadHeader, "a flip");
+        let end = bytes.len() - CRC_LEN;
+        let crc = crc32c(&[&bytes[..end]]).to_le_bytes();
+        bytes[end..].copy_from_slice(&crc);
+        assert_eq!(unread_header(&bytes), Corruption::Version(9));
+        assert_eq!(parse_header(&bytes), None);
+    }
+
+    #[test]
     fn headers_roundtrip() {
         let first = Lsn::new(0x0102_0304_0506_0708);
         for format in [Format::Checksummed, SIGNED] {
-            let bytes = header(first, format);
+            let salt = Salt::new(77);
+            let bytes = header(first, salt, format);
             assert_eq!(bytes.len(), format.header_len(), "{format:?} length");
             assert_eq!(&bytes[..4], b"OLWL", "magic");
             assert_eq!(
                 parse_header(&bytes),
-                Some(Header { first, format }),
+                Some(Header {
+                    first,
+                    salt,
+                    format
+                }),
                 "{format:?} roundtrip"
             );
         }
-        assert_eq!(Format::Checksummed.header_len(), 16, "checksummed length");
-        assert_eq!(SIGNED.header_len(), 48, "signed length");
+        assert_eq!(Format::Checksummed.header_len(), 28, "checksummed length");
+        assert_eq!(SIGNED.header_len(), 60, "signed length");
         assert_eq!(SIGNED.sealing(), Sealing::Signature, "signed");
         assert_eq!(
             Format::Checksummed.sealing(),
@@ -466,8 +577,8 @@ mod tests {
     #[test]
     fn foreign_headers_are_rejected() {
         for format in [Format::Checksummed, SIGNED] {
-            let good = header(Lsn::new(1), format);
-            for at in 0..8 {
+            let good = header(Lsn::new(1), Salt::new(77), format);
+            for at in 0..good.len() {
                 let mut bad = good.clone();
                 bad[at] ^= 2;
                 assert_eq!(parse_header(&bad), None, "byte {at} changed");

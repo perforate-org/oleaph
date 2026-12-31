@@ -73,6 +73,14 @@ impl Ceiling {
         self.0
     }
 
+    /// The ceiling for a shard whose split waits for something that is worth
+    /// a while, as a member that is away: a quarter above this one, so that a
+    /// shard does not grow without bound for what never comes.
+    #[must_use]
+    pub const fn waiting(self) -> Self {
+        Self(self.0.saturating_add(self.0.get() >> 2))
+    }
+
     /// Where a shard whose state is `reading` should split: where what it
     /// holds, its keys and its graph, halves when its footprint is above the
     /// ceiling, otherwise `None`. Also `None` when the shard is a single key
@@ -174,6 +182,12 @@ mod tests {
             let _outcome = state.apply(Version::new(step), Command::Kv(batch)).sure();
         }
         state
+    }
+
+    #[test]
+    fn a_split_that_waits_does_so_for_a_quarter_more() {
+        assert_eq!(ceiling(1000).waiting(), ceiling(1250));
+        assert_eq!(ceiling(u64::MAX).waiting(), ceiling(u64::MAX));
     }
 
     #[test]

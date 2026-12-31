@@ -28,7 +28,11 @@ impl Stock {
     /// Those that were kept as `shelved`.
     #[must_use]
     pub fn of(shelved: &Shelved) -> Self {
-        let (fields, layers) = shelved.files();
+        Self::new(shelved.files())
+    }
+
+    /// Those in `fields`, and in the `layers` over them, oldest first.
+    pub(super) fn new((fields, layers): (Fields, Vec<Fields>)) -> Self {
         Self { fields, layers }
     }
 

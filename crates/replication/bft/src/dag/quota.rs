@@ -50,11 +50,11 @@ impl Quota {
 }
 
 impl Default for Quota {
-    /// Sixteen blocks, all of which may be full: 16 MiB, room for four of
-    /// the largest parcels.
+    /// Sixteen blocks, of 16 MiB in all: room for four full ones, or for four
+    /// of the largest parcels.
     fn default() -> Self {
         let bytes = u64::try_from(Batch::LIMIT).unwrap_or(u64::MAX);
-        Self::new(16, bytes.saturating_mul(16))
+        Self::new(16, bytes.saturating_mul(4))
     }
 }
 

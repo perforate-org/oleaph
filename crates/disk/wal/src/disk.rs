@@ -391,6 +391,13 @@ impl Appender {
         Ok(())
     }
 
+    /// Writes `bytes`, which the file ends with, in their place again: a
+    /// sync brings them to the disk then, even if one before failed to.
+    pub(crate) fn write_again(&self, bytes: &[u8]) -> io::Result<()> {
+        let from = self.at.saturating_sub(crate::bytes::len_u64(bytes.len()));
+        self.file.write_all_at(bytes, from)
+    }
+
     /// Writes all of `bytes` after what it wrote, and `mark` right after
     /// them in the same write, so that a reader knows where they end,
     /// whatever the file holds past them. The next write goes over the
