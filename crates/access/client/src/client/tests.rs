@@ -32,6 +32,8 @@ use crate::shards::{Ended, Shards as _, Witnesses};
 /// Of the writes a client signs and hands to a committee.
 mod kept;
 #[cfg(feature = "bft")]
+mod mails;
+#[cfg(feature = "bft")]
 mod signed;
 
 pub(super) fn peer(id: u8) -> Peer {
@@ -438,9 +440,10 @@ impl Reach for Nodes {
             #[cfg(feature = "bft")]
             (Node::Stalls, _) => Ok(Reply::Status(crate::Status::Pending)),
             #[cfg(feature = "bft")]
-            (Node::Proves(proof), Request::Shard(_, Call::Certified(_) | Call::Txn(..))) => {
-                Ok(Reply::Certified(proof))
-            }
+            (
+                Node::Proves(proof),
+                Request::Shard(_, Call::Certified(_) | Call::Txn(..) | Call::Mails(..)),
+            ) => Ok(Reply::Certified(proof)),
             #[cfg(feature = "bft")]
             (Node::Proves(_), Request::Shard(_, Call::Begin)) => Ok(Reply::Begun {
                 shard: ledger(),
@@ -644,6 +647,7 @@ fn a_client_writes_on_the_fast_path_where_the_space_says_so() {
     let all: BTreeSet<NodeId> = [1, 2, 3].map(node).into();
     assert_eq!(replicas, all, "every replica witnesses");
     assert!(client.fast(plain.id()).is_none(), "not asked for");
+    assert_eq!(client.holders(plain.id()), Some(all), "who keeps it");
     assert!(client.fast(bft.id()).is_none(), "unknown");
     let asked = client.ask_one(node(2), Request::Shard(fast.id(), Call::Begin));
     assert_eq!(asked.now_or_never().flatten(), Some(reply), "that node");

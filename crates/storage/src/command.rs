@@ -23,6 +23,7 @@ use crate::command::call::Call;
 use crate::command::hand::Hand;
 use crate::command::install::Install;
 use crate::command::outcall::Outcalled;
+use crate::command::outcall::mail::Mailed;
 use crate::command::outcall::message::Delivery;
 use crate::command::script::{Op, Script};
 use crate::command::two_phase::{Collect, Decide, Prepare, Whole};
@@ -67,6 +68,9 @@ pub enum Command {
     /// The answer to an outcall the shard awaits, for the procedure that
     /// takes it.
     Outcalled(Outcalled),
+    /// What came of a mail to a daemon, as the daemon's own runner tells it,
+    /// for the procedure that takes it.
+    Mailed(Mailed),
     /// A change to the shard's graph: its keys note only the version it
     /// applies at.
     Graph(Change),
@@ -145,6 +149,7 @@ const KIND_TICK: u8 = 11;
 const KIND_HAND: u8 = 12;
 const KIND_AHEAD: u8 = 13;
 const KIND_WHOLE: u8 = 14;
+const KIND_MAILED: u8 = 15;
 
 impl Command {
     /// The command, or, for a [transaction whole](Whole), one that does the
@@ -163,6 +168,7 @@ impl Command {
             | Self::Call(_)
             | Self::Install(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => Some(self),
@@ -203,6 +209,7 @@ impl Command {
             | Self::Call(_)
             | Self::Install(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
@@ -265,6 +272,7 @@ impl Command {
             | Self::Call(_)
             | Self::Install(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
@@ -295,6 +303,7 @@ impl Command {
             | Self::Decide(_)
             | Self::Collect(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Hand(_)
             | Self::Tick => true,
             Self::Kv(_)
@@ -333,6 +342,7 @@ impl Command {
             // holds the first key of the slot's begin in holds it.
             Self::Graph(change) => change.vgps().all(|vgp| holds_partition(held, vgp)),
             Self::Hand(step) => step.fits(held),
+            Self::Mailed(mailed) => held.contains(mailed.home()),
         }
     }
 
@@ -353,6 +363,7 @@ impl Command {
             | Self::Script(_)
             | Self::Install(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
@@ -377,6 +388,7 @@ impl Command {
             | Self::Collect(_)
             | Self::Install(_)
             | Self::Outcalled(_)
+            | Self::Mailed(_)
             | Self::Graph(_)
             | Self::Hand(_)
             | Self::Tick => None,
@@ -390,7 +402,8 @@ impl Command {
     /// kind 7 a [`Call`], kind 8 an [`Install`], kind 9 an
     /// [`Outcalled`], kind 10 a graph [`Change`], kind 11, with no body, a
     /// [`Command::Tick`], kind 12 a step of a handover, a [`Hand`],
-    /// kind 13 an [`Ahead`], and kind 14 a [`Whole`].
+    /// kind 13 an [`Ahead`], kind 14 a [`Whole`], and kind 15 a
+    /// [`Mailed`].
     ///
     /// # Errors
     ///
@@ -471,6 +484,10 @@ impl Command {
                 payload.push(KIND_OUTCALLED);
                 outcalled.encode(&mut payload)?;
             }
+            Self::Mailed(mailed) => {
+                payload.push(KIND_MAILED);
+                mailed.encode(&mut payload)?;
+            }
             Self::Graph(change) => {
                 payload.push(KIND_GRAPH);
                 change
@@ -515,6 +532,7 @@ impl Command {
             KIND_INSTALL => Self::Install(Install::decode(&mut reader)?),
             KIND_OUTCALLED => Self::Outcalled(Outcalled::decode(&mut reader)?),
             KIND_GRAPH => Self::Graph(Change::decode(&mut reader)?),
+            KIND_MAILED => Self::Mailed(Mailed::decode(&mut reader)?),
             KIND_TICK => Self::Tick,
             KIND_AHEAD => Self::Ahead(Box::new(Ahead::decode(&mut reader)?)),
             KIND_WHOLE => Self::Whole(Whole::decode(&mut reader)?),

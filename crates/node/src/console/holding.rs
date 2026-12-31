@@ -90,6 +90,11 @@ pub(crate) async fn answers(
         // shard split, and still claim the keys of the other half: a read
         // waits until it has. A shard only ever gives keys away, so this ends.
         let current = replica.read(|_state| ()).await;
+        // It lost the lead since, as in elections that follow each other
+        // closely: whoever wins the next one answers.
+        if let Err(oleaph_consensus::Error::NotLeader { .. }) = current {
+            continue;
+        }
         if current.is_err() || replica.shard().keys().contains(key) {
             return Some(Holder::Here(replica));
         }

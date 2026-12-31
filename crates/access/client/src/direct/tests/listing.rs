@@ -16,7 +16,7 @@ use oleaph_storage::{End, KeyValue, Span};
 use super::rows::Halves;
 use super::{Reply, Scripted};
 use crate::direct::basis::Unmade;
-use crate::direct::swept::Sweeping;
+use crate::direct::snapshot::swept::Sweeping;
 use crate::direct::{Basis, Moment, Snapshot, Tries};
 use crate::remote::{Sight, Swept};
 use crate::shards::Error;
