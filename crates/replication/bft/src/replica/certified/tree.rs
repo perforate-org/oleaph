@@ -13,7 +13,7 @@ use oleaph_graph::{
 use oleaph_shard::{FieldedShard, ShardStateOn};
 use oleaph_storage::{
     DaemonName, Earlier, Fielded, FieldedState, Forgotten, Gathered, History, Medium, MessageId,
-    Noted, Notes, OutcallId, PagedError, Past, TxnId, Version, Versions, Window,
+    Noted, Notes, OutcallId, PagedError, Past, Record, TxnId, Version, Versions, Window,
 };
 
 use super::olders::{Lost, Olders};
@@ -221,6 +221,42 @@ fn set(batch: &mut Batch<'_>, label: &[u8], content: Option<impl AsRef<[u8]>>) {
     );
 }
 
+/// How many keys [`of_keys`] reads before it hashes them.
+const READ: usize = 1 << 14;
+
+/// How many of those one thread takes at a time.
+const HASHED: usize = 1 << 9;
+
+/// The tree of the keys `records` gives, in order: a member that starts makes
+/// it of all it holds, in several threads.
+fn of_keys<'a, E: Send>(
+    mut records: impl Iterator<Item = Result<Record<'a>, E>>,
+) -> Result<Tree, E> {
+    let mut tree = Tree::new();
+    loop {
+        let read = records.by_ref().take(READ).collect::<Result<Vec<_>, _>>()?;
+        if read.is_empty() {
+            return Ok(tree);
+        }
+        let hash = |some: &[Record<'a>]| {
+            let hashed = some.iter();
+            let hashed = hashed.map(|(key, versions)| (key_label(key), Some(versions.digest())));
+            Ok::<Vec<_>, E>(hashed.collect())
+        };
+        let hands = oleaph_hands::most();
+        let hashed = oleaph_hands::split(read.chunks(HASHED).collect(), hands, hash)?;
+        // The threads that write the leaves share out what the tree has
+        // branches between.
+        let mut batch = tree.batch();
+        for (label, digest) in hashed.iter().filter_map(|some| some.first()) {
+            put(&mut batch, label, *digest);
+        }
+        drop(batch);
+        let leaves: Vec<_> = hashed.into_iter().flatten().collect();
+        write(&mut tree, &leaves, hands);
+    }
+}
+
 /// How many of the last heights a ledger keeps the tree of, to prove
 /// reads against the state a committee certified while it applies more.
 pub(super) const RECENT: usize = 32;
@@ -284,15 +320,8 @@ impl StateTree {
         (receipts, imports): (&Receipts, &Imports),
         taken: impl IntoIterator<Item = (MessageId, Vec<u8>)>,
     ) -> Result<Self, M::Error> {
-        let mut tree = Tree::new();
-        let mut batch = tree.batch();
-        for record in state.kv().all_versions() {
-            let (key, versions) = record?;
-            let _new = batch.insert(&key_label(&key), versions.digest());
-        }
-        drop(batch);
         Ok(Self::over(
-            tree,
+            of_keys(state.kv().all_versions())?,
             (state, GraphRoots::default()),
             (receipts, imports),
             taken,
@@ -1215,9 +1244,32 @@ fn taken_leaves(
 mod tests {
     use std::collections::BTreeSet;
 
-    use oleaph_storage::{Noted, Notes as _, Version};
+    use oleaph_crypto::merkle::Tree;
+    use oleaph_storage::{Command, KvState, Noted, Notes as _, Version, WriteBatch};
 
-    use super::{Known, Touched, latest};
+    use super::{HASHED, Known, READ, Touched, key_label, latest, of_keys};
+
+    #[test]
+    fn many_keys_make_the_tree_that_they_make_one_by_one() {
+        for count in [0, 1, HASHED + 1, READ, READ + 3 * HASHED + 7] {
+            let mut keys = KvState::default();
+            let writes = (0..count).fold(WriteBatch::new(), |writes, at| {
+                // Of several lengths, so that they part at all depths.
+                writes.put(format!("{}/{at}", at % 7), at.to_string())
+            });
+            let _applied = keys.apply(Version::new(1), Command::Kv(writes)).unwrap();
+            let mut tree = Tree::new();
+            let mut batch = tree.batch();
+            for record in keys.all_versions() {
+                let (key, versions) = record.unwrap();
+                let was = batch.insert(&key_label(&key), versions.digest());
+                assert_eq!(was, None);
+            }
+            drop(batch);
+            let several = of_keys(keys.all_versions()).unwrap();
+            assert_eq!(several.root(), tree.root(), "{count}");
+        }
+    }
 
     #[test]
     fn what_a_thread_was_told_later_counts() {
