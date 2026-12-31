@@ -226,6 +226,52 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
+/// Moves the directory at `from` to `to`, a path not taken, whose files, never
+/// written again, may be open meanwhile. The move is durable once the
+/// directories of both are synced.
+///
+/// # Errors
+///
+/// When it cannot be moved.
+pub fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+    if cfg!(windows) {
+        relink_dir(from, to)
+    } else {
+        rename(from, to)
+    }
+}
+
+/// As [`move_dir`], where a directory that holds a file that is open cannot be
+/// renamed, as on Windows: one with links to the same files, which nobody opened by
+/// those, can. So `to` is there whole or not at all, and `from` goes after.
+fn relink_dir(from: &Path, to: &Path) -> io::Result<()> {
+    let mut links = to.as_os_str().to_owned();
+    links.push(".links");
+    let links = PathBuf::from(links);
+    // What a crash left of another try.
+    if links.exists() {
+        remove_dir_all(&links)?;
+    }
+    link_dir(from, &links)?;
+    rename(&links, to)?;
+    remove_dir_all(from)
+}
+
+/// Makes `to`, with links to all that `from` holds.
+fn link_dir(from: &Path, to: &Path) -> io::Result<()> {
+    create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            link_dir(&entry.path(), &to)?;
+        } else {
+            link(&entry.path(), &to)?;
+        }
+    }
+    sync_dir(to)
+}
+
 /// Removes the directory `dir` and all it holds. Its removal is durable
 /// once its parent is synced.
 ///
@@ -491,7 +537,7 @@ fn parent(path: &Path) -> &Path {
 mod tests {
     use std::io::ErrorKind;
 
-    use super::{AHEAD, Appender, SHORT, remove_apart};
+    use super::{AHEAD, Appender, SHORT, move_dir, relink_dir, remove_apart};
     use crate::{Apart, At as _};
 
     #[test]
@@ -507,6 +553,27 @@ mod tests {
             held.get().unwrap().read_exact_at(&mut read, 0).unwrap();
             assert_eq!(&read, b"held");
         }
+    }
+
+    #[test]
+    fn a_directory_moves_whole_while_its_files_are_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let place = |name: &str| dir.path().join(name);
+        std::fs::create_dir_all(place("a/within")).unwrap();
+        std::fs::write(place("a/one"), b"1").unwrap();
+        std::fs::write(place("a/within/two"), b"2").unwrap();
+        let open = std::fs::File::open(place("a/within/two")).unwrap();
+        // A crash cut another try short.
+        std::fs::create_dir_all(place("b.links/left")).unwrap();
+        relink_dir(&place("a"), &place("b")).unwrap();
+        move_dir(&place("b"), &place("c")).unwrap();
+        let mut read = [0];
+        open.read_exact_at(&mut read, 0).unwrap();
+        assert_eq!(&read, b"2", "it reads on");
+        assert_eq!(std::fs::read(place("c/one")).unwrap(), b"1");
+        assert_eq!(std::fs::read(place("c/within/two")).unwrap(), b"2");
+        assert!(!place("c/left").exists(), "none of the other try");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1, "it alone");
     }
 
     #[test]
