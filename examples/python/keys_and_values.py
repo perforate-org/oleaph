@@ -28,13 +28,16 @@ def level_up(player: Player | None) -> Player | None:
     return player and replace(player, level=player.level + 1)
 
 
+PRICE = 50
+
+
 async def pay(tx: Transaction) -> None:
-    """Hands fifty coins from Alice to Bob."""
+    """Hands ``PRICE`` coins from Alice to Bob."""
     alice, bob = await tx.get_many(coins, ["alice", "bob"])
-    if (alice or 0) < 50:
+    if (alice or 0) < PRICE:
         raise ValueError("not enough coins")
-    tx.put(coins, "alice", (alice or 0) - 50)
-    tx.put(coins, "bob", (bob or 0) + 50)
+    tx.put(coins, "alice", (alice or 0) - PRICE)
+    tx.put(coins, "bob", (bob or 0) + PRICE)
 
 
 async def main() -> None:
