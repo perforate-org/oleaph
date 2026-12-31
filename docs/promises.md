@@ -432,6 +432,10 @@ below are covered so far.
 | so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
 | A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
 | A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| **a member that lies cannot keep a change from you**, nor show you a value that nobody wrote | Model: [`heldStands`](../specs/live/committee.qnt); Test: [`no_member_that_lies_shows_in_an_answer`](../crates/checks/sim/tests/sim/live/lied.rs) |
+| is asked last once it was alone with that three times in a minute | Test: [`who_alone_says_that_it_changed_three_times_is_asked_last`](../crates/access/client/live/src/ears/tests.rs) |
+| the node that you are connected to tells of the changes alone | Test: [`a_node_that_is_believed_alone_tells_of_changes_alone`](../crates/access/client/src/client/tests/attending.rs) |
+| A signed request goes to the members with its signature, so they do not take a node's word for who asks. | Test: [`a_space_that_believes_only_callers_is_given_what_they_signed`](../crates/access/http/src/socket/live/tests.rs) |
 | A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
 | A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
 | When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |

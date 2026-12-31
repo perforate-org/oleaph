@@ -89,6 +89,8 @@ fn what_members_refuse_alike_nobody_watches() {
     assert_eq!(attended(&client, Trusting::Shard(&nobody)), unwatched);
 }
 
+//= docs/live.md#on-bft-spaces
+//# the node that you are connected to tells of the changes alone
 #[test]
 fn a_node_that_is_believed_alone_tells_of_changes_alone() {
     let all = || committee(&[1, 2, 3, 4].map(|id| tells(id, FOUND)));

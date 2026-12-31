@@ -1,3 +1,4 @@
+65271211080ebcfe crates/access/client/live/src/ears/tests.rs who_alone_says_that_it_changed_three_times_is_asked_last
 e1030847e0882ebd crates/access/client/live/src/tests/told.rs a_change_is_told_soon_and_that_there_is_none_from_time_to_time
 d1d2cc1d3dbf77be crates/access/client/src/across/collect.rs every_shard_is_fenced_before_any_forgets
 8b6d4ee915a3e3a0 crates/access/client/src/across/tests.rs a_mixed_transaction_is_decided_on_the_cft_side
@@ -12,6 +13,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 5b7ad744a4151d8c crates/access/client/src/client/tests.rs a_committee_that_does_not_agree_is_not_believed
 44a0c6cbde17012e crates/access/client/src/client/tests.rs a_lying_member_is_outvoted
 29228275ee8ca20c crates/access/client/src/client/tests.rs one_member_s_proof_answers_a_read
+30c4c49a4fcf68f1 crates/access/client/src/client/tests/attending.rs a_node_that_is_believed_alone_tells_of_changes_alone
 d83e1496f5a3b5cf crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
@@ -134,6 +136,7 @@ fda43b125a45edfe crates/access/http/src/calls/outcall/tests.rs only_places_named
 47240a48662833b3 crates/access/http/src/socket/live/tests.rs a_client_follows_a_hundred_at_most
 fe6cfb510847f515 crates/access/http/src/socket/live/tests.rs a_page_of_another_origin_brings_nobody
 3943679d7dd29087 crates/access/http/src/socket/live/tests.rs a_signed_request_is_followed_until_its_signature_expires
+0936542dcc5c8599 crates/access/http/src/socket/live/tests.rs a_space_that_believes_only_callers_is_given_what_they_signed
 f8d8b6815101e530 crates/access/http/src/socket/live/tests.rs an_answer_that_is_too_long_says_so
 d96288e95665959e crates/access/http/src/socket/live/tests.rs what_is_everybodys_is_asked_once_for_all_until_it_is_not
 392477f0a9e71311 crates/access/http/src/tests.rs a_body_that_would_be_read_in_vain_is_not_waited_for
@@ -222,6 +225,7 @@ b4344cca8dc6c7df crates/checks/sim/tests/sim/layout/placement.rs a_replica_moves
 352233bc89a3b3b1 crates/checks/sim/tests/sim/layout/splits.rs a_node_that_missed_the_split_comes_to_hold_both_halves
 0c051f9516ba0a72 crates/checks/sim/tests/sim/layout/splits.rs both_halves_keep_their_keys_and_take_writes
 300a8b010817ab13 crates/checks/sim/tests/sim/live.rs a_listener_has_the_answers_as_of_the_moment_it_is_told_of
+580681a6d19a5a52 crates/checks/sim/tests/sim/live/lied.rs no_member_that_lies_shows_in_an_answer
 3358fb22e819e03a crates/checks/sim/tests/sim/locks.rs decisions_long_past_their_deadline_are_forgotten
 956ed71476703c51 crates/checks/sim/tests/sim/locks.rs whoever_runs_into_a_lock_past_its_deadline_resolves_it
 ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_write_survives_a_full_cluster_restart
@@ -707,6 +711,7 @@ ecc2e1eecfeb7f80 specs/keeping/keeping.qnt whole
 981c014c97348121 specs/leaving/leaving.qnt soon
 98b7b33eedb1b1c3 specs/letters/letters.qnt atMostOnce
 83be64cbd11ccfd9 specs/letters/letters.qnt ranWasSent
+29ca16bf79aa4f9c specs/live/committee.qnt heldStands
 d151c8ad86c0bfaa specs/live/live.qnt noneMissed
 dc7676d2611fb8e6 specs/live/live.qnt shownIsTrue
 1875d161b6cb4723 specs/locks/locks.qnt nonePast

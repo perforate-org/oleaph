@@ -238,6 +238,8 @@ fn listened(ears: &Ears, committee: &Committee, id: u64) -> Option<bool> {
     Some(finish(ears.ask(committee, &ear, heed)))
 }
 
+//= docs/live.md#on-bft-spaces
+//# is asked last once it was alone with that three times in a minute
 #[test]
 fn who_alone_says_that_it_changed_three_times_is_asked_last() {
     let denies = |nth: u64| quiet(nth * 100 + 99);

@@ -244,6 +244,9 @@ module committee {
   // Properties
   // ------------------------------------------------------------------
 
+  //= docs/live.md#on-bft-spaces
+  //# **a member that lies cannot keep a change from you**, nor show you a
+  //# value that nobody wrote
   /// An answer is the one of every moment the node takes it to stand at.
   val heldStands: bool = held.at != Never implies
     held.at.to(standsUntil).forall(at => truth(at) == held.value)
@@ -263,9 +266,6 @@ module committee {
     not(held.stale),
   } implies held.watched.keys().intersect(Honest) != Set()
 
-  //= docs/live.md#on-bft-spaces
-  //# **a member that lies cannot keep a change from you**, nor show you a
-  //# value that nobody wrote
   val safety: bool = and { heldStands, noneMissed, noneForgotten }
 
   // Witnesses: a simulation finds a state where each is false.
