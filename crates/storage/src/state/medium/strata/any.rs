@@ -53,6 +53,12 @@ impl From<Paged> for AnyMedium {
 }
 
 impl AnyMedium {
+    /// Whether it has pages, which its snapshots are checkpoints of.
+    #[must_use]
+    pub const fn has_pages(&self) -> bool {
+        matches!(self, Self::Strata(_))
+    }
+
     /// A copy that shares its keys: it costs the same however many there
     /// are, and each copies only what the other changes after. A copy of
     /// keys in pages goes on in memory alone, and takes no checkpoint.

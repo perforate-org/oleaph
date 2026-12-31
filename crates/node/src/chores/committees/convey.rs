@@ -229,7 +229,7 @@ pub async fn keep_up(committees: &Committees, shard: ShardId) {
         .giving(shard)
         .is_some_and(|open| open.until().has_passed(now));
     let littered = replica.read(|state| state.kv().moving().is_littered());
-    let littered = matches!(littered.await, Ok(Ok(true)));
+    let littered = matches!(littered.await, Ok(true));
     let due = [
         late.then_some(Command::Tick),
         littered.then_some(Command::Hand(Hand::Sweep)),

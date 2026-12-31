@@ -12,6 +12,7 @@ use oleaph_graph::{Partitions, Stored as StoredGraph, StoredError};
 use oleaph_pages::Pages;
 use oleaph_tree::{Change, Checkpointed, Life, Tally, Tree, TreeError, Value, Values};
 
+use super::checkpoints::GRAPH;
 use super::sweeping::sweep_in_batches;
 use super::{
     Checkpoints, Depth, History, Keeping, Keys, Laid, Measure, Medium, Record, Swept, split,
@@ -34,9 +35,6 @@ pub struct Paged {
     /// `None` in a copy, which takes no checkpoint.
     graph: Option<StoredGraph>,
 }
-
-/// The directory, in that of the keys' pages, of the graph's.
-const GRAPH: &str = "graph";
 
 impl Paged {
     /// The keys kept in the pages in `dir`, and their graph, as of their
@@ -72,8 +70,12 @@ impl Paged {
 
     /// Holds the keys of `copy`, a [copy](Self::share) of it taken since it
     /// last changed or was checkpointed, as `copy` went on; its graph stays.
-    pub(super) fn take_over(&mut self, copy: Self) -> Result<(), PagedError> {
-        Ok(self.tree.take_over(copy.tree)?)
+    /// A copy of the keys as they were comes back.
+    pub(super) fn take_over(&mut self, copy: Self) -> Result<Self, PagedError> {
+        Ok(Self {
+            tree: self.tree.take_over(copy.tree)?,
+            graph: None,
+        })
     }
 
     /// How many bytes of its pages it keeps in memory, to read them again.

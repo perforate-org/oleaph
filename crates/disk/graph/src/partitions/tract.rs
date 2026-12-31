@@ -73,7 +73,7 @@ impl TractGraph<SharedMemory> {
     /// When `change` fails: the pages of that graph stay where they were then.
     pub(super) fn moved(
         &mut self,
-        change: impl Fn(Layer, &mut SharedMemory) -> io::Result<()>,
+        mut change: impl FnMut(Layer, &mut SharedMemory) -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(afresh) = self.afresh.as_mut() else {
             return self.now.moved(|memory| change(Layer::Own, memory));

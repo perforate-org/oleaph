@@ -347,9 +347,9 @@ fn a_span_and_its_partitions_change_hands() {
     );
 
     // What the giver keeps of it is swept, a little at a time.
-    assert!(giver.state.kv().moving().is_littered().sure());
+    assert!(giver.state.kv().moving().is_littered());
     let mut sweeps = 0;
-    while giver.state.kv().moving().is_littered().sure() {
+    while giver.state.kv().moving().is_littered() {
         let _swept = giver.apply(Command::Hand(Hand::Sweep));
         sweeps += 1;
         assert!(sweeps < 100, "a sweep clears some");
@@ -373,14 +373,14 @@ fn what_its_carrier_left_is_swept_past_its_deadline() {
     let staged = taker.manifest();
     taker.clock = EXPIRES.millis();
     let _tick = taker.apply(Command::Tick);
-    assert!(!taker.state.kv().moving().is_littered().sure(), "in time");
+    assert!(!taker.state.kv().moving().is_littered(), "in time");
     let _early = taker.apply(Command::Hand(Hand::Sweep));
     assert_eq!(taker.manifest(), staged, "nothing was swept");
     taker.clock += 1;
     let _later = taker.apply(Command::Tick);
-    assert!(taker.state.kv().moving().is_littered().sure(), "left");
+    assert!(taker.state.kv().moving().is_littered(), "left");
     let _swept = taker.apply(Command::Hand(Hand::Sweep));
-    assert!(!taker.state.kv().moving().is_littered().sure(), "swept");
+    assert!(!taker.state.kv().moving().is_littered(), "swept");
     assert!(taker.state.kv().moving().arrival().is_none());
     assert_eq!(taker.values().len(), 0);
     assert_eq!(taker.state.graph().footprints().count(), 0, "nor pages");
@@ -449,12 +449,9 @@ fn a_handover_aborted_leaves_the_span_where_it_was() {
         0,
         "its pages are gone"
     );
-    assert!(
-        taker.state.kv().moving().is_littered().sure(),
-        "its keys go next"
-    );
+    assert!(taker.state.kv().moving().is_littered(), "its keys go next");
     let _swept = taker.apply(Command::Hand(Hand::Sweep));
-    assert!(!taker.state.kv().moving().is_littered().sure());
+    assert!(!taker.state.kv().moving().is_littered());
     let _again = giver.put(key(2, b"a"), "2").unwrap();
     assert_eq!(giver.follows(vertex), 0);
     let still = giver.apply(Command::Hand(Hand::Still(passage(1))));

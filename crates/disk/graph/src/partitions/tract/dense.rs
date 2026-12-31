@@ -6,12 +6,13 @@ use std::sync::Arc;
 use lara_graph::NodeId;
 
 use crate::id::GlobalVertexId;
+use crate::partitions::memory::Aside;
 
 /// How many values a block has, and how many blocks a page.
 const EACH: usize = 1 << 8;
 
 /// A value with one to spare, which says that there is none.
-pub(super) trait Spared: Copy + PartialEq {
+pub(super) trait Spared: Copy + PartialEq + Send + Sync + 'static {
     /// The value that none has.
     const NONE: Self;
 }
@@ -32,13 +33,15 @@ type Page<T> = [Option<Arc<Block<T>>>; EACH];
 /// one, as they do a graph's pages. Numbers with no value near them take no
 /// room.
 #[derive(Debug, Clone)]
-pub(super) struct Dense<T> {
-    pages: Vec<Option<Arc<Page<T>>>>,
+pub(super) struct Dense<T: Send + Sync + 'static> {
+    pages: Aside<Option<Arc<Page<T>>>>,
 }
 
-impl<T> Default for Dense<T> {
+impl<T: Send + Sync + 'static> Default for Dense<T> {
     fn default() -> Self {
-        Self { pages: Vec::new() }
+        Self {
+            pages: Aside::default(),
+        }
     }
 }
 

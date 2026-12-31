@@ -12,7 +12,10 @@ use oleaph_graph::Partitions;
 use oleaph_tree::{Checkpointed as CheckpointedTree, TreeError};
 
 pub(in crate::state) use self::checkpoints::split;
-pub use self::checkpoints::{Checkpoints, Freezing, Merged, Merging, Written};
+pub use self::checkpoints::{
+    Checkpoints, Folded, Folding, Freezing, Merged, Merging, Named, Naming, Parted, Parting,
+    Unlisted, Written,
+};
 pub use self::depth::Depth;
 pub(super) use self::due::{Due, Forgetting};
 pub use self::earlier::Earlier;
@@ -24,8 +27,8 @@ pub use self::history::History;
 pub use self::leaf::{Forgotten, KeyLeaf, Older, Past, Unshown};
 pub use self::paged::{Paged, PagedCheckpoint, PagedError, PagedRange};
 pub use self::strata::{
-    Adopted, AnyMedium, AnyRange, Budget, InMemory, Layering, Refresh, Refreshed, Restrata, Room,
-    Strata, StrataRange, Stratified,
+    Adopted, AnyMedium, AnyRange, Budget, InMemory, Layering, Outgrown, Refresh, Refreshed,
+    Restrata, Room, Strata, StrataRange, Stratified, Trailing,
 };
 pub use self::versions::{Footprint, Versions};
 use super::Version;
@@ -574,13 +577,14 @@ pub trait Medium: Keys {
         None
     }
 
-    /// Has the store hold what `refreshed` put into it, unless that is stale.
+    /// Has the store hold what `refreshed` put into it, unless that is
+    /// stale, or many keys changed since: it is then to note those first.
     ///
     /// # Errors
     ///
     /// When the store took a checkpoint since the refresh began.
-    fn adopt(&mut self, _refreshed: Refreshed) -> Result<Adopted, Self::Error> {
-        Ok(Adopted::Stale)
+    fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, Self::Error> {
+        Ok(Adopted::Stale(refreshed.into_outgrown()))
     }
 
     /// The checkpoints of the store it keeps its keys in, if it keeps them

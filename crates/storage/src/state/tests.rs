@@ -573,8 +573,8 @@ fn malformed_states_are_rejected() {
         // none configured, none paused, none whose values are to be rewritten, and
         // none that chose how it is read.
         out.extend_from_slice(&[0; 53]);
-        // No span on its way in, nothing left of one, and none that came.
-        out.extend_from_slice(&[0; 13]);
+        // No span on its way in, nothing left of one, none swept, and none that came.
+        out.extend_from_slice(&[0; 17]);
         KvState::decode(&mut Reader::new(&out))
     };
     assert!(encode(1, 2, &[(b"a", &[(2, 0), (1, 0)])]).is_ok(), "valid");
@@ -1525,6 +1525,7 @@ fn a_state_on_any_medium_reads_what_it_kept() {
             "{why}"
         );
         assert!(state.versions(b"a").unwrap().is_some(), "{why}");
+        assert_eq!((state.count(), state.has_pages()), (2, why == "pages"));
         assert_eq!(everything(&state), expected, "{why}");
         assert_eq!(state.to_memory().unwrap(), copy, "{why}: copied");
         let latest = state.latest();
@@ -1608,7 +1609,7 @@ where
     state.encode_head(&mut head).unwrap();
     if let Some(refresh) = state.refresh() {
         let adopted = state.adopt(refresh.run().unwrap()).unwrap();
-        assert_eq!(adopted, Adopted::Taken, "nothing came between");
+        assert!(matches!(adopted, Adopted::Taken(_)), "nothing came between");
     }
     let mut checkpoints = state.checkpoints().unwrap();
     let written = checkpoints

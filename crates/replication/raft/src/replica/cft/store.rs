@@ -9,6 +9,7 @@ use oleaph_cft::{Index, Left, Members};
 use oleaph_crypto::VerifyingKey;
 use oleaph_metrics::Exposition;
 use oleaph_shard::{Halves, Shard, ShardId, ShardState};
+use oleaph_wal::disk;
 use openraft_rt::{AsyncRuntime, Watch, WatchReceiver as _, WatchSender as _};
 use parking_lot::Mutex;
 
@@ -18,7 +19,7 @@ use super::{Reach, Replica};
 use crate::config::{Config, Drive, Settings};
 use crate::error::{Error, Result};
 use crate::keys::{empty, founded};
-use crate::layout::{Layout, Planted, Seed};
+use crate::layout::{Layout, Origin, Planted, Seed, Sown};
 use crate::network::Transport;
 use crate::network::rpc::{Message, Refusal, Request, Response};
 use crate::replica::{Member, Stop};
@@ -110,9 +111,13 @@ impl<C: Config, T: Transport> Store<C, T> {
         {
             let _opening = store.shared.opening.lock();
             // One whose replica was left out holds nothing to serve: it
-            // opens once mail comes.
-            let left = |shard: &ShardId| store.shared.layout.home(*shard).is_cleared();
-            for shard in shards.into_iter().filter(|shard| !left(shard)) {
+            // opens once mail comes. One without the state its log starts
+            // after opens once the split that made it applies again.
+            let closed = |shard: &ShardId| {
+                let home = store.shared.layout.home(*shard);
+                home.is_cleared() || home.lacks_state()
+            };
+            for shard in shards.into_iter().filter(|shard| !closed(shard)) {
                 let _replica: Arc<Replica<C>> = store.shared.open(shard)?;
             }
         }
@@ -120,14 +125,11 @@ impl<C: Config, T: Transport> Store<C, T> {
         Ok(store)
     }
 
-    /// Has a task on the runtime plant the seeds the store's splits write
-    /// on threads of their own once they are in place: opening a replica
-    /// starts tasks, which only the runtime can. Replicas driven by the
-    /// runtime write their seeds before the split applies.
+    /// Has a task on the runtime open the replicas of the shards that the
+    /// store's splits make, and plant their seeds once they are in place:
+    /// opening a replica starts tasks, which only the runtime can. Where the
+    /// runtime drives the replicas, it writes the seeds too.
     fn plant_sown(&self) {
-        if C::DRIVE != Drive::Threads {
-            return;
-        }
         let (tell, sown) = <<C::Runtime as AsyncRuntime>::Watch as Watch>::channel(0_u64);
         let tell = Mutex::new(tell);
         self.shared.nursery.planting(move || {
@@ -369,28 +371,58 @@ impl<C: Config, T: Transport> Shared<C, T> {
     /// another took are planted: its replicas are open then.
     fn plant(&self) -> Result<()> {
         let _opening = self.opening.lock();
+        for (shard, origin) in self.nursery.unseeded() {
+            self.open_unseeded(shard, origin)?;
+        }
         for (shard, seed) in self.layout.seeds()? {
             self.plant_one(shard, seed)?;
         }
         Ok(())
     }
 
-    /// Plants `seed` as the first state of `shard` and opens its replica,
-    /// unless the replica already holds a state. An empty replica that
-    /// mail opened is stopped first, and opened again on the seed. It
-    /// opens on the state the split kept in the nursery, if it kept one
-    /// and the seed is the replica's snapshot. The caller holds `opening`.
-    fn plant_one(&self, shard: ShardId, seed: Seed) -> Result<()> {
+    /// Opens the replica of `shard`, which the split `origin` made, on the state it
+    /// kept in the nursery, while its seed is being written: a new shard as
+    /// large as may be answers at once. It waits for the seed where the
+    /// replica is to keep its keys in pages, or has a state of its own. The
+    /// caller holds `opening`.
+    fn open_unseeded(&self, shard: ShardId, origin: Origin) -> Result<()> {
+        let home = self.layout.home(shard);
+        if !self.nursery.opens(shard, &home) || !self.vacate(shard)? {
+            return Ok(());
+        }
+        home.unseeded(origin)?;
+        let _replica: Arc<Replica<C>> = self.open(shard)?;
+        Ok(())
+    }
+
+    /// Whether the replica of `shard` is to open on the first state a split
+    /// made: unless it holds a state already, or was left out since. An empty
+    /// replica that mail opened is stopped first. The caller holds `opening`.
+    fn vacate(&self, shard: ShardId) -> Result<bool> {
         let open = self.replicas.lock().get(&shard).cloned();
-        if let Some(replica) = open {
-            if replica.is_initialized() || replica.left() != Left::Never {
-                self.nursery.forget(shard);
-                return self.layout.discard(shard);
-            }
-            drop(self.replicas.lock().remove(&shard));
-            replica.shutdown(Stop::Cleanly)?;
-        } else if self.layout.home(shard).is_cleared() {
+        let Some(replica) = open else {
+            return Ok(!self.layout.home(shard).is_cleared());
+        };
+        if replica.is_initialized() || replica.left() != Left::Never {
+            return Ok(false);
+        }
+        drop(self.replicas.lock().remove(&shard));
+        replica.shutdown(Stop::Cleanly)?;
+        Ok(true)
+    }
+
+    /// Plants `seed` as the first state of `shard` and opens its replica,
+    /// unless the replica already holds a state: one that opened on it
+    /// before it was written keeps it as its own. It opens on the state the
+    /// split kept in the nursery, if it kept one and the seed is the
+    /// replica's snapshot. The caller holds `opening`.
+    fn plant_one(&self, shard: ShardId, seed: Seed) -> Result<()> {
+        if !self.vacate(shard)? {
             self.nursery.forget(shard);
+            let open = self.replicas.lock().get(&shard).cloned();
+            if let Some(replica) = open {
+                replica.seed()?;
+            }
             return self.layout.discard(shard);
         }
         match seed {
@@ -400,8 +432,10 @@ impl<C: Config, T: Transport> Shared<C, T> {
                 }
             }
             Seed::Paged => {
-                self.nursery.forget(shard);
-                self.layout.plant_pages(shard)?;
+                if self.nursery.plant_pages(shard)? == Planted::Held {
+                    self.nursery.forget(shard);
+                    self.layout.plant_pages(shard, Sown::Seed, disk::rename)?;
+                }
             }
         }
         self.layout.discard(shard)?;
@@ -437,23 +471,39 @@ impl<C: Config, T: Transport> Shared<C, T> {
         }
         let _opening = self.opening.lock();
         let open = self.replicas.lock().get(&shard).cloned();
-        open.map_or_else(|| self.open(shard), Ok)
+        if let Some(replica) = open {
+            return Ok(replica);
+        }
+        if self.layout.home(shard).lacks_state() {
+            return Err(Error::NoReplica { shard });
+        }
+        self.open(shard)
     }
 }
 
-/// Plants the seeds of `shared`'s splits each time `sown` says that seeds
-/// written on threads of their own are in place, until the store closes.
-/// Should planting fail, the next call that plants seeds tries again: a
-/// message to a shard the node does not hold yet, or a split.
+/// Opens the replicas of the shards that `shared`'s splits make, and plants
+/// their seeds, each time `sown` says that one is to open or a seed is in
+/// place, until the store closes. Should planting fail, the next call that
+/// plants seeds tries again: a message to a shard the node does not hold yet,
+/// or a split.
 async fn plant_when_sown<C: Config, T: Transport>(
-    shared: Weak<Shared<C, T>>,
+    weak: Weak<Shared<C, T>>,
     mut sown: <<C::Runtime as AsyncRuntime>::Watch as Watch>::Receiver<u64>,
 ) {
     while sown.changed().await.is_ok() {
-        let Some(shared) = shared.upgrade() else {
+        let Some(shared) = weak.upgrade() else {
             return;
         };
         let _planted = shared.plant();
+        if C::DRIVE == Drive::Runtime {
+            // The shards go on meanwhile, as they do beside a thread.
+            let seeding = shared.settings.election().end;
+            drop(shared);
+            C::Runtime::sleep(seeding).await;
+            if let Some(rested) = weak.upgrade() {
+                rested.nursery.write_later();
+            }
+        }
     }
 }
 
@@ -533,14 +583,6 @@ impl<C: Config, T: Transport> Inbox<C, T> {
         let held = self.shared.replicas.lock().get(&shard).cloned();
         let replica = held.ok_or(Error::NoReplica { shard })?;
         let halves = replica.split(at, right).await?;
-        // Its seed may still be written on a thread of its own.
-        if self.shared.nursery.sowing(right) {
-            let nursery = self.shared.nursery.clone();
-            C::Runtime::spawn_blocking(move || nursery.sown(right))
-                .await
-                .and_then(|sown| sown)
-                .map_err(Error::from)?;
-        }
         self.shared.plant()?;
         Ok(halves)
     }
