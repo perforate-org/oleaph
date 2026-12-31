@@ -217,12 +217,11 @@ impl<P: InPages> Nursery<P> {
         };
         if written.is_ok() {
             self.sowing.ended(shard, Fate::Written);
-            self.plant();
         } else {
             self.later.lock().push(seedling);
             self.sowing.ended(shard, Fate::Failed);
-            self.plant();
         }
+        self.plant();
     }
 
     /// Calls `plant` each time a new shard's first state can be opened on,
