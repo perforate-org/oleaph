@@ -7,7 +7,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use futures_util::future::try_join_all;
+use futures_util::future::{BoxFuture, try_join_all};
 use lara_graph::NodeLabel;
 use oleaph_client::{Basis, Direct, Moment, Shards, Snapshot, Tries, Unmade};
 use oleaph_codec::Order;
@@ -499,9 +499,11 @@ impl<'shards, S: Shards> Live<'shards, S> {
     /// Does each of `work`, by `catalog` or a newer one.
     async fn carry_out(&self, work: &[Work<'_>], catalog: &Arc<Catalog>) -> Result<(), Unanswered> {
         for some in work.chunks(AT_ONCE) {
+            // Of a type that does not say what is within: to look through all of it
+            // for whether it may be sent goes deeper than the compiler does.
             let done = some
                 .iter()
-                .map(|one| apart(|| self.transact(*one, catalog)));
+                .map(|one| -> BoxFuture<'_, _> { apart(|| self.transact(*one, catalog)) });
             let _done: Vec<()> = try_join_all(done).await?;
         }
         Ok(())
