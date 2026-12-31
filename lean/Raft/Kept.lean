@@ -12,10 +12,11 @@ set_option linter.unusedSectionVars false
 namespace Raft
 variable {V C : Type} [DecidableEq V] {initial : List V} {s s' : State V C}
 
-theorem Inv.start (some : initial ≠ []) : Inv initial (State.start initial : State V C) := by
-  have led : ∀ t : Nat, t ≠ 0 → (State.start initial : State V C).led t = [] := by
+theorem Inv.start (some : initial ≠ []) (known : V → Bool) :
+    Inv initial (State.start initial known : State V C) := by
+  have led : ∀ t : Nat, t ≠ 0 → (State.start initial known : State V C).led t = [] := by
     intro t ht; simp [State.start, ht]
-  have zero : (State.start initial : State V C).led 0 = [first initial] := rfl
+  have zero : (State.start initial known : State V C).led 0 = [first initial] := rfl
   have one : ∀ (p : Log V C) e, p ++ [e] <+: [first initial] → p = [] ∧ e = first initial := by
     intro p e h
     cases p with
@@ -69,7 +70,7 @@ theorem Inv.start (some : initial ≠ []) : Inv initial (State.start initial : S
       diskFirst := by simp [State.start], lead := by simp [State.start]
       stood := by simp [State.start], verified := by simp [State.start]
       commitLe := Nat.le_refl _, commit := by simp [State.start], settled := by simp [State.start]
-      life := Nat.le_refl _, loss := Nat.le_refl _, sound := by simp [State.start]
+      life := Nat.le_refl _, loss := Nat.le_refl _, sound := by simp only [State.start]; cases known v <;> simp
       reqAt := by simp [State.start], reqTerm := by simp [State.start]
       born := by simp [State.start], voteInc := by simp [State.start]
       vote := by simp [State.start], ackInc := by simp [State.start]
@@ -125,7 +126,7 @@ theorem Inv.step (h : Inv initial s) (st : Step initial s s') : Inv initial s' :
 /-- The invariant holds in every state. -/
 theorem Reachable.inv (some : initial ≠ []) (r : Reachable initial s) : Inv initial s := by
   induction r with
-  | start => exact .start some
+  | start known => exact .start some known
   | step _ st ih => exact ih.step st
 
 /-! ## From one state to a later one -/

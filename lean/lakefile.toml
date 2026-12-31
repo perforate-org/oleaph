@@ -10,3 +10,10 @@ name = "Raft"
 [[lean_exe]]
 name = "replay"
 root = "Replay"
+
+[[lean_lib]]
+name = "Itf"
+
+[[lean_exe]]
+name = "raft-replay"
+root = "RaftReplay"

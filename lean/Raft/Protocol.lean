@@ -199,6 +199,7 @@ inductive Finding (V : Type) where
   /-- That no leader is elected any more by a vote that `who` cast before
   incarnation `inc`. -/
   | vouch (who : V) (inc : Nat)
+  deriving DecidableEq, Repr
 
 structure Cert (V C : Type) where
   no : Nat
@@ -348,8 +349,11 @@ def State.Unfounded (s : State V C) : Prop :=
 /-- The first entry of the shard's log. -/
 def first (initial : List V) : Entry V C := ⟨0, .change ⟨initial, initial, []⟩⟩
 
-def State.start (initial : List V) : State V C :=
-  { rep := fun _ => {}, led := fun t => if t = 0 then [first initial] else [] }
+/-- Nobody holds anything. Whoever `known` holds of is known to be new, and so
+is whole: a replica is not, by itself, but as the scenarios of the model are. -/
+def State.start (initial : List V) (known : V → Bool) : State V C :=
+  { rep := fun v => { memory := if known v then .whole else .empty, vetted := known v }
+    led := fun t => if t = 0 then [first initial] else [] }
 
 /-- The incarnation of `v` is `j` at most, and `j` is no other's that a leader
 may name: an empty replica skips the next one. -/
@@ -537,7 +541,7 @@ inductive Step (initial : List V) (s : State V C) : State V C → Prop
 
 /-- What some run of a shard that `initial` founds comes to. -/
 inductive Reachable (initial : List V) : State V C → Prop
-  | start : Reachable initial (State.start initial)
+  | start (known : V → Bool) : Reachable initial (State.start initial known)
   | step {s s' : State V C} : Reachable initial s → Step initial s s' → Reachable initial s'
 
 end Raft
