@@ -68,7 +68,9 @@ pub enum Foreign {
 
 /// Has `files` be those of this release, before it puts any there: they
 /// name it from then on, beside those that it goes together with.
-/// Whether they hold anything yet, `is_used` tells.
+///
+/// Whether they hold anything yet, `is_used` tells, which the folder that names
+/// releases is not to count for: it may be there before the first name is.
 ///
 /// # Errors
 ///
@@ -85,6 +87,16 @@ pub fn claim(files: &dyn Vault, is_used: impl FnOnce() -> io::Result<bool>) -> R
         Err(refused) => return Err(refused),
     }
     Ok(files.put(FOLDER, RELEASE, RELEASE.as_bytes())?)
+}
+
+/// Whether `files` hold anything besides the names of releases, for
+/// [`claim`], where whatever is there is a release's.
+///
+/// # Errors
+///
+/// When they cannot be read.
+pub fn is_used(files: &dyn Vault) -> io::Result<bool> {
+    Ok(files.names("")?.iter().any(|folder| folder != FOLDER))
 }
 
 /// Checks that this release reads `files`.
@@ -168,6 +180,19 @@ mod tests {
         let claimed = claim(&files, || Ok(true));
         assert!(matches!(claimed, Err(Foreign::Unnamed(_))), "{claimed:?}");
         assert!(files.names(FOLDER).unwrap().is_empty());
+    }
+
+    #[test]
+    fn files_that_a_release_began_to_claim_are_nobodys_yet() {
+        let (root, files) = files();
+        assert!(!is_used(&files).unwrap());
+        // It stopped before it put its name there.
+        std::fs::create_dir_all(root.path().join(FOLDER)).unwrap();
+        assert!(!is_used(&files).unwrap());
+        claim(&files, || is_used(&files)).unwrap();
+        assert!(!is_used(&files).unwrap());
+        files.put("log", "a", b"").unwrap();
+        assert!(is_used(&files).unwrap());
     }
 
     #[test]

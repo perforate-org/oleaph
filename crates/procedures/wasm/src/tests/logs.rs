@@ -3,8 +3,8 @@
 use std::sync::{Arc, LazyLock};
 
 use oleaph_storage::{
-    AppName, Call, Command, Deadline, Fuel, Install, KvState, Level, LogEntry, Noted, Scribe,
-    SpaceId, Version,
+    AppName, Call, Command, Deadline, Fuel, Install, KvState, Level, LogEntry, Noted, Place,
+    Scribe, Version,
 };
 
 use super::{GUEST, apply, call, called, failed, interpreting};
@@ -15,7 +15,7 @@ use super::{GUEST, apply, call, called, failed, interpreting};
 struct Forgetful;
 
 impl Scribe for Forgetful {
-    fn log(&self, _space: SpaceId, _app: &AppName, _entry: LogEntry) {}
+    fn log(&self, _place: Place, _app: &AppName, _entry: LogEntry) {}
 }
 
 /// What a call of `procedure` with the argument `ann "b"` says, line by line.

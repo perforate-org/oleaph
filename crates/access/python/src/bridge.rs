@@ -14,41 +14,51 @@ use pyo3::exceptions::PyOSError;
 use pyo3::prelude::*;
 use pyo3::{IntoPyObjectExt as _, intern};
 
+use oleaph_driver::GivenKey;
+
 use crate::answers::{Answers, raised};
 
 /// A future of the event loop.
 type Future<'py> = PyResult<Bound<'py, PyAny>>;
 
-/// Joins a cluster, whose calls are awaited on the event loop that runs now.
+/// Joins the cluster at `url`.
 ///
-/// It is joined as the client whose secret is in `key_dir`, asking `peers`, each
-/// `<id>=<addr>,<key>`, first, and believing the charters in the files
-/// `charters`.
+/// It is joined as the client that holds `key`, or the secret in `key_dir`,
+/// believing the charters in the files `charters`.
 #[pyfunction]
 pub fn connect(
     py: Python<'_>,
-    key_dir: PathBuf,
-    peers: Vec<String>,
+    url: Option<String>,
+    key: Option<String>,
+    key_dir: Option<PathBuf>,
     charters: Vec<PathBuf>,
 ) -> Future<'_> {
     let asyncio = py.import(intern!(py, "asyncio"))?;
     let event_loop = asyncio.call_method0(intern!(py, "get_running_loop"))?;
     let answers = Answers::on(event_loop.unbind()).map_err(PyOSError::new_err)?;
-    let work = oleaph_driver::Cluster::join(key_dir, peers, charters);
+    let work = oleaph_driver::Cluster::join(url, GivenKey::new(key, key_dir), charters);
     answers.clone().answer(py, work, |py, joined| {
         answers.hold(py)?;
         Cluster { joined, answers }.into_py_any(py)
     })
 }
 
-/// The public key a node lets the client whose secret is in `key_dir` in by.
+/// The public key a node lets the client that holds `key`, or the secret in
+/// `key_dir`, in by.
 #[pyfunction]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "PyO3 hands a path over by value"
-)]
-pub fn client_key(py: Python<'_>, key_dir: PathBuf) -> PyResult<String> {
-    oleaph_driver::client_key(&key_dir).map_err(|failure| raised(py, &failure))
+pub fn public_key(
+    py: Python<'_>,
+    key: Option<String>,
+    key_dir: Option<PathBuf>,
+) -> PyResult<String> {
+    let key = GivenKey::new(key, key_dir);
+    key.public().map_err(|failure| raised(py, &failure))
+}
+
+/// A new key of a client, and its public half.
+#[pyfunction]
+pub fn new_key(py: Python<'_>) -> PyResult<(String, String)> {
+    oleaph_driver::new_key().map_err(|failure| raised(py, &failure))
 }
 
 /// A cluster joined.
@@ -61,8 +71,9 @@ pub struct Cluster {
 
 #[pymethods]
 impl Cluster {
-    /// The space named `name`.
-    pub fn space<'py>(&self, py: Python<'py>, name: String) -> Future<'py> {
+    /// The space named `name`, or else the one the URL names.
+    #[pyo3(signature = (name))]
+    pub fn space<'py>(&self, py: Python<'py>, name: Option<String>) -> Future<'py> {
         let answers = self.answers.clone();
         let work = self.joined.space(name);
         self.answers
@@ -101,7 +112,7 @@ impl Space {
 
     /// The entries the window of the frame `asked` asks for.
     pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.range(asked))
+        self.answers.long(py, |stop| self.here.range(asked, stop))
     }
 
     /// The first of the entries [`Space::range`] reads, and the frame
@@ -118,7 +129,7 @@ impl Space {
 
     /// What the statement of the frame `asked` comes to.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.query(asked))
+        self.answers.long(py, |stop| self.here.query(asked, stop))
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -131,12 +142,54 @@ impl Space {
         Ok(Snapshot { then, answers })
     }
 
+    /// A transaction of the space.
+    pub fn transact(&self, py: Python<'_>) -> PyResult<Transaction> {
+        let begun = self
+            .here
+            .transact()
+            .map_err(|failure| raised(py, &failure))?;
+        let answers = self.answers.clone();
+        Ok(Transaction { begun, answers })
+    }
+
     /// What `key` holds, to write to it while it still does.
     pub fn look<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
         let answers = self.answers.clone();
         self.answers.answer(py, self.here.look(key), |py, seen| {
             Look { seen, answers }.into_py_any(py)
         })
+    }
+}
+
+/// A transaction under way: each call writes the frame `writes` first, and is
+/// as `oleaph_driver::Transaction` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Transaction {
+    begun: oleaph_driver::Transaction,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Transaction {
+    /// The values the keys of the frame `keys` hold, as a frame.
+    pub fn get_many<'py>(&self, py: Python<'py>, writes: &[u8], keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.get_many(writes, keys))
+    }
+
+    /// The entries the window of the frame `asked` asks for.
+    pub fn range<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.range(writes, asked))
+    }
+
+    /// Commits all it wrote, or none.
+    pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.commit(writes))
+    }
+
+    /// Ends it without a write: whether what it read stood at one moment.
+    pub fn verify<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.bytes(py, self.begun.verify())
     }
 }
 
@@ -152,7 +205,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// What the statement of the frame `asked` finds.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.then.query(asked))
+        self.answers.long(py, |stop| self.then.query(asked, stop))
     }
 }
 

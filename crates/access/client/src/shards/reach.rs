@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
+use std::net::SocketAddr;
 use std::time::Duration;
 
 use oleaph_consensus::{NodeId, Peer};
@@ -73,21 +74,20 @@ pub enum Unheard {
     #[error("no node answered")]
     Silent,
     /// This one is there, and cannot talk to the client.
-    #[error("node {} at {} {why}", .node.get(), .peer.addr())]
+    #[error("the node at {addr} {why}")]
     Mismatched {
-        /// The node.
-        node: NodeId,
         /// Where it is.
-        peer: Peer,
+        addr: SocketAddr,
         /// What keeps them from talking.
         why: Mismatch,
     },
 }
 
 impl Unheard {
-    /// What asking `node`, reached as `peer`, tells by failing with `error`.
-    fn telling(node: NodeId, peer: Peer, error: &io::Error) -> Self {
-        Mismatch::of(error).map_or(Self::Silent, |why| Self::Mismatched { node, peer, why })
+    /// What asking the node at `addr` tells by failing with `error`.
+    #[must_use]
+    pub fn telling(addr: SocketAddr, error: &io::Error) -> Self {
+        Mismatch::of(error).map_or(Self::Silent, |why| Self::Mismatched { addr, why })
     }
 }
 
@@ -112,7 +112,7 @@ pub(crate) async fn mapped(
                 peers: all,
             })) => return Ok((*registry, all)),
             Some(Err(error)) if unheard == Unheard::Silent => {
-                unheard = Unheard::telling(id, peer, &error);
+                unheard = Unheard::telling(peer.addr(), &error);
             }
             Some(Ok(_) | Err(_)) | None => {}
         }

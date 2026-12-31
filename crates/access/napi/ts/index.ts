@@ -47,11 +47,26 @@ export type {
   Row,
   Selection,
   Shape,
+  StandardSchema,
   SubGraphOptions,
   TemporalValue,
   ValueType,
 } from "@oleaph/data";
 export { Batch, type SumLimits } from "./batch.ts";
-export { clientKey, Cluster, connect, Space, type ConnectOptions } from "./client.ts";
+export {
+  Cluster,
+  connect,
+  type ConnectOptions,
+  DELETE,
+  type Deletion,
+  type GeneratedKey,
+  generateKey,
+  type KeyOptions,
+  type Kept,
+  publicKey,
+  Space,
+} from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, type GraphReads, Snapshot, SubGraph } from "./graph.ts";
+export { type CallOptions } from "./options.ts";
+export { type Transaction } from "./transaction.ts";

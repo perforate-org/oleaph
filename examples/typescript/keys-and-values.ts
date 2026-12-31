@@ -47,4 +47,15 @@ for (const [[, points, name]] of await db.range(scores, { prefix: [1], reverse: 
   console.log(`${name}: ${points}`);
 }
 
+// Pay: reads and writes of several keys, as one. If another write comes
+// between, this runs again; if it throws, nothing is written.
+await db.put(coins, "bob", 5n);
+await db.transact(async (tx) => {
+  const [alice = 0n, bob = 0n] = await tx.getMany(coins, ["alice", "bob"]);
+  if (alice < 50n) throw new Error("not enough coins");
+  tx.put(coins, "alice", alice - 50n);
+  tx.put(coins, "bob", bob + 50n);
+});
+console.log(`alice has ${await db.get(coins, "alice")}, bob ${await db.get(coins, "bob")}`);
+
 cluster.close();

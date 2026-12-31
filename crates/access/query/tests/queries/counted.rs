@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use futures_util::future::join_all;
 use oleaph_client::Snapshot;
 use oleaph_gql::Parsed;
-use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Query, RequestId};
+use oleaph_logs::{Entry as LogEntry, Limits, Logs, Owner, Place, Query, RequestId};
 use oleaph_query::{Known, Queries, State, Text};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_statements::{Noted, Statements};
@@ -29,7 +29,7 @@ pub(crate) fn counted(statements: &Statements) -> BTreeMap<String, (u64, u64)> {
 
 /// The statements that were slow or failed, and why.
 fn told(logs: &Logs) -> BTreeSet<String> {
-    let of_space = Owner::database(HERE.get().into());
+    let of_space = Owner::database(Place::Space(HERE.get().into()));
     let found = logs.find(&of_space, &Query::last(99)).unwrap();
     let failed = found.entries().iter().map(ToString::to_string);
     let failed = failed.filter_map(|said| {
@@ -65,7 +65,7 @@ impl Noting {
 
     /// The newest one.
     fn newest(&self) -> LogEntry {
-        let of_space = Owner::database(HERE.get().into());
+        let of_space = Owner::database(Place::Space(HERE.get().into()));
         let found = self.logs.find(&of_space, &Query::last(1)).unwrap();
         found.entries()[0].clone()
     }

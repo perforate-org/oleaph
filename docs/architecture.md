@@ -75,7 +75,8 @@ Not guaranteed:
 - **Real-time order.** A transaction that starts after another one committed may read a version
   from before it (that would be strict serializability).
 - **What an aborted transaction read.** Across shards, reads come from different versions and may
-  not fit together. The transaction then aborts when it tries to commit.
+  not fit together. The transaction then aborts when it tries to commit. `transact` of the
+  TypeScript and Python clients runs its function again, also when it failed over such values.
 - **The `bft` guarantee across kinds.** A transaction over a `cft` and a `bft` space is only
   safe if the `cft` operator is honest.
 
@@ -90,7 +91,7 @@ Not guaranteed:
 | Proofs in Verus ([`verus`](../verus/README.md)) and Kani | small functions, such as counting quorums, for all inputs or for bounded ones |
 | Proof in Lean ([`lean`](../lean/README.md)) | that the honest members of a `bft` shard never disagree, for committees of every size, runs of every length, and any number of changes of the committee; and that they go on deciding, and complete each change of the committee, once the network delivers in time |
 | The lists of [what works](README.md#look-up-what-works) | every example in them is run, and has to work or be refused as the list says |
-| Property tests and mutation tests | codecs and the database against a model; every pull request is tested with mutated code |
+| Property tests and mutation tests | codecs and the database against a model; every change is tested with mutated code, once it is merged |
 
 None of this proves that the whole system is correct. The history checks do not cover real-time
 order, anomalies of range reads, or transactions across spaces. Nobody outside the project has

@@ -418,7 +418,7 @@ below are covered so far.
 | Promise | Backed by |
 | --- | --- |
 | Nodes talk to each other, and clients to nodes, only if the first two numbers of their versions are the same. A trial version, such as `0.1.0-alpha.1`, talks only to the very same one. | Test: [`releases_go_together_by_two_numbers_and_trials_only_with_themselves`](../crates/disk/release/src/lib.rs); Test: [`a_client_is_told_that_a_node_is_of_another_release`](../crates/net/src/connection/tests.rs) |
-| Otherwise a client fails with `incompatible-release`. | Test: [`a_node_that_a_client_cannot_talk_to_is_named`](../crates/access/driver/src/failure.rs) |
+| Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
 ## [PostgreSQL clients](postgresql.md)
@@ -625,6 +625,22 @@ below are covered so far.
 | When a space moves to another shard, its apps move with it, and so do their timers. | Test: [`an_app_of_a_space_that_shares_a_shard_answers_anyone_wherever_that_is`](../crates/node/tests/console/tenants.rs); Test: [`a_space_takes_its_timers_along`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | A timer counts as stored until it fires, and firing it costs what a call does. | Test: [`a_timer_of_a_space_fires_once_at_the_first_height_after_its_moment`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
 | One that comes due while the space has no units left, holds as much as it may, or has not been paid for waits until it may run. | Test: [`a_timer_waits_for_the_share_of_its_space`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| An app may send messages to the other apps of its space, and is told what they replied. | Test: [`an_app_hears_what_another_of_its_space_replied`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| A message waits like a timer, for an hour at most, and costs what the two calls do that it makes. | Test: [`a_message_costs_what_the_two_calls_it_makes_do`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| What an app publishes reaches the WebSockets of its own space that listen, at every node, and goes on to after the space moved. | Test: [`what_an_app_of_a_space_that_shares_a_shard_publishes_reaches_its_space_alone`](../crates/node/tests/console/tenants.rs) |
+| A message costs 3 units, and 10 more for each KiB of it. | Test: [`what_an_app_of_a_space_publishes_is_told_as_the_space_s_and_costs_it`](../crates/replication/bft/src/replica/rules/shared/housed/timers.rs) |
+| An app may call out over HTTP, and gets the response that `f + 1` members agree on. | Test: [`an_app_of_a_space_is_told_what_enough_members_were_answered_alike`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| An address inside a private network is refused even if you list it | Test: [`a_guest_s_places_are_those_of_the_web_alone`](../crates/access/http/src/calls/outcall/tests.rs); Test: [`an_app_of_a_space_that_shares_a_shard_does_not_call_the_node_s_own_network`](../crates/node/tests/console/tenants.rs) |
+| so is a port below 1024 other than 80 and 443 | Test: [`a_guest_s_places_are_those_of_the_web_alone`](../crates/access/http/src/calls/outcall/tests.rs) |
+| A space may wait for 64 at a time | Test: [`an_area_awaits_so_many_answers_at_once`](../crates/storage/src/command/kept/running/tests/area.rs) |
+| The app is told `TimedOut` after a minute. | Test: [`an_app_of_a_space_waits_a_minute_for_the_web`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| Each answer that a member gets costs 5 units, and 1 more for each KiB of it. | Test: [`each_answer_of_a_member_costs_the_space`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| A request carries the same `Idempotency-Key` wherever its space moves. | Test: [`a_space_takes_what_it_asked_the_web_along`](../crates/replication/bft/src/replica/rules/shared/housed/web.rs) |
+| The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft` spaces, and nobody else does but the operator of a node, at its console. | Test: [`the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged`](../crates/node/tests/console/tenants.rs) |
+| A node keeps up to 64 MiB for all the apps of such a space together, and at most 64 KiB a second. | Test: [`a_space_that_shares_a_shard_has_a_part_of_that`](../crates/disk/logs/src/limits.rs) |
+| [Migrations](apps.md#change-the-data-an-app-keeps) work as in other `bft` spaces. | Test: [`an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back`](../crates/node/tests/console/tenants.rs) |
+| The shard's members rewrite the data of an app that changed its format bit by bit, and each step costs what a call does. | Test: [`the_members_rewrite_what_an_app_of_a_space_keeps`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
+| A space that moves meanwhile goes on where it was. | Test: [`a_space_that_moves_goes_on_with_its_data_there`](../crates/replication/bft/src/replica/rules/shared/housed/rewriting.rs) |
 | Everybody can open a `shop`, and each gets a different tag. | Test: [`a_directory_that_tags_names_gives_each_owner_their_own`](../crates/meta/src/space/tenants.rs) |
 | `open shop` again: you get the space you have, not another | Test: [`a_directory_that_tags_names_has_one_for_each_who_asks`](../crates/access/client/src/client/tenant/tests.rs) |
 | No tag is ever given twice. | Test: [`a_tagged_name_does_not_come_back_and_what_it_was_asked_for_by_does`](../crates/meta/tests/global/tenants.rs) |

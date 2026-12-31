@@ -1,86 +1,121 @@
 """A cluster joined, and typed reads and writes of its spaces."""
 
-import asyncio
 from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
     Generator,
     Iterable,
-    Iterator,
     Sequence,
 )
+from enum import Enum
 from inspect import isawaitable
 from os import PathLike, fspath
-from typing import Any, Unpack, cast
+from typing import Any, Final, Literal, NamedTuple, Unpack, cast
 
 from . import _ask, _native
+from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
 from ._value import QueryParameter
-from ._window import encode_window
+from ._window import encode_window, entries
 from .batch import Batch
 from .errors import ConflictError
 from .graph import Graph
 from .maps import Map, RangeOptions
 from .query import QueryResult, decode_result
-
-_TRIES = 96
-_FIRST_PAUSE = 0.001
-_MOST_PAUSE = 0.1
-"""How many times an update is tried before it fails as ``ConflictError``, and
-the pauses between, in seconds, doubled up to the most: as the Rust client's
-``Direct::change``.
-"""
+from .transaction import Attempt, Transaction
 
 
+class Delete(Enum):
+    """The type of :data:`DELETE`."""
+
+    DELETE = "DELETE"
+
+
+DELETE: Final = Delete.DELETE
+"""What the function given to :meth:`Space.update` returns to delete the key."""
+
+_FORGOTTEN = (
+    "the function given to update returned nothing for a key that holds a value: "
+    "return the value to keep, or DELETE to delete the key"
+)
+
+type _Changed[V] = V | Literal[Delete.DELETE] | None
 type _Path = str | PathLike[str]
 
 
-def client_key(key_dir: _Path) -> str:
-    """The public key of the client whose secret key is in ``key_dir``.
+class GeneratedKey(NamedTuple):
+    """What :func:`generate_key` returns."""
 
-    It is made when there is none. A node takes it as ``--client``.
+    key: str
+    """What the client goes by: a secret, for ``connect(url, key=...)``."""
+    public_key: str
+    """What a node lets it in by, as ``--client``."""
+
+
+def generate_key() -> GeneratedKey:
+    """A new key for a client."""
+    return GeneratedKey(*_native.new_key())
+
+
+def public_key(*, key: str | None = None, key_dir: _Path | None = None) -> str:
+    """The public key that a node lets a client in by, as ``--client``.
+
+    The client is the one that :func:`connect` joins as, given the same.
     """
-    return _native.client_key(fspath(key_dir))
+    return _native.public_key(key, _path(key_dir))
 
 
 def connect(
-    *, key_dir: _Path, peers: Iterable[str] = (), charters: Iterable[_Path] = ()
+    url: str | None = None,
+    *,
+    key: str | None = None,
+    key_dir: _Path | None = None,
+    charters: Iterable[_Path] = (),
 ) -> "Connecting":
     """Joins a cluster, and leaves it at the end of an ``async with``.
 
     ::
 
-        async with oleaph.connect(key_dir="client", peers=[...]) as cluster:
+        async with oleaph.connect("oleaph://...@127.0.0.1:7000", key=key) as cluster:
             db = await cluster.space()
 
     ``cluster = await oleaph.connect(...)`` joins one until its ``close``.
 
-    ``key_dir`` is where the client keeps its secret key, made when there is
-    none: the nodes let it in by the public key :func:`client_key` gives.
-    ``peers`` are the nodes it asks first where the shards are, each
-    ``<id>=<addr>,<key>``, and ``charters`` the files of the charters it
-    believes, of Byzantine fault tolerant spaces or of the global registry
-    that names them.
+    ``url`` is what a node prints as it starts,
+    ``oleaph://<id>@<host>:<port>/<space>``: more nodes may follow the first,
+    each after a comma, and the space may be left out. Without ``url`` it is
+    the environment variable ``OLEAPH_URL``.
+
+    ``key`` is the client's secret key, as :func:`generate_key` makes one.
+    ``key_dir`` is a directory to keep one in instead, made when there is none.
+    Without either it is the environment variable ``OLEAPH_KEY``.
+
+    ``charters`` are the files of the charters it believes, of Byzantine fault
+    tolerant spaces or of the global registry that names them. With one,
+    ``url`` may be left out, for those spaces.
     """
     files = [fspath(charter) for charter in charters]
-    return Connecting(fspath(key_dir), [*peers], files)
+    return Connecting(url, key, _path(key_dir), files)
+
+
+def _path(path: _Path | None) -> str | None:
+    return None if path is None else fspath(path)
 
 
 class Connecting:
     """What :func:`connect` returns: to await, or to enter."""
 
-    __slots__ = ("_charters", "_cluster", "_key_dir", "_peers")
+    __slots__ = ("_asked", "_cluster")
 
-    def __init__(self, key_dir: str, peers: list[str], charters: list[str]) -> None:
-        self._key_dir = key_dir
-        self._peers = peers
-        self._charters = charters
+    def __init__(
+        self, url: str | None, key: str | None, key_dir: str | None, charters: list[str]
+    ) -> None:
+        self._asked = (url, key, key_dir, charters)
         self._cluster: Cluster | None = None
 
     async def _join(self) -> "Cluster":
-        asked = _native.connect(self._key_dir, self._peers, self._charters)
-        return Cluster(await asked)
+        return Cluster(await _native.connect(*self._asked))
 
     def __await__(self) -> Generator[Any, Any, "Cluster"]:
         return self._join().__await__()
@@ -106,8 +141,11 @@ class Cluster:
     def __init__(self, native: _native.Cluster) -> None:
         self._inner = native
 
-    async def space(self, name: str = "default") -> "Space":
-        """The space named ``name``."""
+    async def space(self, name: str | None = None) -> "Space":
+        """The space named ``name``.
+
+        Without ``name`` it is the one that the URL names, or else ``default``.
+        """
         return Space(await self._inner.space(name))
 
     def close(self) -> None:
@@ -204,7 +242,7 @@ class Space:
         if asked is None:
             return []
         read = Reader(await self._inner.range(asked))
-        return [*_entries(map, read)]
+        return [*entries(map, read)]
 
     async def scan[K, V](
         self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
@@ -219,7 +257,7 @@ class Space:
         while asked is not None:
             page = Reader(await self._inner.page(asked))
             asked = page.held()
-            for entry in _entries(map, page):
+            for entry in entries(map, page):
                 yield entry
 
     async def put[K, V](self, map: Map[K, V], key: K, value: V) -> None:
@@ -267,14 +305,18 @@ class Space:
         self,
         map: Map[K, V],
         key: K,
-        change: Callable[[V | None], V | None | Awaitable[V | None]],
+        change: Callable[[V | None], _Changed[V] | Awaitable[_Changed[V]]],
     ) -> V | None:
         """Gives ``key`` of ``map`` the value ``change`` makes of the one it holds.
 
-        ``None`` is no value, of a key that holds none or that is to be
-        deleted. What the key holds in the end is returned::
+        What the key holds in the end is returned::
 
             await db.update(scores, ("alice", 1), lambda held: (held or 0) * 2)
+
+        ``change`` is given ``None`` for a key that holds nothing, and may
+        return it to leave the key so. It returns :data:`DELETE` to delete the
+        key: ``None`` for a key that holds a value is a ``return`` forgotten,
+        and raises ``TypeError``.
 
         If another write to the key comes between, ``change`` is asked again
         about the new value, so it should depend on its input alone. It may be
@@ -282,12 +324,18 @@ class Space:
         as it is; :meth:`add` and :meth:`insert` do theirs in one.
         """
         place = map.key(key)
-        rest = _FIRST_PAUSE
-        for _ in range(_TRIES):
+
+        async def attempt() -> V | Outrun | None:
             look = await self._inner.look(place)
             held = look.held()
-            changed = change(_value(map, held))
-            value = cast("V | None", await changed if isawaitable(changed) else changed)
+            before = _value(map, held)
+            changed = change(before)
+            after = cast(
+                "_Changed[V]", await changed if isawaitable(changed) else changed
+            )
+            if after is None and before is not None:
+                raise TypeError(_FORGOTTEN)
+            value = None if after is DELETE else after
             if held == (None if value is None else map.value.encode(value)):
                 return value
             batch = Batch()
@@ -297,20 +345,41 @@ class Space:
                 batch.put(map, key, value)
             try:
                 await look.write(bytes(batch))
-            except ConflictError:
-                await asyncio.sleep(rest)
-                rest = min(rest * 2, _MOST_PAUSE)
-            else:
-                return value
-        raise ConflictError("other writes came first")
+            except ConflictError as why:
+                return Outrun(why)
+            return value
+
+        return await retried(attempt)
+
+    async def transact[T](self, run: Callable[[Transaction], T | Awaitable[T]]) -> T:
+        """What ``run`` returns, once all that it read and wrote is made as one.
+
+        No other write comes between, and all of its writes are made, or none::
+
+            async def pay(tx: oleaph.Transaction) -> None:
+                source, target = await tx.get_many(accounts, ["alice", "bob"])
+                if (source or 0) < 30:
+                    raise ValueError("not enough")
+                tx.put(accounts, "alice", (source or 0) - 30)
+                tx.put(accounts, "bob", (target or 0) + 30)
+
+            await db.transact(pay)
+
+        It may read and write any keys of the space. ``tx`` sees what it wrote
+        itself, and others see it once ``run`` has returned; if ``run`` raises,
+        nothing is written.
+
+        If another write changes what ``run`` read, ``run`` is called again, so
+        it should do nothing but read and write with ``tx``. After many tries it
+        fails as ``ConflictError``. One that fails as ``UnknownResultError`` may
+        have been made or not, and is not tried again.
+
+        To change one key, :meth:`update` is shorter; to write without reading,
+        use :meth:`write`.
+        """
+        return await retried(lambda: Attempt(self._inner).make(run))
 
 
 def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:
     """The value of ``map`` that ``held`` is, if it is one."""
     return None if held is None else map.value.decode(held)
-
-
-def _entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
-    """The entries of ``map`` that ``read`` holds."""
-    while read.more:
-        yield map.read_key(read.bytes()), map.value.decode(read.bytes())

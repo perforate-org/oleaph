@@ -1,9 +1,10 @@
 """Windows of a map's entries, as ``oleaph_storage::Window`` lies as bytes."""
 
+from collections.abc import Iterator
 from struct import Struct
 from typing import Any
 
-from ._frame import sized
+from ._frame import Reader, sized
 from .maps import Map, RangeOptions
 
 _UNBOUNDED = b"\x00"
@@ -27,3 +28,9 @@ def encode_window[K](map: Map[K, Any], options: RangeOptions[K]) -> bytes | None
     most = _UNLIMITED if limit is None else limit
     tail = _ORDER_AND_LIMITS.pack(options.get("reverse", False), most, _UNLIMITED)
     return sized(span.start) + end + tail
+
+
+def entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
+    """The entries of ``map`` that ``read`` holds."""
+    while read.more:
+        yield map.read_key(read.bytes()), map.value.decode(read.bytes())

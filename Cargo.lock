@@ -3382,6 +3382,7 @@ dependencies = [
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",
@@ -3678,12 +3679,15 @@ dependencies = [
  "oleaph-crypto",
  "oleaph-meta",
  "oleaph-net",
+ "oleaph-raft",
  "oleaph-shard",
  "oleaph-storage",
  "oleaph-wal",
+ "proptest",
  "tempfile",
  "thiserror",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -3912,6 +3916,7 @@ dependencies = [
  "lenticel-core",
  "lenticel-http",
  "lenticel-runner",
+ "libmimalloc-sys",
  "mimalloc",
  "oleaph-acme",
  "oleaph-allowance",
