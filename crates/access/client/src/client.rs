@@ -1256,7 +1256,7 @@ impl<R: Reach, T: Time> Client<R, T> {
             if let Some((id, peer)) = target {
                 let others = || self.known.lock().others(shard, id);
                 let reached = (&self.reach, &self.time);
-                let ask = |request| self.ask(shard, id, &peer, request);
+                let ask = |what| self.ask(shard, id, &peer, what);
                 let asked = (request, ask(&begin), ask(request));
                 // In a place of its own: what makes several calls keeps room
                 // for each.

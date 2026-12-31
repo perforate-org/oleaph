@@ -125,13 +125,15 @@ impl Silent {
         let since = doubt.unwrap_or_else(|| time.now());
         for pause in looks(doubt) {
             if let Some(leader) = self.other(shard, id, since) {
-                let passed = if call.is_repeatable() {
-                    Err(Passed::On(Some(leader)))
-                } else {
-                    match select(asked, pin!(time.pause(SOON))).await {
-                        Either::Left((answer, _paused)) => answer,
-                        Either::Right(_) => Ok(Reply::Discarded(Some(leader))),
+                let word = pin!(async {
+                    if !call.is_repeatable() {
+                        time.pause(SOON).await;
                     }
+                });
+                let passed = match select(asked, word).await {
+                    Either::Left((answer, _word)) => answer,
+                    Either::Right(_) if call.is_repeatable() => Err(Passed::On(Some(leader))),
+                    Either::Right(_) => Ok(Reply::Discarded(Some(leader))),
                 };
                 self.settle(shard, id);
                 return passed;
