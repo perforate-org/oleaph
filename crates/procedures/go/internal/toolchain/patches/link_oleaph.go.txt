@@ -1,0 +1,471 @@
+package ld
+
+// How an app is laid out so that apps share the standard library.
+//
+// Go's linker numbers functions and places data by what a program holds, so the same function of the
+// standard library is other bytes in every program: it calls and reads by those numbers. This has the
+// functions and data that a small program, the base, uses of the standard library come first in every
+// program, each where the base has it. What is the app's own comes behind, or in sections of its own.
+// So the first functions of every app are the same bytes, and a node compiles them once.
+//
+// The packages of the base are loaded first and in one order: a symbol of theirs is known by the
+// number of its object and its number in there, and where several packages have a copy of the same
+// function, theirs is taken.
+
+import (
+	"bufio"
+	"cmd/link/internal/loader"
+	"cmd/link/internal/sym"
+	"cmp"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+)
+
+// oleaphBase is what is known of the base: nil in a link that has nothing to do with one.
+var oleaphBase *oleaphLayout
+
+type oleaphLayout struct {
+	// from is the file that says where the base has its symbols: none, if this links the base.
+	from string
+	// packages are the base's, in the order they are loaded.
+	packages []string
+	// key is what each symbol that may be of the base is known by, as it was loaded.
+	key map[loader.Sym]string
+	// placed is where the base has each of its symbols.
+	placed map[string]oleaphPlace
+	// starts is where the base has each section that has a fixed place.
+	starts map[string]uint64
+	// apart is the app's own symbols, by the section that they are in.
+	apart map[string][]loader.Sym
+	// named is where among all types the app's own lie that reflection finds by name: from, and up to.
+	named [2]int64
+}
+
+type oleaphPlace struct {
+	// at is the address, for a function the value that calls it.
+	at, size int64
+	kind     sym.SymKind
+}
+
+// The sections of what is the app's own, and the kinds in each.
+var oleaphApart = []struct {
+	name  string
+	kinds []sym.SymKind
+	as    sym.SymKind
+}{
+	{".app.rodata", []sym.SymKind{sym.SSTRING, sym.SGOSTRING, sym.SGCBITS, sym.SRODATA, sym.SRODATAFIPS}, sym.SRODATA},
+	{".app.noptrdata", []sym.SymKind{sym.SNOPTRDATA, sym.SNOPTRDATAFIPS}, sym.SDATA},
+	{".app.noptrbss", []sym.SymKind{sym.SNOPTRBSS}, sym.Sxxx},
+}
+
+// oleaphShared is the sections that the base's symbols share with the app's, theirs first, each with
+// what the app may add before it runs into the next: the runtime takes each for one piece. Types come
+// last, so that they may be any number.
+var oleaphShared = []struct {
+	name string
+	room uint64
+}{{".go.func", 64 << 10}, {".data", 128 << 10}, {".bss", 128 << 10}, {".go.type", 0}}
+
+func oleaphFail(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "oleaph: "+format+"\n", args...)
+	Exit(2)
+}
+
+// oleaphLoad has the packages of the base loaded first, if there is to be one, and says how many
+// there are.
+func oleaphLoad(ctxt *Link) int {
+	packages, from, to := os.Getenv("OLEAPH_BASE_PACKAGES"), os.Getenv("OLEAPH_BASE"), os.Getenv("OLEAPH_BASE_TO")
+	if packages == "" || from == "" && to == "" {
+		return 0
+	}
+	named, err := os.ReadFile(packages)
+	if err != nil {
+		oleaphFail("%v", err)
+	}
+	oleaphBase = &oleaphLayout{
+		from: from, packages: strings.Fields(string(named)),
+		key: map[loader.Sym]string{}, placed: map[string]oleaphPlace{}, starts: map[string]uint64{}, apart: map[string][]loader.Sym{},
+	}
+	main := ctxt.Library
+	ctxt.Library = nil
+	for _, name := range oleaphBase.packages {
+		if loadinternal(ctxt, name) == nil {
+			oleaphFail("the app is linked without the package %s of the base", name)
+		}
+	}
+	for i := 0; i < len(ctxt.Library); i++ {
+		loadobjfile(ctxt, ctxt.Library[i])
+	}
+	if len(ctxt.Library) != len(oleaphBase.packages) {
+		oleaphFail("the base has packages that it does not name: %d, not %d", len(ctxt.Library), len(oleaphBase.packages))
+	}
+	ctxt.loader.OleaphEndBase()
+	ctxt.Library = append(ctxt.Library, main...)
+	return len(oleaphBase.packages)
+}
+
+// oleaphMark finds the symbols that may be of the base, and marks those that are.
+func (d *deadcodePass) oleaphMark() {
+	b := oleaphBase
+	if b == nil {
+		return
+	}
+	for s := loader.Sym(1); s < loader.Sym(d.ldr.NSym()); s++ {
+		if key, ok := d.ldr.OleaphKey(s); ok {
+			b.key[s] = key
+		}
+	}
+	if b.from == "" {
+		return
+	}
+	b.read()
+	for s, key := range b.key {
+		if _, ok := b.placed[key]; ok {
+			d.mark(s, 0)
+		}
+	}
+}
+
+func (b *oleaphLayout) read() {
+	file, err := os.Open(b.from)
+	if err != nil {
+		oleaphFail("%v", err)
+	}
+	defer file.Close()
+	lines := bufio.NewScanner(file)
+	for lines.Scan() {
+		var what, name string
+		var p oleaphPlace
+		if _, err := fmt.Sscan(lines.Text(), &what, &name, &p.at, &p.size, &p.kind); err != nil {
+			oleaphFail("%s: %v", b.from, err)
+		}
+		if what == "section" {
+			b.starts[name] = uint64(p.at)
+		} else {
+			b.placed[name] = p
+		}
+	}
+	if err := lines.Err(); err != nil {
+		oleaphFail("%v", err)
+	}
+}
+
+// place is where the base has s, if s is of the base. In the link of the base only what it holds is
+// known, not where.
+func (b *oleaphLayout) place(s loader.Sym) (oleaphPlace, bool) {
+	key, ok := b.key[s]
+	if !ok || b.from == "" {
+		return oleaphPlace{}, ok
+	}
+	p, ok := b.placed[key]
+	return p, ok
+}
+
+// first has the symbols of the base first, in its order.
+func (b *oleaphLayout) first(syms []loader.Sym) []loader.Sym {
+	slices.SortStableFunc(syms, func(x, y loader.Sym) int {
+		p, inBase := b.place(x)
+		q, other := b.place(y)
+		switch {
+		case inBase && other:
+			return cmp.Compare(p.at, q.at)
+		case inBase:
+			return -1
+		case other:
+			return 1
+		}
+		return 0
+	})
+	return syms
+}
+
+// oleaphText has the functions of the base first.
+func oleaphText(ctxt *Link) {
+	if oleaphBase != nil {
+		ctxt.Textp = oleaphBase.first(ctxt.Textp)
+	}
+}
+
+// oleaphKind is the kind that s is laid out as: the base's, if s is of the base.
+func oleaphKind(s loader.Sym, kind sym.SymKind) sym.SymKind {
+	if b := oleaphBase; b != nil {
+		if p, ok := b.place(s); ok && p.kind != 0 {
+			return p.kind
+		}
+	}
+	return kind
+}
+
+// oleaphOrder has the symbols of the base first in each section, and takes the app's own out of those
+// that have a section for them.
+func (state *dodataState) oleaphOrder() {
+	b := oleaphBase
+	if b == nil {
+		return
+	}
+	if named := state.ctxt.loader.Lookup("runtime.oleaphTypes", 0); named != 0 {
+		arch := state.ctxt.Arch
+		own := state.ctxt.loader.MakeSymbolUpdater(named)
+		own.SetData(make([]byte, 2*arch.PtrSize))
+		own.SetUint(arch, 0, uint64(b.named[0]))
+		own.SetUint(arch, int64(arch.PtrSize), uint64(b.named[1]))
+	}
+	for kind := range state.data {
+		if kind := sym.SymKind(kind); kind != sym.SPCLNTAB && kind != sym.STYPE {
+			state.data[kind] = b.first(state.data[kind])
+		}
+	}
+	for _, apart := range oleaphApart {
+		for _, kind := range apart.kinds {
+			syms := state.data[kind]
+			own := slices.IndexFunc(syms, func(s loader.Sym) bool { _, ok := b.place(s); return !ok })
+			if own < 0 {
+				continue
+			}
+			b.apart[apart.name] = append(b.apart[apart.name], syms[own:]...)
+			state.data[kind] = syms[:own:own]
+		}
+	}
+}
+
+// oleaphTypes orders types: the base's, itabs last, and then the app's, itabs first, as the runtime
+// walks the itabs in one go. Types that reflection finds by name come first in the base's and after
+// the itabs in the app's.
+func (state *dodataState) oleaphTypes(ctxt *Link, syms []symNameSize) ([]loader.Sym, int32) {
+	b, ldr := oleaphBase, ctxt.loader
+	const (
+		baseNamed = iota
+		baseOther
+		baseItab
+		appItab
+		appNamed
+		appOther
+	)
+	type typ struct {
+		s    loader.Sym
+		part int
+		name string
+		size int64
+		at   int64
+	}
+	all := make([]typ, 0, len(syms))
+	for _, e := range syms {
+		t := typ{s: e.sym, size: e.sz}
+		p, inBase := b.place(e.sym)
+		t.at = p.at
+		switch itab, named := ldr.IsItab(e.sym), ldr.IsTypelink(e.sym); {
+		case inBase && itab:
+			t.part = baseItab
+		case inBase && named:
+			t.part = baseNamed
+		case inBase:
+			t.part = baseOther
+		case itab:
+			t.part = appItab
+		case named:
+			t.part = appNamed
+		default:
+			t.part = appOther
+		}
+		if t.part == baseNamed || t.part == appNamed {
+			t.name = decodetypeStr(ldr, ctxt.Arch, e.sym)
+		}
+		all = append(all, t)
+	}
+	slices.SortFunc(all, func(x, y typ) int {
+		return cmp.Or(cmp.Compare(x.part, y.part), cmp.Compare(x.at, y.at), cmp.Compare(x.name, y.name), cmp.Compare(x.size, y.size), cmp.Compare(x.s, y.s))
+	})
+	// As createRelroSect does, offset 0 is no type's.
+	at := int64(ctxt.Arch.PtrSize)
+	var starts, ends [appOther + 1]int64
+	var most int32
+	sorted := make([]loader.Sym, 0, len(all))
+	for _, t := range all {
+		align := symalign(ldr, t.s)
+		most = max(most, align)
+		at = Rnd(at, int64(align))
+		if starts[t.part] == 0 {
+			starts[t.part] = at
+		}
+		at += t.size
+		ends[t.part] = at
+		sorted = append(sorted, t.s)
+	}
+	data := ldr.MakeSymbolUpdater(ctxt.Moduledata)
+	itabs, end := starts[baseItab], max(ends[baseItab], ends[appItab])
+	data.SetUint(ctxt.Arch, ctxt.moduledataTypeDescOffset, uint64(ends[baseNamed]))
+	data.SetUint(ctxt.Arch, ctxt.moduledataItabOffset, uint64(itabs))
+	data.SetUint(ctxt.Arch, ctxt.moduledataItabSizeOffset, uint64(end-itabs))
+	b.named = [2]int64{starts[appNamed], ends[appNamed]}
+	return sorted, most
+}
+
+// oleaphPut is where in sect to put s, which would go to at: where the base has it.
+func (state *dodataState) oleaphPut(sect *sym.Section, s loader.Sym, at int64) int64 {
+	b := oleaphBase
+	if b == nil || b.from == "" {
+		return at
+	}
+	p, ok := b.place(s)
+	if !ok {
+		return at
+	}
+	ldr := state.ctxt.loader
+	to := p.at - int64(b.starts[sect.Name]) + int64(sect.Vaddr)
+	if to < at || ldr.SymSize(s) != p.size {
+		oleaphFail("%s is %d bytes at %#x of %s, not %d at %#x", ldr.SymName(s), ldr.SymSize(s), at, sect.Name, p.size, to)
+	}
+	return to
+}
+
+// oleaphOwn puts the app's own symbols in their sections.
+func (state *dodataState) oleaphOwn() {
+	b := oleaphBase
+	if b == nil {
+		return
+	}
+	for _, apart := range oleaphApart {
+		sect := state.allocateNamedDataSection(&Segdata, apart.name, nil, 06)
+		sect.Align = 64
+		state.datsize = Rnd(state.datsize, 64)
+		sect.Vaddr = uint64(state.datsize)
+		state.assignDsymsToSection(sect, b.apart[apart.name], apart.as, aligndatsize)
+	}
+}
+
+// oleaphListed adds the app's own symbols to those that have data.
+func oleaphListed(ctxt *Link) {
+	if b := oleaphBase; b != nil {
+		for _, apart := range oleaphApart {
+			ctxt.datap = append(ctxt.datap, b.apart[apart.name]...)
+		}
+	}
+}
+
+// oleaphAddress gives each section its address: those of the base first, each where it is in every app.
+func oleaphAddress(ctxt *Link) {
+	b := oleaphBase
+	if b == nil {
+		return
+	}
+	sections := map[string]*sym.Section{}
+	for _, sect := range slices.Concat(Segtext.Sections[1:], Segdata.Sections) {
+		sections[sect.Name] = sect
+	}
+	va := uint64(wasmMinDataAddr)
+	put := func(name string, room uint64) {
+		sect := sections[name]
+		if sect == nil {
+			oleaphFail("there is no section %s", name)
+		}
+		delete(sections, name)
+		va = uint64(Rnd(int64(va), 4096))
+		if start, ok := b.starts[name]; ok {
+			if va > start {
+				oleaphFail("what is ahead of %s ends at %#x, past %#x", name, va, start)
+			}
+			va = start
+		}
+		b.starts[name], sect.Vaddr = va, va
+		va += sect.Length
+		if b.from == "" {
+			va += room
+		}
+	}
+	for _, name := range []string{".go.module", ".rodata", ".noptrdata", ".noptrbss"} {
+		put(name, 0)
+	}
+	for _, shared := range oleaphShared {
+		put(shared.name, shared.room)
+	}
+	for _, name := range slices.Sorted(func(yield func(string) bool) {
+		for name := range sections {
+			if !yield(name) {
+				return
+			}
+		}
+	}) {
+		sect := sections[name]
+		va = uint64(Rnd(int64(va), 64))
+		sect.Vaddr = va
+		va += sect.Length
+	}
+	Segdata.Length = va - Segdata.Vaddr
+}
+
+// oleaphAddressed has the ranges that the runtime looks for variables in span the app's own, puts the
+// symbols in the order of their addresses, and says or checks where those of the base are.
+func oleaphAddressed(ctxt *Link) {
+	b, ldr := oleaphBase, ctxt.loader
+	if b == nil {
+		return
+	}
+	end := int64(Segdata.Vaddr + Segdata.Length)
+	ctxt.xdefine("runtime.erodata", sym.SRODATA, end)
+	ctxt.xdefine("runtime.enoptrdata", sym.SNOPTRDATAEND, end)
+	ctxt.xdefine("runtime.enoptrbss", sym.SNOPTRBSS, end)
+	slices.SortStableFunc(ctxt.datap, func(x, y loader.Sym) int { return cmp.Compare(ldr.SymValue(x), ldr.SymValue(y)) })
+	if b.from == "" {
+		b.write(ctxt)
+		return
+	}
+	for _, s := range slices.Concat(ctxt.Textp, ctxt.datap) {
+		if p, ok := b.place(s); ok && p.at != ldr.SymValue(s) {
+			oleaphFail("%s is at %#x, not at %#x", ldr.SymName(s), ldr.SymValue(s), p.at)
+		}
+	}
+}
+
+func (b *oleaphLayout) write(ctxt *Link) {
+	ldr := ctxt.loader
+	var all strings.Builder
+	for _, name := range slices.Sorted(func(yield func(string) bool) {
+		for name := range b.starts {
+			if !yield(name) {
+				return
+			}
+		}
+	}) {
+		fmt.Fprintln(&all, "section", name, b.starts[name], 0, 0)
+	}
+	for _, s := range ctxt.Textp {
+		if key, ok := b.key[s]; ok {
+			fmt.Fprintln(&all, "function", key, ldr.SymValue(s), ldr.SymSize(s), 0)
+		}
+	}
+	for _, s := range ctxt.datap {
+		if key, ok := b.key[s]; ok {
+			fmt.Fprintln(&all, "data", key, ldr.SymValue(s), ldr.SymSize(s), uint8(b.placed[key].kind))
+		}
+	}
+	if err := os.WriteFile(os.Getenv("OLEAPH_BASE_TO"), []byte(all.String()), 0o600); err != nil {
+		oleaphFail("%v", err)
+	}
+}
+
+// oleaphLaid notes the kind that s is laid out as, for the apps of this base.
+func oleaphLaid(s loader.Sym, kind sym.SymKind) {
+	if b := oleaphBase; b != nil && b.from == "" {
+		if key, ok := b.key[s]; ok {
+			b.placed[key] = oleaphPlace{kind: kind}
+		}
+	}
+}
+
+// OleaphSections is the sections that have data, in the order of their addresses, if there is a base,
+// and otherwise those of Go's own.
+func OleaphSections(sections []*sym.Section) []*sym.Section {
+	if oleaphBase == nil {
+		return sections
+	}
+	sections = nil
+	for _, sect := range slices.Concat(Segtext.Sections[1:], Segdata.Sections) {
+		if !strings.HasSuffix(sect.Name, "bss") && sect.Name != ".go.buildinfo" {
+			sections = append(sections, sect)
+		}
+	}
+	slices.SortFunc(sections, func(x, y *sym.Section) int { return cmp.Compare(x.Vaddr, y.Vaddr) })
+	return sections
+}

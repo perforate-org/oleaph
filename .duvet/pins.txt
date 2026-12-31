@@ -576,7 +576,7 @@ b1375fc5c5e62c13 crates/procedures/wasm/src/tests/edits.rs a_call_draws_the_same
 82cd1d848552a18b crates/procedures/wasm/src/tests/fuel.rs a_call_burns_a_unit_for_each_byte_it_writes_or_reads
 36cb7a407f9a2b8c crates/procedures/wasm/src/tests/fuel.rs a_call_stops_at_the_read_that_takes_it_past_its_fuel
 37f1cc6a043459d2 crates/procedures/wasm/src/tests/fuel.rs a_call_that_goes_too_deep_stops_and_writes_nothing
-1c92d8ec813d9d0a crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_it_writes_too
+d79acaeecaf63fdd crates/procedures/wasm/src/tests/fuel.rs a_handler_burns_what_it_writes_too
 e712b966250db131 crates/procedures/wasm/src/tests/logs.rs what_a_call_says_costs_it_fuel_for_each_byte
 b0da27f8b80a37bd crates/procedures/wasm/src/tests/logs.rs what_an_app_says_through_the_crate_tracing_is_logged_with_its_spans
 18b83ca05517da7c crates/procedures/wasm/src/tests/objects.rs an_app_puts_reads_lists_and_deletes_the_objects_of_its_bucket

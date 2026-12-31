@@ -22,6 +22,7 @@ mod module;
 mod shares;
 mod weight;
 
+use wasm_encoder::{NameMap, NameSection};
 use wasmtime::{Trap, WasmBacktrace};
 
 /// The function that a call which goes too deep ends in, which every module
@@ -64,6 +65,16 @@ pub(crate) fn is_too_deep(error: &wasmtime::Error) -> bool {
         }
         _ => false,
     }
+}
+
+/// The custom section that names `function` as the one that a call which goes too
+/// deep ends in.
+pub(super) fn named(function: u32) -> NameSection {
+    let mut functions = NameMap::new();
+    functions.append(function, TOO_DEEP);
+    let mut names = NameSection::new();
+    names.functions(&functions);
+    names
 }
 
 /// Whether the custom section `bytes` is the one that [`counted`] adds to

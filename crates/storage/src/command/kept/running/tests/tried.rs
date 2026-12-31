@@ -159,7 +159,7 @@ fn a_call_that_is_to_be_told_in_its_turn_alone_is_not_tried() {
 fn a_call_that_may_reach_for_the_graph_stands_where_its_shard_holds_the_same() {
     interpreting();
     let shop: AppName = "shop".parse().unwrap();
-    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
+    let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new()).told_apart([1; 16]);
     let before_m = Spans::from(Span::new("", End::Before(b"m".to_vec())).unwrap());
     let whole = Spans::from(Span::FULL);
     let mut state = KvState::default();
@@ -232,4 +232,32 @@ proptest! {
             }
         }
     }
+}
+
+#[test]
+fn a_call_that_nothing_tells_apart_waits_for_its_turn_to_do_so() {
+    interpreting();
+    let shop: AppName = "shop".parse().unwrap();
+    let mut state = KvState::default();
+    let install = Install::App {
+        app: shop.clone(),
+        body: b"beside".to_vec(),
+    };
+    let _app = turn(&mut state, Command::Install(install), None);
+    let alike = Call::app(shop, Vec::new(), Vec::new(), Vec::new());
+    let told = alike.clone().told_apart([1; 16]);
+    assert!(alike.is_like_another() && !told.is_like_another());
+    assert_eq!(told.clone().told_apart([2; 16]), told, "told apart once");
+    let tried = trying(&state, &[alike.clone(), told.clone()]);
+    assert_eq!(
+        tried.iter().map(Option::is_some).collect::<Vec<_>>(),
+        [false, true]
+    );
+
+    let placed = |call: &Call, version| call.placed(Version::new(version), NOW).into_owned();
+    assert_eq!(placed(&alike, 2), placed(&alike, 2), "on every replica");
+    assert_ne!(placed(&alike, 2), placed(&alike, 3));
+    assert_eq!(placed(&told, 2), told);
+    let by_digest = lines("read a");
+    assert_eq!(placed(&by_digest, 2), by_digest);
 }
