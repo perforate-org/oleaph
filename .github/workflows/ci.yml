@@ -621,17 +621,14 @@ jobs:
 
   # Which of the slower workflows a pull request's change concerns: each
   # runs from here, so that `all checks` waits for it, and the merge queue
-  # takes no pull request before they pass.
+  # takes no pull request before they pass. Mutation testing does not: it
+  # follows the merge (after-merge.yml).
   changes:
     name: what the change concerns
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      # The shards to test the change's mutants in, as a JSON list.
-      mutants: ${{ steps.mutants.outputs.shards }}
-      # The parts to run its crates' own tests in, likewise.
-      crates: ${{ steps.mutants.outputs.crates }}
       verus: ${{ steps.paths.outputs.verus }}
       specs: ${{ steps.paths.outputs.specs }}
       lean: ${{ steps.paths.outputs.lean }}
@@ -650,8 +647,6 @@ jobs:
           # Whether a changed path matches the extended regular expression.
           any() { grep -qE "$1" <<< "$changed" && echo true || echo false; }
           {
-            # Mutants come from Rust code.
-            echo "rust=$(any '\.rs$')"
             # The crates with proofs, the proofs' setup, the dependencies.
             echo "verus=$(any '^crates/(codec|consensus|crypto|storage)/|^verus/|^Cargo\.lock$|^\.github/workflows/verus\.yml$')"
             echo "specs=$(any '^specs/|^\.github/workflows/quint-verify\.yml$')"
@@ -662,34 +657,6 @@ jobs:
             # What the released programs and packages link, and may link.
             echo "licenses=$(any '(^|/)Cargo\.(lock|toml)$|(^|/)about\.(toml|hbs)$|^\.github/workflows/ci\.yml$')"
           } >> "$GITHUB_OUTPUT"
-      - if: steps.paths.outputs.rust == 'true'
-        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2
-        with:
-          tool: cargo-mutants
-      # Each shard builds the tree unmutated before its first mutant, which
-      # takes as long as some thirty mutants do: a shard for every thirty, and
-      # ten at most, not ten for a handful.
-      - id: mutants
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          RUST: ${{ steps.paths.outputs.rust }}
-        run: |
-          count=0
-          crates=0
-          if [ "$RUST" = true ]; then
-            git diff "origin/$BASE_REF..." > "$RUNNER_TEMP/pr.diff"
-            cargo mutants --workspace --list --json --in-diff "$RUNNER_TEMP/pr.diff" > "$RUNNER_TEMP/mutants.json"
-            # It lists nothing at all, not an empty list, where the diff has
-            # no Rust source.
-            count="$(jq -s 'map(length) | add // 0' "$RUNNER_TEMP/mutants.json")"
-            crates="$(jq -s 'map(.[].package) | unique | length' "$RUNNER_TEMP/mutants.json")"
-          fi
-          shards="$(jq -nc --argjson count "$count" '[range([($count / 30 | ceil), 10] | min)]')"
-          echo "$count mutants, in shards $shards"
-          echo "shards=$shards" >> "$GITHUB_OUTPUT"
-          parts="$(jq -nc --argjson count "$crates" '[range([($count / 10 | ceil), 4] | min)]')"
-          echo "$crates crates, in parts $parts"
-          echo "crates=$parts" >> "$GITHUB_OUTPUT"
 
   # Members run on different processors, for which the crates that check
   # signatures have different code: each has to give the same verdicts.
@@ -745,15 +712,6 @@ jobs:
         run: cargo about generate --fail --locked -m crates/access/napi/Cargo.toml about.hbs -o napi.txt
       - name: The client for Python
         run: cargo about generate --fail --locked -m crates/access/python/Cargo.toml about.hbs -o python.txt
-
-  mutants:
-    name: mutants
-    needs: changes
-    if: needs.changes.outputs.mutants != '[]'
-    uses: ./.github/workflows/mutants.yml
-    with:
-      shards: ${{ needs.changes.outputs.mutants }}
-      crates: ${{ needs.changes.outputs.crates }}
 
   verus:
     name: verus
@@ -834,7 +792,6 @@ jobs:
       - changes
       - lattices
       - licenses
-      - mutants
       - verus
       - lean
       - quint-verify
