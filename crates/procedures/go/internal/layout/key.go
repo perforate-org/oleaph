@@ -1,24 +1,26 @@
-package oleaph
+package layout
 
 import (
 	"encoding/binary"
 	"fmt"
 	"reflect"
 	"unicode/utf8"
+
+	"github.com/perforate-org/oleaph-go/internal/host"
 )
 
-// A keyLayout lays out a type of key in bytes that sort as the keys do, as every other language's SDK
+// Key lays out a type of key in bytes that sort as the keys do, as every other language's SDK
 // does: crates/access/data/tests/layout.json has examples.
-type keyLayout interface {
-	// put adds v to the end of to.
-	put(to []byte, v reflect.Value) []byte
-	// take sets v to what from begins with, and returns the rest.
-	take(from []byte, v reflect.Value) (rest []byte, ok bool)
+type Key interface {
+	// Put adds v to the end of to.
+	Put(to []byte, v reflect.Value) []byte
+	// Take sets v to what from begins with, and returns the rest.
+	Take(from []byte, v reflect.Value) (rest []byte, ok bool)
 }
 
-// layoutOfKey is the layout of keys of type t. It panics if t cannot be a key, which, as maps are
+// KeyOf is the layout of keys of type t. It panics if t cannot be a key, which, as maps are
 // declared in variables, fails the build.
-func layoutOfKey(t reflect.Type) keyLayout {
+func KeyOf(t reflect.Type) Key {
 	switch t.Kind() {
 	case reflect.String:
 		return textKey{}
@@ -42,7 +44,7 @@ func layoutOfKey(t reflect.Type) keyLayout {
 			if !field.IsExported() {
 				panic(fmt.Sprintf("oleaph: %v cannot be a key: its field %s is not exported", t, field.Name))
 			}
-			fields[i] = layoutOfKey(field.Type)
+			fields[i] = KeyOf(field.Type)
 		}
 		return fields
 	}
@@ -51,9 +53,14 @@ func layoutOfKey(t reflect.Type) keyLayout {
 
 type textKey struct{}
 
-func (textKey) put(to []byte, v reflect.Value) []byte { return putDelimited(to, v.String()) }
+func (textKey) Put(to []byte, v reflect.Value) []byte {
+	if err := Text(v.String()); err != nil {
+		host.Refuse(fmt.Sprintf("%q cannot be a key: %v", v, err))
+	}
+	return PutDelimited(to, v.String())
+}
 
-func (textKey) take(from []byte, v reflect.Value) ([]byte, bool) {
+func (textKey) Take(from []byte, v reflect.Value) ([]byte, bool) {
 	text, rest, ok := takeDelimited(from)
 	if !ok || !utf8.Valid(text) {
 		return nil, false
@@ -64,9 +71,9 @@ func (textKey) take(from []byte, v reflect.Value) ([]byte, bool) {
 
 type bytesKey struct{}
 
-func (bytesKey) put(to []byte, v reflect.Value) []byte { return putDelimited(to, v.Bytes()) }
+func (bytesKey) Put(to []byte, v reflect.Value) []byte { return PutDelimited(to, v.Bytes()) }
 
-func (bytesKey) take(from []byte, v reflect.Value) ([]byte, bool) {
+func (bytesKey) Take(from []byte, v reflect.Value) ([]byte, bool) {
 	held, rest, ok := takeDelimited(from)
 	if ok {
 		v.SetBytes(held)
@@ -76,14 +83,14 @@ func (bytesKey) take(from []byte, v reflect.Value) ([]byte, bool) {
 
 type boolKey struct{}
 
-func (boolKey) put(to []byte, v reflect.Value) []byte {
+func (boolKey) Put(to []byte, v reflect.Value) []byte {
 	if v.Bool() {
 		return append(to, 1)
 	}
 	return append(to, 0)
 }
 
-func (boolKey) take(from []byte, v reflect.Value) ([]byte, bool) {
+func (boolKey) Take(from []byte, v reflect.Value) ([]byte, bool) {
 	if len(from) == 0 || from[0] > 1 {
 		return nil, false
 	}
@@ -94,9 +101,9 @@ func (boolKey) take(from []byte, v reflect.Value) ([]byte, bool) {
 // uintKey is an integer of width bytes, the largest first.
 type uintKey struct{ width int }
 
-func (k uintKey) put(to []byte, v reflect.Value) []byte { return putUint(to, v.Uint(), k.width) }
+func (k uintKey) Put(to []byte, v reflect.Value) []byte { return putUint(to, v.Uint(), k.width) }
 
-func (k uintKey) take(from []byte, v reflect.Value) ([]byte, bool) {
+func (k uintKey) Take(from []byte, v reflect.Value) ([]byte, bool) {
 	n, rest, ok := takeUint(from, k.width)
 	if ok {
 		v.SetUint(n)
@@ -109,11 +116,11 @@ type intKey struct{ width int }
 
 func (k intKey) sign() uint64 { return 1 << (k.width*8 - 1) }
 
-func (k intKey) put(to []byte, v reflect.Value) []byte {
+func (k intKey) Put(to []byte, v reflect.Value) []byte {
 	return putUint(to, uint64(v.Int())^k.sign(), k.width)
 }
 
-func (k intKey) take(from []byte, v reflect.Value) ([]byte, bool) {
+func (k intKey) Take(from []byte, v reflect.Value) ([]byte, bool) {
 	n, rest, ok := takeUint(from, k.width)
 	if ok {
 		unused := 64 - k.width*8
@@ -123,18 +130,18 @@ func (k intKey) take(from []byte, v reflect.Value) ([]byte, bool) {
 }
 
 // structKey is the fields one after another.
-type structKey []keyLayout
+type structKey []Key
 
-func (k structKey) put(to []byte, v reflect.Value) []byte {
+func (k structKey) Put(to []byte, v reflect.Value) []byte {
 	for i, field := range k {
-		to = field.put(to, v.Field(i))
+		to = field.Put(to, v.Field(i))
 	}
 	return to
 }
 
-func (k structKey) take(from []byte, v reflect.Value) (rest []byte, ok bool) {
+func (k structKey) Take(from []byte, v reflect.Value) (rest []byte, ok bool) {
 	for i, field := range k {
-		if from, ok = field.take(from, v.Field(i)); !ok {
+		if from, ok = field.Take(from, v.Field(i)); !ok {
 			return nil, false
 		}
 	}
@@ -163,9 +170,9 @@ const (
 	escaped   = 0xff
 )
 
-// putDelimited adds part so that it sorts before any longer one it begins, and what follows it is
+// PutDelimited adds part so that it sorts before any longer one it begins, and what follows it is
 // told apart from it.
-func putDelimited[T string | []byte](to []byte, part T) []byte {
+func PutDelimited[T string | []byte](to []byte, part T) []byte {
 	for i := range len(part) {
 		to = append(to, part[i])
 		if part[i] == 0 {

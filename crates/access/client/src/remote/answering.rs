@@ -20,6 +20,7 @@ use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds
 
 pub(super) mod as_of;
 mod beside;
+pub(super) mod history;
 pub(super) mod live;
 pub(super) mod mails;
 pub(super) mod parting;
@@ -76,6 +77,7 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
         Call::Route(_) => Reply::Routed(Routed::Abstained),
         Call::Procedures => Reply::Procedures(Vec::new()),
         Call::Query(asked) => Box::pin(asked.answer(replica, searched, replica.moment())).await,
+        Call::History(asked) => Box::pin(asked.answer(replica)).await,
         Call::Live(asked) => Box::pin(asked.answer(replica, searched)).await,
         Call::Rehearse(asked) => Box::pin(asked.answer(replica, replica.moment())).await,
         Call::Face(app) => query::face(replica, None, &app).await,
@@ -116,12 +118,12 @@ pub async fn answer_indexed(replica: &impl Replicated, searched: Searched, call:
             Ok(Accepted::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
             }) => Reply::Appended {
                 term,
                 index,
-                voters,
+                witnesses,
                 needed,
             },
             Ok(Accepted::Applied(outcome)) => Reply::Applied(outcome),

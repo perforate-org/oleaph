@@ -1,5 +1,5 @@
-import Lean.Data.Json
 import Dag.Sim
+import Itf
 
 /-!
 # The rules against the Quint model
@@ -20,6 +20,7 @@ of `dag.qnt` whose schedule is `turns`.
 -/
 
 open Lean (Json)
+open Itf
 namespace Dag.Replay
 
 structure Name where
@@ -45,34 +46,11 @@ structure Snapshot where
 
 /-! ## Reading a trace -/
 
-abbrev Read := Except String
-
-def nat (j : Json) : Read Nat := do
-  match j.getObjVal? "#bigint" with
-  | .ok big =>
-    let digits ← big.getStr?
-    let some n := digits.toNat? | throw s!"not a number: {digits}"
-    return n
-  | .error _ => j.getNat?
-
-def list (j : Json) : Read (List Json) := do
-  match j with
-  | .arr items => return items.toList
-  | _ => match j.getObjVal? "#set" with
-    | .ok set => return (← set.getArr?).toList
-    | .error _ => return (← (← j.getObjVal? "#map").getArr?).toList
-
-def pairs (j : Json) : Read (List (Json × Json)) := do
-  (← list j).mapM fun pair => return (← pair.getArrVal? 0, ← pair.getArrVal? 1)
-
 def name (j : Json) : Read Name := do
   return ⟨← nat (← j.getObjVal? "round"), ← (← j.getObjVal? "author").getStr?,
     ← nat (← j.getObjVal? "version")⟩
 
 def names (j : Json) : Read (List Name) := do (← list j).mapM name
-
-def variant (j : Json) : Read (String × Json) := do
-  return (← (← j.getObjVal? "tag").getStr?, ← j.getObjVal? "value")
 
 def said (j : Json) : Read Said := do
   let claims ← (← pairs (← j.getObjVal? "claims")).filterMapM fun (rank, claim) => do
@@ -89,13 +67,6 @@ def decision (j : Json) : Read (Decision Name) := do
   | ("Commit", b) => return .commit (← name b)
   | ("Skip", _) => return .skip
   | (other, _) => throw s!"no decision: {other}"
-
-/-- The variable `key` of the instance a state is of. -/
-def variable' (state : Json) (key : String) : Read Json := do
-  let some (_, value) := (← state.getObj?).toList.find? fun (name, _) =>
-      name.endsWith s!"::{key}"
-    | throw s!"no variable {key}"
-  return value
 
 def snapshot (state : Json) : Read Snapshot := do
   let blocks ← (← pairs (← variable' state "blocks")).mapM fun (b, content) =>
@@ -122,14 +93,16 @@ structure Instance where
   commands may wait, which the theorems leave out. -/
   refuses : Bool := true
 
-def instanceOf (trace : String) : Instance :=
+/-- The instance that the name of a trace begins with. -/
+def instanceOf (trace : String) : Read Instance :=
   match (trace.splitOn "-").head! with
-  | "n4f0g" => { depth := 3 }
-  | "n4f0p" => { depth := 2 }
-  | "n4f1w" => { refuses := false }
-  | "n4f1p0" => { spare := some 0 }
-  | "n4f1k2" => { ranks := 2 }
-  | _ => {}
+  | "n4f0g" => .ok { depth := 3 }
+  | "n4f0p" => .ok { depth := 2 }
+  | "n4f1w" => .ok { refuses := false }
+  | "n4f1p0" => .ok { spare := some 0 }
+  | "n4f1k2" => .ok { ranks := 2 }
+  | "n4f0" | "n4f1" | "n7f2" | "n9f2" => .ok {}
+  | other => .error s!"no instance of the model: {other}"
 
 /-- The earlier rounds first. -/
 def sorted (bs : List Name) : List Name :=
@@ -223,11 +196,9 @@ def follow (K : Committee) (of : Instance) (states : List Snapshot) : Read Tally
   return tally
 
 def replay (path : System.FilePath) : IO Tally := do
-  let text ← IO.FS.readFile path
+  let states ← Itf.states path snapshot
   IO.ofExcept do
-    let trace ← Json.parse text
-    let states ← (← (← trace.getObjVal? "states").getArr?).toList.mapM snapshot
-    let of := instanceOf (path.fileName.getD "")
+    let of ← instanceOf (path.fileName.getD "")
     let some initial := states.head? | throw "no states"
     follow (← committee initial.blocks.length of) of states
 

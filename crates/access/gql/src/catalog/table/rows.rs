@@ -3,8 +3,8 @@
 use lara_graph::{EdgeLabel, NodeLabel};
 use oleaph_data::PropertyId;
 
-use crate::catalog::by::By;
 use crate::catalog::index::Carriers;
+use crate::catalog::index::by::By;
 use crate::catalog::permit::visible::Visible;
 use crate::catalog::permit::writable::Writable;
 

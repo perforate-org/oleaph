@@ -1,12 +1,14 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
 use oleaph_consensus::NodeId;
+use oleaph_feed::Recorder;
 use oleaph_shard::ShardState;
 use oleaph_storage::{Command as Write, WriteBatch};
 use parking_lot::Mutex;
@@ -26,6 +28,8 @@ use crate::order::Order;
 use crate::replica::fixture::{TOLD, called, installed};
 use crate::replica::{Annals, Birthmark, Births, Depot, Fate, Ledger, Parted, Settled, Terms};
 use crate::view::{Rank, Time};
+
+mod changes;
 
 /// How long a test waits for a thread at most.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -92,7 +96,11 @@ impl Stand {
         let (sender, heard) = mpsc::channel();
         let audience = Arc::new(Told(Mutex::new(sender)));
         let when = (applying, NodeId::new(1));
-        let applier = Applier::new(when, Holding::new(runner), audience);
+        let applier = Applier::new(
+            when,
+            Holding::new(runner, Recorder::at(PathBuf::new())),
+            audience,
+        );
         Self {
             applier,
             heard,
@@ -486,12 +494,9 @@ fn a_height_tells_what_fuel_its_calls_burned() {
     let dir = TempDir::new().unwrap();
     let depot = Depot::open(dir.path().join("states")).unwrap();
     let config = Config::new(NodeId::new(1), key(1), vouchers());
-    let holding = Holding::new(Runner::new(
-        installed(),
-        Archive::new(depot, None),
-        Consents::default(),
-        config,
-    ));
+    let archive = Archive::new(depot, None);
+    let runner = Runner::new(installed(), archive, Consents::default(), config);
+    let holding = Holding::new(runner, Recorder::at(PathBuf::new()));
     let burned = |fuels: &[&str]| {
         let calls = fuels.iter().zip(1..).map(|(fuel, nonce)| {
             let call = called("tells", fuel).encode().unwrap();
@@ -527,7 +532,7 @@ fn a_member_told_to_wait_goes_on_once_the_state_before_is_on_disk() {
     births.add(birth);
     let state = ledger.checkpoint_from(&Annals::default(), &[]).unwrap();
     depot.keep(state.after(births)).unwrap();
-    let holding = Holding::new(runner((ledger, depot)));
+    let holding = Holding::new(runner((ledger, depot)), Recorder::at(PathBuf::new()));
     holding.wait();
     let mut applier = Applier::new(
         (Applying::AtOnce, NodeId::new(1)),

@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 use oleaph_graph::{
-    Answer, Change, Checking, Checkpointed, Drafted, EdgeIntent, EdgeIntents, Effect,
+    Answer, Change, Checking, Checkpointed, Deed, Drafted, EdgeIntent, EdgeIntents, Effect,
     Error as GraphError, Keeping, PAGE, Partitions, Past, Removal, Spots, StoredError, Swap, Tract,
     Vgp, Writing,
 };
@@ -996,6 +996,13 @@ impl<M: Keys> ShardStateOn<M> {
     #[must_use]
     pub fn touched(&self, version: Version) -> Option<impl Iterator<Item = Spots>> {
         self.past.spots(&self.graph, version.get())
+    }
+
+    /// What the versions past `version` did to the graph, in an order to do it
+    /// in elsewhere; `None` when this replica does not know all of it.
+    #[must_use]
+    pub fn deeds(&self, version: Version) -> Option<Vec<Deed>> {
+        self.past.deeds(&self.graph, version.get())
     }
 
     /// Takes in what a call made of the graph, at `version`.

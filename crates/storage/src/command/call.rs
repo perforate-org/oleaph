@@ -15,7 +15,6 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
-use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -61,8 +60,8 @@ pub enum Target {
 pub struct Call {
     target: Target,
     keys: Vec<Vec<u8>>,
-    /// What a call of an app declares besides its keys in the app's
-    /// area, if anything: boxed, as few calls do.
+    /// Its number, and what a call of an app declares besides its keys in the
+    /// app's area, if anything: boxed, as it is large.
     beyond: Option<Box<Beyond>>,
     args: Vec<Vec<u8>>,
     body: Option<Box<[u8]>>,
@@ -73,7 +72,8 @@ pub struct Call {
     reach: Option<(Vec<u8>, End)>,
 }
 
-/// What a call of an app declares besides its keys in the app's area.
+/// The number of a call, and what one of an app declares besides its keys in
+/// the app's area.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Beyond {
     /// The area of the shard its app is of, if it is not the shard's own.
@@ -367,14 +367,11 @@ impl Call {
             .map_or(Caller::Anonymous, |beyond| beyond.caller.clone())
     }
 
-    /// The call of an app, made for the request of the number `request`: what
-    /// is kept of the call for people to read names it. A call by digest is as
-    /// it was.
+    /// The call, made for the request of the number `request`: what is kept of
+    /// the call of an app for people to read names it.
     #[must_use]
     pub fn numbered(mut self, request: RequestId) -> Self {
-        if matches!(self.target, Target::App(_)) {
-            self.beyond.get_or_insert_default().request = Some(request);
-        }
+        self.beyond.get_or_insert_default().request = Some(request);
         self
     }
 
@@ -390,24 +387,29 @@ impl Call {
         }
     }
 
-    /// Whether another call may be the same as this one, which is of an app:
-    /// it has no [number](Call::request), and no cause for which it runs once.
+    /// Whether another call may be the same as this one: it has no
+    /// [number](Call::request), and no cause for which it runs once.
     #[must_use]
     pub fn is_like_another(&self) -> bool {
-        self.app_name().is_some() && self.request().is_none() && self.cause().is_none()
+        self.request().is_none() && self.cause().is_none()
     }
 
     /// The call as it applies at `version`, at the moment `now`,
     /// [told apart](Call::told_apart) by them.
-    pub(crate) fn placed(&self, version: Version, now: Deadline) -> Cow<'_, Self> {
+    pub(crate) fn placed(self, version: Version, now: Deadline) -> Self {
         if !self.is_like_another() {
-            return Cow::Borrowed(self);
+            return self;
         }
-        let drawn = self.draws(now).ok();
-        let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
-        let hash = Digest::of(&[&version.get().to_le_bytes(), drawn].concat());
-        let hash = hash.bytes().first_chunk().copied().unwrap_or_default();
-        Cow::Owned(self.clone().told_apart(hash))
+        let hash = if self.app_name().is_some() {
+            // People read the number of an app's call, among those of all shards.
+            let drawn = self.draws(now).ok();
+            let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
+            let hash = Digest::of(&[&version.get().to_le_bytes(), drawn].concat());
+            hash.bytes().first_chunk().copied().unwrap_or_default()
+        } else {
+            u128::from(version.get()).to_le_bytes()
+        };
+        self.told_apart(hash)
     }
 
     /// The call of an app, of `person`, if anyone: it runs the version of the
@@ -1054,12 +1056,13 @@ impl Call {
 
     /// Appends `0 | digest`, or `1 | app` for a call of an app by
     /// its name, then `count u32 | key* | count u32 | arg*`, then for a
-    /// call of an app `0`, or `1 | prefix` when it is one of an area, `0`, or `1 | version` when it runs one that is not
-    /// installed, `count u32 | shared prefix*`, what brought it as
-    /// [`Cause`] puts it, the caller as [`Caller`] puts it, `0`, or
-    /// `1 | number` when the request it is made for has one, the request
-    /// that proves them as [`SignedRequest`] puts it, and whom it is of as
-    /// [`Person::put`] does, then `0`,
+    /// call of an app `0`, or `1 | prefix` when it is one of an area, `0`,
+    /// or `1 | version` when it runs one that is not installed,
+    /// `count u32 | shared prefix*`, what brought it as [`Cause`] puts it,
+    /// the caller as [`Caller`] puts it, the request that proves them as
+    /// [`SignedRequest`] puts it, and whom it is of as [`Person::put`] does,
+    /// then `0`, or `1 | number` when the request it is made for has one,
+    /// then `0`,
     /// or `1 | body` in place of that 0 when it carries its body, then
     /// `0` for a script, `1 | name` for a library's function or `2 | name`
     /// for a Wasm component's procedure, then `0`
@@ -1100,10 +1103,10 @@ impl Call {
             }
             Cause::put(self.cause(), out)?;
             self.caller().put(out)?;
-            put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
             SignedRequest::put(self.proof(), out)?;
             Person::put(self.beyond.as_ref().and_then(|beyond| beyond.person), out);
         }
+        put_request(self.beyond.as_ref().and_then(|beyond| beyond.request), out);
         match &self.body {
             None => out.push(WITHOUT_BODY),
             Some(body) => {
@@ -1156,21 +1159,25 @@ impl Call {
             for _ in 0..reader.read::<u32>()? {
                 shared.push(reader.bytes()?.to_vec());
             }
-            let beyond = Beyond {
+            Beyond {
                 within,
                 edition,
                 shared,
                 cause: Cause::read(reader)?,
                 caller: Caller::read(reader)?,
-                request: read_request(reader)?,
+                request: None,
                 proof: SignedRequest::read(reader)?.map(Arc::new),
                 person: Person::read(reader)?,
                 from: None,
-            };
-            (beyond != Beyond::default()).then(|| Box::new(beyond))
+            }
         } else {
-            None
+            Beyond::default()
         };
+        let beyond = Beyond {
+            request: read_request(reader)?,
+            ..beyond
+        };
+        let beyond = (beyond != Beyond::default()).then(|| Box::new(beyond));
         let body = match reader.read::<u8>()? {
             WITHOUT_BODY => None,
             WITH_BODY => Some(reader.bytes()?.into()),

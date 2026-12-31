@@ -1,5 +1,6 @@
-//! Which of the logs of a space to look at, and which of the statements that a
-//! space was asked, as the command line and the console say it.
+//! Which of the logs of a space to look at, which of the statements that a space
+//! was asked, and which of its changes, as the command line and the console say
+//! it.
 
 use std::fmt;
 use std::str::FromStr;
@@ -452,6 +453,71 @@ impl Counting {
     }
 }
 
+/// Where to begin with what a space changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Beginning {
+    /// With all that it holds.
+    All,
+    /// With what changes from now on.
+    Now,
+    /// With what changed after this moment.
+    After(Written),
+}
+
+impl Beginning {
+    fn read(text: &str) -> Option<Self> {
+        match text {
+            "now" => Some(Self::Now),
+            moment => moment.parse().ok().map(Self::After),
+        }
+    }
+}
+
+/// Whose changes are followed, and how whoever does joins the space's cluster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tracing {
+    joining: Joining,
+    beginning: Beginning,
+}
+
+impl Tracing {
+    /// Reads the arguments after `changes`.
+    pub(in crate::args) fn parse(
+        mut args: impl Iterator<Item = String>,
+    ) -> Result<Self, UsageError> {
+        let (mut joins, mut beginning) = (Joins::default(), Beginning::All);
+        while let Some(arg) = args.next() {
+            if joins.take(&arg, &mut args)? == Taken::Taken {
+                continue;
+            }
+            match arg.as_str() {
+                "--from" => {
+                    let from = args.next().ok_or(UsageError::Missing("--from"))?;
+                    beginning = read("--from", &from, Beginning::read)?;
+                }
+                _ => return Err(UsageError::Option(arg)),
+            }
+        }
+        Ok(Self {
+            joining: joins.joining()?,
+            beginning,
+        })
+    }
+
+    /// How it joins the cluster, and the space.
+    #[must_use]
+    pub const fn joining(&self) -> &Joining {
+        &self.joining
+    }
+
+    /// Where it begins.
+    #[must_use]
+    pub const fn beginning(&self) -> Beginning {
+        self.beginning
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -459,7 +525,8 @@ mod tests {
     use oleaph_logs::{Level, Moment, Place, Query};
 
     use super::{
-        Asks, Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source, Wanted,
+        Asks, Beginning, Counting, Going, Looking, MOST, MOST_STATEMENTS, Order, Shown, Source,
+        Tracing, Wanted,
     };
 
     const NOW: Moment = Moment::from_millis(1_798_000_000_000);
@@ -632,6 +699,29 @@ mod tests {
         assert_eq!(counting.joining().space().as_str(), "games");
         assert_eq!(Some(counting.asks()), asks("--by count"));
         for line in ["", "games", &format!("{peer} --loud")] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_command_tells_where_to_begin_with_the_changes() {
+        let parse = |line: &str| Tracing::parse(line.split_whitespace().map(str::to_owned));
+        let peer = "--dir d --charter c.txt --space games";
+        let beginning = |line: &str| parse(line).unwrap().beginning();
+        let all = parse(peer).unwrap();
+        assert_eq!(all.beginning(), Beginning::All);
+        assert_eq!(all.joining().space().as_str(), "games");
+        assert_eq!(beginning(&format!("{peer} --from now")), Beginning::Now);
+        let moment = "1970-01-01T00:00:01.000000007Z";
+        let after = Beginning::After(moment.parse().unwrap());
+        assert_eq!(beginning(&format!("--from {moment} {peer}")), after);
+        for line in [
+            "",
+            "games",
+            &format!("{peer} --from"),
+            &format!("{peer} --from soon"),
+            &format!("{peer} --loud"),
+        ] {
             assert!(parse(line).is_err(), "{line}");
         }
     }

@@ -75,6 +75,7 @@ oleaph-search.workspace = true
 oleaph-shard.workspace = true
 oleaph-statements.workspace = true
 oleaph-storage.workspace = true
+oleaph-trail.workspace = true
 oleaph-turns.workspace = true
 oleaph-tls.workspace = true
 rustls.workspace = true

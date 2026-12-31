@@ -17,24 +17,37 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     let first = cluster.commit(b"first");
     let leader = cluster.leader();
     let handles = cluster.handles.lock().unwrap().clone();
-    let Some(Outcome::Appended(at)) = handles[&leader].accept(write(1, b"k"), first).settle()
-    else {
-        panic!("the leader appended it at once");
-    };
+    // On a busy machine the others may have it on their disks first, or be
+    // late to tell the leader that they hold its log.
+    let keys = (0..100).map(|seq| (2 * seq + 1, [b'k', seq]));
+    let (seq, key, at, named) = keys
+        .map(|(seq, key)| (u64::from(seq), key))
+        .find_map(
+            |(seq, key)| match handles[&leader].accept(write(seq, &key), first).settle() {
+                Some(Outcome::Held(at, named)) => Some((seq, key, at, named)),
+                Some(Outcome::Applied(..)) => None,
+                outcome => panic!("{outcome:?}"),
+            },
+        )
+        .expect("the leader answers before the others hold it");
+    assert_eq!(named.needed(), 2, "both others, with itself");
     for (id, handle) in &handles {
-        let witnessed = handle.witness(write(1, b"k")).settle();
+        let witnessed = handle.witness(write(seq, &key)).settle();
         if *id == leader {
             assert_eq!(witnessed, Some(Witnessed::Leads));
         } else {
             assert_eq!(
                 witnessed,
-                Some(Witnessed::Recorded(at.term())),
-                "in the leader's term"
+                Some(Witnessed::Recorded {
+                    term: at.term(),
+                    incarnation: named.voters()[id],
+                }),
+                "in the leader's term, and the incarnation it names"
             );
         }
     }
     for id in 1..=3 {
-        assert!(cluster.applies(node(id), b"k"), "n{id} applied it");
+        assert!(cluster.applies(node(id), &key), "n{id} applied it");
     }
     // A witness that restarts takes its record back from its journal, and
     // forgets it again once it commits the write again.
@@ -44,10 +57,10 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     cluster.stop(other);
     cluster.start(other);
     let handle = cluster.handles.lock().unwrap()[&other].clone();
-    match handle.witness(write(2, b"k")).settle() {
-        Some(Witnessed::Recorded(_)) => return,
+    match handle.witness(write(seq + 1, &key)).settle() {
+        Some(Witnessed::Recorded { .. }) => return,
         Some(Witnessed::Clashes(id)) => {
-            assert_eq!(id, FastId::new(1, 1), "only the first write's record");
+            assert_eq!(id, FastId::new(1, seq), "only the first write's record");
         }
         outcome => panic!("a write of the same key came to {outcome:?}"),
     }
@@ -56,8 +69,8 @@ fn a_write_on_the_fast_path_is_witnessed_appended_and_applied() {
     assert!(cluster.applies(other, b"later"), "it caught up");
     assert!(
         matches!(
-            handle.witness(write(2, b"k")).settle(),
-            Some(Witnessed::Recorded(_))
+            handle.witness(write(seq + 1, &key)).settle(),
+            Some(Witnessed::Recorded { .. })
         ),
         "and forgot the first write's record"
     );
@@ -70,7 +83,7 @@ fn a_witness_keeps_its_record_across_a_restart() {
     let leader = cluster.leader();
     let other = (1..=3).map(node).find(|id| *id != leader).unwrap();
     let before = cluster.handles.lock().unwrap()[&other].clone();
-    let Some(Witnessed::Recorded(_)) = before.witness(write(1, b"k")).settle() else {
+    let Some(Witnessed::Recorded { .. }) = before.witness(write(1, b"k")).settle() else {
         panic!("recorded");
     };
     cluster.stop(other);

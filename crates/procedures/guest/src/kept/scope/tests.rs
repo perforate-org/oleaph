@@ -24,7 +24,7 @@ structure!(One, "one");
 structure!(Other, "other");
 
 //= docs/app-data.md#what-an-app-keeps
-//# both lay it out in the same bytes
+//# all lay it out in the same bytes
 /// The layout the JS SDK's tests expect of the same, byte for byte.
 #[test]
 fn a_scope_lies_as_the_js_sdk_lays_it_out() {

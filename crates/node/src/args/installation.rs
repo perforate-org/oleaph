@@ -11,8 +11,8 @@ use oleaph_meta::{Enrolling, Enrolment};
 use oleaph_rollout::{Pace, Plan};
 use oleaph_storage::{
     AppName, BadConfig, Bodies, Config, Daemons, Deadline, Destinations, Edition, Editions, Fuel,
-    Grants, Heap, Install, Limits, Pause, Pauses, Pausing, ReadFuel, Reads, Requests, Role,
-    Searchable, Sizes, Writers,
+    Grants, Heap, Install, Limits, Pause, Pauses, Pausing, ReadFuel, Reads, Recording, Requests,
+    Role, Searchable, Sizes, Writers,
 };
 
 use super::doors::passing::length;
@@ -100,6 +100,8 @@ pub enum Installation {
     Daemons(Daemons),
     /// Whether the space's replicas index its values for search.
     Searchable(Searchable),
+    /// Whether the space's replicas keep what each write changed.
+    Recording(Recording),
     /// What the app of this name may reach outside its area.
     Grants(AppName, Grants),
     /// What the app of this name may spend.
@@ -153,6 +155,7 @@ impl Installation {
             ("reads", [app, reads]) => Self::Reads(app.parse().ok()?, reads.parse().ok()?),
             ("sizes", sizes) => Self::Sizes(sized(sizes)?),
             ("searchable", [searchable]) => Self::Searchable(searchable.parse().ok()?),
+            ("changes", [recording]) => Self::Recording(recording.parse().ok()?),
             _ => return None,
         })
     }
@@ -216,6 +219,7 @@ impl Installation {
             Self::Destinations(destinations) => Install::Destinations(destinations),
             Self::Daemons(daemons) => Install::Daemons(daemons),
             Self::Searchable(searchable) => Install::Searchable(searchable),
+            Self::Recording(recording) => Install::Recording(recording),
             Self::Grants(app, grants) => Install::Grants { app, grants },
             Self::Limits(app, limits) => Install::Limits { app, limits },
             Self::Pause(app, asked, time) => {
