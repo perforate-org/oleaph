@@ -313,6 +313,19 @@ impl<'trace> Term<'trace> {
         tagged(self.0, "#tup", Shape::Tuple)
     }
 
+    /// The elements of a tuple of two.
+    ///
+    /// # Errors
+    ///
+    /// When it is not one.
+    pub fn pair(self) -> Result<(Self, Self)> {
+        let mut parts = self.tuple()?;
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(first), Some(second), None) => Ok((first, second)),
+            _ => Err(unexpected(Shape::Tuple, self.0)),
+        }
+    }
+
     /// The entries of a map, each a key and its value.
     ///
     /// # Errors
@@ -446,6 +459,8 @@ mod tests {
         assert_eq!(key.text().unwrap(), "k", "a map's key");
         let tuple: Vec<_> = value.tuple().unwrap().collect();
         assert_eq!(tuple[0].nat().unwrap(), 7, "a tuple");
+        let (seven, v) = value.pair().unwrap();
+        assert_eq!((seven.nat().unwrap(), v.text().unwrap()), (7, "v"));
         assert_eq!(first.action().unwrap(), "init", "the action");
         assert_eq!(second.action().unwrap(), "go", "the next action");
         assert_eq!(second.pick("t").unwrap().text().unwrap(), "a", "a pick");
@@ -505,6 +520,7 @@ mod tests {
             (set.list().err().unwrap(), "a list"),
             (set.map().err().unwrap(), "a map"),
             (set.tuple().err().unwrap(), "a tuple"),
+            (set.pair().err().unwrap(), "a tuple"),
             (set.variant().err().unwrap(), "a value of a sum type"),
             (first.var("n").unwrap().set().err().unwrap(), "a set"),
             (

@@ -63,6 +63,10 @@ pub enum Recall {
     /// not caught up with a leader since: entries it acknowledged may be
     /// gone.
     Forgetful,
+    /// Its disk lost some of its journal or its state, or held none when it
+    /// started, and it does not hold all that a leader does yet: it votes
+    /// for nobody, and only the others' copies count.
+    Lost,
 }
 
 /// How far a learner is from joining the quorum, as the leader sees it.

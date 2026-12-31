@@ -13,6 +13,9 @@ categories.workspace = true
 [dependencies]
 blake3.workspace = true
 crc32c.workspace = true
+getrandom.workspace = true
+memchr.workspace = true
+oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-metrics.workspace = true
 tempfile.workspace = true

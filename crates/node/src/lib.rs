@@ -951,8 +951,12 @@ impl Serving {
         journal: &Journal,
     ) -> Result<(), NodeError> {
         let (witness, others) = witness(settings, self, (store, replicas, quic));
-        self.noticing =
-            noticing::notice(Arc::clone(&witness), Arc::clone(&others), journal.clone());
+        self.noticing = noticing::notice(
+            Arc::clone(&witness),
+            Arc::clone(&others),
+            store.inbox(),
+            journal.clone(),
+        );
         self.desk = desk(settings, (me, self), (witness, others), quic).await?;
         Ok(())
     }

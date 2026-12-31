@@ -25,6 +25,8 @@ var Faults = []Fault{
 	{"part", []Assurance{Crash, Byzantine}, part},
 	{"power", []Assurance{Crash, Byzantine}, losePower},
 	{"split", []Assurance{Crash}, split},
+	{"wipe", []Assurance{Crash}, wipe},
+	{"rot", []Assurance{Crash}, rot},
 	{"rewind", []Assurance{Byzantine}, rewind},
 	{"twin", []Assurance{Byzantine}, haunting},
 }
@@ -129,6 +131,28 @@ func losePower(c *Cluster, r *rand.Rand) (string, func() error) {
 	return names(nodes), func() error {
 		return errors.Join(failed, start(c, nodes)())
 	}
+}
+
+// lose has one node come back after its disk lost something. The others may
+// fail again only once that node holds all of its shards again: no cluster
+// stands the loss of two disks at once.
+func lose(c *Cluster, r *rand.Rand, what func(*Disk) error) (string, func() error) {
+	n := c.Nodes[r.Intn(len(c.Nodes))]
+	n.Kill()
+	failed := what(n.disk)
+	return names([]*Node{n}), func() error {
+		return errors.Join(failed, c.Start(n), c.whole(n, time.Minute))
+	}
+}
+
+// wipe leaves a node nothing but its secret.
+func wipe(c *Cluster, r *rand.Rand) (string, func() error) {
+	return lose(c, r, (*Disk).Wipe)
+}
+
+// rot changes one bit of each log of a node, somewhere.
+func rot(c *Cluster, r *rand.Rand) (string, func() error) {
+	return lose(c, r, func(d *Disk) error { return d.Rot(r) })
 }
 
 // part cuts the network between nodes, and never between a node and its

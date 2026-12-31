@@ -6,11 +6,11 @@ use std::time::Duration;
 use oleaph_wal::{Protection, Signer};
 
 use super::{PATIENCE, asleep};
-use crate::core::{Hard, Witnessed};
+use crate::core::{Hard, Until, Witnessed};
 use crate::log::{Base, Fast, FastId, Testimony};
 use crate::node::Syncs;
 use crate::node::answer::channel;
-use crate::node::disk::{self, Disk, Restart, Until};
+use crate::node::disk::{self, Disk, Restart};
 use crate::position::Term;
 
 #[test]
@@ -19,7 +19,7 @@ fn a_sleeping_disk_wakes_for_a_job_somebody_waits_for_and_not_for_the_rest() {
     let mut disk = Disk::Thread(Some(jobs));
     queue.here();
     let restart = Restart::new(
-        Hard::default(),
+        Hard::new(Term::ZERO, None),
         (Base::default(), Vec::new()),
         Vec::new(),
         Until::Queued,
@@ -138,7 +138,7 @@ fn a_disk_let_go_with_jobs_queued_takes_them_and_sleeps_no_more() {
     let mut disk = Disk::Thread(Some(jobs));
     queue.here();
     let restart = Restart::new(
-        Hard::default(),
+        Hard::new(Term::ZERO, None),
         (Base::default(), Vec::new()),
         Vec::new(),
         Until::Queued,
@@ -167,7 +167,7 @@ fn a_restart_of_its_own_snapshot_waits_only_until_it_is_queued() {
     let (jobs, queue) = disk::way();
     let mut disk = Disk::Thread(Some(jobs));
     let restart = Restart::new(
-        Hard::default(),
+        Hard::new(Term::ZERO, None),
         (Base::default(), Vec::new()),
         Vec::new(),
         Until::Queued,

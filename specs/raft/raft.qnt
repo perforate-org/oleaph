@@ -32,6 +32,35 @@
 ///   up to date of them, with every voter's vote (`revive`): what none of
 ///   them holds is lost then, as a power cut of a whole shard kept in
 ///   memory loses the last moments.
+/// - A replica's disk may lose entries it held (`damage`), which the write-ahead
+///   log tells from a torn tail. It keeps its term, its vote and its
+///   incarnation, which it writes twice. It comes back with what is left,
+///   `Damaged`, and neither votes nor stands, as if it forgot. A revival
+///   takes voters that are not damaged in every quorum, so that entries
+///   that only damaged disks held are never given up without a word: the
+///   shard waits instead. It is `Whole` again once its disk, not only its
+///   memory, holds the leader's log.
+/// - A replica's disk may lose everything (`wipe`), and the replica cannot
+///   tell: it is as one that never held anything, `Empty`. So every
+///   replica that finds nothing on its disk counts as one that lost
+///   everything. Its vote counts for nothing, as it may have cast it in
+///   that term, and nothing it acknowledges counts: a leader that the
+///   others left behind could commit with it otherwise. It becomes `Whole`
+///   as a damaged one does, but only a leader may bring that about whose log
+///   some of every quorum, other than itself, hold up to an entry that the
+///   leader appended once it heard of it (`vouched`): none of those votes for
+///   a candidate of a later term that the replica voted for and forgot.
+///   The same goes for the leader that a revival makes (`affirmed`): being
+///   elected puts nothing on its disk, and gives it no lost vote back.
+/// - What a replica asked for, or was asked, before its disk lost something
+///   counts for nothing after: a request for votes names the candidate's
+///   incarnation, which the answer repeats and the voter keeps with its
+///   vote, and one for a revival names that of every voter.
+/// - What has no leader yet has to start from empty replicas. The one
+///   that founds the shard is `Founding`: an empty replica may vote for it,
+///   and is `Whole` from then on, with an empty log. It sends nothing as
+///   the leader until its own disk holds the first entry of its term: while
+///   it founds, no other replica acknowledged anything.
 /// - The network is a pool of every message ever sent. Any replica may
 ///   read any of them, at any time, in any order, or never: delays,
 ///   reordering, duplication and loss.
@@ -115,6 +144,15 @@ module raft {
 
   type Role = Follower | PreCandidate | Candidate | Leader
   type Verdict = Granted | Refused
+  /// What a replica knows of what it acknowledged and voted for: all of it
+  /// (`Whole`); or it crashed while loose, and has not caught up with a
+  /// leader since, so it may have lost entries it acknowledged
+  /// (`Forgetful`); or its disk lost entries, whatever it kept loose
+  /// (`Damaged`); or its disk held nothing, so it may have held anything,
+  /// and voted (`Empty`); or it founds the shard, and no other replica
+  /// heard from it as the leader, and is otherwise as if `Empty`
+  /// (`Founding`).
+  type Recall = Whole | Forgetful | Damaged | Empty | Founding
   /// Who votes and who learns. Under a joint entry (`old != new`) a
   /// decision takes a majority of `old` and a majority of `new`.
   type Members = { old: Set[str], new: Set[str], learners: Set[str] }
@@ -127,16 +165,19 @@ module raft {
   type Replica = {
     // On disk.
     term: int,
+    // Whom it voted for in `term`, and the incarnation that one asked in, -1
+    // for no vote: a candidate that lost its disk may ask in the same term
+    // again.
     voted: str,
+    votedIn: int,
     disk: List[Entry],
     // Whether it keeps its log loose: it syncs now and then, and counts
     // its log in memory.
     loose: bool,
-    // Whether it crashed while loose and has not caught up with a leader
-    // since: it may have lost entries it acknowledged.
-    forgetful: bool,
-    // How many times it crashed while loose: an acknowledgement it sent
-    // before the latest of them may tell of entries it lost.
+    recall: Recall,
+    // How many times it crashed while loose or lost part of its disk: an
+    // acknowledgement it sent before the latest of them may tell of
+    // entries it lost.
     incarnation: int,
     // Where its log ended when it last dropped it: it votes as if it still
     // held that log, and does not stand until its log is as long again.
@@ -171,6 +212,11 @@ module raft {
     // As a pre-candidate, the voters that forgot and hold no more than it
     // does, itself among them when it forgot.
     forgot: Set[str],
+    // The voters that answered it, as either, whose disks lost something.
+    hurt: Set[str],
+    // As a pre-candidate, those among both, each in the incarnation it
+    // answered in.
+    met: Set[(str, int)],
     // As a candidate, whether it stands for a revival: some voter forgot,
     // so it needs every voter's vote.
     reviving: bool,
@@ -184,24 +230,38 @@ module raft {
     // As a leader, the latest incarnation of each follower it heard from;
     // -1 for none.
     incarnations: str -> int,
+    // As a leader, the index of the entry it appended when it first heard of
+    // that incarnation, for a follower that was empty; -1 for one that was
+    // not.
+    since: str -> int,
     // How much of `log` it knows is committed.
     commit: int,
+    // How much of `log` its disk has to hold for it to remember again; 0
+    // while it does not know.
+    healing: int,
   }
 
   type Message =
     // `handed`: the leader of the term before handed its lead to the
-    // candidate, and stepped down.
-    | RequestVote({ term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool })
-    | Vote({ term: int, from: str, to: str, verdict: Verdict })
+    // candidate, and stepped down. `incarnation`: the candidate's, which a
+    // vote names as `asked`: a vote it asked for before it lost its disk
+    // counts for nothing. `met`: for a revival, or for one that founds the
+    // shard, the voters that said they would vote for it, or forgot, each in
+    // the incarnation it said so in.
+    | RequestVote({ term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool, incarnation: int, met: Set[(str, int)] })
+    | Vote({ term: int, from: str, to: str, verdict: Verdict, damaged: bool, asked: int })
     // A pre-candidate asks whether a voter would vote for it in `term`,
     // the term after its own, which it has not started.
-    | PreVote({ term: int, from: str, lastTerm: int, lastIndex: int })
+    | PreVote({ term: int, from: str, lastTerm: int, lastIndex: int, founding: bool, incarnation: int })
     // `forgot`: the voter refuses because it forgot, and holds no more
-    // than the pre-candidate.
-    | PreVoted({ term: int, from: str, to: str, verdict: Verdict, forgot: bool })
-    // `incarnation`: the follower's latest the leader heard from.
+    // than the pre-candidate. `damaged`: because its disk lost something.
+    | PreVoted({ term: int, from: str, to: str, verdict: Verdict, forgot: bool, damaged: bool, incarnation: int, asked: int })
+    // `incarnation`: the follower's latest the leader heard from, once it
+    // is `vouched`.
     | Append({ term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int })
-    | Ack({ term: int, from: str, to: str, index: int, stamp: int, incarnation: int })
+    // `empty`: the follower was empty and is not whole yet, so neither the
+    // index nor the stamp counts.
+    | Ack({ term: int, from: str, to: str, index: int, stamp: int, incarnation: int, empty: bool })
     // The leader's snapshot: the state of the entries up to `base`, which
     // the model writes as the entries themselves.
     | Snapshot({ term: int, from: str, to: str, base: int, state: List[Entry] })
@@ -230,6 +290,38 @@ module raft {
   pure def termAt(l: List[Entry], index: int): int =
     if (index == 0) 0 else l[index - 1].term
 
+  /// A replica whose disk holds nothing.
+  pure val Unused: Replica = {
+    term: 0,
+    voted: Nobody,
+    votedIn: -1,
+    disk: [],
+    loose: false,
+    recall: Empty,
+    incarnation: 0,
+    reviving: false,
+    ended: { term: 0, index: 0 },
+    left: 0,
+    base: 0,
+    log: [],
+    role: Follower,
+    leader: Nobody,
+    waits: true,
+    deadline: 0,
+    stamp: -1,
+    stamps: Replicas.mapBy(_ => -1),
+    granted: Set(),
+    forgot: Set(),
+    hurt: Set(),
+    met: Set(),
+    healing: 0,
+    verified: 0,
+    matched: Replicas.mapBy(_ => 0),
+    incarnations: Replicas.mapBy(_ => -1),
+    since: Replicas.mapBy(_ => -1),
+    commit: 0,
+  }
+
   /// How long a prefix `a` and `b` share.
   pure def common(a: List[Entry], b: List[Entry]): int =
     a.foldl((0, true), (acc, e) =>
@@ -245,7 +337,7 @@ module raft {
   /// appends in term 0: its voters, `Initial`. The others take it from
   /// the first leader, like any other entry, and it commits with that
   /// leader's blank entry.
-  pure val Founding: Entry = { term: 0, payload: Change({ old: Initial, new: Initial, learners: Set() }) }
+  pure val First: Entry = { term: 0, payload: Change({ old: Initial, new: Initial, learners: Set() }) }
 
   /// Whether `holders` hold a majority of `group`.
   pure def majority(group: Set[str], holders: Set[str]): bool =
@@ -254,6 +346,11 @@ module raft {
   /// Whether `holders` make a quorum of `m`.
   pure def quorum(m: Members, holders: Set[str]): bool =
     majority(m.old, holders) and majority(m.new, holders)
+
+  /// Whether every quorum of `m`, and of the members a change goes from or
+  /// to, takes one of `holders`.
+  pure def blocks(m: Members, holders: Set[str]): bool =
+    not(majority(m.old, m.old.exclude(holders))) and not(majority(m.new, m.new.exclude(holders)))
 
   pure def voters(m: Members): Set[str] = m.old.union(m.new)
 
@@ -300,12 +397,28 @@ module raft {
       }
     })
 
+  /// The incarnation `s` goes on in when it starts one by itself: not the
+  /// next, which a leader may have named already (`receiveInquiry`).
+  pure def unnamed(s: Replica): int = s.incarnation + 2
+
+  /// The incarnation of `s`, which a leader named as `named`. An empty
+  /// replica takes the one after it, which no leader heard of: it may have
+  /// been in the one named before its disk lost everything.
+  pure def renamed(s: Replica, named: int): int =
+    if (named <= s.incarnation) s.incarnation
+    else if (s.recall == Empty or s.recall == Founding) named + 1
+    else named
+
+  /// Where the log of `s`, which it gives up, or the last one it did, ended.
+  pure def ending(s: Replica): { term: int, index: int } =
+    if (regained(s)) { term: lastTerm(s.log), index: s.log.length() } else s.ended
+
   /// The replica `s`, which drops its log, in memory and on disk, and keeps
   /// where it ended.
   pure def drops(s: Replica, incarnation: int, left: int): Replica = {
     ...s,
     incarnation: incarnation,
-    ended: if (regained(s)) { term: lastTerm(s.log), index: s.log.length() } else s.ended,
+    ended: ending(s),
     left: left,
     log: [],
     disk: [],
@@ -316,6 +429,9 @@ module raft {
     leader: Nobody,
     granted: Set(),
     forgot: Set(),
+    hurt: Set(),
+    met: Set(),
+    healing: 0,
     stamp: -1,
   }
 
@@ -335,12 +451,58 @@ module raft {
     },
   }
 
+  /// Whether the disk of `s` lost what it acknowledged, as far as it
+  /// knows.
+  pure def lost(s: Replica): bool = s.recall == Damaged or s.recall == Empty
+
+  /// Whether `s` may stand and be elected by a quorum.
+  pure def stands(s: Replica): bool = s.recall == Whole or s.recall == Founding
+
+  /// What `s` recalls once it follows a leader: one that founds the shard
+  /// is as empty as any other then.
+  pure def following(s: Replica): Recall = if (s.recall == Founding) Empty else s.recall
+
   /// How much of `s.log` its disk holds.
   pure def durable(s: Replica): int = common(s.log, s.disk)
 
   /// How much of its log a replica counts as held: what its disk holds,
   /// or its whole log while it keeps it loose.
   pure def held(s: Replica): int = if (s.loose) s.log.length() else durable(s)
+
+  /// How much of `s.log` the leader `s` counts itself for: nothing while it
+  /// may have voted for a candidate of a later term, and lost that vote.
+  pure def counted(s: Replica): int = if (s.recall == Empty or s.recall == Founding) 0 else held(s)
+
+  /// Whether others than `peer` vouch for it to the leader `s`, which is `r`:
+  /// some of every quorum, but not it, hold the entry at `since`, which the
+  /// leader appended itself. `peer` may have voted for a candidate of a
+  /// later term before, and lost that. The candidate's log lacks the entry,
+  /// so none of those votes for it from then on, and one that did so before
+  /// takes no entry of the leader: with the lost vote or without, no quorum
+  /// elects it.
+  pure def backed(r: str, s: Replica, peer: str, since: int): bool = {
+    val others = Replicas.exclude(Set(peer)).filter(p => (if (p == r) counted(s) else s.matched.get(p)) >= since)
+    blocks(membersOf(s.log), others)
+  }
+
+  /// The incarnation of `peer` that the leader `s`, which is `r`, addresses:
+  /// the latest it heard from. For a follower that was empty, once it is
+  /// vouched for since the leader first heard of the incarnation.
+  pure def vouched(r: str, s: Replica, peer: str): int = {
+    val since = s.since.get(peer)
+    if (since < 0 or backed(r, s, peer, since)) s.incarnations.get(peer) else -1
+  }
+
+  /// `s`, which is `r`, once it knows more of what others hold. One that a
+  /// revival made the leader while it was empty is as any that was empty:
+  /// others have to vouch for it, by an entry of its own term, before its
+  /// disk makes it whole.
+  pure def affirmed(r: str, s: Replica): Replica = {
+    val first = s.log.length() - s.log.select(e => e.term == s.term).length() + 1
+    if (not(s.role == Leader and s.recall == Empty and s.healing == 0 and backed(r, s, r, first))) s
+    else if (durable(s) >= first) healed(s)
+    else { ...s, healing: first }
+  }
 
   /// The leader `s` with a change to `m` at the end of its log. It forgets
   /// what it knew of a replica that `m` leaves out: one that joins again
@@ -351,6 +513,7 @@ module raft {
     log: s.log.append({ term: s.term, payload: Change(m) }),
     matched: s.matched.keys().mapBy(p => if (followed(m).contains(p)) s.matched.get(p) else 0),
     incarnations: s.incarnations.keys().mapBy(p => if (followed(m).contains(p) or not(followed(membersOf(s.log)).contains(p))) s.incarnations.get(p) else -1),
+    since: s.since.keys().mapBy(p => if (followed(m).contains(p)) s.since.get(p) else -1),
     stamps: s.stamps.keys().mapBy(p => if (followed(m).contains(p)) s.stamps.get(p) else -1),
   }
 
@@ -381,9 +544,13 @@ module raft {
   /// leader it does not know yet, with no vote cast.
   pure def heard(s: Replica, term: int): Replica =
     if (term > s.term)
-      { ...s, term: term, voted: Nobody, role: Follower, leader: Nobody, waits: s.role == Follower and s.waits, stamp: -1, granted: Set(), forgot: Set(), verified: 0 }
+      { ...s, term: term, voted: Nobody, votedIn: -1, role: Follower, leader: Nobody, waits: s.role == Follower and s.waits, stamp: -1, granted: Set(), forgot: Set(), hurt: Set(), met: Set(), verified: 0 }
     else
       s
+
+  /// `s`, whose disk holds what it lacked, remembers again.
+  pure def healed(s: Replica): Replica =
+    { ...s, recall: Whole, healing: 0 }
 
   /// A replica after a crash at `t`: its disk and nothing else. Its
   /// snapshot is committed. It waits as if it had just heard from a
@@ -392,8 +559,8 @@ module raft {
   /// a new incarnation.
   pure def restarted(s: Replica, t: int): Replica = {
     ...s,
-    forgetful: s.forgetful or s.loose,
-    incarnation: if (s.loose) s.incarnation + 1 else s.incarnation,
+    recall: if (s.loose and s.recall == Whole) Forgetful else s.recall,
+    incarnation: if (s.loose) unnamed(s) else s.incarnation,
     reviving: false,
     log: s.disk,
     role: Follower,
@@ -404,9 +571,13 @@ module raft {
     stamps: Replicas.mapBy(_ => -1),
     granted: Set(),
     forgot: Set(),
+    hurt: Set(),
+    met: Set(),
+    healing: 0,
     verified: 0,
     matched: Replicas.mapBy(_ => 0),
     incarnations: Replicas.mapBy(_ => -1),
+    since: Replicas.mapBy(_ => -1),
     commit: s.base,
   }
 
@@ -425,6 +596,14 @@ module raft {
   var broken: bool
   /// The time, which every replica reads.
   var now: int
+  /// Ghost: some replica kept its log loose.
+  var loosened: bool
+  /// Ghost: the replicas that start from a seed of their own no more, once
+  /// one did (`sprout`): their disks held something.
+  var planted: Set[str]
+
+  /// `planted`, once the disk of `r` held something.
+  def planting(r: str): Set[str] = if (planted == Set()) planted else planted.union(Set(r))
 
   /// `decided` once the entries of `log` up to `n` are committed in `term`.
   def decide(log: List[Entry], n: int, term: int): (int, int -> (Entry, int), bool) =
@@ -441,58 +620,99 @@ module raft {
   // Actions
   // ------------------------------------------------------------------
 
-  /// Whether no replica holds anything yet: nobody founded the shard.
-  val unfounded: bool = Replicas.forall(q => replicas.get(q).log == [] and replicas.get(q).disk == [])
+  /// Whether nobody founded the shard: no replica holds anything, or did
+  /// before every one lost its disk.
+  val unfounded: bool = and {
+    Replicas.forall(q => replicas.get(q).log == [] and replicas.get(q).disk == []),
+    elected == Set(),
+    decided == Map(),
+  }
 
-  /// `r` founds the shard: it appends `Founding`, in memory only. One
+  /// `r` founds the shard: it appends `First`, in memory only. One
   /// replica does so, once, before any other holds anything.
   action found(r: str): bool = all {
     unfounded,
-    replicas' = replicas.set(r, { ...replicas.get(r), log: [Founding] }),
+    planted == Set(),
+    replicas' = replicas.set(r, { ...replicas.get(r), recall: Founding, log: [First] }),
     messages' = messages,
     elected' = elected,
     decided' = decided,
     broken' = broken,
     now' = now,
+    loosened' = loosened,
+    planted' = planted,
   }
 
   /// `r` starts the shard from a seed: a snapshot whose last entry is
-  /// `Founding`, committed, on its disk before it starts again. One replica does
-  /// so, once, before any other holds anything; the others take the shard
-  /// from its leader. `Founding` commits in term 0, on one disk. No leader
+  /// `First`, committed, on its disk before it starts again. One replica does
+  /// so, once, before any other holds anything, and founds the shard; the
+  /// others take it from its leader. `First` commits in term 0, on one disk. No leader
   /// heard from it, so it echoed no stamp: it waits for none (the code's
   /// `Core::sprout`).
   action seed(r: str): bool = all {
     unfounded,
     // It starts as after a crash, from what its disk holds, but free.
-    replicas' = replicas.set(r, { ...restarted({ ...replicas.get(r), disk: [Founding], base: 1 }, now), waits: false }),
+    replicas' = replicas.set(r, { ...restarted({ ...replicas.get(r), disk: [First], base: 1 }, now), recall: Founding, waits: false }),
     messages' = messages,
     elected' = elected,
-    decided' = decided.put(1, (Founding, 0)),
+    decided' = decided.put(1, (First, 0)),
     broken' = broken,
     now' = now,
+    loosened' = loosened,
+    planted' = planted,
+  }
+
+  /// `r` starts from a seed that every member of the shard starts from, as
+  /// each applies the split that makes the shard: it is whole. It does so
+  /// once, and only while its disk never held anything: what is left of a
+  /// replica whose disk did, and lost it, starts from no seed.
+  action sprout(r: str): bool = {
+    val s = replicas.get(r)
+    all {
+      Initial.contains(r),
+      unfounded or planted != Set(),
+      not(planted.contains(r)),
+      s.log == [],
+      s.recall == Empty,
+      replicas' = replicas.set(r, { ...restarted({ ...s, disk: [First], base: 1 }, now), recall: Whole, waits: false }),
+      messages' = messages,
+      elected' = elected,
+      decided' = if (decided.keys().contains(1)) decided else decided.put(1, (First, 0)),
+      broken' = broken,
+      now' = now,
+      loosened' = loosened,
+      planted' = planted.union(Set(r)),
+    }
   }
 
   /// `s`, the replica `r`, once it stands in the next term, and its
   /// request for votes, for a revival or not, handed the lead or not.
-  pure def stood(r: str, s: Replica, revive: bool, handed: bool): (Replica, Message) = (
-    { ...s, term: s.term + 1, voted: r, role: Candidate, leader: Nobody, waits: false, stamp: -1, granted: Set(r), forgot: Set(), verified: 0, reviving: revive },
-    RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(), revive: revive, handed: handed }),
+  pure def stood(r: str, s: Replica, revive: bool, handed: bool, met: Set[(str, int)]): (Replica, Message) = (
+    { ...s, term: s.term + 1, voted: r, votedIn: s.incarnation, role: Candidate, leader: Nobody, waits: false, stamp: -1, granted: Set(r), forgot: Set(), hurt: if (lost(s)) Set(r) else Set(), verified: 0, reviving: revive, met: Set() },
+    RequestVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(), revive: revive, handed: handed, incarnation: s.incarnation, met: if (revive or s.recall == Founding) met else Set() }),
   )
 
   /// Whether the voters in `granted` carry `s`, a pre-candidate, as a
-  /// quorum: not when it forgot.
+  /// quorum: not when it forgot or lost anything.
   pure def carries(s: Replica, granted: Set[str]): bool =
-    not(s.forgetful) and quorum(membersOf(s.log), granted)
+    stands(s) and quorum(membersOf(s.log), granted)
 
   /// Whether `answered` holds every voter of `s`.
   pure def everyone(s: Replica, answered: Set[str]): bool =
     voters(membersOf(s.log)).subseteq(answered)
 
+  /// Whether the voters that `answered` carry a revival by `s`: every one
+  /// does, and every quorum has one whose disk lost nothing, not in
+  /// `hurt`: it holds what the quorum committed, unless it forgot.
+  pure def revives(s: Replica, answered: Set[str], hurt: Set[str]): bool = and {
+    everyone(s, answered),
+    blocks(membersOf(s.log), answered.exclude(hurt)),
+  }
+
   /// Whether the votes in `counted` elect `s`, a candidate: a quorum, or
-  /// every voter for a revival.
-  pure def elects(s: Replica, counted: Set[str]): bool =
-    if (s.reviving) everyone(s, counted) else quorum(membersOf(s.log), counted)
+  /// for a revival, every voter.
+  pure def elects(s: Replica, counted: Set[str], hurt: Set[str]): bool =
+    if (s.reviving) revives(s, counted, hurt) else quorum(membersOf(s.log), counted)
 
   /// Whether a candidate whose log ends at `endIndex` in `endTerm` is at
   /// least as up to date as `s`, and as the log `s` dropped.
@@ -506,79 +726,91 @@ module raft {
   /// stand. A replica that may not stand only stops waiting.
   action timeout(r: str): bool = {
     val s = replicas.get(r)
-    val granted = if (s.forgetful) Set() else Set(r)
-    val forgot = if (s.forgetful) Set(r) else Set()
-    val pre = { ...s, role: PreCandidate, leader: Nobody, waits: false, stamp: -1, granted: granted, forgot: forgot, verified: 0 }
-    val ask = PreVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length() })
+    val granted = if (stands(s)) Set(r) else Set()
+    val forgot = if (stands(s)) Set() else Set(r)
+    val hurt = if (lost(s)) Set(r) else Set()
+    val pre = { ...s, role: PreCandidate, leader: Nobody, waits: false, stamp: -1, granted: granted, forgot: forgot, hurt: hurt, met: Set(), verified: 0 }
+    val ask = PreVote({ term: s.term + 1, from: r, lastTerm: lastTerm(s.log), lastIndex: s.log.length(), founding: s.recall == Founding, incarnation: s.incarnation })
     val normal = carries(s, granted)
-    val alone = normal or everyone(s, Set(r))
-    val stands = eligible(r, s)
+    val alone = normal or revives(s, Set(r), hurt)
+    val may = eligible(r, s)
     all {
       s.role != Leader,
       s.term < MaxTerm,
       // A follower that waits does so until its deadline.
       not(s.role == Follower and s.waits) or now >= s.deadline,
       replicas' = replicas.set(r,
-        if (not(stands)) { ...s, leader: Nobody, waits: false, stamp: -1 }
-        else if (alone) stood(r, s, not(normal), false)._1
+        if (not(may)) { ...s, leader: Nobody, waits: false, stamp: -1 }
+        else if (alone) stood(r, s, not(normal), false, Set())._1
         else pre),
-      messages' = if (not(stands)) messages else messages.union(Set(if (alone) stood(r, s, not(normal), false)._2 else ask)),
+      messages' = if (not(may)) messages else messages.union(Set(if (alone) stood(r, s, not(normal), false, Set())._2 else ask)),
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
   /// `r` answers a pre-candidate: it would vote for it unless it still
   /// waits for a leader, leads, or is in a later term, or its log is more
   /// up to date, or it forgot. A replica that forgot says so, if its log
-  /// is no more up to date. It changes nothing.
-  action receivePreVote(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int }): bool = {
+  /// is no more up to date. An empty one would vote for one that founds the
+  /// shard. It changes nothing.
+  action receivePreVote(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int, founding: bool, incarnation: int }): bool = {
     val s = replicas.get(r)
     val behind = upToDate(s, m.lastTerm, m.lastIndex) and m.term > s.term
     val grant = and {
       s.role != Leader and not(s.role == Follower and s.waits),
-      not(s.forgetful),
+      s.recall == Whole or (m.founding and s.recall == Empty),
       behind,
     }
-    val forgot = s.forgetful and behind
+    val forgot = not(grant) and s.recall != Whole and s.recall != Founding and behind
     all {
       r != m.from,
       replicas' = replicas,
       // A refusal carries the voter's own term, or the pre-candidate's
       // when it forgot too.
       messages' = messages.union(Set(PreVoted(
-        if (grant) { term: m.term, from: r, to: m.from, verdict: Granted, forgot: false }
-        else if (forgot) { term: m.term, from: r, to: m.from, verdict: Refused, forgot: true }
-        else { term: s.term, from: r, to: m.from, verdict: Refused, forgot: false }
+        if (grant) { term: m.term, from: r, to: m.from, verdict: Granted, forgot: false, damaged: false, incarnation: s.incarnation, asked: m.incarnation }
+        else if (forgot) { term: m.term, from: r, to: m.from, verdict: Refused, forgot: true, damaged: lost(s), incarnation: s.incarnation, asked: m.incarnation }
+        else { term: s.term, from: r, to: m.from, verdict: Refused, forgot: false, damaged: false, incarnation: s.incarnation, asked: m.incarnation }
       ))),
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
   /// `r` counts a grant of its pre-vote; a quorum of them makes it stand,
   /// unless it forgot. Some voters may have forgot instead: once every
-  /// voter granted or forgot, it stands for a revival.
+  /// voter granted or forgot, it stands for a revival, if it may
+  /// (`revives`). It counts only answers to what it asked in the
+  /// incarnation it is in: one it asked for before its disk lost something
+  /// is about a log it no longer has.
   /// A refusal in a later term makes it take that term: asking again in a
   /// term the voter has seen would never win it.
-  action receivePreVoted(r: str, m: { term: int, from: str, to: str, verdict: Verdict, forgot: bool }): bool = {
+  action receivePreVoted(r: str, m: { term: int, from: str, to: str, verdict: Verdict, forgot: bool, damaged: bool, incarnation: int, asked: int }): bool = {
     val s = replicas.get(r)
     val granted = if (m.verdict == Granted) s.granted.union(Set(m.from)) else s.granted
     val forgot = if (m.forgot) s.forgot.union(Set(m.from)) else s.forgot
+    val hurt = if (m.damaged) s.hurt.union(Set(m.from)) else s.hurt
+    val met = s.met.filter(p => p._1 != m.from).union(Set((m.from, m.incarnation)))
     val normal = carries(s, granted)
-    val won = normal or everyone(s, granted.union(forgot))
+    val won = normal or revives(s, granted.union(forgot), hurt)
     all {
       m.to == r,
       if (m.verdict == Granted or m.forgot) all {
         s.role == PreCandidate,
         m.term == s.term + 1,
+        m.asked == s.incarnation,
         s.term < MaxTerm,
-        replicas' = replicas.set(r, if (won) stood(r, s, not(normal), false)._1 else { ...s, granted: granted, forgot: forgot }),
-        messages' = if (won) messages.union(Set(stood(r, s, not(normal), false)._2)) else messages,
+        replicas' = replicas.set(r, if (won) stood(r, s, not(normal), false, met)._1 else { ...s, granted: granted, forgot: forgot, hurt: hurt, met: met }),
+        messages' = if (won) messages.union(Set(stood(r, s, not(normal), false, met)._2)) else messages,
       } else all {
         m.verdict == Refused,
         not(m.forgot),
@@ -590,6 +822,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -599,34 +833,49 @@ module raft {
   /// even take its term. A replica that forgot grants only a revival,
   /// which it reads even while it waits: no voter holds a lease then. A
   /// follower reads a request of the replica a leader handed its lead to
-  /// even while it waits: that leader stepped down, and holds no lease.
-  action receiveVoteRequest(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool }): bool = {
+  /// even while it waits: that leader stepped down, and holds no lease. An
+  /// empty replica votes for one that founds the shard, and is whole then:
+  /// it was new. It does so, as it grants a revival, only in the incarnation
+  /// it said it would in: an old request does not make a replica whole that
+  /// lost its disk since, nor revive a shard over what it wrote since. It
+  /// grants its vote twice in a term only to the same incarnation of a
+  /// candidate: one that lost its disk could lead the same term twice.
+  action receiveVoteRequest(r: str, m: { term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool, incarnation: int, met: Set[(str, int)] }): bool = {
     val s = heard(replicas.get(r), m.term)
+    val named = m.met.contains((r, s.incarnation))
+    val invited = s.recall == Empty and not(m.revive) and named
     val grant = and {
       m.term == s.term,
-      s.voted == Nobody or s.voted == m.from,
+      s.voted == Nobody or (s.voted == m.from and s.votedIn == m.incarnation),
       upToDate(s, m.lastTerm, m.lastIndex),
-      not(s.forgetful) or m.revive,
+      if (m.revive) named else s.recall == Whole or invited,
     }
     all {
       r != m.from,
-      not(replicas.get(r).role == Follower and replicas.get(r).waits) or (m.revive and replicas.get(r).forgetful) or m.handed,
-      replicas' = replicas.set(r, if (grant) { ...s, voted: m.from } else s),
-      messages' = messages.union(Set(Vote({ term: s.term, from: r, to: m.from, verdict: if (grant) Granted else Refused }))),
+      not(replicas.get(r).role == Follower and replicas.get(r).waits) or (m.revive and not(stands(replicas.get(r)))) or m.handed,
+      replicas' = replicas.set(r, if (grant) { ...s, voted: m.from, votedIn: m.incarnation, recall: if (invited) Whole else s.recall } else s),
+      messages' = messages.union(Set(Vote({ term: s.term, from: r, to: m.from, verdict: if (grant) Granted else Refused, damaged: grant and lost(s) and not(invited), asked: m.incarnation }))),
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
   /// `r` counts a vote; a quorum of them, or every voter's for a revival,
-  /// makes it the leader of its term, which appends a blank entry. A
-  /// revival loses what the new leader does not hold: no voter does.
-  action receiveVote(r: str, m: { term: int, from: str, to: str, verdict: Verdict }): bool = {
+  /// makes it the leader of its term, which appends a blank entry. A vote
+  /// it asked for in an earlier incarnation does not count. A
+  /// revival loses what the new leader does not hold: no voter does. Only a
+  /// shard that some replica kept loose loses anything so.
+  action receiveVote(r: str, m: { term: int, from: str, to: str, verdict: Verdict, damaged: bool, asked: int }): bool = {
     val s = heard(replicas.get(r), m.term)
-    val counted = if (s.role == Candidate and m.term == s.term and m.verdict == Granted) s.granted.union(Set(m.from)) else s.granted
-    val won = s.role == Candidate and elects(s, counted)
+    val counts = s.role == Candidate and m.term == s.term and m.asked == s.incarnation
+    val counted = if (counts and m.verdict == Granted) s.granted.union(Set(m.from)) else s.granted
+    val hurt = if (counts and m.damaged) s.hurt.union(Set(m.from)) else s.hurt
+    val won = s.role == Candidate and elects(s, counted, hurt)
+    val memory = s.recall == Forgetful and s.loose
     val kept = decided.keys().filter(i => i <= s.log.length() and s.log[i - 1] == decided.get(i)._1)
     all {
       m.to == r,
@@ -634,22 +883,29 @@ module raft {
         {
           ...s,
           granted: counted,
-          forgetful: false,
+          hurt: hurt,
+          // It holds in memory what it lost, at most, and is whole once its
+          // disk does, or, if it was empty, once it is `affirmed`.
+          recall: if (memory) Whole else s.recall,
+          healing: if (s.recall == Damaged or (s.recall == Forgetful and not(memory))) s.log.length() + 1 else 0,
           reviving: false,
           role: Leader,
           leader: r,
           matched: Replicas.mapBy(_ => 0),
           incarnations: Replicas.mapBy(_ => -1),
+          since: Replicas.mapBy(_ => -1),
           stamps: Replicas.mapBy(_ => -1),
           log: s.log.append({ term: s.term, payload: Blank }),
         }
       else
-        { ...s, granted: counted }),
+        { ...s, granted: counted, hurt: hurt }),
       messages' = messages,
       elected' = if (won) elected.union(Set((s.term, r))) else elected,
-      decided' = if (won and s.reviving) kept.mapBy(i => decided.get(i)) else decided,
+      decided' = if (won and s.reviving and loosened) kept.mapBy(i => decided.get(i)) else decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -666,16 +922,19 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
   /// The leader `r` sends `to` its log after the first `prev` entries,
-  /// synced or not. It reads the term of the entry at `prev`, so `prev`
+  /// synced or not, unless it founds the shard. It reads the term of the entry at `prev`, so `prev`
   /// is not inside its snapshot.
   action sendAppend(r: str, peer: str, prev: int): bool = {
     val s = replicas.get(r)
     all {
       s.role == Leader,
+      s.recall != Founding,
       r != peer,
       followed(membersOf(s.log)).contains(peer),
       s.base <= prev,
@@ -689,13 +948,15 @@ module raft {
         entries: s.log.slice(prev, s.log.length()),
         commit: s.commit,
         stamp: now,
-        incarnation: s.incarnations.get(peer),
+        incarnation: vouched(r, s, peer),
       }))),
       replicas' = replicas,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -703,23 +964,35 @@ module raft {
   /// entry they follow, in memory only. An append the leader sent once it
   /// heard from `r`'s latest incarnation runs to the end of the leader's
   /// log, which holds every entry the leader counted `r` for: `r` no
-  /// longer forgets. If the leader dismissed `r`, which never heard, the
-  /// append names the incarnation it is to answer in: `r` takes that, on
-  /// disk, and the dismissal can no longer make it drop its log. If the
+  /// longer forgets, once its disk holds as much, or at once while it is
+  /// loose and its disk lost nothing. If the leader dismissed `r`, which
+  /// never heard, the append names the incarnation it is to answer in: `r`
+  /// takes that, on disk, and the dismissal can no longer make it drop its
+  /// log. If the
   /// entries bring `r` back after a change that left it out, it takes none
-  /// and drops its log, but waits for the leader, which it heard from.
+  /// and drops its log, but waits for the leader, which it heard from. An
+  /// append that differs from what `r` knows is committed it does not take
+  /// at all: a leader sent it that lacks some of that, and that `r` heard
+  /// from only as its disk lost its term.
   action receiveAppend(r: str, m: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int }): bool = {
     val s = heard(replicas.get(r), m.term)
     val last = m.prev + m.entries.length()
     val log = merged(s.log, m.prev, m.entries)
     val back = absences(r, log, s.base).back
+    val known = m.incarnation == s.incarnation
+    // As far as an earlier append asked of the disk, unless this one cut
+    // the log before there.
+    val asked = if (common(s.log, log) >= s.healing) s.healing else 0
+    val healing = if (s.recall == Whole) 0 else if (asked > 0) asked else if (known) last else 0
+    val remembers = if (s.loose and s.recall == Forgetful) known else healing > 0 and common(log, s.disk) >= healing
     all {
       m.to == r,
       m.term == s.term,
       m.prev <= s.log.length(),
       termAt(s.log, m.prev) == m.prevTerm,
+      common(s.log, log) >= s.commit,
       replicas' = replicas.set(r, if (back > s.left) {
-        ...drops(s, max(s.incarnation + 1, m.incarnation), back),
+        ...drops(s, max(unnamed(s), renamed(s, m.incarnation)), back),
         waits: true,
         deadline: now + Patience,
       } else {
@@ -731,8 +1004,9 @@ module raft {
         stamp: max(s.stamp, m.stamp),
         granted: Set(),
         log: log,
-        forgetful: s.forgetful and m.incarnation != s.incarnation,
-        incarnation: max(s.incarnation, m.incarnation),
+        recall: if (remembers) Whole else following(s),
+        healing: if (remembers) 0 else healing,
+        incarnation: renamed(s, m.incarnation),
         verified: max(s.verified, last),
         commit: max(s.commit, min(m.commit, last)),
       }),
@@ -741,20 +1015,26 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
-  /// `r` writes its log to disk.
+  /// `r` writes its log to disk, and remembers again if that is what it
+  /// lacked. The leader that founds the shard is whole once its disk holds
+  /// the first entry of its term.
   action sync(r: str): bool = {
     val s = replicas.get(r)
     all {
       s.disk != s.log,
-      replicas' = replicas.set(r, { ...s, disk: s.log }),
+      replicas' = replicas.set(r, if (s.healing > 0 or (s.recall == Founding and lastTerm(s.log) > 0)) { ...healed(s), disk: s.log } else { ...s, disk: s.log }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planting(r),
     }
   }
 
@@ -766,12 +1046,14 @@ module raft {
       s.role == Follower,
       s.leader != Nobody,
       acknowledged(s) > 0,
-      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: acknowledged(s), stamp: s.stamp, incarnation: s.incarnation }))),
+      messages' = messages.union(Set(Ack({ term: s.term, from: r, to: s.leader, index: acknowledged(s), stamp: s.stamp, incarnation: s.incarnation, empty: s.recall == Empty }))),
       replicas' = replicas,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -779,29 +1061,40 @@ module raft {
   /// latest stamp it echoes. An acknowledgement from a later incarnation
   /// replaces what the earlier ones told; one from an earlier incarnation
   /// tells nothing, and neither does one from a replica that is no member.
-  action receiveAck(r: str, m: { term: int, from: str, to: str, index: int, stamp: int, incarnation: int }): bool = {
+  /// One from an empty replica tells no more than its incarnation, for which
+  /// the leader appends an entry, to vouch for it once others hold that.
+  action receiveAck(r: str, m: { term: int, from: str, to: str, index: int, stamp: int, incarnation: int, empty: bool }): bool = {
     val s = heard(replicas.get(r), m.term)
     val known = s.incarnations.get(m.from)
     val matched =
-      if (m.incarnation > known) m.index
+      if (m.incarnation > known) (if (m.empty) 0 else m.index)
+      else if (m.empty) s.matched.get(m.from)
       else if (m.incarnation == known) max(s.matched.get(m.from), m.index)
       else s.matched.get(m.from)
+    val emptied = m.empty and m.incarnation > known
     all {
       m.to == r,
-      replicas' = replicas.set(r, if (s.role == Leader and m.term == s.term and followed(membersOf(s.log)).contains(m.from))
+      replicas' = replicas.set(r, if (m.term != s.term) s else affirmed(r, if (s.role == Leader and m.term == s.term and followed(membersOf(s.log)).contains(m.from))
         {
           ...s,
           matched: s.matched.set(m.from, matched),
           incarnations: s.incarnations.set(m.from, max(known, m.incarnation)),
-          stamps: s.stamps.set(m.from, max(s.stamps.get(m.from), m.stamp)),
+          stamps: s.stamps.set(m.from, if (m.empty) (if (m.incarnation > known) -1 else s.stamps.get(m.from)) else max(s.stamps.get(m.from), m.stamp)),
+          since: if (m.incarnation < known) s.since
+            else if (not(m.empty)) s.since.set(m.from, -1)
+            else if (emptied) s.since.set(m.from, s.log.length() + 1)
+            else s.since,
+          log: if (emptied) s.log.append({ term: s.term, payload: Blank }) else s.log,
         }
       else
-        s),
+        s)),
       messages' = messages,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -821,6 +1114,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -830,6 +1125,7 @@ module raft {
     val s = replicas.get(r)
     all {
       s.role == Leader,
+      s.recall != Founding,
       r != peer,
       followed(membersOf(s.log)).contains(peer),
       s.base > 0,
@@ -845,6 +1141,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -857,7 +1155,7 @@ module raft {
   /// acknowledged no more, is replaced by it.
   action receiveSnapshot(r: str, m: { term: int, from: str, to: str, base: int, state: List[Entry] }): bool = {
     val s = heard(replicas.get(r), m.term)
-    val follows = { ...s, role: Follower, leader: m.from, waits: true, deadline: now + Patience, granted: Set(), verified: max(s.verified, m.base) }
+    val follows = { ...s, recall: following(s), role: Follower, leader: m.from, waits: true, deadline: now + Patience, granted: Set(), verified: max(s.verified, m.base) }
     val holds = m.base <= held(s) and termAt(s.log, m.base) == lastTerm(m.state)
     all {
       m.to == r,
@@ -867,12 +1165,14 @@ module raft {
       else if (holds)
         { ...follows, commit: m.base }
       else
-        { ...follows, base: m.base, commit: m.base, log: m.state, disk: m.state }),
+        { ...follows, base: m.base, commit: m.base, log: m.state, disk: m.state, healing: 0, ended: ending(s) }),
       messages' = messages,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planting(r),
     }
   }
 
@@ -884,7 +1184,7 @@ module raft {
     n > s.commit,
     n <= s.log.length(),
     s.log[n - 1].term == s.term,
-    quorum(membersOf(s.log), Replicas.filter(p => if (p == r) held(s) >= n else s.matched.get(p) >= n)),
+    quorum(membersOf(s.log), Replicas.filter(p => if (p == r) counted(s) >= n else s.matched.get(p) >= n)),
   }
 
   /// The leader `r` commits its log up to `n`.
@@ -899,6 +1199,8 @@ module raft {
       decided' = after._2,
       broken' = after._3,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -930,6 +1232,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -947,6 +1251,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -964,6 +1270,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -985,6 +1293,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1000,13 +1310,15 @@ module raft {
       s.term == m.term,
       s.term < MaxTerm,
       eligible(r, s),
-      not(s.forgetful),
-      replicas' = replicas.set(r, stood(r, s, false, true)._1),
-      messages' = messages.union(Set(stood(r, s, false, true)._2)),
+      s.recall == Whole,
+      replicas' = replicas.set(r, stood(r, s, false, true, Set())._1),
+      messages' = messages.union(Set(stood(r, s, false, true, Set())._2)),
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1022,6 +1334,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1041,6 +1355,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1054,12 +1370,14 @@ module raft {
       m.to == r,
       m.term == s.term,
       m.incarnation > s.incarnation,
-      replicas' = replicas.set(r, drops(s, m.incarnation, m.left)),
+      replicas' = replicas.set(r, drops(s, renamed(s, m.incarnation), m.left)),
       messages' = messages,
       elected' = elected,
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1072,6 +1390,8 @@ module raft {
     decided' = decided,
     broken' = broken,
     now' = now,
+    loosened' = true,
+    planted' = planted,
   }
 
   /// `r` keeps its log on disk again, once its disk holds it all.
@@ -1086,6 +1406,8 @@ module raft {
       decided' = decided,
       broken' = broken,
       now' = now,
+      loosened' = loosened,
+      planted' = planted,
     }
   }
 
@@ -1097,44 +1419,118 @@ module raft {
     decided' = decided,
     broken' = broken,
     now' = now,
+    loosened' = loosened,
+    planted' = planted,
   }
 
+  /// `r`, which was `was` before it was whole, crashes, and its disk does not
+  /// hold yet that it is whole since: it need not wait for that, as its disk
+  /// holds the log that made it whole.
+  action relapse(r: str, was: Recall): bool = {
+    val s = replicas.get(r)
+    all {
+      s.recall == Whole,
+      s.disk != [],
+      replicas' = replicas.set(r, { ...restarted(s, now), recall: was }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+      loosened' = loosened,
+      planted' = planted,
+    }
+  }
+
+  /// The disk of `r` loses its log from the entry after the first `n` on, or
+  /// all of it if a snapshot holds that one. `r` comes back forgetful with
+  /// what is left, in an incarnation that no leader named.
+  action damage(r: str, n: int): bool = {
+    val s = replicas.get(r)
+    val left = if (n < s.base) { base: 0, disk: [] } else { base: s.base, disk: s.disk.slice(0, n) }
+    all {
+      n <= s.disk.length(),
+      s.disk != [],
+      replicas' = replicas.set(r, {
+        ...restarted({ ...s, base: left.base, disk: left.disk }, now),
+        recall: if (s.recall == Empty or s.recall == Founding) Empty else Damaged,
+        incarnation: unnamed(s),
+      }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+      loosened' = loosened,
+      planted' = planted,
+    }
+  }
+
+  /// The disk of `r` loses its log from the entry after the first `n` on, or
+  /// all of it if a snapshot holds that one, and with it what the replica
+  /// kept of its term, its vote and what it recalls: all is as old as what is
+  /// left. `r` comes back empty, in an incarnation it was never in: the code
+  /// takes the time.
+  action wipe(r: str, n: int): bool = {
+    val s = replicas.get(r)
+    val left = if (n < s.base) { base: 0, disk: [] } else { base: s.base, disk: s.disk.slice(0, n) }
+    all {
+      n <= s.disk.length(),
+      s.recall != Empty or s.disk != [] or s.term > 0,
+      replicas' = replicas.set(r, {
+        ...restarted({ ...s, base: left.base, disk: left.disk }, now),
+        term: lastTerm(left.disk),
+        voted: Nobody,
+        votedIn: -1,
+        loose: false,
+        recall: Empty,
+        incarnation: s.incarnation + 10,
+        ended: { term: 0, index: 0 },
+        // Its disk took the changes that left it out before the log that
+        // names them.
+        left: absences(r, left.disk, left.base).back,
+      }),
+      messages' = messages,
+      elected' = elected,
+      decided' = decided,
+      broken' = broken,
+      now' = now,
+      loosened' = loosened,
+      planted' = planting(r),
+    }
+  }
+
+  /// A shard that nobody founded: every replica is empty.
   action init: bool = all {
-    replicas' = Replicas.mapBy(_ => {
-      term: 0,
-      voted: Nobody,
-      disk: [],
-      loose: false,
-      forgetful: false,
-      incarnation: 0,
-      reviving: false,
-      ended: { term: 0, index: 0 },
-      left: 0,
-      base: 0,
-      log: [],
-      role: Follower,
-      leader: Nobody,
-      waits: true,
-      deadline: 0,
-      stamp: -1,
-      stamps: Replicas.mapBy(_ => -1),
-      granted: Set(),
-      forgot: Set(),
-      verified: 0,
-      matched: Replicas.mapBy(_ => 0),
-      incarnations: Replicas.mapBy(_ => -1),
-      commit: 0,
-    }),
+    replicas' = Replicas.mapBy(_ => Unused),
     messages' = Set(),
     elected' = Set(),
     decided' = Map(),
     broken' = false,
     now' = 0,
+    loosened' = false,
+    planted' = Set(),
+  }
+
+  /// `r` just founded the shard, and every replica is whole, as if each had
+  /// voted for the founder: where scenarios that are not about the founding
+  /// start.
+  action begin(r: str): bool = all {
+    replicas' = Replicas.mapBy(q => { ...Unused, recall: Whole, log: if (q == r) [First] else [] }),
+    messages' = Set(),
+    elected' = Set(),
+    decided' = Map(),
+    broken' = false,
+    now' = 0,
+    loosened' = false,
+    planted' = Set(),
   }
 
   /// Time passes.
   action pass: bool = all {
     now' = now + 1,
+    loosened' = loosened,
+    planted' = planted,
     replicas' = replicas,
     messages' = messages,
     elected' = elected,
@@ -1198,6 +1594,9 @@ module raft {
       ack(r),
       advanceCommit(r, n),
       crash(r),
+      damage(r, prev),
+      wipe(r, prev),
+      sprout(r),
       loosen(r),
       tighten(r),
       deliver,
@@ -1222,11 +1621,13 @@ module raft {
     nondet v = Values.oneOf()
     nondet prev = replicas.get(r).base.to(replicas.get(r).log.length()).oneOf()
     // As far as it may commit, as the code does.
-    val n = 1.to(MaxLog + 2).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
+    val n = 1.to(replicas.get(r).log.length()).filter(i => commits(r, replicas.get(r), i)).fold(0, max)
     nondet rare = 0.to(5).oneOf()
     nondet rarer = 0.to(100).oneOf()
     nondet new = Replicas.powerset().oneOf()
     nondet learners = Replicas.powerset().oneOf()
+    nondet was = Set(Forgetful, Damaged, Empty).oneOf()
+    nondet cut = 0.to(replicas.get(r).disk.length()).oneOf()
     any {
       found(r),
       seed(r),
@@ -1240,6 +1641,10 @@ module raft {
       // to simulate (m4 took three times as long with 1 in 31).
       all { rarer == 0, timeout(r) },
       all { rare == 0, crash(r) },
+      sprout(r),
+      all { rarer == 1, damage(r, cut) },
+      all { rarer == 2, wipe(r, cut) },
+      all { rarer == 3, relapse(r, was) },
       all { rare == 0, loosen(r) },
       all { rare == 0, tighten(r) },
       all { rare == 0, propose(r, v) },
@@ -1306,8 +1711,8 @@ module raft {
   /// The members the committed log names.
   val committedMembers: Members =
     // Over a constant range, which the model checker needs: the log
-    // never holds more than MaxLog + 2 entries.
-    membersOf(range(1, MaxLog + 3).foldl([], (l, i) => if (decided.keys().contains(i)) l.append(decided.get(i)._1) else l))
+    // seldom holds more than MaxLog + 8 entries, and all after are blank.
+    membersOf(range(1, MaxLog + 9).foldl([], (l, i) => if (decided.keys().contains(i)) l.append(decided.get(i)._1) else l))
 
   //= docs/architecture.md#consensus
   //# The leader sends an entry while its own disk still writes it, and commits
@@ -1315,6 +1720,9 @@ module raft {
   //= docs/cluster.md#durability
   //# A `cft` space syncs every write to the disks of a majority before it
   //# answers.
+  //= docs/cluster.md#when-a-disk-loses-data
+  //# no write that `sync` or `fast` answered is lost as long as the disks of a
+  //# majority hold what they held.
   /// A majority of the committed log's new voters hold every committed
   /// entry on disk, or in memory while loose, or forgot and so stand for
   /// nothing until they hold it again: no crash loses one. A seed, which
@@ -1329,7 +1737,7 @@ module raft {
         or {
           i <= d.length() and d[i - 1] == decided.get(i)._1,
           s.loose and i <= l.length() and l[i - 1] == decided.get(i)._1,
-          s.forgetful,
+          s.recall != Whole,
         }
       })
       (decided.get(i)._2 == 0 and holders.size() > 0) or majority(committedMembers.new, holders)
@@ -1344,12 +1752,14 @@ module raft {
 
   /// Whether the leader `r` may answer reads from its own state: it has
   /// committed an entry of its term, and a quorum echoed stamps less than
-  /// `Patience` old, its own counted as now.
+  /// `Patience` old, its own counted as now: not while it may have voted for
+  /// another and lost that.
   def holdsLease(r: str): bool = {
     val s = replicas.get(r)
     val fresh = Replicas.filter(p => p == r or (s.stamps.get(p) >= 0 and s.stamps.get(p) + Patience > now))
     and {
       s.role == Leader,
+      s.recall != Empty,
       termAt(s.log, s.commit) == s.term,
       quorum(membersOf(s.log), fresh),
     }
@@ -1416,6 +1826,13 @@ module raft {
       val s = replicas.get(r)
       s.left > 0 and s.log.length() > s.left and not(messages.exists(m => match m { | Dismiss(d) => d.to == r | _ => false }))
     }))
+  /// A replica whose disk lost everything holds a log it counts for again. No
+  /// other is in so late an incarnation (see `wipe`).
+  val refilledADisk: bool =
+    not(Replicas.exists(r => {
+      val s = replicas.get(r)
+      s.recall == Whole and s.incarnation >= 10 and s.log.length() > 1
+    }))
   /// A follower caught up from a snapshot it did not take itself, which
   /// replaced its log: its snapshot is its whole disk.
   val installedSnapshot: bool =
@@ -1436,20 +1853,19 @@ module n3 {
     Patience = 2,
   ).*
 
-  pure val F: Entry = Founding
+  pure val F: Entry = First
 
   /// n1 founds the shard; n1 and n2 stop waiting for a leader; n2 would
   /// vote for n1, which asks for the votes of term 1, and n2 grants its
   /// own.
   run electN1 =
-    init
-      .then(found("n1"))
+    begin("n1")
       .then(timeout("n1"))
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
-      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
-      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
 
   pure val B1: Entry = { term: 1, payload: Blank }
   pure val A1: Entry = { term: 1, payload: Command("a") }
@@ -1467,7 +1883,7 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(sync("n1"))
       .then(advanceCommit("n1", 3))
       .expect(decided.get(3)._1 == A1 and decided.get(2)._1 == B1 and decided.get(1)._1 == F and safety)
@@ -1482,8 +1898,8 @@ module n3 {
       .then(sync("n3"))
       .then(ack("n2"))
       .then(ack("n3"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
-      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
       .expect(replicas.get("n1").disk == [] and safety)
 
@@ -1498,7 +1914,7 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
       .fail()
 
@@ -1523,8 +1939,8 @@ module n3 {
   run oneVoteATermTest =
     electN1
       .then(timeout("n2"))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
-      .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
 
   /// n1 commits `a` with n2; once n2 stops waiting for n1, it would not
   /// vote for n3, whose log is empty, nor does it.
@@ -1533,34 +1949,34 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0 }))
-      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false })))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
-      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused })))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false, damaged: false, incarnation: 0, asked: 0 })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
 
   /// n2 follows n1: it would vote for nobody, and reads no request for
   /// votes, not even its term.
   run aFollowerVotesForNobodyTest =
     electAndCommitTest
-      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
-      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false })))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n2", to: "n3", verdict: Refused, forgot: false, damaged: false, incarnation: 0, asked: 0 })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .fail()
 
   /// n2 waits for n1, and a later term it hears of, from an answer to a
   /// request it never made, does not stop it waiting.
   run aFollowerWaitsInALaterTermTest =
     electAndCommitTest
-      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Refused }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Refused, damaged: false, asked: 0 }))
       .expect(replicas.get("n2").term == 2)
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .fail()
 
   /// n2 comes back from a crash and waits before it votes.
   run aReplicaThatComesBackWaitsTest =
     electAndCommitTest
       .then(crash("n2"))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .fail()
 
   /// A replica that nobody founded and no leader sent anything stands
@@ -1606,15 +2022,15 @@ module n3 {
       .then(pass)
       .then(timeout("n1"))
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
-      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
-      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
       .then(receiveSnapshot("n2", { term: 1, from: "n1", to: "n2", base: 1, state: [F] }))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 1, prevTerm: 0, entries: [B1], commit: 1, stamp: 0, incarnation: -1 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0, empty: false }))
       .then(sync("n1"))
       .then(advanceCommit("n1", 2))
       .expect(decided.get(2) == (B1, 1) and decided.get(1) == (F, 0) and safety)
@@ -1632,7 +2048,7 @@ module n3 {
     init
       .then(found("n3"))
       .then(timeout("n3"))
-      .then(receivePreVoted("n3", { term: 3, from: "n2", to: "n3", verdict: Refused, forgot: false }))
+      .then(receivePreVoted("n3", { term: 3, from: "n2", to: "n3", verdict: Refused, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
       .expect(all {
         replicas.get("n3").term == 3,
         replicas.get("n3").role == Follower,
@@ -1647,7 +2063,7 @@ module n3 {
       .then(pass)
       .then(timeout("n2"))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: -1 }))
-      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
       .fail()
 
   /// n1 holds a lease once n2 echoed its stamp and n1 committed an entry
@@ -1656,8 +2072,8 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 })))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false })))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .expect(not(holdsLease("n1")))
       .then(sync("n1"))
       .then(advanceCommit("n1", 3))
@@ -1695,15 +2111,15 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
       .then(timeout("n3"))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
-      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
       .then(sendAppend("n2", "n3", 0))
       .then(receiveAppend("n3", { term: 2, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, { term: 2, payload: Blank }], commit: 0, stamp: 0, incarnation: -1 }))
       .then(sync("n3"))
       .then(ack("n3"))
-      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n2", 3))
       .fail()
 
@@ -1715,8 +2131,8 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n2"))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false }))
-      .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused })))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n3", lastTerm: 0, lastIndex: 0, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
 
   /// n1 commits `a` with n2 and puts it in a snapshot.
   run n1Compacts =
@@ -1745,7 +2161,7 @@ module n3 {
         safety,
       })
       .then(ack("n3"))
-      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 3, stamp: -1, incarnation: 0 })))
+      .expect(messages.contains(Ack({ term: 1, from: "n3", to: "n1", index: 3, stamp: -1, incarnation: 0, empty: false })))
 
   /// n2 took `b` after `a` and acknowledged it; the snapshot up to `a`,
   /// which comes late, keeps `b`.
@@ -1786,7 +2202,7 @@ module n3 {
       .then(sendAppend("n1", "n2", 0))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 3))
       .expect(decided.get(3)._1 == A1 and replicas.get("n2").disk == [] and safety)
 
@@ -1796,13 +2212,13 @@ module n3 {
     looseCommitTest
       .then(sync("n2"))
       .then(crash("n2"))
-      .expect(replicas.get("n2").forgetful and safety)
+      .expect(replicas.get("n2").recall == Forgetful and safety)
 
   /// What it does not sync, it loses.
   run aLooseCrashLosesTheUnsyncedTest =
     looseCommitTest
       .then(crash("n2"))
-      .expect(replicas.get("n2").forgetful and replicas.get("n2").log == [] and safety)
+      .expect(replicas.get("n2").recall == Forgetful and replicas.get("n2").log == [] and safety)
 
   /// n2 forgot and stopped waiting for a leader.
   run n2Forgot =
@@ -1815,20 +2231,20 @@ module n3 {
   /// leader that lacks what it acknowledged.
   run aForgetfulReplicaVotesForNobodyTest =
     n2Forgot
-      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false }))
-      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
 
   /// Nor would it.
   run aForgetfulReplicaWouldVoteForNobodyTest =
     n2Forgot
-      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3 }))
-      .expect(messages.contains(PreVoted({ term: 2, from: "n2", to: "n3", verdict: Refused, forgot: true })))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 2, from: "n2", to: "n3", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 0 })))
 
   /// Nor does it stand on grants alone: n1 neither granted nor forgot.
   run aForgetfulReplicaStandsOnNoGrantTest =
     n2Forgot
       .expect(replicas.get("n2").role == PreCandidate)
-      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 2 }))
       .expect(replicas.get("n2").role == PreCandidate)
 
   /// n2 forgot `a`, which n1 counted it for: an append n1 sent before it
@@ -1840,20 +2256,20 @@ module n3 {
       .then(sendAppend("n1", "n2", 3))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 3, stamp: 0, incarnation: 0 }))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(crash("n2"))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: 0 }))
       .then(advanceCommit("n1", 4))
-      .expect(replicas.get("n2").forgetful and safety)
+      .expect(replicas.get("n2").recall == Forgetful and safety)
 
   /// Once n1 heard from n2's new incarnation, what n2 told before counts
   /// for nothing.
   run aNewIncarnationReplacesWhatTheOldToldTest =
     aStaleAppendLeavesItForgetfulTest
       .then(ack("n2"))
-      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 1 })))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 1 }))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 2, empty: false })))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 2, empty: false }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .expect(replicas.get("n1").matched.get("n2") == 3)
 
   /// An append n1 sends once it heard from n2's new incarnation brings n2
@@ -1861,8 +2277,8 @@ module n3 {
   run aForgetfulReplicaCatchesUpTest =
     aNewIncarnationReplacesWhatTheOldToldTest
       .then(sendAppend("n1", "n2", 3))
-      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 4, stamp: 0, incarnation: 1 }))
-      .expect(not(replicas.get("n2").forgetful) and replicas.get("n2").log.length() == 4 and safety)
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [{ term: 1, payload: Command("b") }], commit: 4, stamp: 0, incarnation: 2 }))
+      .expect(replicas.get("n2").recall == Whole and replicas.get("n2").log.length() == 4 and safety)
 
   /// A loose replica keeps its log on disk again only once its disk
   /// holds it all.
@@ -1870,6 +2286,185 @@ module n3 {
     looseCommitTest
       .then(tighten("n2"))
       .fail()
+
+  /// The disk of n2 lost `a`, which n1 committed with it: n2 votes for
+  /// nobody but a revival, and says that it lost something.
+  run aDamagedReplicaVotesForNobodyTest =
+    electAndCommitTest
+      .then(damage("n2", 2))
+      .expect(replicas.get("n2").recall == Damaged and replicas.get("n2").log == [F, B1] and safety)
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 2, from: "n2", to: "n3", verdict: Refused, forgot: true, damaged: true, incarnation: 2, asked: 0 })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, revive: true, handed: false, met: Set(("n2", 2)), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 2, from: "n2", to: "n3", verdict: Granted, damaged: true, asked: 0 })))
+
+  /// n1 brings the damaged n2 up to its log: n2 is whole once its disk
+  /// holds it.
+  run aDamagedReplicaIsWholeOnceSyncedTest =
+    electAndCommitTest
+      .then(damage("n2", 2))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 0, stamp: 0, incarnation: 2, empty: false }))
+      .then(sendAppend("n1", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 2 }))
+      .expect(replicas.get("n2").recall == Damaged and replicas.get("n2").log.length() == 3)
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and safety)
+
+  /// An append that names n2's incarnation, and one after it that does
+  /// not: n2 is whole once its disk holds what the first brought.
+  run aDamagedReplicaIsWholeOnlyByWhatNamedItTest =
+    electAndCommitTest
+      .then(damage("n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Damaged and safety)
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 0, incarnation: 2 }))
+      .expect(replicas.get("n2").recall == Whole and safety)
+
+  /// The disks of n1 and n2 lost `a`, and n3 never held it. Every voter
+  /// answers, but a quorum lost something: nobody stands.
+  run aQuorumOfDamagedDisksRevivesNothingTest =
+    electAndCommitTest
+      .then(damage("n1", 2))
+      .then(damage("n2", 2))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(receivePreVoted("n1", { term: 2, from: "n2", to: "n1", verdict: Refused, forgot: true, damaged: true, incarnation: 2, asked: 2 }))
+      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 2 }))
+      .expect(replicas.get("n1").role == PreCandidate and safety)
+
+  /// n2, which committed `a` with n1, lost its whole disk: it votes for
+  /// nobody, and n1 counts nothing it holds.
+  run anEmptyReplicaCountsForNothingTest =
+    electAndCommitTest
+      .then(wipe("n2", 0))
+      .expect(replicas.get("n2").recall == Empty and replicas.get("n2").log == [] and safety)
+      .then(timeout("n3"))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 0 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .expect(messages.contains(Ack({ term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 10, empty: true })))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 10, empty: true }))
+      .expect(replicas.get("n1").matched.get("n2") == 0 and replicas.get("n1").stamps.get("n2") == -1)
+
+  /// A leader names an incarnation n2 may have been in before its disk lost
+  /// everything: n2 goes on in one that no leader heard of, and is empty.
+  run anEmptyReplicaTakesNoIncarnationNamedTest =
+    electAndCommitTest
+      .then(wipe("n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 3, stamp: 0, incarnation: 12 }))
+      .then(sync("n2"))
+      .expect(replicas.get("n2").incarnation == 13 and replicas.get("n2").recall == Empty and safety)
+
+  /// n1 names n2's incarnation only once its disk and n3's hold the entry it
+  /// appended when it heard of that, and n2 is whole then.
+  run anEmptyReplicaIsWholeOnceVouchedForTest =
+    anEmptyReplicaCountsForNothingTest
+      .expect(replicas.get("n1").log == [F, B1, A1, B1])
+      .then(sendAppend("n1", "n2", 3))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: -1 })))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
+      .then(sendAppend("n1", "n2", 3))
+      .expect(not(messages.exists(m => match m { | Append(a) => a.incarnation == 10 | _ => false })))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n2", 3))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10 })))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 3, prevTerm: 1, entries: [B1], commit: 3, stamp: 0, incarnation: 10 }))
+      .expect(replicas.get("n2").recall == Empty)
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and safety)
+
+  /// n1 founds the shard: the empty n2 votes for it and is whole, and n1
+  /// sends its log once its disk holds its own first entry.
+  run aShardIsFoundedOnEmptyReplicasTest =
+    init
+      .then(found("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n2", 0)), incarnation: 0 }))
+      .expect(replicas.get("n2").recall == Whole)
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .expect(replicas.get("n1").role == Leader and replicas.get("n1").recall == Founding and safety)
+      .then(sync("n1"))
+      .expect(replicas.get("n1").recall == Whole)
+      .then(sendAppend("n1", "n2", 0))
+
+  /// The elected founder sends nothing before its disk holds its own first
+  /// entry: it could found the shard again otherwise.
+  run aFounderSendsNothingBeforeItSyncsTest =
+    init
+      .then(found("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n2", 0)), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sendAppend("n1", "n2", 0))
+      .fail()
+
+  /// Replicas that each start from the seed of a split are whole, and an
+  /// empty one votes for none of them: n1 and n2 elect n1.
+  run aSplitStartsWholeReplicasTest =
+    init
+      .then(sprout("n1"))
+      .then(sprout("n2"))
+      .then(timeout("n1"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n3", to: "n1", verdict: Refused, forgot: true, damaged: true, incarnation: 0, asked: 0 })))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .expect(replicas.get("n1").role == Candidate and safety)
+
+  /// n2 started from its seed and lost its disk: it starts from no seed
+  /// again.
+  run aWipedReplicaStartsFromNoSeedTest =
+    init.then(sprout("n1")).then(sprout("n2")).then(wipe("n2", 0)).then(sprout("n2")).fail()
+
+  /// n2 told the founder n1 that it would vote for it, and lost its disk
+  /// before the request came: it does not read it as whole.
+  run anOldRequestToFoundMakesNoReplicaWholeTest =
+    init
+      .then(found("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n2", 0)), incarnation: 0 }))
+      .then(wipe("n2", 0))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n2", 0)), incarnation: 0 }))
+      .expect(replicas.get("n2").recall == Empty and replicas.get("n2").voted == Nobody and safety)
+
+  /// The founder n1 follows n2, whom the others elected: it is as empty as
+  /// any other then.
+  run aFounderThatFollowsIsEmptyTest =
+    init
+      .then(seed("n1"))
+      .then(receiveSnapshot("n1", { term: 1, from: "n2", to: "n1", base: 1, state: [F] }))
+      .expect(replicas.get("n1").recall == Empty and safety)
+
+  /// n2 takes `a` and says so, but its disk holds only what it held before:
+  /// a later leader cuts `a`, and what its disk holds makes it whole of
+  /// nothing.
+  run aCutLogHealsNothingTest =
+    electAndCommitTest
+      .then(damage("n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [A1], commit: 2, stamp: 0, incarnation: 1 }))
+      .then(receiveAppend("n2", { term: 2, from: "n3", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 2, payload: Blank }, { term: 2, payload: Command("b") }], commit: 2, stamp: 0, incarnation: 0 }))
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Damaged)
 
   /// Every voter crashed while loose, n1 after it synced `a`: they all
   /// forgot.
@@ -1883,24 +2478,24 @@ module n3 {
       .then(pass)
       .then(pass)
       .then(timeout("n1"))
-      .then(receivePreVote("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3 }))
-      .then(receivePreVoted("n1", { term: 2, from: "n2", to: "n1", verdict: Refused, forgot: true }))
+      .then(receivePreVote("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n1", { term: 2, from: "n2", to: "n1", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
 
   /// n1, the most up to date, stands once every voter said it forgot,
   /// and every voter's vote revives the shard under it.
   run aShardEveryVoterForgotRevivesTest =
     allForget
-      .then(receivePreVote("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3 }))
-      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Refused, forgot: true }))
-      .then(receiveVoteRequest("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
-      .then(receiveVote("n1", { term: 2, from: "n2", to: "n1", verdict: Granted }))
+      .then(receivePreVote("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n2", 2), ("n3", 2)), incarnation: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n2", 2), ("n3", 2)), incarnation: 2 }))
+      .then(receiveVote("n1", { term: 2, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 2 }))
       // A quorum does not revive it.
       .expect(replicas.get("n1").role == Candidate)
-      .then(receiveVote("n1", { term: 2, from: "n3", to: "n1", verdict: Granted }))
+      .then(receiveVote("n1", { term: 2, from: "n3", to: "n1", verdict: Granted, damaged: false, asked: 2 }))
       .expect(and {
         replicas.get("n1").role == Leader,
-        not(replicas.get("n1").forgetful),
+        replicas.get("n1").recall == Whole,
         decided.get(3)._1 == A1,
         safety,
       })
@@ -1920,15 +2515,15 @@ module n3 {
       .then(pass)
       .then(timeout("n3"))
       .then(timeout("n2"))
-      .then(receivePreVote("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3 }))
-      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Refused, forgot: true }))
-      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3 }))
-      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
+      .then(receivePreVote("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Refused, forgot: true, damaged: false, incarnation: 2, asked: 2 }))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 2 }))
       .expect(replicas.get("n2").role == Candidate and replicas.get("n2").reviving)
-      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false }))
-      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted }))
-      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 2), ("n3", 0)), incarnation: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 2), ("n3", 0)), incarnation: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
       .expect(and {
         replicas.get("n2").role == Leader,
         decided.get(3)._1 == A1,
@@ -1953,8 +2548,8 @@ module n3 {
   run aHandoverElectsTheVoterWhileTheOthersWaitTest =
     handedToN2
       .expect(replicas.get("n3").waits)
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: true }))
-      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: false, handed: true, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
       .expect(and {
         replicas.get("n2").role == Leader,
         decided.get(3)._1 == A1,
@@ -1975,7 +2570,7 @@ module n3 {
     n2TakesA
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .expect(replicas.get("n1").matched.get("n2") == 3)
       .then(handOver("n1", "n2"))
       .fail()
@@ -1993,6 +2588,202 @@ module n3 {
       .then(handOver("n1", "n2"))
       .then(receiveHandover("n2", { term: 1, from: "n3", to: "n2" }))
       .fail()
+
+  /// n1 founds the shard, and n3 votes for it in term 2; both lose their
+  /// disks before n1 hears of it. n2 founds the shard then, and commits `a`
+  /// with n3. What n3 told n1 before counts for nothing: n1 would stand on
+  /// it, and lead without `a`.
+  run aWipedFounderCountsNoVoteOfBeforeTest =
+    init
+      .then(found("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n3", 0)), incarnation: 0 }))
+      .then(timeout("n1"))
+      .then(receivePreVote("n3", { term: 2, from: "n1", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n3", 0)), incarnation: 0 }))
+      .expect(replicas.get("n3").voted == "n1" and replicas.get("n3").term == 2 and elected == Set())
+      .then(wipe("n1", 0))
+      .then(wipe("n3", 0))
+      .then(found("n2"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 1, from: "n2", lastTerm: 0, lastIndex: 1, founding: true, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 1, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 10, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 1, from: "n2", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(("n3", 10)), incarnation: 0 }))
+      .then(receiveVote("n2", { term: 1, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sync("n2"))
+      .then(sendAppend("n2", "n1", 0))
+      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n1"))
+      .then(ack("n1"))
+      .then(receiveAck("n2", { term: 1, from: "n1", to: "n2", index: 2, stamp: 2, incarnation: 10, empty: true }))
+      .then(sync("n2"))
+      .then(pass)
+      .then(sendAppend("n2", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, B1], commit: 0, stamp: 3, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n2", { term: 1, from: "n3", to: "n2", index: 3, stamp: 3, incarnation: 10, empty: false }))
+      .then(sendAppend("n2", "n1", 2))
+      .then(receiveAppend("n1", { term: 1, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10 }))
+      .then(sync("n1"))
+      .expect(replicas.get("n1").recall == Whole and safety)
+      .then(propose("n2", "a"))
+      .then(sync("n2"))
+      .then(sendAppend("n2", "n3", 3))
+      .then(receiveAppend("n3", { term: 1, from: "n2", to: "n3", prev: 3, prevTerm: 1, entries: [A1], commit: 0, stamp: 3, incarnation: 10 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n2", { term: 1, from: "n3", to: "n2", index: 4, stamp: 3, incarnation: 10, empty: false }))
+      .then(advanceCommit("n2", 4))
+      .expect(decided.get(4)._1 == A1 and safety)
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .fail()
+
+  /// n1 and n2 commit `a`, and n2's disk loses all it held. n1 tells n2 its
+  /// log again, which n2 holds in memory, and every voter's vote makes n2
+  /// the leader.
+  run n2RevivesInMemory =
+    begin("n1")
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(propose("n1", "a"))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
+      .then(advanceCommit("n1", 3))
+      .then(damage("n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .expect(replicas.get("n2").recall == Damaged and replicas.get("n2").disk == [] and replicas.get("n2").log.length() == 3)
+      .then(crash("n1"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 2 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 2 }))
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 0), ("n3", 0)), incarnation: 2 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 0), ("n3", 0)), incarnation: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 2 }))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Damaged and replicas.get("n2").disk == [])
+
+  /// n2 is not whole before its disk holds that log: it crashes, and votes
+  /// for n3, which lacks `a`, no more than before.
+  run aRevivalIsNoDiskTest =
+    n2RevivesInMemory
+      .then(crash("n2"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n2", { term: 3, from: "n3", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receiveVoteRequest("n2", { term: 3, from: "n3", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 3, from: "n2", to: "n3", verdict: Refused, damaged: false, asked: 0 })))
+
+  /// Once its disk holds the log, and so all it may have acknowledged, it
+  /// is whole.
+  run aRevivedLeaderIsWholeOnceSyncedTest =
+    n2RevivesInMemory
+      .then(sync("n2"))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Whole and safety)
+
+  /// n2's disk loses all n2 kept but the log, its vote among it, and every
+  /// voter's vote makes it the leader. It may have voted for a candidate of
+  /// a later term before. So it counts itself for nothing, and is not whole,
+  /// before n1 and n3 hold an entry of its own.
+  run anEmptyLeaderIsWholeOnceVouchedForTest =
+    electAndCommitTest
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(wipe("n2", 3))
+      .then(crash("n1"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVoted("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 10 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 10 }))
+      .then(receiveVoteRequest("n1", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 0), ("n3", 0)), incarnation: 10 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Set(("n1", 0), ("n3", 0)), incarnation: 10 }))
+      .then(receiveVote("n2", { term: 2, from: "n1", to: "n2", verdict: Granted, damaged: false, asked: 10 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 10 }))
+      .then(sync("n2"))
+      .then(receiveAck("n2", { term: 2, from: "n1", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
+      .expect(replicas.get("n2").role == Leader and replicas.get("n2").recall == Empty)
+      .expect(not(commits("n2", replicas.get("n2"), 4)) and not(holdsLease("n2")))
+      .then(receiveAck("n2", { term: 2, from: "n3", to: "n2", index: 4, stamp: 2, incarnation: 0, empty: false }))
+      .expect(replicas.get("n2").recall == Whole and commits("n2", replicas.get("n2"), 4))
+
+  pure val B2: Entry = { term: 2, payload: Blank }
+  pure val B3: Entry = { term: 3, payload: Blank }
+
+  /// The snapshot of n1 ends in an entry of term 1 that it committed as the
+  /// leader of term 3. Its disk loses its term, and a late append of the
+  /// leader of term 2 is not to put another in the place of that one.
+  run aLateAppendCutsNothingCommittedTest =
+    electN1
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n2"))
+      .then(propose("n1", "a"))
+      .then(sync("n1"))
+      .then(crash("n1"))
+      .then(pass).then(pass).then(pass)
+      // n2 leads term 2 with the vote of n3.
+      .then(timeout("n2")).then(timeout("n3"))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sendAppend("n2", "n1", 2))
+      // n1 leads term 3 with the vote of n3, and commits with it.
+      .then(timeout("n1"))
+      .then(receivePreVote("n3", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 2, from: "n3", to: "n1", verdict: Refused, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(timeout("n1"))
+      .then(receivePreVote("n3", { term: 3, from: "n1", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 3, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 3, from: "n1", lastTerm: 1, lastIndex: 3, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 3, from: "n3", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 3, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, A1, B3], commit: 0, stamp: 3, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n1", { term: 3, from: "n3", to: "n1", index: 4, stamp: 3, incarnation: 0, empty: false }))
+      .then(advanceCommit("n1", 4))
+      .then(compact("n1", 3))
+      .then(wipe("n1", 3))
+      .expect(safety and replicas.get("n1").commit == 3)
+      .then(receiveAppend("n1", { term: 2, from: "n2", to: "n1", prev: 2, prevTerm: 1, entries: [B2], commit: 0, stamp: 3, incarnation: -1 }))
+      .fail()
 }
 
 /// Four replicas, three of them voters at first: membership changes.
@@ -2008,7 +2799,7 @@ module m4 {
 
   pure val Old: Set[str] = Set("n1", "n2", "n3")
   pure val New: Set[str] = Set("n2", "n3", "n4")
-  pure val F: Entry = Founding
+  pure val F: Entry = First
   pure val B1: Entry = { term: 1, payload: Blank }
   /// The joint entry from `Old` to `New`.
   pure val J1: Entry = { term: 1, payload: Change({ old: Old, new: New, learners: Set() }) }
@@ -2016,35 +2807,11 @@ module m4 {
   pure val N1: Entry = { term: 1, payload: Change({ old: New, new: New, learners: Set() }) }
 
   /// A replica as `init` makes it.
-  pure val Fresh: Replica = {
-    term: 0,
-    voted: Nobody,
-    disk: [],
-    loose: false,
-    forgetful: false,
-    incarnation: 0,
-    reviving: false,
-    ended: { term: 0, index: 0 },
-    left: 0,
-    base: 0,
-    log: [],
-    role: Follower,
-    leader: Nobody,
-    waits: true,
-    deadline: 0,
-    stamp: -1,
-    stamps: Replicas.mapBy(_ => -1),
-    granted: Set(),
-    forgot: Set(),
-    verified: 0,
-    matched: Replicas.mapBy(_ => 0),
-    incarnations: Replicas.mapBy(_ => -1),
-    commit: 0,
-  }
+  pure val Fresh: Replica = { ...Unused, recall: Whole }
 
   pure val Led: str -> Replica = Map(
-    "n1" -> { ...Fresh, term: 1, voted: "n1", disk: [F, B1], log: [F, B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 2), incarnations: Fresh.incarnations.set("n2", 0), stamps: Fresh.stamps.set("n2", 0), commit: 2 },
-    "n2" -> { ...Fresh, term: 1, voted: "n1", disk: [F, B1], log: [F, B1], leader: "n1", deadline: 2, stamp: 0, verified: 2 },
+    "n1" -> { ...Fresh, term: 1, voted: "n1", votedIn: 0, disk: [F, B1], log: [F, B1], role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2"), matched: Fresh.matched.set("n2", 2), incarnations: Fresh.incarnations.set("n2", 0), stamps: Fresh.stamps.set("n2", 0), commit: 2 },
+    "n2" -> { ...Fresh, term: 1, voted: "n1", votedIn: 0, disk: [F, B1], log: [F, B1], leader: "n1", deadline: 2, stamp: 0, verified: 2 },
     "n3" -> Fresh,
     "n4" -> Fresh,
   )
@@ -2061,6 +2828,8 @@ module m4 {
     decided' = Map(1 -> (F, 1), 2 -> (B1, 1)),
     broken' = false,
     now' = 0,
+    loosened' = false,
+    planted' = Set(),
   }
 
   /// `ledInit` is where `blankCommitted` ends, but for the messages.
@@ -2073,14 +2842,13 @@ module m4 {
 
   /// n1 founds the shard and leads term 1 with n2's vote.
   run n1Leads =
-    init
-      .then(found("n1"))
+    begin("n1")
       .then(timeout("n1"))
       .then(timeout("n2"))
-      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
-      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false }))
-      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted }))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
 
   /// n1 commits its blank entry with n2.
   run blankCommitted =
@@ -2089,7 +2857,7 @@ module m4 {
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 0, empty: false }))
       .then(sync("n1"))
       .then(advanceCommit("n1", 2))
 
@@ -2104,22 +2872,21 @@ module m4 {
       .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J1], commit: 2, stamp: 0, incarnation: -1 }))
       .then(sync("n4"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n2", 2))
       .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [J1], commit: 2, stamp: 0, incarnation: -1 }))
       .then(sync("n2"))
       .then(ack("n2"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
 
   /// A replica that is no voter does not stand: it only stops waiting,
   /// and would vote for a voter its log names, n1 here.
   run aLearnerDoesNotStandTest =
-    init
-      .then(found("n1"))
+    begin("n1")
       .then(timeout("n4"))
       .expect(replicas.get("n4").role == Follower and replicas.get("n4").term == 0 and messages == Set())
-      .then(receivePreVote("n4", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1 }))
-      .expect(messages.contains(PreVoted({ term: 1, from: "n4", to: "n1", verdict: Granted, forgot: false })))
+      .then(receivePreVote("n4", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n4", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 })))
 
   /// A new leader changes nothing before it commits an entry of its
   /// term: n2 learned from n1 that the founding entry and n1's blank one
@@ -2132,10 +2899,10 @@ module m4 {
       .then(pass)
       .then(timeout("n2"))
       .then(timeout("n3"))
-      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
-      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false }))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false }))
-      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted }))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
       .expect(replicas.get("n2").role == Leader and replicas.get("n2").commit == 2)
       .then(change("n2", New, Set()))
       .fail()
@@ -2164,7 +2931,7 @@ module m4 {
   /// no acknowledgement of n4's from then on, and starts afresh with n4
   /// when it joins again.
   run aMemberThatComesBackIsNewToTheLeaderTest = {
-    val held = { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0 }
+    val held = { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }
     blankCommitted
       .then(change("n1", Old, Set("n4")))
       .then(receiveAck("n1", held))
@@ -2222,8 +2989,8 @@ module m4 {
       .then(sync("n4"))
       .then(ack("n2"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 4))
       .then(retire("n1"))
 
@@ -2261,12 +3028,12 @@ module m4 {
       .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
       .then(sync("n3"))
       .then(ack("n3"))
-      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(sendAppend("n1", "n4", 0))
       .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, J2], commit: 2, stamp: 0, incarnation: -1 }))
       .then(sync("n4"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .then(inquire("n3"))
       .then(advanceCommit("n1", 3))
       .then(leave("n1"))
@@ -2279,7 +3046,7 @@ module m4 {
       .then(receiveAppend("n4", { term: 1, from: "n1", to: "n4", prev: 3, prevTerm: 1, entries: [N2], commit: 3, stamp: 0, incarnation: 0 }))
       .then(sync("n4"))
       .then(ack("n4"))
-      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 4, stamp: 0, incarnation: 0, empty: false }))
       .then(advanceCommit("n1", 4))
 
   /// Where `twoCommitted` ends, with the messages it sent lost: random
@@ -2298,6 +3065,8 @@ module m4 {
     decided' = Map(1 -> (F, 1), 2 -> (B1, 1), 3 -> (J2, 1), 4 -> (N2, 1)),
     broken' = false,
     now' = 0,
+    loosened' = false,
+    planted' = Set(),
   }
 
   /// `leftInit` is where `twoCommitted` ends, but for the messages.
@@ -2351,10 +3120,10 @@ module m4 {
       .then(pass)
       .then(timeout("n2"))
       .then(timeout("n3"))
-      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2 }))
-      .expect(messages.contains(PreVoted({ term: 1, from: "n3", to: "n2", verdict: Refused, forgot: false })))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false }))
-      .expect(messages.contains(Vote({ term: 2, from: "n3", to: "n2", verdict: Refused })))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .expect(messages.contains(PreVoted({ term: 1, from: "n3", to: "n2", verdict: Refused, forgot: false, damaged: false, incarnation: 1, asked: 0 })))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .expect(messages.contains(Vote({ term: 2, from: "n3", to: "n2", verdict: Refused, damaged: false, asked: 0 })))
 
   /// An append of before reaches n3 after it dropped its log. n3 holds less
   /// than it did, and does not stand on its own vote.
@@ -2371,7 +3140,7 @@ module m4 {
   run anAcknowledgementOfADroppedLogCountsForNothingTest =
     n3Dropped
       .then(change("n1", Two, Set("n3")))
-      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0 }))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 3, stamp: 0, incarnation: 0, empty: false }))
       .expect(replicas.get("n1").matched.get("n3") == 0)
 
   /// n1 remembers the incarnation it named over other changes.
@@ -2383,7 +3152,7 @@ module m4 {
   /// n1 takes n3 back, as a learner.
   pure val Again: Entry = { term: 1, payload: Change({ old: Two, new: Two, learners: Set("n3") }) }
   /// n1's whole log then, for n3.
-  pure val Whole: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int } =
+  pure val Entire: { term: int, from: str, to: str, prev: int, prevTerm: int, entries: List[Entry], commit: int, stamp: int, incarnation: int } =
     { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, J2, N2, Again], commit: 4, stamp: 0, incarnation: -1 }
 
   /// n3 never heard that it was left out, and what brings it back reaches
@@ -2393,22 +3162,22 @@ module m4 {
     twoCommitted
       .then(change("n1", Two, Set("n3")))
       .then(sendAppend("n1", "n3", 3))
-      .then(receiveAppend("n3", { ...Whole, prev: 3, prevTerm: 1, entries: [N2, Again] }))
+      .then(receiveAppend("n3", { ...Entire, prev: 3, prevTerm: 1, entries: [N2, Again] }))
       .expect({
         val s = replicas.get("n3")
-        s.log == [] and s.disk == [] and s.ended == { term: 1, index: 3 } and s.incarnation == 1 and s.left == 4
+        s.log == [] and s.disk == [] and s.ended == { term: 1, index: 3 } and s.incarnation == 2 and s.left == 4
       })
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", Whole))
-      .expect(replicas.get("n3").log == Whole.entries and safety)
+      .then(receiveAppend("n3", Entire))
+      .expect(replicas.get("n3").log == Entire.entries and safety)
 
   /// n3 heard, and drops nothing for the change it was told of.
   run aDismissedReplicaTakesTheWholeLogTest =
     n3Dropped
       .then(change("n1", Two, Set("n3")))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { ...Whole, incarnation: 1 }))
-      .expect(replicas.get("n3").log == Whole.entries and replicas.get("n3").incarnation == 1)
+      .then(receiveAppend("n3", { ...Entire, incarnation: 1 }))
+      .expect(replicas.get("n3").log == Entire.entries and replicas.get("n3").incarnation == 1)
 
   /// n3 did not hear its dismissal before it joined again: what brought it
   /// back dropped its log, and the dismissal drops nothing it took since.
@@ -2416,8 +3185,8 @@ module m4 {
     n3Dismissed
       .then(change("n1", Two, Set("n3")))
       .then(sendAppend("n1", "n3", 3))
-      .then(receiveAppend("n3", { ...Whole, prev: 3, prevTerm: 1, entries: [N2, Again], incarnation: 1 }))
-      .expect(replicas.get("n3").incarnation == 1)
+      .then(receiveAppend("n3", { ...Entire, prev: 3, prevTerm: 1, entries: [N2, Again], incarnation: 1 }))
+      .expect(replicas.get("n3").incarnation == 2)
       .then(receiveDismiss("n3", Dismissal))
       .fail()
 
@@ -2426,13 +3195,13 @@ module m4 {
   /// that n1 named, and that dismissal drops nothing.
   run aReplicaAnswersInTheIncarnationNamedTest =
     n3Dropped
-      .then(receiveAppend("n3", { ...Whole, entries: [F, B1, J2], commit: 2 }))
+      .then(receiveAppend("n3", { ...Entire, entries: [F, B1, J2], commit: 2 }))
       .then(inquire("n3"))
       .then(receiveInquiry("n1", { from: "n3", incarnation: 1 }))
       .then(change("n1", Two, Set("n3")))
       .then(sendAppend("n1", "n3", 0))
-      .then(receiveAppend("n3", { ...Whole, incarnation: 2 }))
-      .expect(replicas.get("n3").log == Whole.entries)
+      .then(receiveAppend("n3", { ...Entire, incarnation: 2 }))
+      .expect(replicas.get("n3").log == Entire.entries)
       .then(receiveDismiss("n3", { ...Dismissal, incarnation: 2 }))
       .fail()
 
@@ -2442,8 +3211,315 @@ module m4 {
       .then(pass)
       .then(pass)
       .then(timeout("n3"))
-      .then(receiveVoteRequest("n3", { term: 2, from: "n4", lastTerm: 1, lastIndex: 4, revive: false, handed: false }))
+      .then(receiveVoteRequest("n3", { term: 2, from: "n4", lastTerm: 1, lastIndex: 4, revive: false, handed: false, met: Set(), incarnation: 0 }))
       .expect(replicas.get("n3").term == 2)
       .then(receiveDismiss("n3", Dismissal))
       .fail()
+}
+
+/// A shard of two: each quorum is both, so one whole voter holds all that
+/// was committed.
+module n2 {
+  import raft(
+    Replicas = Set("n1", "n2"),
+    Initial = Set("n1", "n2"),
+    Values = Set("a", "b"),
+    MaxTerm = 4,
+    MaxLog = 4,
+    Patience = 2,
+  ).*
+
+  /// n2 lost its disk, and n1 crashed: n1 leads again once n2 answers, and
+  /// makes n2 whole.
+  run oneOfTwoLosesItsDiskTest =
+    begin("n1")
+      .then(sync("n1"))
+      .then(wipe("n2", 0))
+      .then(timeout("n1"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Refused, forgot: true, damaged: true, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: true, handed: false, met: Set(("n2", 10)), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: true, asked: 0 }))
+      .expect(replicas.get("n1").role == Leader and safety)
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: [First, { term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n1", { term: 1, from: "n2", to: "n1", index: 2, stamp: 0, incarnation: 10, empty: true }))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n2", 2))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10 })))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 2, prevTerm: 1, entries: [{ term: 1, payload: Blank }], commit: 0, stamp: 0, incarnation: 10 }))
+      .then(sync("n2"))
+      .expect(replicas.get("n2").recall == Whole and safety)
+
+  /// n1 stands in term 1, loses its disk, and stands in term 1 again. n2
+  /// votes for it as it asked first, which counts for nothing any more, and
+  /// so not as it asks again: one candidate could lead a term twice.
+  run aCandidateThatLostItsDiskIsAnotherTest =
+    begin("n1")
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(sync("n1"))
+      .then(wipe("n1", 1))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 10 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 10 }))
+      .expect(replicas.get("n1").role == Candidate and replicas.get("n1").term == 1)
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: true, handed: false, met: Set(("n2", 0)), incarnation: 10 }))
+      .expect(messages.contains(Vote({ term: 1, from: "n2", to: "n1", verdict: Refused, damaged: false, asked: 10 })))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .expect(replicas.get("n1").role == Candidate)
+}
+
+/// A shard of four, half of which may answer a revival while the other half
+/// goes on.
+module n4 {
+  import raft(
+    Replicas = Set("n1", "n2", "n3", "n4"),
+    Initial = Set("n1", "n2", "n3", "n4"),
+    Values = Set("x", "y"),
+    MaxTerm = 4,
+    MaxLog = 6,
+    Patience = 2,
+  ).*
+
+  pure val F: Entry = First
+  pure val B1: Entry = { term: 1, payload: Blank }
+  pure val X1: Entry = { term: 1, payload: Command("x") }
+  pure val B2: Entry = { term: 2, payload: Blank }
+  pure val Y2: Entry = { term: 2, payload: Command("y") }
+  /// Those that answered n2, each in its incarnation then.
+  pure val Met: Set[(str, int)] = Set(("n1", 2), ("n3", 0), ("n4", 2))
+
+  /// n2 stands for a revival in term 3, as n1 and n4 lost entries. n3 votes
+  /// for it, and loses its disk. n1, whole again by then, leads term 2 yet
+  /// and commits `y` with n3 and n4. Then n1 and n4 lose entries again, `y`
+  /// among them. The old request asks for a revival over what they had when
+  /// they answered: they refuse, as n3, which holds `y`, would now.
+  run aRevivalAskedForBeforeAWriteDoesNotLoseItTest =
+    begin("n4")
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(timeout("n4"))
+      .then(receivePreVote("n1", { term: 1, from: "n4", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVote("n2", { term: 1, from: "n4", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n4", { term: 1, from: "n1", to: "n4", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receivePreVoted("n4", { term: 1, from: "n2", to: "n4", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n1", { term: 1, from: "n4", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n4", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n4", { term: 1, from: "n1", to: "n4", verdict: Granted, damaged: false, asked: 0 }))
+      .then(receiveVote("n4", { term: 1, from: "n2", to: "n4", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sendAppend("n4", "n1", 0))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n1"))
+      .then(sendAppend("n4", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n2"))
+      .then(sendAppend("n4", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n4", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1], commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(receivePreVote("n1", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVote("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n3", { term: 2, from: "n1", to: "n3", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receivePreVoted("n3", { term: 2, from: "n2", to: "n3", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(propose("n4", "x"))
+      .then(sync("n4"))
+      .then(sendAppend("n4", "n1", 2))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n1"))
+      .then(ack("n1"))
+      .then(receiveAck("n4", { term: 1, from: "n1", to: "n4", index: 3, stamp: 2, incarnation: 0, empty: false }))
+      .then(sendAppend("n4", "n2", 2))
+      .then(receiveAppend("n2", { term: 1, from: "n4", to: "n2", prev: 2, prevTerm: 1, entries: [X1], commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n2"))
+      .then(ack("n2"))
+      .then(receiveAck("n4", { term: 1, from: "n2", to: "n4", index: 3, stamp: 2, incarnation: 0, empty: false }))
+      .then(advanceCommit("n4", 3))
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n3", lastTerm: 1, lastIndex: 2, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(damage("n1", 1))
+      .then(timeout("n2"))
+      .then(receivePreVote("n1", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 3, from: "n1", to: "n2", verdict: Refused, forgot: true, damaged: true, incarnation: 2, asked: 0 }))
+      .then(receivePreVote("n3", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 3, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(sendAppend("n4", "n1", 0))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 0, prevTerm: 0, entries: [F, B1, X1], commit: 3, stamp: 4, incarnation: 0 }))
+      .then(sync("n1"))
+      .then(ack("n1"))
+      .then(receiveAck("n4", { term: 1, from: "n1", to: "n4", index: 3, stamp: 4, incarnation: 2, empty: false }))
+      .then(sendAppend("n4", "n1", 3))
+      .then(receiveAppend("n1", { term: 1, from: "n4", to: "n1", prev: 3, prevTerm: 1, entries: [], commit: 3, stamp: 4, incarnation: 2 }))
+      .then(handOver("n4", "n1"))
+      .then(receiveHandover("n1", { term: 1, from: "n4", to: "n1" }))
+      .then(receiveVoteRequest("n4", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: false, handed: true, met: Set(), incarnation: 2 }))
+      .then(receiveVoteRequest("n2", { term: 2, from: "n1", lastTerm: 1, lastIndex: 3, revive: false, handed: true, met: Set(), incarnation: 2 }))
+      .then(receiveVote("n1", { term: 2, from: "n4", to: "n1", verdict: Granted, damaged: false, asked: 2 }))
+      .then(receiveVote("n1", { term: 2, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 2 }))
+      .expect(replicas.get("n1").role == Leader and safety)
+      .then(damage("n4", 2))
+      .then(receivePreVote("n4", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 3, from: "n4", to: "n2", verdict: Refused, forgot: true, damaged: true, incarnation: 2, asked: 0 }))
+      .expect(replicas.get("n2").role == Candidate and replicas.get("n2").reviving)
+      .then(receiveVoteRequest("n3", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Met, incarnation: 0 }))
+      .then(receiveVote("n2", { term: 3, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
+      .then(wipe("n3", 0))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2], commit: 3, stamp: 4, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n1", { term: 2, from: "n3", to: "n1", index: 4, stamp: 4, incarnation: 10, empty: true }))
+      .then(sync("n1"))
+      .then(pass)
+      .then(sendAppend("n1", "n4", 0))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 0, prevTerm: 0, entries: [F, B1, X1, B2, B2], commit: 3, stamp: 5, incarnation: -1 }))
+      .then(sync("n4"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 2, from: "n4", to: "n1", index: 5, stamp: 5, incarnation: 2, empty: false }))
+      .then(sendAppend("n1", "n4", 5))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [], commit: 3, stamp: 5, incarnation: 2 }))
+      .then(propose("n1", "y"))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n3", 4))
+      .then(receiveAppend("n3", { term: 2, from: "n1", to: "n3", prev: 4, prevTerm: 2, entries: [B2, Y2], commit: 3, stamp: 5, incarnation: 10 }))
+      .then(sync("n3"))
+      .expect(replicas.get("n3").recall == Whole and replicas.get("n4").recall == Whole)
+      .then(ack("n3"))
+      .then(receiveAck("n1", { term: 2, from: "n3", to: "n1", index: 6, stamp: 5, incarnation: 10, empty: false }))
+      .then(sendAppend("n1", "n4", 5))
+      .then(receiveAppend("n4", { term: 2, from: "n1", to: "n4", prev: 5, prevTerm: 2, entries: [Y2], commit: 3, stamp: 5, incarnation: 2 }))
+      .then(sync("n4"))
+      .then(ack("n4"))
+      .then(receiveAck("n1", { term: 2, from: "n4", to: "n1", index: 6, stamp: 5, incarnation: 2, empty: false }))
+      .then(advanceCommit("n1", 6))
+      .expect(decided.get(6)._1 == Y2 and safety)
+      .then(damage("n1", 3))
+      .then(damage("n4", 3))
+      .then(receiveVoteRequest("n1", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Met, incarnation: 0 }))
+      .then(receiveVoteRequest("n4", { term: 3, from: "n2", lastTerm: 1, lastIndex: 3, revive: true, handed: false, met: Met, incarnation: 0 }))
+      .expect(Set("n1", "n4").forall(r => messages.contains(Vote({ term: 3, from: r, to: "n2", verdict: Refused, damaged: false, asked: 0 }))))
+      .expect(safety)
+}
+
+/// A shard of five: two candidates may each have a vote of another voter
+/// than the leader heard from.
+module n5 {
+  import raft(
+    Replicas = Set("n1", "n2", "n3", "n4", "n5"),
+    Initial = Set("n1", "n2", "n3", "n4", "n5"),
+    Values = Set("a"),
+    MaxTerm = 3,
+    MaxLog = 4,
+    Patience = 2,
+  ).*
+
+  pure val B1: Entry = { term: 1, payload: Blank }
+  pure val Blanked: List[Entry] = [First, B1]
+
+  /// A replica as `init` makes it.
+  pure val Fresh: Replica = { ...Unused, recall: Whole }
+
+  /// n1 leads term 1 and n2 holds its log. n2 stood in term 2 since, with
+  /// n3's vote, and n3's disk lost everything.
+  pure val Lost: str -> Replica = Map(
+    "n1" -> { ...Fresh, term: 1, voted: "n1", votedIn: 0, disk: Blanked, log: Blanked, role: Leader, leader: "n1", waits: false, granted: Set("n1", "n2", "n3") },
+    "n2" -> { ...Fresh, term: 2, voted: "n2", votedIn: 0, disk: Blanked, log: Blanked, role: Candidate, waits: false, deadline: 2, granted: Set("n2", "n3") },
+    "n3" -> { ...Unused, deadline: 4, incarnation: 10 },
+    "n4" -> Fresh,
+    "n5" -> { ...Fresh, waits: false },
+  )
+
+  /// Where `lostVote` ends, with every message lost but n2's request for
+  /// votes. Random runs from `init` as good as never get here.
+  action lostInit: bool = all {
+    replicas' = Lost,
+    messages' = Set(RequestVote(Requested)),
+    elected' = Set((1, "n1")),
+    decided' = Map(),
+    broken' = false,
+    now' = 2,
+    loosened' = false,
+    planted' = Set(),
+  }
+
+  /// `lostInit` is where `lostVote` ends, but for the messages.
+  run lostInitIsReachableTest =
+    lostVote.expect(replicas == Lost and elected == Set((1, "n1")) and decided == Map() and now == 2)
+
+  pure val Requested: { term: int, from: str, lastTerm: int, lastIndex: int, revive: bool, handed: bool, incarnation: int, met: Set[(str, int)] } =
+    { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, revive: false, handed: false, incarnation: 0, met: Set() }
+
+  /// n1 founds the shard and leads term 1 with the votes of n2 and n3, and
+  /// n2 takes its log.
+  run n1Leads =
+    begin("n1")
+      .then(sync("n1"))
+      .then(timeout("n1"))
+      .then(timeout("n2"))
+      .then(timeout("n3"))
+      .then(timeout("n5"))
+      .then(receivePreVote("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVote("n3", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receivePreVoted("n1", { term: 1, from: "n3", to: "n1", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n2", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVoteRequest("n3", { term: 1, from: "n1", lastTerm: 0, lastIndex: 1, revive: false, handed: false, met: Set(), incarnation: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n2", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .then(receiveVote("n1", { term: 1, from: "n3", to: "n1", verdict: Granted, damaged: false, asked: 0 }))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n2", 0))
+      .then(receiveAppend("n2", { term: 1, from: "n1", to: "n2", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 0, incarnation: -1 }))
+      .then(sync("n2"))
+
+  /// n2 stands in term 2, and n3 votes for it, then loses its disk.
+  run lostVote =
+    n1Leads
+      .then(pass)
+      .then(pass)
+      .then(timeout("n2"))
+      .then(receivePreVote("n3", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVote("n5", { term: 2, from: "n2", lastTerm: 1, lastIndex: 2, founding: false, incarnation: 0 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receivePreVoted("n2", { term: 2, from: "n5", to: "n2", verdict: Granted, forgot: false, damaged: false, incarnation: 0, asked: 0 }))
+      .then(receiveVoteRequest("n3", Requested))
+      .then(receiveVote("n2", { term: 2, from: "n3", to: "n2", verdict: Granted, damaged: false, asked: 0 }))
+      .then(wipe("n3", 0))
+
+  /// n4 and n5 hold what n1's log held before n1 heard that n3 is empty,
+  /// and answered since: n1 does not make n3 whole for that, as either may
+  /// yet vote for n2, which would lead with n3's lost vote.
+  run aLostVoteIsNotForgottenOverAnAnswerTest =
+    lostVote
+      .then(sendAppend("n1", "n3", 0))
+      .then(receiveAppend("n3", { term: 1, from: "n1", to: "n3", prev: 0, prevTerm: 0, entries: Blanked, commit: 0, stamp: 2, incarnation: -1 }))
+      .then(sync("n3"))
+      .then(ack("n3"))
+      .then(receiveAck("n1", { term: 1, from: "n3", to: "n1", index: 2, stamp: 2, incarnation: 10, empty: true }))
+      .then(pass)
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 2, stamp: 3, incarnation: 0, empty: false }))
+      .then(receiveAck("n1", { term: 1, from: "n5", to: "n1", index: 2, stamp: 3, incarnation: 0, empty: false }))
+      .then(sync("n1"))
+      .then(sendAppend("n1", "n3", 2))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: -1 })))
+      .then(receiveAck("n1", { term: 1, from: "n4", to: "n1", index: 3, stamp: 3, incarnation: 0, empty: false }))
+      .then(sendAppend("n1", "n3", 2))
+      .expect(not(messages.exists(m => match m { | Append(a) => a.incarnation == 10 | _ => false })))
+      .then(receiveAck("n1", { term: 1, from: "n5", to: "n1", index: 3, stamp: 3, incarnation: 0, empty: false }))
+      .then(sendAppend("n1", "n3", 2))
+      .expect(messages.contains(Append({ term: 1, from: "n1", to: "n3", prev: 2, prevTerm: 1, entries: [B1], commit: 0, stamp: 3, incarnation: 10 })))
 }

@@ -12,7 +12,8 @@ use std::pin::{Pin, pin};
 use std::task::Poll;
 
 use oleaph_cft::{
-    Base, Hard, Index, Journal, Members, Position, Record, Recovered, Standing, Term,
+    Ballot, Base, Hard, Incarnation, Index, Journal, Keeping, Members, Position, Recall, Record,
+    Recovered, Standing, Term,
 };
 use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Replicated, Role, Route, Wait, Witnessed,
@@ -30,15 +31,15 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
-use super::{Directory, Planted, Reach, Replica, founded};
+use super::opening::{Planted, founded};
+use super::{Directory, Reach, Replica};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
 use crate::keys::empty;
-use crate::layout::Layout;
+use crate::layout::{Home, Layout};
 use crate::network::rpc::{Message, Request, Response};
 use crate::network::{Connection, Failure, Transport};
 use crate::replica::{Member, Stop};
-use crate::snapshot::{SnapshotBytes, SnapshotDir};
 use crate::types::testing::peer;
 use crate::types::{Flush, NodeId, Peer, Progress};
 
@@ -140,13 +141,10 @@ impl Cluster {
             .map(|&voter| (id(voter), peer(voter)))
             .collect();
         let held = Held::founding(Index::new(1), members, peers);
-        let seed = SnapshotBytes::encode(&held, &empty(SHARD)).unwrap();
-        let home = cluster.layout(1).home(SHARD);
-        std::fs::create_dir_all(home.log()).unwrap();
-        SnapshotDir::open(&home.snapshot())
-            .unwrap()
-            .store(&seed)
-            .unwrap();
+        let layout = cluster.layout(1);
+        layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
+        let _planted = layout.plant_snapshot(SHARD).unwrap();
+        layout.discard(SHARD).unwrap();
         cluster
     }
 
@@ -168,7 +166,10 @@ impl Cluster {
             Replica::open(
                 &member(node),
                 shard,
-                &Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default()),
+                (
+                    &Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default()),
+                    |_, _| true,
+                ),
                 &self.settings,
                 reach,
             )
@@ -234,7 +235,9 @@ impl Cluster {
     /// Waits until `node` applied up to `index`.
     async fn applied(&self, node: u64, index: Index) {
         for _ in 0..500 {
-            if self.replica(node).core().unwrap().applied() >= index {
+            let replica = self.replica(node);
+            let counts = replica.recall() == crate::types::Recall::Whole;
+            if counts && replica.core().unwrap().applied() >= index {
                 return;
             }
             SimRuntime::sleep(Duration::from_millis(10)).await;
@@ -688,15 +691,12 @@ fn a_split_starts_the_new_shard_on_the_same_members() {
             cluster.applied(node, index).await;
             let layout = cluster.layout(node);
             let seeds = layout.seeds().unwrap();
-            let [(sown, crate::layout::Seed::Encoded)] = seeds.as_slice() else {
-                panic!("n{node} sowed one seed: {seeds:?}");
-            };
-            let seed = &layout.seed_snapshot(*sown).unwrap();
-            assert_eq!(*sown, right);
-            SnapshotDir::open(&layout.home(right).snapshot())
-                .unwrap()
-                .store(seed)
-                .unwrap();
+            assert_eq!(
+                seeds,
+                [(right, crate::layout::Seed::Encoded)],
+                "n{node} sowed one seed"
+            );
+            let _planted = layout.plant_snapshot(right).unwrap();
             layout.discard(right).unwrap();
             let _started = cluster.start_of(node, right);
         }
@@ -1129,50 +1129,98 @@ fn a_leader_answers_a_write_on_the_fast_path_that_runs_into_a_lock_once_it_appli
     });
 }
 
-/// What a replica opens its log on when its state is a seed founded at
-/// index 1 and its journal holds `records`.
-fn opened_on_a_seed(records: &[Record<'_>]) -> (Recovered, Planted) {
-    let root = tempfile::tempdir().unwrap();
-    let layout = Layout::open(root.path()).unwrap();
-    let members = Members::new([id(1)].into(), [].into());
-    let held = Held::founding(Index::new(1), members, BTreeMap::new());
-    layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
-    let _planted = layout.plant_snapshot(SHARD).unwrap();
-    let home = layout.home(SHARD);
-    let log = home.log();
-    let ground = Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default());
-    let machine = ShardMachine::open(ground, SHARD).unwrap();
-    let open = || Journal::open(log.clone(), oleaph_wal::Options::default());
-    let (mut journal, _) = open().unwrap();
-    journal.write(records.iter().copied()).unwrap();
-    journal.sync().unwrap();
-    drop(journal);
-    let ((after, recovered), planted) = founded(open().unwrap(), &machine).unwrap();
-    drop(after);
-    let (_, kept) = open().unwrap();
-    assert_eq!(kept, recovered, "it is in the journal");
-    (recovered, planted)
+/// A shard's first state, which is a seed whose log starts at index 1, and
+/// the journal of the replica that was planted with it.
+struct Sprout {
+    _root: tempfile::TempDir,
+    home: Home,
+    machine: ShardMachine,
+}
+
+/// The incarnation a journal that holds no other begins in.
+const BIRTH: Incarnation = Incarnation::new(50);
+
+impl Sprout {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout::open(root.path()).unwrap();
+        let members = Members::new([id(1)].into(), [].into());
+        let held = Held::founding(Index::new(1), members, BTreeMap::new());
+        layout.sow_state(SHARD, &held, &empty(SHARD)).unwrap();
+        let _planted = layout.plant_snapshot(SHARD).unwrap();
+        let home = layout.home(SHARD);
+        let ground = Ground::new(
+            home.clone(),
+            Nursery::driven(Drive::Runtime),
+            Heralds::default(),
+        );
+        Self {
+            _root: root,
+            home,
+            machine: ShardMachine::open(ground, SHARD).unwrap(),
+        }
+    }
+
+    fn journal(&self) -> (Journal, Recovered) {
+        oleaph_cft::recover_journal(self.home.log(), oleaph_wal::Options::default(), BIRTH).unwrap()
+    }
+
+    /// What the replica opens its log on when its journal holds `records`.
+    fn opened(&self, records: &[Record<'_>]) -> (Recovered, Planted) {
+        let (mut journal, _) = self.journal();
+        journal.write(records.iter().copied()).unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let ((after, recovered), planted) =
+            founded(self.journal(), &self.machine, &self.home, |_, _| false).unwrap();
+        drop(after);
+        assert_eq!(self.journal().1, recovered, "it is in the journal");
+        assert!(!self.home.is_sown(), "its log names the seed");
+        (recovered, planted)
+    }
 }
 
 #[test]
 fn a_journal_starts_after_the_seed_only_while_it_holds_no_log() {
-    let (new, first) = opened_on_a_seed(&[]);
+    let (new, first) = Sprout::new().opened(&[]);
     assert_eq!(new.base.last().index(), Index::new(1), "after the seed");
+    let founding = Hard::default()
+        .kept(Keeping::Synced, Recall::Founding)
+        .incarnated(BIRTH);
+    assert_eq!(new.hard, founding, "it founds the shard");
     assert_eq!(first, Planted::Now);
 
-    let voted = Hard::new(Term::new(3), Some(id(2)));
-    let (early, again) = opened_on_a_seed(&[Record::Hard(voted)]);
+    let voted = founding.kept(Keeping::Synced, Recall::Empty);
+    let voted = Hard::new(Term::new(3), Some(Ballot::new(id(2), Incarnation::new(0))))
+        .kept(voted.keeping(), voted.recall())
+        .incarnated(BIRTH);
+    let (early, again) = Sprout::new().opened(&[Record::Hard(voted)]);
     assert_eq!(early.base, new.base, "after the seed, too");
-    assert_eq!(early.hard, voted, "its vote stands");
+    assert_eq!(
+        early.hard,
+        voted.kept(Keeping::Synced, Recall::Founding),
+        "its vote stands"
+    );
     assert_eq!(again, Planted::Before, "it may have heard a leader");
 
     let later = Base::new(Position::new(Index::new(9), Term::new(3)), None);
-    let (older, planted) = opened_on_a_seed(&[Record::Restart {
+    let (older, planted) = Sprout::new().opened(&[Record::Restart {
         hard: voted,
         base: &later,
         entries: &[],
         testimony: &[],
     }]);
     assert_eq!(older.base, later, "its log goes on where it was");
+    assert_eq!(planted, Planted::Before);
+}
+
+#[test]
+fn a_replica_whose_log_is_gone_beside_its_first_state_founds_nothing_again() {
+    let sprout = Sprout::new();
+    let (_, first) = sprout.opened(&[]);
+    assert_eq!(first, Planted::Now);
+    std::fs::remove_dir_all(sprout.home.log()).unwrap();
+    let (again, planted) = sprout.opened(&[]);
+    assert_eq!(again.hard.recall(), Recall::Lost, "it may have held more");
     assert_eq!(planted, Planted::Before);
 }

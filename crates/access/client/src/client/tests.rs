@@ -248,6 +248,9 @@ enum Node {
     /// It takes a request and never answers.
     #[cfg(feature = "bft")]
     Hangs,
+    /// Nor does it say where the shards are.
+    #[cfg(feature = "bft")]
+    Silent,
     /// It answers a call for a proof with these bytes, a begin at version
     /// 4, and every other call with what the fixture's ledger holds at `a`.
     #[cfg(feature = "bft")]
@@ -389,7 +392,7 @@ impl Reach for Nodes {
             (Node::Loses, _) => Err(io::Error::other("lost")),
             (Node::Turns(why), _) => Err(io::Error::new(io::ErrorKind::NotConnected, why)),
             #[cfg(feature = "bft")]
-            (Node::Hangs, Request::Shard(..)) => std::future::pending().await,
+            (Node::Silent, _) | (Node::Hangs, Request::Shard(..)) => std::future::pending().await,
             #[cfg(feature = "bft")]
             (_, Request::Shard(_, Call::Successions(_))) => self.sits(node),
             (_, Request::Map) => Ok(Reply::Map {

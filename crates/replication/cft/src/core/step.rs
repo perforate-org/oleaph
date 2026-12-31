@@ -4,7 +4,7 @@ use oleaph_consensus::NodeId;
 
 use super::disk::WriteId;
 use crate::log::{Base, Entry, Testimony};
-use crate::message::Message;
+use crate::message::{Ask, Disk, Message, Plea, Voice};
 use crate::position::{Incarnation, Index, Position, Term};
 
 /// How a replica keeps its log: in step with its disk, or loose.
@@ -21,38 +21,146 @@ pub enum Keeping {
     Loose,
 }
 
-/// Whether a replica still holds everything it acknowledged.
+/// What a replica knows of what it acknowledged and voted for before it
+/// last started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum Recall {
-    /// It does.
-    #[default]
+    /// All of it.
     Whole,
     /// It crashed while loose and has not caught up with a leader since:
     /// it may have lost entries it acknowledged, so it votes only for a
     /// revival, and stands only for one.
     Forgetful,
+    /// Its disk lost entries it held: it may have acknowledged them. It
+    /// votes and stands as one that forgot, but a revival takes others
+    /// whose disks lost nothing. It is whole again once its disk holds the
+    /// log of a leader.
+    Damaged,
+    /// Its disk held nothing: it may be new, or it may have acknowledged
+    /// anything, and voted, before it lost its disk. So nothing it
+    /// acknowledges counts, either, until it is whole. It votes for a
+    /// replica that founds the shard, and is whole then: it was new.
+    #[default]
+    Empty,
+    /// Its disk held something, of which nothing is left to tell what. It
+    /// is as [`Recall::Empty`], but not new.
+    Lost,
+    /// It founds the shard, or found it empty. It is as if
+    /// [`Recall::Empty`] once another leads; as the leader it sends nothing
+    /// before its disk holds the first entry of its term, so that while it
+    /// founds, nobody acknowledged anything.
+    Founding,
+}
+
+impl Recall {
+    /// Whether it votes for itself, and stands on a quorum's votes.
+    pub(crate) const fn stands(self) -> bool {
+        matches!(self, Self::Whole | Self::Founding)
+    }
+
+    /// Whether its disk lost something, as far as it knows.
+    pub(crate) const fn disk(self) -> Disk {
+        match self {
+            Self::Damaged | Self::Empty | Self::Lost => Disk::Lost,
+            Self::Whole | Self::Forgetful | Self::Founding => Disk::Kept,
+        }
+    }
+
+    /// Whether what it acknowledges counts.
+    pub(crate) const fn voice(self) -> Voice {
+        match self {
+            Self::Empty | Self::Lost | Self::Founding => Voice::Idle,
+            Self::Whole | Self::Forgetful | Self::Damaged => Voice::Counts,
+        }
+    }
+
+    /// Whether it votes for a candidate that asks for `plea`, in
+    /// `incarnation`.
+    const fn grants(self, incarnation: Incarnation, plea: Plea) -> bool {
+        match (plea, self) {
+            (Plea::Revive(Some(named)), _) | (Plea::Found(Some(named)), Self::Empty) => {
+                named.get() == incarnation.get()
+            }
+            (Plea::Revive(None), _) => false,
+            (Plea::Vote | Plea::Handed | Plea::Found(_), _) => matches!(self, Self::Whole),
+        }
+    }
+
+    /// As it is once it follows a leader.
+    pub(crate) const fn following(self) -> Self {
+        match self {
+            Self::Founding => Self::Empty,
+            Self::Whole | Self::Forgetful | Self::Damaged | Self::Empty | Self::Lost => self,
+        }
+    }
+
+    /// As it is after it stopped without syncing its log, which it kept as
+    /// `keeping` says.
+    pub(crate) const fn crashed(self, keeping: Keeping) -> Self {
+        match (self, keeping) {
+            (Self::Whole, Keeping::Loose) => Self::Forgetful,
+            _ => self,
+        }
+    }
+}
+
+/// A vote: whom a replica voted for, in the incarnation that one asked in.
+///
+/// A candidate that lost its disk may stand in the same term again, and
+/// lead it twice: it is another one then.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ballot {
+    candidate: NodeId,
+    incarnation: Incarnation,
+}
+
+impl Ballot {
+    /// A vote for `candidate`, which asked in `incarnation`.
+    #[must_use]
+    pub const fn new(candidate: NodeId, incarnation: Incarnation) -> Self {
+        Self {
+            candidate,
+            incarnation,
+        }
+    }
+
+    /// Whom it is for.
+    #[must_use]
+    pub const fn candidate(self) -> NodeId {
+        self.candidate
+    }
+
+    /// The incarnation that one asked in.
+    #[must_use]
+    pub const fn incarnation(self) -> Incarnation {
+        self.incarnation
+    }
 }
 
 /// What a replica must not forget across a crash, besides its log.
 ///
-/// That is its term, whom it voted for in it, how it keeps its log, whether it forgot,
-/// its incarnation, where its log ended when it last dropped it, and the change it did so for.
+/// That is its term, whom it voted for in it, how it keeps its log, what it recalls,
+/// its incarnation, where its log ended when it last dropped it, the change it did so for,
+/// and how far it took the log of others before its own counted.
+///
+/// The default is that of a replica whose disk held nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Hard {
     term: Term,
-    vote: Option<NodeId>,
+    vote: Option<Ballot>,
     keeping: Keeping,
     recall: Recall,
     incarnation: Incarnation,
     ended: Position,
     left: Index,
+    renewed: Index,
 }
 
 impl Hard {
     /// In `term`, having voted for `vote`, its log synced and whole.
     #[must_use]
-    pub const fn new(term: Term, vote: Option<NodeId>) -> Self {
+    pub const fn new(term: Term, vote: Option<Ballot>) -> Self {
         Self {
             term,
             vote,
@@ -61,6 +169,7 @@ impl Hard {
             incarnation: Incarnation::new(0),
             ended: Position::ORIGIN,
             left: Index::ZERO,
+            renewed: Index::ZERO,
         }
     }
 
@@ -84,6 +193,25 @@ impl Hard {
         }
     }
 
+    /// As it is, but having given up a log that ended at `last`, for
+    /// another or for none: it votes as if it held the longer of that and
+    /// the one it gave up before.
+    #[must_use]
+    pub fn gave_up(self, last: Position) -> Self {
+        let ended = if last.covers(self.ended) {
+            last
+        } else {
+            self.ended
+        };
+        Self { ended, ..self }
+    }
+
+    /// As it is, but having dropped its log over the change at `left`.
+    #[must_use]
+    pub const fn left_at(self, left: Index) -> Self {
+        Self { left, ..self }
+    }
+
     /// As it is, but having dropped a log that ended at `ended`, as the
     /// change at `left`, or one before, left it out.
     #[must_use]
@@ -95,8 +223,98 @@ impl Hard {
         }
     }
 
+    /// As it is, but having lost what its disk held, or been empty, and
+    /// whole since its disk held the log of a leader up to `renewed`.
+    #[must_use]
+    pub const fn renewed_at(self, renewed: Index) -> Self {
+        Self { renewed, ..self }
+    }
+
+    /// Whether it differs from `before` only in what it regained: it
+    /// recalls all, or counts its disk again. A crash that loses such a
+    /// record finds the replica as it was before, with what its disk holds
+    /// since, and what it does then is safe with less.
+    fn regained(self, before: Self) -> bool {
+        self.kept(before.keeping, before.recall)
+            .renewed_at(before.renewed)
+            == before
+            && (self.recall == before.recall || self.recall == Recall::Whole)
+            && (self.keeping == before.keeping || self.keeping == Keeping::Synced)
+    }
+
+    /// As it starts again after a crash. One that kept its log loose may
+    /// have lost entries it acknowledged: it forgot, and starts a new
+    /// incarnation.
+    pub(crate) const fn restarted(self) -> Self {
+        let recall = self.recall.crashed(self.keeping);
+        match self.keeping {
+            Keeping::Loose => self
+                .kept(self.keeping, recall)
+                .incarnated(self.incarnation.unnamed()),
+            Keeping::Synced => self,
+        }
+    }
+
+    /// As it is once its disk lost entries it held: in a new incarnation,
+    /// and damaged, unless nothing it acknowledged counted yet.
+    #[must_use]
+    pub const fn damaged(self) -> Self {
+        let recall = match self.recall {
+            Recall::Whole | Recall::Forgetful | Recall::Damaged => Recall::Damaged,
+            Recall::Empty | Recall::Lost | Recall::Founding => Recall::Lost,
+        };
+        self.kept(self.keeping, recall)
+            .incarnated(self.incarnation.unnamed())
+    }
+
+    /// As it is once its operator gives up what its disk lost: it votes and
+    /// counts again with what it has left, as one that only forgot. It may
+    /// have voted in terms it does not remember, so it goes on in one far
+    /// past any that elections since could have reached.
+    #[must_use]
+    pub const fn forfeiting(self) -> Self {
+        const PAST: u64 = 1 << 32;
+        let term = Term::new(self.term.get().saturating_add(PAST));
+        self.voted(term, None)
+            .kept(self.keeping, Recall::Forgetful)
+            .incarnated(self.incarnation.unnamed())
+    }
+
+    /// Whether it would vote for the candidate that asks for `plea`, which
+    /// names no incarnation yet.
+    pub(crate) const fn would(self, plea: Plea) -> bool {
+        let plea = match plea {
+            Plea::Found(_) => Plea::Found(Some(self.incarnation)),
+            Plea::Vote | Plea::Revive(_) | Plea::Handed => plea,
+        };
+        self.recall.grants(self.incarnation, plea)
+    }
+
+    /// As it is once it votes for `from`, which asks `ask`, if it may: once
+    /// a term, and as what it recalls lets it.
+    pub(crate) fn grants(self, from: NodeId, ask: &Ask) -> Option<Self> {
+        let ballot = Ballot::new(from, ask.incarnation());
+        let free = self.vote.is_none_or(|vote| vote == ballot);
+        let grants =
+            ask.term() == self.term && free && self.recall.grants(self.incarnation, ask.plea());
+        grants.then(|| self.voted(self.term, Some(ballot)))
+    }
+
+    /// The incarnation it goes on in, once a leader named it `named`. An
+    /// empty one takes the one after it, which no leader heard of: it may
+    /// have been in the one named before it lost its disk.
+    pub(crate) const fn renamed(self, named: Incarnation) -> Incarnation {
+        if named.get() <= self.incarnation.get() {
+            return self.incarnation;
+        }
+        match self.recall.voice() {
+            Voice::Idle => named.next(),
+            Voice::Counts => named,
+        }
+    }
+
     /// As it is, but in `term` having voted for `vote`.
-    pub(crate) const fn voted(self, term: Term, vote: Option<NodeId>) -> Self {
+    pub(crate) const fn voted(self, term: Term, vote: Option<Ballot>) -> Self {
         Self { term, vote, ..self }
     }
 
@@ -108,7 +326,7 @@ impl Hard {
 
     /// The vote cast in it.
     #[must_use]
-    pub const fn vote(self) -> Option<NodeId> {
+    pub const fn vote(self) -> Option<Ballot> {
         self.vote
     }
 
@@ -118,13 +336,14 @@ impl Hard {
         self.keeping
     }
 
-    /// Whether it forgot.
+    /// What it knows of what it acknowledged.
     #[must_use]
     pub const fn recall(self) -> Recall {
         self.recall
     }
 
-    /// How many times it crashed while loose, or dropped its log.
+    /// Its incarnation: it starts a new one when it crashes while loose,
+    /// loses entries, or drops its log.
     #[must_use]
     pub const fn incarnation(self) -> Incarnation {
         self.incarnation
@@ -142,6 +361,14 @@ impl Hard {
     #[must_use]
     pub const fn left(self) -> Index {
         self.left
+    }
+
+    /// How far its log went when it was whole for the first time since its
+    /// disk was empty or lost something, [`Index::ZERO`] if it never was.
+    /// What it applies up to there it may have applied before.
+    #[must_use]
+    pub const fn renewed(self) -> Index {
+        self.renewed
     }
 }
 
@@ -258,6 +485,22 @@ impl Outgoing {
     }
 }
 
+/// How long a replica waits for its disk before it goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum Until {
+    /// Until the write is queued. A snapshot of its own machine rests on the
+    /// machine's image, which is durable: the journal may hold the entries
+    /// a while longer. What a replica regained it may regain again. The
+    /// disk's thread itself has such writes made, so it must not wait for
+    /// itself.
+    #[default]
+    Queued,
+    /// Until it is durable: a term, a vote, or a leader's snapshot, which
+    /// the replica tells others of.
+    Durable,
+}
+
 /// What the driver does after an event, in this order:
 ///
 /// 1. Writes [`Step::hard`], if any, and [`Step::snapshot`], if any, and
@@ -274,6 +517,7 @@ impl Outgoing {
 #[must_use]
 pub struct Step {
     hard: Option<Hard>,
+    until: Until,
     snapshot: Option<Snapshot>,
     testimony: Vec<Testimony>,
     writes: Vec<Write>,
@@ -282,10 +526,17 @@ pub struct Step {
 }
 
 impl Step {
-    /// The term and vote to sync before anything is sent.
+    /// The term and vote, to sync before anything is sent if
+    /// [`Step::until`] says so.
     #[must_use]
     pub const fn hard(&self) -> Option<Hard> {
         self.hard
+    }
+
+    /// How long the messages wait for the disk to hold [`Step::hard`].
+    #[must_use]
+    pub const fn until(&self) -> Until {
+        self.until
     }
 
     /// The snapshot to put in place of the log's first entries and sync
@@ -354,6 +605,9 @@ impl Step {
     /// and the commit index at `commit`, from `before`.
     pub(crate) fn close(mut self, before: (Hard, Index), hard: Hard, commit: Index) -> Self {
         self.hard = (hard != before.0).then_some(hard);
+        if !hard.regained(before.0) {
+            self.until = Until::Durable;
+        }
         self.commit = (commit > before.1).then_some(commit);
         self
     }

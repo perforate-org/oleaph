@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use oleaph_codec::DecodeError;
 use oleaph_shard::{Shard, ShardId, Unheld, Unopened};
 use oleaph_storage::{PagedError, PagesError, TreeError};
-use oleaph_wal::Lsn;
+use oleaph_wal::{Lsn, loss};
 
 use crate::types::{NodeId, Progress};
 
@@ -30,6 +30,27 @@ pub enum Error {
     /// The medium the shard's keys are kept in failed: the disk did.
     #[error("the shard's keys could not be read or kept: {0}")]
     Medium(#[source] PagedError),
+    /// A page the shard's keys are kept in was found damaged since it was
+    /// written.
+    #[error("a page of the shard's keys does not read as it was written")]
+    Spoilt,
+    /// The replica's operator had it go on without what its disk lost.
+    #[error("it goes on without what its disk lost, as its operator says")]
+    Forfeited,
+    /// The replica's disk lost nothing it did not get back.
+    #[error("the replica of {shard} here lacks nothing that its disk lost")]
+    Unlost {
+        /// The shard.
+        shard: ShardId,
+    },
+    /// The shard has a leader, which gives the replica back what it lost.
+    #[error("{leader} leads {shard}, and gives the replica here back what its disk lost")]
+    Mending {
+        /// The shard.
+        shard: ShardId,
+        /// The leader.
+        leader: NodeId,
+    },
     /// A Raft log record does not decode.
     #[error("Raft log record {lsn} does not decode: {source}")]
     Record {
@@ -101,6 +122,15 @@ pub enum Error {
         /// The shard.
         shard: ShardId,
     },
+    /// The node's replica of the shard does not run: its disk failed. The
+    /// store opens it again in a while.
+    #[error("the replica of {shard} here is down: {why}")]
+    Down {
+        /// The shard.
+        shard: ShardId,
+        /// Why it does not run.
+        why: String,
+    },
     /// The cluster is already initialized.
     #[error("the cluster is already initialized")]
     Initialized,
@@ -136,6 +166,17 @@ pub enum SnapshotDamage {
 }
 
 impl Error {
+    /// Whether the disk did not give back what was written to it, as far as
+    /// the error tells: one that another build wrote, or that cannot be read
+    /// now, may read well another time.
+    pub(crate) fn is_loss(&self) -> bool {
+        matches!(self, Self::Spoilt)
+            || matches!(self, Self::Io(error) if loss::unread(error))
+            || matches!(self, Self::Medium(error) if error.is_loss())
+            || matches!(self, Self::Snapshot { damage: SnapshotDamage::Format(error), .. }
+                if loss::misread(*error))
+    }
+
     /// The error as an I/O error, for what reports only those.
     pub(crate) fn into_io(self) -> io::Error {
         if let Self::Io(error) = self {
@@ -159,12 +200,17 @@ impl From<Error> for oleaph_consensus::Error {
             Error::ProposalTooLarge { .. } => Self::Storage(oleaph_storage::Error::BatchTooLarge),
             other @ (Error::Io(_)
             | Error::Medium(_)
+            | Error::Spoilt
+            | Error::Forfeited
+            | Error::Unlost { .. }
+            | Error::Mending { .. }
             | Error::Wal(_)
             | Error::Record { .. }
             | Error::Snapshot { .. }
             | Error::NotCaughtUp { .. }
             | Error::Locked
             | Error::NoReplica { .. }
+            | Error::Down { .. }
             | Error::Initialized
             | Error::NoVoters
             | Error::Unlocated
