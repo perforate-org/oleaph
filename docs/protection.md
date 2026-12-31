@@ -22,16 +22,24 @@ many of them at once as three quarters of the files it may have open (`ulimit -n
 
 ## Memory for requests
 
-What clients send is in memory until it is answered. HTTP, HTTPS, search, console and Redis clients
-share 512 MiB for that; change it with `--unanswered <MiB>`.
+What clients send is in memory until it is answered. HTTP, HTTPS, search, console, Redis and
+PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
 
 - **Who holds much leaves as much again.** Those from one address or network hold at most half of
   what is left: one alone gets a third of it all, and the next a third of the rest. Those from the
   same machine as the node, as behind a proxy, together hold at most half of it all.
 - **A request that finds no room is refused**, with `503` over HTTP and `OOM` over Redis, and the
-  client may try again.
+  client may try again. A PostgreSQL client whose message finds none is told `53200` and loses its
+  connection.
+- **Replies count until they are sent.** Commands sent together that read more than there is room for
+  are answered a few at a time. One command that reads more than there is room for is refused with
+  `OOM`. A statement of PostgreSQL that finds more rows than there is room for fails with `53200`,
+  unless it has changed something for good.
+- **So does what a connection keeps between its requests**: the commands of a `MULTI`, the channels
+  that it listens on, prepared statements, cursors, and the rows of a `COPY` that are on the way.
 - **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
-  of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP.
+  of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP. Between
+  requests a Redis or PostgreSQL client may say nothing for as long as it likes.
 - **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
   it is too long, one to a space that is not there, and one whose signature expired.
 - **[Answers that are followed](live.md) count too**, once for all who share one. An answer that

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use oleaph_doors::listening::{Ears, Heard, Inbox};
 
+use super::EACH;
 use super::hub::{Hub, Said};
 use crate::command::Listened;
 use crate::reply::Reply;
@@ -31,6 +32,14 @@ impl Listens {
     /// Where it hears, if it can.
     pub(super) fn inbox(&self) -> Option<&Inbox<Said>> {
         self.heard.as_ref().map(|(inbox, _)| inbox)
+    }
+
+    /// About how many bytes the names of what it listens on hold.
+    pub(super) fn weight(&self) -> usize {
+        let names = self.channels.iter().chain(&self.patterns);
+        names.fold(0, |weight, name| {
+            weight.saturating_add(name.len()).saturating_add(EACH)
+        })
     }
 
     /// Listens on `names`, as connection `id` of `hub`: a reply for each,

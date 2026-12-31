@@ -1,5 +1,7 @@
 //! `CLIENT TRACKING`: who read a key hears once that it may be another.
 
+use oleaph_doors::{Load, Store};
+
 use super::channel::{heard, said};
 use super::{After, Connection, Server, one, words};
 use crate::frame::Request;
@@ -290,4 +292,23 @@ fn tracking_says_what_it_does() {
     ] {
         assert_eq!(said(&mut client, line), expected, "{line}");
     }
+}
+
+#[test]
+fn a_client_without_room_for_what_it_reads_hears_at_once_that_it_may_be_another() {
+    let (memory, server) = (Memory::telling_changes(), Server::default());
+    // One client may have half of it.
+    let store = Store::of(64 << 10);
+    let load = Load::within(&store, None);
+    let mut client = tracks((&memory, &server), 1, "").counted_by(&load);
+    let names: Vec<_> = (0..300).map(|name| format!("GET key-{name}")).collect();
+    let lines: Vec<_> = names.iter().map(String::as_str).collect();
+    does(&mut client, &lines);
+    let told = stale(&mut client);
+    assert_eq!(
+        memory.minded() + told.len(),
+        300,
+        "each is minded, or not kept"
+    );
+    assert!((100..250).contains(&told.len()), "{}", told.len());
 }

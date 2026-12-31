@@ -174,7 +174,6 @@ fn what_is_there_is_made_to_keep_to_a_table_among_other_things() {
                 "may not be null",
             )
             .await;
-        within.fails("DROP TABLE bought", "bought").await;
         let found = within
             .all(&["SELECT what, pieces FROM bought WHERE who = 1 ORDER BY what DESC"])
             .await;
@@ -229,6 +228,48 @@ fn a_reference_is_added_to_rows_that_were_there_among_other_things() {
         let catalog = Catalogs::new(cluster).read(HERE).await.unwrap();
         assert_eq!(catalog.unserved(), []);
         assert_eq!(catalog.indexes().iter().count(), 5);
+    });
+}
+
+#[test]
+fn a_table_goes_with_its_rows_once_all_else_is_done() {
+    over(369, async |cluster| {
+        let asked = Asked(cluster);
+        for query in SHOP {
+            asked.does(query).await;
+        }
+        asked
+            .does("CREATE TABLE part (id INTEGER PRIMARY KEY, whole INTEGER REFERENCES part)")
+            .await;
+        asked.does("INSERT INTO part VALUES (1, 1), (2, 1)").await;
+        // An edge that no table says of is in the way, or goes too.
+        asked
+            .writes("MATCH (p:part {id: 2}) INSERT (p)-[:near]->(:place {id: 3})")
+            .await;
+        let queries = Queries::new(cluster);
+        let mut left = Within::new(&queries);
+        left.fails("DROP TABLE part", "a node that has edges").await;
+        left.does(&["DROP TABLE part CASCADE"]).await;
+        drop(left);
+        assert_eq!(asked.sql("SELECT id FROM part").await.len(), 2);
+
+        // All of them, or none.
+        asked.does("INSERT INTO bought VALUES (1, 1)").await;
+        asked
+            .sql_fails("DROP TABLE bought, part", "a node that has edges")
+            .await;
+        assert_eq!(asked.sql("SELECT id FROM part").await.len(), 2);
+        assert_eq!(asked.sql("SELECT id FROM bought").await.len(), 1);
+        asked
+            .sql_fails("DROP TABLE part", "a node that has edges")
+            .await;
+        asked.does("DROP TABLE part CASCADE").await;
+        assert_eq!(asked.gql("MATCH (n:place) RETURN n.id").await.len(), 1);
+        assert_eq!(asked.gql("MATCH (n:part) RETURN n.id").await.len(), 0);
+        assert_eq!(
+            asked.gql("MATCH ()-[e:near]->() RETURN e._id").await.len(),
+            0
+        );
     });
 }
 

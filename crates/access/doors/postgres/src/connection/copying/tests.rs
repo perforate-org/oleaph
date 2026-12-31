@@ -4,6 +4,8 @@ use proptest::prelude::*;
 
 use leaph_sql::CopyStatement;
 
+use oleaph_doors::Store;
+
 use super::*;
 
 const NAMES: [&str; 3] = ["a", "b", "c"];
@@ -256,8 +258,8 @@ proptest! {
     }
 }
 
-/// Rows of one column `a` that are arriving, none so far.
-fn arriving() -> Arriving {
+/// Rows of one column `a` that are arriving, none so far, counted by `load`.
+fn arriving(load: Load) -> Arriving {
     let copy = CopyStatement::of("COPY t FROM STDIN").unwrap().unwrap();
     let columns = vec![Column {
         name: "a".to_owned(),
@@ -273,6 +275,7 @@ fn arriving() -> Arriving {
         format: Format::Text,
         rows: 0,
         bytes: 0,
+        load,
         added: Added::No,
         company: Company::Alone,
         then: Then::Heed,
@@ -282,17 +285,18 @@ fn arriving() -> Arriving {
 #[test]
 fn as_many_rows_are_added_at_once_as_one_statement_takes() {
     let loads = |lengths: &[usize]| {
-        let mut arriving = arriving();
+        let mut arriving = arriving(Load::from(None));
         for length in lengths {
-            arriving.push(format!("{}\n", "x".repeat(*length)).as_bytes());
+            let line = format!("{}\n", "x".repeat(*length));
+            arriving.push(line.as_bytes()).unwrap();
         }
         // One after the other, up to where there are no more to be read.
         let mut loads = Vec::new();
         for _ in 0..=lengths.len() {
-            let load = arriving.load(Stage::Over, None).unwrap();
+            let batch = arriving.read(Stage::Over, None).unwrap();
             loads.push(arriving.rows);
-            let _asked = arriving.add(load);
-            if load == Load::Part {
+            let _asked = arriving.add(batch);
+            if batch == Batch::Part {
                 break;
             }
         }
@@ -306,6 +310,38 @@ fn as_many_rows_are_added_at_once_as_one_statement_takes() {
     assert_eq!(loads(&[MOST_BYTES - 1, 1, 1]), [2, 1]);
     assert_eq!(loads(&[MOST_BYTES - 2, 1, 1]), [3, 0]);
     assert_eq!(loads(&[MOST_BYTES, MOST_BYTES + 1, 1]), [1, 1, 1]);
+}
+
+#[test]
+fn rows_that_are_arriving_are_counted() {
+    let load = Load::within(&Store::of(2000), None);
+    let mut arriving = arriving(load);
+    arriving.push(&[b'x'; 400]).unwrap();
+    assert_eq!(arriving.read(Stage::More, None), Ok(Batch::Part));
+    assert_eq!(arriving.load.held(), 400, "of a line that did not end yet");
+    arriving.push(b"\n").unwrap();
+    assert_eq!(arriving.read(Stage::More, None), Ok(Batch::Part));
+    arriving.push(b"").unwrap();
+    let row = 400 + size_of::<Value>();
+    assert_eq!(arriving.load.held(), row, "of a row that waits");
+    let _asked = arriving.add(Batch::Part);
+    assert_eq!(arriving.read(Stage::More, None), Ok(Batch::Part));
+    assert_eq!(arriving.load.held(), 0);
+
+    let crowded = arriving.push(&[b'x'; 1001]).unwrap_err();
+    assert_eq!(crowded.code(), "53200");
+}
+
+#[test]
+fn rows_of_many_short_values_are_fewer_at_once() {
+    let mut arriving = arriving(Load::from(None));
+    let wide = MOST_HELD.div_ceil(size_of::<Value>());
+    arriving.columns = vec![arriving.columns[0].clone(); wide];
+    arriving.waiting = vec![Vec::new(); wide];
+    let row = format!("{}\n", vec![r"\N"; wide].join("\t"));
+    arriving.push(row.repeat(2).as_bytes()).unwrap();
+    assert_eq!(arriving.read(Stage::More, None), Ok(Batch::Full));
+    assert_eq!(arriving.rows, 1);
 }
 
 #[test]

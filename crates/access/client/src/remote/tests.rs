@@ -12,7 +12,7 @@ use oleaph_consensus::{
 use oleaph_graph::Partitions;
 use oleaph_shard::{Applied, Epoch, Manifest, Missing, Shard, ShardId, ShardState, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Span, Stamp,
+    Abort, Command, Deadline, End, KeyValue, KvState, Limit, Order, Outcome, Quota, Span, Stamp,
     Unreadable, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_watches::Watches;
@@ -20,6 +20,8 @@ use std::sync::{Arc, Mutex};
 
 use super::Chunk;
 use super::Search;
+#[cfg(feature = "bft")]
+use super::Sought;
 use super::{AsOf, Look, Mind, Sight};
 use super::{
     Ask, Call, Indexed, Indexing, Place, Progress, Query, Ranked, Ranking, Reply, Request, answer,
@@ -874,7 +876,10 @@ fn a_read_reaches_the_keys_it_reads_and_a_write_none() {
         key: b"k".to_vec(),
     };
     assert_eq!(reach(&get), pair("k", "k"));
-    let latest = Call::Latest(vec![b"m".to_vec(), b"c".to_vec(), b"x".to_vec()]);
+    let latest = Call::Latest(
+        vec![b"m".to_vec(), b"c".to_vec(), b"x".to_vec()],
+        Quota::MOST,
+    );
     assert_eq!(reach(&latest), pair("c", "x"));
     let bounded = Call::LatestRange(Span::new("b", End::Before(b"d".to_vec())).unwrap().into());
     assert_eq!(reach(&bounded), pair("b", "d"));
@@ -1494,7 +1499,11 @@ fn only_a_read_or_a_status_is_certified() {
         at: Version::new(1),
         window: Span::FULL.into(),
     };
-    for call in [Call::Begin, scan, Call::Latest(vec![b"k".to_vec()])] {
+    for call in [
+        Call::Begin,
+        scan,
+        Call::Latest(vec![b"k".to_vec()], Quota::MOST),
+    ] {
         assert!(call.is_provable(), "{call:?}");
         let request = certified(call);
         assert_eq!(
@@ -1510,9 +1519,9 @@ fn only_a_read_or_a_status_is_certified() {
             Vec::new(),
         ),
         Call::Certified(Box::new(Call::Begin)),
-        Call::Mails("bot".parse().unwrap(), None),
+        Call::Mails(Sought::past(None, &"bot".parse().unwrap(), None)),
         Call::Propose(Command::Kv(WriteBatch::new().put("k", "v"))),
-        Call::Latest(vec![b"j".to_vec(), b"k".to_vec()]),
+        Call::Latest(vec![b"j".to_vec(), b"k".to_vec()], Quota::MOST),
     ] {
         assert!(!call.is_provable(), "{call:?}");
         let bytes = certified(call.clone()).encode().unwrap();
@@ -1546,7 +1555,10 @@ fn a_crash_fault_tolerant_shard_takes_a_grounded_command_alone() {
         Reply::Failed(_)
     ));
     assert!(matches!(
-        ask(&replica, Call::Mails("bot".parse().unwrap(), None)),
+        ask(
+            &replica,
+            Call::Mails(Sought::past(None, &"bot".parse().unwrap(), None))
+        ),
         Reply::Failed(_)
     ));
 }

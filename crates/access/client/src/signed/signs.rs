@@ -67,7 +67,7 @@ pub(crate) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
         }
         Call::Begin
         | Call::Get { .. }
-        | Call::Latest(_)
+        | Call::Latest(..)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -102,7 +102,7 @@ pub(crate) fn proposed(call: Call) -> Option<(Command, Option<Grounds>)> {
         | Call::Txn(..)
         | Call::Deliver(..)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }

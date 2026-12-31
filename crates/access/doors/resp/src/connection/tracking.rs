@@ -16,6 +16,7 @@ use oleaph_live::Hears;
 use parking_lot::Mutex;
 use tokio::sync::OnceCell;
 
+use super::EACH;
 use super::hub::Said;
 use crate::command::{Caching, Tracked};
 use crate::keyspace::{Keyspace, Minding};
@@ -38,7 +39,45 @@ struct Table {
     spots: HashMap<Place, Arc<Spot>>,
     readers: Listeners<Place, Said>,
     /// Where each connection reads.
-    places: HashMap<u64, HashSet<Place>>,
+    places: HashMap<u64, Places>,
+}
+
+/// Where a connection reads.
+#[derive(Debug, Default)]
+struct Places {
+    each: HashSet<Place>,
+    /// About how many bytes they hold.
+    weight: usize,
+}
+
+impl Places {
+    fn add(&mut self, place: Place) {
+        let weight = weight(&place);
+        if self.each.insert(place) {
+            self.weight = self.weight.saturating_add(weight);
+        }
+    }
+
+    fn remove(&mut self, place: &Place) {
+        if self.each.remove(place) {
+            self.weight = self.weight.saturating_sub(weight(place));
+        }
+    }
+}
+
+/// About how many bytes a server holds for a connection that reads `place`.
+fn weight(place: &Place) -> usize {
+    place.1.len().saturating_add(EACH)
+}
+
+/// Tells who hears on `inbox` that what it is about to read of `names` may
+/// be another by the time it has it: nobody minds them.
+pub(super) fn untold(inbox: &Inbox<Said>, names: Vec<Vec<u8>>) {
+    let mut one = Listeners::default();
+    one.listen((), 0, inbox);
+    for name in names {
+        let _told = one.hand(&(), &Said::Stale(Arc::from(name)));
+    }
 }
 
 /// A key that some connections read.
@@ -78,7 +117,7 @@ impl Table {
         let said = Said::Stale(Arc::clone(&place.1));
         for id in self.readers.close(place, &said) {
             if let Some(places) = self.places.get_mut(&id) {
-                let _was = places.remove(place);
+                places.remove(place);
             }
         }
         self.spots.remove(place)
@@ -104,7 +143,7 @@ impl Table {
             spot
         };
         self.readers.listen(place.clone(), id, inbox);
-        let _new = self.places.entry(id).or_default().insert(place);
+        self.places.entry(id).or_default().add(place);
         spot
     }
 }
@@ -141,11 +180,21 @@ impl Tracking {
         let _all = join_all(minded).await;
     }
 
+    /// About how many bytes it holds for connection `id`.
+    pub(super) fn weight(&self, id: u64) -> usize {
+        self.0
+            .lock()
+            .places
+            .get(&id)
+            .map_or(0, |places| places.weight)
+    }
+
     /// Connection `id` keeps no copies any more.
     pub(super) fn forget(&self, id: u64) {
         let mut table = self.0.lock();
         let mut unread = Vec::new();
-        for place in table.places.remove(&id).into_iter().flatten() {
+        let places = table.places.remove(&id).unwrap_or_default();
+        for place in places.each {
             table.readers.leave(&place, id);
             if table.readers.listening(&place) == 0 {
                 unread.extend(table.spots.remove(&place));
@@ -175,13 +224,26 @@ pub(super) enum Next {
 
 impl Tracks {
     /// Whether what the next command reads is tracked.
-    pub(super) const fn has_next(self) -> bool {
+    const fn has_next(self) -> bool {
         matches!(
             self,
             Self::On(Tracked::Every, _)
                 | Self::On(Tracked::Chosen, Next::Otherwise)
                 | Self::On(Tracked::Others, Next::AsAll)
         )
+    }
+
+    /// The names of what the next command reads, `names`, as far as the
+    /// client keeps them.
+    pub(super) fn copied<N: IntoIterator<Item = Vec<u8>>>(
+        self,
+        names: impl FnOnce() -> N,
+    ) -> Vec<Vec<u8>> {
+        if self.has_next() {
+            names().into_iter().collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// The same, once the next command ran.

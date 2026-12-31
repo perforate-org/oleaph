@@ -6,7 +6,8 @@ use proptest::prelude::*;
 
 use oleaph_storage::{WriteBatch, integer};
 
-use super::{After, Connection, MOST_HEARD, MOST_PAGES, MOST_ROW, Relay, Server};
+use super::run::{MOST_PAGES, MOST_ROW};
+use super::{After, Asked, Connection, ENOUGH, MOST_HEARD, Relay, Server};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
 use crate::keyspace::memory::Memory;
@@ -527,7 +528,33 @@ fn a_set_that_answers_ok_is_a_write_not_a_script() {
         &[("SET a 4 KEEPTTL", "+OK\r\n"), ("SET d 5 NX", "+OK\r\n")],
     );
     assert_eq!((reading, memory.scripts()), (1, 1), "these read first");
+    let gets = [
+        ("GET a", "$1\r\n4\r\n"),
+        ("MGET b x", "*2\r\n$1\r\n2\r\n$-1\r\n"),
+    ];
+    for some in [&gets[..], &gets[..1]] {
+        let _rounds = check_row(&memory, some);
+        assert_eq!(memory.scripts(), 1, "a read is no script");
+    }
     assert_eq!(memory.keys().len(), 4, "a to d: {:?}", memory.keys());
+}
+
+#[test]
+fn replies_are_given_back_as_soon_as_they_are_enough() {
+    let memory = Memory::default();
+    let server = Server::default();
+    for (short, together) in [(0, 1), (1, 2)] {
+        let value = "x".repeat(ENOUGH - size_of::<Reply>() - short);
+        let mut connection = Connection::new(&memory, &server, 7);
+        let _set = one(&mut connection, &format!("SET k {value}"));
+        let lines = ["GET k", "PING"];
+        let read = |line: &str| crate::read(Request::new(words(line.as_bytes()).unwrap()));
+        let mut asked = Asked::new(lines.map(read).into());
+        let answered = connection.answer(&mut asked).now_or_never().unwrap();
+        let first = answered.first().map(|one| one.reply().weight());
+        assert_eq!(first, Some(ENOUGH - short));
+        assert_eq!(answered.len(), together, "{short} fewer than enough");
+    }
 }
 
 #[test]

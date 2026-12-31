@@ -56,7 +56,7 @@ mod tests {
     use oleaph_codec::Order;
     use oleaph_meta::Assurance;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{Deadline, End, KeyValue, Limit, Span, TxnId, Version, Window};
+    use oleaph_storage::{Deadline, End, KeyValue, Limit, Quota, Span, TxnId, Version, Window};
     use parking_lot::Mutex;
 
     use crate::across::Coordinator;
@@ -113,7 +113,7 @@ mod tests {
         fn other(&self, id: ShardId, call: Call) -> Option<Reply> {
             self.calls.lock().push((id.get(), call.clone()));
             let (shard, at) = (Self::shard(id), Version::new(1));
-            if let Call::Latest(keys) = call {
+            if let Call::Latest(keys, _) = call {
                 let values = keys.into_iter().map(Some).collect();
                 Some(Reply::Values(at, values))
             } else if let Call::Get { key, .. } = call {
@@ -285,8 +285,8 @@ mod tests {
         assert_eq!(read, Ok(wanted.to_vec()));
         let at = Version::new(1);
         let calls = [
-            (2, Call::Latest(keys(&["f", "e"]))),
-            (3, Call::Latest(keys(&["j"]))),
+            (2, Call::Latest(keys(&["f", "e"]), Quota::MOST)),
+            (3, Call::Latest(keys(&["j"]), Quota::MOST)),
             (
                 1,
                 Call::Get {

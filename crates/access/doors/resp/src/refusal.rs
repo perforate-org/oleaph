@@ -112,9 +112,9 @@ pub enum Refusal {
     /// The bytes are not a request.
     #[error("ERR Protocol error: {0}")]
     Malformed(#[from] Malformed),
-    /// The server holds too much of requests that are not whole, or too much
-    /// from where this comes from.
-    #[error("OOM too much is being sent to the server: try again soon")]
+    /// The server has no room for what the client sent, or for what it asks
+    /// to read, or gave too much of it to where this comes from.
+    #[error("OOM the server has no room for this now: ask for less at once, or try again")]
     Crowded,
     /// `CLIENT TRACKING` from a connection that cannot be told of anything.
     #[error("ERR CLIENT TRACKING needs RESP3: send HELLO 3 first")]
@@ -237,6 +237,7 @@ impl From<Error> for Refusal {
             Failure::OutOfBounds(_) => Self::OutOfBounds,
             Failure::Taken(_) => Self::WrongType,
             Failure::NotANumber(_) => Self::NotANumber,
+            Failure::TooMuch(_) => Self::Crowded,
             Failure::Overflow(_) | _ => Self::Overflow,
         }
     }

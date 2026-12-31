@@ -26,9 +26,9 @@ use oleaph_bft::{
 use oleaph_codec::Reader;
 use oleaph_consensus::NodeId;
 use oleaph_shard::ShardId;
-use oleaph_storage::{Abort, Outcome, Unreadable, Version};
+use oleaph_storage::{Abort, Dispatch, Outcome, Posting, Unreadable, Version};
 
-use crate::remote::{Call, Reply, Status};
+use crate::remote::{Call, MailPlace, Reply, Sought, Status};
 use crate::terms::{one, status};
 
 /// How long ago a state may have been attested for a client to begin a
@@ -59,7 +59,7 @@ pub(crate) fn answer(
             Reply::Value(entries.into_iter().next().map(|(_, value)| value))
         }),
         Call::Scan { at, window } => read(vouched.keys(*at, window).ok()?, Reply::Entries),
-        Call::Latest(keys) => {
+        Call::Latest(keys, _) => {
             // The newest the client may read: as fresh as a transaction
             // begins at, and after its own writes.
             let at = vouched.state().ok()?.version();
@@ -121,7 +121,7 @@ pub(crate) fn answer(
         | Call::Submit(_)
         | Call::Certified(_)
         | Call::Listed(..)
-        | Call::Mails(..)
+        | Call::Mails(_)
         | Call::Successions(_)
         | Call::Reshaped
         | Call::Parcel { .. }
@@ -145,6 +145,29 @@ pub(crate) const fn weight(call: &Call) -> Weight {
 /// Whether the committee attested the state of `vouched` lately, at `now`.
 pub(crate) fn is_fresh(vouched: &Vouched<'_>, now: Time) -> bool {
     vouched.time().after(FRESHNESS) >= now
+}
+
+/// The mails that `vouched` shows of those `sought`, each with where the ones
+/// after it go on: `None` when it shows something else.
+pub(crate) fn mails(vouched: &Vouched<'_>, sought: &Sought) -> Option<Vec<(MailPlace, Dispatch)>> {
+    match sought {
+        Sought::Shard(daemon, after) => {
+            let mails = vouched.mails(daemon, *after).ok()?.into_iter();
+            let placed = mails.map(|(id, mail)| (MailPlace::Outcall(id), mail));
+            Some(placed.collect())
+        }
+        Sought::Area(..) => {
+            let at = vouched.state().ok()?.version();
+            let Keys::Read(held) = vouched.keys(at, &sought.window()?).ok()? else {
+                return None;
+            };
+            let mails = held.iter().map(|(_, value)| {
+                let posting = Posting::read(value)?;
+                Some((MailPlace::Mail(posting.mail()), posting.into_dispatch()))
+            });
+            mails.collect()
+        }
+    }
 }
 
 /// The reply to a read that came out as `keys`, with `entries` making the
@@ -389,7 +412,9 @@ mod tests {
     use oleaph_bft::{Claim, Domain, Time, Vouchers};
     use oleaph_consensus::NodeId;
     use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
-    use oleaph_storage::{Abort, Command, End, Outcome, Span, Unreadable, Version, WriteBatch};
+    use oleaph_storage::{
+        Abort, Command, End, Outcome, Quota, Span, Unreadable, Version, WriteBatch,
+    };
     use oleaph_storage::{Deadline, Stamp};
 
     use oleaph_bft::{Consented, Division, Reshaping, Signatures};
@@ -502,7 +527,7 @@ mod tests {
 
     #[test]
     fn a_newest_value_takes_a_fresh_state_no_older_than_its_writes() {
-        let latest = |key: &str| Call::Latest(vec![key.as_bytes().to_vec()]);
+        let latest = |key: &str| Call::Latest(vec![key.as_bytes().to_vec()], Quota::MOST);
         let fresh = FRESHNESS.as_secs();
         assert_eq!(
             proved(&latest("a"), after(fresh), 3),
@@ -516,7 +541,7 @@ mod tests {
         );
         assert_eq!(proved(&latest("a"), after(fresh + 1), 0), None, "stale");
         assert_eq!(proved(&latest("a"), after(0), 4), None, "behind its writes");
-        let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()]);
+        let two = Call::Latest(vec![b"a".to_vec(), b"b".to_vec()], Quota::MOST);
         assert_eq!(
             proved(&two, after(0), 0),
             Some(Reply::Values(

@@ -287,7 +287,7 @@ fn answer(state: &mut KvState, shard: ShardId, call: Call) -> Option<Reply> {
     let now = Deadline::from_millis(1);
     Some(match call {
         Call::Propose(command) => Reply::Applied(apply(state, command)),
-        Call::Latest(keys) => {
+        Call::Latest(keys, _) => {
             let latest = state.latest_by(now);
             let held = keys.iter().map(|key| latest.get(key).unwrap());
             let values = held.map(|value| value.map(std::borrow::Cow::into_owned));

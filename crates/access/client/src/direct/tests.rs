@@ -23,8 +23,9 @@ use oleaph_consensus::{FastId, GivenUp, NodeId, Wait, Witnessed};
 use oleaph_meta::Assurance;
 use oleaph_shard::{Epoch, Shard, ShardId, ShardMap, SpaceId, Split};
 use oleaph_storage::{
-    Abort, Answer, Command, Deadline, Failure, Hit, Interpreted, Lifetime, Outcome, Parcel,
-    Primary, Script, Stamp, Stored, TxnId, Unsettled, Version, Watch, WriteBatch,
+    Abort, Answer, Command, Deadline, End, Failure, Hit, Interpreted, Lifetime, Limit, Order,
+    Outcome, Parcel, Primary, Quota, Script, Span, Stamp, Stored, TxnId, Unsettled, Version, Watch,
+    Window, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -111,15 +112,9 @@ impl Shards for Scripted {
         }
         let second = self.second?;
         let (id, span) = if key >= second {
-            (
-                ShardId::new(2),
-                oleaph_storage::Span::new(second, oleaph_storage::End::Unbounded),
-            )
+            (ShardId::new(2), Span::new(second, End::Unbounded))
         } else {
-            (
-                ShardId::FIRST,
-                oleaph_storage::Span::new("", oleaph_storage::End::Before(second.into())),
-            )
+            (ShardId::FIRST, Span::new("", End::Before(second.into())))
         };
         Some(Shard::new(SpaceId::DEFAULT, id, span?, Epoch::ZERO))
     }
@@ -238,6 +233,16 @@ impl Shards for Scripted {
 
 fn shard() -> Shard {
     Shard::whole(SpaceId::DEFAULT, ShardId::FIRST)
+}
+
+/// All of `span`, up to what one reply may carry: a byte more tells that
+/// there was more.
+fn most(span: Span) -> Window {
+    Window::new(
+        span,
+        Order::Ascending,
+        Limit::bytes(Quota::MOST.bytes().saturating_add(1)),
+    )
 }
 
 fn begun() -> Reply {
@@ -764,7 +769,7 @@ fn a_page_holds_a_parcel_and_starts_the_next_past_its_last_key() {
 
 #[test]
 fn a_page_is_read_where_its_keys_went_after_a_split() {
-    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let end = End::Before(b"m".to_vec());
     let left = Reply::Begun {
         shard: stretch(1, b"", end),
         at: Version::new(4),
@@ -788,7 +793,7 @@ fn a_page_is_read_where_its_keys_went_after_a_split() {
 
 #[test]
 fn keys_that_went_in_a_split_have_the_shards_learned_afresh() {
-    let end = oleaph_storage::End::Before(b"m".to_vec());
+    let end = End::Before(b"m".to_vec());
     let left = Reply::Begun {
         shard: stretch(1, b"", end),
         at: Version::new(4),
@@ -821,7 +826,26 @@ fn keys_on_one_shard_are_read_in_one_call() {
     assert_eq!(read, Ok(vec![Some(b"1".to_vec()), None]), "both");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(keys.to_vec())],
+        [Call::Latest(keys.to_vec(), Quota::MOST)],
+        "one call"
+    );
+}
+
+#[test]
+fn a_shard_is_told_how_much_a_read_may_carry() {
+    let refused = |bytes| Reply::Refused(Abort::Failed(Failure::TooMuch(bytes)));
+    let shards = Scripted::new([refused(1000)]);
+    let keys = [b"a".to_vec(), b"b".to_vec()];
+    let read = Direct::new(&shards)
+        .within(Quota::of(500))
+        .get_all(SpaceId::DEFAULT, &keys)
+        .now_or_never()
+        .expect("ready");
+    let much = Error::Refused(Abort::Failed(Failure::TooMuch(1000)));
+    assert_eq!(read, Err(much), "its size and none of it");
+    assert_eq!(
+        *shards.calls.lock(),
+        [Call::Latest(keys.to_vec(), Quota::of(500))],
         "one call"
     );
 }
@@ -841,7 +865,7 @@ fn keys_are_watched_at_the_version_their_leader_read_them_at() {
     );
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(keys.to_vec())],
+        [Call::Latest(keys.to_vec(), Quota::MOST)],
         "one call"
     );
 }
@@ -937,7 +961,7 @@ fn a_look_reads_a_key_and_watches_it_in_one_call() {
         Ok((Some(b"1".to_vec()), watched)),
         "at the version read"
     );
-    let latest = Call::Latest(vec![b"k".to_vec()]);
+    let latest = Call::Latest(vec![b"k".to_vec()], Quota::MOST);
     assert_eq!(
         *shards.calls.lock(),
         [latest.clone(), latest],
@@ -1020,7 +1044,7 @@ fn a_byzantine_shard_is_read_in_one_round_as_a_member_proves() {
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(vec![b"a".to_vec()])],
+        [Call::Latest(vec![b"a".to_vec()], Quota::MOST)],
         "one call"
     );
 }
@@ -1038,7 +1062,7 @@ fn a_key_alone_on_a_byzantine_shard_is_read_in_one_round() {
     assert_eq!(read, Ok(vec![None]), "absent");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(vec![b"a".to_vec()])],
+        [Call::Latest(vec![b"a".to_vec()], Quota::MOST)],
         "one call"
     );
 }
@@ -1064,7 +1088,11 @@ fn a_byzantine_shard_is_read_at_a_version_its_members_agree_on() {
     };
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(vec![b"a".to_vec()]), Call::Begin, get],
+        [
+            Call::Latest(vec![b"a".to_vec()], Quota::MOST),
+            Call::Begin,
+            get
+        ],
         "the newest, else begin, then get"
     );
 }
@@ -1079,7 +1107,7 @@ fn a_cft_read_is_one_call() {
     assert_eq!(read, Ok(Some(b"1".to_vec())), "read");
     assert_eq!(
         *shards.calls.lock(),
-        [Call::Latest(vec![b"a".to_vec()])],
+        [Call::Latest(vec![b"a".to_vec()], Quota::MOST)],
         "latest"
     );
 }
@@ -1092,7 +1120,7 @@ fn board() -> Ranking {
             high: std::ops::Bound::Unbounded,
             first: Place::Ahead(0),
             last: Place::Behind(0),
-            order: oleaph_storage::Order::Descending,
+            order: Order::Descending,
         },
     )
 }
@@ -1155,9 +1183,7 @@ fn a_ranking_on_a_byzantine_shard_counts_the_set_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
-                    .unwrap()
-                    .into(),
+                window: most(Span::new(start, End::Before(end)).unwrap()),
             }
         ]
     );
@@ -1203,7 +1229,7 @@ fn an_indexing_on_a_cft_shard_is_one_call() {
 
 #[test]
 fn a_slice_is_one_call_to_a_cft_shard() {
-    let (span, slicing) = (oleaph_storage::Span::FULL, Slicing::new(Place::Ahead(0), 1));
+    let (span, slicing) = (Span::FULL, Slicing::new(Place::Ahead(0), 1));
     let slice = |shards: &Scripted| {
         let slice = Direct::new(shards).slice(SpaceId::DEFAULT, &span, &slicing);
         slice.now_or_never().expect("ready")
@@ -1253,9 +1279,7 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
             Call::Begin,
             Call::Scan {
                 at: Version::new(4),
-                window: oleaph_storage::Span::new(start, oleaph_storage::End::Before(end))
-                    .unwrap()
-                    .into(),
+                window: most(Span::new(start, End::Before(end)).unwrap()),
             }
         ]
     );
@@ -1267,11 +1291,11 @@ fn an_indexing_on_a_byzantine_shard_counts_the_list_read_whole() {
 }
 
 /// Shard `id` of the default space, from `start` to `end`.
-fn stretch(id: u64, start: &[u8], end: oleaph_storage::End) -> Shard {
+fn stretch(id: u64, start: &[u8], end: End) -> Shard {
     Shard::new(
         SpaceId::DEFAULT,
         ShardId::new(id),
-        oleaph_storage::Span::new(start, end).unwrap(),
+        Span::new(start, end).unwrap(),
         Epoch::ZERO,
     )
 }
@@ -1284,13 +1308,10 @@ fn hit(key: &str, score: u64) -> Hit {
 fn a_search_asks_each_shard_and_keeps_the_best_of_all() {
     let mut shards = Scripted::new([
         Reply::Found(
-            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
+            stretch(1, b"", End::Before(b"m".to_vec())),
             vec![hit("apple", 3), hit("kiwi", 1)],
         ),
-        Reply::Found(
-            stretch(2, b"m", oleaph_storage::End::Unbounded),
-            vec![hit("tea", 2)],
-        ),
+        Reply::Found(stretch(2, b"m", End::Unbounded), vec![hit("tea", 2)]),
     ]);
     shards.second = Some(b"m");
     let search = Search::new("tea", 2);
@@ -1313,7 +1334,7 @@ fn interleaved() -> ShardMap {
     let split = Split::new("m", ShardId::new(2), Epoch::ZERO);
     let halves = map.locate(b"").split(&split).unwrap();
     map.split(&halves).unwrap();
-    let given = oleaph_storage::Span::new("c", oleaph_storage::End::Before(b"f".to_vec()));
+    let given = Span::new("c", End::Before(b"f".to_vec()));
     let handover = halves.left().hand_over(&given.unwrap(), halves.right());
     map.hand_over(&handover.unwrap()).unwrap();
     map
@@ -1357,7 +1378,7 @@ fn a_page_ends_where_the_keys_of_another_shard_start() {
         .unwrap();
     assert_eq!(page.into_parts(), (Vec::new(), Some(b"c".to_vec())));
     let last = shards.calls.lock().pop();
-    let span = oleaph_storage::Span::new("a", oleaph_storage::End::Before(b"c".to_vec()));
+    let span = Span::new("a", End::Before(b"c".to_vec()));
     assert!(
         matches!(&last, Some(Call::Parcel { span: read, .. }) if Some(read) == span.as_ref()),
         "only what it holds there: {last:?}"
@@ -1374,14 +1395,8 @@ fn a_search_a_shard_cannot_answer_fails() {
     assert!(found.is_err(), "{found:?}");
     // A shard whose span ends where the search went on from would loop.
     let mut stuck = Scripted::new([
-        Reply::Found(
-            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
-            Vec::new(),
-        ),
-        Reply::Found(
-            stretch(1, b"a", oleaph_storage::End::Before(b"m".to_vec())),
-            Vec::new(),
-        ),
+        Reply::Found(stretch(1, b"", End::Before(b"m".to_vec())), Vec::new()),
+        Reply::Found(stretch(1, b"a", End::Before(b"m".to_vec())), Vec::new()),
     ]);
     stuck.second = Some(b"m");
     let looped = Direct::new(&stuck)
@@ -1395,10 +1410,7 @@ fn a_search_a_shard_cannot_answer_fails() {
 fn a_question_no_procedure_answers_is_answered_with_the_passages_a_search_finds() {
     let shards = Scripted::new([
         Reply::Routed(Routed::Abstained),
-        Reply::Found(
-            stretch(1, b"", oleaph_storage::End::Unbounded),
-            vec![hit("tea", 2)],
-        ),
+        Reply::Found(stretch(1, b"", End::Unbounded), vec![hit("tea", 2)]),
     ]);
     let answered = Direct::new(&shards)
         .ask(SpaceId::DEFAULT, "how is tea made?", Quality::Declared)
@@ -1494,7 +1506,7 @@ fn a_question_a_node_cannot_route_fails() {
 #[test]
 fn a_byzantine_fault_tolerant_space_answers_a_question_with_a_search() {
     let mut shards = Scripted::new([Reply::Found(
-        stretch(1, b"", oleaph_storage::End::Unbounded),
+        stretch(1, b"", End::Unbounded),
         vec![hit("tea", 2)],
     )]);
     shards.assurance = Some(Assurance::Bft);
@@ -1517,13 +1529,10 @@ fn a_byzantine_fault_tolerant_space_answers_a_question_with_a_search() {
 fn found_on_two() -> Scripted {
     let mut shards = Scripted::new([
         Reply::Found(
-            stretch(1, b"", oleaph_storage::End::Before(b"m".to_vec())),
+            stretch(1, b"", End::Before(b"m".to_vec())),
             vec![hit("apple", 3), hit("kiwi", 1)],
         ),
-        Reply::Found(
-            stretch(2, b"m", oleaph_storage::End::Unbounded),
-            vec![hit("tea", 2)],
-        ),
+        Reply::Found(stretch(2, b"m", End::Unbounded), vec![hit("tea", 2)]),
     ]);
     shards.second = Some(b"m");
     shards
@@ -1635,10 +1644,7 @@ fn a_judged_search_with_no_judge_fails_and_with_nothing_found_asks_none() {
         .now_or_never()
         .unwrap();
     assert!(matches!(unjudged, Err(Error::Unjudged)), "{unjudged:?}");
-    let mut empty = Scripted::new([Reply::Found(
-        stretch(1, b"", oleaph_storage::End::Unbounded),
-        Vec::new(),
-    )]);
+    let mut empty = Scripted::new([Reply::Found(stretch(1, b"", End::Unbounded), Vec::new())]);
     empty.judge = Some(Vec::new());
     let nothing = Direct::new(&empty)
         .search(SpaceId::DEFAULT, &Search::new("tea", 2), Quality::Judged)

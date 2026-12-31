@@ -67,6 +67,34 @@ quote = "**A request that finds no room is refused**, with `503` over HTTP and `
 
 [[spec]]
 target = "docs/protection.md#memory-for-requests"
+quote = "What clients send is in memory until it is answered."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "A PostgreSQL client whose message finds none is told `53200` and loses its connection."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "**Replies count until they are sent.** Commands sent together that read more than there is room for are answered a few at a time."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "One command that reads more than there is room for is refused with `OOM`"
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "A statement of PostgreSQL that finds more rows than there is room for fails with `53200`, unless it has changed something for good."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "**So does what a connection keeps between its requests**"
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
+quote = "Between requests a Redis or PostgreSQL client may say nothing for as long as it likes."
+
+[[spec]]
+target = "docs/protection.md#memory-for-requests"
 quote = "It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second."
 
 [[spec]]

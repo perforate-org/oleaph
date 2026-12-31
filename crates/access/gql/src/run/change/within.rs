@@ -14,6 +14,7 @@ use crate::catalog::index::{Carriers, IndexId};
 use crate::catalog::table::Rows;
 use crate::catalog::table::alteration::{Alteration, Moving};
 use crate::catalog::table::sequence::Sequence;
+use crate::plan::change::Leaving;
 use crate::plan::{Along, Taken};
 use crate::row::element::{Edge, Owner};
 use crate::run::eval::known::Known;
@@ -98,10 +99,12 @@ pub(crate) async fn recalled<G: Graph>(
 
 /// Has everything go that has a label of one of `tables`, each with where that
 /// may be. Nothing else is in need of any of it, but for what has another label
-/// as well.
+/// as well, and edges that are of no table, which go too or are in the way, as
+/// `leaving` says.
 pub(crate) async fn emptied<G: Graph>(
     known: &mut Known<'_, G>,
     tables: &BTreeMap<Rows, Whereabouts>,
+    leaving: Leaving,
 ) -> Result<(), Broken<G::Error>> {
     let mut gone_edges = BTreeSet::new();
     let mut gone = BTreeSet::new();
@@ -111,7 +114,7 @@ pub(crate) async fn emptied<G: Graph>(
             Rows::Edges(label) => gone_edges.extend(edges(known, *label, *extent).await?),
         }
     }
-    Doomed::of_tables(bounded(gone)?, bounded(gone_edges)?)
+    Doomed::of_tables(bounded(gone)?, bounded(gone_edges)?, leaving)
         .delete(known)
         .await?;
     let is_emptied = |label: &NodeLabel| tables.contains_key(&Rows::Nodes(*label));

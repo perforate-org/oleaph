@@ -36,16 +36,16 @@ use self::fast::Fasts;
 #[cfg(feature = "bft")]
 use self::hand::{Absent, Budget, Hearing, Keepers, Usual, Write, hand_on, settle};
 #[cfg(feature = "bft")]
-use self::tenant::{Home, Homes, Sight};
+use self::tenant::{Home, Homes, Sight, UNALLOWED};
 use crate::across::Mixed;
 #[cfg(feature = "bft")]
 use crate::proved::{self, Provers};
-#[cfg(feature = "bft")]
-use crate::remote::Progress;
 use crate::remote::{Call, JUDGE_PATIENCE, Judging, Live, Placed, Reply, Request};
+#[cfg(feature = "bft")]
+use crate::remote::{MailPlace, Progress, Sought};
 use crate::shards::limits::{CALL_TIMEOUT, once, whole};
 use crate::shards::meets::Meets;
-use crate::shards::reach::{Reach, Unheard, mapped, mapped_patiently};
+use crate::shards::reach::{Missed, Reach, Unheard, mapped, mapped_patiently};
 use crate::shards::time::Time;
 use crate::shards::turns::{Passed, Turns};
 use crate::shards::untold::Untold;
@@ -66,7 +66,7 @@ use oleaph_meta::global::{Finding, Found, Standing, Step};
 #[cfg(feature = "bft")]
 use oleaph_meta::tenants::Naming;
 #[cfg(feature = "bft")]
-use oleaph_storage::{DaemonName, Dispatch, MessageId, OutcallId, Window};
+use oleaph_storage::{DaemonName, Dispatch, MessageId, Window};
 
 #[cfg(feature = "bft")]
 mod agree;
@@ -1045,7 +1045,8 @@ impl<R: Reach, T: Time> Client<R, T> {
 
     /// The first mails that the apps of the Byzantine fault tolerant shard
     /// `shard` sent `daemon` past `after`, or of all, and await answers to,
-    /// as its committee vouches: none when there is none after a moment.
+    /// as its committee vouches: none when there is none after a moment. Of a
+    /// space that shares its shard, those of its own apps.
     ///
     /// It asks one member more than may be faulty at once, others in turn: so
     /// one that keeps a mail to itself holds none up.
@@ -1054,8 +1055,10 @@ impl<R: Reach, T: Time> Client<R, T> {
         &self,
         shard: ShardId,
         daemon: &DaemonName,
-        after: Option<OutcallId>,
-    ) -> Vec<(OutcallId, Dispatch)> {
+        after: Option<MailPlace>,
+    ) -> Vec<(MailPlace, Dispatch)> {
+        let home = self.housed(shard).map(|(home, _)| home);
+        let shard = home.map_or(shard, Home::shard);
         let Some(anchor) = self.sitting(shard).await else {
             return Vec::new();
         };
@@ -1063,7 +1066,8 @@ impl<R: Reach, T: Time> Client<R, T> {
         let members: Vec<_> = committee.members().collect();
         let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         let turn = turn.checked_rem(members.len()).unwrap_or(0);
-        let request = Request::Shard(shard, Call::Mails(daemon.clone(), after));
+        let sought = Sought::past(home.map(Home::area), daemon, after);
+        let request = Request::Shard(shard, Call::Mails(sought.clone()));
         let ask = |(id, peer)| self.ask_noting(id, peer, &request);
         let mut asked: FuturesUnordered<_> = members
             .iter()
@@ -1074,15 +1078,21 @@ impl<R: Reach, T: Time> Client<R, T> {
             .take(Weight::OneHonest.of(committee.tolerance()))
             .map(ask)
             .collect();
+        let mut is_barred = false;
         while let Some(reply) = asked.next().await {
-            let Some(certified) = reply.ok().and_then(proved::shown) else {
+            let Ok(reply) = reply else { continue };
+            is_barred |= reply == Reply::Refused(UNALLOWED);
+            let Some(certified) = proved::shown(reply) else {
                 continue;
             };
             let vouched = self.vouched(shard, &certified, Weight::OneHonest).await;
-            let mails = vouched.and_then(|vouched| vouched.mails(daemon, after).ok());
+            let mails = vouched.and_then(|vouched| proved::mails(&vouched, &sought));
             if let Some(mails) = mails.filter(|mails| !mails.is_empty()) {
                 return mails;
             }
+        }
+        if let Some(home) = home.filter(|_| is_barred) {
+            self.lodging().follow(home).await;
         }
         Vec::new()
     }
@@ -1983,15 +1993,6 @@ impl<R: Reach, T: Time> Shards for Client<R, T> {
         }
         None
     }
-}
-
-/// Why one member asked gave no reply.
-#[derive(Debug, Clone, Copy)]
-enum Missed {
-    /// It could not be reached, or its connection broke.
-    Unanswered,
-    /// It did not answer in time.
-    Late,
 }
 
 #[cfg(test)]

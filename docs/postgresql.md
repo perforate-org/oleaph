@@ -190,7 +190,8 @@ COMMIT;
 ## Cursors
 
 `DECLARE`, `FETCH`, `MOVE` and `CLOSE` work, with `SCROLL` and `WITH HOLD`, and so do the named
-cursors of psycopg. All rows are read when the cursor is declared. `BINARY` ones are refused.
+cursors of psycopg. All rows are read when the cursor is declared, and
+[count as memory](protection.md#memory-for-requests) until it is closed. `BINARY` ones are refused.
 
 ## LISTEN and NOTIFY
 

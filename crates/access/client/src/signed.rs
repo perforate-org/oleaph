@@ -28,14 +28,14 @@ use oleaph_consensus::{Error, Replicated as _};
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey};
 use oleaph_shard::Shard;
 use oleaph_storage::{
-    Abort, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Span, Unreadable, Unsettled,
-    Version, Window,
+    Abort, AppName, Barred, Command, Deadline, KvStateOn, MessageId, Outcome, Prefix, Span,
+    Unreadable, Unsettled, Version, Window,
 };
 
-use self::apps::told_of;
+use self::apps::{there, told_of};
 use self::seclusion::Tells;
 use crate::proved;
-use crate::remote::{Call, Reply, Status, answer, put_count};
+use crate::remote::{Call, Reply, Sought, Status, answer, put_count};
 use crate::terms::{claim, status, told};
 
 /// How long a client waits before it asks again what became of a write.
@@ -412,22 +412,31 @@ async fn answered<H: Host>(replica: &Replica<H>, call: Call) -> Reply {
             .collect(),
         ),
         Call::Certified(call) => certified(replica, &call).await,
-        Call::Txn(..) | Call::Deliver(..) | Call::Mails(..) => certified(replica, &call).await,
+        Call::Txn(..) | Call::Deliver(..) | Call::Mails(_) => certified(replica, &call).await,
         Call::Listed(windows, since) => listed(replica, &windows, since).await,
         Call::Successions(epoch) => successions(replica, Epoch::new(epoch)),
         Call::Reshaped => reshaped(replica),
         Call::Grounded(command, proofs) => decide(replica, *command, &proofs).await,
-        Call::Rollout(app) => Reply::Rollout(replica.rollout(&app).map(Box::new)),
+        Call::Rollout(app) => rolled(replica, (None, &app)),
+        Call::Within(area, asked) => match *asked {
+            Call::Publish(asked) => publishing::within(replica, &area, asked).await,
+            Call::Rollout(app) => match there(replica, &area).await {
+                Ok(()) => rolled(replica, (Some(&area), &app)),
+                Err(refused) => refused,
+            },
+            other @ (Call::Begin | _) => {
+                told_of(replica, Call::Within(area, Box::new(other))).await
+            }
+        },
         apps @ (Call::Query(_)
         | Call::Live(_)
-        | Call::Within(..)
         | Call::Parting(_)
         | Call::Propose(Command::Call(_) | Command::Script(_))) => told_of(replica, apps).await,
         Call::Publish(asked) => publishing::answer(replica, asked).await,
         other @ (Call::Begin
         | Call::AsOf(_)
         | Call::Get { .. }
-        | Call::Latest(_)
+        | Call::Latest(..)
         | Call::LatestRange(_)
         | Call::LatestRanking(_)
         | Call::LatestIndexing(_)
@@ -472,6 +481,15 @@ async fn decide<H: Host>(replica: &Replica<H>, command: Command, proofs: &[Vec<u
         Ok(done) => settled(told(done)).unwrap_or(Reply::Status(Status::Pending)),
         Err(error) => Reply::Failed(error.to_string()),
     }
+}
+
+/// How far the last version of an app is that some people got before everybody
+/// did, as `replica` holds of the space of an area, or of the shard's own.
+fn rolled<H: Host>(replica: &Replica<H>, app: (Option<&Prefix>, &AppName)) -> Reply {
+    replica.rollout(app).map_or_else(
+        |_| Reply::Failed("how far the versions of the space are does not read".to_owned()),
+        |rollout| Reply::Rollout(rollout.map(Box::new)),
+    )
 }
 
 /// How each epoch after `epoch` succeeded the one before, as `replica`
@@ -535,8 +553,13 @@ async fn certified<H: Host>(replica: &Replica<H>, call: &Call) -> Reply {
             Ok(brought) => brought,
             Err(Astray(held)) => return Reply::Misrouted(held),
         }
-    } else if let Call::Mails(daemon, after) = call {
-        let shows = |shown: &Certified| shown.claims_mails(daemon, *after);
+    } else if let Call::Mails(sought) = call {
+        let shows = |shown: &Certified| match sought {
+            Sought::Shard(daemon, after) => shown.claims_mails(daemon, *after),
+            Sought::Area(..) => sought
+                .window()
+                .is_some_and(|window| shown.claims_any(&window)),
+        };
         replica.certify_once(&claim, weight, shows).await
     } else {
         replica.certify(&claim, weight)
@@ -688,7 +711,7 @@ fn patience(call: &Call) -> Option<(Duration, Reply)> {
     };
     let waits = matches!(
         asked,
-        Call::Txn(..) | Call::Deliver(..) | Call::Listed(..) | Call::Mails(..)
+        Call::Txn(..) | Call::Deliver(..) | Call::Listed(..) | Call::Mails(_)
     );
     waits.then_some((WATCH, Reply::Uncertified))
 }

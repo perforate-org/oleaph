@@ -13,6 +13,7 @@
 //! 0x04                                        those that leave it
 //! 0x05, 0x06                                  when their timers are due
 //! 0x07                                        those that wait for the web
+//! 0x08                                        those that CI services publish to
 //! ```
 //!
 //! The number is as long for every tenant, so the keys of one lie next to
@@ -246,12 +247,12 @@ impl Tenant {
                     |span: Span| own.holds(Bound::Included(span.start()), span.end().bound());
                 spans.all(fits).then_some(tenant)
             }
+            Command::Mailed(mailed) => Self::split(mailed.home()).map(|(tenant, _own)| tenant),
             Command::Prepare(_)
             | Command::Ahead(_)
             | Command::Decide(_)
             | Command::Collect(_)
             | Command::Outcalled(_)
-            | Command::Mailed(_)
             | Command::Graph(_)
             | Command::Hand(_)
             | Command::Tick

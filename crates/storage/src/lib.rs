@@ -69,6 +69,7 @@ pub use command::install::{
     Unmade, Unpacked, Writers,
 };
 pub use command::kept::area::Installed;
+pub use command::kept::area::mails::Posting;
 pub use command::kept::area::requests::Inquiry;
 pub use command::kept::area::timers::{Letter, Timer};
 pub use command::kept::modules::{
@@ -106,8 +107,8 @@ pub use command::script::library::{Library, Registered, Writes};
 pub use command::script::scout::{Missing, Scout, Settling};
 pub use command::script::{
     Act, Beat, Bounds, Draw, Edit, Ends, Graphing, Holding, Lives, MOST_LISTED, Mark, Member,
-    Members, Op, Ran, Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch, When,
-    integer,
+    Members, Op, Quota, Ran, Renew, Score, Scored, Scores, Script, Session, Side, Unread, Watch,
+    When, Within, integer,
 };
 pub use command::two_phase::{
     Author, Collect, Contents, Decide, Decided, Decision, Decisions, Handing, MAX_PARTS, Outline,
@@ -142,6 +143,6 @@ pub use state::{
     PagedCheckpoint, PagedError, PagedRange, PagedState, Parted, Parting, Past, Record, Refresh,
     Refreshed, Restrata, Room, Shelf, Shelved, Shelving, Sought, Stage, Standing, StateLeaves,
     Stock, Strata, StrataRange, Stratified, Sure, Swept, Tile, Trailing, Trials, Tried, Uncut,
-    Unlisted, Unshown, Versions, View, Witness, Written,
+    Unlisted, Unshown, Versions, View, Witness, Written, fits_in_area,
 };
 pub use version::{HistoryLimit, Retention, Unreadable, Unsettled, Version};

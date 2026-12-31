@@ -57,9 +57,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Access, AppName, Command, DaemonName, Deadline, Digest, Editions, End, Fate, Hit,
-    KeyValue, Lock, MessageId, OutcallId, Outcome, Parcel, ParcelDigest, Prefix, Prepare,
-    Readiness, Shown, Span, Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
+    MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown, Span,
+    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -79,6 +79,7 @@ pub(crate) use self::answering::live::Ground;
 pub use self::answering::live::{
     Applied, Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, Until, What,
 };
+pub use self::answering::mails::{MailPlace, Sought};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
 #[cfg(not(feature = "bft"))]
@@ -86,9 +87,9 @@ use self::answering::query;
 pub(crate) use self::answering::query::is_told;
 pub use self::answering::query::{Faced, Query};
 pub use self::answering::rehearse::{Rehearsal, Rehearse, Rehearsed};
+use self::answering::shown;
 pub use self::answering::status::Status;
 pub use self::answering::{answer, answer_indexed};
-use self::answering::{mails, shown};
 #[cfg(feature = "bft")]
 pub(crate) use self::answering::{propose, query};
 pub(crate) use self::as_of::Reached;
@@ -300,10 +301,11 @@ pub enum Call {
     /// The values of keys as of the newest version the replica applied,
     /// all at that one version: [`Call::Get`] at the version
     /// [`Call::Begin`] gives, in one round. A [`Reply::Values`], in the
-    /// keys' order; at most [`MOST_LATEST`] keys. Members of a committee
+    /// keys' order; at most [`MOST_LATEST`] keys, whose values fit the
+    /// quota, or it is refused ([`TooMuch`](oleaph_storage::Failure::TooMuch)). Members of a committee
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
-    Latest(Vec<Vec<u8>>),
+    Latest(Vec<Vec<u8>>, Quota),
     /// The entries a window asks for as of the newest version the replica
     /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
@@ -414,11 +416,10 @@ pub enum Call {
     /// The committee is to have said so at this moment or later: a member
     /// of one that rests, as no one writes to its shard, has it say so anew.
     Listed(Vec<Window>, Deadline),
-    /// The first mails that the apps of a Byzantine fault tolerant shard sent
-    /// a daemon past an outcall, or of all, and await answers to: a
-    /// [`Reply::Certified`] of them. The member waits a moment for one to
-    /// come.
-    Mails(DaemonName, Option<OutcallId>),
+    /// The first of these mails that the apps of a Byzantine fault tolerant
+    /// shard sent a daemon, and await answers to: a [`Reply::Certified`] of
+    /// them. The member waits a moment for one to come.
+    Mails(Sought),
     /// How each epoch after the one named succeeded the one before, as a
     /// member of a Byzantine fault tolerant shard knows: a
     /// [`Reply::Successions`]. A client that believes the committee of
@@ -804,7 +805,7 @@ impl Call {
     pub fn reads(&self) -> Option<oleaph_storage::Reach<'_>> {
         match self {
             Self::Get { key, .. } => oleaph_storage::Reach::of([key.as_slice()]),
-            Self::Latest(keys) | Self::Await { keys, .. } => {
+            Self::Latest(keys, _) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
             Self::LatestRange(window) | Self::Scan { window, .. } => spanned(window.span()),
@@ -827,7 +828,7 @@ impl Call {
             | Self::Deliver(..)
             | Self::Grounded(..)
             | Self::Listed(..)
-            | Self::Mails(..)
+            | Self::Mails(_)
             | Self::Successions(_)
             | Self::Reshaped { .. }
             | Self::Parcel { .. }
@@ -886,7 +887,10 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 put_bytes(out, key)?;
             }
-            Self::Latest(keys) => put_keys(out, LATEST, keys)?,
+            Self::Latest(keys, quota) => {
+                put_keys(out, LATEST, keys)?;
+                out.extend_from_slice(&quota.bytes().to_le_bytes());
+            }
             Self::Await { keys, within } => {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
@@ -947,7 +951,7 @@ impl Call {
             Self::Deliver(ids, proof) => shown::put_delivered(out, ids, proof)?,
             Self::Grounded(command, proofs) => shown::put_grounded(out, command, proofs)?,
             Self::Listed(windows, since) => put_listed(out, windows, *since)?,
-            Self::Mails(daemon, after) => mails::put(out, daemon, *after)?,
+            Self::Mails(sought) => sought.put(out)?,
             Self::Successions(epoch) => {
                 out.push(SUCCEED);
                 out.extend_from_slice(&epoch.to_le_bytes());
@@ -977,7 +981,7 @@ impl Call {
             | Self::Txn(..)
             | Self::Deliver(..) => true,
             // One proof shows one key's newest value, not several.
-            Self::Latest(keys) => keys.len() == 1,
+            Self::Latest(keys, _) => keys.len() == 1,
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
@@ -994,7 +998,7 @@ impl Call {
             | Self::Certified(_)
             | Self::Grounded(..)
             | Self::Listed(..)
-            | Self::Mails(..)
+            | Self::Mails(_)
             | Self::Successions(_)
             | Self::Reshaped
             | Self::Parcel { .. }
@@ -1037,7 +1041,14 @@ impl Call {
             WITHIN => {
                 let area = Prefix::new(reader.bytes()?);
                 let asked = Self::decode_plain(reader.read()?, reader)?;
-                if matches!(asked, Self::Face(_) | Self::Editions(_) | Self::Parting(_)) {
+                if matches!(
+                    asked,
+                    Self::Face(_)
+                        | Self::Editions(_)
+                        | Self::Rollout(_)
+                        | Self::Parting(_)
+                        | Self::Publish(_)
+                ) {
                     Ok(Self::Within(area, Box::new(asked)))
                 } else {
                     Err(DecodeError::Invalid)
@@ -1055,7 +1066,7 @@ impl Call {
                 at: Version::new(reader.read()?),
                 key: reader.bytes()?.to_vec(),
             }),
-            LATEST => Ok(Self::Latest(read_keys(reader)?)),
+            LATEST => Ok(Self::Latest(read_keys(reader)?, Quota::of(reader.read()?))),
             AWAIT => Ok(Self::Await {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),
@@ -1104,7 +1115,7 @@ impl Call {
             GROUNDED => shown::read_grounded(reader)
                 .map(|(command, proofs)| Self::Grounded(Box::new(command), proofs)),
             LIST => read_listed(reader),
-            MAILS => mails::read(reader).map(|(daemon, after)| Self::Mails(daemon, after)),
+            MAILS => Sought::read(reader).map(Self::Mails),
             SUCCEED => Ok(Self::Successions(reader.read()?)),
             PARCEL => Ok(Self::Parcel {
                 at: Version::new(reader.read()?),
