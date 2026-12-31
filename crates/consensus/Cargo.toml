@@ -13,6 +13,7 @@ categories.workspace = true
 [dependencies]
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-watches.workspace = true
 oleaph-codec.workspace = true
 oleaph-crypto.workspace = true
 oleaph-turns.workspace = true

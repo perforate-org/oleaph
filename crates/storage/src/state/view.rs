@@ -8,6 +8,7 @@ use oleaph_cow::Packed;
 
 use super::clock::Seen;
 use super::medium::leading;
+use super::noted::{Walked, Witness, read_to};
 use super::{Depth, History, Keys, Memory};
 use crate::across::Deadline;
 use crate::command::txn::{KeyRange, is_ordered};
@@ -22,6 +23,7 @@ pub struct View<'a, M = Memory> {
     /// The newest version of the state, which `keys` hold none past.
     newest: Version,
     seen: Seen<'a>,
+    witness: Option<&'a dyn Witness>,
 }
 
 impl<M> Clone for View<'_, M> {
@@ -39,11 +41,39 @@ impl<'a, M> View<'a, M> {
     /// What `keys`, of a state whose newest version is `newest`, hold of the
     /// versions `seen`.
     pub(super) const fn new(keys: &'a M, newest: Version, seen: Seen<'a>) -> Self {
-        Self { keys, newest, seen }
+        Self {
+            keys,
+            newest,
+            seen,
+            witness: None,
+        }
     }
 }
 
 impl<'a, M: Keys> View<'a, M> {
+    /// The same, whose reads `witness` notes, if there is one.
+    #[must_use]
+    pub const fn witnessed(self, witness: Option<&'a dyn Witness>) -> Self {
+        Self { witness, ..self }
+    }
+
+    /// Tells the witness that a read looked at `key`.
+    fn looked(self, key: &[u8]) {
+        if let Some(witness) = self.witness {
+            witness.key(key);
+        }
+    }
+
+    /// What `stored` holds, if it is there at the view's moment.
+    fn alive(self, stored: Cow<'a, [u8]>) -> Option<Cow<'a, [u8]>> {
+        let moment = self.seen.moment();
+        if let Some(witness) = self.witness {
+            let lifetime = Stored::read(&stored).map(Stored::lifetime);
+            tell_end(witness, lifetime, moment);
+        }
+        alive(stored, moment)
+    }
+
     /// The version it shows.
     #[must_use]
     pub const fn at(self) -> Version {
@@ -82,10 +112,11 @@ impl<'a, M: Keys> View<'a, M> {
     ///
     /// When the medium fails.
     pub fn get(self, key: &[u8]) -> Result<Option<Cow<'a, [u8]>>, M::Error> {
+        self.looked(key);
         let versions = self.keys.versions(key, self.depth())?;
         Ok(versions
             .and_then(|versions| self.shown(versions))
-            .and_then(|stored| alive(stored, self.seen.moment())))
+            .and_then(|stored| self.alive(stored)))
     }
 
     /// Has `see` see the value of each of `keys`, as [`View::get`] gives it,
@@ -99,9 +130,12 @@ impl<'a, M: Keys> View<'a, M> {
         keys: &Packed,
         mut see: impl FnMut(usize, Option<&[u8]>),
     ) -> Result<(), M::Error> {
+        if self.witness.is_some() {
+            keys.iter().for_each(|key| self.looked(key));
+        }
         self.keys.versions_each(keys, self.depth(), |place, kept| {
             let stored = kept.and_then(|history| self.shown(history));
-            let value = stored.and_then(|stored| alive(stored, self.seen.moment()));
+            let value = stored.and_then(|stored| self.alive(stored));
             see(place, value.as_deref());
         })
     }
@@ -112,12 +146,14 @@ impl<'a, M: Keys> View<'a, M> {
     ///
     /// When the medium fails.
     pub fn stored(self, key: &[u8]) -> Result<Option<(Vec<u8>, Lifetime)>, M::Error> {
+        self.looked(key);
         let versions = self.keys.versions(key, self.depth())?;
         let shown = versions.and_then(|versions| self.shown(versions));
-        Ok(shown
-            .as_deref()
-            .and_then(Stored::read)
-            .map(|stored| (stored.value().to_vec(), stored.lifetime())))
+        let stored = shown.as_deref().and_then(Stored::read);
+        if let Some(witness) = self.witness {
+            tell_end(witness, stored.map(Stored::lifetime), self.seen.moment());
+        }
+        Ok(stored.map(|stored| (stored.value().to_vec(), stored.lifetime())))
     }
 
     /// The entries with keys between `start` and `end` at this version
@@ -159,10 +195,9 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
-        let moment = self.seen.moment();
         self.stored_in(order, start, end)
             .filter_map(move |record| match record {
-                Ok((key, stored)) => Some(Ok((key, alive(stored, moment)?))),
+                Ok((key, stored)) => Some(Ok((key, self.alive(stored)?))),
                 Err(error) => Some(Err(error)),
             })
     }
@@ -184,12 +219,12 @@ impl<'a, M: Keys> View<'a, M> {
         start: Bound<&[u8]>,
         end: Bound<&[u8]>,
     ) -> impl Iterator<Item = Result<Entry<'a>, M::Error>> + 'a + use<'a, M> {
-        self.keys
-            .walk(order, (start, end), self.depth())
-            .filter_map(move |record| match record {
-                Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
-                Err(error) => Some(Err(error)),
-            })
+        let entries = self.keys.walk(order, (start, end), self.depth());
+        let entries = entries.filter_map(move |record| match record {
+            Ok((key, history)) => Some(Ok((key, self.shown(history)?))),
+            Err(error) => Some(Err(error)),
+        });
+        Walked::new(entries, self.witness, order, (start, end))
     }
 
     /// How many keys between `start` and `end` hold a value at this
@@ -202,6 +237,7 @@ impl<'a, M: Keys> View<'a, M> {
     /// When the medium fails.
     pub fn count_stored(self, start: Bound<&[u8]>, end: Bound<&[u8]>) -> Result<u64, M::Error> {
         if self.at() == self.newest {
+            read_to(self.witness, Order::Ascending, (start, end), None);
             return self.keys.holding(start, end, self.at());
         }
         self.stored_range(start, end)
@@ -225,7 +261,14 @@ impl<'a, M: Keys> View<'a, M> {
         if self.at() == self.newest {
             let found = self.keys.nth_holding(start, index, self.at())?;
             // Within the end as a range from just past the key would be.
-            return Ok(found.filter(|key| is_ordered(Bound::Excluded(key), end)));
+            let found = found.filter(|key| is_ordered(Bound::Excluded(key), end));
+            read_to(
+                self.witness,
+                Order::Ascending,
+                (start, end),
+                found.as_deref(),
+            );
+            return Ok(found);
         }
         let skip = usize::try_from(index).unwrap_or(usize::MAX);
         let found = self.stored_range(start, end).nth(skip);
@@ -246,11 +289,25 @@ impl<'a, M: Keys> View<'a, M> {
     ) -> Result<Vec<Vec<u8>>, M::Error> {
         if self.at() == self.newest {
             let range = KeyRange::new(start, end);
-            return leading(self.keys, (order, range, take), self.newest);
+            let found = leading(self.keys, (order, range, take), self.newest)?;
+            let is_full = u64::try_from(found.len()).is_ok_and(|count| count >= take);
+            let last = found.last().filter(|_| is_full).map(Vec::as_slice);
+            if take > 0 {
+                read_to(self.witness, order, (start, end), last);
+            }
+            return Ok(found);
         }
         self.stored_in(order, start, end)
             .take(usize::try_from(take).unwrap_or(usize::MAX))
             .map(|record| record.map(|(key, _)| key.into_owned()))
             .collect()
+    }
+}
+
+/// Tells `witness` when what has `lifetime`, and is there at `now`, goes.
+fn tell_end(witness: &dyn Witness, lifetime: Option<Lifetime>, now: Deadline) {
+    let deadline = lifetime.and_then(Lifetime::deadline);
+    if let Some(deadline) = deadline.filter(|deadline| *deadline > now) {
+        witness.expires(deadline);
     }
 }

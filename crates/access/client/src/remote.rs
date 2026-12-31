@@ -74,6 +74,7 @@ mod places;
 mod procedure;
 mod search;
 
+pub use self::answering::live::{Changes, Findings, Heed, Kept, Live, MOST_LEFT, Read, Told, What};
 pub use self::answering::mails::{MailPlace, Sought};
 pub use self::answering::parting::{Parted, Parting};
 pub use self::answering::publishing::{Noted, Publishing};
@@ -156,6 +157,7 @@ const ROLLOUT: u8 = 44;
 const WITHIN: u8 = 45;
 const PUBLISH: u8 = 46;
 const MAILS: u8 = 47;
+const LIVE: u8 = 48;
 
 const MAPPED: u8 = 1;
 const BEGUN: u8 = 2;
@@ -207,6 +209,7 @@ const TOO_LARGE: u8 = 48;
 const WORDED: u8 = 49;
 const ROLLED: u8 = 50;
 const NOTED: u8 = 51;
+const TOLD: u8 = 52;
 
 /// The tag of [`Wait::Appended`].
 const APPENDED_FIRST: u8 = 0;
@@ -469,6 +472,10 @@ pub enum Call {
     /// [`Reply::Rollout`]. A member of a Byzantine fault tolerant shard
     /// answers, by its state; of another space, the meta shard keeps it.
     Rollout(AppName),
+    /// What a node asks that keeps answers up to date, of the leader of a
+    /// crash fault tolerant shard: a [`Reply::Told`], or for a read that finds
+    /// nothing out what it alone is answered.
+    Live(Box<Live>),
     /// How ready the node is to run the app's body of a digest, which a
     /// controller asks each member of a Byzantine fault tolerant shard
     /// before it switches the app to it: a [`Reply::Readiness`]. Any
@@ -622,6 +629,8 @@ pub enum Reply {
     Editions(Box<Editions>, Left),
     /// The answer to [`Call::Rollout`]: `None` when the app had none.
     Rollout(Option<Box<Rollout>>),
+    /// The answer to [`Call::Live`].
+    Told(Box<Told>),
     /// The answer to [`Call::Readiness`]: `None` when the node was not told
     /// to make the body ready.
     Readiness(Option<Readiness>),
@@ -778,7 +787,11 @@ impl Call {
     /// longer than to look something up: milliseconds, for one in JS.
     #[must_use]
     pub const fn runs_an_app(&self) -> bool {
-        matches!(self, Self::Query(_) | Self::Rehearse(_))
+        if let Self::Live(asked) = self {
+            asked.runs_an_app()
+        } else {
+            matches!(self, Self::Query(_) | Self::Rehearse(_))
+        }
     }
 
     /// The keys it reads, from the first to the last, if it reads keys of
@@ -824,6 +837,7 @@ impl Call {
             | Self::Face(_)
             | Self::Editions(_)
             | Self::Rollout(_)
+            | Self::Live(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
@@ -852,7 +866,7 @@ impl Call {
 
     /// How long the call may take where it runs.
     pub(crate) fn takes(&self) -> Takes {
-        if matches!(self, Self::Query(_))
+        if matches!(self, Self::Query(_) | Self::Live(_))
             || matches!(self, Self::Propose(command) if is_long(command))
         {
             Takes::Long
@@ -896,6 +910,7 @@ impl Call {
             Self::Query(query) => query.encode(out)?,
             Self::Rehearse(asked) => asked.encode(out)?,
             Self::Editions(app) => put_tagged(out, EDITIONS, app.as_str().as_bytes())?,
+            Self::Live(asked) => asked.encode(out)?,
             Self::Rollout(app) => put_tagged(out, ROLLOUT, app.as_str().as_bytes())?,
             Self::Face(app) => put_tagged(out, FACE, app.to_string().as_bytes())?,
             Self::Readiness(digest) => query::put_asked(out, *digest),
@@ -991,6 +1006,7 @@ impl Call {
             | Self::Face(_)
             | Self::Editions(_)
             | Self::Rollout(_)
+            | Self::Live(_)
             | Self::Readiness(_)
             | Self::Parting(_)
             | Self::Publish(_)
@@ -1067,6 +1083,7 @@ impl Call {
             QUERY => Ok(Self::Query(Box::new(Query::decode(reader)?))),
             REHEARSE => Ok(Self::Rehearse(Box::new(Rehearse::decode(reader)?))),
             EDITIONS => procedure::spelled(reader).map(Self::Editions),
+            LIVE => Ok(Self::Live(Box::new(Live::decode(reader)?))),
             ROLLOUT => procedure::spelled(reader).map(Self::Rollout),
             FACE => query::read_shown(reader).map(Self::Face),
             READINESS => Ok(Self::Readiness(Digest::decode(reader)?)),
@@ -1175,6 +1192,7 @@ impl Reply {
             | Self::Face(..)
             | Self::Editions(..)
             | Self::Rollout(_)
+            | Self::Told(_)
             | Self::Readiness(_)
             | Self::Parted(_)
             | Self::Noted(_)
@@ -1277,6 +1295,7 @@ impl Reply {
             Self::Routed(routed) => routed.encode(&mut out)?,
             Self::Rehearsed(rehearsed) => rehearsed.encode(&mut out)?,
             Self::Editions(editions, left) => query::put_editions(&mut out, editions, left)?,
+            Self::Told(told) => told.encode(&mut out)?,
             Self::Rollout(rollout) => query::put_rollout(&mut out, rollout.as_deref()),
             Self::Face(digest, face) => query::put_face(&mut out, *digest, face)?,
             Self::Readiness(readiness) => query::put_readiness(&mut out, *readiness),
@@ -1342,7 +1361,7 @@ impl Reply {
             SLICE => Self::Slice(Slice::decode(&mut reader)?),
             INDEXED => Self::Indexed(Indexed::decode(&mut reader)?),
             GRAPH => Self::Graph(oleaph_graph::found::decode(&mut reader)?),
-            THEN => Self::AsOf(as_of::read_found(&mut reader)?),
+            THEN => Self::AsOf(as_of::read_sights(&mut reader)?),
             MOVED => Self::Moved(Box::new(Moved::decode(&mut reader)?)),
             BESIDE => {
                 let (found, locks) = locked::read_beside(&mut reader)?;
@@ -1380,6 +1399,7 @@ impl Reply {
                 Box::new(Editions::decode(&mut reader)?),
                 Left::decode(&mut reader)?,
             ),
+            TOLD => Self::Told(Box::new(Told::decode(&mut reader)?)),
             ROLLED => Self::Rollout(query::read_rollout(&mut reader)?),
             FACED => {
                 let (digest, face) = query::read_face(&mut reader)?;
