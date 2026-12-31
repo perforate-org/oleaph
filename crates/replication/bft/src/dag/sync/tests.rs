@@ -758,9 +758,9 @@ fn listed() -> Vec<oleaph_graph::Listed> {
     oleaph_graph::Roots::of(&graph).chunks(&graph)
 }
 
-/// A parcel a byte longer than a batch, of `tag`.
+/// A parcel a byte longer than a quarter of a batch, of `tag`.
 fn load(tag: u8) -> Parcel {
-    Parcel::new(&vec![tag; Batch::LIMIT + 1]).unwrap()
+    Parcel::new(&vec![tag; (Batch::LIMIT >> 2) + 1]).unwrap()
 }
 
 /// The block of `core` that names the parcel `named`.

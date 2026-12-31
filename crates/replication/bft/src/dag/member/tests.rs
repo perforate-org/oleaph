@@ -459,7 +459,7 @@ fn the_members_apply_the_commands_they_are_given_to_the_same_state() {
 #[test]
 fn commands_too_long_for_a_block_run_as_one() {
     let mut table = Table::new();
-    let long = vec![7; crate::vertex::Batch::LIMIT + 1_000];
+    let long = vec![7; (crate::vertex::Batch::LIMIT >> 2) + 1_000];
     let parcel = Parcel::new(&put(1, "long", &long)).unwrap();
     table.tell(1, Told::given(parcel));
     table.submit(1, put(2, "a", b"1"));
@@ -814,7 +814,7 @@ fn commands_go_to_each_member_once_and_before_the_block_that_names_them() {
 fn a_block_goes_before_the_commands_of_the_blocks_after_it() {
     let mut table = Table::new();
     let value = vec![7; 60_000];
-    for nonce in 1..=60 {
+    for nonce in 1..=240 {
         table.submit(0, put(nonce, "a", &value));
     }
     let mut ahead: BTreeSet<Digest> = BTreeSet::new();

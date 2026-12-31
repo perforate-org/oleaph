@@ -25,6 +25,11 @@ use super::parcel::Given;
 use crate::header::{Depth, Round};
 use crate::order::{Order, Place};
 
+/// How many bytes of offers one block carries at most, but for a parcel: 1
+/// MiB. They go again while no height holds them, so a long list of them
+/// leaves blocks room to come soon.
+const MOST: u64 = 1_048_576;
+
 /// An order by which a committee changes itself or its shard, for a member
 /// to offer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,7 +120,7 @@ impl Posts {
             first.offered = round;
             return Some(apart);
         }
-        let mut left = u64::try_from(Batch::LIMIT).map_or(room, |limit| room.min(limit));
+        let mut left = room.min(MOST);
         let mut waiting = VecDeque::new();
         for turn in turns {
             let Given::Short(command) = &turn.given else {
@@ -143,11 +148,11 @@ impl Posts {
 mod tests {
     use oleaph_consensus::NodeId;
 
-    use super::{Post, Posts};
+    use super::{MOST, Post, Posts};
     use crate::fixture::{DOMAIN, change_to, key};
     use crate::header::{Depth, Round};
     use crate::order::{Order, Place};
-    use crate::vertex::{Batch, Command, Given, Load, Parcel};
+    use crate::vertex::{Command, Given, Load, Parcel};
 
     /// The floors lie so deep that offers go every four rounds.
     const DEPTH: Depth = Depth::new(16);
@@ -205,7 +210,7 @@ mod tests {
     fn what_does_not_go_with_one_block_goes_with_the_next() {
         let mut posts = Posts::default();
         let long = command(0, Command::LIMIT);
-        assert_eq!(4 * long.framed(), Batch::LIMIT);
+        assert_eq!(u64::try_from(4 * long.framed()), Ok(MOST));
         let of = |tag: u8| post(tag.into(), command(tag, Command::LIMIT));
         posts.renew((1..=6).map(of).collect(), Round::new(1));
         assert_eq!(offers(&mut posts, 5, u64::MAX), Some(vec![1, 2, 3, 4]));
@@ -218,7 +223,7 @@ mod tests {
     #[test]
     fn a_parcel_is_offered_alone() {
         let mut posts = Posts::default();
-        let parcel = Parcel::new(&vec![2; Batch::LIMIT]).unwrap();
+        let parcel = Parcel::new(&vec![2; Command::LIMIT + 1]).unwrap();
         let size = u64::from(parcel.named().size());
         let all = vec![
             post(1, command(1, 9)),
