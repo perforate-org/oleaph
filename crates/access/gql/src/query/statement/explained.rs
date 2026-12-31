@@ -23,6 +23,7 @@ use crate::plan::change::{Apart, Change, Merge, Met};
 use crate::plan::expr::{Expr, Fold};
 use crate::plan::looking::{Alike, Lookup};
 use crate::plan::lower::Purpose;
+use crate::plan::searched::Search;
 use crate::plan::window::Window;
 use crate::plan::{
     Along, Around, Aside, Beside, Branch, Chosen, Fixpoint, Hop, Landing, Leading, Listed, Once,
@@ -263,6 +264,7 @@ impl Telltale<'_> {
                 return from;
             }
             Step::Hop(hop) => Self::beside(from, self.hop("Edge Scan", hop)),
+            Step::Search(search) => Self::beside(from, self.searched(search)),
             Step::Tally(hop, times) => {
                 let scan = self.hop("Edge Count Scan", hop);
                 self.0.hold(*times, "count(*)".to_owned());
@@ -627,26 +629,50 @@ impl Telltale<'_> {
         }
     }
 
+    /// `scan`, of the `chosen` of the paths that come `once` to some things.
+    fn chosen(mut scan: Explained, once: Once, chosen: Chosen) -> Explained {
+        if once != Once::Nothing {
+            scan = scan.tell("Path Mode", path_mode(once).to_owned());
+        }
+        let shortest = match chosen {
+            Chosen::All => return scan,
+            Chosen::Paths(1) => "one".to_owned(),
+            Chosen::Lengths(1) => "all".to_owned(),
+            Chosen::Paths(paths) => format!("{paths} paths"),
+            Chosen::Lengths(lengths) => format!("{lengths} lengths"),
+        };
+        scan.tell("Shortest", shortest)
+    }
+
+    /// What `search` does: a scan of the edges of each part, if it has several.
+    fn searched(&mut self, search: &Search) -> Explained {
+        let parts = search.parts().iter().map(|part| {
+            let scan = self.hop("Edge Scan", &part.hop);
+            let conditions = part.conditions.iter().map(|one| self.0.expr(one));
+            let conditions: Vec<_> = conditions.collect();
+            if conditions.is_empty() {
+                scan
+            } else {
+                scan.tell("Filter", conditions.join(" AND "))
+            }
+        });
+        let mut parts: Vec<_> = parts.collect();
+        if let Some(walk) = search.walk() {
+            self.0.hold(walk, "path".to_owned());
+        }
+        let only = parts.pop_if(|_| search.parts().len() == 1);
+        let scan = only.unwrap_or_else(|| Explained::over("Path Scan", parts));
+        Self::chosen(scan, search.once(), search.chosen())
+    }
+
     /// `scan`, of `walks` along edges that go by `row`.
     fn walks(&mut self, scan: Explained, walks: &Walks, row: &str) -> Explained {
         if let Some(slot) = walks.walk {
             self.0.hold(slot, format!("{row}.path"));
         }
         let most = walks.most.map(|most| most.to_string()).unwrap_or_default();
-        let mut scan = scan.tell("Edges", format!("{}..{most}", walks.least));
-        if walks.once != Once::Nothing {
-            scan = scan.tell("Path Mode", path_mode(walks.once).to_owned());
-        }
-        let shortest = match walks.chosen {
-            Chosen::All => None,
-            Chosen::Paths(1) => Some("one".to_owned()),
-            Chosen::Lengths(1) => Some("all".to_owned()),
-            Chosen::Paths(paths) => Some(format!("{paths} paths")),
-            Chosen::Lengths(lengths) => Some(format!("{lengths} lengths")),
-        };
-        if let Some(shortest) = shortest {
-            scan = scan.tell("Shortest", shortest);
-        }
+        let scan = scan.tell("Edges", format!("{}..{most}", walks.least));
+        let scan = Self::chosen(scan, walks.once, walks.chosen);
         let held = self.0.held();
         let mut conditions = Vec::new();
         for asked in &walks.asked {

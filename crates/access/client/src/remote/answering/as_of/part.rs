@@ -5,7 +5,9 @@ use std::ops::RangeInclusive;
 
 use lara_graph::{Direction, EdgeLabel, NodeLabel};
 use oleaph_gql::{Mark, Page, RecordOf, Stretch};
-use oleaph_graph::{Ask, Common, Fans, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp};
+use oleaph_graph::{
+    Ask, Bounds, Common, Fans, Finding, GlobalVertexId, GraphRead, Refusal, Roster, Vgp,
+};
 use oleaph_shard::{Reading, Shard, Source};
 use oleaph_storage::group::{holds_partition, holds_partitions, roster};
 use oleaph_storage::{
@@ -165,6 +167,16 @@ impl<'s, M: Keys> Part<'s, M> {
     /// The vertices that `roster` lists.
     pub(super) fn list(&self, roster: &Roster) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
         Ok(self.state.vertices_as_of(self.moment, roster)?)
+    }
+
+    /// The vertices with `label`, but for some of those that have a value that
+    /// one of `bounds` rules out.
+    pub(super) fn list_sifted(
+        &self,
+        label: NodeLabel,
+        bounds: &[Bounds],
+    ) -> Result<Vec<GlobalVertexId>, Unread<M::Error>> {
+        Ok(self.state.sifted_as_of(self.moment, (label, bounds))?)
     }
 
     /// How many vertices `roster` would list, were it to want them all.

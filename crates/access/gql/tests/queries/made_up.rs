@@ -4,6 +4,7 @@
 mod edits;
 pub(crate) mod model;
 mod model_of_edits;
+mod parted;
 mod shortest;
 mod viewed;
 mod walks;

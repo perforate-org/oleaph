@@ -210,6 +210,10 @@ target = "docs/queries.md#shortest-paths"
 quote = "`ANY SHORTEST` finds one shortest path between two nodes, and `ALL SHORTEST` every path of that length."
 
 [[spec]]
+target = "docs/queries.md#shortest-paths"
+quote = "Several edges after the prefix are one path, and it is the whole of it that counts."
+
+[[spec]]
 target = "docs/queries.md#making-two-nodes-one"
 quote = "moves those of a larger node too, some at a time"
 

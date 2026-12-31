@@ -11,6 +11,7 @@ mod expr;
 mod names;
 pub(crate) mod narrow;
 mod newest;
+mod tables;
 mod told;
 mod walking;
 mod window;
@@ -54,8 +55,8 @@ use crate::plan::access::toward::toward;
 use crate::plan::beside::beside;
 use crate::plan::early::early;
 use crate::plan::expr::{Expr, Function, Labels};
+use crate::plan::lower::tables::Told;
 use crate::plan::ranked::ranked;
-use crate::plan::told::Told;
 use crate::plan::{
     Along, Aside, Branch, Fixpoint, Hop, Landing, Listed, Plan, Reach, Repeats, Sets, Slot, Step,
     Taken, Unmatched, Unnested,
@@ -383,6 +384,20 @@ impl<'q> Lower<'q> {
         Ok(())
     }
 
+    /// Adds the steps that give the values of `bindings` to `steps`.
+    fn bind(
+        &mut self,
+        bindings: &[ast::LetBinding],
+        scope: &mut Scope,
+        steps: &mut Vec<Step>,
+    ) -> Result<(), Refused> {
+        for binding in bindings {
+            let value = self.terms.expr(&binding.value, scope)?;
+            steps.push(Step::Let(scope.bind(&binding.variable), value));
+        }
+        Ok(())
+    }
+
     /// Adds the steps of `op`, the first of `rest`, to `steps`.
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -410,18 +425,14 @@ impl<'q> Lower<'q> {
             PlanOp::Filter { condition } => {
                 self.filter(slice::from_ref(condition), scope, steps)?;
             }
-            PlanOp::Let { bindings } => {
-                for binding in bindings {
-                    let value = self.terms.expr(&binding.value, scope)?;
-                    steps.push(Step::Let(scope.bind(&binding.variable), value));
-                }
-            }
+            PlanOp::Let { bindings } => self.bind(bindings, scope, steps)?,
             PlanOp::CallProcedure { .. } => self.call(op, scope, steps)?,
             PlanOp::For { .. } => steps.push(self.unnest(op, scope)?),
             PlanOp::DistinctEdges { edges } => steps.push(walking::trail(edges, scope)),
             PlanOp::DistinctNodes { .. } => steps.extend(walking::apart(op, scope)?),
             PlanOp::HopFilter { .. } => self.was_asked()?,
             PlanOp::ShortestPath { .. } => self.search(rest, scope, steps)?,
+            PlanOp::SearchPaths { .. } => self.searched(op, scope, steps)?,
             PlanOp::KeepBindings { bindings } => scope.keep(bindings),
             PlanOp::OptionalMatch { sub_plan } => {
                 steps.push(Step::Optional(self.branch(sub_plan, scope)?));

@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use super::expr::{Expr, Fold};
-use super::{Around, Beside, Repeats, Slot, Step};
+use super::expr::{Expr, Fold, reads};
+use super::{Around, Beside, Landing, Repeats, Slot, Step};
 
 /// `steps`, after which `columns` are read, with what those that look at
 /// many rows want worked out before them, and what is read of several
@@ -385,6 +385,9 @@ fn found(step: &mut Step, vertices: &mut BTreeSet<Slot>) {
         vertices.extend(hop.to.filled());
     } else if let Step::Along(hop, _) = step {
         vertices.extend(hop.to.filled().into_iter().chain([hop.from]));
+    } else if let Step::Search(search) = step {
+        let ends = search.parts().iter().map(|part| part.hop.to);
+        vertices.extend(ends.filter_map(Landing::filled));
     }
     for within in step.within().into_iter().flatten() {
         found(within, vertices);
@@ -429,16 +432,6 @@ pub(super) fn mentions(step: &mut Step, places: &mut BTreeSet<Slot>) {
     }
     for within in step.within().into_iter().flatten() {
         mentions(within, places);
-    }
-}
-
-/// Adds each place that `expr` reads or fills to `places`.
-pub(crate) fn reads(expr: &mut Expr, places: &mut BTreeSet<Slot>) {
-    if let Expr::Bound(slot) | Expr::Let(slot, _) | Expr::Each(_, slot, _) = expr {
-        let _is_new = places.insert(*slot);
-    }
-    for child in expr.children() {
-        reads(child, places);
     }
 }
 

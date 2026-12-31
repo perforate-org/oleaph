@@ -16,7 +16,7 @@ use oleaph_data::PropertyId;
 
 use self::implied::is_implied;
 use self::told::{Told, either};
-use super::early::reads;
+use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
 use super::looking::{Alike, Holding, Lookup, Way};
 use super::{Along, Hop, Landing, Listed, Reach, Score, Slot, Step, Taken};
@@ -353,6 +353,21 @@ fn apart<'f>(facts: impl IntoIterator<Item = &'f Expr>) -> Vec<&'f Expr> {
         }
     }
     each
+}
+
+/// How the properties of what is in `slot` compare with what is the same for
+/// every row, where each of `met` is true.
+pub(crate) fn compared_with_fixed<'e>(
+    met: impl Iterator<Item = &'e Expr>,
+    slot: Slot,
+) -> impl Iterator<Item = (PropertyId, CmpOp, &'e Expr)> {
+    let compared = apart(met).into_iter().flat_map(told::sides);
+    compared.filter_map(move |(of, op, with)| {
+        let property = property_of(of, slot)?;
+        let mut read = BTreeSet::new();
+        reads(&mut with.clone(), &mut read);
+        read.is_empty().then_some((property, op, with))
+    })
 }
 
 /// Whether what compares so `with` something is more than zero.

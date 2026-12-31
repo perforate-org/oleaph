@@ -121,6 +121,7 @@ pub(super) fn met<'a>(steps: &'a [Step], after: &[&'a Expr]) -> Vec<&'a Expr> {
             Step::Scan(..)
             | Step::Census(..)
             | Step::Hop(_)
+            | Step::Search(_)
             | Step::Tally(..)
             | Step::Near(..)
             | Step::Page(..)

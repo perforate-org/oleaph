@@ -653,6 +653,40 @@ const ANSWERS: &[(&str, &str)] = &[
         "MATCH (x:Person) MATCH p = ANY SHORTEST (a:Admin)(()-[:KNOWS]->(v) WHERE v.name <> x.name)+(b {name: 'Dan'}) RETURN x.name, PATH_LENGTH(p) AS n",
         "Ada, 2; Bob, 2",
     ),
+    // The whole paths between two nodes are compared, whatever they lead over.
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b)-[:LIVES]->(c) RETURN b.name, c.name",
+        "Ada, Rome; Cyd, Oslo",
+    ),
+    (
+        "MATCH (a:Person WHERE a.age > 0), (x {name: 'Bob'}) ORDER BY a.age LIMIT 1 MATCH ANY SHORTEST (a)-[:KNOWS]->*(b WHERE b.name <> x.name)-[:LIVES]->(c) RETURN b.name, c.name",
+        "Ada, Rome; Cyd, Oslo",
+    ),
+    // Where the paths end, a part before may read already.
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b WHERE b.name <> c.name)-[:KNOWS]->(c) RETURN b.name, c.name",
+        "Ada, Bob; Ada, Cyd; Cyd, Ada; Cyd, Dan",
+    ),
+    (
+        "MATCH (a:Person WHERE a.age > 0) ORDER BY a.age LIMIT 1 MATCH ANY SHORTEST (a)-[:KNOWS]->*(b)-[:LIVES]->(c) RETURN b.name, c.name",
+        "Bob, Rome; Cyd, Oslo",
+    ),
+    (
+        "MATCH SHORTEST 2 (a:Admin)-[:KNOWS]->*(b)-[:LIVES]->(c) RETURN b.name, c.name",
+        "Ada, Rome; Bob, Rome; Cyd, Oslo; Cyd, Oslo",
+    ),
+    (
+        "MATCH p = ALL SHORTEST (a:Admin)-[e:KNOWS]->+(b WHERE b.age < 40)-[l:LIVES]->(c) RETURN b.name, e, l, PATH_LENGTH(p) AS n",
+        "Bob, [KNOWS(Ada Bob)], LIVES(Bob Rome), 2",
+    ),
+    (
+        "MATCH p = ANY SHORTEST (a {name: 'Bob'})((u)-[:KNOWS]->(v))+(b)<-[:KNOWS]-(a) RETURN b.name, u[0].name AS u, v[0].name AS v, PATH_LENGTH(p) AS n",
+        "Cyd, Bob, Cyd, 2",
+    ),
+    (
+        "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b:Ghost)-[:LIVES]->(c) RETURN c.name",
+        "",
+    ),
     (
         "MATCH ANY SHORTEST (a:Admin)-[:KNOWS]->*(b:Ghost) RETURN b.name",
         "",
@@ -889,10 +923,6 @@ const REFUSED: &[(&str, &str)] = &[
     (
         "MATCH (a) SEARCH a IN (VECTOR INDEX near FOR [1.0] LIMIT 2) SCORE AS s RETURN a",
         "SEARCH",
-    ),
-    (
-        "MATCH ANY SHORTEST (a)-[:KNOWS]->*(b)-[:LIVES]->*(c) RETURN c",
-        "a shortest path of several patterns",
     ),
 ];
 

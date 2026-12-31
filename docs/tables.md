@@ -240,7 +240,9 @@ show it to those who may see what it is on.
 `met_at TIMESTAMP STORAGE INLINE` keeps a column in the edge itself. Walking the edge from either
 end then reads the value without another lookup, and it takes less space. Types of fixed width
 qualify (numbers, booleans, dates and times), up to 8 bytes for each edge table. On a node table,
-`STORAGE INLINE` packs the values of a column side by side, which speeds up aggregates over it.
+`STORAGE INLINE` packs the values of a column side by side, which speeds up aggregates over it. It also
+speeds up conditions that compare the column with a value and have no index, such as
+`WHERE n.age >= 30 AND n.age < 40`, as long as the whole graph is on one shard.
 
 A `TIMESTAMP` takes 8 bytes between the years 1677 and 2262. Values outside are kept apart, as are
 those of a second edge that has the same ends and the same value.
