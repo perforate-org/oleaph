@@ -83,7 +83,7 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
             return done;
         }
         let mut stride = row.stride();
-        while stride > 1 {
+        while let 2.. = stride {
             self.pass(row).await;
             let done = row.done();
             if !done.is_empty() {
@@ -336,5 +336,15 @@ async fn read_alone<K: Keyspace>(fetch: &mut Fetch<'_, K>, read: &Read) -> Resul
             indexed::index(fetch, name, (*first, *last), *many).await
         }
         Read::Seek(name, value, seek) => indexed::seek(fetch, name, value, *seek).await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fewer;
+
+    #[test]
+    fn a_few_run_at_once_where_many_were_too_many() {
+        assert_eq!([256, 64, 8, 7].map(fewer), [32, 8, 1, 0]);
     }
 }
