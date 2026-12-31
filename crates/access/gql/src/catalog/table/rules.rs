@@ -246,10 +246,10 @@ impl Breach {
             },
         );
         let values = columns.into_iter().map(|column| {
-            let value = held.get(column.property);
+            let value = held.get(column.property());
             let value = value.map(Value::from_binary_bytes).transpose().ok()?;
             Some(Shown {
-                name: catalog.property_name(column.property)?.to_string(),
+                name: catalog.property_name(column.property())?.to_string(),
                 column: Some(column.clone()),
                 value: value.unwrap_or(Value::Null),
             })
@@ -352,7 +352,7 @@ fn agreed(columns: &[(Rows, &Column)], value: &[u8]) -> Result<Vec<u8>, Breach> 
     };
     several.iter().try_for_each(|(rows, column)| {
         let is_so = keep(column, *rows, &agreed)? == agreed;
-        let why = Why::Value(column.property, NotStored::Mistyped);
+        let why = Why::Value(column.property(), NotStored::Mistyped);
         is_so.then_some(()).ok_or_else(|| Breach::new(*rows, why))
     })?;
     Ok(agreed)
@@ -374,9 +374,9 @@ fn kept_by(
 ) -> Result<Vec<u8>, Breach> {
     let refuse = |why| {
         let why = if column.enumerated().is_some() {
-            Why::Unlabelled(column.property)
+            Why::Unlabelled(column.property())
         } else {
-            Why::Value(column.property, why)
+            Why::Value(column.property(), why)
         };
         Breach::new(rows, why)
     };
@@ -423,12 +423,21 @@ pub(crate) fn check(
     Ok(())
 }
 
-/// What a condition of a table says, which is what the first are, by its place there, and
-/// what a row of it keeps.
-pub(crate) type Doubt<'s> = ((Rows, usize), &'s Clause, &'s Record);
+/// What says something of a row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Rule {
+    /// The condition of the table of these rows that is in this place.
+    Condition(Rows, usize),
+    /// The domain of a column, which fails by itself.
+    Domain,
+}
 
-/// Each condition that `after`, which was `before`, may not meet any more as it
-/// says something of what is another now.
+/// What something says, which is what the first is, and what the row of a table keeps
+/// that it says that of.
+pub(crate) type Doubt<'s> = (Rule, &'s Clause, &'s Record);
+
+/// Each rule that `after`, which was `before`, may not meet any more as it says something
+/// of what is another now: those of the types of columns first.
 pub(crate) fn doubted<'s>(
     tables: &'s Tables,
     before: Option<Seen<'s>>,
@@ -440,7 +449,13 @@ pub(crate) fn doubted<'s>(
         let conditions = conditions.filter(move |(_, condition)| {
             was.is_none() || condition.says().properties().any(is_new)
         });
-        conditions.map(move |(place, condition)| ((rows, place), condition.says(), now))
+        let conditions = conditions
+            .map(move |(place, condition)| (Rule::Condition(rows, place), condition.says(), now));
+        let columns = table.columns().iter();
+        let changed = columns.filter(move |column| was.is_none() || is_new(column.property()));
+        let domains = changed.filter_map(Column::rules);
+        let domains = domains.map(move |rules| (Rule::Domain, rules, now));
+        domains.chain(conditions)
     })
 }
 
@@ -499,7 +514,7 @@ where
                 continue;
             };
             let value = reckons.value(clause, now)?;
-            let refuse = |why| Breach::new(rows, Why::Value(column.property, why));
+            let refuse = |why| Breach::new(rows, Why::Value(column.property(), why));
             let value = if value == Value::Null {
                 None
             } else {
@@ -509,13 +524,13 @@ where
             };
             // Another table may have it be something else.
             if computed
-                .get(&column.property)
+                .get(&column.property())
                 .is_some_and(|held| *held != value)
             {
                 return Err(refuse(NotStored::Mistyped).into());
             }
-            let _same = computed.insert(column.property, value);
-            last = Some((rows, column.property));
+            let _same = computed.insert(column.property(), value);
+            last = Some((rows, column.property()));
         }
     }
     let Some((rows, property)) = last else {
@@ -539,7 +554,7 @@ pub(crate) fn computes(tables: &Tables, labels: &BTreeSet<NodeLabel>) -> BTreeSe
         .filter_map(|label| tables.get(Rows::Nodes(*label)));
     let columns = tables.flat_map(|table| &table.columns);
     let computed = columns.filter(|column| column.computed().is_some());
-    computed.map(|column| column.property).collect()
+    computed.map(Column::property).collect()
 }
 
 /// Nothing, unless one of the properties that something `said` to have is computed
@@ -552,9 +567,9 @@ pub(crate) fn unsaid(
     for (rows, table, ..) in rows_of(tables, None, after) {
         let mut columns = table.columns.iter();
         let is_so =
-            |column: &&Column| column.computed().is_some() && said.contains(&column.property);
+            |column: &&Column| column.computed().is_some() && said.contains(&column.property());
         if let Some(column) = columns.find(is_so) {
-            return Err(Breach::new(rows, Why::Fixed(column.property)));
+            return Err(Breach::new(rows, Why::Fixed(column.property())));
         }
     }
     Ok(())
@@ -597,16 +612,16 @@ fn converted(
     rows: Rows,
     record: &Record,
 ) -> Result<Option<Record>, Breach> {
-    let held = altered.and_then(|column| Some((column, record.get(column.property)?)));
+    let held = altered.and_then(|column| Some((column, record.get(column.property())?)));
     let Some((column, held)) = held else {
         return Ok(None);
     };
     let converted = kept_by(column, rows, held, Column::converted)?;
     let others = record.iter();
-    let others = others.filter(|(property, _)| *property != column.property);
+    let others = others.filter(|(property, _)| *property != column.property());
     let others = others.map(|(property, value)| (property, value.to_vec()));
-    let whole = Record::of(others.chain([(column.property, converted)]));
-    let is_large = |_| Breach::new(rows, Why::Value(column.property, NotStored::TooLong));
+    let whole = Record::of(others.chain([(column.property(), converted)]));
+    let is_large = |_| Breach::new(rows, Why::Value(column.property(), NotStored::TooLong));
     whole.map(Some).map_err(is_large)
 }
 
@@ -614,7 +629,7 @@ fn converted(
 fn declared(tables: &Tables, seen: Seen<'_>) -> BTreeSet<PropertyId> {
     let all = rows_of(tables, None, seen);
     let columns = all.flat_map(|(_, table, ..)| &table.columns);
-    columns.map(|column| column.property).collect()
+    columns.map(Column::property).collect()
 }
 
 /// A column of `table` that numbers its rows for good, where a row had
@@ -624,7 +639,7 @@ fn renumbered(table: &Table, before: &Record, now: &Record) -> Option<PropertyId
         .columns
         .iter()
         .filter(|column| column.giving() == Giving::Refused);
-    let mut fixed = columns.map(|column| column.property);
+    let mut fixed = columns.map(Column::property);
     fixed.find(|property| {
         let was = before.get(*property);
         was.is_some() && was != now.get(*property)
@@ -633,10 +648,10 @@ fn renumbered(table: &Table, before: &Record, now: &Record) -> Option<PropertyId
 
 /// The columns of `table` that `record` has nothing for and has to.
 fn missing(table: &Table, record: &Record) -> impl Iterator<Item = PropertyId> {
-    let required = |column: &&Column| column.need == Need::Required;
+    let required = |column: &&Column| column.need() == Need::Required;
     let is_missing = |property: &PropertyId| record.get(*property).is_none();
     let columns = table.columns.iter().filter(required);
-    columns.map(|column| column.property).filter(is_missing)
+    columns.map(Column::property).filter(is_missing)
 }
 
 /// What of a table something does not go with, as far as whoever hears of it
@@ -780,8 +795,8 @@ mod tests {
     use crate::catalog::mark::Mark;
     use crate::catalog::name::Name;
     use crate::catalog::source::Spoken as _;
+    use crate::catalog::table::alteration::tests::done;
     use crate::catalog::table::kind::Kind;
-    use crate::catalog::table::tests::done;
     use crate::catalog::table::{Column, Need, Openness, Rows, Table, Tables};
 
     const PERSON: NodeLabel = NodeLabel::new(1);

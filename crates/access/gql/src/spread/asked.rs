@@ -82,7 +82,7 @@ mod tests {
 
     use super::{Asked, Given, Handed, Mark, Text};
     use crate::catalog::Catalog;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
 
     #[test]
     fn a_query_goes_by_the_mark_of_the_names_handed_on_with_it() {

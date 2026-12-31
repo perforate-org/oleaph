@@ -74,7 +74,7 @@ mod tests {
 
     use super::{MOST, Plans};
     use crate::catalog::Catalog;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
 
     /// A catalog in which the table `name` was made.
     fn with(name: &str) -> Catalog {

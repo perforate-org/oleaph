@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
+use leaph_sql::catalog::name_parts;
 use oleaph_codec::{DecodeError, Reader, put_bytes, put_count};
 
 /// The most bytes a name takes.
@@ -151,6 +152,16 @@ impl Schemas {
     pub(super) fn called(&self, name: &Name) -> Option<&Name> {
         let found = self.0.get(&name.folded());
         found.map(|schema| &schema.called)
+    }
+
+    /// The whole name that `text` says as SQL writes it, maybe with its schema.
+    pub(super) fn spoken(&self, text: &str) -> Option<Name> {
+        match name_parts(text)?.as_slice() {
+            [name] => Name::new(name).ok(),
+            [schema, name] if schema == PUBLIC => Name::new(name).ok(),
+            [schema, name] => self.called(&Name::new(schema).ok()?)?.over(name).ok(),
+            _ => None,
+        }
     }
 
     /// The schema that what is called `name` is in, unless that is [`PUBLIC`], and

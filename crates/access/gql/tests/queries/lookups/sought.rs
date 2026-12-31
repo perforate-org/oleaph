@@ -41,6 +41,18 @@ const ANSWERS: &[(&str, &str, usize)] = &[
         "Cyd, Oslo",
         0,
     ),
+    // One that is asked for twice is one.
+    (
+        "MATCH (a) WHERE ELEMENT_ID(a) IN ($rome, $bob, NULL, $bob, 7) RETURN a.name",
+        "Bob; Rome",
+        0,
+    ),
+    (
+        "MATCH (a), (b) WHERE ELEMENT_ID(a) IN ($bob, $rome) AND ELEMENT_ID(b) IN ($bob, $rome) \
+         RETURN a.name, b.name",
+        "Bob, Bob; Bob, Rome; Rome, Bob; Rome, Rome",
+        0,
+    ),
     (
         "MATCH (a), (b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome RETURN a.name, b.name",
         "Bob, Rome",
@@ -257,9 +269,12 @@ fn an_edit_is_headed_for_the_first_node_it_knows() {
         ("bob".to_owned(), Value::Uint64(bob)),
         ("rome".to_owned(), Value::Uint64(id("Rome"))),
         ("rows".to_owned(), Value::List(vec![row, Value::Null])),
+        ("ids".to_owned(), Value::List(vec![Value::Uint64(bob)])),
     ]);
     let headed = [
         "MATCH (a) WHERE ELEMENT_ID(a) = $bob SET a.age = 1",
+        "MATCH (a) WHERE ELEMENT_ID(a) IN ($bob, $rome) SET a.age = 1",
+        "MATCH (a) WHERE any(id IN $ids WHERE ELEMENT_ID(a) = id) SET a.age = 1",
         "MATCH (a), (b) WHERE ELEMENT_ID(a) = $bob AND ELEMENT_ID(b) = $rome \
          INSERT (a)-[:KNOWS]->(b)",
         "FOR row IN $rows MATCH (a) WHERE ELEMENT_ID(a) = row.who SET a.age = 1",
@@ -270,6 +285,7 @@ fn an_edit_is_headed_for_the_first_node_it_knows() {
     let nowhere = [
         "INSERT (:Person)",
         "MATCH (a:Person) SET a.age = 1",
+        "MATCH (a) WHERE any(id IN NULL WHERE ELEMENT_ID(a) = id) SET a.age = 1",
         "MATCH (a) MATCH (b) WHERE ELEMENT_ID(b) = a.age SET b.age = 1",
     ];
     let wanted = GlobalVertexId::from_bits(bob);

@@ -6,6 +6,7 @@ use futures_util::future::join3;
 use oleaph_query::{Queries, Text, Unanswered, Value};
 use oleaph_sim::Cluster;
 
+use super::together::Within;
 use super::{Asked, over, text};
 use crate::graph::HERE;
 
@@ -209,5 +210,77 @@ fn a_row_is_read_beside_a_group_that_its_primary_key_settles() {
                 .sql_fails(&sql, "pay.says must appear in GROUP BY")
                 .await;
         }
+    });
+}
+
+/// Writes notes of a tag that all have and of some that few have, and takes some of
+/// these away.
+async fn noting(cluster: &Cluster, from: i64) {
+    let asked = Asked(cluster);
+    for id in from..from + 4 {
+        let few = id % 5;
+        let note = format!("({id}, '{{all,t{few}}}', '{{\"n\": {few}, \"all\": [true]}}')");
+        asked.does(&format!("INSERT INTO note VALUES {note}")).await;
+    }
+    let less = format!("UPDATE note SET tags = '{{all}}', doc = doc - 'n' WHERE id = {from}");
+    asked.does(&less).await;
+    let none = format!("DELETE FROM note WHERE id = {from} + 1");
+    asked.does(&none).await;
+}
+
+#[test]
+fn what_is_in_a_column_is_found_by_an_index_of_it() {
+    over(780, async |cluster| {
+        let asked = Asked(cluster);
+        let note = "CREATE TABLE note (id INT PRIMARY KEY, tags TEXT[], doc JSONB)";
+        asked.does(note).await;
+        // More of one tag than are read at first, on both shards.
+        let many = "INSERT INTO note SELECT n, ARRAY['all', 't' || n % 300], \
+                    jsonb_build_object('n', n % 300, 'all', jsonb_build_array(true)) \
+                    FROM generate_series(100, 999) AS s (n)";
+        asked.does(many).await;
+        let index = "CREATE INDEX had ON note USING gin (tags, doc jsonb_path_ops)";
+        let made = Box::pin(join3(
+            noting(cluster, 0),
+            noting(cluster, 10),
+            asked.does(index),
+        ));
+        let ((), (), ()) = made.await;
+        for (condition, wanted) in [
+            ("tags @> '{t3,all}'", &[3, 13, 303, 603, 903][..]),
+            (
+                "doc @> '{\"n\": 3, \"all\": [true]}'",
+                &[3, 13, 303, 603, 903],
+            ),
+            (
+                "doc @> '{\"n\": 7}' OR 't8' = ANY (tags)",
+                &[307, 308, 607, 608, 907, 908],
+            ),
+            ("tags && '{t0,t10}' AND doc @> '{\"all\": true}'", &[]),
+            ("tags && '{t0,t1}'", &[300, 301, 600, 601, 900, 901]),
+        ] {
+            let text = format!("SELECT id FROM note WHERE {condition} ORDER BY id");
+            let wanted: Vec<_> = wanted.iter().map(|id| [Value::Int32(*id)]).collect();
+            assert_eq!(asked.sql(&text).await, wanted, "{condition}");
+        }
+        let all = "SELECT count(*) FROM note WHERE tags @> ARRAY['all'] AND tags && ARRAY['all']";
+        let every = "SELECT count(*) FROM note";
+        assert_eq!(asked.sql(all).await, asked.sql(every).await);
+        asked
+            .does("ALTER TABLE note RENAME COLUMN tags TO marks")
+            .await;
+        let marked = "SELECT id FROM note WHERE marks @> '{all,t2}' ORDER BY id";
+        let wanted = [2, 12, 302, 602, 902].map(|id| [Value::Int32(id)]);
+        assert_eq!(asked.sql(marked).await, wanted);
+        // A transaction finds them by the same index, and what it wrote itself.
+        let queries = Queries::new(cluster);
+        let mut within = Within::new(&queries);
+        let fewer = "DELETE FROM note WHERE marks @> '{all,t2}' AND id > 300";
+        let more = "INSERT INTO note VALUES (5, '{t2,all}', '{}')";
+        within.does(&[fewer, more]).await;
+        let left = [2, 5, 12].map(|id| [Value::Int32(id)]);
+        assert_eq!(within.ask(marked).await.unwrap(), left);
+        within.commit().await;
+        assert_eq!(asked.sql(marked).await, left);
     });
 }

@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lara_graph::{EdgeLabel, NodeLabel};
-use leaph_sql::catalog::name_parts;
 use oleaph_codec::{DecodeError, Reader};
 use oleaph_data::{PropertyId, Record};
 use oleaph_graph::{AnyProperty, EdgeValue, PropertyValue, Vgp};
@@ -42,10 +41,11 @@ use self::source::Clause;
 use self::table::alteration::Alteration;
 use self::table::comment::{Comments, Subject};
 use self::table::condition::Condition;
-use self::table::enumeration::Enumerated;
-use self::table::key::Key;
+use self::table::domain::{Domain, Domains};
+use self::table::kind::Enumerated;
 use self::table::preset::{Filling, Occasion};
 use self::table::reference::Reference;
+use self::table::reference::key::Key;
 use self::table::rows::Owner;
 use self::table::sequence::{Separate, Sequence, Unsequenced};
 use self::table::view::{Instead, Virtual, Virtuals};
@@ -289,6 +289,12 @@ impl Catalog {
     /// read them.
     pub(crate) fn readable(&self, carriers: impl Into<Carriers>) -> impl Iterator<Item = Readable> {
         self.indexes.readable(carriers.into())
+    }
+
+    /// The indexes that tell what is in the arrays and documents of `carriers`, if
+    /// queries read them.
+    pub(crate) fn opened(&self, carriers: Carriers) -> impl Iterator<Item = Readable> {
+        self.indexes.opened(carriers)
     }
 
     /// Its mark, if `before` had another: a space keeps that of its newest
@@ -538,31 +544,18 @@ impl Catalog {
         };
         match names {
             [name] => {
-                let found = self.spoken(name.as_ref());
+                let found = self.schemas.spoken(name.as_ref());
                 let found = found.and_then(|spoken| self.sequence(spoken.as_str()));
                 found.map(Some).ok_or_else(none)
             }
             [table, column] => {
-                let of = self.spoken(table.as_ref());
+                let of = self.schemas.spoken(table.as_ref());
                 let of = of.zip(Name::new(column.as_ref()).ok());
                 let of = of.and_then(|(of, part)| self.column_called(&of, &part));
                 let (rows, property) = of.ok_or_else(none)?;
                 Ok(self.sequence_of(rows, property))
             }
             _ => Err(none()),
-        }
-    }
-
-    /// The whole name that `text` says as SQL writes it, maybe with its schema.
-    fn spoken(&self, text: &str) -> Option<Name> {
-        match name_parts(text)?.as_slice() {
-            [name] => Name::new(name).ok(),
-            [schema, name] if schema == PUBLIC => Name::new(name).ok(),
-            [schema, name] => {
-                let schema = self.schemas.called(&Name::new(schema).ok()?)?;
-                schema.over(name).ok()
-            }
-            _ => None,
         }
     }
 
@@ -733,7 +726,9 @@ impl Catalog {
         let sequences = sequences.chain(self.owned().map(|(name, _)| name));
         let sequences = sequences.map(|name| (Subject::Sequence(name.clone()), name.clone()));
         let types = self.types();
-        let types = types.map(|(name, _)| (Subject::Type(name.clone()), name.clone()));
+        let types = types.map(|(name, _)| name);
+        let types = types.chain(self.domains().iter().map(|(name, _)| name));
+        let types = types.map(|name| (Subject::Type(name.clone()), name.clone()));
         let indexes = self.each_index();
         let indexes = indexes.map(|(id, index)| (Subject::Index(id), index.name().clone()));
         let all = tables.chain(views).chain(sequences).chain(types);
@@ -755,7 +750,7 @@ impl Catalog {
         self.rows_called(name).is_some()
             || self.view(name).is_some()
             || self.sequence(name.as_str()).is_some()
-            || self.enumerated(name).is_some()
+            || self.has_type(name)
             || self.index_named(name).is_some()
     }
 
@@ -832,7 +827,7 @@ impl Catalog {
             Subject::Index(id) => self.each_index().any(|(other, _)| other == *id),
             Subject::Sequence(name) => self.sequence(name.as_str()).is_some(),
             Subject::View(name) => self.views.get(name).is_some(),
-            Subject::Type(name) => self.enumerated(name).is_some(),
+            Subject::Type(name) => self.has_type(name),
             Subject::Schema(name) => name.as_str() == PUBLIC || self.schemas.called(name).is_some(),
         }
     }
@@ -968,6 +963,32 @@ impl Catalog {
         self.tables.enumerated(name)
     }
 
+    /// The domains.
+    pub(crate) fn domains(&self) -> &Domains {
+        self.tables.domains()
+    }
+
+    /// The domains, with their names.
+    pub fn confined(&self) -> impl Iterator<Item = (&Name, &Domain)> {
+        self.domains().iter()
+    }
+
+    /// Whether an enumerated type or a domain is called `name`.
+    fn has_type(&self, name: &Name) -> bool {
+        self.enumerated(name).is_some() || self.domains().get(name).is_some()
+    }
+
+    /// The next catalog, with `domain`, called `name`.
+    ///
+    /// # Errors
+    ///
+    /// [`Undeclared::TypeExists`], and [`Undeclared::NoType`] when it is of a type that is
+    /// not there.
+    pub fn confine(&self, name: &Name, domain: &Domain) -> Result<Self, Undeclared> {
+        let next = self.version.saturating_add(1);
+        Ok(self.numbered(self.tables.confining(name, domain, next)?))
+    }
+
     /// The columns whose values are of the enumerated type called `name`, or arrays
     /// of those, with the rows that have them.
     pub(crate) fn enumerating(&self, name: &Name) -> impl Iterator<Item = (Rows, &Column)> {
@@ -988,14 +1009,29 @@ impl Catalog {
         Ok(self.numbered(self.tables.enumerating(name, labels, next)?))
     }
 
-    /// The next catalog, without the enumerated type called `name`, that no clause
+    /// It, where each column that is of a domain goes by that as `confine` says.
+    ///
+    /// # Errors
+    ///
+    /// Those of `confine`.
+    fn reconfined(
+        &self,
+        confine: impl Fn(&Column) -> Result<Column, Undeclared>,
+    ) -> Result<Self, Undeclared> {
+        Ok(Self {
+            tables: Arc::new(self.tables.reconfined(confine)?),
+            ..self.clone()
+        })
+    }
+
+    /// The next catalog, without the type called `name`, that no clause
     /// names.
     fn unenumerating(&self, name: &Name) -> Result<Self, Undeclared> {
         self.is_untyped(name)?;
         self.retyped(|tables| tables.unenumerating(name, |rows| self.called(rows)))
     }
 
-    /// Nothing, unless a view names the enumerated type called `name`.
+    /// Nothing, unless a view names the type called `name`.
     fn is_untyped(&self, name: &Name) -> Result<(), Undeclared> {
         let view = self.views.typed_by(name);
         view.map_or(Ok(()), |view| Err(Undeclared::Viewed(view.clone())))
@@ -1532,7 +1568,7 @@ impl Catalog {
             };
             let is_new = |by| table.is_some_and(|table| table.is_new(by));
             rows.are(index.carriers())
-                && property.is_none_or(|property| index.has(property))
+                && property.is_none_or(|property| index.tells_of(property))
                 && (!index.properties().into_iter().any(is_new) || is_for_it())
         };
         self.indexes.left(goes)
@@ -1780,7 +1816,7 @@ impl Catalog {
                 column.map_or_else(whole, |column| seen.column_called(table, column).map(of));
             read.is_some_and(|(rows, property)| rows.are_told(visible, property))
         };
-        let is_type = |name: &Name| seen.enumerated(name).is_some();
+        let is_type = |name: &Name| seen.has_type(name);
         let views = Arc::new(seen.views.only(is_there, is_type));
         let seen = Self { views, ..seen };
         let schemas = seen.schemas.only(|schema| {
