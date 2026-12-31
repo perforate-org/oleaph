@@ -292,7 +292,7 @@ pub enum Call {
     /// all at that one version: [`Call::Get`] at the version
     /// [`Call::Begin`] gives, in one round. A [`Reply::Values`], in the
     /// keys' order; at most [`MOST_LATEST`] keys, whose values fit the
-    /// quota, or it is refused ([`Failure::TooMuch`]). Members of a committee
+    /// quota, or it is refused ([`TooMuch`](oleaph_storage::Failure::TooMuch)). Members of a committee
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
     Latest(Vec<Vec<u8>>, Quota),
