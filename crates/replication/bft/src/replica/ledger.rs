@@ -1549,6 +1549,9 @@ impl Ledger {
                 return Ok(Settled::Disallowed(disallowed));
             }
         };
+        // What proofs show is of no space, even if it touches the keys of one
+        // alone: what they hold after it is written down apart.
+        let metered = metered.filter(|_| !is_shown);
         if let Err(refused) = self.charge((id, expiry), metered, &command)? {
             return Ok(refused);
         }
