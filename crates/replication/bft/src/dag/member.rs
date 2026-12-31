@@ -895,6 +895,10 @@ impl Member {
             Told::Heard(from, Message::Asks(epoch, nonce)) => {
                 self.staying.asked(from, epoch, nonce);
                 done.sends.extend(self.staying.answers(&self.config));
+                let own = self.epoch();
+                if epoch == own && self.others.contains(&from) {
+                    done.sends.extend(self.staying.returning(own, from));
+                }
             }
             Told::Heard(from, Message::Stays(stay)) => self.assured(from, &stay, &mut done)?,
         }
