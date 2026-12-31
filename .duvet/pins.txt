@@ -85,7 +85,7 @@ a7f6fe2a6e7152e2 crates/access/gql/src/parsed/permitting/tests.rs all_tables_are
 dd2ef2d3fccedc8c crates/access/gql/tests/queries/declared.rs a_row_shares_no_key_of_several_and_a_null_with_none
 b424a101c8387f15 crates/access/gql/tests/queries/declared.rs a_strict_table_has_nothing_but_its_columns
 b357e3a9e0689908 crates/access/gql/tests/queries/declared.rs a_table_gets_and_loses_columns
-1c4da38c4358dda1 crates/access/gql/tests/queries/declared.rs a_table_goes_once_nothing_is_in_it
+9ca68449569dca4b crates/access/gql/tests/queries/declared.rs a_table_goes_with_its_rows
 dca260faabd0a203 crates/access/gql/tests/queries/declared.rs a_table_has_a_column_called_id_beside_what_the_database_calls_a_row
 de70d0d4a96bf9b8 crates/access/gql/tests/queries/declared.rs an_index_has_no_place_for_a_document
 205343e5831ce92a crates/access/gql/tests/queries/declared.rs edges_go_between_the_rows_they_are_declared_to
@@ -772,7 +772,7 @@ ccf7572529d45922 specs/rollout/ledgers.qnt told
 b0f54c7e40722853 specs/settle/settle.qnt helped
 3d69fdb5004a9871 specs/snapshot/snapshot.qnt restores
 e4f5abf3d9f62275 specs/tables/tables.qnt eachKeepsToIt
-ee294fc5d83807ba specs/tables/tables.qnt noneIsLeft
+eb71d4ff028463c1 specs/tables/tables.qnt noneIsLeft
 08ac8f525852cede specs/tenants/tenants.qnt alone
 5c77f1ad8b84b196 specs/tenants/tenants.qnt asOwnersAsked
 f2ed48f1b7aacfc0 specs/tenants/tenants.qnt credited

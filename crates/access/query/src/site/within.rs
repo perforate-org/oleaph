@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use oleaph_client::{Basis, Shards, Tries, Unmade};
 use oleaph_gql::{
-    Carriers, Catalog, Changes, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting, Renaming,
-    Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
+    Carriers, Catalog, Changes, Dependents, Draft, Fault, Graph, IndexId, Mark, Phase, Recounting,
+    Renaming, Rows, Sequence, Sharing, Undeclared, Unindexed, Whereabouts, Written, recalls,
 };
 use oleaph_storage::group;
 
@@ -233,9 +233,15 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
     }
 
     /// Has something be called as `renaming` says, and what rows have and what
-    /// numbers them go with it.
+    /// numbers them go with it. What had the name before without being declared
+    /// goes without one, which nothing may be of then.
     async fn rename(&mut self, renaming: &Renaming) -> Result<(), Unanswered> {
         let held = Arc::clone(&self.own.latest);
+        for (rows, name) in renaming.displaced(&held)? {
+            if self.is_occupied(rows).await? {
+                return Err(Undeclared::Occupied(name).into());
+            }
+        }
         let moving = renaming.moving(&held)?;
         let next = renaming.done(&held)?;
         let extent = moving.map(|moving| (moving, self.own.extent(moving.rows())));
@@ -251,6 +257,16 @@ impl<'a, 'shards, S: Shards> Within<'a, 'shards, S> {
             self.own.dropped.push(before);
         }
         Ok(())
+    }
+
+    /// Whether anything has the label of `rows`.
+    async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
+        let extent = self.own.extent(rows);
+        let mut draft = self.draft(&self.graph);
+        let is_any = Box::pin(draft.is_any(rows, extent)).await;
+        let is_any = is_any.map_err(|broken| self.own.told(broken))?;
+        self.written = draft.into_written();
+        Ok(is_any)
     }
 
     /// Has a sequence count as `recounting` says, from where it came to on.
@@ -323,13 +339,9 @@ impl<S: Shards> Site for Within<'_, '_, S> {
         }
     }
 
-    async fn is_occupied(&mut self, rows: Rows) -> Result<bool, Unanswered> {
-        let extent = self.own.extent(rows);
-        let mut draft = self.draft(&self.graph);
-        let is_any = Box::pin(draft.is_any(rows, extent)).await;
-        let is_any = is_any.map_err(|broken| self.own.told(broken))?;
-        self.written = draft.into_written();
-        Ok(is_any)
+    async fn vacate(&mut self, rows: Rows, beside: Dependents) -> Result<(), Unanswered> {
+        self.whole(Whole::Emptied(BTreeSet::from([rows]), beside))
+            .await
     }
 
     async fn whole(&mut self, work: Whole) -> Result<(), Unanswered> {
@@ -343,9 +355,9 @@ impl<S: Shards> Site for Within<'_, '_, S> {
                 let worked = Box::pin(draft.work((rows, &altered), extent)).await;
                 worked.map_err(told)?;
             }
-            Whole::Emptied(tables) => {
+            Whole::Emptied(tables, beside) => {
                 let tables = tables.into_iter().map(|rows| (rows, self.own.extent(rows)));
-                Box::pin(draft.empty(&tables.collect()))
+                Box::pin(draft.empty(&tables.collect(), beside))
                     .await
                     .map_err(told)?;
             }

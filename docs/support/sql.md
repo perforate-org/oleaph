@@ -209,8 +209,7 @@ unknown one is refused with `0A000`.
 | `ADD … UNIQUE USING INDEX` and `PRIMARY KEY USING INDEX` | yes | `CREATE UNIQUE INDEX one ON person (name); ALTER TABLE person ADD CONSTRAINT names UNIQUE USING INDEX one` |
 | `SET (fillfactor = …)`, `SET STATISTICS`, `SET STORAGE` and `CLUSTER ON`, which change nothing | yes | `ALTER TABLE person SET (fillfactor = 70)` `ALTER TABLE person ALTER COLUMN name SET STATISTICS 100` |
 | `UNIQUE (…) INCLUDE (…)` and `PRIMARY KEY (…) INCLUDE (…)`, where `INCLUDE` has no effect | yes | `CREATE TABLE a (id INT, says TEXT, UNIQUE (id) INCLUDE (says))` |
-| `DROP TABLE` of an empty table | yes | `CREATE TABLE a (id INT PRIMARY KEY); DROP TABLE a` |
-| `DROP TABLE` of a table with rows | no | `DROP TABLE knows` `DROP TABLE person CASCADE` |
+| [`DROP TABLE`](../tables.md#what-a-table-checks), with the rows of the table | yes | `DROP TABLE knows` `DROP TABLE person CASCADE` |
 | `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
 | `CREATE INDEX`, over several columns | yes | `CREATE INDEX ON person (team, age DESC)` `CREATE UNIQUE INDEX one ON person (name)` `DROP INDEX IF EXISTS one` |
 | `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
