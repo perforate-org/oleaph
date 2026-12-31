@@ -208,6 +208,36 @@ fn a_member_takes_the_blocks_it_was_sent_once_its_committee_says_it_stayed() {
     assert!(table.members[3].core.round() > round);
 }
 
+/// Two that started one after the other know of each other at once.
+#[test]
+fn a_member_asks_back_whoever_asks_of_its_epoch_and_said_nothing_yet() {
+    let mut table = Table::new();
+    for seat in [0, 3] {
+        table.members[seat].staying.enter();
+    }
+    let now = table.now();
+    let _asks = table.members[0].beat(now).unwrap();
+    let beat = table.members[3].beat(now).unwrap();
+    let nonce = beat.sends().iter().find_map(|(_, message)| {
+        let Message::Asks(_, nonce) = message else {
+            return None;
+        };
+        Some(*nonce)
+    });
+    let mut asked_back = |from: u64, epoch: u64| {
+        let ask = Message::Asks(Epoch::new(epoch), nonce.unwrap());
+        let told = Told::Heard(NodeId::new(from), ask);
+        let done = table.members[0].handle(now, told).unwrap();
+        let sends = done.sends().iter();
+        let asks = sends.filter(|(_, message)| matches!(message, Message::Asks(..)));
+        asks.map(|(to, _)| to.get()).collect::<Vec<_>>()
+    };
+    assert_eq!(asked_back(4, 1), [0; 0], "of another epoch");
+    assert_eq!(asked_back(9, 0), [0; 0], "no member");
+    assert_eq!(asked_back(4, 0), [4]);
+    assert_eq!(asked_back(4, 0), [0; 0], "once");
+}
+
 #[test]
 fn a_member_says_what_it_holds_once_when_a_quorum_says_it_stayed() {
     let mut table = Table::new();

@@ -19,8 +19,8 @@ use std::time::Duration;
 use oleaph_allowance::Allowance;
 use oleaph_bft::dag::{Applying, Config, Host, Keyring, Message, Parting, Restart, Round, Voter};
 use oleaph_bft::{
-    Amendment, AmendmentCertificate, Division, Domain, Epoch, Feed, Ingress, KeysIn, LIFETIME,
-    Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
+    Amendment, AmendmentCertificate, Division, Domain, Epoch, Fate, Feed, Ingress, KeysIn,
+    LIFETIME, Ledger, Nonce, Pace, Setting, Settled, SignedIngress, Slack, Tenure, Time, Vouchers,
 };
 use oleaph_client::{
     Call, Client, Reach, Reply, Request, Shards as _, Sight, Signer, Status, answer_bft,
@@ -593,6 +593,8 @@ fn start(
     let member = Restart::new(home.join("bft"), &options, voter, &ledger)
         .and_then(|restart| restart.member(BEAT))
         .map_err(io::Error::other)?;
+    // A run is to go alike each time, however fast the disk is.
+    let member = member.waiting();
     let replica = Arc::new_cyclic(|replica| {
         let wire = Wire {
             replica: Weak::clone(replica),
@@ -715,7 +717,7 @@ impl Host for Wire {
 
     /// The simulation splits no shard.
     fn parting(&self) -> Parting {
-        Parting::new(|_parted| {})
+        Parting::new(|parted| parted.tell(Fate::Kept))
     }
 
     /// No one listens there to what its apps publish.

@@ -52,6 +52,8 @@ pub(in crate::dag) struct Staying {
     asks: BTreeMap<NodeId, (Epoch, Nonce)>,
     /// Whom it answered since its last beat: each once.
     answered: BTreeSet<NodeId>,
+    /// Whom it asked again since its last beat, as they asked: each once.
+    returned: BTreeSet<NodeId>,
 }
 
 impl Staying {
@@ -88,6 +90,23 @@ impl Staying {
         silent
             .map(|other| (*other, Message::Asks(epoch, nonce)))
             .collect()
+    }
+
+    /// What to send `from`, which just asked of `epoch`, when it has not
+    /// answered: one that asks may have started since it was asked, and lost
+    /// that. Members that start one after the other, as those of the half a
+    /// shard gave up do, know of each other as soon as the last of a quorum
+    /// started, not a beat later.
+    pub(in crate::dag) fn returning(
+        &mut self,
+        epoch: Epoch,
+        from: NodeId,
+    ) -> Vec<(NodeId, Message)> {
+        let asks = self.asking(epoch, &[from]);
+        if asks.is_empty() || !self.returned.insert(from) {
+            return Vec::new();
+        }
+        asks
     }
 
     /// Learns that `from` said `stay`, of the committee of `config`.
@@ -139,9 +158,10 @@ impl Staying {
         let _before = self.asks.insert(from, (epoch, nonce));
     }
 
-    /// Lets the members it answered ask again.
+    /// Lets the members it answered ask again, and asks those that do.
     pub(in crate::dag) fn beat(&mut self) {
         self.answered.clear();
+        self.returned.clear();
     }
 
     /// The answers of the member of `config` to those that asked of its
@@ -286,6 +306,22 @@ mod tests {
         let after = Config::new(NodeId::new(1), key(1), after);
         staying.asked(two, Epoch::FIRST, FIRST);
         assert_eq!(whom(&staying.answers(&after)), [3], "of the last, nothing");
+    }
+
+    #[test]
+    fn it_asks_one_that_asks_and_did_not_answer_again_once_a_beat() {
+        let own = config(1);
+        let mut staying = Staying::default();
+        let [two, three] = [2, 3].map(NodeId::new);
+        assert!(staying.returning(Epoch::FIRST, two).is_empty());
+        staying.ask(&own, FIRST, Time::new(1));
+        let again = Message::Asks(Epoch::FIRST, FIRST);
+        assert_eq!(staying.returning(Epoch::FIRST, two), [(two, again)]);
+        assert!(staying.returning(Epoch::FIRST, two).is_empty(), "once");
+        staying.beat();
+        assert_eq!(whom(&staying.returning(Epoch::FIRST, two)), [2]);
+        staying.hear(&own, three, &stay(3, FIRST));
+        assert!(staying.returning(Epoch::FIRST, three).is_empty());
     }
 
     #[test]

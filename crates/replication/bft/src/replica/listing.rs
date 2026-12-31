@@ -749,10 +749,14 @@ mod tests {
         // A partition's keys sort after every other key: the right half
         // takes it.
         let once = registry(&["dir/split/0/m"]);
-        let Settled::Listed(1, _parted) = take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN))
+        let Settled::Listed(1, parted) = take(&mut ledger, &listed(&once, [1, 2, 3], DOMAIN))
         else {
             panic!("not listed");
         };
+        for each in parted {
+            let born = Ledger::born(each).unwrap();
+            assert_eq!(born.attested(), born.afresh(), "its trees came along");
+        }
         assert_ne!(ledger.attested(), before, "the graph went");
         assert_eq!(ledger.attested(), ledger.afresh(), "the tree follows");
     }
@@ -788,6 +792,9 @@ mod tests {
             .map(Ledger::born)
             .map(Result::unwrap)
             .collect();
+        for born in &parted {
+            assert_eq!(born.attested(), born.afresh(), "its tree came along");
+        }
         let told: Vec<_> = parted.iter().map(told).collect();
         assert_eq!(
             told,

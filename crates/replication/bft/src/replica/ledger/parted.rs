@@ -10,14 +10,15 @@ use oleaph_wal::disk;
 
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
-use crate::rejection::{Faulty as _, Undone};
-use crate::replica::certified::Touched;
+use crate::rejection::{Fault, Faulty as _, Undone};
+use crate::replica::certified::{Offshoot, Sapling, Touched};
 use crate::replica::imports::Imports;
 use crate::replica::listing::{Issue, Unlisted};
 use crate::replica::pieces::Piece;
 use crate::replica::rules::apps::Apps;
 use crate::replica::states::undecodable;
 use crate::replica::terms::Terms;
+use crate::replica::{Birth, Birthmark, Fate};
 
 /// The start of a shard a split made, or one founded beside another.
 ///
@@ -33,6 +34,10 @@ pub struct Parted {
     state: FieldedShard,
     apps: Apps,
     terms: Terms,
+    /// The trees over its keys and its graph, if they came along.
+    sapling: Sapling,
+    /// Where its node says what became of it, if it was handed to one.
+    mark: Birthmark,
 }
 
 impl Parted {
@@ -44,6 +49,8 @@ impl Parted {
             state,
             apps: Apps::new(),
             terms,
+            sapling: Sapling::default(),
+            mark: Birthmark::default(),
         }
     }
 
@@ -68,6 +75,38 @@ impl Parted {
             terms,
             ..self
         })
+    }
+
+    /// Has the trees over its keys and its graph go along, a part of those
+    /// `offshoot` has: so that it starts without going through all of them.
+    ///
+    /// # Errors
+    ///
+    /// When a key cannot be read.
+    pub(super) fn grow(&mut self, offshoot: &mut Offshoot) -> Result<(), Fault> {
+        self.sapling = offshoot.sapling(&self.state)?;
+        Ok(())
+    }
+
+    /// The same, for a node to [tell](Parted::tell) what became of it, and
+    /// how the replica that hands it on learns of that.
+    pub(crate) fn handed(&self) -> (Self, Birth) {
+        let (mark, birth) = Birthmark::new();
+        let handed = Self {
+            mark,
+            ..self.clone()
+        };
+        (handed, birth)
+    }
+
+    /// Tells the replica that handed it on what became of it at its node.
+    ///
+    /// Until it is [`Fate::Kept`], that replica keeps on disk what makes it
+    /// again, so it is to be told once this is on disk, not before. The first
+    /// told stays, and one that every holder let go of untold is
+    /// [`Fate::Lost`].
+    pub fn tell(&self, fate: Fate) {
+        self.mark.tell(fate);
     }
 
     /// The new shard's id.
@@ -182,9 +221,9 @@ impl Parted {
         Ok((own, apps.collect()))
     }
 
-    /// The keys, what it keeps for its apps, and its terms.
-    pub(in crate::replica) fn into_parts(self) -> (FieldedShard, Apps, Terms) {
-        (self.state, self.apps, self.terms)
+    /// The keys with their trees, what it keeps for its apps, and its terms.
+    pub(in crate::replica) fn into_parts(self) -> ((FieldedShard, Sapling), Apps, Terms) {
+        ((self.state, self.sapling), self.apps, self.terms)
     }
 }
 

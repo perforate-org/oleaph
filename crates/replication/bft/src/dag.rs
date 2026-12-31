@@ -68,6 +68,10 @@ pub use crate::vertex::{
 };
 use crate::view::Rank;
 
+/// How many rounds a member lets go of at once: while it does, some
+/// microseconds for each block, it takes no part in the consensus.
+const AT_ONCE: usize = 32;
+
 /// Why a [`Dag`] does not take a block in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -263,23 +267,26 @@ impl Dag {
     /// committed a leader block of `committed` keeps none of
     /// ([`Depth::keeps`]), all but `own`, its holder's last, which its
     /// next comes after: those it lets go.
+    ///
+    /// It lets go of the earliest 32 rounds at most, as whoever
+    /// calls this waits for it, and of more when called again.
     pub fn forget(&mut self, committed: Round, own: BlockId) -> Vec<BlockId> {
-        let depth = self.depth;
-        let mut rounds = self.rounds.keys().copied();
-        let first = rounds.find(|round| depth.keeps(committed, *round));
-        let kept = first.map_or_else(BTreeMap::new, |round| self.rounds.split_off(&round));
-        let old = std::mem::replace(&mut self.rounds, kept)
-            .into_iter()
-            .flat_map(|(round, made)| made.into_iter().map(move |of| (round, of)))
-            .flat_map(|(round, (author, ids))| ids.into_iter().map(move |id| (round, author, id)));
         let mut gone = Vec::new();
-        for (round, author, id) in old {
-            if id == own {
-                let held = self.rounds.entry(round).or_default();
-                let _own = held.entry(author).or_default().insert(id);
-            } else {
-                gone.push(id);
+        let mut kept = None;
+        for _ in 0..AT_ONCE {
+            let entry = self.rounds.first_entry();
+            let Some(old) = entry.filter(|held| !self.depth.keeps(committed, *held.key())) else {
+                break;
+            };
+            let (round, made) = old.remove_entry();
+            for (author, ids) in made {
+                kept = kept.or_else(|| ids.contains(&own).then_some((round, author)));
+                gone.extend(ids.into_iter().filter(|id| *id != own));
             }
+        }
+        if let Some((round, author)) = kept {
+            let held = self.rounds.entry(round).or_default();
+            let _own = held.entry(author).or_default().insert(own);
         }
         for id in &gone {
             let _header = self.blocks.remove(id);

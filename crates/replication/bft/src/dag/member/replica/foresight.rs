@@ -112,8 +112,7 @@ impl Foresight {
     /// Checks the signatures `due`, on several threads when there are many,
     /// and counts the good ones.
     pub(super) fn check(&self, due: Vec<Due<'_>>) -> usize {
-        let hands = threads(due.len(), oleaph_hands::cores());
-        let good = oleaph_hands::check(due, hands, |one| self.one(&one));
+        let good = oleaph_hands::check(due, SHARE, |one| self.one(&one));
         good.into_iter().sum()
     }
 
@@ -229,16 +228,10 @@ impl Due<'_> {
 
 /// How many signatures are worth a thread: one takes a few hundredths of a
 /// millisecond to check, and a waiting thread about one to wake.
-const SHARE: usize = 4;
-
-/// How many threads check `due` signatures where `cores` run at once.
-fn threads(due: usize, cores: NonZeroUsize) -> NonZeroUsize {
-    NonZeroUsize::new(due.div_ceil(SHARE)).map_or(NonZeroUsize::MIN, |shares| shares.min(cores))
-}
+const SHARE: NonZeroUsize = NonZeroUsize::MIN.saturating_add(3);
 
 #[cfg(test)]
 mod tests {
-    use std::num::NonZeroUsize;
     use std::time::Duration;
 
     use futures_channel::oneshot;
@@ -253,7 +246,7 @@ mod tests {
 
     use super::super::desk::Desk;
     use super::super::intake::Listener;
-    use super::{Foresight, SHARE, threads};
+    use super::Foresight;
     use crate::dag::{Config, Restart, Voter};
     use crate::fixture::{caller, ingress, key, keyring, shard, vouchers, whom};
     use crate::order::callers::Callers;
@@ -405,13 +398,5 @@ mod tests {
         );
         assert_eq!(good(ledger().named("other")), 1, "of another space");
         assert_eq!(good(ledger()), 1, "of none that has a name");
-    }
-
-    #[test]
-    fn as_many_threads_check_as_have_a_share_to_do() {
-        let threads = |due| threads(due, NonZeroUsize::new(8).unwrap()).get();
-        assert_eq!([0, 1, SHARE].map(threads), [1, 1, 1]);
-        assert_eq!(threads(SHARE + 1), 2);
-        assert_eq!(threads(SHARE * 100), 8, "no more than there are cores");
     }
 }

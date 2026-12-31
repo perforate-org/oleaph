@@ -37,7 +37,7 @@ use oleaph_logs::{Journal, Level};
 use oleaph_meta::global::Listings;
 use oleaph_meta::{Announcement, Chartered, Gateway, JudgeNode, MetaError, Model};
 use oleaph_net::{
-    Birth, Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Telling, Tidings,
+    Endpoint, NetError, Offer, Quic, Replicas, Server, Store, Taken, Telling, Tidings,
 };
 
 use crate::client::Publishing;
@@ -58,7 +58,7 @@ use crate::args::seating::Seating;
 use crate::args::{Numbered, Redis, Settings, Start};
 use crate::charter::bodies;
 use crate::charter::founding::{self, Unfounded};
-use crate::charter::lineage::{self, Lineage, Told};
+use crate::charter::lineage::{self, Born, Cradles, Lineage, Nursery, Told};
 use crate::charter::restore;
 use crate::charter::votes::{Credentials, Votes};
 use crate::charter::{Committees, Hosting, Seat};
@@ -628,7 +628,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         .archive()
         .map(|kept| {
             let archive = kept.place().open()?;
-            let births = settings.dir().join(REPLICAS);
+            let births = lineage.cradles().clone();
             let client = within(&settings, me.clone(), (&store, &server), starts)?;
             let bodies = archive::bodies::Bodies::new(chunks.depot(), Arc::new(client));
             Ok::<_, NodeError>(archive::Archiving::new(archive, kept.kept(), births).with(bodies))
@@ -778,7 +778,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     note(lineage.told(), &journal).await?;
                 }
                 Some(birth) = born.recv() => {
-                    tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
+                    tell((UNSTARTED, bear(&mut lineage, birth, &replicas))).await?;
                 }
                 () = follows.next(&turns) => {
                     turns.begin(Chore::Follow);
@@ -787,7 +787,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
                     // The shards splits handed on first: a replica that made
                     // the split starts from what it handed on.
                     while let Ok(birth) = born.try_recv() {
-                        tell((UNSTARTED, lineage.bear(&birth, &replicas))).await?;
+                        tell((UNSTARTED, bear(&mut lineage, birth, &replicas))).await?;
                     }
                     for adoption in &missed {
                         tell((UNSTARTED, lineage.adopt(adoption, &replicas))).await?;
@@ -1392,8 +1392,8 @@ async fn desk(
     Ok(Some(Desk::start(listener, settings.dir(), view)?))
 }
 
-/// Has each shard follow its registry, or else the shards it believes, and finds the shards node `me`
-/// should hold a replica of that came of those and it missed.
+/// Has each shard follow its registry, or else the shards it believes, and finds
+/// the shards node `me` should hold a replica of that came of those and it missed.
 async fn follow_all(net: Net<'_>, replicas: &Replicas, me: NodeId) -> Vec<lineage::Adoption> {
     let committees = replicas.all();
     let mut missed = Vec::new();
@@ -1435,6 +1435,12 @@ const UNSTARTED: &str = "a new shard did not start";
 
 /// How often the node looks for replicas of BFT shards that stopped.
 const ATTENDED: Duration = Duration::from_secs(1);
+
+/// Starts a replica of the shard `born` among `replicas`, as
+/// [`Lineage::bear`] does, unless it is one that could not be kept.
+fn bear(lineage: &mut Lineage, born: Born, replicas: &Replicas) -> Result<Taken, NodeError> {
+    lineage.bear(&born?, replicas)
+}
 
 /// Tells, on stderr and in the node's log, why what the node was to do about a shard that came of
 /// another failed, if it did, after `what` it left undone: it does it as it
@@ -1502,7 +1508,7 @@ struct Opened {
     /// What starts the replicas of the shards that come of them.
     lineage: Lineage,
     /// Where the node hears of those shards.
-    born: mpsc::UnboundedReceiver<Birth>,
+    born: mpsc::UnboundedReceiver<Born>,
     /// The spaces its charters make, which the meta shard is yet to
     /// record.
     unrecorded: Vec<Chartered>,
@@ -1567,11 +1573,13 @@ async fn open(
     let endpoint = bound(settings, &member).await?;
     let quic = endpoint.transport();
     let replicas = Replicas::default();
-    let (births, born) = mpsc::unbounded_channel();
+    let cradles = Cradles::from(settings.dir().join(REPLICAS));
+    let (nursery, born) = Nursery::open(cradles.clone())?;
     let hearers = Arc::new(client::Hearers::default());
     let broadcasting = client::Broadcasting::new(settings.id(), quic.clone(), &hearers);
     let broadcasting = Arc::new(broadcasting);
-    let tidings = Tidings::new(births).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
+    let tidings =
+        Tidings::new(Arc::new(nursery)).posting(Arc::<client::Broadcasting>::clone(&broadcasting));
     let allowance = charter::allowance(settings.upkeep().memory());
     let with = (quic.clone(), tidings, allowance.clone());
     let hosting = hosting(settings, credentials.clone(), with);
@@ -1587,7 +1595,7 @@ async fn open(
     let anchors = Anchors::read(Some(settings.dir()), settings.trusted(), &kept)?;
     let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
-    let mut lineage = Lineage::new(settings.dir().join(REPLICAS), votes, seats);
+    let mut lineage = Lineage::new(cradles, votes, seats);
     lineage.restart(&replicas)?;
     note(lineage.told(), &journal).await?;
     let endpoint = endpoint.with_bft(replicas.clone());

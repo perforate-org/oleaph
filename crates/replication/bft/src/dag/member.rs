@@ -395,6 +395,15 @@ pub struct Member {
 }
 
 impl Member {
+    /// The same member, which waits at each checkpoint until the state of the one
+    /// before is on disk, however long that takes: so that a simulation of it
+    /// goes alike each time.
+    #[must_use]
+    pub fn waiting(self) -> Self {
+        self.holding.wait();
+        self
+    }
+
     /// The same member, which holds the heights it applies, up to `bytes`
     /// of them, until its node has a record of them
     /// ([`Replica::trailed`]).
@@ -791,12 +800,22 @@ impl Member {
             }
             Told::Heard(from, Message::Asks(epoch, nonce)) => {
                 self.staying.asked(from, epoch, nonce);
-                done.sends.extend(self.staying.answers(&self.config));
+                self.assure(from, epoch, &mut done);
             }
             Told::Heard(from, Message::Stays(stay)) => self.assured(from, &stay, &mut done)?,
         }
         self.chase(&mut done);
         Ok(done)
+    }
+
+    /// Answers those that ask whether its committee decides still, and asks
+    /// `from`, which asks so of `epoch`, for its answer too if that lacks.
+    fn assure(&mut self, from: NodeId, epoch: Epoch, done: &mut Done) {
+        done.sends.extend(self.staying.answers(&self.config));
+        let own = self.epoch();
+        if epoch == own && self.others.contains(&from) {
+            done.sends.extend(self.staying.returning(own, from));
+        }
     }
 
     /// Learns of the `commands` its node gave it: to put them in its blocks,

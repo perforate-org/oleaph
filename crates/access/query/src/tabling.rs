@@ -15,7 +15,7 @@ use oleaph_data::PropertyId;
 use oleaph_gql::{
     Alteration, Binds, Catalog, Column, Condition, Defining, Definition, Dependents, Fault,
     IndexChange, Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference, Relabelling,
-    Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted, unenumerated,
+    Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted, apart, unenumerated,
 };
 
 use crate::catalogs::Error;
@@ -69,14 +69,14 @@ impl<L: Site> Tabling<L> {
         let together = definition.together(&*self.read().await?)?;
         if !together.is_empty() {
             for change in &together {
-                self.one(change, &together).await?;
+                apart(|| self.one(change, &together)).await?;
             }
             return Ok(());
         }
         for piece in definition.pieces() {
             let catalog = self.read().await?;
             let change = piece.change(&catalog)?;
-            self.one(&change, &[]).await?;
+            apart(|| self.one(&change, &[])).await?;
         }
         Ok(())
     }
@@ -90,9 +90,9 @@ impl<L: Site> Tabling<L> {
     ) -> Result<(), Unanswered> {
         let mut cleared = None;
         loop {
-            let done = self.once(change).await;
-            if let Some(first) = self.first(&done, together).await? {
-                Box::pin(self.one(first, together)).await?;
+            let done = apart(|| self.once(change)).await;
+            if let Some(first) = apart(|| self.first(&done, together)).await? {
+                apart(|| self.one(first, together)).await?;
                 continue;
             }
             if let Err(Unanswered::Catalog(Error::Undeclared(why))) = &done
@@ -108,7 +108,7 @@ impl<L: Site> Tabling<L> {
                 ) if dependents == Dependents::Go
                     || together.iter().any(|other| other.is_of_table(rows)) =>
                 {
-                    let gone = self.without(rows, |held| held.unbind(rows, &name)).await;
+                    let gone = apart(|| self.without(rows, |held| held.unbind(rows, &name))).await;
                     // Someone else may have dropped it.
                     held(gone, Otherwise::Holds)?;
                 }
@@ -131,7 +131,7 @@ impl<L: Site> Tabling<L> {
                         || TableChange::Unshow(name.clone(), goes, holds),
                         |rows| TableChange::Drop(rows, goes, holds),
                     );
-                    Box::pin(self.one(&gone, &[])).await?;
+                    apart(|| self.one(&gone, &[])).await?;
                 }
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Confined(name)))),
@@ -139,7 +139,7 @@ impl<L: Site> Tabling<L> {
                 ) => {
                     let (goes, holds) = (Dependents::Go, Otherwise::Holds);
                     let gone = TableChange::Unenumerate(name, goes, holds);
-                    Box::pin(self.one(&gone, &[])).await?;
+                    apart(|| self.one(&gone, &[])).await?;
                 }
                 (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
@@ -166,7 +166,7 @@ impl<L: Site> Tabling<L> {
         } else {
             TableChange::Narrow(rows, column.clone(), goes, holds)
         };
-        Box::pin(self.one(&gone, &[])).await
+        apart(|| self.one(&gone, &[])).await
     }
 
     /// The change, of those that go `together`, to make before the one that
@@ -187,34 +187,34 @@ impl<L: Site> Tabling<L> {
     }
 
     /// Makes `change`, unless something else is in its way. Each of these is
-    /// boxed that goes through rows, as in [`Self::with`].
+    /// [`apart`] that does more than change the catalog.
     async fn once(&mut self, change: &TableChange) -> Result<(), Unanswered> {
         match change {
             TableChange::Make(rows, table, otherwise) => {
-                held(Box::pin(self.make(*rows, table)).await, *otherwise)
+                held(apart(|| self.make(*rows, table)).await, *otherwise)
             }
             TableChange::Widen(rows, column, more, otherwise) => {
-                held(Box::pin(self.widen(*rows, column, more)).await, *otherwise)
+                held(apart(|| self.widen(*rows, column, more)).await, *otherwise)
             }
             TableChange::Narrow(rows, column, _, otherwise) => {
-                held(Box::pin(self.narrow(*rows, column)).await, *otherwise)
+                held(apart(|| self.narrow(*rows, column)).await, *otherwise)
             }
-            TableChange::Alter(rows, altered) => Box::pin(self.alter(*rows, altered)).await,
-            TableChange::Bind(rows, key) => Box::pin(self.bind(*rows, key, None)).await,
-            TableChange::Refer(rows, reference) => Box::pin(self.refer(*rows, reference)).await,
-            TableChange::Require(rows, condition) => Box::pin(self.require(*rows, condition)).await,
-            TableChange::Prove(rows, name) => Box::pin(self.prove(*rows, name)).await,
+            TableChange::Alter(rows, altered) => apart(|| self.alter(*rows, altered)).await,
+            TableChange::Bind(rows, key) => apart(|| self.bind(*rows, key, None)).await,
+            TableChange::Refer(rows, reference) => apart(|| self.refer(*rows, reference)).await,
+            TableChange::Require(rows, condition) => apart(|| self.require(*rows, condition)).await,
+            TableChange::Prove(rows, name) => apart(|| self.prove(*rows, name)).await,
             TableChange::Adopt(rows, key, index) => {
-                Box::pin(self.bind(*rows, key, Some(index))).await
+                apart(|| self.bind(*rows, key, Some(index))).await
             }
             TableChange::Unbind(rows, name, _, otherwise) => {
-                let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
+                let gone = apart(|| self.without(*rows, |held| held.unbind(*rows, name))).await;
                 held(gone, *otherwise)
             }
             TableChange::Drop(rows, dependents, otherwise) => {
-                held(Box::pin(self.drop(*rows, *dependents)).await, *otherwise)
+                held(apart(|| self.drop(*rows, *dependents)).await, *otherwise)
             }
-            TableChange::Index(change) => self.indexing.change(change).await,
+            TableChange::Index(change) => apart(|| self.indexing.change(change)).await,
             TableChange::Count(name, separate, otherwise) => {
                 let made = self.with(|held| held.count(name, separate)).await;
                 held(made.map(|_| ()), *otherwise)
@@ -230,8 +230,8 @@ impl<L: Site> Tabling<L> {
                 self.site().go_on(*sequence, Onward::With(*number)).await
             }
             TableChange::Recount(recounting) => {
-                let work = Whole::Recounted(recounting.as_ref().clone());
-                self.site().whole(work).await
+                self.whole(Whole::Recounted(recounting.as_ref().clone()))
+                    .await
             }
             TableChange::Uncount(name, _, otherwise) => {
                 let before = self.read().await?;
@@ -264,13 +264,13 @@ impl<L: Site> Tabling<L> {
                 Ok(())
             }
             TableChange::Relabel(change) => {
-                held(Box::pin(self.relabel(change)).await, change.otherwise())
+                held(apart(|| self.relabel(change)).await, change.otherwise())
             }
             TableChange::Unenumerate(name, _, otherwise) => held(
                 self.viewed(|held| unenumerated(held, name)).await,
                 *otherwise,
             ),
-            TableChange::Rename(change) => self.site().whole(Whole::Renamed(change.clone())).await,
+            TableChange::Rename(change) => self.whole(Whole::Renamed(change.clone())).await,
             TableChange::House(name, otherwise) => {
                 let made = self.with(|held| held.house(name)).await;
                 held(made.map(|_| ()), *otherwise)
@@ -279,7 +279,7 @@ impl<L: Site> Tabling<L> {
                 let gone = self.with(|held| held.unhouse(name)).await;
                 held(gone.map(|_| ()), *otherwise)
             }
-            TableChange::Empty(tables, sequences) => Box::pin(self.empty(tables, sequences)).await,
+            TableChange::Empty(tables, sequences) => apart(|| self.empty(tables, sequences)).await,
             TableChange::Remark(subject, text) => {
                 let remark = |held: &Catalog| held.remark(subject, text.as_deref());
                 let _latest = self.with(remark).await?;
@@ -318,8 +318,7 @@ impl<L: Site> Tabling<L> {
         tables: &BTreeSet<Rows>,
         sequences: &[Sequence],
     ) -> Result<(), Unanswered> {
-        self.site()
-            .whole(Whole::Emptied(tables.clone(), Dependents::Hold))
+        self.whole(Whole::Emptied(tables.clone(), Dependents::Hold))
             .await?;
         for sequence in sequences {
             let first = Onward::With(sequence.steps().start());
@@ -332,7 +331,7 @@ impl<L: Site> Tabling<L> {
     async fn blank(&mut self, rows: Rows) -> Result<(), Unanswered> {
         let _latest = self.with(|held| held.open(rows, Openness::Strict)).await?;
         let work = Whole::Emptied(BTreeSet::from([rows]), Dependents::Hold);
-        Box::pin(self.site().whole(work)).await
+        self.whole(work).await
     }
 
     /// Declares `table` of `rows`.
@@ -366,7 +365,7 @@ impl<L: Site> Tabling<L> {
         let before = self.read().await?;
         if altered.is_worked() {
             let work = Whole::Worked(rows, Box::new(altered.clone()));
-            self.site().whole(work).await?;
+            self.whole(work).await?;
         }
         let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
@@ -651,6 +650,11 @@ impl<L: Site> Tabling<L> {
         Error: From<E>,
     {
         Box::pin(self.site().change(change))
+    }
+
+    /// Does `work` to all rows of its tables at once.
+    fn whole(&mut self, work: Whole) -> BoxFuture<'_, Result<(), Unanswered>> {
+        apart(|| self.site().whole(work))
     }
 
     /// The catalog as it is now.
