@@ -19,6 +19,7 @@ use oleaph_cft::{
     Base, Fast, FastId, Image, Imaged, Imaging, Index, Machine, Members, Position, Stage, Term,
 };
 use oleaph_codec::{DecodeError, Reader};
+use oleaph_graph::Swap;
 use oleaph_shard::{Applied, ShardId, ShardState, ShardStateOn, Split, Taken};
 use oleaph_storage::{
     Abort, AnyMedium, Deadline, Outcome, Restrata, Room, Span, Spans, Version, group,
@@ -387,6 +388,16 @@ impl ShardMachine {
         let restrata = restrata(state, home, layers);
         drop(inner);
         restrata
+    }
+
+    /// Lets pages of its graph go to `swap`, down to `room` bytes, as
+    /// [`ShardStateOn::shed_graph`] does.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub(crate) fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> Result<()> {
+        Ok(ShardStateOn::shed_graph(|| self.0.write(), (swap, room))?)
     }
 
     /// What the state on its disk says, which it opens on again.

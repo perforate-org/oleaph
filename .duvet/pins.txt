@@ -245,6 +245,7 @@ e6d4a03b035c4e7e crates/disk/statements/src/statements.rs those_past_the_room_ar
 de35617afd20d22d crates/host/acme/src/tests.rs a_name_gets_a_certificate_as_the_first_client_asks_for_it
 72b74232b6f292e9 crates/host/acme/src/tests.rs servers_that_share_the_records_have_one_certificate_made
 4eb84918c8db791c crates/host/acme/src/turn.rs each_refusal_makes_the_next_turn_wait_longer
+4affe75ed21705e0 crates/host/allowance/src/lib.rs the_largest_lets_go_until_there_is_room_to_spare
 15a12886215fbd53 crates/host/allowance/src/lib.rs the_one_that_holds_the_most_lets_some_go
 d774fb61e1e24405 crates/host/coding/src/taking.rs what_another_site_may_have_a_user_ask_goes_as_it_is
 f958f4d58d33e120 crates/host/coding/src/taking.rs what_is_to_go_as_it_is_does
@@ -397,7 +398,7 @@ caa26504f8a2df00 crates/node/src/chores/balance/homes/plan/tests.rs a_shard_move
 3f052d4ea2922f95 crates/node/src/chores/balance/homes/plan/tests.rs voters_stand_in_as_many_data_centers_as_they_can
 244d359ee3221801 crates/node/src/chores/balance/homes/roll.rs a_node_is_lost_once_it_is_silent_for_long_or_drained
 f0eeb8fbf51c1fc3 crates/node/src/chores/balance/homes/tests.rs a_round_tells_its_pace_and_how_many_shards_are_stuck
-ec0fa6120fd3b5dd crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
+30538b8b107b9cd9 crates/node/src/chores/balance/space.rs keys_leave_memory_until_there_is_some_to_spare_and_come_back_once_all_fit
 9b8cfc17d3b12e2f crates/node/src/chores/index.rs what_tells_of_the_graph_is_not_indexed
 865583958ce948b4 crates/node/src/chores/outcall/shared.rs a_plain_response_keeps_the_kind_of_its_body_and_no_other_header
 13982716d119c88d crates/node/src/client.rs a_balance_says_when_what_nobody_pays_for_is_erased

@@ -834,6 +834,13 @@ impl Ledger {
         Ok(self.state.changed().bytes() > slack.of(held.bytes()))
     }
 
+    /// Its state, to let pages of its graph go from memory: a height that ran
+    /// ahead on a copy, which has them there yet, runs again.
+    pub(crate) const fn paging(&mut self) -> &mut FieldedShard {
+        self.upkeep.count();
+        &mut self.state
+    }
+
     /// Goes by the files `gathered` for the keys they took, unless the shard
     /// split since: it holds the same.
     ///

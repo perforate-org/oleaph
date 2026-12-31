@@ -15,7 +15,7 @@
 //! leader's snapshot.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use oleaph_aside::aside;
@@ -28,6 +28,7 @@ use oleaph_consensus::{
     Accepted, Duty, FastId, FastPath, GivenUp, Reads, Replicated, Role, Route, Wait, Witnessed,
 };
 use oleaph_crypto::VerifyingKey;
+use oleaph_graph::Swap;
 use oleaph_metrics::{Exposition, Histogram, Label};
 use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
@@ -629,6 +630,18 @@ impl<C: Config> Replica<C> {
             self.handle.renew();
         }
         Ok(restrata)
+    }
+
+    /// Lets go from memory of pages of this replica's graph that were not
+    /// looked at since the last call, until they take no more than `room`
+    /// bytes: they go to `swap`, and come back when they are looked at.
+    /// Entries apply between steps. It blocks while it writes them.
+    ///
+    /// # Errors
+    ///
+    /// When they cannot be written: they stay then.
+    pub fn shed_graph(&self, swap: &Arc<Swap>, room: u64) -> Result<()> {
+        self.machine.shed_graph(swap, room)
     }
 
     /// Makes this replica sync its log as `flush` says from now on: after
