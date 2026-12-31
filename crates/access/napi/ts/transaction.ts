@@ -1,0 +1,185 @@
+/** Reads and writes of any keys of a space, made as one. */
+
+import type { RangeOptions, TypedMap } from "@oleaph/data";
+import { Writer } from "@oleaph/data/wire";
+
+import type * as native from "../native/binding.cjs";
+import { isConflict, Outrun, retried } from "./again.ts";
+import { Batch } from "./batch.ts";
+import type { Calls } from "./calls.ts";
+import type { OleaphError } from "./error.ts";
+import { returned } from "./error.ts";
+import type { Answer } from "./frame.ts";
+import { encodeWindow, entries } from "./window.ts";
+
+/** Keys to read in one call, which goes once the code that asks awaits. */
+type Gets = { readonly keys: Writer; readonly read: Promise<Answer> };
+
+/**
+ * What the function given to `Space.transact` reads and writes with, until it
+ * returns.
+ */
+export class Transaction {
+  readonly #space: native.Space;
+  readonly #calls: Calls;
+  /** Begun by the first read. */
+  #begun: native.Transaction | undefined;
+  /** What was written since the last call: it goes with the next. */
+  #writes = new Batch();
+  #gets: Gets | undefined;
+  #conflict: OleaphError | undefined;
+  #ended = false;
+
+  /** @internal */
+  constructor(space: native.Space, calls: Calls) {
+    this.#space = space;
+    this.#calls = calls;
+  }
+
+  /**
+   * The value `key` of `map` holds, or `undefined` if it holds none. Reads
+   * asked for together, as by `Promise.all`, take one round trip.
+   */
+  async get<K, V>(map: TypedMap<K, V>, key: K): Promise<V | undefined> {
+    const [value] = await this.getMany(map, [key]);
+    return value;
+  }
+
+  /** The values `keys` of `map` hold, in their order. */
+  async getMany<K, V>(map: TypedMap<K, V>, keys: readonly K[]): Promise<Array<V | undefined>> {
+    this.#check();
+    const places = keys.map((key) => map.key(key));
+    this.#gets ??= this.#gather();
+    const { keys: asked, read } = this.#gets;
+    for (const place of places) {
+      asked.bytes(place);
+    }
+    // Those who wait for one answer go on in the order they asked in.
+    const answer = await read;
+    return places.map(() => {
+      const held = answer.held();
+      return held === undefined ? undefined : map.value.fromBytes(held);
+    });
+  }
+
+  /**
+   * The entries of `map` that `options` ask for, in key order, as `Space.range`
+   * reads them. A key that another adds among them meanwhile counts as a change
+   * of what was read.
+   */
+  async range<K, V>(map: TypedMap<K, V>, options: RangeOptions<K> = {}): Promise<Array<[K, V]>> {
+    this.#check();
+    const asked = encodeWindow(map, options);
+    if (asked === undefined) {
+      return [];
+    }
+    return [...entries(map, await this.#call((begun, id, writes) => begun.range(id, writes, asked)))];
+  }
+
+  /** Sets `key` of `map` to `value` when the transaction commits. */
+  put<K, V>(map: TypedMap<K, V>, key: K, value: V): void {
+    this.#check();
+    this.#writes.put(map, key, value);
+    this.#gets = undefined;
+  }
+
+  /** Deletes `key` of `map` when the transaction commits, if it holds anything. */
+  delete<K, V>(map: TypedMap<K, V>, key: K): void {
+    this.#check();
+    this.#writes.delete(map, key);
+    this.#gets = undefined;
+  }
+
+  #check(): void {
+    if (this.#ended) {
+      throw new TypeError("the transaction has ended: await all that it reads before you return");
+    }
+  }
+
+  /** A read of the keys that are asked for before the code awaits. */
+  #gather(): Gets {
+    const keys = new Writer();
+    const read = this.#call((begun, id, writes) => {
+      if (this.#gets?.keys === keys) {
+        this.#gets = undefined;
+      }
+      begun.getMany(id, writes, keys.frame);
+    });
+    return { keys, read };
+  }
+
+  /** What `act` is answered. Calls go in the order they are made in. */
+  async #call(
+    act: (begun: native.Transaction, id: number, writes: Uint8Array) => void,
+  ): Promise<Answer> {
+    const writes = this.#writes.frame;
+    this.#writes = new Batch();
+    this.#gets = undefined;
+    await undefined;
+    try {
+      this.#begun ??= returned(() => this.#space.transact());
+      const begun = this.#begun;
+      return await this.#calls.read((id) => act(begun, id, writes));
+    } catch (error) {
+      if (isConflict(error)) {
+        this.#conflict ??= error;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Makes the writes, if what was read still stands.
+   *
+   * @internal
+   */
+  async commit(): Promise<void> {
+    this.#ended = true;
+    if (this.#conflict !== undefined) {
+      throw this.#conflict;
+    }
+    if (this.#begun !== undefined) {
+      await this.#call((begun, id, writes) => begun.commit(id, writes));
+    } else if (this.#writes.size > 0) {
+      const { frame } = this.#writes;
+      await this.#calls.answer((id) => this.#space.write(id, frame));
+    }
+  }
+
+  /**
+   * Why what failed in the transaction means nothing, if it does: what it read
+   * did not stand at one moment, or does no more.
+   *
+   * @internal
+   */
+  async outrun(): Promise<OleaphError | undefined> {
+    const committed = this.#ended;
+    this.#ended = true;
+    if (this.#conflict === undefined && this.#begun !== undefined && !committed) {
+      await this.#call((begun, id) => begun.verify(id)).catch(() => {});
+    }
+    return this.#conflict;
+  }
+}
+
+/** What `run` returns, once what it read and wrote was made as one. */
+export function transact<T>(
+  space: native.Space,
+  calls: Calls,
+  run: (tx: Transaction) => T | Promise<T>,
+): Promise<T> {
+  return retried(async () => {
+    const tx = new Transaction(space, calls);
+    try {
+      const value = await run(tx);
+      await tx.commit();
+      return value;
+    } catch (error) {
+      const why = await tx.outrun();
+      if (why === undefined) {
+        throw error;
+      }
+      return new Outrun(why);
+    }
+  });
+}

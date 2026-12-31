@@ -23,5 +23,6 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<bridge::Cluster>()?;
     module.add_class::<bridge::Space>()?;
     module.add_class::<bridge::Snapshot>()?;
+    module.add_class::<bridge::Transaction>()?;
     module.add_class::<bridge::Look>()
 }

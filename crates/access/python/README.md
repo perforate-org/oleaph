@@ -59,7 +59,7 @@ Larger programs are in [`examples`](https://github.com/perforate-org/oleaph/tree
 import asyncio
 
 import oleaph
-from oleaph import Batch, Map, t
+from oleaph import Batch, Map, Transaction, t
 
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
@@ -92,6 +92,18 @@ async def main() -> None:
         # Several writes, all or none.
         batch = Batch().delete(scores, ("alice", 1)).put(scores, ("alice", 2), 100)
         await db.write(batch)
+
+        # Reads and writes of any keys, as one: if another write comes between,
+        # it runs again.
+        async def pay(tx: Transaction) -> None:
+            keys = [("alice", 2), ("bob", 2)]
+            alice, bob = await tx.get_many(scores, keys)
+            if (alice or 0) < 30:
+                raise ValueError("not enough")  # nothing is written
+            tx.put(scores, ("alice", 2), (alice or 0) - 30)
+            tx.put(scores, ("bob", 2), (bob or 0) + 30)
+
+        await db.transact(pay)
 
 
 asyncio.run(main())

@@ -12,6 +12,7 @@ use oleaph_storage::{Deadline, KeyValue, Window};
 use crate::failure::Failure;
 use crate::frame::{self, Answer, Writes};
 use crate::link::{Joined, Link};
+use crate::transaction::Transaction;
 
 /// About how many bytes of keys and values a page holds.
 const PAGE: u64 = 1 << 20;
@@ -127,6 +128,15 @@ impl Space {
             space: self.clone(),
             moment: now.moment(),
         })
+    }
+
+    /// A transaction of the space.
+    ///
+    /// # Errors
+    ///
+    /// When the cluster was left.
+    pub fn transact(&self) -> Result<Transaction, Failure> {
+        Ok(Transaction::new(self.link.joined()?, self.id))
     }
 
     /// What `key` holds, to write to it while it still does.

@@ -195,11 +195,60 @@ impl Space {
         })
     }
 
+    /// A transaction of the space.
+    #[napi]
+    pub fn transact(&self, env: Env) -> napi::Result<Transaction> {
+        let begun = self
+            .here
+            .transact()
+            .map_err(|failure| thrown(&failure, env))?;
+        Ok(Transaction {
+            begun,
+            answers: self.answers.clone(),
+        })
+    }
+
     /// What `key` holds, to write to it while it still does.
     #[napi]
     pub fn look<'env>(&self, env: &'env Env, key: &[u8]) -> napi::Result<PromiseRaw<'env, Look>> {
         let answers = self.answers.clone();
         promise(env, self.here.look(key), |seen| Look { seen, answers })
+    }
+}
+
+/// A transaction under way: each call writes the frame `writes` first, and is
+/// as `oleaph_driver::Transaction` says.
+#[napi]
+#[derive(Debug)]
+pub struct Transaction {
+    begun: oleaph_driver::Transaction,
+    answers: Answers,
+}
+
+#[napi]
+impl Transaction {
+    /// The values the keys of the frame `keys` hold, as a frame.
+    #[napi]
+    pub fn get_many(&self, id: u32, writes: &[u8], keys: &[u8]) {
+        self.answers.answer(id, self.begun.get_many(writes, keys));
+    }
+
+    /// The entries the window of the frame `asked` asks for.
+    #[napi]
+    pub fn range(&self, id: u32, writes: &[u8], asked: &[u8]) {
+        self.answers.answer(id, self.begun.range(writes, asked));
+    }
+
+    /// Commits all it wrote, or none.
+    #[napi]
+    pub fn commit(&self, id: u32, writes: &[u8]) {
+        self.answers.answer(id, self.begun.commit(writes));
+    }
+
+    /// Ends it without a write: whether what it read stood at one moment.
+    #[napi]
+    pub fn verify(&self, id: u32) {
+        self.answers.answer(id, self.begun.verify());
     }
 }
 

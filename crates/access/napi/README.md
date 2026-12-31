@@ -81,6 +81,14 @@ await db.update(users, "alice", (user) => (user?.visits === 0 ? DELETE : user));
 // Several writes, all or none.
 await db.write(new Batch().delete(scores, ["alice", 1]).put(scores, ["alice", 2], 100n));
 
+// Reads and writes of any keys, as one: if another write comes between, it runs again.
+await db.transact(async (tx) => {
+  const [alice, bob] = await tx.getMany(scores, [["alice", 2], ["bob", 2]]);
+  if ((alice ?? 0n) < 30n) throw new Error("not enough"); // nothing is written
+  tx.put(scores, ["alice", 2], (alice ?? 0n) - 30n);
+  tx.put(scores, ["bob", 2], (bob ?? 0n) + 30n);
+});
+
 cluster.close();
 ```
 

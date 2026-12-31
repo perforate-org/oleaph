@@ -21,6 +21,7 @@ from .graph import Direction, Graph, Snapshot, Step, SubGraph
 from .maps import Bounds, Map, RangeOptions
 from .nodes import NodeId
 from .query import Edge, Node, Path, QueryResult
+from .transaction import Transaction
 
 __all__ = [
     "DELETE",
@@ -44,6 +45,7 @@ __all__ = [
     "Space",
     "Step",
     "SubGraph",
+    "Transaction",
     "connect",
     "errors",
     "generate_key",

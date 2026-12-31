@@ -1,13 +1,11 @@
 """A cluster joined, and typed reads and writes of its spaces."""
 
-import asyncio
 from collections.abc import (
     AsyncIterator,
     Awaitable,
     Callable,
     Generator,
     Iterable,
-    Iterator,
     Sequence,
 )
 from enum import Enum
@@ -16,22 +14,16 @@ from os import PathLike, fspath
 from typing import Any, Final, Literal, NamedTuple, Unpack, cast
 
 from . import _ask, _native
+from ._again import Outrun, retried
 from ._frame import LONG, Reader, sized
 from ._value import QueryParameter
-from ._window import encode_window
+from ._window import encode_window, entries
 from .batch import Batch
 from .errors import ConflictError
 from .graph import Graph
 from .maps import Map, RangeOptions
 from .query import QueryResult, decode_result
-
-_TRIES = 96
-_FIRST_PAUSE = 0.001
-_MOST_PAUSE = 0.1
-"""How many times an update is tried before it fails as ``ConflictError``, and
-the pauses between, in seconds, doubled up to the most: as the Rust client's
-``Direct::change``.
-"""
+from .transaction import Attempt, Transaction
 
 
 class Delete(Enum):
@@ -250,7 +242,7 @@ class Space:
         if asked is None:
             return []
         read = Reader(await self._inner.range(asked))
-        return [*_entries(map, read)]
+        return [*entries(map, read)]
 
     async def scan[K, V](
         self, map: Map[K, V], **options: Unpack[RangeOptions[K]]
@@ -265,7 +257,7 @@ class Space:
         while asked is not None:
             page = Reader(await self._inner.page(asked))
             asked = page.held()
-            for entry in _entries(map, page):
+            for entry in entries(map, page):
                 yield entry
 
     async def put[K, V](self, map: Map[K, V], key: K, value: V) -> None:
@@ -332,8 +324,8 @@ class Space:
         as it is; :meth:`add` and :meth:`insert` do theirs in one.
         """
         place = map.key(key)
-        rest = _FIRST_PAUSE
-        for _ in range(_TRIES):
+
+        async def attempt() -> V | Outrun | None:
             look = await self._inner.look(place)
             held = look.held()
             before = _value(map, held)
@@ -353,20 +345,41 @@ class Space:
                 batch.put(map, key, value)
             try:
                 await look.write(bytes(batch))
-            except ConflictError:
-                await asyncio.sleep(rest)
-                rest = min(rest * 2, _MOST_PAUSE)
-            else:
-                return value
-        raise ConflictError("other writes came first")
+            except ConflictError as why:
+                return Outrun(why)
+            return value
+
+        return await retried(attempt)
+
+    async def transact[T](self, run: Callable[[Transaction], T | Awaitable[T]]) -> T:
+        """What ``run`` returns, once all that it read and wrote is made as one.
+
+        No other write comes between, and all of its writes are made, or none::
+
+            async def pay(tx: oleaph.Transaction) -> None:
+                source, target = await tx.get_many(accounts, ["alice", "bob"])
+                if (source or 0) < 30:
+                    raise ValueError("not enough")
+                tx.put(accounts, "alice", (source or 0) - 30)
+                tx.put(accounts, "bob", (target or 0) + 30)
+
+            await db.transact(pay)
+
+        It may read and write any keys of the space. ``tx`` sees what it wrote
+        itself, and others see it once ``run`` has returned; if ``run`` raises,
+        nothing is written.
+
+        If another write changes what ``run`` read, ``run`` is called again, so
+        it should do nothing but read and write with ``tx``. After many tries it
+        fails as ``ConflictError``. One that fails as ``UnknownResultError`` may
+        have been made or not, and is not tried again.
+
+        To change one key, :meth:`update` is shorter; to write without reading,
+        use :meth:`write`.
+        """
+        return await retried(lambda: Attempt(self._inner).make(run))
 
 
 def _value[K, V](map: Map[K, V], held: bytes | None) -> V | None:
     """The value of ``map`` that ``held`` is, if it is one."""
     return None if held is None else map.value.decode(held)
-
-
-def _entries[K, V](map: Map[K, V], read: Reader) -> Iterator[tuple[K, V]]:
-    """The entries of ``map`` that ``read`` holds."""
-    while read.more:
-        yield map.read_key(read.bytes()), map.value.decode(read.bytes())

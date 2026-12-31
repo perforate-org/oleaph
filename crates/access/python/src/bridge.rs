@@ -142,12 +142,54 @@ impl Space {
         Ok(Snapshot { then, answers })
     }
 
+    /// A transaction of the space.
+    pub fn transact(&self, py: Python<'_>) -> PyResult<Transaction> {
+        let begun = self
+            .here
+            .transact()
+            .map_err(|failure| raised(py, &failure))?;
+        let answers = self.answers.clone();
+        Ok(Transaction { begun, answers })
+    }
+
     /// What `key` holds, to write to it while it still does.
     pub fn look<'py>(&self, py: Python<'py>, key: &[u8]) -> Future<'py> {
         let answers = self.answers.clone();
         self.answers.answer(py, self.here.look(key), |py, seen| {
             Look { seen, answers }.into_py_any(py)
         })
+    }
+}
+
+/// A transaction under way: each call writes the frame `writes` first, and is
+/// as `oleaph_driver::Transaction` says.
+#[pyclass(frozen, module = "oleaph._native")]
+#[derive(Debug)]
+pub struct Transaction {
+    begun: oleaph_driver::Transaction,
+    answers: Answers,
+}
+
+#[pymethods]
+impl Transaction {
+    /// The values the keys of the frame `keys` hold, as a frame.
+    pub fn get_many<'py>(&self, py: Python<'py>, writes: &[u8], keys: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.get_many(writes, keys))
+    }
+
+    /// The entries the window of the frame `asked` asks for.
+    pub fn range<'py>(&self, py: Python<'py>, writes: &[u8], asked: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.range(writes, asked))
+    }
+
+    /// Commits all it wrote, or none.
+    pub fn commit<'py>(&self, py: Python<'py>, writes: &[u8]) -> Future<'py> {
+        self.answers.bytes(py, self.begun.commit(writes))
+    }
+
+    /// Ends it without a write: whether what it read stood at one moment.
+    pub fn verify<'py>(&self, py: Python<'py>) -> Future<'py> {
+        self.answers.bytes(py, self.begun.verify())
     }
 }
 

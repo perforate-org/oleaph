@@ -23,8 +23,10 @@ mod failure;
 mod frame;
 mod link;
 mod space;
+mod transaction;
 
 pub use cluster::{Cluster, GivenKey, new_key};
 pub use failure::Failure;
 pub use frame::{Answer, put_answer};
 pub use space::{Look, Snapshot, Space};
+pub use transaction::Transaction;

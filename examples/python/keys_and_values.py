@@ -3,7 +3,7 @@
 import asyncio
 from typing import Any
 
-from oleaph import Batch, Map, errors, t
+from oleaph import Batch, Map, Transaction, errors, t
 
 from cluster import join
 
@@ -17,6 +17,15 @@ scores = Map("scores", t.tuple(t.u32, t.u32, t.text), t.bool)
 def level_up(player: Any) -> Any:
     """The player a level up, if there is one."""
     return player and {**player, "level": player["level"] + 1}
+
+
+async def pay(tx: Transaction) -> None:
+    """Hands fifty coins from Alice to Bob."""
+    alice, bob = await tx.get_many(coins, ["alice", "bob"])
+    if (alice or 0) < 50:
+        raise ValueError("not enough coins")
+    tx.put(coins, "alice", (alice or 0) - 50)
+    tx.put(coins, "bob", (bob or 0) + 50)
 
 
 async def main() -> None:
@@ -55,6 +64,13 @@ async def main() -> None:
         best = await db.range(scores, prefix=(1,), reverse=True, limit=2)
         for (_, points, name), _ in best:
             print(f"{name}: {points}")
+
+        # Pay: reads and writes of several keys, as one. If another write comes
+        # between, this runs again; if it raises, nothing is written.
+        await db.put(coins, "bob", 5)
+        await db.transact(pay)
+        alice, bob = await db.get_many(coins, ["alice", "bob"])
+        print(f"alice has {alice}, bob {bob}")
 
 
 asyncio.run(main())

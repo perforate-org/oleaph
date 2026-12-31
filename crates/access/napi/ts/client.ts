@@ -1,16 +1,17 @@
 /** A cluster joined, and typed reads and writes of its spaces. */
 
 import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
-import { asks, type Reader, Writer } from "@oleaph/data/wire";
-import { setTimeout as pause } from "node:timers/promises";
+import { asks, Writer } from "@oleaph/data/wire";
 
 import * as native from "../native/binding.cjs";
+import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
-import { answered, OleaphError, returned } from "./error.ts";
+import { answered, returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
 import { Graph } from "./graph.ts";
-import { encodeWindow } from "./window.ts";
+import { transact, type Transaction } from "./transaction.ts";
+import { encodeWindow, entries } from "./window.ts";
 
 /** The type of {@link DELETE}. */
 export class Deletion {
@@ -116,15 +117,6 @@ export class Cluster implements Disposable {
   }
 }
 
-/**
- * How many times an update is tried before it gives up as `"conflict"`,
- * and the pauses between, in milliseconds, doubled up to the most: as the
- * Rust client's `Direct::change`.
- */
-const TRIES = 96;
-const FIRST_PAUSE = 1;
-const MOST_PAUSE = 100;
-
 /** Typed reads and writes of the maps in one space, and its graph. */
 export class Space {
   readonly #native: native.Space;
@@ -223,7 +215,7 @@ export class Space {
     if (asked === undefined) {
       return [];
     }
-    return [...typed(map, await this.#read((id) => this.#native.range(id, asked)))];
+    return [...entries(map, await this.#read((id) => this.#native.range(id, asked)))];
   }
 
   /**
@@ -241,7 +233,7 @@ export class Space {
       const asked = next;
       const page = await this.#read((id) => this.#native.page(id, asked));
       next = page.held();
-      yield* typed(map, page);
+      yield* entries(map, page);
     }
   }
 
@@ -309,8 +301,7 @@ export class Space {
     change: (held: V | undefined) => R | Promise<R>,
   ): Promise<Kept<R>> {
     const place = map.key(key);
-    let rest = FIRST_PAUSE;
-    for (let tried = 1; ; tried += 1) {
+    return retried(async () => {
       const look = await answered(this.#native.look(place));
       const held = look.held() ?? undefined;
       const changed = await change(held && map.value.fromBytes(plain(held)));
@@ -328,14 +319,41 @@ export class Space {
         await this.#calls.answer((id) => look.write(id, frame));
         return value;
       } catch (error) {
-        const again = error instanceof OleaphError && error.code === "conflict";
-        if (!again || tried === TRIES) {
-          throw error;
+        if (isConflict(error)) {
+          return new Outrun(error);
         }
+        throw error;
       }
-      await pause(rest);
-      rest = Math.min(rest * 2, MOST_PAUSE);
-    }
+    });
+  }
+
+  /**
+   * What `run` returns, once all that it read and wrote is made as one: no
+   * other write comes between, and all of its writes are made, or none.
+   *
+   * ```ts
+   * await db.transact(async (tx) => {
+   *   const [from, to] = await tx.getMany(accounts, ["alice", "bob"]);
+   *   if ((from ?? 0) < 30) throw new Error("not enough");
+   *   tx.put(accounts, "alice", (from ?? 0) - 30);
+   *   tx.put(accounts, "bob", (to ?? 0) + 30);
+   * });
+   * ```
+   *
+   * It may read and write any keys of the space. `tx` sees what it wrote
+   * itself, and others see it once `run` has returned; if `run` throws, nothing
+   * is written.
+   *
+   * If another write changes what `run` read, `run` is called again, so it
+   * should do nothing but read and write with `tx`. After many tries it fails
+   * as `"conflict"`. One that fails as `"unknown-result"` may have been made or
+   * not, and is not tried again.
+   *
+   * To change one key, {@link Space.update} is shorter; to write without
+   * reading, use {@link Space.write}.
+   */
+  async transact<T>(run: (tx: Transaction) => T | Promise<T>): Promise<T> {
+    return transact(this.#native, this.#calls, run);
   }
 }
 
@@ -356,11 +374,4 @@ function alike(held: Uint8Array | undefined, next: Uint8Array | undefined): bool
 /** `bytes` as a plain array, whose `slice` copies as a `Buffer`'s does not. */
 function plain(bytes: Uint8Array): Uint8Array {
   return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length);
-}
-
-/** The entries of `map` that `frame` holds. */
-function* typed<K, V>(map: TypedMap<K, V>, frame: Reader): Generator<[K, V], void> {
-  while (frame.more) {
-    yield [map.readKey(frame.bytes()), map.value.fromBytes(frame.bytes())];
-  }
 }
