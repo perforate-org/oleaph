@@ -1,14 +1,47 @@
 //! What the server sends, as version 3 of the protocol lays it out.
 
+use std::{fmt, io};
+
+use tokio::io::{AsyncWrite, AsyncWriteExt as _};
+
 use crate::connection::Gathered;
 use crate::frame::{Format, Key};
 use crate::kind::Kind;
 use crate::refusal::Refusal;
 use crate::value::Filled;
 
+/// How many bytes of replies wait at most to be sent, beside those of one.
+const ENOUGH: usize = 65_536;
+
 /// Messages to a client, one after another, as their bytes.
 #[derive(Debug, Default)]
-pub(crate) struct Replies(Vec<u8>);
+pub(crate) struct Replies {
+    /// Those that were not sent yet.
+    bytes: Vec<u8>,
+    out: Out,
+}
+
+/// Where replies go.
+#[derive(Default)]
+enum Out {
+    /// To whoever takes them.
+    #[default]
+    Kept,
+    /// To the client.
+    Sent(Box<dyn AsyncWrite + Unpin + Send>),
+    /// Nowhere: the client is gone, for this reason.
+    Lost(io::ErrorKind),
+}
+
+impl fmt::Debug for Out {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Kept => "Kept",
+            Self::Sent(_) => "Sent",
+            Self::Lost(_) => "Lost",
+        })
+    }
+}
 
 /// What a connection is in the middle of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,9 +64,68 @@ pub(crate) struct Column {
 }
 
 impl Replies {
+    /// None yet, which go to the client by `out`.
+    pub(crate) fn to(out: impl AsyncWrite + Unpin + Send + 'static) -> Self {
+        Self {
+            bytes: Vec::new(),
+            out: Out::Sent(Box::new(out)),
+        }
+    }
+
     /// The bytes so far, which are the client's now.
     pub(crate) fn take(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.0)
+        std::mem::take(&mut self.bytes)
+    }
+
+    /// Sends the client those there are if they are enough, so that however
+    /// many there are to come, few wait in memory. That it is gone is told as
+    /// all of them are [sent](Self::send).
+    pub(crate) async fn flow(&mut self) {
+        if self.bytes.len() >= ENOUGH {
+            self.pass().await;
+        }
+    }
+
+    /// Sends the client all there are.
+    ///
+    /// # Errors
+    ///
+    /// When it is gone.
+    pub(crate) async fn send(&mut self) -> io::Result<()> {
+        self.pass().await;
+        match &mut self.out {
+            Out::Kept => Ok(()),
+            Out::Sent(out) => out.flush().await,
+            Out::Lost(why) => Err((*why).into()),
+        }
+    }
+
+    /// The same, and that there are no more: whatever the client may still be
+    /// sending, it gets to read them.
+    ///
+    /// # Errors
+    ///
+    /// When it is gone.
+    pub(crate) async fn finish(mut self) -> io::Result<()> {
+        self.send().await?;
+        match &mut self.out {
+            Out::Sent(out) => out.shutdown().await,
+            Out::Kept | Out::Lost(_) => Ok(()),
+        }
+    }
+
+    async fn pass(&mut self) {
+        let sent = match &mut self.out {
+            Out::Kept => return,
+            Out::Sent(out) => out.write_all(&self.bytes).await,
+            Out::Lost(_) => Ok(()),
+        };
+        if let Err(gone) = sent {
+            self.out = Out::Lost(gone.kind());
+        }
+        self.bytes.clear();
+        // One long value may have made it large.
+        self.bytes.shrink_to(ENOUGH);
     }
 
     /// The client is to give its password, as it is.
@@ -142,7 +234,7 @@ impl Replies {
         width: usize,
         write: impl Fn(usize, &mut Vec<u8>) -> Result<Filled, E>,
     ) -> Result<(), E> {
-        let start = self.0.len();
+        let start = self.bytes.len();
         let mut failed = Ok(());
         self.message(b'D', |body| {
             body.extend_from_slice(&short(width));
@@ -159,7 +251,7 @@ impl Replies {
             });
         });
         if failed.is_err() {
-            self.0.truncate(start);
+            self.bytes.truncate(start);
         }
         failed
     }
@@ -243,12 +335,12 @@ impl Replies {
 
     /// Appends the message `tag`, whose body `write` appends.
     fn message(&mut self, tag: u8, write: impl FnOnce(&mut Vec<u8>)) {
-        self.0.push(tag);
-        let at = self.0.len();
-        self.0.extend_from_slice(&[0; 4]);
-        write(&mut self.0);
-        let length = length(self.0.len().saturating_sub(at));
-        fill(&mut self.0, at, length);
+        self.bytes.push(tag);
+        let at = self.bytes.len();
+        self.bytes.extend_from_slice(&[0; 4]);
+        write(&mut self.bytes);
+        let length = length(self.bytes.len().saturating_sub(at));
+        fill(&mut self.bytes, at, length);
     }
 }
 

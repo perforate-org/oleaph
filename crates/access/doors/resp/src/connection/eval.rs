@@ -6,13 +6,17 @@
 //! which the shard then keeps: the body of `EVAL`, or one the server
 //! keeps from an `EVAL` or `SCRIPT LOAD` before.
 
-use std::collections::HashMap;
+mod bodies;
+mod function;
+
 use std::sync::Arc;
 
 use oleaph_client::Error;
 use oleaph_storage::{Abort, Call, Digest};
 use parking_lot::Mutex;
 
+use self::bodies::Bodies;
+use super::run::Fetch;
 use super::unexpected;
 use crate::command::Eval;
 use crate::keyspace::Keyspace;
@@ -23,7 +27,7 @@ use crate::reply::Reply;
 /// none of them, and the libraries of functions it read last.
 #[derive(Debug, Default)]
 pub(super) struct Scripts {
-    bodies: Mutex<HashMap<Digest, Arc<[u8]>>>,
+    bodies: Mutex<Bodies>,
     libraries: function::Libraries,
 }
 
@@ -31,20 +35,20 @@ impl Scripts {
     /// Keeps `body`: its digest.
     fn keep(&self, body: &[u8]) -> Digest {
         let digest = Digest::of(body);
-        let _before = self.bodies.lock().insert(digest, Arc::from(body));
+        self.bodies.lock().keep(digest, Arc::from(body));
         digest
     }
 
     /// The body of `digest`, if it is kept.
     fn body(&self, digest: Digest) -> Option<Arc<[u8]>> {
-        self.bodies.lock().get(&digest).cloned()
+        self.bodies.lock().get(digest)
     }
 
-    /// Runs `eval` on `keyspace`, once `routed` finds the keys of a
+    /// Runs `eval` on the keys of `fetch`, once `routed` finds the keys of a
     /// script's names on one shard.
     pub(super) async fn eval(
         &self,
-        keyspace: &impl Keyspace,
+        fetch: &mut Fetch<'_, impl Keyspace>,
         eval: Eval,
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
@@ -58,7 +62,7 @@ impl Scripts {
                 routed(&keys)?;
                 let digest = self.keep(&body);
                 let made = Call::new(digest, keys, args).with_access(access);
-                call(keyspace, made, Some(Arc::from(body))).await
+                call(fetch, made, Some(Arc::from(body))).await
             }
             Eval::Digest {
                 digest,
@@ -69,7 +73,7 @@ impl Scripts {
                 let digest = digest.ok_or(Refusal::NoScript)?;
                 routed(&keys)?;
                 let made = Call::new(digest, keys, args).with_access(access);
-                call(keyspace, made, self.body(digest)).await
+                call(fetch, made, self.body(digest)).await
             }
             Eval::Load(body) => Ok(Reply::Bulk(self.keep(&body).hex().into_bytes())),
             Eval::Exists(digests) => Ok(Reply::Array(
@@ -82,25 +86,25 @@ impl Scripts {
                     .collect(),
             )),
             Eval::Flush => {
-                self.bodies.lock().clear();
+                *self.bodies.lock() = Bodies::default();
                 Ok(Reply::OK)
             }
-            Eval::Function(function) => self.libraries.run(keyspace, function, routed).await,
+            Eval::Function(function) => self.libraries.run(fetch, function, routed).await,
         }
     }
 }
 
-/// Runs `call` on `keyspace`, and again with `body` when the shard holds
+/// Runs `call` on the keys of `fetch`, and again with `body` when the shard holds
 /// none of its digest.
 async fn call(
-    keyspace: &impl Keyspace,
+    fetch: &mut Fetch<'_, impl Keyspace>,
     call: Call,
     body: Option<Arc<[u8]>>,
 ) -> Result<Reply, Refusal> {
-    let replied = match keyspace.call(call.clone()).await {
+    let replied = match fetch.call(call.clone()).await {
         Err(Error::Refused(Abort::Unscripted)) => {
             let body = body.ok_or(Refusal::NoScript)?;
-            keyspace.call(call.with_body(body.to_vec())).await
+            fetch.call(call.with_body(body.to_vec())).await
         }
         other => other,
     };
@@ -112,8 +116,6 @@ async fn call(
         Err(error) => Err(error.into()),
     }
 }
-
-mod function;
 
 #[cfg(test)]
 mod tests;

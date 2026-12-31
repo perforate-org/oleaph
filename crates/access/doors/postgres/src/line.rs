@@ -3,6 +3,7 @@
 use std::io::{self, Cursor};
 use std::num::NonZeroUsize;
 
+use oleaph_doors::{Amid, Load};
 use oleaph_tls::{Spoken, Tls};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
@@ -19,6 +20,10 @@ const ROOM: usize = 16_777_216;
 /// What a message counts as at least, however short it is.
 const LEAST_ROOM: usize = 16_384;
 
+/// What a client may have here without its being counted: enough for short
+/// statements where there is no room for more.
+const FREE: usize = 2 * READ_SIZE;
+
 /// The first byte of a client that encrypts at once, without asking.
 const HANDSHAKE: u8 = 0x16;
 
@@ -32,13 +37,30 @@ enum More {
     Some,
     /// It left.
     Over,
+    /// There is no room for what it says.
+    Crowded,
+}
+
+/// Why nothing more is read of a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Broken {
+    /// What it sent is no message.
+    Malformed,
+    /// There is no room for what it sent.
+    Crowded,
+}
+
+impl From<Malformed> for Broken {
+    fn from(Malformed: Malformed) -> Self {
+        Self::Malformed
+    }
 }
 
 /// What came at once, up to where the client waits.
 pub(crate) struct Came {
     pub messages: Vec<Message>,
-    /// Whether what follows them is none.
-    pub malformed: Option<Malformed>,
+    /// Why nothing follows them, if nothing does.
+    pub broken: Option<Broken>,
 }
 
 /// The bytes between the server and a client.
@@ -47,15 +69,47 @@ pub(crate) struct Line {
     /// What came and is not read yet, up to `taken`.
     arrived: Vec<u8>,
     taken: usize,
+    /// How many bytes the messages take that were read last.
+    given: usize,
+    /// Counts what came, and those messages, for the client.
+    load: Load,
+    /// What is told when a part of a message came.
+    amid: Amid,
+    /// How many messages came whole.
+    whole: u64,
 }
 
 impl Line {
-    pub(crate) fn new(stream: impl Duplex + 'static) -> Self {
+    /// The one over `stream`, whose client `load` counts for and `amid` waits
+    /// for.
+    pub(crate) fn new(stream: impl Duplex + 'static, (load, amid): (Load, Amid)) -> Self {
         Self {
             stream: Box::new(stream),
             arrived: Vec::new(),
             taken: 0,
+            given: 0,
+            load,
+            amid,
+            whole: 0,
         }
+    }
+
+    /// The same over `stream`, of which nothing came yet.
+    fn over(self, stream: impl Duplex + 'static) -> Self {
+        Self::new(stream, (self.load, self.amid))
+    }
+
+    /// It, to be read from alone, and what tells its client the replies from
+    /// here on.
+    pub(crate) fn parted(mut self) -> (Self, Replies) {
+        let (reads, writes) = tokio::io::split(self.stream);
+        self.stream = Box::new(tokio::io::join(reads, tokio::io::sink()));
+        (self, Replies::to(writes))
+    }
+
+    /// Nothing yet, counted for the same client.
+    pub(crate) fn load(&self) -> Load {
+        self.load.another()
     }
 
     /// Says that nothing here is encrypted, and the client goes on as it is
@@ -73,7 +127,9 @@ impl Line {
         }
         self.stream.write_all(b"S").await?;
         self.stream.flush().await?;
-        Ok(Self::new(tls.over(self.stream).await?))
+        let stream = std::mem::replace(&mut self.stream, Box::new(tokio::io::empty()));
+        let stream = tls.over(stream).await?;
+        Ok(self.over(stream))
     }
 
     /// Whether the client encrypts at once, without asking.
@@ -90,15 +146,18 @@ impl Line {
 
     /// The same, encrypted by `tls`, as the client began to. It has to say
     /// what it speaks: a server of something else may be meant.
-    pub(crate) async fn encrypting(self, tls: &Tls) -> io::Result<Self> {
+    pub(crate) async fn encrypting(mut self, tls: &Tls) -> io::Result<Self> {
         let arrived = self.rest().to_vec();
-        let (reads, writes) = tokio::io::split(self.stream);
+        let (reads, writes) = tokio::io::split(std::mem::replace(
+            &mut self.stream,
+            Box::new(tokio::io::empty()),
+        ));
         let stream = tokio::io::join(Cursor::new(arrived).chain(reads), writes);
         let stream = tls.over(Box::new(stream)).await?;
         if !oleaph_tls::is_agreed(&stream, Spoken::Postgres) {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Ok(Self::new(stream))
+        Ok(self.over(stream))
     }
 
     /// Sends `replies`.
@@ -108,13 +167,13 @@ impl Line {
     }
 
     /// The first message, `None` when the client left without one.
-    pub(crate) async fn first(&mut self) -> io::Result<Option<Result<First, Malformed>>> {
+    pub(crate) async fn first(&mut self) -> io::Result<Option<Result<First, Broken>>> {
         let first = self.next(frame::first).await?;
         Ok(first.map(|first| first.map(|(first, _)| first)))
     }
 
     /// What the client gives as its password, `None` when it left instead.
-    pub(crate) async fn password(&mut self) -> io::Result<Option<Result<String, Malformed>>> {
+    pub(crate) async fn password(&mut self) -> io::Result<Option<Result<String, Broken>>> {
         let password = self.next(frame::password).await?;
         Ok(password.map(|password| password.map(|(password, _)| password)))
     }
@@ -132,13 +191,21 @@ impl Line {
     pub(crate) async fn messages(&mut self) -> io::Result<Came> {
         let mut messages = Vec::new();
         let mut room = Some(ROOM);
+        // Those before are done.
+        self.given = 0;
         while let Some(left) = room {
-            let (message, length) = match self.message().await? {
+            let next = self.message().await?;
+            let next = next.and_then(|(message, length)| {
+                self.given = self.given.saturating_add(message.weight());
+                self.count(self.arrived.capacity())?;
+                Ok((message, length))
+            });
+            let (message, length) = match next {
                 Ok(next) => next,
-                Err(malformed) => {
+                Err(broken) => {
                     return Ok(Came {
                         messages,
-                        malformed: Some(malformed),
+                        broken: Some(broken),
                     });
                 }
             };
@@ -151,13 +218,13 @@ impl Line {
         }
         Ok(Came {
             messages,
-            malformed: None,
+            broken: None,
         })
     }
 
     /// The next message, and of how many bytes it is. That the client left is
     /// one too.
-    async fn message(&mut self) -> io::Result<Result<(Message, usize), Malformed>> {
+    async fn message(&mut self) -> io::Result<Result<(Message, usize), Broken>> {
         let message = self.next(frame::message).await?;
         Ok(message.unwrap_or(Ok((Message::Terminate, 0))))
     }
@@ -167,18 +234,22 @@ impl Line {
     async fn next<T>(
         &mut self,
         read: fn(&[u8]) -> frame::Read<T>,
-    ) -> io::Result<Option<Result<(T, usize), Malformed>>> {
+    ) -> io::Result<Option<Result<(T, usize), Broken>>> {
         loop {
-            match read(self.rest()) {
-                Ok(Some((found, length))) => {
-                    self.taken = self.taken.saturating_add(length);
-                    return Ok(Some(Ok((found, length))));
-                }
-                Ok(None) => match self.more().await? {
-                    More::Some => {}
-                    More::Over => return Ok(None),
-                },
-                Err(malformed) => return Ok(Some(Err(malformed))),
+            let next = match read(self.rest()) {
+                Ok(next) => next,
+                Err(malformed) => return Ok(Some(Err(malformed.into()))),
+            };
+            if let Some((found, length)) = next {
+                self.taken = self.taken.saturating_add(length);
+                self.whole = self.whole.saturating_add(1);
+                self.amid.end();
+                return Ok(Some(Ok((found, length))));
+            }
+            match self.more().await? {
+                More::Some => {}
+                More::Over => return Ok(None),
+                More::Crowded => return Ok(Some(Err(Broken::Crowded))),
             }
         }
     }
@@ -187,11 +258,37 @@ impl Line {
         self.arrived.get(self.taken..).unwrap_or_default()
     }
 
+    /// Counts `arrived` bytes of what came, beside the messages that were
+    /// read.
+    fn count(&mut self, arrived: usize) -> Result<(), Broken> {
+        let held = arrived.saturating_add(self.given).saturating_sub(FREE);
+        self.load.hold(held).map_err(|_| Broken::Crowded)
+    }
+
     /// Reads what comes next.
     async fn more(&mut self) -> io::Result<More> {
         drop(self.arrived.drain(..self.taken.min(self.arrived.len())));
         self.taken = 0;
-        self.arrived.reserve(READ_SIZE);
+        let (length, room) = (self.arrived.len(), self.arrived.capacity());
+        if length > 0 {
+            self.amid.begin(self.whole.saturating_add(1));
+        }
+        let least = length.saturating_add(READ_SIZE);
+        if room < least {
+            // Twice as many, so that a long message moves seldom, but not
+            // more than it takes.
+            let long = frame::announced(&self.arrived).unwrap_or(0);
+            let long = long.saturating_add(READ_SIZE);
+            let more = room.saturating_mul(2).min(long).max(least);
+            if self.count(more).is_err() {
+                return Ok(More::Crowded);
+            }
+            self.arrived.reserve_exact(more.saturating_sub(length));
+        } else if room > least.saturating_mul(4) {
+            // One that was long is over.
+            self.arrived.shrink_to(least);
+            let _less = self.count(self.arrived.capacity());
+        }
         let read = self.stream.read_buf(&mut self.arrived).await?;
         Ok(NonZeroUsize::new(read).map_or(More::Over, |_| More::Some))
     }

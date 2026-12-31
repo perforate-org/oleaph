@@ -13,7 +13,7 @@ use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Access, Allowance, AppName, Command, Deadline, Decide, Decision, Delivery, Digest,
     Draft, Editions, End, Install, Interpreted, LogEntry, MessageId, Outcalled, Outcome, Outline,
-    Pauses, Prepare, Primary, Scribe, Span, TxnId, Version, WriteBatch,
+    Pauses, Prepare, Primary, Quota, Scribe, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -121,7 +121,7 @@ impl Pair {
     fn value(&self, name: &str) -> Vec<u8> {
         let key = format!("app/shop/{name}").into_bytes();
         let shard = self.locate(SpaceId::DEFAULT, &key).unwrap();
-        let read = answer(self.replica(shard), Call::Latest(vec![key]));
+        let read = answer(self.replica(shard), Call::Latest(vec![key], Quota::MOST));
         let Reply::Values(_, values) = read.now_or_never().unwrap() else {
             panic!("no value");
         };

@@ -175,6 +175,11 @@ impl<'a, S: Shards> Block<'a, S> {
         }
     }
 
+    /// Whether there is nothing that it can take back: all that it did is done.
+    pub(super) const fn is_settled(&self) -> bool {
+        self.open.is_none()
+    }
+
     /// How many savepoints there are that it can go back to.
     pub(super) fn saves(&self) -> usize {
         self.open.as_ref().map_or(0, |open| open.saves.len())

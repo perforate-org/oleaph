@@ -12,7 +12,7 @@ use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
-    ParcelDigest, Prefix, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
+    ParcelDigest, Prefix, Quota, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -313,7 +313,8 @@ fn call() -> impl Strategy<Value = Call> {
             at: Version::new(at),
             key
         }),
-        proptest::collection::vec(bytes(), 0..4).prop_map(Call::Latest),
+        (proptest::collection::vec(bytes(), 0..4), any::<u64>())
+            .prop_map(|(keys, quota)| Call::Latest(keys, Quota::of(quota))),
         (proptest::collection::vec(bytes(), 0..4), any::<u32>()).prop_map(|(keys, millis)| {
             Call::Await {
                 keys,
@@ -768,7 +769,7 @@ fn a_watch_watches_at_most_so_many_ingresses() {
 
 #[test]
 fn a_call_reads_at_most_so_many_latest_keys() {
-    let latest = |count| Call::Latest(vec![b"k".to_vec(); count]);
+    let latest = |count| Call::Latest(vec![b"k".to_vec(); count], Quota::MOST);
     holds_at_most(
         |count| Request::Shard(ShardId::new(1), latest(count)),
         super::super::MOST_LATEST,

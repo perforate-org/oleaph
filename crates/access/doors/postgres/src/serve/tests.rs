@@ -4,6 +4,7 @@ mod broken;
 mod client;
 mod comments;
 mod copying;
+mod crowded;
 mod cursors;
 mod documented;
 mod doing;

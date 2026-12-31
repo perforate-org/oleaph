@@ -77,6 +77,11 @@ impl Answer {
         &self.rows
     }
 
+    /// Lets its rows go. How many there were it still tells.
+    pub fn forget(&mut self) {
+        self.rows = Vec::new();
+    }
+
     /// Whether all it says is that something is none.
     #[must_use]
     pub fn is_none(&self) -> bool {

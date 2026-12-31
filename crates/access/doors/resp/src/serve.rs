@@ -10,19 +10,22 @@ use std::time::Duration;
 
 use oleaph_doors::{Door, Guest, Load, Patience};
 use oleaph_statements::{Ended, Times};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::time::{Instant, sleep_until};
 
-use crate::connection::{After, Connection, Databases, Server};
+use crate::connection::{After, Answered, Asked, Connection, Databases, Server};
 use crate::frame::{Malformed, Reader, Request};
 use crate::grammar::named;
 use crate::keyspace::{Keyspace, Telling};
 use crate::refusal::Refusal;
-use crate::reply::Reply;
+use crate::reply::{Reply, Writing};
 
 /// How much a connection reads at once, at most.
 const READ_SIZE: usize = 16 << 10;
+
+/// How much of its replies are written at once, about.
+const PIECE: usize = 64 << 10;
 
 /// Answers each client that connects to `listener` with the keys of
 /// `databases`, as a connection of `server`, until the task that runs it
@@ -56,24 +59,22 @@ async fn answer<K: Keyspace>(
     server: &Server,
     id: u64,
 ) -> io::Result<()> {
-    let mut connection = databases.connect(server, id);
+    let mut connection = databases.connect(server, id).counted_by(&load);
     let mut arrived = Reader::default();
     let mut read = [0_u8; READ_SIZE];
-    let mut replies = Vec::new();
+    let mut heard = Vec::new();
     let mut patience = Patience::default();
     loop {
-        let mut after = run(&mut connection, &mut arrived, &mut replies).await;
-        // Whole requests count until they are answered. Between requests a
-        // client may say nothing for as long as it likes.
-        if !arrived.is_amid() {
-            patience = Patience::default();
-        }
-        if load.hold(arrived.held()).is_err() {
-            Reply::from(Refusal::Crowded).encode(connection.protocol(), &mut replies);
-            after = After::Close;
-        }
-        stream.write_all(&replies).await?;
-        replies.clear();
+        let ran = run(&mut connection, &mut arrived, &mut stream, &mut patience).await?;
+        // Whole requests count until they are answered.
+        let after = if load.hold(arrived.held()).is_err() {
+            let mut refused = Vec::new();
+            Reply::from(Refusal::Crowded).encode(connection.protocol(), &mut refused);
+            stream.write_all(&refused).await?;
+            After::Close
+        } else {
+            ran
+        };
         if after == After::Close {
             // It may still be sending, which nothing holds any more.
             drop((connection, arrived, load));
@@ -85,10 +86,10 @@ async fn answer<K: Keyspace>(
             tokio::select! {
                 length = stream.read(&mut read) => break length?,
                 () = sleep_until(over), if arrived.is_amid() => return Ok(()),
-                heard = connection.heard(&mut replies) => {
-                    stream.write_all(&replies).await?;
-                    replies.clear();
-                    if heard == After::Close {
+                goes_on = connection.heard(&mut heard) => {
+                    stream.write_all(&heard).await?;
+                    heard.clear();
+                    if goes_on == After::Close {
                         return Ok(());
                     }
                 }
@@ -103,36 +104,76 @@ async fn answer<K: Keyspace>(
 }
 
 /// Runs each whole request that `arrived` on `connection`, those that touch
-/// keys together as [`Connection::run_all`] runs them, appending their
-/// replies to `replies`: whether the connection goes on.
+/// keys together as [`Connection::run_all`] runs them, and sends their
+/// replies to `stream`: whether the connection goes on.
+///
+/// Replies are sent as soon as they are enough, and what they held is then
+/// let go: what many requests read together need not fit in memory.
 async fn run<K: Keyspace>(
     connection: &mut Connection<'_, K>,
     arrived: &mut Reader,
-    replies: &mut Vec<u8>,
-) -> After {
+    stream: &mut (impl AsyncWrite + Unpin),
+    patience: &mut Patience,
+) -> io::Result<After> {
     let (requests, malformed) = requests(arrived);
-    let keys = connection.keyspace();
-    let telling = keys.telling();
-    let requests = requests.into_iter().map(|request| {
-        let said = (telling == Telling::Values).then(|| request.to_string());
+    // Between requests a client may say nothing for as long as it likes, and
+    // one that is slow has as long for the next as it had for the last.
+    if !requests.is_empty() || !arrived.is_amid() {
+        *patience = Patience::default();
+    }
+    let mut after = After::Open;
+    let mut out = Vec::new();
+    let mut names = Vec::with_capacity(requests.len());
+    let mut commands = Vec::with_capacity(requests.len());
+    for request in requests {
+        let said =
+            (connection.keyspace().telling() == Telling::Values).then(|| request.to_string());
         let (name, command) = named(request);
         let said = said.filter(|_| !name.is_some_and(|name| SECRET.contains(&name)));
-        ((name, said), command)
-    });
-    let (names, commands): (Vec<_>, Vec<_>) = requests.unzip();
-    let began = Instant::now();
-    let ran = connection.run_all(commands).await;
-    count(keys, names.into_iter().zip(&ran), began.elapsed());
-    for (reply, after) in ran {
-        reply.encode(connection.protocol(), replies);
-        if after == After::Close {
-            return after;
-        }
+        names.push((name, said));
+        commands.push(command);
     }
-    malformed.map_or(After::Open, |malformed| {
-        Reply::from(Refusal::from(malformed)).encode(connection.protocol(), replies);
-        After::Close
-    })
+    let mut names = names.into_iter();
+    let mut asked = Asked::new(commands);
+    loop {
+        let keys = connection.keyspace();
+        let began = Instant::now();
+        let answered = connection.answer(&mut asked).await;
+        let took = began.elapsed();
+        if answered.is_empty() {
+            break;
+        }
+        let replies = answered.iter().map(Answered::reply);
+        count(keys, replies.zip(names.by_ref()), took);
+        // What a reply holds counts until it is sent.
+        let mut held = Vec::new();
+        for one in answered {
+            let (reply, goes_on, load) = one.into_parts();
+            after = goes_on;
+            let mut writing = Writing::new(reply, connection.protocol());
+            writing.write(PIECE, &mut out);
+            while out.len() >= PIECE {
+                stream.write_all(&out).await?;
+                out.clear();
+                held.clear();
+                writing.write(PIECE, &mut out);
+            }
+            held.push(load);
+        }
+        stream.write_all(&out).await?;
+        drop(held);
+        out.clear();
+        // One long value may have made it large.
+        out.shrink_to(PIECE);
+    }
+    if after == After::Open
+        && let Some(malformed) = malformed
+    {
+        Reply::from(Refusal::from(malformed)).encode(connection.protocol(), &mut out);
+        stream.write_all(&out).await?;
+        after = After::Close;
+    }
+    Ok(after)
 }
 
 /// The commands that wait for others to write: how long they took tells
@@ -150,7 +191,7 @@ const SECRET: [&str; 2] = ["auth", "hello"];
 /// `took` in all: each took an even share of it.
 fn count<'ran, K: Keyspace>(
     keys: &K,
-    ran: impl ExactSizeIterator<Item = (Named, &'ran (Reply, After))>,
+    ran: impl ExactSizeIterator<Item = (&'ran Reply, Named)>,
     took: Duration,
 ) {
     let share = u32::try_from(ran.len())
@@ -159,7 +200,7 @@ fn count<'ran, K: Keyspace>(
     let share = share.unwrap_or_default();
     // A pipeline has few that differ.
     let mut counted: Vec<(&'static str, Times)> = Vec::new();
-    for ((name, said), (reply, _)) in ran {
+    for (reply, (name, said)) in ran {
         let Some(name) = name else { continue };
         let ended = if let Reply::Refused(refusal) = reply {
             refusal.ended()

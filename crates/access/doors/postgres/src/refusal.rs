@@ -55,6 +55,12 @@ impl Refusal {
         self.state
     }
 
+    /// That there is no room in memory for `what`.
+    pub(crate) fn crowded(what: &str) -> Self {
+        let said = format!("out of memory: there is no room for {what} now");
+        Self::new(State::OutOfMemory, said)
+    }
+
     /// Whether the pass that a client showed did not hold.
     pub(crate) fn is_of_pass(&self) -> bool {
         self.state == State::BadPassword

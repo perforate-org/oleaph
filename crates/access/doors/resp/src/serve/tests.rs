@@ -2,6 +2,8 @@
 //! in order, empty ones skipped, and the connection closed on `QUIT` or
 //! on bytes that are no request.
 
+mod crowded;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,9 +31,15 @@ fn ran(pieces: &[&[u8]]) -> (Vec<String>, After) {
     let replies = pieces.iter().map(|piece| {
         let mut replies = Vec::new();
         arrived.push(piece);
-        last = run(&mut connection, &mut arrived, &mut replies)
-            .now_or_never()
-            .expect("ready");
+        last = run(
+            &mut connection,
+            &mut arrived,
+            &mut replies,
+            &mut Patience::default(),
+        )
+        .now_or_never()
+        .expect("ready")
+        .expect("sent");
         String::from_utf8(replies).expect("text")
     });
     (replies.collect(), last)
@@ -90,7 +98,7 @@ fn commands_are_counted_by_name_with_an_even_share_of_the_time() {
         (Some("get"), (no, After::Open)),
     ];
     let took = Duration::from_micros(400);
-    let named = ran.iter().map(|(name, ran)| ((*name, None), ran));
+    let named = ran.iter().map(|(name, ran)| (&ran.0, (*name, None)));
     count(&memory, named, took);
     let (answered, share) = (Ended::Answered(0), Duration::from_micros(100));
     let failed = Refusal::WrongType.ended();
@@ -110,8 +118,14 @@ fn what_arrives_is_counted_on_the_keys_it_ran_on() {
     let mut arrived = Reader::default();
     arrived.push(b"SET k v\r\nGet k\r\nNOSUCH k\r\nQUIT\r\nGET k\r\n");
     let mut replies = Vec::new();
-    let after = run(&mut connection, &mut arrived, &mut replies);
-    assert_eq!(after.now_or_never(), Some(After::Close));
+    let after = run(
+        &mut connection,
+        &mut arrived,
+        &mut replies,
+        &mut Patience::default(),
+    )
+    .now_or_never();
+    assert_eq!(after.unwrap().unwrap(), After::Close);
     let names: Vec<_> = memory.counted().into_iter().map(|(name, _)| name).collect();
     assert_eq!(
         names,
@@ -130,8 +144,14 @@ fn commands_are_told_with_their_values_where_somebody_asked_for_them() {
     arrived.push(b"SET k v\r\nGET a\r\nLPUSH k a\r\nLPUSH l a\r\nLPUSH k b\r\n");
     arrived.push(b"HELLO 3 AUTH me secret\r\n");
     let mut replies = Vec::new();
-    let after = run(&mut connection, &mut arrived, &mut replies);
-    assert_eq!(after.now_or_never(), Some(After::Open));
+    let after = run(
+        &mut connection,
+        &mut arrived,
+        &mut replies,
+        &mut Patience::default(),
+    )
+    .now_or_never();
+    assert_eq!(after.unwrap().unwrap(), After::Open);
     let told = memory.counted().into_iter();
     let told: Vec<_> = told
         .map(|(name, times)| (name, format!("{times:?}")))
@@ -158,7 +178,7 @@ fn of_those_with_one_name_the_first_that_failed_is_told() {
     let ran = ran.map(|(said, reply)| (said, (reply.clone(), After::Open)));
     let named = ran
         .iter()
-        .map(|(said, ran)| ((Some("get"), Some((*said).to_owned())), ran));
+        .map(|(said, ran)| (&ran.0, (Some("get"), Some((*said).to_owned()))));
     count(&memory, named, Duration::ZERO);
     let mut expected = Times::none(Duration::ZERO);
     expected.add(Ended::Answered(0));

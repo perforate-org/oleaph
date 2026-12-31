@@ -42,6 +42,11 @@ impl Rows {
         self.kept.extend_from_slice(bytes);
     }
 
+    /// How many bytes it holds.
+    pub(super) const fn held(&self) -> usize {
+        self.kept.len()
+    }
+
     /// The next row; `None` when it did not come yet, or there is none.
     ///
     /// # Errors

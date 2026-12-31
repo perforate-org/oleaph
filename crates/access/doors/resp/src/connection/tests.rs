@@ -6,7 +6,8 @@ use proptest::prelude::*;
 
 use oleaph_storage::{WriteBatch, integer};
 
-use super::{After, Connection, MOST_HEARD, MOST_PAGES, MOST_ROW, Relay, Server};
+use super::run::{MOST_PAGES, MOST_ROW};
+use super::{After, Connection, MOST_HEARD, Relay, Server};
 use crate::frame::{Request, words};
 use crate::keyspace::Keyspace as _;
 use crate::keyspace::memory::Memory;

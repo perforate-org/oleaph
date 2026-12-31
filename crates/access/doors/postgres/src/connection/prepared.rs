@@ -8,6 +8,7 @@ use leaph_gql::type_check::Type;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::{CopyStatement, Held, Lock, Passed, Recall, Session, Set, SetOf, SetTo, Verb};
 use oleaph_client::Shards;
+use oleaph_doors::Load;
 use oleaph_gql::{Asks, Defining, Parsed, Shape, Unfit, labels};
 use oleaph_query::{Path, Queries, Text, Transaction, Unanswered, Value};
 use oleaph_shard::SpaceId;
@@ -15,11 +16,15 @@ use oleaph_system::Labelled;
 
 use super::copying::Copying;
 use super::explain::{self, Explaining};
+use super::weight::keep;
 use crate::frame::{Format, Formats};
 use crate::kind::{Kind, meant, precision};
 use crate::refusal::{Refusal, State};
 use crate::reply::{Column, Replies};
 use crate::value::{self, Filled};
+
+/// How many bytes a statement takes at least.
+const LEAST: usize = 1024;
 
 /// A statement, before it has the values of its parameters.
 #[derive(Debug)]
@@ -27,6 +32,9 @@ pub(super) struct Prepared {
     statement: Statement,
     parameters: Vec<Parameter>,
     columns: Vec<Known>,
+    /// Counts what it takes in memory, once it is to be kept.
+    #[expect(dead_code, reason = "it counts for as long as it is there")]
+    load: Option<Load>,
 }
 
 /// What is known of a column before a statement runs.
@@ -261,6 +269,7 @@ impl Prepared {
                 kind: Some(explaining.kind()),
                 precision: -1,
             }],
+            load: None,
         })
     }
 
@@ -352,6 +361,7 @@ impl Prepared {
             }),
             parameters: parameters.collect(),
             columns: columns.collect(),
+            load: None,
         })
     }
 
@@ -396,7 +406,30 @@ impl Prepared {
             statement,
             parameters: Vec::new(),
             columns: Vec::new(),
+            load: None,
         }
+    }
+
+    /// It, counted by `load` for as long as anything keeps it, where its text
+    /// has so many bytes.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for it.
+    pub(super) fn counted(self, text: usize, mut load: Load) -> Result<Self, Refusal> {
+        let columns = self.columns.iter().map(|column| column.name.len());
+        let columns = columns.map(|name| name.saturating_add(size_of::<Known>()));
+        let parameters = self.parameters.len().saturating_mul(size_of::<Parameter>());
+        // The text is there twice where it is about more than the connection.
+        let bytes = columns
+            .fold(text.saturating_mul(2), usize::saturating_add)
+            .saturating_add(parameters)
+            .saturating_add(LEAST);
+        keep(&mut load, bytes, "the statement")?;
+        Ok(Self {
+            load: Some(load),
+            ..self
+        })
     }
 
     /// What it asks for with `parameters`, if there is a statement at all.
@@ -488,6 +521,7 @@ impl Prepared {
             columns: kept.columns.clone(),
             parameters: Vec::new(),
             statement: Statement::Execute(kept, values),
+            load: None,
         })
     }
 

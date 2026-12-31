@@ -29,7 +29,8 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group;
 use oleaph_storage::{Deadline, End, KeyValue, Span, Unsettled, Version};
 
-use super::swept::{Entries, Piece, Sweeping};
+pub use self::moment::Moment;
+use self::swept::{Entries, Piece, Sweeping};
 use super::{Direct, answer_to, misrouted};
 use crate::across::partition_start;
 use crate::remote::{AsOf, Call, Look, MOST_LATEST, Reached, Reply, Sight, Walk, Wording};
@@ -890,3 +891,6 @@ impl<'shards, S: Shards> Snapshot<'shards, S> {
         misrouted(error)
     }
 }
+
+mod moment;
+pub(super) mod swept;

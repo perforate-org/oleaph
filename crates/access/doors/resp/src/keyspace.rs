@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use oleaph_client::{Direct, Error, Indexed, Indexing, Page, Ranked, Ranking, Shards, Watched};
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_statements::{Language, Statements, Times};
-use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Script, Span, WriteBatch};
+use oleaph_storage::{Answer, Call, Interpreted, KeyValue, Quota, Script, Span, WriteBatch};
 
 mod cluster;
 #[cfg(test)]
@@ -28,6 +28,11 @@ pub enum Telling {
 
 /// The keys of one space, as the commands need them. Each method
 /// touches one shard where it can.
+///
+/// Those that read take a [`Quota`]: what comes to more is not gathered, but
+/// refused with its size ([`Failure::TooMuch`]).
+///
+/// [`Failure::TooMuch`]: oleaph_storage::Failure::TooMuch
 pub trait Keyspace: Sync {
     /// Notes that the command `name` ran on them so many `times`.
     fn ran(&self, _name: &'static str, _times: &Times) {}
@@ -37,13 +42,12 @@ pub trait Keyspace: Sync {
         Telling::Names
     }
 
-    /// The value of `key`, as of the newest version its shard applied.
-    fn get(&self, key: &[u8]) -> impl Future<Output = Result<Option<Vec<u8>>, Error>> + Send;
-
-    /// The values of `keys`, in their order.
+    /// The values of `keys`, in their order, each as of the newest version
+    /// its shard applied.
     fn get_all(
         &self,
         keys: &[Vec<u8>],
+        quota: Quota,
     ) -> impl Future<Output = Result<Vec<Option<Vec<u8>>>, Error>> + Send;
 
     /// Applies `batch`, all of it or none.
@@ -53,7 +57,11 @@ pub trait Keyspace: Sync {
     /// all of it or none: what each operation answered.
     ///
     /// [`Error::Scattered`] when its keys are not all on one shard.
-    fn run(&self, script: Script) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
+    fn run(
+        &self,
+        script: Script,
+        quota: Quota,
+    ) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
 
     /// Runs `script` as [`Keyspace::run`] does, but only while `watched`
     /// stands: an error that [`Error::is_outdated`] when it does not.
@@ -61,13 +69,18 @@ pub trait Keyspace: Sync {
         &self,
         script: Script,
         watched: Watched,
+        quota: Quota,
     ) -> impl Future<Output = Result<Vec<Answer>, Error>> + Send;
 
     /// `keys`, watched: a script run with [`Keyspace::run_watching`] them
     /// runs only if none was written after.
     ///
     /// [`Error::Scattered`] when they are not all on one shard.
-    fn watch(&self, keys: &[Vec<u8>]) -> impl Future<Output = Result<Watched, Error>> + Send;
+    fn watch(
+        &self,
+        keys: &[Vec<u8>],
+        quota: Quota,
+    ) -> impl Future<Output = Result<Watched, Error>> + Send;
 
     /// Returns once one of `keys` holds a value, or once about `within`
     /// passed: what a client blocked on empty lists waits for before it
@@ -86,15 +99,27 @@ pub trait Keyspace: Sync {
 
     /// The entries of `span`, in key order, at one version of the shard
     /// that holds them all.
-    fn range(&self, span: &Span) -> impl Future<Output = Result<Vec<KeyValue>, Error>> + Send;
+    fn range(
+        &self,
+        span: &Span,
+        quota: Quota,
+    ) -> impl Future<Output = Result<Vec<KeyValue>, Error>> + Send;
 
     /// What `ranking` finds in its sorted set, as of one version of the
     /// shard that holds it.
-    fn rank(&self, ranking: &Ranking) -> impl Future<Output = Result<Ranked, Error>> + Send;
+    fn rank(
+        &self,
+        ranking: &Ranking,
+        quota: Quota,
+    ) -> impl Future<Output = Result<Ranked, Error>> + Send;
 
     /// What `indexing` finds in its list, as of one version of the shard
     /// that holds it.
-    fn index(&self, indexing: &Indexing) -> impl Future<Output = Result<Indexed, Error>> + Send;
+    fn index(
+        &self,
+        indexing: &Indexing,
+        quota: Quota,
+    ) -> impl Future<Output = Result<Indexed, Error>> + Send;
 
     /// Runs `call`, a script, where its slot is, as that shard applies
     /// it: what it replied, as its interpreter writes it.
@@ -193,30 +218,32 @@ impl<S: Shards> Keyspace for OneSpace<S> {
         }
     }
 
-    async fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>, Error> {
-        self.direct().get(self.space, key).await
-    }
-
-    async fn get_all(&self, keys: &[Vec<u8>]) -> Result<Vec<Option<Vec<u8>>>, Error> {
-        self.direct().get_all(self.space, keys).await
+    async fn get_all(&self, keys: &[Vec<u8>], quota: Quota) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        self.direct().within(quota).get_all(self.space, keys).await
     }
 
     async fn write(&self, batch: WriteBatch) -> Result<(), Error> {
         self.direct().store(self.space, batch).await
     }
 
-    async fn run(&self, script: Script) -> Result<Vec<Answer>, Error> {
-        self.direct().run(self.space, script).await
+    async fn run(&self, script: Script, quota: Quota) -> Result<Vec<Answer>, Error> {
+        self.direct().within(quota).run(self.space, script).await
     }
 
-    async fn run_watching(&self, script: Script, watched: Watched) -> Result<Vec<Answer>, Error> {
+    async fn run_watching(
+        &self,
+        script: Script,
+        watched: Watched,
+        quota: Quota,
+    ) -> Result<Vec<Answer>, Error> {
         self.direct()
+            .within(quota)
             .run_watching(self.space, script, watched)
             .await
     }
 
-    async fn watch(&self, keys: &[Vec<u8>]) -> Result<Watched, Error> {
-        self.direct().watch(self.space, keys).await
+    async fn watch(&self, keys: &[Vec<u8>], quota: Quota) -> Result<Watched, Error> {
+        self.direct().within(quota).watch(self.space, keys).await
     }
 
     async fn blocked(&self, keys: &[Vec<u8>], within: Duration) -> Result<(), Error> {
@@ -227,16 +254,19 @@ impl<S: Shards> Keyspace for OneSpace<S> {
         self.direct().page(self.space, start).await
     }
 
-    async fn range(&self, span: &Span) -> Result<Vec<KeyValue>, Error> {
-        self.direct().range(self.space, span).await
+    async fn range(&self, span: &Span, quota: Quota) -> Result<Vec<KeyValue>, Error> {
+        self.direct().within(quota).range(self.space, span).await
     }
 
-    async fn rank(&self, ranking: &Ranking) -> Result<Ranked, Error> {
-        self.direct().rank(self.space, ranking).await
+    async fn rank(&self, ranking: &Ranking, quota: Quota) -> Result<Ranked, Error> {
+        self.direct().within(quota).rank(self.space, ranking).await
     }
 
-    async fn index(&self, indexing: &Indexing) -> Result<Indexed, Error> {
-        self.direct().index(self.space, indexing).await
+    async fn index(&self, indexing: &Indexing, quota: Quota) -> Result<Indexed, Error> {
+        self.direct()
+            .within(quota)
+            .index(self.space, indexing)
+            .await
     }
 
     async fn call(&self, call: Call) -> Result<Vec<u8>, Error> {
@@ -271,7 +301,7 @@ mod tests {
     use oleaph_meta::Assurance;
     use oleaph_shard::{Shard, ShardId, SpaceId};
     use oleaph_statements::{Ended, Statements, Times};
-    use oleaph_storage::{Deadline, TxnId};
+    use oleaph_storage::{Deadline, Quota, TxnId};
 
     use super::{Keyspace as _, OneSpace, Telling};
 
@@ -334,7 +364,11 @@ mod tests {
     #[tokio::test]
     async fn a_key_no_shard_holds_is_no_missing_one() {
         let keys = OneSpace::new(Nowhere, SpaceId::DEFAULT);
-        let found = tokio::time::timeout(Duration::from_secs(60), keys.get(b"k")).await;
+        let found = tokio::time::timeout(
+            Duration::from_secs(60),
+            keys.get_all(&[b"k".to_vec()], Quota::MOST),
+        )
+        .await;
         assert!(!matches!(found, Ok(Ok(_))), "{found:?}");
     }
 }

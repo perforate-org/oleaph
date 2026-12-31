@@ -58,8 +58,8 @@ use oleaph_rollout::Rollout;
 use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::{
     Abort, Access, AppName, Command, Deadline, Digest, Editions, End, Fate, Hit, KeyValue, Lock,
-    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Readiness, Shown, Span,
-    Stage, TxnId, Unsettled, Version, Window, WriteBatch,
+    MAX_PARTS, MessageId, Outcome, Parcel, ParcelDigest, Prefix, Prepare, Quota, Readiness, Shown,
+    Span, Stage, TxnId, Unsettled, Version, Window, WriteBatch,
 };
 use oleaph_turns::Sender;
 
@@ -291,10 +291,11 @@ pub enum Call {
     /// The values of keys as of the newest version the replica applied,
     /// all at that one version: [`Call::Get`] at the version
     /// [`Call::Begin`] gives, in one round. A [`Reply::Values`], in the
-    /// keys' order; at most [`MOST_LATEST`] keys. Members of a committee
+    /// keys' order; at most [`MOST_LATEST`] keys, whose values fit the
+    /// quota, or it is refused ([`Failure::TooMuch`]). Members of a committee
     /// may each have applied another version, so a client reads such a
     /// shard with the other two.
-    Latest(Vec<Vec<u8>>),
+    Latest(Vec<Vec<u8>>, Quota),
     /// The entries a window asks for as of the newest version the replica
     /// applied, in its order: [`Call::Scan`] at the version
     /// [`Call::Begin`] gives, in one round, as [`Call::Latest`] reads
@@ -780,7 +781,7 @@ impl Call {
     pub fn reads(&self) -> Option<oleaph_storage::Reach<'_>> {
         match self {
             Self::Get { key, .. } => oleaph_storage::Reach::of([key.as_slice()]),
-            Self::Latest(keys) | Self::Await { keys, .. } => {
+            Self::Latest(keys, _) | Self::Await { keys, .. } => {
                 oleaph_storage::Reach::of(keys.iter().map(Vec::as_slice))
             }
             Self::LatestRange(window) | Self::Scan { window, .. } => spanned(window.span()),
@@ -860,7 +861,10 @@ impl Call {
                 out.extend_from_slice(&at.get().to_le_bytes());
                 put_bytes(out, key)?;
             }
-            Self::Latest(keys) => put_keys(out, LATEST, keys)?,
+            Self::Latest(keys, quota) => {
+                put_keys(out, LATEST, keys)?;
+                out.extend_from_slice(&quota.bytes().to_le_bytes());
+            }
             Self::Await { keys, within } => {
                 put_keys(out, AWAIT, keys)?;
                 out.extend_from_slice(&millis(*within).to_le_bytes());
@@ -949,7 +953,7 @@ impl Call {
             | Self::Txn(..)
             | Self::Deliver(..) => true,
             // One proof shows one key's newest value, not several.
-            Self::Latest(keys) => keys.len() == 1,
+            Self::Latest(keys, _) => keys.len() == 1,
             Self::LatestRange(_)
             | Self::LatestRanking(_)
             | Self::LatestIndexing(_)
@@ -1025,7 +1029,7 @@ impl Call {
                 at: Version::new(reader.read()?),
                 key: reader.bytes()?.to_vec(),
             }),
-            LATEST => Ok(Self::Latest(read_keys(reader)?)),
+            LATEST => Ok(Self::Latest(read_keys(reader)?, Quota::of(reader.read()?))),
             AWAIT => Ok(Self::Await {
                 keys: read_keys(reader)?,
                 within: Duration::from_millis(reader.read()?),

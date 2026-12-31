@@ -9,16 +9,21 @@ use std::sync::Arc;
 use leaph_gql_eval::postgres::SessionZone;
 use leaph_sql::schema::Filling;
 use leaph_sql::{Held, Motion, Passed, Verb};
+use oleaph_doors::Load;
 use oleaph_gql::{Answer, ResultColumn, numbered};
 use oleaph_query::Value;
 
 use super::copying::Copying;
 use super::prepared::{Asked, Prepared};
+use super::weight::{keep, of_answer, of_values};
 use crate::frame::Formats;
 use crate::kind::Kind;
 use crate::refusal::Refusal;
 use crate::reply::{Column, Replies};
 use crate::value;
+
+/// How many bytes a portal takes at least.
+const LEAST: usize = 512;
 
 /// A statement and the values of its parameters.
 #[derive(Debug)]
@@ -30,6 +35,8 @@ pub(super) struct Portal {
     columns: Option<Vec<Column>>,
     outcome: Option<Outcome>,
     life: Life,
+    /// Counts its values and its rows.
+    load: Load,
 }
 
 /// How long a portal is kept.
@@ -213,27 +220,71 @@ impl Way {
 
 impl Portal {
     /// `prepared` with the `values` of its parameters, whose rows are to be
-    /// written in `results`.
-    pub(super) fn new(prepared: Arc<Prepared>, values: Vec<Value>, results: Formats) -> Self {
-        Self {
+    /// written in `results`, and which `load` counts.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for them.
+    pub(super) fn new(
+        prepared: Arc<Prepared>,
+        values: Vec<Value>,
+        (results, load): (Formats, Load),
+    ) -> Result<Self, Refusal> {
+        let mut portal = Self {
             prepared,
             parameters: numbered(values),
             results,
             columns: None,
             outcome: None,
             life: Life::Bound,
-        }
+            load,
+        };
+        portal.count()?;
+        Ok(portal)
     }
 
     /// The cursor over the rows that `query` came to, which is `held` so
-    /// long, declared where there are so many savepoints.
-    pub(super) fn declared(query: Arc<Prepared>, answer: Answer, of: (Held, usize)) -> Self {
-        let (held, saves) = of;
-        let mut cursor = Self::new(query, Vec::new(), Formats::TEXT);
+    /// long, declared where there are so many savepoints, and which `load`
+    /// counts.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for them.
+    pub(super) fn declared(
+        query: Arc<Prepared>,
+        (answer, load): (Answer, Load),
+        (held, saves): (Held, usize),
+    ) -> Result<Self, Refusal> {
+        let mut cursor = Self::new(query, Vec::new(), (Formats::TEXT, load))?;
         cursor.columns = Some(cursor.prepared.columns_of(kind_in(answer.rows())));
         cursor.outcome = Some(Outcome::new(Verb::Select, answer));
         cursor.life = Life::Declared(held, saves);
-        cursor
+        cursor.count()?;
+        Ok(cursor)
+    }
+
+    /// Counts what it takes in memory now.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for it: it is counted as it was before.
+    pub(super) fn count(&mut self) -> Result<(), Refusal> {
+        let values = of_values(self.parameters.values());
+        let rows = self.outcome.as_ref();
+        let rows = rows.map_or(0, |outcome| of_answer(&outcome.answer));
+        let bytes = values.saturating_add(rows).saturating_add(LEAST);
+        keep(&mut self.load, bytes, "the rows")
+    }
+
+    /// Whether it ran.
+    pub(super) const fn has_run(&self) -> bool {
+        self.outcome.is_some()
+    }
+
+    /// Whether it ran and is to have changed data.
+    pub(super) fn is_change(&self) -> bool {
+        let done = self.outcome.as_ref().map(|outcome| &outcome.done);
+        matches!(done, Some(Done::Data(verb)) if *verb != Verb::Select)
     }
 
     /// What the client is told of its columns, once that is known.
@@ -305,7 +356,9 @@ impl Portal {
     pub(super) fn announce(&mut self, replies: &mut Replies) -> Rows {
         let rows = self.outcome.as_ref().map(|outcome| outcome.answer.rows());
         let rows = rows.unwrap_or_default();
-        let columns = self.prepared.columns_of(kind_in(rows));
+        // Of one whose rows were let go the client was told before.
+        let told = self.columns.take().filter(|_| rows.is_empty());
+        let columns = told.unwrap_or_else(|| self.prepared.columns_of(kind_in(rows)));
         let announced = if columns.is_empty() {
             Rows::None
         } else {
@@ -323,7 +376,7 @@ impl Portal {
     /// # Errors
     ///
     /// When a value is none of the type that its column was said to be of.
-    pub(super) fn send(
+    pub(super) async fn send(
         &mut self,
         limit: usize,
         zone: Option<&SessionZone>,
@@ -351,6 +404,7 @@ impl Portal {
                 let scale = answered.get(place).map_or(0, ResultColumn::scale);
                 value::write(kind, self.results.at(place), (given, scale), zone, out)
             })?;
+            replies.flow().await;
         }
         outcome.sent = outcome.sent.saturating_add(count);
         if count < rows.len() {
@@ -371,6 +425,11 @@ impl Portal {
             Done::Data(Verb::CreateTableAs(Filling::Queried)) => format!("SELECT {count}"),
             Done::Data(verb) => verb.to_string(),
         });
+        if self.life == Life::Bound {
+            // Nobody asks for them again.
+            outcome.answer.forget();
+            self.count()?;
+        }
         Ok(())
     }
 }

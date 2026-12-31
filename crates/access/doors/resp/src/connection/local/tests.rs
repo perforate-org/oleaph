@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use futures_util::FutureExt as _;
-use oleaph_storage::{Deadline, KvOp, Lifetime, Session};
+use oleaph_client::Error;
+use oleaph_storage::{Abort, Deadline, Failure, KvOp, Lifetime, Quota, Session};
 
 use super::Local;
 use crate::command::Command;
@@ -168,10 +169,17 @@ fn the_keyspace_answers_from_the_session() {
     let _old = held.insert(b"k".to_vec(), (b"v".to_vec(), Lifetime::Lasting));
     let mut session = Session::new(Deadline::ZERO, &mut held);
     let local = Local::new(&mut session);
-    let found = local.get(b"k").now_or_never().unwrap();
-    assert_eq!(found.unwrap(), Some(b"v".to_vec()));
-    let missing = local.get(b"x").now_or_never().unwrap();
-    assert_eq!(missing.unwrap(), None);
+    let keys = [b"k".to_vec(), b"x".to_vec()];
+    let found = local.get_all(&keys, Quota::MOST).now_or_never().unwrap();
+    assert_eq!(found.unwrap(), [Some(b"v".to_vec()), None]);
+    let none = local.get_all(&keys, Quota::of(1)).now_or_never().unwrap();
+    assert!(
+        matches!(
+            none,
+            Err(Error::Refused(Abort::Failed(Failure::TooMuch(_))))
+        ),
+        "{none:?}"
+    );
     let waits = local
         .blocked(&[b"k".to_vec()], std::time::Duration::ZERO)
         .now_or_never()

@@ -151,7 +151,8 @@ impl<'c, 'a, S: Shards> Doing<'c, 'a, S> {
             _ => return Err(unsupported()),
         }
         let values = prepared.read(&[], &Formats::TEXT, None)?;
-        let mut portal = Portal::new(Arc::new(prepared), values, Formats::TEXT);
+        let with = (Formats::TEXT, self.connection.load.another());
+        let mut portal = Portal::new(Arc::new(prepared), values, with)?;
         let run = self
             .connection
             .run(&mut portal, Company::Others, self.replies);

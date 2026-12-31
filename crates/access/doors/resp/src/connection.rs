@@ -2,60 +2,46 @@
 //! name, and how each command it sends runs on the keys.
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod eval;
 mod hub;
-mod indexed;
 mod listen;
 mod local;
 mod plan;
-mod settle;
+mod run;
 
 pub use self::local::Local;
-use futures_util::future::join_all;
-use oleaph_client::{Error, Ranking, Watched};
+use oleaph_client::{Error, Watched};
+use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
-use oleaph_storage::{
-    Abort, Answer as Said, Deadline, End, Failure, Lifetime, Script, Span, group,
-};
+use oleaph_storage::{Answer as Said, Deadline, Lifetime, group};
 use parking_lot::Mutex;
 
 use self::hub::Hub;
 use self::listen::Listens;
-use self::plan::{Alone, Plan, Read};
-use crate::command::{
-    Ask, Blocking, Catalog, Channel, Combine, Command, Control, Eval, Gathered, List, Many, Multi,
-    Reading, Taking, Told, Whole,
-};
+use self::plan::{Alone, Plan};
+pub(crate) use self::run::Answered;
+use self::run::{Fetch, Job, Row, Runner};
+use crate::command::{Catalog, Channel, Command, Control, Eval, List, Many, Multi, Taking, Told};
 use crate::keyspace::Keyspace;
 use crate::part;
-use crate::pattern::Pattern;
 use crate::refusal::Refusal;
 use crate::reply::{Protocol, Reply};
 
 /// The most cursors a server keeps: past them, it forgets the oldest.
 const MOST_CURSORS: usize = 1 << 16;
 
-/// The most pages `KEYS` reads, about a gigabyte of keys and values:
-/// past them it refuses, and the client should page with `SCAN`.
-const MOST_PAGES: usize = 1 << 10;
+/// How many bytes of replies are gathered, about, before they are sent: what
+/// is sent makes room for the next.
+const ENOUGH: usize = 1 << 20;
 
-/// The most keys and operations a row of commands run together takes:
-/// past them, the rest of the row runs as another.
-const MOST_ROW: usize = 256;
-
-/// Commands in a row, waiting to run: plans that run together, then reads
-/// that came after them, which run at once, each in a round trip of its
-/// own. A plan that comes after reads runs once they ran.
-#[derive(Debug, Default)]
-struct Row {
-    plans: Vec<Plan>,
-    reads: Vec<Read>,
-}
+/// What a name that a connection keeps, of a key or a channel, holds beside
+/// its bytes, about.
+const EACH: usize = 256;
 
 /// The version of Redis this server answers as, for clients that choose
 /// what to send by it.
@@ -84,15 +70,15 @@ impl Server {
         }
     }
 
-    /// Runs `eval`, a command about Lua scripts, on `keyspace`, once
+    /// Runs `eval`, a command about Lua scripts, on the keys of `fetch`, once
     /// `routed` finds a script's keys on one shard.
     async fn eval(
         &self,
-        keyspace: &impl Keyspace,
+        fetch: &mut Fetch<'_, impl Keyspace>,
         eval: Eval,
         routed: impl Fn(&[Vec<u8>]) -> Result<(), Refusal>,
     ) -> Result<Reply, Refusal> {
-        self.scripts.eval(keyspace, eval, routed).await
+        self.scripts.eval(fetch, eval, routed).await
     }
 
     /// Hands `message`, published on `channel` at another server, to the
@@ -224,9 +210,54 @@ pub struct Connection<'server, K> {
     queued: Option<Queue>,
     /// The keys `WATCH` named since the last `EXEC`, and the version they
     /// were watched at.
-    watched: Option<Watched>,
+    watched: Option<Watching>,
     /// The channels and patterns it listens on.
     listens: Listens,
+    /// Counts what it keeps from one request to the next.
+    kept: Load,
+}
+
+/// What a connection watches.
+#[derive(Debug)]
+struct Watching {
+    watched: Watched,
+    /// About how much it holds.
+    weight: usize,
+}
+
+/// Commands that came in a row, and are to run in their order.
+#[derive(Debug)]
+pub(crate) struct Asked {
+    commands: VecDeque<Result<Command, Refusal>>,
+    /// The first of them that may run at once.
+    row: Row,
+    /// The one after them, which does not run beside them.
+    next: Option<Due>,
+}
+
+impl Asked {
+    /// `commands`, none of which ran. A request that could not be read as a
+    /// command is refused in its place.
+    pub(crate) fn new(commands: Vec<Result<Command, Refusal>>) -> Self {
+        Self {
+            commands: commands.into(),
+            row: Row::default(),
+            next: None,
+        }
+    }
+}
+
+/// How a command runs, as the connection stands when it comes.
+#[derive(Debug)]
+enum Due {
+    /// Beside others.
+    Job(Job),
+    /// On its own.
+    Alone(Alone),
+    /// Not: this is the reply.
+    Answered(Reply),
+    /// As a part of the transaction under way.
+    Queued(Result<Command, Refusal>),
 }
 
 /// The keyspaces `SELECT` chooses among: database 0, which every client
@@ -375,13 +406,58 @@ impl Tries {
             },
         }
     }
+
+    /// Tries to take, with `fetch`, and while the lists are empty waits for
+    /// a write to them and tries again, until it takes a value or `timeout`
+    /// passes.
+    async fn take<K: Keyspace>(
+        &self,
+        fetch: &mut Fetch<'_, K>,
+        timeout: Option<Duration>,
+    ) -> Result<Reply, Refusal> {
+        // Each write that changes a list writes its head, which counts its
+        // values.
+        let heads: Vec<_> = self
+            .sources
+            .iter()
+            .map(|name| part::list(name).head().to_vec())
+            .collect();
+        let now = Instant::now();
+        let until = timeout.map(|timeout| now.checked_add(timeout).unwrap_or(now));
+        loop {
+            if let Some(reply) = self.once(fetch).await? {
+                return Ok(reply);
+            }
+            let within = match until {
+                None => MOST_WAIT,
+                Some(until) => match until.saturating_duration_since(Instant::now()) {
+                    Duration::ZERO => return Ok(self.answer.timed_out()),
+                    left => left.min(MOST_WAIT),
+                },
+            };
+            fetch.blocked(&heads, within).await?;
+        }
+    }
+
+    /// Tries each pop in turn: the reply of the first that took a value, or
+    /// `None` when every list was empty.
+    async fn once<K: Keyspace>(&self, fetch: &mut Fetch<'_, K>) -> Result<Option<Reply>, Refusal> {
+        for (source, command) in self.sources.iter().zip(&self.commands) {
+            let plan = Plan::of(command.clone()).map_err(|_alone| Refusal::Unqueued)?;
+            let reply = run::plan_alone(fetch, &plan).await?;
+            if reply != Reply::Nil {
+                return Ok(Some(self.answer.took(source, reply)));
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// The commands a transaction queued.
 #[derive(Debug)]
 enum Queue {
-    /// Every one so far, to run at `EXEC`.
-    Sound(Vec<Plan>),
+    /// Every one so far, to run at `EXEC`, and about how much they hold.
+    Sound(Vec<Plan>, usize),
     /// One was refused: `EXEC` discards the transaction.
     Spoiled,
 }
@@ -435,7 +511,16 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             queued: None,
             watched: None,
             listens: Listens::default(),
+            kept: Load::from(None),
         }
+    }
+
+    /// Counts what it keeps, and what it reads, for the client that `load`
+    /// counts for, which is this machine otherwise.
+    #[must_use]
+    pub(crate) fn counted_by(mut self, load: &Load) -> Self {
+        self.kept = load.another();
+        self
     }
 
     /// Waits until the connection hears something on a channel it
@@ -485,235 +570,151 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// only read, they read their keys at one version of each shard;
     /// otherwise their operations run in one script, in order, where their
     /// keys lie on one shard. When they cannot, as when their keys lie on
-    /// several shards or an operation fails, each runs on its own. Reads
-    /// of values other than strings in a row, as `SMEMBERS`, each take a
-    /// round trip of their own, all at once.
+    /// several shards, an operation fails, or they read more than there is
+    /// room for, fewer run at once, down to each on its own. Reads of values
+    /// other than strings in a row, as `SMEMBERS`, each take a round trip of
+    /// their own, all at once.
     pub async fn run_all(
         &mut self,
         commands: Vec<Result<Command, Refusal>>,
     ) -> Vec<(Reply, After)> {
-        let mut replies = Vec::with_capacity(commands.len());
-        let mut row = Row::default();
-        for command in commands {
-            if self.step(command, &mut row, &mut replies).await == After::Close {
+        let mut asked = Asked::new(commands);
+        let mut replies = Vec::new();
+        loop {
+            let answered = self.answer(&mut asked).await;
+            if answered.is_empty() {
                 return replies;
             }
-        }
-        self.run_row(&mut row, &mut replies).await;
-        replies
-    }
-
-    /// Takes `command`, the next of a row: adds it to `row` when it can
-    /// run with the others, or runs the row and then it. Whether the
-    /// connection goes on.
-    async fn step(
-        &mut self,
-        command: Result<Command, Refusal>,
-        row: &mut Row,
-        replies: &mut Vec<(Reply, After)>,
-    ) -> After {
-        if self.queued.is_some() {
-            self.run_row(row, replies).await;
-            let (reply, after) = self.in_multi(command).await;
-            replies.push((reply, after));
-            return after;
-        }
-        let command = match self.heed(command) {
-            Ok(command) => command,
-            Err(reply) => {
-                self.run_row(row, replies).await;
-                replies.push((reply, After::Open));
-                return After::Open;
-            }
-        };
-        match command.map(Plan::of) {
-            Ok(Ok(plan)) => {
-                self.take(plan, row, replies).await;
-                After::Open
-            }
-            Ok(Err(Alone::Read(read))) => {
-                row.reads.push(read);
-                After::Open
-            }
-            Err(refusal) => {
-                self.run_row(row, replies).await;
-                replies.push((Reply::from(refusal), After::Open));
-                After::Open
-            }
-            Ok(Err(alone)) => {
-                self.run_row(row, replies).await;
-                let (reply, after) = self.alone(alone).await;
-                replies.push((reply, after));
-                after
-            }
+            let answered = answered.into_iter().map(Answered::into_parts);
+            replies.extend(answered.map(|(reply, after, _load)| (reply, after)));
         }
     }
 
-    /// Adds `plan` to `row`, once the reads before it ran, or refuses it
-    /// once the row ran when its keys lie elsewhere.
-    async fn take(&self, plan: Plan, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
-        if let Err(refusal) = self.routed(plan.keys()) {
-            self.run_row(row, replies).await;
-            replies.push((Reply::from(refusal), After::Open));
-            return;
-        }
-        if !row.reads.is_empty() {
-            self.run_row(row, replies).await;
-        }
-        self.queue(&mut row.plans, plan, replies).await;
-    }
-
-    /// Adds `plan` to `plans`, running them first if they would grow past
-    /// [`MOST_ROW`].
-    async fn queue(&self, plans: &mut Vec<Plan>, plan: Plan, replies: &mut Vec<(Reply, After)>) {
-        let width: usize = plans.iter().map(Plan::width).sum();
-        if width.saturating_add(plan.width()) > MOST_ROW {
-            self.run_plans(plans, replies).await;
-        }
-        plans.push(plan);
-    }
-
-    /// Runs the commands of `row`, emptying it, and adds their replies to
-    /// `replies`: its plans together, then its reads at once, at most
-    /// [`MOST_ROW`] at a time.
-    async fn run_row(&self, row: &mut Row, replies: &mut Vec<(Reply, After)>) {
-        self.run_plans(&mut row.plans, replies).await;
-        for reads in std::mem::take(&mut row.reads).chunks(MOST_ROW) {
-            let answered = join_all(reads.iter().map(|read| self.read(read.clone()))).await;
-            replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
-        }
-    }
-
-    /// Runs `plans` together, emptying them, and adds their replies to
-    /// `replies`.
-    async fn run_plans(&self, plans: &mut Vec<Plan>, replies: &mut Vec<(Reply, After)>) {
-        let plans = std::mem::take(plans);
-        let answered = match plans.as_slice() {
-            [] => Vec::new(),
-            [plan] => vec![self.run_one(plan).await],
-            [..] => self.run_together(&plans).await,
-        };
-        replies.extend(answered.into_iter().map(|reply| (reply, After::Open)));
-    }
-
-    /// Runs `plans`, two or more: on each shard they lie on at once, as
-    /// a pipeline asks nothing more of them, rather than as one
-    /// transaction across the shards.
-    async fn run_together(&self, plans: &[Plan]) -> Vec<Reply> {
-        let Some(places) = plan::by_shard(plans, |key| self.keyspace.shard(key)) else {
-            return self.run_as_one(plans).await;
-        };
-        let ran = join_all(places.into_values().map(|on_shard| async move {
-            let group: Vec<Plan> = on_shard
-                .iter()
-                .filter_map(|&place| plans.get(place).cloned())
-                .collect();
-            let replies = match group.as_slice() {
-                [plan] => vec![self.run_one(plan).await],
-                [..] => self.run_as_one(&group).await,
-            };
-            on_shard.into_iter().zip(replies)
-        }))
-        .await;
-        let mut answered: Vec<(usize, Reply)> = ran.into_iter().flatten().collect();
-        answered.sort_by_key(|&(place, _)| place);
-        answered.into_iter().map(|(_, reply)| reply).collect()
-    }
-
-    /// Runs `plans`, two or more, as one: each on its own when they
-    /// cannot.
-    async fn run_as_one(&self, plans: &[Plan]) -> Vec<Reply> {
-        let ran = if let Some(keys) = plan::reads(plans) {
-            self.keyspace
-                .get_all(&keys)
-                .await
-                .map(|values| plan::replies_read(plans, values))
-        } else if let Some(batch) = plan::writes(plans) {
-            self.keyspace
-                .write(batch)
-                .await
-                .map(|()| plan::replies_ran(plans, &[]))
-        } else {
-            let script = plans
-                .iter()
-                .flat_map(Plan::ops)
-                .fold(Script::new(), Script::then);
-            self.keyspace
-                .run(script)
-                .await
-                .map(|answers| plan::replies_ran(plans, &answers))
-        };
-        match ran {
-            Ok(replies) => replies
-                .into_iter()
-                .map(|reply| reply.unwrap_or_else(Reply::from))
-                .collect(),
-            // Nothing was written: each runs on its own.
-            Err(Error::Scattered | Error::Refused(Abort::Failed(_))) => {
-                let mut replies = Vec::with_capacity(plans.len());
-                for plan in plans {
-                    replies.push(self.run_one(plan).await);
+    /// Runs some of what is `asked`, as [`Connection::run_all`] does: what
+    /// was answered to the first of it that was not answered yet. Nothing
+    /// once all of it is, or one closed the connection.
+    ///
+    /// It gives them back as soon as they are [`ENOUGH`] to be sent, for what
+    /// the rest reads may need the room.
+    pub(crate) async fn answer(&mut self, asked: &mut Asked) -> Vec<Answered> {
+        let mut answered = Vec::new();
+        let mut weight = 0_usize;
+        while weight < ENOUGH {
+            let before = answered.len();
+            let more = if asked.row.is_empty() {
+                match self.next(asked) {
+                    Some(due) => vec![self.settle(due).await],
+                    None if asked.row.is_empty() => break,
+                    None => Vec::new(),
                 }
-                replies
+            } else {
+                self.runner().advance(&mut asked.row).await
+            };
+            weight = more.iter().fold(weight, |weight, one| {
+                weight.saturating_add(one.reply().weight())
+            });
+            let closing = more.iter().position(|one| one.after() == After::Close);
+            answered.extend(more);
+            if let Some(closing) = closing {
+                *asked = Asked::new(Vec::new());
+                answered.truncate(before.saturating_add(closing).saturating_add(1));
+                return answered;
             }
-            Err(error) => plans
-                .iter()
-                .map(|_| Reply::from(Refusal::from(error.clone())))
-                .collect(),
+        }
+        answered
+    }
+
+    /// The next of `asked`, whose row ran, unless it runs beside others:
+    /// then they are the row.
+    fn next(&self, asked: &mut Asked) -> Option<Due> {
+        loop {
+            let due = match asked.next.take() {
+                Some(due) => due,
+                None => self.due(asked.commands.pop_front()?),
+            };
+            let due = match due {
+                Due::Job(job) => match asked.row.push(job) {
+                    Ok(()) => continue,
+                    Err(job) => Due::Job(job),
+                },
+                due @ (Due::Alone(_) | Due::Answered(_) | Due::Queued(_)) => due,
+            };
+            if asked.row.is_empty() {
+                return Some(due);
+            }
+            asked.next = Some(due);
+            return None;
         }
     }
 
-    /// Runs `plan` on its own.
-    async fn run_one(&self, plan: &Plan) -> Reply {
-        let alone = std::slice::from_ref(plan);
-        let replied = if let Some(keys) = plan::reads(alone) {
-            match self.keyspace.get_all(&keys).await {
-                Ok(values) => plan.reply_read(values),
-                Err(error) => Err(error.into()),
-            }
-        } else if let Some(batch) = plan::writes(alone) {
-            match self.keyspace.write(batch).await {
-                Ok(()) => plan.reply_ran(&[]),
-                Err(error) => Err(error.into()),
-            }
-        } else {
-            let ops = plan.ops();
-            let script = ops.iter().cloned().fold(Script::new(), Script::then);
-            match self.keyspace.run(script).await {
-                Ok(answers) => plan.reply_ran(&answers),
-                // A command alone that would leave its bounds wrote
-                // nothing, as `SET NX` on a key that holds one.
-                Err(Error::Refused(Abort::Failed(Failure::OutOfBounds(_)))) => Ok(Reply::Nil),
-                Err(Error::Scattered) => self.scattered(plan).await,
-                Err(error) => Err(error.into()),
-            }
-        };
-        replied.unwrap_or_else(Reply::from)
+    /// How `command` runs. Only one that runs on its own changes how those
+    /// after it do.
+    fn due(&self, command: Result<Command, Refusal>) -> Due {
+        if self.queued.is_some() {
+            return Due::Queued(command);
+        }
+        match self.heed(command) {
+            Err(reply) => Due::Answered(reply),
+            Ok(Err(refusal)) => Due::Answered(refusal.into()),
+            Ok(Ok(command)) => match Plan::of(command) {
+                Ok(plan) => match self.runner().routed(plan.keys()) {
+                    Ok(()) => Due::Job(Job::Plan(plan)),
+                    Err(refusal) => Due::Answered(refusal.into()),
+                },
+                Err(Alone::Read(read)) => Due::Job(Job::Read(read)),
+                Err(alone) => Due::Alone(alone),
+            },
+        }
     }
 
-    /// Runs `plan`, whose operations touch keys on several shards: the
-    /// part on each Redis key on its own, as `DEL` of several keys does.
-    async fn scattered(&self, plan: &Plan) -> Result<Reply, Refusal> {
-        let Some(parts) = plan.parts() else {
-            return Err(Refusal::CrossSlot);
+    /// Runs `due`, on its own.
+    async fn settle(&mut self, due: Due) -> Answered {
+        let answered = match due {
+            Due::Answered(reply) => return Answered::plain(reply, After::Open),
+            // A row that is empty takes any job.
+            Due::Job(_) => return Answered::plain(unexpected(None).into(), After::Open),
+            Due::Alone(alone) => self.alone(alone).await,
+            Due::Queued(command) => self.in_multi(command).await,
         };
-        let mut answers = Vec::with_capacity(plan.width());
-        for part in parts {
-            let script = part.iter().cloned().fold(Script::new(), Script::then);
-            answers.extend(self.keyspace.run(script).await?);
-        }
-        plan.reply_ran(&answers)
+        // It may have let go of what the connection kept: less always fits.
+        let keeps = self.keeps();
+        let _less = self.kept.hold(keeps.min(self.kept.held()));
+        answered
+    }
+
+    /// Runs commands on the keys, counted for the client.
+    const fn runner(&self) -> Runner<'_, K> {
+        Runner::new(self.keyspace, &self.kept)
+    }
+
+    /// About how many bytes it keeps from one request to the next.
+    fn keeps(&self) -> usize {
+        let queued = match self.queued {
+            Some(Queue::Sound(_, weight)) => weight,
+            Some(Queue::Spoiled) | None => 0,
+        };
+        let watched = self.watched.as_ref().map_or(0, |watched| watched.weight);
+        queued
+            .saturating_add(watched)
+            .saturating_add(self.listens.weight())
+    }
+
+    /// Makes room to keep `more`, or refuses it.
+    fn keep(&mut self, more: usize) -> Result<(), Refusal> {
+        let keeps = self.keeps().saturating_add(more);
+        self.kept.hold(keeps).map_err(|_full| Refusal::Crowded)
     }
 
     /// Takes `command`, which came while a transaction is under way:
     /// queues a command that touches keys, and runs those that end the
     /// transaction or are about it.
-    async fn in_multi(&mut self, command: Result<Command, Refusal>) -> (Reply, After) {
+    async fn in_multi(&mut self, command: Result<Command, Refusal>) -> Answered {
         let queued = || Reply::Status(Cow::Borrowed("QUEUED"));
+        let mut after = After::Open;
         let reply = match command {
             Ok(Command::Multi(Multi::Begin)) => Refusal::Nested.into(),
             Ok(Command::Multi(Multi::Watch(_))) => Refusal::WatchInside.into(),
-            Ok(Command::Multi(Multi::Exec)) => self.exec().await,
+            Ok(Command::Multi(Multi::Exec)) => return self.exec().await,
             Ok(Command::Multi(Multi::Discard)) => {
                 self.queued = None;
                 self.watched = None;
@@ -721,32 +722,39 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             }
             // As in Redis, it changes nothing once the transaction began.
             Ok(Command::Multi(Multi::Unwatch)) => queued(),
-            Ok(Command::Control(Control::Quit)) => return (Reply::OK, After::Close),
+            Ok(Command::Control(Control::Quit)) => {
+                after = After::Close;
+                Reply::OK
+            }
             Ok(Command::Control(Control::Reset)) => self.control(Control::Reset),
             Ok(command) => match Plan::of(command) {
-                Ok(plan) => {
-                    // One slot for the whole transaction, as Redis Cluster
-                    // asks.
-                    let refused = match &self.queued {
-                        Some(Queue::Sound(before)) => {
-                            let keys = before.iter().flat_map(Plan::keys).chain(plan.keys());
-                            self.routed(keys).err()
-                        }
-                        Some(Queue::Spoiled) | None => None,
-                    };
-                    if let Some(refusal) = refused {
-                        return (self.spoil(refusal), After::Open);
-                    }
-                    if let Some(Queue::Sound(plans)) = &mut self.queued {
-                        plans.push(plan);
-                    }
-                    queued()
-                }
+                Ok(plan) => match self.queue(plan) {
+                    Ok(()) => queued(),
+                    Err(refusal) => self.spoil(refusal),
+                },
                 Err(_) => self.spoil(Refusal::Unqueued),
             },
             Err(refusal) => self.spoil(refusal),
         };
-        (reply, After::Open)
+        Answered::plain(reply, after)
+    }
+
+    /// Queues `plan` for `EXEC`, unless the transaction is discarded anyway.
+    fn queue(&mut self, plan: Plan) -> Result<(), Refusal> {
+        let Some(Queue::Sound(before, _)) = &self.queued else {
+            return Ok(());
+        };
+        // One slot for the whole transaction, as Redis Cluster asks. Those
+        // before it are in one.
+        let first = before.first().into_iter().flat_map(Plan::keys);
+        self.runner().routed(first.chain(plan.keys()))?;
+        let more = plan.weight();
+        self.keep(more)?;
+        if let Some(Queue::Sound(plans, weight)) = &mut self.queued {
+            plans.push(plan);
+            *weight = weight.saturating_add(more);
+        }
+        Ok(())
     }
 
     /// Refuses a command of the transaction under way, which `EXEC` then
@@ -762,44 +770,31 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     /// what was watched changed. Where an operation fails, as `INCR` on a
     /// value that is no number, nothing is written and `EXEC` fails:
     /// Redis would run the others.
-    async fn exec(&mut self) -> Reply {
+    async fn exec(&mut self) -> Answered {
         let watched = self.watched.take();
         let plans = match self.queued.take() {
-            Some(Queue::Sound(plans)) => plans,
-            Some(Queue::Spoiled) | None => return Refusal::ExecAbort.into(),
+            Some(Queue::Sound(plans, _)) => plans,
+            Some(Queue::Spoiled) | None => {
+                return Answered::plain(Refusal::ExecAbort.into(), After::Open);
+            }
         };
         // With nothing queued, what was watched may still have changed: a
         // client that read ahead of `MULTI` learns here whether it read
         // everything as of one moment.
         if plans.is_empty() && watched.is_none() {
-            return Reply::Array(Vec::new());
+            return Answered::plain(Reply::Array(Vec::new()), After::Open);
         }
-        let script = plans
-            .iter()
-            .flat_map(Plan::ops)
-            .fold(Script::new(), Script::then);
-        let ran = match watched {
-            Some(watched) => self.keyspace.run_watching(script, watched).await,
-            None => self.keyspace.run(script).await,
-        };
-        match ran {
-            Ok(answers) => Reply::Array(
-                plan::replies_ran(&plans, &answers)
-                    .into_iter()
-                    .map(|reply| reply.unwrap_or_else(Reply::from))
-                    .collect(),
-            ),
-            Err(error) if error.is_outdated() => Reply::NilArray,
-            Err(Error::Scattered) => Refusal::CrossSlot.into(),
-            Err(error) => Refusal::from(error).into(),
-        }
+        let mut fetch = self.runner().fetch();
+        let watched = watched.map(|watching| watching.watched);
+        let reply = run::transaction(&mut fetch, &plans, watched).await;
+        Answered::holding(reply, &Arc::new(fetch.into_load()))
     }
 
     /// Runs a command about transactions outside one.
     async fn multi(&mut self, multi: Multi) -> Result<Reply, Refusal> {
         match multi {
             Multi::Begin => {
-                self.queued = Some(Queue::Sound(Vec::new()));
+                self.queued = Some(Queue::Sound(Vec::new(), 0));
                 Ok(Reply::OK)
             }
             Multi::Exec => Err(Refusal::WithoutMulti("EXEC")),
@@ -807,11 +802,19 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             Multi::Watch(names) => {
                 // A write to a hash's field writes its head too.
                 let keys: Vec<_> = names.iter().flat_map(|name| part::kinds(name)).collect();
-                self.routed(keys.iter().map(Vec::as_slice))?;
-                let now = self.watch(&keys).await?;
+                self.runner().routed(keys.iter().map(Vec::as_slice))?;
+                let more = weighed(&keys);
+                self.keep(more)?;
+                let now = self.runner().fetch().watch(&keys).await?;
                 self.watched = Some(match self.watched.take() {
-                    Some(before) => before.and(now),
-                    None => now,
+                    Some(before) => Watching {
+                        watched: before.watched.and(now),
+                        weight: before.weight.saturating_add(more),
+                    },
+                    None => Watching {
+                        watched: now,
+                        weight: more,
+                    },
                 });
                 Ok(Reply::OK)
             }
@@ -823,116 +826,85 @@ impl<'server, K: Keyspace> Connection<'server, K> {
     }
 
     /// Runs a command that touches no key, or reads a page at a time.
-    async fn alone(&mut self, alone: Alone) -> (Reply, After) {
+    async fn alone(&mut self, alone: Alone) -> Answered {
         let reply = match alone {
-            Alone::Control(Control::Quit) => return (Reply::OK, After::Close),
+            Alone::Control(Control::Quit) => return Answered::plain(Reply::OK, After::Close),
             Alone::Control(control) => Ok(self.control(control)),
             Alone::Multi(multi) => self.multi(multi).await,
+            Alone::Channel(channel) => self.channel(channel),
+            reading @ (Alone::Scan { .. }
+            | Alone::Keys(_)
+            | Alone::Read(_)
+            | Alone::Store(..)
+            | Alone::Move(..)
+            | Alone::Eval(_)
+            | Alone::Blocking(_)) => {
+                let mut fetch = self.runner().fetch();
+                let reply = self.read(&mut fetch, reading).await;
+                let load = Arc::new(fetch.into_load());
+                return Answered::holding(reply.unwrap_or_else(Reply::from), &load);
+            }
+        };
+        Answered::plain(reply.unwrap_or_else(Reply::from), After::Open)
+    }
+
+    /// Runs `channel`, a command about channels.
+    fn channel(&mut self, channel: Channel) -> Result<Reply, Refusal> {
+        if let Channel::Subscribe(_, names) = &channel {
+            self.keep(weighed(names))?;
+        }
+        Ok(self.server.channel(&mut self.listens, self.id, channel))
+    }
+
+    /// Runs `alone`, which reads keys with `fetch`.
+    async fn read(&self, fetch: &mut Fetch<'_, K>, alone: Alone) -> Result<Reply, Refusal> {
+        let routed = |names: &[Vec<u8>]| {
+            let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
+            self.runner().routed(prefixes.iter().map(Vec::as_slice))
+        };
+        match alone {
             Alone::Scan {
                 cursor,
                 pattern,
                 kind,
-            } => self.scan(cursor, pattern.as_ref(), kind.as_deref()).await,
-            Alone::Keys(pattern) => self.keys(&pattern).await,
-            Alone::Read(read) => Ok(self.read(read).await),
-            Alone::Channel(channel) => Ok(self.server.channel(&mut self.listens, self.id, channel)),
-            Alone::Eval(asked) => {
-                let routed = |names: &[Vec<u8>]| {
-                    let prefixes: Vec<_> = names.iter().map(|name| group::prefix(name)).collect();
-                    self.routed(prefixes.iter().map(Vec::as_slice))
-                };
-                self.server.eval(self.keyspace, asked, routed).await
+            } => {
+                let start = self.server.resumed(cursor).ok_or(Refusal::Cursor)?;
+                let (names, next) = run::page(fetch, &start, |name, held| {
+                    let named = held.name().as_bytes();
+                    kind.as_ref()
+                        .is_none_or(|kind| kind.eq_ignore_ascii_case(named))
+                        && pattern.as_ref().is_none_or(|pattern| pattern.matches(name))
+                })
+                .await?;
+                let next = next.map_or(0, |next| self.server.cursor(next));
+                Ok(Reply::Array(vec![
+                    Reply::text(&next.to_string()),
+                    Reply::Array(names),
+                ]))
             }
-            Alone::Blocking(blocking) => self.block(blocking).await,
+            Alone::Keys(pattern) => run::keys(fetch, &pattern).await,
+            Alone::Eval(asked) => self.server.eval(fetch, asked, routed).await,
+            Alone::Blocking(blocking) => {
+                let tries = Tries::of(blocking.taking);
+                routed(&tries.sources)?;
+                tries.take(fetch, blocking.timeout).await
+            }
             Alone::Store(destination, names, combine) => {
-                let every = std::iter::once(&destination).chain(&names);
-                let prefixes: Vec<_> = every.map(|name| group::prefix(name)).collect();
-                match self.routed(prefixes.iter().map(Vec::as_slice)) {
-                    Ok(()) => self.store(&destination, &names, combine).await,
-                    Err(refusal) => Err(refusal),
-                }
+                let every: Vec<_> = std::iter::once(&destination)
+                    .chain(&names)
+                    .cloned()
+                    .collect();
+                routed(&every)?;
+                run::store(fetch, &destination, &names, combine).await
             }
             Alone::Move(source, destination, member) => {
-                let prefixes = [group::prefix(&source), group::prefix(&destination)];
-                match self.routed(prefixes.iter().map(Vec::as_slice)) {
-                    Ok(()) => self.moved(&source, &destination, &member).await,
-                    Err(refusal) => Err(refusal),
-                }
+                routed(&[source.clone(), destination.clone()])?;
+                run::moved(fetch, &source, &destination, &member).await
             }
-        };
-        (reply.unwrap_or_else(Reply::from), After::Open)
-    }
-
-    /// Runs `blocking`: tries its pop, and while the lists are empty waits
-    /// for a write to them and tries again, until it takes a value or its
-    /// timeout passes.
-    async fn block(&self, blocking: Blocking) -> Result<Reply, Refusal> {
-        let tries = Tries::of(blocking.taking);
-        let prefixes: Vec<_> = tries
-            .sources
-            .iter()
-            .map(|name| group::prefix(name))
-            .collect();
-        self.routed(prefixes.iter().map(Vec::as_slice))?;
-        // Each write that changes a list writes its head, which counts its
-        // values.
-        let heads: Vec<_> = tries
-            .sources
-            .iter()
-            .map(|name| part::list(name).head().to_vec())
-            .collect();
-        let now = Instant::now();
-        let until = blocking
-            .timeout
-            .map(|timeout| now.checked_add(timeout).unwrap_or(now));
-        loop {
-            if let Some(reply) = self.try_pops(&tries).await {
-                return Ok(reply);
-            }
-            let within = match until {
-                None => MOST_WAIT,
-                Some(until) => match until.saturating_duration_since(Instant::now()) {
-                    Duration::ZERO => return Ok(tries.answer.timed_out()),
-                    left => left.min(MOST_WAIT),
-                },
-            };
-            self.keyspace.blocked(&heads, within).await?;
-        }
-    }
-
-    /// Tries each pop of `tries` in turn: the reply of the first that took
-    /// a value or failed, or `None` when every list was empty.
-    async fn try_pops(&self, tries: &Tries) -> Option<Reply> {
-        for (source, command) in tries.sources.iter().zip(&tries.commands) {
-            let reply = match Plan::of(command.clone()) {
-                Ok(plan) => self.run_one(&plan).await,
-                Err(_) => Refusal::Unqueued.into(),
-            };
-            if reply != Reply::Nil {
-                return Some(tries.answer.took(source, reply));
+            Alone::Read(_) | Alone::Control(_) | Alone::Multi(_) | Alone::Channel(_) => {
+                Err(unexpected(None))
             }
         }
-        None
-    }
-
-    /// Runs `read`, in a round trip of its own.
-    async fn read(&self, read: Read) -> Reply {
-        let prefixes: Vec<_> = read.names().map(group::prefix).collect();
-        if let Err(refusal) = self.routed(prefixes.iter().map(Vec::as_slice)) {
-            return refusal.into();
-        }
-        let replied = match read {
-            Read::Whole(name, whole) => self.whole(&name, whole).await,
-            Read::Ranking(name, ask, reading) => self.ranking(&name, ask, reading).await,
-            Read::Gather(names, combine, gathered) => self.gather(&names, combine, gathered).await,
-            Read::Index(name, first, last, many) => {
-                indexed::index(self.keyspace, &name, (first, last), many).await
-            }
-            Read::Seek(name, value, seek) => {
-                indexed::seek(self.keyspace, &name, &value, seek).await
-            }
-        };
-        replied.unwrap_or_else(Reply::from)
     }
 
     /// `command`, as a connection that listens on channels in RESP2
@@ -1040,23 +1012,6 @@ impl<'server, K: Keyspace> Connection<'server, K> {
         }
     }
 
-    /// Whether this gateway takes a command on `keys`: refused when they
-    /// fall in several slots, or their slot belongs to another gateway,
-    /// where its gateway is a node of a cluster.
-    fn routed<'key>(&self, keys: impl IntoIterator<Item = &'key [u8]>) -> Result<(), Refusal> {
-        let Some(cluster) = self.keyspace.cluster() else {
-            return Ok(());
-        };
-        let mut slots = keys.into_iter().filter_map(group::slot);
-        let Some(slot) = slots.next() else {
-            return Ok(());
-        };
-        if slots.any(|other| other != slot) {
-            return Err(Refusal::CrossSlot);
-        }
-        cluster.moved(slot).map_or(Ok(()), Err)
-    }
-
     /// What `HELLO` answers: who the server is, and how the connection
     /// speaks to it.
     fn hello(&self) -> Reply {
@@ -1071,130 +1026,13 @@ impl<'server, K: Keyspace> Connection<'server, K> {
             (Reply::text("modules"), Reply::Array(Vec::new())),
         ])
     }
-
-    async fn scan(
-        &self,
-        cursor: u64,
-        pattern: Option<&Pattern>,
-        kind: Option<&[u8]>,
-    ) -> Result<Reply, Refusal> {
-        let start = self.server.resumed(cursor).ok_or(Refusal::Cursor)?;
-        let (entries, next) = self.keyspace.page(&start).await?.into_parts();
-        let keys = names(entries)
-            .filter(|(name, held)| {
-                kind.is_none_or(|kind| kind.eq_ignore_ascii_case(held.name().as_bytes()))
-                    && pattern.is_none_or(|pattern| pattern.matches(name))
-            })
-            .map(|(name, _)| Reply::Bulk(name))
-            .collect();
-        let next = next.map_or(0, |next| self.server.cursor(next));
-        Ok(Reply::Array(vec![
-            Reply::text(&next.to_string()),
-            Reply::Array(keys),
-        ]))
-    }
-
-    /// `HGETALL` and its kin: every key of the Redis key `name`, read as
-    /// one range at one version, so its kinds and fields agree.
-    async fn whole(&self, name: &[u8], whole: Whole) -> Result<Reply, Refusal> {
-        let fields = self.members(name, part::Kind::Hash).await?.into_iter();
-        Ok(match whole {
-            Whole::Pairs => Reply::Map(
-                fields
-                    .map(|(field, value)| (Reply::Bulk(field), Reply::Bulk(value)))
-                    .collect(),
-            ),
-            Whole::Fields => Reply::Array(fields.map(|(field, _)| Reply::Bulk(field)).collect()),
-            Whole::Values => Reply::Array(fields.map(|(_, value)| Reply::Bulk(value)).collect()),
-        })
-    }
-
-    /// `SMEMBERS` and its kin: the sets `names` name, each read whole,
-    /// combined as `combine` says, refused when a name holds another
-    /// kind.
-    async fn gather(
-        &self,
-        names: &[Vec<u8>],
-        combine: Combine,
-        gathered: Gathered,
-    ) -> Result<Reply, Refusal> {
-        let mut sets = Vec::with_capacity(names.len());
-        for name in names {
-            let members = self.members(name, part::Kind::Set).await?;
-            sets.push(members.into_iter().map(|(member, _)| member).collect());
-        }
-        Ok(plan::reply_gathered(
-            plan::combined(combine, sets),
-            gathered,
-        ))
-    }
-
-    /// Each member of what `name` holds of `kind`, a kind with a head,
-    /// and its value, read as a range at one version: none when `name`
-    /// holds nothing, refused when it holds another kind.
-    async fn members(
-        &self,
-        name: &[u8],
-        kind: part::Kind,
-    ) -> Result<Vec<(Vec<u8>, Vec<u8>)>, Refusal> {
-        let span = Span::new(group::prefix(name), End::Before(group::end(name)))
-            .ok_or_else(|| unexpected(None))?;
-        let entries = match self.keyspace.range(&span).await {
-            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
-            other => other?,
-        };
-        let members = kind.members(name).ok_or_else(|| unexpected(None))?;
-        let others: Vec<_> = part::others(name, kind).collect();
-        if entries.iter().any(|(key, _)| others.contains(key)) {
-            return Err(Refusal::WrongType);
-        }
-        if !entries.iter().any(|(key, _)| key == members.head()) {
-            return Ok(Vec::new());
-        }
-        Ok(entries
-            .into_iter()
-            .filter_map(|(key, value)| {
-                let member = key.strip_prefix(members.prefix())?.to_vec();
-                Some((member, value))
-            })
-            .collect())
-    }
-
-    /// `ZRANGE` and its kin: a read of the sorted set `name` names by rank
-    /// or score, at one version, refused when `name` holds another kind.
-    async fn ranking(&self, name: &[u8], ask: Ask, reading: Reading) -> Result<Reply, Refusal> {
-        let others = part::others(name, part::Kind::Sorted);
-        let ranking = Ranking::new(part::scores(name), ask).refusing(others);
-        let found = match self.keyspace.rank(&ranking).await {
-            Err(Error::Scattered) => return Err(Refusal::CrossSlot),
-            other => other?,
-        };
-        plan::reply_found(found, reading)
-    }
-
-    async fn keys(&self, pattern: &Pattern) -> Result<Reply, Refusal> {
-        let mut keys = Vec::new();
-        let mut start = Vec::new();
-        for _ in 0..MOST_PAGES {
-            let (entries, next) = self.keyspace.page(&start).await?.into_parts();
-            keys.extend(
-                names(entries)
-                    .filter(|(name, _)| pattern.matches(name))
-                    .map(|(name, _)| Reply::Bulk(name)),
-            );
-            let Some(next) = next else {
-                return Ok(Reply::Array(keys));
-            };
-            start = next;
-        }
-        Err(Refusal::TooManyKeys(MOST_PAGES))
-    }
 }
 
-/// The Redis keys `entries` of a page tell of, in their order, and what
-/// each holds.
-fn names(entries: Vec<(Vec<u8>, Vec<u8>)>) -> impl Iterator<Item = (Vec<u8>, part::Kind)> {
-    entries.into_iter().filter_map(|(key, _)| part::named(&key))
+/// What the `names` that a connection keeps hold, about.
+fn weighed(names: &[Vec<u8>]) -> usize {
+    names.iter().fold(0, |weight, name| {
+        weight.saturating_add(name.len()).saturating_add(EACH)
+    })
 }
 
 /// What a command that reads a lifetime answers of `lifetime`, read at
