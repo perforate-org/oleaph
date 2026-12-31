@@ -779,10 +779,12 @@ module many {
     .then(write("A", "v", Kept))
     .then(takeAway("A", "u", 0))
     .expect(safety and is.get("v") == Kept and number(gotBy.get("v")) == 1)
-  run whoKnowsATableAsItWasAddsNothingToItTest = settled(None)
+  run whoKnowsATableAsItWasAddsNothingToItTest = settled(Some)
+    .then(learn("B"))
     .then(empty("A"))
     .then(write("B", "v", Kept))
     .fail()
+
   /// Whoever declares it step by step begins anew once another did it at once.
   run whatWasBegunIsNothingAfterwardsTest = begun(None)
     .then(look("A", 0)).then(look("A", 1))
