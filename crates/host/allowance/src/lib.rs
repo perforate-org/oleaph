@@ -1,6 +1,7 @@
-//! How much of the memory of a node the keys of its shards may take together.
+//! How much of the memory of a node the keys and the graphs of its shards may
+//! take together.
 //!
-//! Where a replica keeps its keys changes nothing of what its shard holds.
+//! Where a replica keeps them changes nothing of what its shard holds.
 //! So each node decides alone: while its replicas take more than it allows,
 //! the one that takes the most lets some go to its disk.
 
@@ -48,6 +49,13 @@ impl Allowance {
             of: self.clone(),
             id,
         }))
+    }
+
+    /// How much further than they must those that let go of memory go, so that
+    /// they do not have to again at once.
+    #[must_use]
+    pub const fn spare(&self) -> u64 {
+        self.limit.div_euclid(16)
     }
 }
 
@@ -126,10 +134,65 @@ impl Drop for Entry {
     }
 }
 
+/// What can let go of memory, down to as much as it is told.
+pub trait Shed {
+    /// Why it could not.
+    type Error;
+
+    /// How many bytes it holds in memory.
+    fn in_memory(&self) -> u64;
+
+    /// Lets go of what it holds down to `room` bytes. It may block while it
+    /// writes that to a disk.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot: it holds what it held then.
+    fn shed(&self, room: u64) -> Result<(), Self::Error>;
+}
+
+/// The shares of an [`Allowance`] that some have, each known by its `K`.
+#[derive(Debug)]
+pub struct Shares<K> {
+    of: Allowance,
+    each: BTreeMap<K, Share>,
+}
+
+impl<K: Ord + Copy> Shares<K> {
+    /// Shares of `allowance`, which nobody has yet.
+    #[must_use]
+    pub const fn of(allowance: Allowance) -> Self {
+        Self {
+            of: allowance,
+            each: BTreeMap::new(),
+        }
+    }
+
+    /// Notes what each of `all` holds now, and has one that owes let go of
+    /// that and some to spare. Those not among `all` any more have no share.
+    pub fn round<S: Shed>(&mut self, all: &BTreeMap<K, S>) {
+        self.each.retain(|one, _| all.contains_key(one));
+        for (one, holds) in all {
+            let share = self.each.entry(*one).or_insert_with(|| self.of.share());
+            let held = holds.in_memory();
+            let Standing::Owes(over) = share.note(held) else {
+                continue;
+            };
+            let room = held.saturating_sub(over.saturating_add(self.of.spare()));
+            // One that cannot let go holds on to it.
+            drop(holds.shed(room));
+            let _standing = share.note(holds.in_memory());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Allowance;
+    use std::cell::Cell;
+    use std::collections::BTreeMap;
+
     use super::Standing::{Beyond, Owes, Within};
+    use super::{Allowance, Shares, Shed};
 
     //= docs/cluster.md#memory
     //# Past the limit, the shard that takes the most memory keeps on disk alone the keys that were not used lately.
@@ -168,5 +231,69 @@ mod tests {
         let [one, other] = [allowance.share(), allowance.share()];
         assert_eq!(one.note(60), Within(40));
         assert_eq!(one, other);
+    }
+
+    /// One that holds so many bytes, and lets go of all it is asked to, if it
+    /// can.
+    #[derive(Debug)]
+    enum Holds {
+        Can(Cell<u64>),
+        Cannot(u64),
+    }
+
+    impl Shed for &Holds {
+        type Error = &'static str;
+
+        fn in_memory(&self) -> u64 {
+            match self {
+                Holds::Can(bytes) => bytes.get(),
+                Holds::Cannot(bytes) => *bytes,
+            }
+        }
+
+        fn shed(&self, room: u64) -> Result<(), &'static str> {
+            match self {
+                Holds::Can(bytes) => bytes.set(room),
+                Holds::Cannot(_) => return Err("a full disk"),
+            }
+            Ok(())
+        }
+    }
+
+    //= docs/cluster.md#memory
+    //# When the graph of a shard takes the most, the parts of it that were not used lately stay on disk alone.
+    #[test]
+    fn the_largest_lets_go_until_there_is_room_to_spare() {
+        let allowance = Allowance::new(160);
+        assert_eq!(allowance.spare(), 10);
+        let mut shares = Shares::of(allowance.clone());
+        let [small, large] = [60, 100].map(|bytes| Holds::Can(Cell::new(bytes)));
+        let mut all = BTreeMap::from([(1, &small), (2, &large)]);
+        let held = || [&small, &large].map(|one| one.in_memory());
+        shares.round(&all);
+        assert_eq!(held(), [60, 100], "all of it has room");
+
+        let other = allowance.share();
+        assert_eq!(other.note(20), Beyond, "the largest holds more");
+        shares.round(&all);
+        assert_eq!(held(), [60, 70], "20 too many, and 10 to spare");
+        shares.round(&all);
+        assert_eq!(held(), [60, 70], "it has room again");
+
+        let _gone = all.remove(&2);
+        assert_eq!(other.note(100), Owes(70));
+        shares.round(&all);
+        assert_eq!(held(), [60, 70], "one that is gone takes nothing");
+        assert_eq!(other.note(100), Within(0));
+    }
+
+    #[test]
+    fn one_that_cannot_let_go_holds_on() {
+        let allowance = Allowance::new(16);
+        let mut shares = Shares::of(allowance.clone());
+        let held = Holds::Cannot(100);
+        shares.round(&BTreeMap::from([((), &held)]));
+        assert_eq!((&held).in_memory(), 100);
+        assert_eq!(allowance.share().note(0), Beyond, "and is known to");
     }
 }

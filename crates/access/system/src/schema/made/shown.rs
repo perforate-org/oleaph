@@ -1,7 +1,7 @@
 //! The views that a catalog declares.
 
 use leaph_sql::Column as Returned;
-use oleaph_gql::{Catalog, Name, Parsed, Regard, Virtual};
+use oleaph_gql::{Catalog, Name, Parsed, Regard, Rows, Shape as Returning, Table, Virtual};
 
 use super::Ground;
 use crate::home::Placed;
@@ -21,20 +21,49 @@ pub(super) fn shown(
     ground: Ground<'_>,
     tables: &[Relation],
 ) -> Option<Relation> {
+    let (shape, view) = asking(made, (name, made.columns()), ground, tables)?;
+    let columns = made.columns().iter().zip(columns(&shape.columns, ground));
+    let columns = columns.map(|(called, of)| of.elsewhere(of.number(), called.as_str().to_owned()));
+    let known = (Oid::since(made.since())?, ground.placed(name));
+    Some(Relation::new(known, columns.collect(), Shape::View(view)))
+}
+
+/// The query that fills `table`, that of `rows` in the catalog of `ground`, if one does,
+/// where `tables` are all that there are.
+pub(super) fn filling(
+    (rows, table): (Rows, &Table),
+    ground: Ground<'_>,
+    tables: &[Relation],
+) -> Option<View> {
+    let catalog = ground.catalog;
+    let made = catalog.filling(rows)?;
+    let columns = table.columns().iter();
+    let columns = columns.map(|column| catalog.property_called(column.property()));
+    let columns: Vec<_> = columns.collect();
+    let of = (&catalog.called(rows), &*columns);
+    asking(made, of, ground, tables).map(|(_, view)| view)
+}
+
+/// What the query of `made` returns, and that as the view of this name and with these
+/// columns.
+fn asking(
+    made: &Virtual,
+    (name, called): (&Name, &[Name]),
+    ground: Ground<'_>,
+    tables: &[Relation],
+) -> Option<(Returning, View)> {
     let catalog = ground.catalog;
     // It was read when it was made, and what it reads stays as it was.
     let shape = Parsed::sql(made.query()).ok()?.shape(catalog).ok()?;
     let own = shape.columns.iter().map(|column| column.name.as_str());
-    let query = if own.eq(made.columns().iter().map(Name::as_str)) {
+    let query = if own.eq(called.iter().map(Name::as_str)) {
         made.query().to_owned()
     } else {
-        let names = made.columns().iter().map(|column| quoted(column.as_str()));
+        let names = called.iter().map(|column| quoted(column.as_str()));
         let names: Vec<_> = names.collect();
-        let (query, called) = (made.query(), quoted(&ground.own(name)));
-        format!("SELECT * FROM ({query}) AS {called} ({})", names.join(", "))
+        let (query, whole) = (made.query(), quoted(&ground.own(name)));
+        format!("SELECT * FROM ({query}) AS {whole} ({})", names.join(", "))
     };
-    let columns = made.columns().iter().zip(columns(&shape.columns, ground));
-    let columns = columns.map(|(called, of)| of.elsewhere(of.number(), called.as_str().to_owned()));
     let mut reads = Vec::new();
     for (source, known) in made.sources() {
         let read = known.iter().filter(|(_, how)| *how == Regard::Read);
@@ -46,9 +75,7 @@ pub(super) fn shown(
         }
         reads.extend(numbers.into_iter().map(|number| (of, number)));
     }
-    let known = (Oid::since(made.since())?, ground.placed(name));
-    let view = Shape::View(View::new(ground.searched.asked(query), reads));
-    Some(Relation::new(known, columns.collect(), view))
+    Some((shape, View::new(ground.searched.asked(query), reads)))
 }
 
 /// The columns of what `query` returns, over what the catalog of `ground` declares.

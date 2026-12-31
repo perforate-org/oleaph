@@ -11,12 +11,26 @@ use oleaph_data::{PropertyId, Record};
 
 use super::preset::Giving;
 use super::reference::Reference;
-use super::{Column, Need, Openness, Rows, Stage, Table, Tables};
+use super::{Column, Need, Rows, Stage, Table, Tables};
 use crate::catalog::Catalog;
 use crate::catalog::index::entry::{Doubled, Seen};
 use crate::catalog::index::part::{Part, Reckons};
 use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::source::Clause;
+
+/// What may be written to a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[expect(clippy::exhaustive_enums, reason = "it says all that there is")]
+pub enum Openness {
+    /// Anything, also under a property that it has no column for.
+    Open,
+    /// What it has columns for, or another table of the row has.
+    Strict,
+    /// Nothing: its rows are what a query said, until that is asked again.
+    Kept,
+    /// Nothing, as its query is still to be asked: it has no rows, and may not be read.
+    Blank,
+}
 
 /// What of a table something would break. Nothing is changed then.
 ///
@@ -58,6 +72,29 @@ pub enum Why {
     Unmet(usize),
     /// The table is on its way out.
     Leaving,
+    /// Its rows are what a query said.
+    Kept,
+}
+
+impl Openness {
+    /// Each, in the place of its tag.
+    pub(super) const ALL: [Self; 4] = [Self::Open, Self::Strict, Self::Kept, Self::Blank];
+
+    /// What it is written as.
+    pub(super) const fn tag(self) -> u8 {
+        match self {
+            Self::Open => 0,
+            Self::Strict => 1,
+            Self::Kept => 2,
+            Self::Blank => 3,
+        }
+    }
+
+    /// Whether a query alone says what is in the table.
+    #[must_use]
+    pub const fn is_of_query(self) -> bool {
+        matches!(self, Self::Kept | Self::Blank)
+    }
 }
 
 impl Breach {
@@ -156,6 +193,7 @@ impl Breach {
                 format!("a row of the table {table} does not meet {condition}")
             }
             Why::Leaving => format!("the table {table} is being dropped"),
+            Why::Kept => format!("cannot change materialized view \"{table}\""),
         }
     }
 
@@ -181,7 +219,7 @@ impl Breach {
                 let condition = table.and_then(|table| table.conditions().get(place));
                 condition.map(|condition| Blamed::Constraint(condition.name().clone()))
             }
-            Why::Ends | Why::Leaving => None,
+            Why::Ends | Why::Leaving | Why::Kept => None,
         };
         let about = About::new(self.rows, part, catalog);
         let Some((holder, held)) = holder.zip(self.held.as_deref()) else {
@@ -197,7 +235,8 @@ impl Breach {
             | Why::Fixed(_)
             | Why::Unmet(_)
             | Why::Ends
-            | Why::Leaving => None,
+            | Why::Leaving
+            | Why::Kept => None,
         };
         let columns: Vec<_> = by.map_or_else(
             || holder.columns().iter().collect(),
@@ -361,6 +400,9 @@ pub(crate) fn check(
         if table.stage == Stage::Leaving && was.is_none() {
             return refuse(Why::Leaving);
         }
+        if table.openness.is_of_query() && was != Some(now) {
+            return refuse(Why::Kept);
+        }
         let is_new = |property| was.is_none_or(|was| was.get(property) != now.get(property));
         if let Some(property) = missing(table, now).find(|property| is_new(*property)) {
             return Err(Breach::new(rows, Why::Null(property)).of(now.clone()));
@@ -413,7 +455,7 @@ fn holds(tables: &Tables, rows: Rows, after: Seen<'_>) -> Result<(), Breach> {
     if let Some(property) = missing(table, now).next() {
         return Err(Breach::new(rows, Why::Null(property)));
     }
-    if table.openness == Openness::Strict && table.stage == Stage::Declared {
+    if table.openness != Openness::Open && table.stage == Stage::Declared {
         let known = declared(tables, after);
         let mut others = now.iter().map(|(property, _)| property);
         if let Some(property) = others.find(|other| !known.contains(other)) {

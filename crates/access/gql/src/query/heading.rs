@@ -58,6 +58,7 @@ fn ahead(steps: &[Step], row: &mut Row) -> Option<GlobalVertexId> {
             | Step::Filter(_)
             | Step::Score(_)
             | Step::DistinctEdges(_)
+            | Step::DistinctNodes(..)
             | Step::Fold { .. }
             | Step::Alike { .. }
             | Step::Window(_)

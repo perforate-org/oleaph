@@ -24,7 +24,7 @@ use crate::schema::sequence::Sequence;
 use crate::session::Session;
 
 /// What the tables of the system tell to one who asks.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Told {
     schema: Schema,
     roles: Roles,
@@ -91,8 +91,8 @@ fn size(bytes: i64) -> String {
 
 impl Told {
     /// What `catalog` has to tell, to one of `standing` of whom `parameters`
-    /// tell: whoever is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names, and
-    /// [`SETTINGS`](crate::SETTINGS).
+    /// tell: whoever is [`USER`](oleaph_gql::USER), what `leaph_sql::Setting` names,
+    /// [`SETTINGS`](crate::SETTINGS) and [`ACTIVITY`](crate::ACTIVITY).
     #[must_use]
     pub fn new(
         catalog: &Catalog,
@@ -143,18 +143,13 @@ impl Told {
     fn view(&self, of: &Value) -> Result<Option<String>, Untold> {
         let id = self.find(Asked::Relation, of)?;
         let relation = id.and_then(|id| self.schema.relation(id));
-        Ok(relation.and_then(|relation| match relation.shape() {
-            Shape::View(view) => view.definition(),
-            Shape::Table(..) | Shape::Index(_) | Shape::Sequence(_) => None,
-        }))
+        Ok(relation.and_then(|relation| relation.view()?.definition()))
     }
 
     /// The rule known by `id` as a statement makes it: a view has the only one.
     fn rule(&self, id: Oid, naming: Naming) -> Option<String> {
         let relation = self.schema.relation(id)?;
-        let Shape::View(view) = relation.shape() else {
-            return None;
-        };
+        let view = relation.view()?;
         let name = self.schema.searched().worded(relation.placed(), naming);
         let query = view.definition()?;
         Some(format!(

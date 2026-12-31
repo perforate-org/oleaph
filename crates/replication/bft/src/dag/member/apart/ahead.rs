@@ -368,6 +368,7 @@ impl Ahead {
             if let Some(claim) = self.claim(&mut plan) {
                 return Some(claim);
             }
+            oleaph_idle::tidy();
             self.moved.wait(&mut plan);
         }
         None

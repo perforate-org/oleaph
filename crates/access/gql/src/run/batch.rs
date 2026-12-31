@@ -173,6 +173,7 @@ impl<G: Graph> Taking<'_, '_, G> {
             }
             Step::Seek(..)
             | Step::Lookup(..)
+            | Step::DistinctNodes(..)
             | Step::Score(_)
             | Step::Worded(_)
             | Step::Hop(_)

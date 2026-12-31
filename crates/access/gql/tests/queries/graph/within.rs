@@ -147,6 +147,8 @@ impl Within<'_> {
             | TableChange::House(..)
             | TableChange::Unhouse(..)
             | TableChange::Empty(..)
+            | TableChange::Fill(..)
+            | TableChange::Blank(..)
             | TableChange::Unenumerate(..)
             | TableChange::Count(..)
             | TableChange::Own(..)

@@ -143,7 +143,9 @@ impl Relabelling {
             let of = found.and_then(Column::enumerated);
             of.is_some_and(|of| of.is_same(&self.name))
         };
-        let mut views = held.views().filter(|(_, view)| quotes(view.query(), label));
+        let mut views = held
+            .queries()
+            .filter(|(_, view)| quotes(view.query(), label));
         let viewed = views.find(|(_, view)| {
             let mut types = view.types();
             let mut sources = view.sources();

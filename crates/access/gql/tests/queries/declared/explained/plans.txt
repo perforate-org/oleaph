@@ -261,6 +261,54 @@ Edge Index Scan using years on knows
   Index Cond: (since > 3)
   Filter: ((knows.vertex IS LABELED person) AND (knows.since > 3))
 
+SELECT a, b FROM GRAPH_TABLE (MATCH SHORTEST 2 TRAIL (p:person)((u)-[k:knows WHERE k.since > 3]->(v) WHERE u.age < v.age)+(q:person) COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: (knows.to IS LABELED person)
+  ->  Seq Scan on person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..
+        Path Mode: TRAIL
+        Shortest: 2 paths
+        Edge Filter: (knows.since > 3) AND (knows.near.age < knows.far.age)
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ALL SHORTEST (p:person)-[k:knows]->*(q:person) COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: (knows.to IS LABELED person)
+  ->  Seq Scan on person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 0..
+        Shortest: all
+
+SELECT a, b FROM GRAPH_TABLE (MATCH SIMPLE (p:person)-[k:knows]->{2,3}(q)-[l:knows]->(r) COLUMNS (p.id AS a, r.id AS b))
+Nested Loop
+  Filter: SIMPLE(person, knows, knows_1)
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Edge Scan on knows
+              Direction: Forward
+              Beside: person
+              Edges: 2..3
+              Path Mode: SIMPLE
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: knows.to
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ACYCLIC (p:person)-[k:knows]->(q)-[l:knows]->(r) COLUMNS (p.id AS a, r.id AS b))
+Nested Loop
+  Filter: ACYCLIC(person, knows, knows_1)
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Edge Scan on knows
+              Direction: Forward
+              Beside: person
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: knows.to
+
 SELECT a FROM GRAPH_TABLE (MATCH (p) WHERE p IS LABELED person|city COLUMNS (p.id AS a))
 Seq Scan on vertices
   Filter: (vertices IS LABELED (person|city))
@@ -482,3 +530,27 @@ Hash Join
   ->  HashAggregate
         Group Key: person.age
         ->  Seq Scan on person
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY SHORTEST (p:person)-[k:knows]->+(q:person) WHERE p.name = 'x' AND q.age > 3 COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  Filter: ((knows.to IS LABELED person) AND (knows.to.age > 3))
+  ->  Seq Scan on person
+        Filter: (person.name = 'x')
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Edges: 1..
+        Shortest: one
+
+SELECT a, b FROM GRAPH_TABLE (MATCH ANY SHORTEST (p:person)-[k:knows]->+(q:person) WHERE q.name = 'x' COLUMNS (p.id AS a, q.id AS b))
+Nested Loop
+  ->  Nested Loop
+        ->  Seq Scan on person
+        ->  Seq Scan on person person_1
+              Filter: ((person_1 IS LABELED person) AND (person_1.name = 'x'))
+  ->  Edge Scan on knows
+        Direction: Forward
+        Beside: person
+        Joined To: person_1
+        Edges: 1..
+        Shortest: one

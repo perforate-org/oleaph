@@ -138,8 +138,30 @@ vertices and edges, which a view has none of. Rows cannot be changed through a v
   permissions that the tables ask for. To whoever may not see one of the tables or columns that it
   reads, the view itself is not there.
 
-`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them. Materialized
-and temporary views are not supported.
+`CREATE OR REPLACE VIEW` keeps the columns that there are and may add more after them.
+Temporary views are not supported.
+
+### Materialized views
+
+```sql
+CREATE MATERIALIZED VIEW ages AS SELECT age, count(*) AS people FROM person GROUP BY age;
+CREATE INDEX ON ages (people);
+REFRESH MATERIALIZED VIEW ages;
+DROP MATERIALIZED VIEW ages;
+```
+
+A materialized view keeps the rows that its query had when it was asked last: when the view was made,
+or by the last `REFRESH`. It is read as a table is, in SQL and in GQL, goes by its own indexes, and
+has permissions of its own. Only `REFRESH` changes its rows.
+
+- **`REFRESH` writes what differs.** The query is asked whole, and then only the rows go that it does
+  not say any more, and those come that are new. It is one transaction: whoever reads the view
+  meanwhile sees it as it was, so `CONCURRENTLY` makes no difference and needs no unique index.
+- **`WITH NO DATA` leaves it empty.** It cannot be read before the next `REFRESH`.
+- **What it reads stays.** A table, a column or a type that its query needs cannot be dropped, unless
+  the statement says `CASCADE`, which drops the view.
+
+It is not refreshed by itself.
 
 ## Schemas
 

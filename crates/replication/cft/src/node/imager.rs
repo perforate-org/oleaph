@@ -77,7 +77,7 @@ pub(super) fn serve<T: Imaging>(
     handed: &Receiver<T>,
     mut imaged: impl FnMut(io::Result<Imaged<Named<T::Image>>>),
 ) {
-    for imaging in handed {
+    while let Ok(imaging) = oleaph_idle::next(handed) {
         imaged(named(imaging.take()));
     }
 }

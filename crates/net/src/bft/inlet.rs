@@ -183,6 +183,7 @@ fn look_over<T>(
     way: &Way<T, impl Fn(Vec<T>)>,
 ) {
     loop {
+        oleaph_idle::tidy();
         let mut gathered = Vec::with_capacity(GATHER);
         if waiting.blocking_recv_many(&mut gathered, GATHER) == 0 {
             return;
@@ -209,7 +210,7 @@ fn take_in<T>(
     checked: &Receiver<Checked<T>>,
     (behind, backlog): (&Behind, &Backlog),
 ) {
-    while let Ok(first) = checked.recv() {
+    while let Ok(first) = oleaph_idle::next(checked) {
         let more = checked.try_iter();
         let (all, stays): (Vec<T>, Vec<Vec<Stay>>) =
             iter::once(first).chain(more).take(AHEAD).unzip();

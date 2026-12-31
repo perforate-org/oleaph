@@ -47,7 +47,7 @@ use crate::parsed::Unfit;
 use crate::plan::given::Given;
 use crate::plan::lower::Lowered;
 use crate::plan::returned::before;
-use crate::plan::{Landing, Reach, Slot, Step};
+use crate::plan::{Landing, Slot, Step, Walks};
 use crate::row::Row;
 use crate::run::facts::afar::Afar;
 use crate::run::facts::changed::is_new;
@@ -130,7 +130,7 @@ impl Owing {
         };
         // One that is looked for from both ends may meet in a vertex that is
         // elsewhere, in the middle of a walk.
-        if matches!(hop.reach, Reach::Shortest(..)) {
+        if hop.reach.walks().is_some_and(Walks::are_shortest) {
             return Self::Unsaid;
         }
         match hop.to {

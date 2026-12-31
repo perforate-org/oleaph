@@ -417,6 +417,12 @@ impl Held {
         defined::define(self, text)
     }
 
+    /// Asks again what fills the table that the SQL `text` says: how many statements
+    /// that took.
+    pub(crate) fn refresh(&mut self, text: &str) -> Result<usize, Failed> {
+        defined::refresh(self, text)
+    }
+
     /// Carries out `texts` at once, some of which say what there may
     /// be: what each query answers. When one fails, the graph is as it was.
     pub(crate) fn within(&mut self, texts: &[&str]) -> Result<Vec<Answer>, Failed> {

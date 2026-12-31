@@ -1,12 +1,17 @@
 //! A graph, and which vertices its nodes are: how each change to a tract
 //! changes it.
 
+#[cfg(feature = "replica")]
+use std::io;
+
 use lara_graph::low_level::LowLevel;
 use lara_graph::memory::Memory;
 use lara_graph::{Direction, Graph, NodeId, NodeLabel};
 
 use crate::id::{Ends, GlobalVertexId, Tract, Vgp};
 use crate::intent::{Act, EdgeIntent};
+#[cfg(feature = "replica")]
+use crate::partitions::memory::SharedMemory;
 use crate::partitions::removal::{Lost, Side};
 use crate::partitions::tract::contents::{self, Own};
 use crate::partitions::tract::edges::{self, Joined};
@@ -32,6 +37,26 @@ impl<M: Memory + PartialEq> PartialEq for Named<M> {
 /// How many `things` there are.
 fn count_of<T>(things: &[T]) -> u64 {
     u64::try_from(things.len()).unwrap_or(u64::MAX)
+}
+
+#[cfg(feature = "replica")]
+impl Named<SharedMemory> {
+    /// Has `change` move the pages of its graph, whose bytes stay as they are.
+    ///
+    /// # Errors
+    ///
+    /// When `change` fails: they stay where they were then.
+    pub(super) fn moved<T>(
+        &mut self,
+        change: impl FnOnce(&mut SharedMemory) -> io::Result<T>,
+    ) -> io::Result<T> {
+        // Of a copy, which shares its pages: a graph is one with the memory
+        // it is in, and lends it to nobody to change.
+        let mut memory = self.memory().clone();
+        let told = change(&mut memory)?;
+        self.graph = Graph::open(memory).map_err(io::Error::other)?;
+        Ok(told)
+    }
 }
 
 impl<M: Memory> Named<M> {
