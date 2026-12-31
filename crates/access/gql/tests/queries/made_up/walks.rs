@@ -16,7 +16,7 @@ const MOST_ROWS: usize = 4_000;
 
 /// What a walk may not come to twice.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Mode {
+pub(super) enum Mode {
     Walk,
     Trail,
     Simple,
@@ -25,13 +25,44 @@ enum Mode {
 
 /// Which of the walks between two nodes are chosen.
 #[derive(Clone, Copy, Debug)]
-enum Search {
+pub(super) enum Search {
     All,
     Any,
     AnyShortest,
     AllShortest,
     Paths(usize),
     Lengths(usize),
+}
+
+impl Search {
+    /// The words for it, among paths of such a `mode`.
+    pub(super) fn with(self, mode: Mode) -> String {
+        let mode = match mode {
+            Mode::Walk => "",
+            Mode::Trail => "TRAIL ",
+            Mode::Simple => "SIMPLE ",
+            Mode::Acyclic => "ACYCLIC ",
+        };
+        match self {
+            Self::All => mode.to_owned(),
+            Self::Any => format!("ANY {mode}"),
+            Self::AnyShortest => format!("ANY SHORTEST {mode}"),
+            Self::AllShortest => format!("ALL SHORTEST {mode}"),
+            Self::Paths(paths) => format!("SHORTEST {paths} {mode}"),
+            Self::Lengths(lengths) => format!("SHORTEST {lengths} {mode}GROUPS "),
+        }
+    }
+
+    /// How many paths it takes at most, and of how many lengths.
+    pub(super) const fn most(self) -> (usize, usize) {
+        match self {
+            Self::All => (usize::MAX, usize::MAX),
+            Self::Any | Self::AnyShortest => (1, 1),
+            Self::AllShortest => (usize::MAX, 1),
+            Self::Paths(paths) => (paths, usize::MAX),
+            Self::Lengths(lengths) => (usize::MAX, lengths),
+        }
+    }
 }
 
 /// What is asked of each edge.
@@ -45,7 +76,7 @@ enum Each {
 
 /// Where a walk may end.
 #[derive(Clone, Copy, Debug)]
-enum End {
+pub(super) enum End {
     Anywhere,
     At(i64),
     WhereItBegan,
@@ -70,23 +101,7 @@ impl Display for Walks {
             write!(f, "MATCH (a), (b) ")?;
         }
         write!(f, "MATCH p = ")?;
-        match self.search {
-            Search::All => Ok(()),
-            Search::Any => write!(f, "ANY "),
-            Search::AnyShortest => write!(f, "ANY SHORTEST "),
-            Search::AllShortest => write!(f, "ALL SHORTEST "),
-            Search::Paths(paths) => write!(f, "SHORTEST {paths} "),
-            Search::Lengths(lengths) => write!(f, "SHORTEST {lengths} "),
-        }?;
-        f.write_str(match self.mode {
-            Mode::Walk => "",
-            Mode::Trail => "TRAIL ",
-            Mode::Simple => "SIMPLE ",
-            Mode::Acyclic => "ACYCLIC ",
-        })?;
-        if matches!(self.search, Search::Lengths(_)) {
-            write!(f, "GROUPS ")?;
-        }
+        write!(f, "{}", self.search.with(self.mode))?;
         let label = self.label.map(|label| format!("[:{label}]"));
         let label = label.unwrap_or_else(|| "[]".to_owned());
         let edge = match self.way {
@@ -220,13 +235,7 @@ impl Walks {
     /// The lengths of those walks that are chosen of as many of each length as
     /// `counts` says.
     fn chosen(&self, counts: impl Iterator<Item = usize>) -> Vec<usize> {
-        let (paths, lengths) = match self.search {
-            Search::All => (usize::MAX, usize::MAX),
-            Search::Any | Search::AnyShortest => (1, 1),
-            Search::AllShortest => (usize::MAX, 1),
-            Search::Paths(paths) => (paths, usize::MAX),
-            Search::Lengths(lengths) => (usize::MAX, lengths),
-        };
+        let (paths, lengths) = self.search.most();
         let counts = counts.enumerate().skip(self.least);
         let there_are = counts.filter(|(_, count)| *count > 0).take(lengths);
         there_are

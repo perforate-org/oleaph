@@ -26,7 +26,8 @@ use std::collections::{BTreeSet, VecDeque};
 use leaph_gql::Value;
 use leaph_gql::ast::CmpOp;
 
-use super::early::{mentions, reads};
+use super::early::mentions;
+use super::expr::reads;
 use super::expr::{Expr, Function};
 use super::ranked::first_of;
 use super::{Around, Beside, Hop, Landing, Reach, Repeats, Slot, Step, Unmatched};

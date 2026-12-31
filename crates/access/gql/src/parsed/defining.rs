@@ -536,6 +536,9 @@ impl Piece<'_> {
             SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
                 Err(refused("a table like something else at once").into())
             }
+            SchemaChange::CreateDomain(_)
+            | SchemaChange::AlterDomain(_)
+            | SchemaChange::DropDomain(_) => Err(refused("a domain").into()),
             _ => Err(refused("this change of a table").into()),
         }
     }

@@ -85,6 +85,7 @@ pub(super) fn last(archive: &Archive) -> Result<Option<Last>, Unrestored> {
     };
     let since = since.into_iter().min().flatten().map(marked);
     Held::of(archive.clone()).named(since, &mut files)?;
+    oleaph_release::add(archive.vault(), &mut files)?;
     Ok(Some(Last {
         at: Moment::at(at),
         files,

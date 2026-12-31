@@ -23,6 +23,7 @@ oleaph-graph = { workspace = true, features = ["replica"] }
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-release.workspace = true
 oleaph-watches.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true

@@ -13,7 +13,7 @@ use oleaph_filecoin::{Account, Filecoin};
 use oleaph_keeper::Files;
 use oleaph_objects::PlaceName;
 use oleaph_objects::s3::{Address, Remote};
-use oleaph_raft::{Archive, Vault};
+use oleaph_raft::{Archive, Broken, Vault};
 use oleaph_vault::Ranged;
 
 use crate::args::UsageError;
@@ -111,6 +111,17 @@ impl Place {
             Self::Bucket(address, keys) => Archive::on(Shelf::open(address, keys)?),
             Self::Sealed(place, seal) => Archive::on(sealed(place, seal)?),
         })
+    }
+
+    /// The archive there, to read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Place::open`], and when another release wrote it.
+    pub fn read(&self) -> Result<Archive, Broken> {
+        let archive = self.open()?;
+        archive.check()?;
+        Ok(archive)
     }
 
     /// Seals the archive there with the first of its keys alone.

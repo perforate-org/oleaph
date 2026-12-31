@@ -3,6 +3,7 @@
 use super::State;
 use crate::{Broken, Error as Uncataloged, Fault, Unanswered, Ungranted};
 use leaph_gql_eval::aggregate::AggregateError;
+use leaph_gql_eval::postgres::NotSearched;
 use leaph_gql_eval::scalar::ExprEvaluationError;
 use leaph_gql_eval::window::WindowError;
 use leaph_gql_planner::PlannerError;
@@ -307,6 +308,21 @@ impl From<ExprEvaluationError> for State {
             ExprEvaluationError::InvalidValue
             | ExprEvaluationError::IncomparableValues
             | ExprEvaluationError::UnsupportedNumericConversion => Self::Mistyped,
+            ExprEvaluationError::OutsideDomain => Self::Check,
+            ExprEvaluationError::NullInDomain => Self::NullValue,
+            ExprEvaluationError::Search(why) => Self::from(why),
+        }
+    }
+}
+
+impl From<NotSearched> for State {
+    fn from(why: NotSearched) -> Self {
+        match why {
+            NotSearched::Vector | NotSearched::Query => Self::Syntax,
+            NotSearched::Configuration => Self::NoSetting,
+            NotSearched::TooLong => Self::TooLarge,
+            NotSearched::Word => Self::NoValue,
+            NotSearched::Letter | NotSearched::Weights | NotSearched::Option => Self::BadSetting,
         }
     }
 }
@@ -327,6 +343,7 @@ mod tests {
     use super::State;
     use crate::{Broken, Error as Uncataloged, Fault, Unanswered};
     use leaph_gql_eval::aggregate::AggregateError;
+    use leaph_gql_eval::postgres::NotSearched;
     use leaph_gql_eval::scalar::ExprEvaluationError as Wrong;
     use leaph_gql_eval::window::WindowError;
     use leaph_gql_planner::PlannerError;
@@ -374,6 +391,21 @@ mod tests {
             (Failure::TooLarge, State::TooLarge),
             (Failure::Unanswered, State::Unavailable),
         ]);
+    }
+
+    #[test]
+    fn what_no_value_comes_of_is_told_by_its_reason() {
+        for (why, state) in [
+            (Wrong::OutsideDomain, State::Check),
+            (Wrong::NullInDomain, State::NullValue),
+            (Wrong::Search(NotSearched::Vector), State::Syntax),
+            (Wrong::Search(NotSearched::Configuration), State::NoSetting),
+            (Wrong::Search(NotSearched::TooLong), State::TooLarge),
+            (Wrong::Search(NotSearched::Word), State::NoValue),
+            (Wrong::Search(NotSearched::Letter), State::BadSetting),
+        ] {
+            assert_eq!(State::from(why), state, "{why:?}");
+        }
     }
 
     #[test]

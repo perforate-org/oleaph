@@ -1,7 +1,8 @@
 //! What a procedure costs as a shard applies it: the stamina check of a
 //! game, a read then an add when enough is left, as `oleaph-lua`'s
-//! `call` bench runs it in Lua; and a procedure that touches no key, the
-//! cost of an instance alone. The shard keeps the body, as `EVALSHA`
+//! `call` bench runs it in Lua; a procedure that touches no key, the
+//! cost of an instance alone; and one whose function calls itself 5,000
+//! times. The shard keeps the body, as `EVALSHA`
 //! finds a script's.
 
 use std::hint::black_box;
@@ -43,6 +44,7 @@ fn procedures(criterion: &mut Criterion) {
     for (name, call) in [
         ("spend", procedure("spend", &[b"10"])),
         ("echo", procedure("echo", &[b"a"])),
+        ("deep", procedure("deep", &[b"5000"])),
     ] {
         let mut held = state();
         // The first call carries the body, which the shard keeps.
