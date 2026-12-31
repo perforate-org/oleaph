@@ -284,7 +284,7 @@ def moves (v : Fin n) (old new : Said n) (before state : Snap n) : Follow initia
   | "advanceCommit", _ => do
     let hold ← holders v old new.commit
     act (.commit v new.commit hold) "commits"
-  | "crash", _ => act (.crash v new.commit) "crashes"
+  | "crash", _ | "crashApplied", _ => act (.crash v new.commit) "crashes"
   | "relapse", _ => do
     act (.crash v new.commit) "crashes"
     act (.relapse v (← memory new.memory)) "relapses"
