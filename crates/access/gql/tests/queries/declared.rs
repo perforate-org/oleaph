@@ -142,7 +142,8 @@ fn a_table_gets_and_loses_columns() {
 }
 
 //= docs/tables.md#what-a-table-checks
-//# `DROP TABLE` removes the rows with the table, in one transaction.
+//# `DROP TABLE` takes a table away with all of its rows at one moment, however
+//# many there are.
 #[test]
 fn a_table_goes_with_its_rows() {
     let mut asked = Asked::default();

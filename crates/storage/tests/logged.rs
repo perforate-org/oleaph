@@ -238,7 +238,7 @@ fn a_call_across_shards_is_logged_by_the_first_of_them() {
         let txn = (TxnId::new(9), primary, Deadline::from_millis(9_000));
         let ahead = Ahead::new(txn, claim.clone(), place).unwrap();
         let (outcome, told) = told(&mut shard(), Command::Ahead(Box::new(ahead)));
-        assert!(matches!(outcome, Outcome::Prepared(_)), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::Prepared { .. }), "{outcome:?}");
         told.len()
     });
     assert_eq!(logged, [1, 0]);

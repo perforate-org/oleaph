@@ -8,7 +8,7 @@ use oleaph_gql::{
 };
 use oleaph_grants::Grants;
 
-use crate::asker::{Asker, Asking};
+use crate::asker::{Asker, Asking, but_discarded};
 use crate::unanswered::Unanswered;
 
 /// Who changes the graph of a space, and by what names.
@@ -49,6 +49,13 @@ impl Caller {
             heard,
         }
     }
+
+    /// One whom all of the space is open to, where not all that the graph has is
+    /// there by `catalog`.
+    fn of_all(catalog: &Catalog) -> Option<Self> {
+        let allowed = Arc::new(but_discarded(catalog)?);
+        Some(Self::new((None, allowed), Vec::new(), catalog))
+    }
 }
 
 impl Hand {
@@ -60,6 +67,7 @@ impl Hand {
             let allowed = Arc::new(allowed);
             Caller::new((by, allowed), Vec::new(), &catalog)
         });
+        let caller = caller.or_else(|| Caller::of_all(&catalog));
         Self { catalog, caller }
     }
 
@@ -102,6 +110,7 @@ impl Hand {
             let may = (caller.grants.clone(), Arc::clone(&caller.allowed));
             Caller::new(may, heard, &newer)
         });
+        let caller = caller.or_else(|| Caller::of_all(&newer));
         Self {
             catalog: newer,
             caller,

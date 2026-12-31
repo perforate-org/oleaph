@@ -1,10 +1,11 @@
 import asyncio
+from datetime import timedelta
 
 import pytest
 
-from oleaph import Map, Transaction, t
+from oleaph import Batch, Map, Transaction, t
 
-from .node import Node, opened
+from .node import Node, opened, until
 
 # The first and the last of these lie on two shards of `default`.
 accounts = Map("accounts", t.text, t.i64)
@@ -74,6 +75,34 @@ async def test_one_that_raises_writes_nothing(node: Node, name: str) -> None:
         with pytest.raises(ValueError, match="not enough"):
             await db.transact(fail)
         assert await db.get(vaults, "erin") is None
+
+
+@both
+async def test_values_that_expire_are_read_and_written_on_both_shards(
+    node: Node, name: str
+) -> None:
+    async with opened(node, name) as db:
+        brief = timedelta(seconds=2)
+        batch = Batch().put(accounts, "heidi", 5, expires_in=brief)
+        await db.write(batch.put(vaults, "heidi", 1))
+
+        async def move(tx: Transaction) -> int:
+            source, target = await asyncio.gather(
+                tx.get(accounts, "heidi"), tx.get(vaults, "heidi")
+            )
+            total = (source or 0) + (target or 0)
+            tx.put(accounts, "heidi", 0)
+            tx.put(vaults, "heidi", total, expires_in=brief)
+            return total
+
+        assert await db.transact(move) == 6
+        assert await db.get(vaults, "heidi") == 6
+
+        async def gone() -> bool:
+            return await db.get(vaults, "heidi") is None
+
+        await until(gone)
+        assert await db.get(accounts, "heidi") == 0, "it lasts now"
 
 
 @both

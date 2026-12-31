@@ -17,7 +17,7 @@ use oleaph_net::{BftReplica, Endpoint, Quic, Tidings, Wiring};
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Outcome, Prepare, Primary, SpaceId, TxnId,
+    Command, Deadline, Decide, Decision, Draft, Moments, Outcome, Prepare, Primary, SpaceId, TxnId,
     WriteBatch,
 };
 use tempfile::TempDir;
@@ -320,12 +320,10 @@ async fn a_record_that_lost_heights_goes_on_from_a_state() {
     for byte in 0..6 {
         let _large = alone.put(vec![byte; MIB]).await;
     }
-    // States are written behind: one of between those heights would have lost
-    // those after it.
-    let next = alone.keep(alone.replica.height()).await;
+    let next = alone.keep(state).await;
     lines.record(&alone.committees, now).unwrap();
     let last = alone.put(b"2".to_vec()).await;
-    let _shown = alone.keep(alone.replica.height()).await;
+    let _shown = alone.keep(next).await;
     lines.record(&alone.committees, now).unwrap();
     let chronicle = alone.chronicle();
     // The first one it kept past those lost may have lost some after it too.
@@ -412,7 +410,9 @@ async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
     let (id, until) = (TxnId::new(1), Deadline::MAX);
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let ahead = alone.replica.now().after(Duration::from_secs(5));
-    let commit = Decision::Commit(Deadline::from_millis(ahead.get().div_euclid(1_000_000)));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(
+        ahead.get().div_euclid(1_000_000),
+    )));
     let decide = Decide::new(id, primary(), until, commit);
     for command in [Command::Prepare(prepare), Command::Decide(decide)] {
         let _outcome = alone.replica.propose(command).await.unwrap();

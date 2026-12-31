@@ -5,8 +5,8 @@ use oleaph_codec::Reader;
 use oleaph_crypto::Principal;
 use oleaph_shard::{Applied, Shard, ShardState};
 use oleaph_storage::{
-    Command, Cut, Deadline, Decision, End, Export, KvState, Outcome, Parcel, SpaceId, Span, Spans,
-    Version, WriteBatch,
+    Command, Cut, Deadline, Decision, End, Export, KvState, Moments, Outcome, Parcel, SpaceId,
+    Span, Spans, Version, WriteBatch,
 };
 use proptest::prelude::*;
 
@@ -540,7 +540,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     assert!(
         matches!(
             readied(&mut ledger, (1, 1, 5), SpaceId::DEFAULT, &parcels),
-            Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+            Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
         ),
         "prepared"
     );
@@ -585,7 +585,7 @@ fn a_ready_import_holds_its_span_until_its_sender_settles_it() {
     // Its own deadline passed, the other one is dropped; this one is
     // not, before the transaction's.
     let _dropped = steps(&mut ledger, 5, DEADLINE.get() + 1, &[]);
-    let commit = settle(id, Decision::Commit(Deadline::ZERO));
+    let commit = settle(id, Decision::Commit(Moments::since(Deadline::ZERO)));
     let shard = ledger.shard().clone();
     let foreign = signed(&shard, 3, 200, &commit);
     let block = Tick::at(Time::new(DEADLINE.get() + 1), vec![foreign]);
@@ -632,7 +632,7 @@ fn a_ready_import_settled_as_aborted_lands_nothing() {
     let id = ImportId::new(1);
     let unjoined = [
         ImportStep::Open(opening(1, span("a", "m"), Landing::Replace, &parcels)),
-        settle(id, Decision::Commit(Deadline::ZERO)),
+        settle(id, Decision::Commit(Moments::since(Deadline::ZERO))),
         ImportStep::Ready(id, joining(5, SpaceId::DEFAULT, PartDigest::new([0; 32]))),
         ImportStep::Abandon(id),
     ];
@@ -683,7 +683,7 @@ fn the_primary_aborts_what_it_holds_ready_past_the_deadline() {
         &mut ledger,
         4,
         LATE,
-        &[settle(id, Decision::Commit(Deadline::ZERO))],
+        &[settle(id, Decision::Commit(Moments::since(Deadline::ZERO)))],
     );
     assert_eq!(
         settled,
@@ -794,7 +794,7 @@ fn a_ready_import_decided_another_way_closes() {
             &mut ledger,
             4,
             0,
-            &[settle(id, Decision::Commit(Deadline::ZERO))]
+            &[settle(id, Decision::Commit(Moments::since(Deadline::ZERO)))]
         ),
         [Settled::Unimported(Unimported::Unknown)],
         "closed as the next block began"
@@ -848,8 +848,8 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         matches!(
             prepared[..],
             [
-                Settled::Applied(Applied::Data(Outcome::Prepared(_))),
-                Settled::Applied(Applied::Data(Outcome::Prepared(_)))
+                Settled::Applied(Applied::Data(Outcome::Prepared { .. })),
+                Settled::Applied(Applied::Data(Outcome::Prepared { .. }))
             ]
         ),
         "{prepared:?}"
@@ -863,7 +863,12 @@ fn anyone_aborts_at_its_primary_a_transaction_past_its_deadline() {
         ),
         "not before the deadline"
     );
-    let commit = command_by(&shard, 3, 2, &decision(7, Decision::Commit(Deadline::ZERO)));
+    let commit = command_by(
+        &shard,
+        3,
+        2,
+        &decision(7, Decision::Commit(Moments::since(Deadline::ZERO))),
+    );
     let late = command_by(&shard, 3, 3, &abort);
     let decide = Decide::new(
         TxnId::new(8),
@@ -1218,7 +1223,7 @@ proptest! {
             2 => ImportStep::Seal(ImportId::new(id)),
             3 => ImportStep::Abandon(ImportId::new(id)),
             4 => ImportStep::Ready(ImportId::new(id), joined),
-            5 => settle(ImportId::new(id), Decision::Commit(Deadline::from_millis(u64::from(which)))),
+            5 => settle(ImportId::new(id), Decision::Commit(Moments::since(Deadline::from_millis(u64::from(which))))),
             8 => settle(ImportId::new(id), Decision::Committed(Deadline::from_millis(u64::from(which)))),
             6 => settle(ImportId::new(id), Decision::Abort),
             7 => ImportStep::Draft(ImportId::new(id)),
