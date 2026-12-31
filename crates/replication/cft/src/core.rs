@@ -26,8 +26,8 @@ pub use self::disk::WriteId;
 use self::peers::{Ack, Emptied, Peers, Told};
 use self::poll::Poll;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
-pub use self::role::Standing;
 use self::role::{Handing, Role, Wait};
+pub use self::role::{Sprout, Standing};
 pub use self::step::{
     Ballot, Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Until, Write,
 };
@@ -55,18 +55,6 @@ pub enum Event {
     },
     /// The disk holds every write up to this one.
     Synced(WriteId),
-}
-
-/// What a replica that starts from the seed of a new shard, for the
-/// first time, does at once (see [`Core::sprout`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Sprout {
-    /// It votes at once.
-    Votes,
-    /// It votes, and stands for election, at once: the replica on the
-    /// node that led the shard the new one split from.
-    Stands,
 }
 
 /// Where [`Core::propose`] put a batch of commands.

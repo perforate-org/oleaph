@@ -10,6 +10,18 @@ use super::witness::Gathered;
 use crate::message::Plea;
 use crate::position::{Incarnation, Index, Time};
 
+/// What a replica that starts from the seed of a new shard, for the
+/// first time, does at once (see [`Core::sprout`](super::Core::sprout)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Sprout {
+    /// It votes at once.
+    Votes,
+    /// It votes, and stands for election, at once: the replica on the
+    /// node that led the shard the new one split from.
+    Stands,
+}
+
 /// Which part a replica plays in its term.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
