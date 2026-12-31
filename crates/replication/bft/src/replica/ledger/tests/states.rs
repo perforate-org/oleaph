@@ -6,12 +6,14 @@ mod taken {
 
     use oleaph_allowance::Allowance;
     use oleaph_codec::Reader;
+    use oleaph_graph::Partitions;
     use oleaph_shard::ShardState;
     use oleaph_storage::{Command, Fielded, Gathers as _, Mend, WriteBatch};
 
     use crate::checkpoint::{Height, Interval, Milestone};
     use crate::fixture::Tick;
     use crate::fixture::{ingress, order, vouchers};
+    use crate::replica::ledger::tests::add_vertex;
     use crate::replica::states::{decode, start};
     use crate::replica::{Haul, Load, Owns as _, Spool};
     use crate::replica::{KeysIn, Ledger, Outline, Slack};
@@ -58,10 +60,13 @@ mod taken {
         let before = behind.attested();
         // Not one that is not the state named, nor one that reads as none.
         assert!(behind.leap(kept[0].0, &encoded).is_err(), "another state");
-        let garbage = Haul::new(b"garbage".to_vec(), encoded.keys(), Vec::new());
+        let garbage = Haul::new(
+            (b"garbage".to_vec(), Vec::new()),
+            encoded.keys(),
+            Vec::new(),
+        );
         assert!(behind.leap(fourth, &garbage).is_err(), "none");
-        let framed = encoded.framed().to_vec();
-        let lacking = Haul::new(framed, encoded.keys(), Vec::new());
+        let lacking = encoded.with(Vec::new());
         assert!(behind.leap(fourth, &lacking).is_err(), "without its keys");
         assert_eq!(behind.attested(), before, "as it was");
         let snapshot = behind.leap(fourth, &encoded).unwrap();
@@ -77,6 +82,34 @@ mod taken {
         assert!(ahead.leap(fourth, &encoded).is_err(), "no further");
         let (mut further, _) = applied(5);
         assert!(further.leap(fourth, &encoded).is_err(), "behind it");
+    }
+
+    #[test]
+    fn a_ledger_moves_on_to_the_graph_another_kept() {
+        let vertices = |ledger: &mut Ledger, vgps: &[u32]| {
+            for vgp in vgps {
+                let vertex = Tick::untimed(vec![add_vertex(*vgp, 0)]);
+                let _settled = ledger.apply(&vertex, &vouchers());
+            }
+        };
+        let new = || Ledger::new(ShardState::default());
+        let (mut whole, mut behind, mut none) = (new(), new(), new());
+        vertices(&mut whole, &[3, 3, 5, 9]);
+        vertices(&mut behind, &[3, 5]);
+        let haul = whole.encoded();
+        let state = Milestone::new(whole.height(), haul.manifest().unwrap().root());
+        for ledger in [&mut behind, &mut none] {
+            let snapshot = ledger.leap(state, &haul).unwrap();
+            assert_eq!(snapshot.milestone(), state);
+            assert_eq!(ledger.attested(), whole.attested());
+            assert_eq!(ledger.attested(), ledger.afresh());
+            assert_eq!(ledger.state().graph(), whole.state().graph());
+        }
+        let kept = whole.checkpoint_from(&crate::Annals::default(), &[]);
+        assert_eq!(kept.unwrap().milestone(), state);
+        vertices(&mut whole, &[5, 12]);
+        vertices(&mut behind, &[5, 12]);
+        assert_eq!(behind.attested(), whole.attested(), "it goes on");
     }
 
     /// The subtrees of the keys of `whole` that are cut as far as they go,
@@ -102,7 +135,7 @@ mod taken {
             Load::taken(within, &mut Spool::default()).unwrap()
         });
         let parts = parts.collect();
-        (Haul::new(all.framed().to_vec(), all.keys(), parts), taken)
+        (all.with(parts), taken)
     }
 
     #[test]
@@ -182,7 +215,7 @@ mod taken {
             let before = (behind.attested(), behind.state().kv().clone());
             let mut loads = haul.loads();
             let _last = loads.pop();
-            let lacking = Haul::new(haul.framed().to_vec(), haul.keys(), loads);
+            let lacking = haul.with(loads);
             assert!(behind.leap(state, &lacking).is_err(), "without a key");
             assert_eq!((behind.attested(), behind.state().kv().clone()), before);
             let _kept = behind.leap(state, &haul).unwrap();
@@ -219,7 +252,7 @@ mod taken {
         let (state, encoded) = &here[0];
         assert_eq!(start(encoded.framed()).unwrap(), b"here");
         assert!(
-            decode(encoded.framed(), Fielded::default()).is_ok(),
+            decode(encoded.framed(), Fielded::default(), Partitions::default()).is_ok(),
             "the state reads back"
         );
         assert_ne!(*state, there[0].0, "the root covers it");
@@ -247,7 +280,7 @@ mod handed {
     use crate::order::Conveyance;
     use crate::order::{Order, SignedIngress};
     use crate::replica::certified::Claim;
-    use crate::replica::feeds::Feeds;
+    use crate::replica::terms::Feeds;
     use crate::replica::terms::{Granted, Peers, Setting, Terms};
     use crate::replica::{Certified, Disallowed, Grounds, Ledger, Settled, Ungrounded};
     use crate::view::Time;

@@ -364,7 +364,8 @@ impl Followable {
         let signer = signing.map(Signing::sender);
         let Some(visit) = visit else {
             return Ok((
-                self.apart((apps, signer), Tab::default(), whom).await?,
+                self.apart((apps, signer), Tab::of(whom.network()), whom)
+                    .await?,
                 None,
             ));
         };

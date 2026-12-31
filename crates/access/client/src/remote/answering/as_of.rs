@@ -16,6 +16,7 @@ use oleaph_gql::{Posed, Stage};
 use oleaph_graph::Found;
 use oleaph_shard::Reading;
 use oleaph_storage::{Deadline, Keys, Unsettled, Witness};
+use oleaph_turns::Whose;
 use oleaph_watches::Recorder;
 
 use self::part::{Part, Unread};
@@ -246,7 +247,8 @@ async fn answer<R: Replicated>(
             Err(reply) => return reply,
         };
         let recorder = recorder.cloned();
-        let apart = replica.read_apart(move |state| {
+        let whose = Whose::of((replica.shard().space(), "queries"));
+        let apart = replica.read_apart(whose, move |state| {
             let state = noted(state.pledged(pledged), recorder.as_ref());
             told(
                 state,

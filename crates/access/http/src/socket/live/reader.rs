@@ -156,6 +156,8 @@ impl<S: Shards + Send> Source<S> for Reader {
         let (answer, ages) = match ask.what() {
             What::Call(space, call, face) => {
                 let call = numbered(call.clone(), SystemTime::now());
+                // Those who follow take turns with those who ask.
+                let call = call.sent_from(ask.tab().sender());
                 let direct = Direct::new(shards);
                 let ran = direct.run_metered(*space, &call, Reads::Agreed).await;
                 // Its number is another each time, which is no other answer.

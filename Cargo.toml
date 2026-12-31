@@ -108,6 +108,7 @@ oleaph-hands = { path = "crates/host/hands" }
 oleaph-cow = { path = "crates/host/cow" }
 oleaph-allowance = { path = "crates/host/allowance" }
 oleaph-aside = { path = "crates/host/aside" }
+oleaph-turns = { path = "crates/host/turns" }
 oleaph-coding = { path = "crates/host/coding" }
 oleaph-graph = { path = "crates/disk/graph", default-features = false }
 oleaph-tree = { path = "crates/disk/tree" }

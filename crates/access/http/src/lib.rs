@@ -748,7 +748,7 @@ async fn answered<A: Apps>(
             };
             (Some(visit), Some((space, faced)), greeting, tab)
         }
-        (visit, met) => (visit, met, None, Tab::default()),
+        (visit, met) => (visit, met, None, Tab::of(from)),
     };
     let handled = met
         .filter(|(_, faced)| faced.face() == Face::Handler)

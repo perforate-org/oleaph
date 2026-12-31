@@ -32,6 +32,7 @@ oleaph-rates.workspace = true
 oleaph-query = { workspace = true, features = ["json"] }
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
+oleaph-turns.workspace = true
 oleaph-web.workspace = true
 parking_lot.workspace = true
 serde = { workspace = true, features = ["derive"] }

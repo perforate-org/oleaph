@@ -653,7 +653,8 @@ fn a_message_reads_as_it_was_written() {
     let applied = Applied::new(Height::new(3), Digest::new([5; 32]));
     let certificate = Certificate::of(applied, &[]);
     let outline = Ledger::new(ShardState::default()).outline();
-    let manifest = Manifest::over([b"one".as_slice(), b"two"], Digest::new([6; 32]));
+    let chunks = [b"one".as_slice(), b"two"];
+    let manifest = Manifest::over(chunks, listed(), Digest::new([6; 32]));
     let leaves: Vec<_> = (0_u8..9).map(|key| (vec![key], vec![7; 9])).collect();
     let whole = |leaf: &[_]| Twig::over(leaf, |content| Some(Digest::of(content)));
     let twigs: Vec<_> = leaves.chunks(1).filter_map(whole).collect();
@@ -746,6 +747,15 @@ fn a_message_reads_as_it_was_written() {
         panic!("a full burst of names");
     };
     assert_eq!(read.len(), BURST);
+}
+
+/// The chunks of a small graph.
+fn listed() -> Vec<oleaph_graph::Listed> {
+    let mut graph = oleaph_graph::Partitions::default();
+    let (vgp, labels) = (oleaph_graph::Vgp::new(3), Vec::new());
+    let vertex = oleaph_graph::Change::AddNode { vgp, labels };
+    let _added = graph.apply(&vertex).unwrap();
+    oleaph_graph::Roots::of(&graph).chunks(&graph)
 }
 
 /// A parcel a byte longer than a batch, of `tag`.

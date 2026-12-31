@@ -536,7 +536,7 @@ mod tests {
     fn it_asks_for_no_chunk_its_own_states_hold() {
         let chunks: Vec<Vec<u8>> = (0_u8..5).map(|chunk| vec![chunk; 100]).collect();
         let keys = Twig::root(&[]).unwrap();
-        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice), keys);
+        let manifest = Manifest::over(chunks.iter().map(Vec::as_slice), Vec::new(), keys);
         let height = Height::new(9);
         let state = Milestone::new(height, manifest.root());
         let others = [NodeId::new(2)];

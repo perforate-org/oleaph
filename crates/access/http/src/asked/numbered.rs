@@ -17,7 +17,7 @@ pub(crate) async fn called(
     (space, call): (SpaceId, Call),
     tab: &Tab,
 ) -> (Option<RequestId>, Result<Interpreted, Error>) {
-    let call = numbered(call, apps.now());
+    let call = numbered(call, apps.now()).sent_from(tab.sender());
     let request = call.request();
     let ran = apps.call(space, call).await;
     (request, ran.map(|ran| tab.put(ran)))

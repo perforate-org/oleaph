@@ -12,6 +12,7 @@ use oleaph_storage::{
     KvStateOn, Lock, LogEntry, Medium, Outcome, ParcelDigest, Script, Searched, Sought, Span,
     Spans, Stamp, Unreadable, Version, Window,
 };
+use oleaph_turns::Whose;
 
 use self::writers::Writers;
 use super::{Call, Indexing, MAX_DIGESTS, Ranking, Reply, Routed, Slicing, bounds, failed, locked};
@@ -276,8 +277,9 @@ async fn called(replica: &impl Replicated, index: Searched, call: oleaph_storage
         return propose(replica, Command::Call(call)).await;
     }
     let moment = replica.moment();
+    let whose = call.whose(replica.shard().space().get());
     let read = replica
-        .read_apart(move |state| {
+        .read_apart(whose, move |state| {
             let held = state.shard().keys();
             let fits = call.fits(held);
             unwritten_call(state, index, &state.kv().opened(&call, held), moment)
@@ -310,7 +312,10 @@ fn answering<M>(
     call: &oleaph_storage::Call,
 ) -> Kept {
     let kept = match state.source() {
-        Source::Copy => kept.answering(call.access()),
+        Source::Copy => {
+            let whose = call.whose(state.shard().space().get());
+            kept.answering(call.access(), whose)
+        }
         Source::State | _ => kept,
     };
     kept.searching(index)
@@ -560,13 +565,13 @@ async fn held<R: Replicated, T: Send>(
 
 /// As [`held`], of a read that may take long ([`Replicated::read_apart`]).
 async fn held_apart<R: Replicated, T: Send>(
-    replica: &R,
+    (replica, whose): (&R, Whose),
     holds: impl FnOnce(&Spans) -> bool + Send + 'static,
     reply: impl FnOnce(T) -> Reply + Send + 'static,
     read: impl FnOnce(Reading<'_, R::Medium>) -> Unread<T, R> + Send + 'static,
 ) -> Reply {
     let read = replica
-        .read_apart(|state| found(state, holds, reply, read))
+        .read_apart(whose, |state| found(state, holds, reply, read))
         .await;
     told(read)
 }
