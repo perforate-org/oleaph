@@ -111,25 +111,6 @@ impl Pieces {
     }
 }
 
-/// A snapshot put in new pages whole, to take the place of a replica's
-/// own.
-#[derive(Debug, Clone)]
-pub(crate) struct Staged {
-    dir: PathBuf,
-}
-
-impl Staged {
-    /// The snapshot put whole in the pages in `dir`.
-    pub(crate) const fn new(dir: PathBuf) -> Self {
-        Self { dir }
-    }
-
-    /// Where the pages are.
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
-    }
-}
-
 /// An encoded snapshot, as it is stored and sent to other replicas.
 ///
 /// Its contents are checked when it is installed, so bytes from anywhere
@@ -230,6 +211,11 @@ pub(crate) struct SnapshotDir {
 }
 
 impl SnapshotDir {
+    /// `dir`, which a replica will [open](Self::open).
+    pub(crate) const fn at(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
     /// Opens `dir`, creating it when needed and removing temporary files
     /// that a crash left behind.
     pub(crate) fn open(dir: &Path) -> Result<Self> {
@@ -249,8 +235,22 @@ impl SnapshotDir {
         })
     }
 
-    /// The stored snapshot, if there is one.
-    pub(crate) fn load(&self) -> Result<Option<SnapshotBytes>> {
+    /// The metadata and the state of the stored snapshot, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// When it cannot be read, or is damaged.
+    pub(crate) fn load<T: Meta>(&self) -> Result<Option<(T, ShardState)>> {
+        let decoded = self.bytes()?.map(|bytes| bytes.decode());
+        let read = decoded.transpose();
+        read.map_err(|damage| Error::Snapshot {
+            path: self.path(),
+            damage,
+        })
+    }
+
+    /// The stored snapshot as it is, if there is one.
+    pub(crate) fn bytes(&self) -> Result<Option<SnapshotBytes>> {
         match fs::read(self.path()) {
             Ok(bytes) => Ok(Some(SnapshotBytes::from_vec(bytes))),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -315,14 +315,6 @@ impl SnapshotDir {
             Ok(()) => Ok(disk::sync_dir(&self.dir)?),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(error.into()),
-        }
-    }
-
-    /// The error for a damaged stored snapshot.
-    pub(crate) fn damaged(&self, damage: SnapshotDamage) -> Error {
-        Error::Snapshot {
-            path: self.path(),
-            damage,
         }
     }
 
@@ -414,11 +406,11 @@ mod tests {
         std::fs::write(dir.path().join(".snapshot-crashed"), b"partial").unwrap();
         let snapshots = SnapshotDir::open(dir.path()).unwrap();
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "cleaned");
-        assert_eq!(snapshots.load().unwrap(), None, "none yet");
+        assert_eq!(snapshots.bytes().unwrap(), None, "none yet");
         let first = SnapshotBytes::encode(&Held::default(), &ShardState::default()).unwrap();
         let second = SnapshotBytes::encode(&meta(), &state()).unwrap();
         snapshots.store(&first).unwrap();
         snapshots.store(&second).unwrap();
-        assert_eq!(snapshots.load().unwrap(), Some(second), "newest");
+        assert_eq!(snapshots.bytes().unwrap(), Some(second), "newest");
     }
 }

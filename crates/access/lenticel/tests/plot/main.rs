@@ -173,7 +173,7 @@ impl Shards for OneShard {
                 applied.filter(|_| !(calls && self.loses_call()))
             }
             Call::Face(shown) => Some(self.face(shown.app())),
-            Call::Latest(keys) => {
+            Call::Latest(keys, _) => {
                 let state = &self.state.lock().0;
                 let latest = state.latest_by(now);
                 let held = keys.iter().map(|key| latest.get(key).unwrap());

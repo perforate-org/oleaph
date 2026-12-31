@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use oleaph_client::Direct;
-use oleaph_doors::Ends;
+use oleaph_doors::{Amid, Ends, Load};
 use oleaph_query::{Known, Queries};
 use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::SpaceId;
@@ -219,11 +219,26 @@ impl Client {
 
     /// One that said nothing yet, before a `guard`.
     pub(super) fn before(server: &'static Server, guard: Guard, privacy: Privacy) -> Self {
+        Self::counted(server, (guard, privacy), Load::from(None))
+    }
+
+    /// One that has begun, which has room as `load` says.
+    pub(super) async fn within(server: &'static Server, load: Load) -> Self {
+        let guard = Guard::new(Guests::Anyone, None);
+        let mut client = Self::counted(server, (guard, Privacy::Open), load);
+        let _welcome = client.begin(0, &[("user", "me")]).await;
+        client
+    }
+
+    fn counted(server: &'static Server, met: (Guard, Privacy), load: Load) -> Self {
+        let (guard, privacy) = met;
         // Less than what some answers take, which are sent as they are read.
         let (stream, far) = tokio::io::duplex(256);
         drop(SimRuntime::spawn(async move {
             let meets = Meets {
                 network: None,
+                load,
+                amid: Amid::default(),
                 databases: server,
                 guard: &guard,
                 running: &server.running,
@@ -318,6 +333,12 @@ impl Client {
     /// What it is told of `asks` until the server waits.
     pub(super) async fn told(&mut self, asks: Asks) -> String {
         self.send(asks).await;
+        self.until(b'Z').await
+    }
+
+    /// The same of `asks` that the server may leave without hearing all of.
+    pub(super) async fn told_amid(&mut self, asks: Asks) -> String {
+        let _left = soon(self.stream.write_all(&asks.0)).await;
         self.until(b'Z').await
     }
 

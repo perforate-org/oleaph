@@ -32,7 +32,8 @@ use oleaph_net::{
 use oleaph_shard::{Shard, ShardId, ShardState, SpaceId, Split};
 use oleaph_storage::{
     Abort, Barred, Command, Deadline, Decide, Decision, Draft, Face, FieldedState, KvState,
-    Outcome, Prepare, Primary, RequestHead, Span, Stage, TxnId, Unreadable, Version, WriteBatch,
+    Outcome, Prepare, Primary, Quota, RequestHead, Span, Stage, TxnId, Unreadable, Version,
+    WriteBatch,
 };
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -494,7 +495,7 @@ async fn hosted() {
             "{settled:?}"
         );
     }
-    let latest = |of: &str| Call::Latest(vec![of.as_bytes().to_vec()]);
+    let latest = |of: &str| Call::Latest(vec![of.as_bytes().to_vec()], Quota::MOST);
     let read = ask(&ann, &nodes, 2, latest(HERS)).await;
     assert!(
         matches!(&read, Reply::Values(_, values) if *values == [Some(b"v".to_vec())]),

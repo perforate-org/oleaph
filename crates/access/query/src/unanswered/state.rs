@@ -145,6 +145,8 @@ pub enum State {
     Warned,
     /// The connection is not what it was.
     Lost,
+    /// There is no room for more in memory.
+    OutOfMemory,
     /// The shards do not answer now.
     Unavailable,
     /// A thing that ought not to happen.
@@ -172,6 +174,7 @@ impl State {
             Self::Ungrouped => "42803 grouping_error",
             Self::DuplicateTable => "42P07 duplicate_table",
             Self::Spent => "2200H sequence_generator_limit_exceeded",
+            Self::OutOfMemory => "53200 out_of_memory",
             Self::Unset => "55000 object_not_in_prerequisite_state",
             Self::DuplicateObject => "42710 duplicate_object",
             Self::InvalidTable => "42P16 invalid_table_definition",

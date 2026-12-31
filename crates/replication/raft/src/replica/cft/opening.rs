@@ -9,7 +9,7 @@ use oleaph_cft::{
 use oleaph_shard::ShardId;
 use oleaph_wal::{Integrity, Keyring};
 
-use super::machine::{Ground, Origin, ShardMachine};
+use super::machine::{Birth, Ground, ShardMachine};
 use super::order::Order;
 use crate::error::{Error, Result};
 use crate::layout::Home;
@@ -201,8 +201,8 @@ pub(super) fn founded(
     let unused = hard == Hard::default().incarnated(hard.incarnation());
     let recall = match (hard.recall(), origin) {
         (Recall::Empty, _) if !home.is_sown() => Recall::Lost,
-        (Recall::Empty, Origin::Founded) => Recall::Founding,
-        (Recall::Empty, Origin::Split(parent)) if first(parent, base.last().index()) => {
+        (Recall::Empty, Birth::Founded) => Recall::Founding,
+        (Recall::Empty, Birth::Split(parent)) if first(parent, base.last().index()) => {
             Recall::Whole
         }
         (recall, _) => recall,

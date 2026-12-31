@@ -41,7 +41,7 @@ fn link(partitions: &mut Partitions, from: GlobalVertexId, to: GlobalVertexId) {
 
 /// Checkpoints `partitions` into `stored`, staged, and hands back its seq.
 fn checkpoint(stored: &mut Stored, partitions: &Partitions) -> u64 {
-    let written = stored.freeze(partitions).unwrap().unwrap().write().unwrap();
+    let written = stored.freeze(partitions).unwrap().write().unwrap();
     stored.stage(written).unwrap();
     stored.seq()
 }
@@ -214,4 +214,71 @@ fn a_side_of_a_cut_goes_on_from_where_its_checkpoint_was() {
     drop(again);
     let mut last = Stored::open(dir.path()).unwrap();
     assert!(last.read().unwrap() == partitions, "which is all there is");
+}
+
+#[test]
+fn a_checkpoint_that_was_given_up_is_followed_by_one_with_all_of_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stored = Stored::open(dir.path()).unwrap();
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    let a = add(&mut partitions, 1);
+    drop(stored.freeze(&partitions).unwrap());
+    let b = add(&mut partitions, 1);
+    link(&mut partitions, a, b);
+    assert!(stored.freeze(&partitions).is_none(), "one at a time");
+    stored.thaw();
+    let seq = checkpoint(&mut stored, &partitions);
+    stored.settle().unwrap();
+    drop(stored);
+    assert!(reopened(dir.path(), seq) == partitions, "what both changed");
+}
+
+#[test]
+fn a_space_whose_directory_moved_is_checkpointed_where_it_is_now() {
+    let root = tempfile::tempdir().unwrap();
+    let (from, to) = (root.path().join("from"), root.path().join("to"));
+    let mut stored = Stored::open(&from.join("graph")).unwrap();
+    std::fs::rename(&from, &to).unwrap();
+    stored.moved(&from, &to);
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    let _alone = add(&mut partitions, 1);
+    let seq = checkpoint(&mut stored, &partitions);
+    stored.settle().unwrap();
+    drop(stored);
+    assert!(!from.exists(), "nothing is written where it was");
+    assert_eq!(reopened(&to.join("graph"), seq), partitions);
+}
+
+#[test]
+fn the_files_of_many_checkpoints_are_merged_into_few() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stored = Stored::open(dir.path()).unwrap();
+    let mut partitions = Partitions::default();
+    partitions.cover(Vec::new());
+    assert!(stored.settling().unwrap().is_none(), "none is staged");
+    let mut last = 0;
+    for _ in 0..24 {
+        let _more = add(&mut partitions, 1);
+        last = checkpoint(&mut stored, &partitions);
+        assert!(stored.merging().is_none(), "not while one is staged");
+        let settling = stored.settling().unwrap().unwrap();
+        stored
+            .listed(settling.write().unwrap())
+            .unwrap()
+            .remove()
+            .unwrap();
+        // Each installed leaves fewer files, so few are due at once.
+        for _ in 0..8 {
+            if let Some(merging) = stored.merging() {
+                stored.install_merge(merging.write().unwrap()).unwrap();
+            }
+        }
+        assert!(stored.merging().is_none(), "those installed are done");
+    }
+    let files = std::fs::read_dir(dir.path()).unwrap().count();
+    assert!(files < 10, "24 checkpoints in {files} files");
+    drop(stored);
+    assert_eq!(reopened(dir.path(), last), partitions);
 }

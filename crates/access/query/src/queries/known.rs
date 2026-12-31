@@ -10,6 +10,7 @@ use oleaph_grants::Grants;
 use oleaph_logs::RequestId;
 use oleaph_shard::SpaceId;
 use oleaph_statements::{Asked, Ended, Language, Statements};
+use oleaph_storage::Deadline;
 
 use crate::numbers::{Numbering, Numbers};
 use crate::sent::Counting;
@@ -103,6 +104,12 @@ impl Known {
         basis: &'a Basis<'shards, S>,
     ) -> Numbering<'a, 'shards, S> {
         Numbering::new(shards, basis, &self.numbers)
+    }
+
+    /// Whether whoever knows this set a sequence of `space` so shortly before `now`
+    /// that others may give numbers from before.
+    pub(crate) fn is_apart(&self, space: SpaceId, now: Deadline) -> bool {
+        self.numbers.is_apart(space, now)
     }
 
     /// The names known of `space`, which are none at first.

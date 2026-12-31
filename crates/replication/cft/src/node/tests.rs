@@ -110,6 +110,12 @@ struct Record {
     at: Arc<AtomicU64>,
     /// How many images it took in place of its state.
     restores: Arc<AtomicU64>,
+    /// How often its journal was about to drop what it applied.
+    relinquished: Arc<AtomicU64>,
+    /// How far it noted that it applied the log, before a crash.
+    noted: Index,
+    /// How much of the log its disk held, as it was last told.
+    retained: Arc<AtomicU64>,
     /// How many images of its state it took.
     images: Arc<AtomicU64>,
     /// The commands its replica proposed, as it is told of them.
@@ -158,6 +164,9 @@ impl Record {
             grew: Arc::default(),
             at: Arc::new(AtomicU64::new(at)),
             restores: Arc::default(),
+            relinquished: Arc::default(),
+            noted: Index::ZERO,
+            retained: Arc::default(),
             images: Arc::default(),
             proposed: Applied::default(),
             entered: Arc::default(),
@@ -206,6 +215,19 @@ impl Machine for Record {
         Index::new(self.at.load(Ordering::SeqCst))
     }
 
+    fn noted(&self) -> io::Result<Index> {
+        Ok(self.noted)
+    }
+
+    fn retained(&mut self, through: Index) {
+        self.retained.store(through.get(), Ordering::SeqCst);
+    }
+
+    fn relinquish(&mut self) -> io::Result<()> {
+        let _before = self.relinquished.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn image(&mut self, at: Index) -> io::Result<Vec<Vec<u8>>> {
         self.at.store(at.get(), Ordering::SeqCst);
         let _before = self.images.fetch_add(1, Ordering::SeqCst);
@@ -249,8 +271,13 @@ impl Machine for Record {
             .lock()
             .map_err(|_| io::Error::other("poisoned"))? = applied;
         self.at.store(at.get(), Ordering::SeqCst);
-        let _before = self.restores.fetch_add(1, Ordering::SeqCst);
-        Ok(())
+        let before = self.restores.fetch_add(1, Ordering::SeqCst);
+        let told = self.relinquished.load(Ordering::SeqCst);
+        if told > before {
+            Ok(())
+        } else {
+            Err(io::Error::other("it was not told before that its log goes"))
+        }
     }
 }
 
@@ -794,6 +821,10 @@ impl Machine for Fragile {
         Index::ZERO
     }
 
+    fn noted(&self) -> io::Result<Index> {
+        Ok(Index::ZERO)
+    }
+
     fn image(&mut self, _at: Index) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
     }
@@ -944,6 +975,55 @@ fn a_lone_replica_applies_its_journal_again_when_it_restarts() {
     assert_eq!(proposed, [b"c".to_vec()], "what it took back is not anew");
 }
 
+/// What a machine noted that it applied before a crash committed, though no
+/// leader says so yet, and applies again as its replica starts.
+#[test]
+fn a_replica_applies_what_its_machine_noted_before_it_hears_from_anybody() {
+    let command = |byte: u8| Entry::new(Term::ZERO, Payload::Command(vec![byte].into()));
+    let members = Members::new((1..=3).map(node).collect(), BTreeSet::new());
+    let founding = Entry::new(Term::ZERO, Payload::Change(members));
+    let entries = vec![founding, command(b'a'), command(b'b'), command(b'c')];
+    for (noted, applies) in [(0, ""), (3, "ab"), (9, "abc")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut journal, _) = Journal::open(dir.path(), Options::default()).unwrap();
+        let write = Write::new(WriteId::first(), Index::ZERO, entries.clone());
+        journal
+            .write([crate::journal::Record::Write(&write)])
+            .unwrap();
+        journal.sync().unwrap();
+        drop(journal);
+        let machine = Record {
+            noted: Index::new(noted),
+            ..Record::default()
+        };
+        let wire = Wire {
+            me: node(1),
+            post: mpsc::channel().0,
+        };
+        let config = Config::new(node(1), Patience::new(1000, 2000), 5, 1);
+        let opened = Journal::open(dir.path(), Options::default()).unwrap();
+        let started = Node::start(Start::new(config, opened, wire, machine.clone())).unwrap();
+        let applied = machine.applied.lock().unwrap().clone();
+        let applied: Vec<u8> = applied.into_iter().flat_map(|(_, told)| told).collect();
+        assert_eq!(applied, applies.as_bytes(), "noted {noted}");
+        assert_eq!(
+            machine.retained.load(Ordering::SeqCst),
+            4,
+            "told what it has"
+        );
+        // It knows that much committed, though it heard from nobody.
+        let handle = started.handle();
+        let held = || handle.status().unwrap().snapshotted().get() == noted.min(4);
+        let compacts = (0..ATTEMPTS).any(|_| {
+            handle.compact();
+            let _applied = machine.applied_within(HEARSAY / 10, |_| held());
+            held()
+        });
+        assert!(compacts, "noted {noted}");
+        started.stop().unwrap();
+    }
+}
+
 /// A driver of `core` with no disk and a link to nowhere.
 fn bare(core: Core) -> Driver<Wire, Record> {
     Driver {
@@ -969,6 +1049,7 @@ fn bare(core: Core) -> Driver<Wire, Record> {
         assembly: Assembly::default(),
         backlog: Backlog::new(Compaction::never()),
         trail: None,
+        retained: (Index::ZERO, Index::ZERO),
     }
 }
 

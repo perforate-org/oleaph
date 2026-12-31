@@ -72,6 +72,8 @@ fn a_replica_left_out_drops_its_log_and_stops() {
         let _later = cluster.commit(b"later");
     }
     assert!(!left.runs(), "it stopped");
+    let told = &cluster.machines[&gone].relinquished;
+    assert!(told.load(Ordering::SeqCst) > 0, "its machine knew");
     let _gone = cluster.handles.lock().unwrap().remove(&gone);
     let stopped = cluster.nodes.remove(&gone).unwrap().stop();
     assert!(matches!(stopped, Err(Stopped::Dropped)), "{stopped:?}");

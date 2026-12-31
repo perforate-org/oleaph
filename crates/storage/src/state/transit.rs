@@ -38,6 +38,9 @@ pub(super) struct Transit {
     arrival: Option<Arrival>,
     /// Keys no longer held, or never, to be swept.
     litter: Spans,
+    /// Those swept: no value is left of them, but versions from before are
+    /// until they are dropped.
+    swept: Spans,
     /// The version the last span came at: none before it reads.
     floor: Version,
 }
@@ -64,6 +67,7 @@ impl Transit {
     pub(super) const EMPTY: Self = Self {
         arrival: None,
         litter: Spans::EMPTY,
+        swept: Spans::EMPTY,
         floor: Version::ZERO,
     };
 
@@ -105,13 +109,20 @@ impl Transit {
     /// Expects no span any more: what was staged is litter.
     fn drop_arrival(&mut self) {
         if let Some(arrival) = self.arrival.take() {
-            self.litter.insert(arrival.passage.span());
+            self.leave(arrival.passage.span());
         }
+    }
+
+    /// Has `span`, which is held no more, be swept.
+    fn leave(&mut self, span: &Span) {
+        self.swept = self.swept.without(&Spans::from(span));
+        self.litter.insert(span);
     }
 
     /// The keys kept though not held.
     fn strays(&self) -> Spans {
         let mut strays = self.litter.clone();
+        self.swept.iter().for_each(|span| strays.insert(&span));
         if let Some(arrival) = &self.arrival {
             strays.insert(arrival.passage.span());
         }
@@ -123,11 +134,15 @@ impl Transit {
     pub(super) fn split_off(&mut self, at: &[u8]) -> Self {
         self.drop_arrival();
         let left = Span::new("", End::Before(at.to_vec())).map_or(Spans::EMPTY, Spans::from);
-        let litter = self.litter.without(&left);
-        self.litter = self.litter.within(&left);
+        let right = |spans: &mut Spans| {
+            let right = spans.without(&left);
+            *spans = spans.within(&left);
+            right
+        };
         Self {
             arrival: None,
-            litter,
+            litter: right(&mut self.litter),
+            swept: right(&mut self.swept),
             floor: self.floor,
         }
     }
@@ -144,7 +159,7 @@ impl Transit {
     ) {
         match handing.way() {
             Way::Give => {
-                self.litter.insert(handing.span());
+                self.leave(handing.span());
                 locks.give(handing.span(), note);
             }
             Way::Take => {
@@ -163,10 +178,11 @@ impl Transit {
         }
     }
 
-    /// Writes `floor u64 | litter | expects u8 | (passage | decisions)?`.
+    /// Writes `floor u64 | litter | swept | expects u8 | (passage | decisions)?`.
     pub(super) fn encode(&self, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
         out.write_all(&self.floor.get().to_le_bytes())?;
         self.litter.encode(out)?;
+        self.swept.encode(out)?;
         let Some(arrival) = &self.arrival else {
             return out.write_all(&[0]);
         };
@@ -179,7 +195,7 @@ impl Transit {
     /// Reads what [`Transit::encode`] wrote, its version not past `newest`.
     pub(super) fn decode(reader: &mut Reader<'_>, newest: Version) -> Result<Self, DecodeError> {
         let floor = Version::new(reader.read()?);
-        let litter = Spans::decode(reader)?;
+        let (litter, swept) = (Spans::decode(reader)?, Spans::decode(reader)?);
         let arrival = match reader.read::<u8>()? {
             0 => None,
             1 => Some(Arrival {
@@ -194,6 +210,7 @@ impl Transit {
         Ok(Self {
             arrival,
             litter,
+            swept,
             floor,
         })
     }
@@ -408,23 +425,12 @@ impl<'a, M: Keys> Moving<'a, M> {
         self.transit.strays()
     }
 
-    /// Whether a leader is to have the state swept with [`Hand::Sweep`]: a
-    /// value is left of a span that is gone, or a span that was on its way
-    /// in comes no more: its carrier left it past its deadline.
-    ///
-    /// # Errors
-    ///
-    /// When the medium fails.
-    pub fn is_littered(&self) -> Result<bool, M::Error> {
-        if self.is_abandoned() {
-            return Ok(true);
-        }
-        for span in self.transit.litter.iter() {
-            if self.kept.values_in(&span).next().transpose()?.is_some() {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Whether a leader is to have the state swept with [`Hand::Sweep`]:
+    /// values may be left of a span that is gone, or a span that was on its
+    /// way in comes no more: its carrier left it past its deadline.
+    #[must_use]
+    pub fn is_littered(&self) -> bool {
+        self.is_abandoned() || !self.transit.litter.is_empty()
     }
 
     /// Whether the carrier of a span on its way in left it: its deadline
@@ -593,6 +599,7 @@ impl<'a, M: Keys> Mover<'a, M> {
         // What is left there of before is staged over.
         let span = Spans::from(passage.span());
         self.transit.litter = self.transit.litter.without(&span);
+        self.transit.swept = self.transit.swept.without(&span);
         self.transit.arrival = Some(Arrival {
             passage,
             decisions: Decisions::none(),
@@ -625,25 +632,41 @@ impl<'a, M: Keys> Mover<'a, M> {
     }
 
     /// Clears a little of the litter, what was staged of a span its carrier
-    /// left among it, and forgets what is clear of it.
+    /// left among it, and forgets what is clear of what was swept.
+    ///
+    /// It goes on where the last one stopped: what is left of the values it
+    /// cleared lies there still, and is not gone over again each time.
     fn sweep(&mut self) -> Result<WriteBatch, M::Error> {
         if self.transit.is_abandoned(self.locks, self.now) {
             self.transit.drop_arrival();
         }
-        let mut clear = Vec::new();
+        let mut swept = Spans::EMPTY;
+        for span in self.transit.swept.iter() {
+            if !self.kept.is_clear(&span)? {
+                swept.insert(&span);
+            }
+        }
         let mut writes = WriteBatch::new();
-        for span in self.transit.litter.iter() {
+        for span in self.transit.litter.clone().iter() {
             let room = SWEPT.saturating_sub(writes.ops().len());
-            for entry in self.kept.values_in(&span).take(room) {
+            let mut held = self.kept.values_in(&span);
+            for entry in held.by_ref().take(room) {
                 writes = writes.delete(entry?.0);
             }
-            if self.kept.is_clear(&span)? {
-                clear.push(span);
+            let stopped = held.next().transpose()?.map(|(key, _)| key);
+            let clean = match &stopped {
+                Some(next) => span.split_at(next).map(|(clean, _rest)| clean),
+                None => Some(span),
+            };
+            if let Some(clean) = clean {
+                self.transit.litter = self.transit.litter.without(&Spans::from(&clean));
+                swept.insert(&clean);
+            }
+            if stopped.is_some() {
+                break;
             }
         }
-        for span in clear {
-            self.transit.litter = self.transit.litter.without(&Spans::from(span));
-        }
+        self.transit.swept = swept;
         Ok(writes)
     }
 }
@@ -660,7 +683,7 @@ fn put(writes: WriteBatch, key: Vec<u8>, value: &[u8]) -> WriteBatch {
 #[cfg(test)]
 mod tests {
     use super::{Abort, Arrival, Decisions, Hand, Handing, Kept, Mover, Moving, Passage, Prepare};
-    use super::{Procedures, Transit, Unhanded, Way};
+    use super::{Procedures, SWEPT, Transit, Unhanded, Way};
     use crate::across::{Deadline, Primary, TxnId};
     use crate::command::Command;
     use crate::command::call::Call;
@@ -707,18 +730,21 @@ mod tests {
                 decisions: Decisions::none(),
             }),
             litter: Spans::from(span("a", "f")),
+            swept: Spans::from(span("f", "h")),
             floor: Version::new(4),
         };
         let right = left.split_off(b"c");
         let mut rest = Spans::from(span("c", "f"));
         rest.insert(&span("m", "p"));
-        let swept = |litter| Transit {
+        let of = |litter, swept| Transit {
             arrival: None,
             litter,
+            swept,
             floor: Version::new(4),
         };
-        assert_eq!(left, swept(Spans::from(span("a", "c"))));
-        assert_eq!(right, swept(rest), "with the span that did not come");
+        assert_eq!(left, of(Spans::from(span("a", "c")), Spans::EMPTY));
+        let swept = Spans::from(span("f", "h"));
+        assert_eq!(right, of(rest, swept), "with the span that did not come");
     }
 
     #[test]
@@ -752,6 +778,7 @@ mod tests {
         let taken = Transit {
             arrival: None,
             litter,
+            swept: Spans::EMPTY,
             floor: Version::new(4),
         };
         let came = change(Way::Take, "m", "p");
@@ -774,6 +801,7 @@ mod tests {
         };
         let mut transit = Transit {
             litter: Spans::from(span("m", "z")),
+            swept: Spans::from(span("a", "n")),
             ..Transit::EMPTY
         };
         let mut locks = Locks::none();
@@ -794,6 +822,7 @@ mod tests {
                 decisions: Decisions::none(),
             }),
             litter: Spans::from(span("p", "z")),
+            swept: Spans::from(span("a", "m")),
             ..Transit::EMPTY
         };
         assert_eq!(transit, expected, "what is left there is staged over");
@@ -812,6 +841,49 @@ mod tests {
             ..Transit::EMPTY
         };
         assert_eq!(transit.aside(), of_lane);
+    }
+
+    #[test]
+    fn a_sweep_goes_on_where_the_last_one_stopped() {
+        let keys: Vec<String> = (0..=SWEPT).map(|at| format!("b{at:04}")).collect();
+        let held: Vec<(&str, &str)> = keys.iter().map(|key| (key.as_str(), "1")).collect();
+        let mut state = state(&held);
+        let mut transit = Transit {
+            litter: Spans::from(span("b", "c")),
+            ..Transit::EMPTY
+        };
+        let mut locks = Locks::none();
+        let mut sweep = |of: &KvState, version| {
+            let kept = Kept::new(&of.keys, Version::new(version));
+            let mut mover = Mover::new(kept, &mut transit, &mut locks, Deadline::from_millis(1));
+            let writes = mover.hand(Hand::Sweep).sure().unwrap();
+            (writes, transit.litter.clone(), transit.swept.clone())
+        };
+        let last = keys.last().unwrap();
+        let (writes, litter, swept) = sweep(&state, 1);
+        assert_eq!(writes.ops().len(), SWEPT);
+        assert_eq!(litter, Spans::from(span(last, "c")), "the last is left");
+        assert_eq!(swept, Spans::from(span("b", last)));
+        let _applied = state.apply(Version::new(2), Command::Kv(writes)).sure();
+        let all = Spans::from(span("b", "c"));
+        let rest = WriteBatch::new().delete(last.as_str());
+        assert_eq!(sweep(&state, 2), (rest, Spans::EMPTY, all));
+        // What was left of the values is gone once their versions are.
+        assert_eq!(sweep(&state, 2).2, Spans::from(span("b", "c")));
+        assert_eq!(sweep(&KvState::default(), 2).2, Spans::EMPTY);
+    }
+
+    #[test]
+    fn a_span_that_was_swept_is_swept_again_once_it_came_and_went() {
+        let mut transit = Transit {
+            swept: Spans::from(span("m", "z")),
+            ..Transit::EMPTY
+        };
+        assert_eq!(transit.strays(), Spans::from(span("m", "z")));
+        transit.leave(&span("m", "p"));
+        assert_eq!(transit.litter, Spans::from(span("m", "p")));
+        assert_eq!(transit.swept, Spans::from(span("p", "z")));
+        assert_eq!(transit.strays(), Spans::from(span("m", "z")));
     }
 
     #[test]

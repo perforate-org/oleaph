@@ -1249,7 +1249,6 @@ const ANSWERS: &[(&str, &str)] = &[
 const REFUSED: &[&str] = &[
     r"SELECT E'a\tb', 'a' 'b'",
     "SELECT 1/0",
-    "SELECT random(1, 10) BETWEEN 1 AND 10",
     r#"SELECT json_value('{"a":[1,2]}', '$.a' ERROR ON ERROR)"#,
     r#"SELECT json_value('{"a":[1,2]}', '$.a[*]' ERROR ON ERROR)"#,
     "SELECT json_value('{}', '$.a' ERROR ON EMPTY)",

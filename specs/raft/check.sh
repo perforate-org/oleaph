@@ -138,6 +138,8 @@ if runs mutants; then
     "an empty replica takes the incarnation named|s/    else if \(s\.recall == Empty or s\.recall == Founding\) named \+ 1\n//"
     "a wiped replica starts from its seed again|s/      not\(planted\.contains\(r\)\),\n//"
     "a late append cuts what is committed|s/      common\(s\.log, log\) >= s\.commit,\n//"
+    "a machine applied what did not commit|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.disk.length(),/"
+    "a machine that applied what its disk lost|s/      n <= s\.commit,\n      n <= s\.disk\.length\(\),/      n <= s.commit,/"
     "a crash forgets the vote|s/    log: s\.disk,\n    role: Follower,/    log: s.disk,\n    voted: Nobody,\n    role: Follower,/"
   )
   check_mutants "$spec" n3 m4 n2 n4 n5
@@ -205,14 +207,14 @@ if runs simulate; then
   simulations+=(
     "witness installedSnapshot n3long 0x97e9d81d31b9f"
     "witness refilledADisk n3long 0x1e54538927c4e2"
-    "witness committedInALaterTerm m4long 0x11236d6685aa8c"
-    "witness heldLease n3 0x8c331ffb2970b"
+    "witness committedInALaterTerm m4long 0xece402ba7fa67"
+    "witness heldLease n3long 0xe08cebcaecf30"
     "witness committedSomething n3 0x987"
-    "witness changedVoters m4 0x1e405749ce2e3d"
-    "witness ledByHandover m4 0xf0295b914235e"
+    "witness changedVoters m4 0x13ec65c9dc0aa9"
+    "witness ledByHandover m4 0x43b5bb43d9c65"
     "witness tookBackAVoter m4 0xbf0e1eddbd996"
     "witness droppedAndCameBack left 0xcf7f480b85703"
-    "witness cameBackUntold left 0x190621772c1cf9"
+    "witness cameBackUntold left 0xd92ac8a0c83d5"
   )
   kept=()
   for position in "${!simulations[@]}"; do

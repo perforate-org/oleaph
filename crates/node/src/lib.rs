@@ -204,6 +204,10 @@ pub enum NodeError {
     /// be copied to: how each of them fared.
     #[error("not all is copied\n{0}")]
     Uncopied(String),
+    /// Some logs are not sent to all places they are to be sent to: how it went
+    /// at each.
+    #[error("not all is sent\n{0}")]
+    Unforwarded(String),
     /// An archive did not come back whole from its copies: what of it did.
     #[error("not all came back: it restores nothing for sure\n{0}")]
     Unbrought(String),
