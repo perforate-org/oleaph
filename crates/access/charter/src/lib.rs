@@ -158,8 +158,13 @@ use oleaph_shard::{Ceiling, ShardId, SpaceId};
 #[non_exhaustive]
 pub enum Error {
     /// The file could not be read.
-    #[error(transparent)]
-    Io(#[from] io::Error),
+    #[error("{}: {error}", path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What went wrong.
+        error: io::Error,
+    },
     /// What it holds is no charter, or not one for who reads it.
     #[error("{}: {error}", path.display())]
     Charter {
@@ -705,7 +710,10 @@ impl Charter {
     ///
     /// When the file cannot be read, or the charter is wrong.
     pub fn read(path: &Path) -> Result<Self, Error> {
-        let text = std::fs::read_to_string(path)?;
+        let text = std::fs::read_to_string(path).map_err(|error| Error::Io {
+            path: path.to_owned(),
+            error,
+        })?;
         Self::parse(&text).map_err(|error| Error::Charter {
             path: path.to_owned(),
             error,

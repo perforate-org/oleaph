@@ -29,7 +29,7 @@ pub(crate) enum Shape {
     View(View),
     /// Those that one had when it was asked last, as a table has them, and whether it was.
     Kept(Oid, Oid, View, Openness),
-    Index(Index),
+    Index(Box<Index>),
     Sequence(Sequence),
 }
 

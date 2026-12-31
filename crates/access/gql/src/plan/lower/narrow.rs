@@ -305,7 +305,7 @@ mod tests {
     use super::{counting_rows, live_after, turned};
     use crate::catalog::Catalog;
     use crate::catalog::name::Name;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
     use crate::plan::expr::{Expr, Fold};
     use crate::plan::{
         Along, Branch, Chosen, Hop, Landing, Listed, Once, Reach, Repeats, Slot, Step, Taken, Told,

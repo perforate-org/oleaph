@@ -5,6 +5,7 @@ use leaph_sql::schema::Steps;
 use oleaph_gql::{Need, Value};
 
 use super::enumerated::Labels;
+use super::typed::{Domained, Typed};
 use crate::cell::{Cell as _, NO, YES};
 use crate::home::{Home, Placed};
 use crate::kind::Kind;
@@ -21,6 +22,8 @@ pub(crate) struct Column {
     kind: Kind,
     /// The type of its values, where they are labels.
     labels: Option<Labels>,
+    /// The domain that its values are of, if they are, and those that this is one of.
+    domains: Vec<Domained>,
     need: Need,
     filling: Option<Filling>,
 }
@@ -73,6 +76,7 @@ impl Column {
             name,
             kind,
             labels: None,
+            domains: Vec::new(),
             need: Need::Optional,
             filling: None,
         }
@@ -91,6 +95,12 @@ impl Column {
     /// It, whose values are of `labels` if there are any.
     pub(crate) fn labelled(self, labels: Option<Labels>) -> Self {
         Self { labels, ..self }
+    }
+
+    /// It, whose values are of the first of `domains` if there are any, each of which is
+    /// one of the next.
+    pub(crate) fn confined(self, domains: Vec<Domained>) -> Self {
+        Self { domains, ..self }
     }
 
     /// Which it is, from 1 on.
@@ -119,7 +129,7 @@ impl Column {
     pub(crate) fn said(&self, expression: &Expr, written: &str) -> Option<String> {
         self.labels().map_or_else(
             || Some(said::default(expression, written, self.kind)),
-            |labels| labelled(expression, labels.spoken()),
+            |labels| labelled(expression, labels.typed().spoken()),
         )
     }
 
@@ -128,9 +138,29 @@ impl Column {
         self.labels.as_ref()
     }
 
-    /// What the type of its values is known by.
-    fn type_id(&self) -> Oid {
-        self.labels().map_or_else(|| self.kind.oid(), Labels::oid)
+    /// The type of its values, if that is declared.
+    pub(crate) fn of_declared(&self) -> Option<&Typed> {
+        let domain = self.domains.first().map(Domained::typed);
+        domain.or_else(|| self.labels().map(Labels::typed))
+    }
+
+    /// What the type of its values is known by, and how that is made more precise.
+    pub(crate) fn type_id(&self) -> (Oid, i32) {
+        let modifier = match self.domains.first() {
+            Some(_) => -1,
+            None => self.kind.modifier(),
+        };
+        let id = self.of_declared().map(Typed::oid);
+        (id.unwrap_or_else(|| self.kind.oid()), modifier)
+    }
+
+    /// How many bytes a value takes, -1 where that differs, how values are aligned and
+    /// stored, and which category they are of.
+    pub(crate) fn lies(&self) -> (i16, [char; 3]) {
+        self.labels().map_or_else(
+            || (self.kind.size(), self.kind.letters()),
+            |labels| (labels.size(), labels.letters()),
+        )
     }
 
     /// Whether each row has a value.
@@ -140,21 +170,19 @@ impl Column {
 
     /// Its row of `pg_attribute`, as one of `relation`.
     pub(crate) fn attribute(&self, relation: Oid) -> [(&'static str, Value); 21] {
-        let labels = self.labels();
-        let letters = labels.map_or_else(|| self.kind.letters(), Labels::letters);
-        let [align, storage, category] = letters;
-        let size = labels.map_or_else(|| self.kind.size(), Labels::size);
+        let (size, [align, storage, category]) = self.lies();
+        let (id, modifier) = self.type_id();
         let identity = self
             .identity()
             .map_or("", |(identity, _)| identity.letter());
         [
             ("attrelid", relation.cell()),
             ("attname", self.name.as_str().cell()),
-            ("atttypid", self.type_id().cell()),
+            ("atttypid", id.cell()),
             ("attlen", size.cell()),
             ("attnum", self.number.cell()),
             ("attcacheoff", (-1_i32).cell()),
-            ("atttypmod", self.kind.modifier().cell()),
+            ("atttypmod", modifier.cell()),
             ("attndims", i16::from(category == 'A').cell()),
             ("attbyval", matches!(size, 1 | 2 | 4 | 8).cell()),
             ("attalign", align.cell()),
@@ -172,11 +200,15 @@ impl Column {
         ]
     }
 
-    /// How its values are compared, which `pg_attribute` has too.
+    /// The same as `pg_attribute` has it.
     pub(crate) fn collation(&self) -> (&'static str, Value) {
+        ("attcollation", self.compared().cell())
+    }
+
+    /// How its values are compared.
+    pub(crate) fn compared(&self) -> Oid {
         let of = self.labels().map(|_| Oid::NONE);
-        let of = of.unwrap_or_else(|| self.kind.scalar().collation());
-        ("attcollation", of.cell())
+        of.unwrap_or_else(|| self.kind.scalar().collation())
     }
 
     /// What an expression gives a row that says nothing of it.
@@ -189,6 +221,11 @@ impl Column {
             ) => Some((*id, says)),
             Some(Filling::Identity(..)) | None => None,
         }
+    }
+
+    /// The same in words.
+    pub(crate) fn preset(&self) -> Option<&str> {
+        self.default().map(|(_, says)| says)
     }
 
     /// The expression that all its values are of, if they are.
@@ -229,47 +266,33 @@ impl Column {
         ])
     }
 
-    /// Its row of `information_schema.columns`, but for what it says of its
-    /// table.
-    pub(crate) fn information(&self, database: &str) -> [(&'static str, Value); 27] {
+    /// What `information_schema` says of the type of its values, or of the one below that
+    /// if it is a domain.
+    pub(crate) fn says(&self, database: &str) -> [(&'static str, Value); 10] {
         let kind = self.kind;
-        let identity = self.identity();
-        let numbered =
-            |of: fn(&Steps) -> i64| identity.map(|(_, steps)| of(&steps).to_string()).cell();
-        let is_array = kind.element().is_some();
-        let precise = Precision::of(kind);
-        let longest = kind.longest();
+        // Nothing is said of what is below a domain that is one of another.
+        let below = self.domains.first().map(Domained::typed);
+        let declared = below.or_else(|| self.labels().map(Labels::typed));
+        let is_plain = declared.is_none();
+        let precise = if is_plain {
+            Precision::of(kind)
+        } else {
+            Precision::default()
+        };
+        let longest = kind.longest().filter(|_| is_plain);
         // A letter takes up to four bytes in UTF-8.
         let bytes = longest.map(|longest| longest.saturating_mul(4));
-        let is_text = kind == Kind::one(Scalar::Text) && self.labels.is_none();
+        let is_text = kind == Kind::one(Scalar::Text) && is_plain;
         let bytes = bytes.or_else(|| is_text.then_some(1 << 30));
-        let labels = self.labels();
-        let home = labels.map_or(&Home::System, Labels::home);
-        let udt = labels.map_or_else(|| kind.name(), |labels| labels.name().to_owned());
+        let home = declared.map_or(&Home::System, Typed::home);
+        let udt = declared.map_or_else(|| kind.name(), |typed| typed.name().to_owned());
+        let spoken = match below {
+            None if kind.element().is_some() => "ARRAY".to_owned(),
+            None if is_plain => kind.spoken(),
+            Some(_) | None => "USER-DEFINED".to_owned(),
+        };
         [
-            ("column_name", self.name.as_str().cell()),
-            ("ordinal_position", i32::from(self.number).cell()),
-            (
-                "column_default",
-                self.default()
-                    .filter(|_| self.computed().is_none())
-                    .map(|(_, says)| says)
-                    .cell(),
-            ),
-            (
-                "is_nullable",
-                if self.need == Need::Optional { YES } else { NO }.cell(),
-            ),
-            (
-                "data_type",
-                if is_array {
-                    "ARRAY".cell()
-                } else if labels.is_some() {
-                    "USER-DEFINED".cell()
-                } else {
-                    kind.spoken().cell()
-                },
-            ),
+            ("data_type", spoken.cell()),
             ("character_maximum_length", longest.cell()),
             ("character_octet_length", bytes.cell()),
             ("numeric_precision", precise.digits.cell()),
@@ -279,6 +302,32 @@ impl Column {
             ("udt_catalog", database.cell()),
             ("udt_schema", home.name().cell()),
             ("udt_name", udt.cell()),
+        ]
+    }
+
+    /// Its row of `information_schema.columns`, but for what it says of its
+    /// table.
+    pub(crate) fn information(&self, database: &str) -> Vec<(&'static str, Value)> {
+        let domain = self.domains.first();
+        let placed = domain.map(|domain| domain.typed().placed());
+        // It says what the domain is of, and not that it is one.
+        let below = Self {
+            domains: self.domains.iter().skip(1).cloned().collect(),
+            ..self.clone()
+        };
+        let is_needed =
+            [Some(self.need), domain.map(Domained::need)].contains(&Some(Need::Required));
+        let identity = self.identity();
+        let numbered =
+            |of: fn(&Steps) -> i64| identity.map(|(_, steps)| of(&steps).to_string()).cell();
+        let own = [
+            ("column_name", self.name.as_str().cell()),
+            ("ordinal_position", i32::from(self.number).cell()),
+            (
+                "column_default",
+                self.preset().filter(|_| self.computed().is_none()).cell(),
+            ),
+            ("is_nullable", if is_needed { NO } else { YES }.cell()),
             ("dtd_identifier", self.number.to_string().cell()),
             ("is_self_referencing", NO.cell()),
             ("is_identity", identity.map_or(NO, |_| YES).cell()),
@@ -295,10 +344,13 @@ impl Column {
                 "is_generated",
                 self.computed().map_or("NEVER", |_| "ALWAYS").cell(),
             ),
-            ("domain_name", Value::Null),
+            ("domain_catalog", placed.map(|_| database).cell()),
+            ("domain_schema", placed.map(|of| of.home().name()).cell()),
+            ("domain_name", placed.map(Placed::name).cell()),
             ("collation_name", Value::Null),
             ("generation_expression", self.computed().cell()),
-        ]
+        ];
+        own.into_iter().chain(below.says(database)).collect()
     }
 }
 

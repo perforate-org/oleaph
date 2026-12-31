@@ -11,13 +11,14 @@ use crate::graph::asked::Asked;
 fn asked() -> Asked {
     let mut asked = Asked::default();
     for text in [
-        "CREATE TABLE city (id INT PRIMARY KEY, name TEXT)",
+        "CREATE TABLE city (id INT PRIMARY KEY, name TEXT, tags INT[], doc JSONB)",
         "CREATE TABLE person (id INT PRIMARY KEY, name TEXT, age INT, city INT)",
         "CREATE EDGE TABLE knows (FROM person TO person, since INT)",
         "CREATE INDEX lows ON person (lower(name)) WHERE age > 17",
         "CREATE INDEX towns ON person (city, age)",
         "CREATE INDEX years ON knows (since)",
         "CREATE INDEX said ON city USING bm25 (name)",
+        "CREATE INDEX had ON city USING gin (tags, doc)",
     ] {
         asked.does(text);
     }

@@ -40,7 +40,7 @@ use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Trust;
 use oleaph_hands::Patience;
 use oleaph_shard::Shard;
-use oleaph_storage::{AppName, Deadline, LogEntry};
+use oleaph_storage::Deadline;
 use oleaph_wal::Options;
 
 use super::past::trail::Trail;
@@ -57,7 +57,9 @@ use crate::committee::{Change, Domain, Tenure, Vouchers};
 use crate::order::callers::Callers;
 use crate::order::{Addressee, Order};
 use crate::rejection::Rejection;
-use crate::replica::{Course as Checkpoints, Depot, Ledger, Posted, Settled, moment, start};
+use crate::replica::{
+    Course as Checkpoints, Depot, Ledger, Logged, Posted, Settled, moment, start,
+};
 use crate::vertex::Section;
 use crate::view::{Epoch, Time};
 
@@ -167,7 +169,7 @@ pub struct Settling {
     epoch: Epoch,
     ran: Arc<[Ran]>,
     posted: Vec<Posted>,
-    logged: Vec<(AppName, LogEntry)>,
+    logged: Vec<Logged>,
     kept: Option<Milestone>,
 }
 
@@ -204,7 +206,7 @@ impl Settling {
     }
 
     /// What the shard's apps logged there, for the node to keep.
-    pub(crate) fn logged(&self) -> &[(AppName, LogEntry)] {
+    pub(crate) fn logged(&self) -> &[Logged] {
         &self.logged
     }
 

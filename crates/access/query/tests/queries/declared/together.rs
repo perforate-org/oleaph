@@ -1,5 +1,6 @@
 //! Tables and indexes that a transaction changes among other things.
 
+mod domains;
 mod earlier;
 mod kept;
 mod notices;

@@ -10,6 +10,7 @@ mod drawing;
 mod expr;
 mod names;
 pub(crate) mod narrow;
+mod newest;
 mod tables;
 mod told;
 mod walking;
@@ -847,7 +848,7 @@ impl<'q> Lower<'q> {
     /// the ones before it, which it reads by the name `newest`.
     fn fixpoint(
         &mut self,
-        [first, step]: [&PhysicalPlan; 2],
+        [first, again]: [&PhysicalPlan; 2],
         newest: &str,
         kept: FixpointRows,
         scope: &mut Scope,
@@ -855,11 +856,17 @@ impl<'q> Lower<'q> {
         let outer = scope.apart();
         let mut began = outer.clone();
         let first = self.steps(first.ops(), &mut began)?;
-        let mut within = outer.beside(&began);
-        let newest = within.bind(newest);
-        let mut within = within.apart();
-        let mut step = self.steps(step.ops(), &mut within)?;
-        spend(newest, &mut step);
+        let mut around = outer.beside(&began);
+        let slot = around.bind(newest);
+        let around = around.apart();
+        let mut within = around.clone();
+        let mut step = self.steps(&newest::sooner(again.ops(), newest), &mut within)?;
+        if step.iter().any(Step::draws) {
+            // What is drawn for a row is the same beside each of the newest ones.
+            within = around;
+            step = self.steps(again.ops(), &mut within)?;
+        }
+        newest::spend(slot, &mut step);
         let mut found = within.visible();
         let columns = began.visible().into_iter().map(|(name, from)| {
             let at = found.iter().position(|(other, _)| *other == name);
@@ -871,7 +878,7 @@ impl<'q> Lower<'q> {
         let _filled = scope.join(&within, &outer)?;
         Ok(Step::Fixpoint(Box::new(Fixpoint {
             first,
-            newest,
+            newest: slot,
             step,
             columns,
             repeats: match kept {
@@ -986,27 +993,6 @@ fn at_once(number: Expr) -> Expr {
     let given: Option<Vec<_>> = given.collect();
     let greatest = given.and_then(|given| eval_postgres_function(*greatest, &given).ok());
     greatest.map_or(number, Expr::Constant)
-}
-
-/// Has the step among `steps` that gives a row for each entry of the list in
-/// `slot` leave it behind, if nothing else reads it: each row would have all
-/// of it with it.
-fn spend(slot: Slot, steps: &mut [Step]) {
-    let mut all = 0_usize;
-    each_step(steps, &mut |step| {
-        for expr in step.exprs() {
-            all = all.saturating_add(times_read(slot, expr));
-        }
-    });
-    if all == 1 {
-        each_step(steps, &mut |step| {
-            if let Step::Unnest { list, unnested, .. } = step
-                && matches!(list, Expr::Bound(read) if *read == slot)
-            {
-                *unnested = Unnested::Spent(slot);
-            }
-        });
-    }
 }
 
 /// Has `told` see each of `steps`, and those within them.

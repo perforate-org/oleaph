@@ -18,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 blake3.workspace = true
 # The binary's allocator: see `src/main.rs`.
+libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }
 mimalloc = { version = "0.1", default-features = false, features = ["no_thp"] }
 base64.workspace = true
 getrandom.workspace = true

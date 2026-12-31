@@ -4,7 +4,7 @@
 use leaph_sql::SqlError;
 use oleaph_gql::Unfit;
 pub(crate) use oleaph_query::State;
-use oleaph_query::Unanswered;
+use oleaph_query::{Broken, Fault, Unanswered};
 
 mod blame;
 
@@ -148,6 +148,8 @@ impl From<Unanswered> for Refusal {
             Blame::taken(about)
         } else if let Unanswered::Breach { why, about, .. } = &why {
             Blame::breach(*why, about)
+        } else if let Unanswered::Broken(Broken::Fault(Fault::Domain(domain, rule))) = &why {
+            Blame::outside(domain, rule.as_deref())
         } else {
             return Self::new(state, why.to_string());
         };

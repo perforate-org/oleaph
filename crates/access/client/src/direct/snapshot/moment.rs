@@ -3,8 +3,8 @@
 use lara_graph::NodeLabel;
 use leaph_gql::value::uuid::Uuid;
 use oleaph_gql::{
-    Carried, Fragment, Graph, Listing, Page, Paged, Parted, Question, RecordOf, Scored, Scoring,
-    Sequence, Stretch, Uuids,
+    Beginning, Carried, Fragment, Graph, Listing, Page, Paged, Parted, Question, RecordOf, Scored,
+    Scoring, Sequence, Stretch, Uuids,
 };
 use oleaph_graph::{Ask, GlobalVertexId, Refusal};
 use oleaph_shard::SpaceId;
@@ -56,6 +56,10 @@ impl<S: Shards> Graph for Moment<'_, S> {
 
     async fn listing(&self, stretches: &[Stretch]) -> Result<Listing, Error> {
         self.0.indexed(stretches).await?.listing()
+    }
+
+    async fn beginnings(&self, beginnings: &[Beginning]) -> Result<Listing, Error> {
+        self.0.beginnings(beginnings).await?.listing()
     }
 
     async fn scored(&self, scorings: &[Scoring]) -> Result<Vec<Scored>, Error> {

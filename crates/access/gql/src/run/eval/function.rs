@@ -7,6 +7,7 @@ use leaph_gql::ast::{
     CmpOp, Keyword, ListQuantifier, NormalForm, StringPredicateKind, TrimSpec, TruthValue,
     ValueType,
 };
+use leaph_gql::postgres::PostgresFunction;
 use leaph_gql_eval::cast::eval_cast_expr;
 use leaph_gql_eval::json::eval_json_function;
 use leaph_gql_eval::postgres::{SessionZone, eval_postgres_function};
@@ -46,7 +47,8 @@ pub(in crate::run) fn apply(function: Function, arguments: Vec<Value>) -> Result
     match function {
         Function::Json(function) => return Ok(eval_json_function(function, arguments)?),
         Function::Postgres(function) => {
-            return Ok(eval_postgres_function(function, &arguments)?);
+            let done = eval_postgres_function(function, &arguments);
+            return done.map_err(|error| of_domain(error, &arguments));
         }
         Function::AllDifferent => return all_different(&arguments),
         Function::Same => return same(&arguments),
@@ -80,6 +82,10 @@ pub(in crate::run) fn local(
             known(&arguments)?;
             Ok(zone.json(function, arguments)?)
         }
+        // They go by no clock.
+        Function::Postgres(PostgresFunction::Present | PostgresFunction::Keeping) => {
+            apply(function, arguments)
+        }
         Function::Postgres(function) => {
             known(&arguments)?;
             Ok(zone.function(function, arguments)?)
@@ -91,6 +97,38 @@ pub(in crate::run) fn local(
         }
         function => apply(function, arguments),
     }
+}
+
+/// Why there is no value of `arguments`, by the name of the domain and that of its rule if
+/// it is one of these that they do not keep to: they are the value, the name of the domain,
+/// and those of its rules with what these say.
+fn of_domain(error: ExprEvaluationError, arguments: &[Value]) -> Fault {
+    let (is_empty, called) = match (&error, arguments) {
+        (ExprEvaluationError::NullInDomain, [_, of, ..]) => (true, of),
+        (ExprEvaluationError::OutsideDomain, [_, of, ..]) => (false, of),
+        _ => return error.into(),
+    };
+    let Value::Text(domain) = called else {
+        return error.into();
+    };
+    if is_empty {
+        return Fault::Domain(domain.clone(), None);
+    }
+    let [_, _, Value::List(names), Value::List(said)] = arguments else {
+        return error.into();
+    };
+    let mut rules = names.iter().zip(said);
+    let broken = rules.find_map(|rule| {
+        if let (Value::Text(name), Value::Bool(false)) = rule {
+            Some(name.clone())
+        } else {
+            None
+        }
+    });
+    broken.map_or_else(
+        || error.into(),
+        |rule| Fault::Domain(domain.clone(), Some(rule)),
+    )
 }
 
 /// `value`, or if it is the id of a new vertex, a number that is the id of no other one, new

@@ -15,11 +15,10 @@ fi
 
 listen=127.0.0.1:7001
 # A directory each for the secrets of the node and of the client. A node talks
-# only to those whose public keys it is given, and a client knows it by its own.
-node_key=$("$OLEAPH_BIN" key .cluster/node)
+# only to those whose public keys it is given.
 client_key=$("$OLEAPH_BIN" key .cluster/client)
-# Where the examples find the node.
-echo "1=$listen,$node_key" > .cluster/peer
+# Where the examples find the node, and are sure that it is this one.
+"$OLEAPH_BIN" key .cluster/node --url "$listen" > .cluster/url
 
 # --found makes a new cluster, rather than waiting to be let into one.
 exec "$OLEAPH_BIN" run --id 1 --dir .cluster/node --listen "$listen" --client "$client_key" --found

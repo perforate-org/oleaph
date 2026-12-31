@@ -35,6 +35,11 @@ def _key(*args: str) -> str:
     ).stdout.strip()
 
 
+def secret_of(directory: Path) -> str:
+    """The secret key that is kept in ``directory``."""
+    return _key(str(directory), "--secret")
+
+
 class Node:
     """A cluster of one node.
 
@@ -48,12 +53,12 @@ class Node:
         transport = _key(str(home))
         self.client = self._dir / "client"
         self.charter = self._dir / "charter"
-        self.peer = f"1={listen},{transport}"
+        self.url = _key(str(home), "--url", listen)
         vote = _key(str(home), "--vote", "40")
         member = f"member 1 {listen} {transport} {vote} alice"
         self.charter.write_text(f"shard 40\nspace 7 ledger\n{member}\n", "utf-8")
         args = ["--id", "1", "--dir", str(home), "--listen", listen]
-        args += ["--client", oleaph.client_key(self.client)]
+        args += ["--client", oleaph.public_key(key_dir=self.client)]
         args += ["--bft", str(self.charter), "--found"]
         self._process = subprocess.Popen(
             [OLEAPH, "run", *args],
@@ -63,7 +68,7 @@ class Node:
             encoding="utf-8",
             bufsize=1,
         )
-        self._hear("ready")
+        self._hear(f"ready at {self.url} ")
         # Written once its shard elected a leader.
         self.ask("put started yes", "ok at")
 
@@ -79,9 +84,7 @@ class Node:
         self._hear(expected)
 
     def connect(self) -> Connecting:
-        return oleaph.connect(
-            key_dir=self.client, peers=[self.peer], charters=[self.charter]
-        )
+        return oleaph.connect(self.url, key_dir=self.client, charters=[self.charter])
 
     def __enter__(self) -> Self:
         return self

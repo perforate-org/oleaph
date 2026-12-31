@@ -1,5 +1,5 @@
 import { type RangeOptions, readLimit, type TypedMap } from "@oleaph/data";
-import { Writer } from "@oleaph/data/wire";
+import { type Reader, Writer } from "@oleaph/data/wire";
 
 /** What says whether a span has an end. */
 const UNBOUNDED = 0;
@@ -34,4 +34,11 @@ export function encodeWindow<K, V>(
     .byte(options.reverse ? DESCENDING : ASCENDING)
     .signed(limit === undefined ? UNLIMITED : BigInt(limit))
     .signed(UNLIMITED).frame;
+}
+
+/** The entries of `map` that `frame` holds. */
+export function* entries<K, V>(map: TypedMap<K, V>, frame: Reader): Generator<[K, V], void> {
+  while (frame.more) {
+    yield [map.readKey(frame.bytes()), map.value.fromBytes(frame.bytes())];
+  }
 }

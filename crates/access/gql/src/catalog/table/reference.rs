@@ -1,5 +1,6 @@
 //! The columns by which the rows of a table name rows of a table.
 
+pub(crate) mod key;
 pub(crate) mod timing;
 
 use lara_graph::NodeLabel;
@@ -195,7 +196,7 @@ impl Action {
 mod tests {
     use crate::catalog::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
-    use crate::catalog::table::tests::{begun, done};
+    use crate::catalog::table::alteration::tests::{begun, done};
     use crate::catalog::table::{Rows, Undeclared};
     use crate::catalog::{Catalog, name::Name};
 
