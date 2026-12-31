@@ -14,7 +14,8 @@ lose.
 
 You need Python 3.12 or later, and a node of Oleaph DB of the same version as
 this package: [Getting a node](https://github.com/perforate-org/oleaph/blob/main/docs/install.md)
-says where from. With `oleaph` on your `PATH`, make your program a key, and start a node that lets it in:
+says where from. With `oleaph` on your `PATH`, make your program a key, and
+start a node that lets it in:
 
 ```sh
 pip install oleaph
