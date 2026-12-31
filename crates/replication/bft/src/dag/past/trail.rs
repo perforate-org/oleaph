@@ -3,7 +3,10 @@
 //!
 //! A [`Trail`] holds the heights until the node says the record has them,
 //! up to so many bytes: past that, the oldest go, and the record goes on
-//! from a state the member kept. With the heights go the certificates that
+//! from the state the member settled on last. The heights after that one stay
+//! however many bytes they take, or the record could not go on from it: while
+//! the shard writes more between two states than a trail holds, no state would
+//! do. The member holds the blocks they came of as long. With the heights go the certificates that
 //! show them ([`Replay::show`]), as few as do: each names every version its
 //! state keeps, so one in a thousand versions leaves none unseen.
 //!
@@ -22,7 +25,8 @@ use crate::view::Time;
 /// the committee signs often enough: well within what a state keeps.
 const APART: u64 = 1024;
 
-/// How many states a trail remembers the time of: more than a member keeps.
+/// How many states a trail remembers the time of at least: more than a member
+/// keeps.
 const STATES: usize = 4;
 
 /// What a trail holds past a height.
@@ -38,7 +42,8 @@ pub enum Trailed {
 /// The heights a member applied lately.
 #[derive(Debug)]
 pub(in crate::dag) struct Trail {
-    /// How many bytes of heights it holds at most.
+    /// How many bytes of heights it holds at most, but for those after
+    /// `settled`.
     limit: u64,
     bytes: u64,
     /// The height before the first it holds.
@@ -49,13 +54,15 @@ pub(in crate::dag) struct Trail {
     words: Vec<(Version, Certificate)>,
     /// A certificate of a height the member did not apply yet.
     ahead: Option<Certificate>,
+    /// The state the member settled on last, or started from.
+    settled: Height,
     /// When the shard kept its last states.
     states: BTreeMap<Height, Time>,
 }
 
 impl Trail {
     /// The trail of a member whose ledger is at `height`, of time `time`,
-    /// which holds up to `limit` bytes.
+    /// which holds up to `limit` bytes, and what comes after the last state.
     pub(in crate::dag) fn new(limit: u64, height: Height, time: Time) -> Self {
         Self {
             limit,
@@ -64,6 +71,7 @@ impl Trail {
             passed: VecDeque::new(),
             words: Vec::new(),
             ahead: None,
+            settled: height,
             states: BTreeMap::from([(height, time)]),
         }
     }
@@ -78,13 +86,33 @@ impl Trail {
     pub(in crate::dag) fn pass(&mut self, passed: Passed) {
         if passed.kept().is_some() {
             let _new = self.states.insert(passed.height(), passed.time());
-            if self.states.len() > STATES {
-                let _oldest = self.states.pop_first();
-            }
         }
         self.bytes = self.bytes.saturating_add(passed.len());
         self.passed.push_back(passed);
-        while self.bytes > self.limit && self.drop_first() {}
+        self.shorten();
+    }
+
+    /// Notes that the member settled on the state at `height`, for the record
+    /// to go on from.
+    pub(in crate::dag) fn settle(&mut self, height: Height) {
+        self.settled = self.settled.max(height);
+        self.shorten();
+    }
+
+    /// Lets go of what it holds too much of, the oldest first.
+    fn shorten(&mut self) {
+        let settled = self.settled;
+        while self.states.len() > STATES
+            && let Some(oldest) = self.states.first_entry()
+            && *oldest.key() < settled
+        {
+            let _time = oldest.remove();
+        }
+        while self.bytes > self.limit
+            && let Some(first) = self.passed.front()
+            && first.height() <= settled
+            && self.drop_first()
+        {}
     }
 
     /// Notes `certificate`, now that the ledger is at `height`, whose state
