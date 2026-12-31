@@ -9,13 +9,13 @@ use leaph_sql::Missteps;
 use leaph_sql::schema::Steps;
 use oleaph_codec::{DecodeError, Reader, put_bytes};
 
-use super::choice;
-use super::sequence::{Sequence, decode_steps, encode_steps};
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
 use crate::catalog::source::Clause;
 use crate::catalog::source::Source;
 use crate::catalog::source::text;
+use crate::catalog::table::choice;
+use crate::catalog::table::sequence::{Sequence, decode_steps, encode_steps};
 
 /// What the bytes that UUIDs are made of are derived for.
 const DRAWN: &str = "oleaph 2026-12 uuids of new rows";
@@ -164,8 +164,17 @@ impl Preset {
         self
     }
 
+    /// It, where the column's own sequence counts by `now`, and comes with the catalog of `mark`.
+    pub(crate) const fn stepping(mut self, now: Steps, mark: Mark) -> Self {
+        if let Self::Number { steps, since, .. } = &mut self {
+            *steps = now;
+            *since = mark;
+        }
+        self
+    }
+
     /// It, where the column's own sequence is called `now`.
-    pub(super) fn recalled(mut self, now: &Name) -> Self {
+    pub(in crate::catalog::table) fn recalled(mut self, now: &Name) -> Self {
         if let Self::Number { called, .. } = &mut self {
             *called = now.clone();
         }
@@ -174,7 +183,7 @@ impl Preset {
 
     /// It, of a column that is to be another: the numbers of its own are those of
     /// one that is still to come.
-    pub(super) const fn ended(mut self) -> Self {
+    pub(in crate::catalog::table) const fn ended(mut self) -> Self {
         if let Self::Number { since, .. } = &mut self {
             *since = Mark::NONE;
         }
@@ -182,7 +191,7 @@ impl Preset {
     }
 
     /// It as it is told.
-    pub(super) fn filling(&self) -> Filling<'_> {
+    pub(in crate::catalog::table) fn filling(&self) -> Filling<'_> {
         match self {
             Self::Source(source, written) => Filling::Written(source, written),
             Self::Number { giving, .. } => Filling::Number(*giving),
@@ -194,7 +203,7 @@ impl Preset {
 
     /// It, of a column that comes with the catalog of `mark`, or that comes to
     /// number the rows with that.
-    pub(super) const fn begun(mut self, mark: Mark) -> Self {
+    pub(in crate::catalog::table) const fn begun(mut self, mark: Mark) -> Self {
         if let Self::Number {
             since: since @ Mark::NONE,
             ..
@@ -207,7 +216,7 @@ impl Preset {
 
     /// Appends `kind u8 | (expression written | giving u8 since u64 steps
     /// name | uuids u8 | sequence | clause)`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         match self {
             Self::Source(source, written) => {
                 out.push(0);
@@ -250,7 +259,7 @@ impl Preset {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
             0 => Ok(Self::Source(
                 Source::decode(reader)?,
@@ -325,14 +334,14 @@ impl Occasion {
 
     /// Appends `seconds u64, nanoseconds u32, bytes(by)`; nobody is called
     /// nothing.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         out.extend_from_slice(&self.now.as_secs().to_le_bytes());
         out.extend_from_slice(&self.now.subsec_nanos().to_le_bytes());
         put_bytes(out, self.by().unwrap_or_default().as_bytes())
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let seconds = Duration::from_secs(reader.read()?);
         let nanos = Duration::from_nanos(reader.read::<u32>()?.into());
         let by = text(reader)?;

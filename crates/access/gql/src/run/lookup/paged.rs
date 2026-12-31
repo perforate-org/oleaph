@@ -13,14 +13,17 @@ use leaph_gql::Value;
 use oleaph_codec::{Order as Way, Reader};
 use oleaph_graph::GlobalVertexId;
 
+use super::Entries;
 use super::near::{held, page};
+use super::wanted::{has_null, sought};
 use super::worded::Rest;
-use super::{Entries, compared, sought};
-use crate::catalog::index::entry::{Shelf, Stretch, against};
+use crate::catalog::index::entry::{Shelf, Sought, Stretch, against};
 use crate::plan::expr::{Expr, Order, is_down};
-use crate::plan::{Hop, Lookup, Paging, Slot};
+use crate::plan::looking::Reading;
+use crate::plan::{Hop, Paging, Slot};
 use crate::row::Row;
 use crate::row::element::Edge;
+use crate::run::eval::function;
 use crate::run::eval::known::Known;
 use crate::run::facts::Facts;
 use crate::run::graph::Graph;
@@ -126,29 +129,27 @@ fn direction(order: Order) -> (Way, Nulls) {
     )
 }
 
-/// What `row` is to have next as `lookup` and `paging` say, where the row's
-/// `values` are those to look for; `None` when there is nothing.
+/// What `row` is to have next as `reading` and `paging` say, where the edges have
+/// the row's `values` and are `sought` by the next; `None` when there is nothing.
 fn turn(
     row: &Row,
     from: Slot,
-    (lookup, paging): (&Lookup, &Paging),
-    mut values: Vec<Value>,
+    (reading, paging): (&Reading, &Paging),
+    (values, sought): (Vec<Value>, Vec<Sought>),
 ) -> Option<Turn> {
     let vertex = row.held(from).vertex()?;
-    if values.contains(&Value::Null) {
+    if has_null(&sought) {
         // Nothing compares with one.
         return None;
     }
-    let others = values.split_off(lookup.alike.len().min(values.len()));
     // Nothing that has an entry is like what can have none.
-    let shelf = lookup.index.shelf(Some(vertex)).alike(&values)?;
+    let shelf = reading.index.shelf(Some(vertex)).alike(&values)?;
     let (way, nulls) = direction(paging.order);
     let whole = shelf.valued()?;
-    let (mut stretch, mut nulls) = if lookup.by.is_empty() {
+    let (mut stretch, mut nulls) = if sought.is_empty() {
         (whole, nulls)
     } else {
-        let sought = shelf.both(&sought(lookup, others));
-        (sought.unwrap_or(whole), Nulls::Never)
+        (shelf.both(&sought).unwrap_or(whole), Nulls::Never)
     };
     if stretch.is_empty() {
         return None;
@@ -198,6 +199,25 @@ impl Turn {
     }
 }
 
+/// What `reading` looks for, for each of `rows`: the values under the first
+/// properties, and what goes for that under the next.
+async fn compared<G: Graph>(
+    known: &mut Known<'_, G>,
+    reading: &Reading,
+    rows: &[Row],
+) -> Result<Vec<(Vec<Value>, Vec<Sought>)>, Broken<G::Error>> {
+    let values = known.settle(|sight| {
+        let of = |row| {
+            let values = reading.alike.iter().map(|value| sight.eval(value, row));
+            let values: Vec<_> = values.collect::<Result<_, _>>()?;
+            function::known(&values)?;
+            Ok((values, sought(&reading.by, |value| sight.eval(value, row))?))
+        };
+        rows.iter().map(of).collect::<Result<Vec<_>, _>>()
+    });
+    values.await
+}
+
 /// A row for each of the first few edges that `hop` takes from the vertex of
 /// one of `rows`, by the values that an index beside it has, or for those that
 /// come after the ones before. The last with a value says where that is, in
@@ -208,13 +228,13 @@ impl Turn {
 pub(in crate::run) async fn paged<G: Graph>(
     known: &mut Known<'_, G>,
     hop: &Hop,
-    (lookup, paging): (&Lookup, &Paging),
+    (reading, paging): (&Reading, &Paging),
     rows: &[Row],
 ) -> Result<Vec<Row>, Broken<G::Error>> {
-    let index = &lookup.index;
-    let wanted = compared(known, lookup, rows).await?;
+    let index = &reading.index;
+    let wanted = compared(known, reading, rows).await?;
     let turns = rows.iter().zip(wanted);
-    let turns = turns.filter_map(|(row, values)| turn(row, hop.from, (lookup, paging), values));
+    let turns = turns.filter_map(|(row, values)| turn(row, hop.from, (reading, paging), values));
     let turns: Vec<_> = turns.collect();
     let (way, _) = direction(paging.order);
     let pages = turns
@@ -231,7 +251,7 @@ pub(in crate::run) async fn paged<G: Graph>(
     };
     let read_of = |turn: &Turn| held.get(&turn.stretch, turn.most);
     let bare = turns.iter().filter(|turn| turn.has_nulls(read_of(turn)));
-    let nulls = nulls(known, hop, lookup, bare).await?;
+    let nulls = nulls(known, hop, reading, bare).await?;
     let mut found = Vec::new();
     for turn in &turns {
         let entries = read_of(turn);
@@ -255,13 +275,13 @@ pub(in crate::run) async fn paged<G: Graph>(
 }
 
 /// The edges that `hop` takes for each of `turns` and that have no value where
-/// `lookup` has the others in order, by where the entries of those lie: those
+/// `reading` has the others in order, by where the entries of those lie: those
 /// that the index says so of and, unless they are to be alike in anything, those
 /// without any property.
 async fn nulls<'t, G: Graph>(
     known: &Known<'_, G>,
     hop: &Hop,
-    lookup: &Lookup,
+    reading: &Reading,
     turns: impl Iterator<Item = &'t Turn>,
 ) -> Result<BTreeMap<Stretch, Vec<Edge>>, Broken<G::Error>> {
     let lie = turns.filter_map(|turn| Some((turn.shelf.nulls()?, turn.vertex)));
@@ -275,10 +295,10 @@ async fn nulls<'t, G: Graph>(
     let pages: Vec<_> = pages.collect();
     let read = async { graph.paged(&pages).await.map_err(Broken::Unread) };
     let vertices = lie.values().copied();
-    let vertices: BTreeSet<_> = vertices.filter(|_| lookup.alike.is_empty()).collect();
+    let vertices: BTreeSet<_> = vertices.filter(|_| reading.alike.is_empty()).collect();
     let (read, bare) = try_join(read, Facts::bare_edges(graph, &vertices, hop)).await?;
     let nulls = lie.into_iter().zip(read).map(|((lie, vertex), page)| {
-        let told = lookup.index.edges(&page.entries);
+        let told = reading.index.edges(&page.entries);
         let told = told.map(|edge| Edge::new(edge.ends, edge.number));
         let bare = bare.get(&vertex).into_iter().flatten().copied();
         (lie, bare.chain(told).collect())

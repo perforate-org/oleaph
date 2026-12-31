@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use napi::bindgen_prelude::{Buffer, BufferSlice, Function, PromiseRaw, ToNapiValue};
 use napi::{Env, JsError};
 use napi_derive::napi;
-use oleaph_driver::Failure;
+use oleaph_driver::{Failure, GivenKey};
 
 use crate::answers::Answers;
 
@@ -45,29 +45,64 @@ fn promise<T: Send + 'static, V: ToNapiValue>(
     )
 }
 
-/// Joins a cluster, whose calls hand their answers to `take`.
-///
-/// It is joined as the client whose secret is in `key_dir`, asking `peers`,
-/// each `<id>=<addr>,<key>`, first, and believing the charters in the files
-/// `charters`.
+/// The key a client goes by: a secret, or a directory that keeps one.
+#[napi(object, object_to_js = false)]
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Holding {
+    /// The secret.
+    pub key: Option<String>,
+    /// The directory.
+    pub key_dir: Option<String>,
+}
+
+impl Holding {
+    fn given(self) -> GivenKey {
+        GivenKey::new(self.key, self.key_dir.map(PathBuf::from))
+    }
+}
+
+/// Joins the cluster at `url`, whose calls hand their answers to `take`, as the
+/// client that goes by the key of `holding`, believing the charters in the
+/// files `charters`.
 #[napi]
 pub fn connect<'env>(
     env: &'env Env,
-    key_dir: String,
-    peers: Vec<String>,
+    url: Option<String>,
+    holding: Holding,
     charters: Vec<String>,
     take: Function<'env, Buffer, ()>,
 ) -> napi::Result<PromiseRaw<'env, Cluster>> {
     let answers = Answers::to(&take)?;
     let charters = charters.into_iter().map(PathBuf::from).collect();
-    let work = oleaph_driver::Cluster::join(key_dir.into(), peers, charters);
+    let work = oleaph_driver::Cluster::join(url, holding.given(), charters);
     promise(env, work, |joined| Cluster { joined, answers })
 }
 
-/// The public key a node lets the client whose secret is in `key_dir` in by.
+/// The public key a node lets the client in by that goes by the key of
+/// `holding`.
 #[napi]
-pub fn client_key(env: Env, key_dir: String) -> napi::Result<String> {
-    oleaph_driver::client_key(key_dir.as_ref()).map_err(|failure| thrown(&failure, env))
+pub fn public_key(env: Env, holding: Holding) -> napi::Result<String> {
+    let public = holding.given().public();
+    public.map_err(|failure| thrown(&failure, env))
+}
+
+/// A key of a client, and its public half.
+#[napi(object, object_from_js = false)]
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct NewKey {
+    /// What the client goes by: a secret.
+    pub key: String,
+    /// What a node lets it in by.
+    pub public_key: String,
+}
+
+/// A new key of a client.
+#[napi]
+pub fn new_key(env: Env) -> napi::Result<NewKey> {
+    let (key, public_key) = oleaph_driver::new_key().map_err(|failure| thrown(&failure, env))?;
+    Ok(NewKey { key, public_key })
 }
 
 /// A cluster joined.
@@ -80,15 +115,27 @@ pub struct Cluster {
 
 #[napi]
 impl Cluster {
-    /// The space named `name`.
+    /// The space named `name`, or else the one the URL names.
     #[napi]
     pub fn space<'env>(
         &self,
         env: &'env Env,
-        name: String,
+        name: Option<String>,
     ) -> napi::Result<PromiseRaw<'env, Space>> {
         let answers = self.answers.clone();
         promise(env, self.joined.space(name), |here| Space { here, answers })
+    }
+
+    /// Lets the call `id`, which is made next, be stopped.
+    #[napi]
+    pub fn stoppable(&self, id: u32) {
+        self.answers.stoppable(id);
+    }
+
+    /// Stops the call `id`, if it only reads. Nobody waits for it any more.
+    #[napi]
+    pub fn stop(&self, id: u32) {
+        self.answers.stop(id);
     }
 
     /// Leaves the cluster once what is under way is done.
@@ -124,7 +171,8 @@ impl Space {
     /// The entries the window of the frame `asked` asks for.
     #[napi]
     pub fn range(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.range(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.here.range(asked, stop));
     }
 
     /// The first of the entries [`Space::range`] reads, and the frame to
@@ -144,7 +192,8 @@ impl Space {
     /// What the statement of the frame `asked` comes to.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.query(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.here.query(asked, stop));
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -160,11 +209,60 @@ impl Space {
         })
     }
 
+    /// A transaction of the space.
+    #[napi]
+    pub fn transact(&self, env: Env) -> napi::Result<Transaction> {
+        let begun = self
+            .here
+            .transact()
+            .map_err(|failure| thrown(&failure, env))?;
+        Ok(Transaction {
+            begun,
+            answers: self.answers.clone(),
+        })
+    }
+
     /// What `key` holds, to write to it while it still does.
     #[napi]
     pub fn look<'env>(&self, env: &'env Env, key: &[u8]) -> napi::Result<PromiseRaw<'env, Look>> {
         let answers = self.answers.clone();
         promise(env, self.here.look(key), |seen| Look { seen, answers })
+    }
+}
+
+/// A transaction under way: each call writes the frame `writes` first, and is
+/// as `oleaph_driver::Transaction` says.
+#[napi]
+#[derive(Debug)]
+pub struct Transaction {
+    begun: oleaph_driver::Transaction,
+    answers: Answers,
+}
+
+#[napi]
+impl Transaction {
+    /// The values the keys of the frame `keys` hold, as a frame.
+    #[napi]
+    pub fn get_many(&self, id: u32, writes: &[u8], keys: &[u8]) {
+        self.answers.answer(id, self.begun.get_many(writes, keys));
+    }
+
+    /// The entries the window of the frame `asked` asks for.
+    #[napi]
+    pub fn range(&self, id: u32, writes: &[u8], asked: &[u8]) {
+        self.answers.answer(id, self.begun.range(writes, asked));
+    }
+
+    /// Commits all it wrote, or none.
+    #[napi]
+    pub fn commit(&self, id: u32, writes: &[u8]) {
+        self.answers.answer(id, self.begun.commit(writes));
+    }
+
+    /// Ends it without a write: whether what it read stood at one moment.
+    #[napi]
+    pub fn verify(&self, id: u32) {
+        self.answers.answer(id, self.begun.verify());
     }
 }
 
@@ -181,7 +279,8 @@ impl Snapshot {
     /// What the statement of the frame `asked` finds.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.then.query(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.then.query(asked, stop));
     }
 }
 

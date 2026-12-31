@@ -50,6 +50,23 @@ on reading and writing meanwhile.
   column that others refer to is dropped only with `CASCADE`.
 - A node at the end of an edge cannot be deleted, unless the edge table says `ON DELETE CASCADE`.
 
+## Changing a table that is in use
+
+Others read and write a table while it changes. A new constraint still takes as long as it takes to
+read the rows that are there, and fails if one does not keep to it. It can be added in two steps:
+
+```sql
+ALTER TABLE task ADD CONSTRAINT named CHECK (length(says) > 0) NOT VALID;
+ALTER TABLE task VALIDATE CONSTRAINT named;
+```
+
+- With `NOT VALID`, a check or a foreign key binds the rows that are written from then on, and those
+  that are there are not read.
+- `VALIDATE CONSTRAINT` reads them. If one does not keep to it, the statement fails, and the
+  constraint goes on to bind only what is written.
+- With `USING INDEX`, a unique index that is there becomes a key of its table, as in
+  `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`. The index takes the name of the key.
+
 ## Indexes
 
 `CREATE INDEX ON person (kind, at DESC)` serves equality on its first columns and a range or an
@@ -69,7 +86,15 @@ CREATE UNIQUE INDEX ON person (lower(mail)) WHERE NOT gone;
 `CREATE INDEX ON note USING bm25 (says)` is an index of the words of a text, for
 `SELECT id FROM note ORDER BY text_score(says, 'red boat') DESC LIMIT 10`.
 `INCLUDE (owner)` after the text has it keep other columns, which speeds up searches by people who may
-[see only some rows](queries.md#words-in-texts). An index of values has no `INCLUDE`.
+[see only some rows](queries.md#words-in-texts). An index of values takes `INCLUDE` too, but it
+only says so: the other columns take no room there, and a query reads them from the row.
+
+`CREATE INDEX ON note USING gin (tags, doc)` is an index of what is in arrays and `jsonb` documents.
+A query reads it for `tags @> '{red,new}'`, `tags && '{red,new}'`, `'red' = ANY (tags)`,
+`doc @> '{"state": "open"}'` and `doc ? 'state'` (`?|` and `?&` as well), and for `AND` and `OR` of
+these. `jsonb_path_ops` after `doc` leaves out what only `?` needs, so that the index is smaller.
+Of a `tsvector`, such an index has the words, and a query reads it for
+[`@@`](queries.md#words-as-postgresql-finds-them).
 
 ## Computed columns
 
@@ -85,8 +110,12 @@ it is filled in for each. A column that it reads is dropped only with `CASCADE`.
   the writes. A `GENERATED ALWAYS` column takes a value only from `COPY` and from
   `INSERT … OVERRIDING SYSTEM VALUE`, as in PostgreSQL, so that a dump can be read back.
 - `CREATE SEQUENCE` counts by itself, and `nextval`, `setval`, `currval` and `lastval` work as in
-  PostgreSQL. A rollback gives no number back and takes no `setval` back. Writers may use numbers
-  that they took before for up to a second after a `setval` or a `RESTART`.
+  PostgreSQL. A rollback gives no number back and takes no `setval` back. Others may use numbers
+  that they took before for up to a second after a `setval`, a `RESTART` or another
+  change of how it counts.
+- `ALTER SEQUENCE nr INCREMENT BY 5`, and `ALTER COLUMN id SET INCREMENT BY 5` of an identity
+  column, go on from the last number that anyone took. A limit that this number is beyond is
+  refused.
 - `UUID` takes 16 bytes. As a default, `gen_random_uuid()` (or `uuidv4()`) spreads new rows over
   the shards, which suits the primary key of a table with many writes. `uuidv7()` puts them in
   order of time. In GQL write `CAST('…' AS UUID)`.
@@ -117,6 +146,25 @@ says. A row keeps the text of its label, which is what GQL reads.
 - An index finds one label at once. `<`, `>` and `ORDER BY` go through the rows, as the index has
   the labels in the order of their texts.
 - PostgreSQL's clients are told that the values are texts.
+
+## Domains
+
+```sql
+CREATE DOMAIN email AS TEXT CHECK (VALUE LIKE '%@%');
+CREATE TABLE person (id bigserial PRIMARY KEY, mail email NOT NULL);
+ALTER DOMAIN email ADD CONSTRAINT short CHECK (length(VALUE) < 255);
+DROP DOMAIN email;
+```
+
+A domain is a type with rules of its own. Every value of a column of one keeps to its rules, and so
+does what is `CAST` to it. It is kept, compared and sent to clients as the type it is made of.
+
+- `ALTER DOMAIN` adds and drops rules, and sets or drops `NOT NULL` and the default. What is there
+  already is held against it: a new rule that some row does not meet is refused.
+- A domain can be made of another, and has the rules of both.
+- A rule may not go by the time or by who asks, and neither reads a table.
+- A domain with columns of it cannot be dropped, unless the statement says `CASCADE`, which drops the
+  columns.
 
 ## Views
 

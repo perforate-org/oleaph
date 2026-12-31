@@ -375,6 +375,21 @@ fn an_index_of_words_includes_what_tells_texts_apart() {
     assert_eq!(named(&asked), ["p_pkey", "p_says_by_id_idx"]);
 }
 
+#[test]
+fn an_index_of_values_includes_others_in_name_only() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE p (id INTEGER PRIMARY KEY, a INTEGER, b TEXT, more JSONB)");
+    asked.sql_fails("CREATE INDEX ON p (a) INCLUDE (nobody)", "nobody");
+    asked.does("CREATE UNIQUE INDEX ON p (a) INCLUDE (b, more, a) WHERE b > 'c'");
+    assert_eq!(named(&asked), ["p_pkey", "p_a_b_more_a1_idx"]);
+    asked.does("ALTER TABLE p ALTER COLUMN more TYPE TEXT");
+    assert_eq!(named(&asked), ["p_pkey", "p_a_b_more_a1_idx"]);
+    asked.does("ALTER TABLE p DROP COLUMN more");
+    assert_eq!(named(&asked), ["p_pkey"], "it goes with what it includes");
+    asked.does("CREATE INDEX ON p (lower(b), upper(b), lower(b || 'x'))");
+    assert_eq!(named(&asked), ["p_pkey", "p_lower_upper_lower1_idx"]);
+}
+
 const VALUES: [&str; 5] = ["NULL", "0", "1", "2", "3"];
 
 /// What a query wants of `a`, `b` and `c`, and in what order.
@@ -438,5 +453,83 @@ proptest! {
             };
             prop_assert_eq!(sorted(&indexed), sorted(&bare), "{}", text);
         }
+    }
+}
+
+//= docs/tables.md#changing-a-table-that-is-in-use
+//# With `USING INDEX`, a unique index that is there becomes a key of its
+//# table, as in `ALTER TABLE task ADD PRIMARY KEY USING INDEX task_id`.
+#[test]
+fn an_index_comes_to_be_of_a_key() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE page (a INTEGER, b INTEGER, c TEXT)");
+    asked.does("CREATE TABLE other (a INTEGER)");
+    asked.changes("INSERT INTO page VALUES (1, 1, 'x'), (2, 1, NULL)");
+    for index in [
+        "CREATE UNIQUE INDEX one ON page (a)",
+        "CREATE UNIQUE INDEX two ON page (c) NULLS NOT DISTINCT",
+        "CREATE UNIQUE INDEX few ON page (a) WHERE b > 1",
+        "CREATE UNIQUE INDEX low ON page (lower(c))",
+        "CREATE UNIQUE INDEX again ON page (a DESC, b)",
+        "CREATE INDEX many ON page (b)",
+        "CREATE UNIQUE INDEX others ON other (a)",
+    ] {
+        asked.does(index);
+    }
+    for (index, why) in [
+        ("few", "some rows or expressions"),
+        ("low", "some rows or expressions"),
+        ("again", "in another order"),
+        ("many", "not unique"),
+        ("others", "no index called others"),
+        ("none", "no index called none"),
+    ] {
+        asked.sql_fails(
+            &format!("ALTER TABLE page ADD UNIQUE USING INDEX {index}"),
+            why,
+        );
+    }
+    asked.does("ALTER TABLE page ADD CONSTRAINT page_pkey PRIMARY KEY USING INDEX one");
+    asked.sql_fails("DROP INDEX one", "one");
+    asked.sql_fails("DROP INDEX page_pkey", "table page");
+    asked.change_fails("INSERT INTO page (b) VALUES (3)", "may not be null");
+    asked.change_fails("INSERT INTO page (a) VALUES (1)", "only one may");
+    asked.sql_fails(
+        "ALTER TABLE page ADD UNIQUE USING INDEX page_pkey",
+        "page_pkey",
+    );
+    asked.sql_fails(
+        "ALTER TABLE page ADD CONSTRAINT more UNIQUE USING INDEX page_pkey",
+        "page_pkey",
+    );
+    asked.does("ALTER TABLE page ADD UNIQUE USING INDEX two");
+    asked.change_fails("INSERT INTO page (a) VALUES (3)", "only one may");
+    asked.does("ALTER TABLE page DROP CONSTRAINT two");
+    asked.changes("INSERT INTO page (a) VALUES (3)");
+    asked.does("CREATE UNIQUE INDEX two ON page (c)");
+    asked.does("ALTER TABLE page ADD CONSTRAINT called UNIQUE USING INDEX two");
+    asked.changes("INSERT INTO page (a) VALUES (4)");
+    asked.change_fails("INSERT INTO page VALUES (5, 5, 'x')", "only one may");
+}
+
+#[test]
+fn a_key_is_named_after_what_its_index_keeps_beside_it() {
+    let mut asked = Asked::default();
+    asked.does("CREATE TABLE t (a INTEGER, b TEXT, c TEXT, UNIQUE (a) INCLUDE (b, c), PRIMARY KEY (b) INCLUDE (a))");
+    asked.does("ALTER TABLE t ADD CONSTRAINT own UNIQUE (c) INCLUDE (a)");
+    let catalog = asked.held().catalog();
+    let (_, table) = catalog.standing().next().unwrap();
+    let names: Vec<_> = table.keys().iter().map(|key| key.name().as_str()).collect();
+    assert_eq!(names, ["t_pkey", "t_a_b_c_key", "own"]);
+    let widths = table.keys().iter().map(|key| key.by().sorted().len());
+    assert!(
+        widths.into_iter().all(|width| width == 1),
+        "only the key has to differ"
+    );
+    for (key, why) in [
+        ("(a) INCLUDE (z)", "beside no column"),
+        ("(z)", "of no column"),
+    ] {
+        asked.sql_fails(&format!("ALTER TABLE t ADD UNIQUE {key}"), why);
     }
 }

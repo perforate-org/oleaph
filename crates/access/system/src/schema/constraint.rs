@@ -1,6 +1,6 @@
 //! What the rows of a table keep to.
 
-use oleaph_gql::{Action, Actions, Checked, Sharing, Value};
+use oleaph_gql::{Action, Actions, Binds, Checked, Sharing, Value};
 
 use super::column::Column;
 use crate::cell::{Cell as _, NO, YES};
@@ -13,13 +13,14 @@ use crate::said::{Naming, quoted};
 pub(crate) struct Constraint {
     id: Oid,
     name: String,
-    /// The table, by its name too.
+    /// The table or the domain, by its name too.
     of: (Oid, Placed),
     columns: Vec<Column>,
     /// The index that sees to it, of the other table where it refers to one, if
     /// one does.
     index: Oid,
     rule: Rule,
+    binds: Binds,
 }
 
 /// What a constraint says.
@@ -43,6 +44,8 @@ pub(crate) enum Rule {
     },
     /// A condition of the columns, as it was written, is false of no row.
     Checks(String),
+    /// The same of every value of a domain.
+    Confines(String),
 }
 
 /// The constraint of a table that another table refers to.
@@ -79,7 +82,7 @@ impl Rule {
             Self::Primary => ('p', "PRIMARY KEY"),
             Self::Unique(_) => ('u', "UNIQUE"),
             Self::Refers { .. } => ('f', "FOREIGN KEY"),
-            Self::Checks(_) => ('c', "CHECK"),
+            Self::Checks(_) | Self::Confines(_) => ('c', "CHECK"),
         }
     }
 }
@@ -100,7 +103,13 @@ impl Constraint {
             columns,
             index,
             rule,
+            binds: Binds::All,
         }
+    }
+
+    /// It, which `binds` those rows.
+    pub(crate) fn binding(self, binds: Binds) -> Self {
+        Self { binds, ..self }
     }
 
     /// What it is known by.
@@ -118,8 +127,20 @@ impl Constraint {
     pub(crate) fn ties(&self, table: Oid) -> bool {
         match &self.rule {
             Rule::Refers { to, .. } => to.0 == table || self.of.0 == table,
-            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => false,
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) | Rule::Confines(_) => false,
         }
+    }
+
+    /// What a domain keeps to by the rule called `name`, `written` so, which is known by
+    /// `id`.
+    pub(crate) fn confining(known: (Oid, String), of: (Oid, Placed), written: String) -> Self {
+        let rule = Rule::Confines(written);
+        Self::new(known, of, Vec::new(), (Oid::NONE, rule))
+    }
+
+    /// Whether it is of a table.
+    pub(crate) const fn is_of_table(&self) -> bool {
+        !matches!(self.rule, Rule::Confines(_))
     }
 
     /// Whether it is a condition of the rows of `table`.
@@ -131,12 +152,22 @@ impl Constraint {
     /// needs where `naming` is short, and names are looked for where `searched`
     /// says.
     pub(crate) fn definition(&self, naming: Naming, searched: &Searched) -> String {
+        let mut said = self.declared(naming, searched);
+        said.push_str(match self.binds {
+            Binds::All => "",
+            Binds::Written => " NOT VALID",
+        });
+        said
+    }
+
+    /// As [`Self::definition`], whichever rows it binds.
+    fn declared(&self, naming: Naming, searched: &Searched) -> String {
         let columns = listed(&self.columns);
         match &self.rule {
             Rule::Primary => format!("PRIMARY KEY ({columns})"),
             Rule::Unique(Sharing::One | Sharing::Many) => format!("UNIQUE ({columns})"),
             Rule::Unique(Sharing::Alone) => format!("UNIQUE NULLS NOT DISTINCT ({columns})"),
-            Rule::Checks(condition) => match naming {
+            Rule::Checks(condition) | Rule::Confines(condition) => match naming {
                 Naming::Whole => format!("CHECK ({})", within(condition)),
                 Naming::Short => format!("CHECK {}", within(condition)),
             },
@@ -170,7 +201,7 @@ impl Constraint {
     fn waits(&self) -> [bool; 2] {
         match self.rule {
             Rule::Refers { checked, .. } => [checked != Checked::Each, checked == Checked::Commit],
-            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => [false; 2],
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) | Rule::Confines(_) => [false; 2],
         }
     }
 
@@ -184,9 +215,17 @@ impl Constraint {
                 let on = (updated.0, deleted.0, 's');
                 (to.0, Some(numbers(key)), on)
             }
-            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => (Oid::NONE, None, (' ', ' ', ' ')),
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) | Rule::Confines(_) => {
+                (Oid::NONE, None, (' ', ' ', ' '))
+            }
         };
         let [deferrable, deferred] = self.waits();
+        let (table, domain) = if self.is_of_table() {
+            (self.of.0, Oid::NONE)
+        } else {
+            (Oid::NONE, self.of.0)
+        };
+        let own = self.is_of_table().then(|| numbers(&self.columns));
         [
             ("oid", self.id.cell()),
             ("conname", self.name.as_str().cell()),
@@ -194,9 +233,9 @@ impl Constraint {
             ("contype", self.rule.called().0.cell()),
             ("condeferrable", deferrable.cell()),
             ("condeferred", deferred.cell()),
-            ("convalidated", true.cell()),
-            ("conrelid", self.of.0.cell()),
-            ("contypid", Oid::NONE.cell()),
+            ("convalidated", (self.binds == Binds::All).cell()),
+            ("conrelid", table.cell()),
+            ("contypid", domain.cell()),
             ("conindid", self.index.cell()),
             ("conparentid", Oid::NONE.cell()),
             ("confrelid", refers.cell()),
@@ -208,9 +247,9 @@ impl Constraint {
             // What is inherited, though nothing inherits, is a condition.
             (
                 "connoinherit",
-                (!matches!(self.rule, Rule::Checks(_))).cell(),
+                (!matches!(self.rule, Rule::Checks(_) | Rule::Confines(_))).cell(),
             ),
-            ("conkey", numbers(&self.columns).cell()),
+            ("conkey", own.cell()),
             ("confkey", key.cell()),
         ]
     }
@@ -241,7 +280,7 @@ impl Constraint {
         let distinct = match self.rule {
             Rule::Unique(Sharing::One | Sharing::Many) => Some(YES),
             Rule::Unique(Sharing::Alone) => Some(NO),
-            Rule::Primary | Rule::Refers { .. } | Rule::Checks(_) => None,
+            Rule::Primary | Rule::Refers { .. } | Rule::Checks(_) | Rule::Confines(_) => None,
         };
         let place = self.place(database);
         let [deferrable, deferred] = self.waits().map(|waits| if waits { YES } else { NO });
@@ -259,7 +298,7 @@ impl Constraint {
         &self,
         database: &str,
     ) -> Option<impl Iterator<Item = (&'static str, Value)> + use<>> {
-        let Rule::Checks(condition) = &self.rule else {
+        let (Rule::Checks(condition) | Rule::Confines(condition)) = &self.rule else {
             return None;
         };
         let clause = [("check_clause", format!("({})", within(condition)).cell())];
@@ -275,7 +314,7 @@ impl Constraint {
         let (places, columns) = match &self.rule {
             Rule::Refers { by, .. } => (by.places.as_slice(), self.columns.as_slice()),
             Rule::Primary | Rule::Unique(_) => (&[][..], self.columns.as_slice()),
-            Rule::Checks(_) => (&[][..], &[][..]),
+            Rule::Checks(_) | Rule::Confines(_) => (&[][..], &[][..]),
         };
         let columns = (1_i32..).zip(columns).enumerate();
         columns.map(move |(at, (nth, column))| {
@@ -295,7 +334,9 @@ impl Constraint {
     fn about(&self, database: &str) -> ([(&'static str, Value); 6], &[Column]) {
         let (table, columns) = match &self.rule {
             Rule::Refers { to, key, .. } => (&to.1, key),
-            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) => (&self.of.1, &self.columns),
+            Rule::Primary | Rule::Unique(_) | Rule::Checks(_) | Rule::Confines(_) => {
+                (&self.of.1, &self.columns)
+            }
         };
         let [catalog, schema, name] = self.called(database);
         let table = [
@@ -312,7 +353,7 @@ impl Constraint {
     /// Its row of `information_schema.constraint_table_usage`, which has no
     /// conditions.
     pub(crate) fn uses(&self, database: &str) -> Option<[(&'static str, Value); 6]> {
-        let is_there = !matches!(self.rule, Rule::Checks(_));
+        let is_there = !matches!(self.rule, Rule::Checks(_) | Rule::Confines(_));
         is_there.then(|| self.about(database).0)
     }
 

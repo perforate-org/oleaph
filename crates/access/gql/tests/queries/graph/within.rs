@@ -142,6 +142,10 @@ impl Within<'_> {
                 self.catalog = self.catalog.enumerate(&name, &labels)?;
                 Ok(())
             }
+            TableChange::Confine(name, domain) => {
+                self.catalog = self.catalog.confine(&name, &domain)?;
+                Ok(())
+            }
             TableChange::Relabel(_)
             | TableChange::Rename(_)
             | TableChange::House(..)
@@ -153,11 +157,14 @@ impl Within<'_> {
             | TableChange::Count(..)
             | TableChange::Own(..)
             | TableChange::Restart(..)
+            | TableChange::Recount(..)
             | TableChange::Remark(..)
             | TableChange::Uncount(..)
             | TableChange::Narrow(..)
             | TableChange::Alter(..)
             | TableChange::Require(..)
+            | TableChange::Prove(..)
+            | TableChange::Adopt(..)
             | TableChange::Bind(..)
             | TableChange::Index(IndexChange::Drop { .. })
             | TableChange::Astray(..) => Err(Failed::Undefined),

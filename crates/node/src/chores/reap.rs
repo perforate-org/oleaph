@@ -28,6 +28,7 @@ use oleaph_shard::{LookOn, ReapPass, ShardId};
 use oleaph_storage::{Answer, Command, Deadline, Hand, Op, Outcome, Script};
 use oleaph_turns::Whose;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
 use super::committees::errand::on_turn;
 use crate::charter::Committees;
@@ -38,15 +39,24 @@ pub const EVERY: Duration = Duration::from_secs(1);
 /// How many looks one round takes at most.
 const LOOKS: usize = 16;
 
-/// How many steps one round takes at most with a graph written afresh. Each
-/// writes some thousand vertices and edges, in between the shard's other work.
-const STEPS: usize = 32;
+/// How many steps one round takes at most with a graph written afresh.
+const STEPS: usize = 256;
+
+/// How many of them one takes in a BFT shard, whose member's turn is short.
+const SIGNED: usize = 64;
+
+/// How many times as long as a step took nothing more is written, so that the
+/// shard's other work, and that of others on the machine, goes on meanwhile.
+const REST: u32 = 2;
 
 /// Where reaping goes on in each shard.
 #[derive(Debug, Default)]
 pub struct Reaping {
     /// Where, in those this node leads.
     led: BTreeMap<ShardId, ReapPass>,
+    /// The writing afresh of the graph of each of those that has one to.
+    /// It ends with this.
+    writing: BTreeMap<ShardId, JoinSet<()>>,
     /// The round of each BFT shard that goes on or ended last, which comes to
     /// where the next begins. It ends with this.
     seated: BTreeMap<ShardId, JoinSet<ReapPass>>,
@@ -64,10 +74,28 @@ impl Reaping {
                 continue;
             }
             swept(&replica).await;
+            self.write_on(&replica);
             let pass = self.led.entry(replica.shard().id()).or_default();
             reaped = reaped.saturating_add(led(&replica, pass).await);
         }
         reaped
+    }
+
+    /// Has the shard that `replica` leads go on with a graph written afresh, if
+    /// it has one, beside the node's other chores.
+    fn write_on(&mut self, replica: &Arc<Replica>) {
+        let shard = replica.shard().id();
+        if let Some(steps) = self.writing.get_mut(&shard) {
+            while steps.try_join_next().is_some() {}
+            if !steps.is_empty() {
+                return;
+            }
+            let _ended = self.writing.remove(&shard);
+        }
+        if replica.read_local(|state| state.graph().is_writing()) {
+            let steps = self.writing.entry(shard).or_default();
+            let _handle = steps.spawn(written(Arc::clone(replica)));
+        }
     }
 
     /// Starts to do so in each shard of `committees` whose members' turn is
@@ -93,19 +121,32 @@ impl Reaping {
 }
 
 /// Has the shard that `replica` leads clear a little of what is left there of
-/// keys that went to other shards, and go on with a graph written afresh.
+/// keys that went to other shards.
 async fn swept(replica: &Replica) {
-    for step in 0..STEPS {
-        let left = replica.read_local(|state| {
-            let writing = state.graph().is_writing();
-            writing || (step == 0 && state.kv().moving().is_littered().unwrap_or(false))
-        });
+    if replica.read_local(|state| state.kv().moving().is_littered()) {
         // A sweep that did not apply is made again on the next round.
-        let sweep = Command::Hand(Hand::Sweep);
-        if !left || replica.propose(sweep).await.is_err() {
+        drop(replica.propose(Command::Hand(Hand::Sweep)).await);
+    }
+}
+
+/// Has the shard that `replica` leads go on with a graph written afresh until
+/// it is whole, some steps at most.
+async fn written(replica: Arc<Replica>) {
+    for _ in 0..STEPS {
+        let began = Instant::now();
+        // A step that did not apply is made again on the next round.
+        if !replica.read_local(|state| state.graph().is_writing())
+            || replica.propose(Command::Hand(Hand::Sweep)).await.is_err()
+        {
             break;
         }
+        rested(began).await;
     }
+}
+
+/// Waits [`REST`] times as long as it is since `began`.
+async fn rested(began: Instant) {
+    tokio::time::sleep(began.elapsed().saturating_mul(REST)).await;
 }
 
 /// Has the shard that `replica` leads remove what expired of the next keys, as
@@ -142,7 +183,7 @@ async fn led(replica: &Replica, pass: &mut ReapPass) -> usize {
 /// remove what expired of the next keys, as `pass` goes on: where the next
 /// round does.
 async fn attended(replica: Arc<BftReplica>, mut pass: ReapPass) -> ReapPass {
-    for _ in 0..STEPS {
+    for _ in 0..SIGNED {
         let writing = replica.read(|state| state.graph().is_writing()).await;
         let sweep = Command::Hand(Hand::Sweep).encode();
         let Some(sweep) = sweep.ok().filter(|_| writing.is_ok_and(|on| on)) else {

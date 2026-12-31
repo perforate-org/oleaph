@@ -26,15 +26,51 @@ const FAN: usize = 8;
 /// millisecond to make.
 const SIZES: [usize; 3] = [YOUNG, 1024, 8192];
 
+/// Whose things a [`Kept`] tells of: the vertices of the partitions from one
+/// on, and before another if there is one.
+#[derive(Debug, Clone, Copy)]
+struct Whose {
+    from: Vgp,
+    before: Option<Vgp>,
+}
+
+impl Whose {
+    /// Those of every partition.
+    const ALL: Self = Self {
+        from: Vgp::new(0),
+        before: None,
+    };
+
+    /// Whether `vertex` is one of them.
+    fn has(self, vertex: GlobalVertexId) -> bool {
+        let vgp = vertex.vgp();
+        self.from <= vgp && self.before.is_none_or(|before| vgp < before)
+    }
+
+    /// Those before the partition `at`, and the others.
+    const fn halves(self, at: Vgp) -> (Self, Self) {
+        let left = Self {
+            before: Some(at),
+            ..self
+        };
+        (left, Self { from: at, ..self })
+    }
+}
+
 /// Things done, each with its version and its vertex: they come in order, and
 /// the oldest go first.
 ///
-/// A clone costs little, however many it holds.
-#[derive(Debug, Clone, Default)]
+/// A clone costs little, however many it holds, and so does a split: both
+/// halves go on with the runs of the whole, each telling only of what is its
+/// own.
+#[derive(Debug, Clone)]
 pub(super) struct Kept {
+    /// Whose things it tells of. The runs may hold others too, from before it
+    /// was split.
+    whose: Whose,
     /// Those before `young`, the oldest first.
     runs: Vec<Arc<Run>>,
-    /// About how many bytes the runs take.
+    /// About how many bytes the runs take, those that others share too.
     size: usize,
     /// The newest, in the order they were done.
     young: Vec<Thing>,
@@ -43,6 +79,17 @@ pub(super) struct Kept {
 /// The size of a run of `len` things: the last of [`SIZES`] it has.
 fn size(len: usize) -> Option<usize> {
     SIZES.into_iter().rev().find(|size| len >= *size)
+}
+
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            whose: Whose::ALL,
+            runs: Vec::new(),
+            size: 0,
+            young: Vec::new(),
+        }
+    }
 }
 
 impl Kept {
@@ -64,7 +111,9 @@ impl Kept {
                 break;
             };
             let runs = self.runs.split_off(alike);
-            let things: Vec<Thing> = runs.iter().flat_map(|run| run.all()).collect();
+            let things = runs.iter().flat_map(|run| run.all());
+            let things = things.filter(|(vertex, ..)| self.whose.has(*vertex));
+            let things: Vec<Thing> = things.collect();
             self.size = self.runs.iter().map(|run| run.size()).sum();
             self.keep(things);
         }
@@ -119,7 +168,7 @@ impl Kept {
         let runs = self.past(until).iter().rev();
         let settled = runs.flat_map(|run| run.all().into_iter().rev());
         let all = self.young.iter().rev().copied().chain(settled);
-        all.filter(move |(_, version, _)| *version > until)
+        all.filter(move |(vertex, version, _)| *version > until && self.whose.has(*vertex))
     }
 
     /// What was done by the versions past `until`, the newest few.
@@ -152,24 +201,20 @@ impl Kept {
         self.runs.get(first..).unwrap_or_default()
     }
 
-    /// Splits off what was done in the partitions from `at` on.
+    /// Splits off what was done in the partitions from `at` on. It looks at
+    /// none but the newest: a shard does nothing else meanwhile.
     pub(super) fn split_off(&mut self, at: Vgp) -> Self {
-        let (mut left, mut right) = (Self::default(), Self::default());
-        let halves = |things: Vec<Thing>| -> (Vec<Thing>, Vec<Thing>) {
-            things
-                .into_iter()
-                .partition(|(vertex, ..)| vertex.vgp() < at)
-        };
-        for run in &self.runs {
-            let (before, after) = halves(run.all());
-            left.keep(before);
-            right.keep(after);
+        let (left, right) = self.whose.halves(at);
+        self.whose = left;
+        let split = std::mem::take(&mut self.young).into_iter();
+        let (before, after) = split.partition(|(vertex, ..)| left.has(*vertex));
+        self.young = before;
+        Self {
+            whose: right,
+            runs: self.runs.clone(),
+            size: self.size,
+            young: after,
         }
-        let (before, after) = halves(std::mem::take(&mut self.young));
-        left.young = before;
-        right.young = after;
-        *self = left;
-        right
     }
 }
 
@@ -244,6 +289,34 @@ mod tests {
             prop_assert_eq!(latest(&kept, horizon), listed(&before, horizon));
             prop_assert_eq!(latest(&right, horizon), listed(&after, horizon));
         }
+    }
+
+    #[test]
+    fn halves_share_what_was_done_until_its_runs_become_one() {
+        let mut kept = Kept::default();
+        let push = |into: &mut Kept, count: usize, vgp: fn(usize) -> u32| {
+            for at in 0..count {
+                let node = NodeId::new(u32::try_from(at % 1000).unwrap());
+                let vertex = GlobalVertexId::new(Vgp::new(vgp(at)), node);
+                into.push(1, vertex, &Done::Vertex);
+            }
+        };
+        push(&mut kept, 7 * YOUNG, |at| u32::try_from(at % 2).unwrap());
+        let mut right = kept.split_off(Vgp::new(1));
+        let shared = |half: &Kept| {
+            let runs = kept.runs.iter().zip(&half.runs);
+            runs.filter(|(one, other)| Arc::ptr_eq(one, other)).count()
+        };
+        assert_eq!((shared(&right), right.size), (7, kept.size));
+        assert_eq!(
+            latest(&right, 0).len(),
+            (7 * YOUNG).div_euclid(2),
+            "only its own"
+        );
+        push(&mut right, YOUNG, |_| 1);
+        assert_eq!(right.runs.len(), 1);
+        let whole = (9 * YOUNG).div_euclid(2);
+        assert_eq!(right.runs[0].len(), whole, "what is not its own went");
     }
 
     #[test]

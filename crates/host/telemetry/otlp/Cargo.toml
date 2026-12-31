@@ -1,0 +1,23 @@
+[package]
+name = "oleaph-otlp"
+description = "Sends logs to a collector of OpenTelemetry, and writes them for one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hyper.workspace = true
+oleaph-fetch.workspace = true
+oleaph-logs.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

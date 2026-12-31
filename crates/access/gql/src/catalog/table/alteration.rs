@@ -1,8 +1,10 @@
 //! What a column of a table becomes, and what of tables is called otherwise.
 
+pub(crate) mod recounting;
 pub(crate) mod renaming;
 pub(crate) mod step;
-pub(crate) mod undeclared;
+#[cfg(test)]
+pub(crate) mod tests;
 
 use oleaph_data::{PropertyId, Record};
 
@@ -14,6 +16,7 @@ use crate::catalog::Catalog;
 use crate::catalog::by::By;
 use crate::catalog::mark::Mark;
 use crate::catalog::name::Name;
+use crate::catalog::source::Clause;
 
 /// A column as it is and as it is to be, with the conditions that say
 /// something else once it is.
@@ -21,6 +24,8 @@ use crate::catalog::name::Name;
 pub struct Alteration {
     before: Face,
     after: Face,
+    /// What rows have in it from then on, by what they had in all columns.
+    by: Option<Clause>,
 }
 
 /// One side of an alteration.
@@ -42,7 +47,25 @@ impl Alteration {
         Self {
             before: plain(before),
             after: plain(after),
+            by: None,
         }
+    }
+
+    /// It, where rows come to have what `by` says of what they have before.
+    pub(crate) fn worked(self, by: Clause) -> Self {
+        let by = Some(by);
+        Self { by, ..self }
+    }
+
+    /// What rows come to have in the column, if that is not what they have as it is.
+    pub(crate) const fn by(&self) -> Option<&Clause> {
+        self.by.as_ref()
+    }
+
+    /// Whether rows are to have something else in the column first than as it is.
+    #[must_use]
+    pub const fn is_worked(&self) -> bool {
+        self.by.is_some()
     }
 
     /// It, where the first of each two `conditions` is to be the second as well.
@@ -60,6 +83,7 @@ impl Alteration {
         Self {
             before: self.after.clone(),
             after: self.before.clone(),
+            by: None,
         }
     }
 
@@ -124,7 +148,7 @@ impl Moving {
     }
 
     /// What is under `property` of a row, now.
-    pub(crate) fn under(self, property: PropertyId) -> PropertyId {
+    fn under(self, property: PropertyId) -> PropertyId {
         if property == self.from {
             self.to
         } else {

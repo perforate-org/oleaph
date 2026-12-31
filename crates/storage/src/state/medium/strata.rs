@@ -16,7 +16,7 @@ pub use self::layering::{Budget, InMemory, Layering, Restrata, Room, Stratified}
 pub use self::range::StrataRange;
 use self::range::{Piece, bounds, pieces};
 use self::refresh::Ticket;
-pub use self::refresh::{Adopted, Refresh, Refreshed};
+pub use self::refresh::{Adopted, Outgrown, Refresh, Refreshed, Trailing};
 use self::touches::Seen;
 use super::{
     Checkpoints, Depth, Footprint, History, Keeping, Keys, Laid, Measure, Medium, Memory, Paged,
@@ -754,13 +754,18 @@ impl Medium for Strata {
 
     fn adopt(&mut self, refreshed: Refreshed) -> Result<Adopted, PagedError> {
         if !refreshed.answers(self.awaited.as_ref()) {
-            return Ok(Adopted::Stale);
+            return Ok(Adopted::Stale(refreshed.into_outgrown()));
         }
-        let (pages, kept) = refreshed.into_parts();
-        self.pages.take_over(pages)?;
-        self.changed.adopt(kept);
+        if refreshed.is_behind(self.changed.since_len()) {
+            return Ok(Adopted::Behind(refreshed.trails(self.changed.since())));
+        }
+        let (pages, took) = refreshed.into_parts();
+        let pages = self.pages.take_over(pages)?;
         self.awaited = None;
-        Ok(Adopted::Taken)
+        Ok(Adopted::Taken(Outgrown::new(
+            pages,
+            self.changed.adopt(took),
+        )))
     }
 
     fn checkpoints(&mut self) -> Option<Checkpoints<'_>> {

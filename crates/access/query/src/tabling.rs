@@ -13,9 +13,10 @@ use std::sync::Arc;
 use futures_util::future::BoxFuture;
 use oleaph_data::PropertyId;
 use oleaph_gql::{
-    Alteration, Catalog, Column, Condition, Defining, Definition, Dependents, Fault, IndexChange,
-    Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference, Relabelling, Renaming, Rows,
-    Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, unenumerated,
+    Alteration, Binds, Catalog, Column, Condition, Defining, Definition, Dependents, Fault,
+    IndexChange, Key, Mark, More, Name, Occasion, Openness, Otherwise, Reference, Relabelling,
+    Renaming, Rows, Sequence, Table, TableChange, Undeclared, Unfit, Unindexed, adopted,
+    unenumerated,
 };
 
 use crate::catalogs::Error;
@@ -132,6 +133,14 @@ impl<L: Site> Tabling<L> {
                     Box::pin(self.one(&gone, &[])).await?;
                 }
                 (
+                    Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Confined(name)))),
+                    Dependents::Go,
+                ) => {
+                    let (goes, holds) = (Dependents::Go, Otherwise::Holds);
+                    let gone = TableChange::Unenumerate(name, goes, holds);
+                    Box::pin(self.one(&gone, &[])).await?;
+                }
+                (
                     Err(Unanswered::Catalog(Error::Undeclared(Undeclared::Typed(_, of, _)))),
                     Dependents::Go,
                 ) => self.lose(of).await?,
@@ -190,9 +199,13 @@ impl<L: Site> Tabling<L> {
                 held(Box::pin(self.narrow(*rows, column)).await, *otherwise)
             }
             TableChange::Alter(rows, altered) => Box::pin(self.alter(*rows, altered)).await,
-            TableChange::Bind(rows, key) => Box::pin(self.bind(*rows, key)).await,
+            TableChange::Bind(rows, key) => Box::pin(self.bind(*rows, key, None)).await,
             TableChange::Refer(rows, reference) => Box::pin(self.refer(*rows, reference)).await,
             TableChange::Require(rows, condition) => Box::pin(self.require(*rows, condition)).await,
+            TableChange::Prove(rows, name) => Box::pin(self.prove(*rows, name)).await,
+            TableChange::Adopt(rows, key, index) => {
+                Box::pin(self.bind(*rows, key, Some(index))).await
+            }
             TableChange::Unbind(rows, name, _, otherwise) => {
                 let gone = self.without(*rows, |held| held.unbind(*rows, name)).await;
                 held(gone, *otherwise)
@@ -214,6 +227,10 @@ impl<L: Site> Tabling<L> {
                     return Err(Broken::Fault(Fault::Beyond(*sequence, *number)).into());
                 }
                 self.site().go_on(*sequence, Onward::With(*number)).await
+            }
+            TableChange::Recount(recounting) => {
+                let work = Whole::Recounted(recounting.as_ref().clone());
+                self.site().whole(work).await
             }
             TableChange::Uncount(name, _, otherwise) => {
                 let before = self.read().await?;
@@ -239,6 +256,10 @@ impl<L: Site> Tabling<L> {
             }
             TableChange::Enumerate(name, labels) => {
                 let _latest = self.with(|held| held.enumerate(name, labels)).await?;
+                Ok(())
+            }
+            TableChange::Confine(name, domain) => {
+                let _latest = self.with(|held| held.confine(name, domain)).await?;
                 Ok(())
             }
             TableChange::Relabel(change) => {
@@ -352,6 +373,10 @@ impl<L: Site> Tabling<L> {
     /// looked at that there are.
     async fn alter(&mut self, rows: Rows, altered: &Alteration) -> Result<(), Unanswered> {
         let before = self.read().await?;
+        if altered.is_worked() {
+            let work = Whole::Worked(rows, Box::new(altered.clone()));
+            self.site().whole(work).await?;
+        }
         let catalog = self.with(|held| held.alter(rows, altered)).await?;
         let begun = since(&catalog, rows);
         let done = if catalog.table(rows).is_some_and(Table::is_settled) {
@@ -371,8 +396,14 @@ impl<L: Site> Tabling<L> {
     }
 
     /// Has no two of `rows` have the same in the columns of `key` from here
-    /// on, and each have something there if it is the primary one.
-    async fn bind(&mut self, rows: Rows, key: &Key) -> Result<(), Unanswered> {
+    /// on, and each have something there if it is the primary one. The index
+    /// called `there` sees to that, or else one that is made.
+    async fn bind(
+        &mut self,
+        rows: Rows,
+        key: &Key,
+        there: Option<&Name>,
+    ) -> Result<(), Unanswered> {
         let catalog = self.read().await?;
         let table = catalog.table(rows);
         let lax = table.into_iter().flat_map(|table| table.lax(key));
@@ -390,7 +421,12 @@ impl<L: Site> Tabling<L> {
             }
         }
         if bound.is_ok() {
-            bound = self.bind_all(rows, key).await;
+            bound = if let Some(index) = there {
+                let adopted = self.with(|held| adopted(held, (rows, key), index)).await;
+                adopted.map(|_| ())
+            } else {
+                self.bind_all(rows, key).await
+            };
         }
         if bound.is_err() {
             self.unalter(rows, &lax).await?;
@@ -442,35 +478,51 @@ impl<L: Site> Tabling<L> {
     /// rows are looked at that there are.
     async fn refer(&mut self, rows: Rows, reference: &Reference) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.refer(rows, reference)).await?;
-        self.hold(rows, reference.name(), &catalog).await
+        let back = |held: &Catalog| held.unbind(rows, reference.name());
+        self.hold(rows, back, &catalog).await
     }
 
     /// Has no row of `rows` for which `condition` is false from here on, as
     /// [`Self::refer`] does.
     async fn require(&mut self, rows: Rows, condition: &Condition) -> Result<(), Unanswered> {
         let catalog = self.with(|held| held.require(rows, condition)).await?;
-        self.hold(rows, condition.name(), &catalog).await
+        let back = |held: &Catalog| held.unbind(rows, condition.name());
+        self.hold(rows, back, &catalog).await
     }
 
-    /// Has the constraint `name` of the table of `rows` hold, which is the last
-    /// that was declared in `catalog` and changes no row.
+    /// Has all of `rows` keep to the constraint `name` of their table, which those
+    /// do that were written since it was declared.
+    async fn prove(&mut self, rows: Rows, name: &Name) -> Result<(), Unanswered> {
+        let catalog = self.with(|held| held.prove(rows, name, Binds::All)).await?;
+        if catalog.table(rows).is_some_and(Table::is_settled) {
+            return Ok(());
+        }
+        let back = |held: &Catalog| held.prove(rows, name, Binds::Written);
+        self.hold(rows, back, &catalog).await
+    }
+
+    /// Has the constraint of the table of `rows` hold that is coming in `catalog`
+    /// and changes no row, or else what `back` makes of that. Where it binds only
+    /// what is written, there is nothing to look at.
     async fn hold(
         &mut self,
         rows: Rows,
-        name: &Name,
+        back: impl Fn(&Catalog) -> Result<Catalog, Undeclared> + Send + Sync,
         catalog: &Arc<Catalog>,
     ) -> Result<(), Unanswered> {
         let begun = since(catalog, rows);
         let settled = async {
             self.site().mark(catalog).await?;
             self.indexing.serve().await?;
-            let _greatest = self.site().each(rows, catalog, Pass::Look).await?;
+            if catalog.table(rows).is_some_and(Table::is_unproven) {
+                let _greatest = self.site().each(rows, catalog, Pass::Look).await?;
+            }
             self.settled(rows, begun).await
         };
         let settled = settled.await;
         let back = |held: &Catalog| {
             if since(held, rows) == begun {
-                held.unbind(rows, name)
+                back(held)
             } else {
                 Ok(held.clone())
             }

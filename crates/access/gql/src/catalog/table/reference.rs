@@ -1,11 +1,13 @@
 //! The columns by which the rows of a table name rows of a table.
 
+pub(crate) mod key;
 pub(crate) mod timing;
 
 use lara_graph::NodeLabel;
 use oleaph_codec::{DecodeError, Reader};
 
 use super::choice;
+use super::condition::Binds;
 use crate::catalog::by::By;
 use crate::catalog::name::Name;
 
@@ -58,6 +60,7 @@ pub struct Reference {
     key: By,
     actions: Actions,
     checked: Checked,
+    binds: Binds,
 }
 
 impl Reference {
@@ -67,7 +70,7 @@ impl Reference {
         name: Name,
         by: By,
         (to, key): (NodeLabel, By),
-        (actions, checked): (Actions, Checked),
+        (actions, checked, binds): (Actions, Checked, Binds),
     ) -> Self {
         Self {
             name,
@@ -76,6 +79,7 @@ impl Reference {
             key,
             actions,
             checked,
+            binds,
         }
     }
 
@@ -133,8 +137,27 @@ impl Reference {
         self.checked
     }
 
+    /// It, which `binds` those.
+    pub(super) fn binding(&self, binds: Binds) -> Self {
+        Self {
+            binds,
+            ..self.clone()
+        }
+    }
+
+    /// The rows that keep to it.
+    #[must_use]
+    pub const fn binds(&self) -> Binds {
+        self.binds
+    }
+
+    /// Whether it is `other`, or that before or after it came to bind all rows.
+    pub(crate) fn is_as(&self, other: &Self) -> bool {
+        self.binding(other.binds) == *other
+    }
+
     /// Appends `name | by | to u16 | key | on_delete u8 | on_update u8 |
-    /// checked u8`.
+    /// checked u8 | binds u8`.
     pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.name.encode(out)?;
         self.by.encode(out)?;
@@ -146,6 +169,7 @@ impl Reference {
             Checked::EachUnlessDeferred => 1,
             Checked::Commit => 2,
         });
+        self.binds.encode(out);
         Ok(())
     }
 
@@ -164,6 +188,7 @@ impl Reference {
                 reader,
                 [Checked::Each, Checked::EachUnlessDeferred, Checked::Commit],
             )?,
+            binds: Binds::decode(reader)?,
         })
     }
 }
@@ -195,7 +220,7 @@ impl Action {
 mod tests {
     use crate::catalog::by::{By, Sorted};
     use crate::catalog::index::{IndexId, Phase, Purpose, Sharing};
-    use crate::catalog::table::tests::{begun, done};
+    use crate::catalog::table::alteration::tests::{begun, done};
     use crate::catalog::table::{Rows, Undeclared};
     use crate::catalog::{Catalog, name::Name};
 

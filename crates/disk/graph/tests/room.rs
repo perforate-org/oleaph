@@ -158,3 +158,28 @@ fn edges_elsewhere_or_alike_take_no_room() {
     let unheld = Ends::new(GlobalVertexId::new(Vgp::new(4), far.node()), new, far);
     assert_eq!(room(unheld), Err(Error::Unheld(Vgp::new(4))));
 }
+
+/// Writing a cut graph afresh takes as many more steps as its edges take
+/// longer than its vertices: a step then takes about as long in all of it.
+#[test]
+fn an_edge_counts_for_many_vertices_as_a_graph_is_written_afresh() {
+    let steps = |edges: usize| {
+        let mut partitions = Partitions::default();
+        let vertices: Vec<_> = (0..200).map(|_| add(&mut partitions, 0)).collect();
+        let _beside = add(&mut partitions, 1);
+        let ring = vertices.iter().zip(vertices.iter().cycle().skip(1));
+        for (from, to) in ring.take(edges) {
+            let ends = Ends::new(*from, EdgeLabel::new(0), *to);
+            let _linked = partitions.apply(&Change::AddEdge(ends)).unwrap();
+        }
+        partitions.cut(Vgp::new(1)).unwrap();
+        let mut steps = 1;
+        while partitions.write(Vgp::new(0), 1 << 10).unwrap() == Writing::On {
+            steps += 1;
+        }
+        steps
+    };
+    let (bare, linked) = (steps(0), steps(200));
+    assert!(bare < 3, "200 vertices in {bare}");
+    assert!(linked >= 6, "200 edges in {linked}");
+}

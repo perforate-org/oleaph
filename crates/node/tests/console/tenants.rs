@@ -497,6 +497,8 @@ fn an_app_of_a_space_that_shares_a_shard_changes_its_data_and_goes_back() {
 //= docs/shared-shards.md#run-apps
 //# The owner reads [what an app printed](apps.md#read-its-logs) with `oleaph logs`, as in other `bft`
 //# spaces, and nobody else does but the operator of a node, at its console.
+//= docs/shared-shards.md#run-apps
+//# sends the logs of such a space on too.
 #[test]
 fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
     let [node, ann, bob] = [(); 3].map(|()| tempfile::tempdir().unwrap());
@@ -531,6 +533,24 @@ fn the_owner_alone_reads_what_an_app_of_a_space_that_shares_a_shard_logged() {
         assert!(!heard, "{barred}");
         assert!(!barred.contains("bank-visitor"), "{barred}");
     }
+    let places = ann.path().join("places");
+    std::fs::write(
+        &places,
+        format!("kept {}\n", ann.path().join("kept").display()),
+    )
+    .unwrap();
+    let sends = |name: &str| {
+        let args = joins(ann.path(), &charters, &["--space", name, "--once"]);
+        let args = args.iter().map(String::as_str);
+        let args = std::iter::once(places.to_str().unwrap()).chain(args);
+        once("forward", &args.collect::<Vec<_>>())
+    };
+    let (sent, some) = sends("shop");
+    assert!(sent && !some.contains("sent 0 calls"), "{some}");
+    let (sent_again, nothing) = sends("shop");
+    assert!(sent_again && nothing.contains("sent 0 calls"), "{nothing}");
+    let (sent_others, why) = sends("bank");
+    assert!(!sent_others, "{why}");
     let told = console.ask("logs bank till", 6);
     assert!(told.contains("bank-visitor"), "{told}");
     assert!(console.quit().is_empty(), "nothing more");

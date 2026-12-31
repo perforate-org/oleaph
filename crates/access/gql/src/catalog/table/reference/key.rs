@@ -41,7 +41,7 @@ impl Key {
     }
 
     /// It, called `name`.
-    pub(super) fn called(&self, name: Name) -> Self {
+    pub(in crate::catalog::table) fn called(&self, name: Name) -> Self {
         Self {
             name,
             ..self.clone()
@@ -49,7 +49,7 @@ impl Key {
     }
 
     /// It, of the columns `by`.
-    pub(super) fn over(&self, by: By) -> Self {
+    pub(in crate::catalog::table) fn over(&self, by: By) -> Self {
         Self { by, ..self.clone() }
     }
 
@@ -86,7 +86,7 @@ impl Key {
     }
 
     /// Appends `name | rank u8 | by`.
-    pub(super) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
+    pub(in crate::catalog::table) fn encode(&self, out: &mut Vec<u8>) -> std::io::Result<()> {
         self.name.encode(out)?;
         out.push(match self.rank {
             Rank::Primary => 0,
@@ -97,7 +97,7 @@ impl Key {
     }
 
     /// Takes what [`Self::encode`] appended off the front of `reader`.
-    pub(super) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+    pub(in crate::catalog::table) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             name: Name::decode(reader)?,
             rank: match reader.read::<u8>()? {

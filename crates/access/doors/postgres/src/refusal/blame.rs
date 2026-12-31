@@ -1,7 +1,7 @@
 //! What of a table a refusal is about, as `PostgreSQL` says it: programs read
 //! the names in the fields of an error, and some of them its words.
 
-use oleaph_gql::{About, Blamed, Name, Shown, Value, Why};
+use oleaph_gql::{About, Blamed, Name, PUBLIC, Shown, Value, Why};
 
 use crate::value;
 
@@ -67,6 +67,20 @@ impl Blame {
             })
         });
         Self::new(said, detail, about)
+    }
+
+    /// That a value is none of the `domain` of that name, for the `rule` of that name if
+    /// it is one.
+    pub(super) fn outside(domain: &str, rule: Option<&str>) -> Self {
+        let (schema, own) = domain.split_once('.').unwrap_or((PUBLIC, domain));
+        let names = [(b's', schema), (b'd', own)];
+        let names = names.into_iter().chain(rule.map(|rule| (b'n', rule)));
+        Self {
+            said: None,
+            fields: names
+                .map(|(letter, name)| (letter, name.to_owned()))
+                .collect(),
+        }
     }
 
     fn new(said: Option<String>, detail: Option<String>, about: &About) -> Self {

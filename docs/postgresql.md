@@ -58,8 +58,8 @@ psql 'host=db.example user=public dbname=notes sslmode=verify-full sslrootcert=s
 - `CREATE TABLE`, `CREATE INDEX` and other declarations can be part of a transaction, and roll back
   with it. On a table with about 60,000 rows or more, send them alone.
 - `ALTER TABLE` takes several changes separated by commas, all or none. `ALTER COLUMN` changes a
-  type, `NOT NULL` or `DEFAULT`; `USING` takes a plain cast, such as `age::text`. Changing a type,
-  or several things in one statement, does not work from about 60,000 rows on.
+  type, `NOT NULL` or `DEFAULT`, and `USING` works its values out of the row, as in `USING age * 2`.
+  Changing a type, or several things in one statement, does not work from about 60,000 rows on.
 
 ## Types and functions
 
@@ -148,6 +148,7 @@ default=> EXPLAIN SELECT name FROM person WHERE city = 3 ORDER BY age LIMIT 10;
 - `WHERE`, `HEADER`, `DELIMITER`, `NULL`, `QUOTE`, `ESCAPE` and the `FORCE_` options are there.
   `ON_ERROR`, `DEFAULT` and encodings other than UTF-8 are not.
 - `src` and `dst` of an edge table are given as the primary keys of the rows at the ends.
+- A column that is worked out from others (`GENERATED ALWAYS AS (…)`) is neither sent nor taken.
 - Files on the server are not read or written.
 
 ## pg_dump

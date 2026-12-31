@@ -20,6 +20,8 @@
 
 mod anchors;
 pub mod secret;
+mod url;
+mod visit;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -36,6 +38,8 @@ use oleaph_shard::SpaceId;
 use crate::secret::SecretFile;
 
 pub use anchors::Anchors;
+pub use url::{BadUrl, ClusterUrl, HostPort, NoHostPort};
+pub use visit::{Identity, Visit};
 
 /// Why a client did not join a cluster, or found no space in it.
 #[derive(Debug, thiserror::Error)]
@@ -61,6 +65,11 @@ pub enum Error {
     /// share shards, nor a space.
     #[error("{}: a client needs a charter with a `space`, `registry`, `steward` or `shared` line", .0.display())]
     Aimless(PathBuf),
+    /// Neither a node to ask nor a charter: the client would wait for nobody.
+    #[error(
+        "neither a node nor a charter was given: a client asks one of them where the shards are"
+    )]
+    Nowhere,
     /// Only a region meta tells of the BFT space: nothing vouches for
     /// who keeps it.
     #[error("{0} is a byzantine fault tolerant space: name its charter with --charter")]
@@ -121,7 +130,8 @@ impl Entry {
     /// # Errors
     ///
     /// When the secret cannot be read or the endpoint cannot start, a
-    /// charter cannot be read, or no node tells where the shards are.
+    /// charter cannot be read, there is neither a charter nor a peer, or no
+    /// node tells where the shards are.
     pub async fn join(&self) -> Result<(Endpoint, Client<Quic, Wall>), Error> {
         let (secret, _) = SecretFile::of_node(&self.dir).load_or_create()?;
         let first = self.peers.first().map(|(_, peer)| peer.addr());
@@ -147,10 +157,12 @@ impl Entry {
         caller: Signer,
     ) -> Result<Client<Quic, Wall>, Error> {
         let entry = self.peers.iter().cloned().collect();
-        let anchors = Anchors::read(&self.dir, &self.charters, &[])?;
+        let anchors = Anchors::read(Some(&self.dir), &self.charters, &[])?;
+        if anchors.is_empty() && self.peers.is_empty() {
+            return Err(Error::Nowhere);
+        }
         let transport = endpoint.transport().introduced(&caller);
-        let client = Client::new(transport, Wall::default(), entry, origin()?);
-        let client = anchors.give(client.signing(caller));
+        let client = client((transport, caller), entry, &anchors)?;
         // A client that starts from a charter needs no node to map the
         // shards.
         if anchors.is_empty() {
@@ -176,6 +188,17 @@ impl Entry {
     }
 }
 
+/// A client that reaches the cluster through `transport` and signs as
+/// `caller`, asks the nodes `entry` first, and starts from `anchors`.
+fn client(
+    (transport, caller): (Quic, Signer),
+    entry: BTreeMap<NodeId, Peer>,
+    anchors: &Anchors,
+) -> Result<Client<Quic, Wall>, Error> {
+    let client = Client::new(transport, Wall::default(), entry, origin()?);
+    Ok(anchors.give(client.signing(caller)))
+}
+
 /// The space named `name`, as [`Client::resolve`] finds it.
 ///
 /// # Errors
@@ -192,7 +215,7 @@ pub async fn resolve(
         // One that starts from a charter joined without a word from the
         // nodes: what keeps them from talking shows only now.
         Err(Unresolved::Unanswered) => {
-            let why = client.try_learn().await.err();
+            let why = client.barred().await;
             Err(why.unwrap_or(Unheard::Silent).into())
         }
         Err(Unresolved::Unnamed | _) => Err(Error::NoSpace(name.clone())),

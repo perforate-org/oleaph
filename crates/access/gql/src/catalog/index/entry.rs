@@ -34,6 +34,9 @@
 //! each vertex has a run of entries for each, which the shard holds that holds
 //! the vertex: whatever is asked of one is one look at one shard.
 //!
+//! An index of [contents](super::Finds::Contents) has one for each [`Term`] of what
+//! something has, the bytes of which are the `value`, as many have the same.
+//!
 //! Those of [words](super::Finds::Words) say only which vertices have a text
 //! there. Each replica of a shard makes of the texts what a search needs, by
 //! itself and a little later: how that is laid out is nothing that all of them
@@ -53,6 +56,7 @@ use oleaph_data::{
 };
 use oleaph_graph::{Ends, GlobalVertexId, Vgp};
 
+use super::contents::Term;
 use super::part::Unordered;
 use super::{Beside, Carriers, End, IndexId, Sharing};
 use crate::catalog::layout::{Numbered, node_of};
@@ -131,6 +135,15 @@ impl Place {
         let values = values.map(|value| value.map_or_else(|| NULL.to_vec(), cut));
         let value = values.collect::<Vec<_>>().concat();
         Ok(Some(Self { id, value, layout }))
+    }
+
+    /// That of `term`, in an index of contents whose number is `id`.
+    pub(super) fn of_term(id: IndexId, term: &Term) -> Self {
+        Self {
+            id,
+            value: term.bytes().to_vec(),
+            layout: Layout::Whole(Sharing::Many),
+        }
     }
 
     /// That of a text, in an index of words whose number is `id`: `None` where
@@ -336,6 +349,11 @@ impl Shelf {
         Some(Self(begun))
     }
 
+    /// Where those lie that have `term`, in an index of contents.
+    pub(crate) fn of_term(&self, term: &Term) -> Option<Stretch> {
+        beginning(&self.key(term.bytes()))
+    }
+
     /// What the entry at `key`, which keeps `kept` and is of the edges of a
     /// vertex, has beyond what is alike of all of these.
     pub(crate) fn beyond<'e>(&self, (key, kept): (&'e [u8], &'e [u8])) -> &'e [u8] {
@@ -503,6 +521,24 @@ impl Stretch {
         }
     }
 
+    /// `all`, ascending, with those that touch made one and without any that has
+    /// nothing in it.
+    pub(crate) fn apart(mut all: Vec<Self>) -> Vec<Self> {
+        all.retain(|one| !one.is_empty());
+        all.sort_unstable();
+        let mut apart: Vec<Self> = Vec::with_capacity(all.len());
+        for one in all {
+            if let Some(last) = apart.last_mut()
+                && one.start <= last.end
+            {
+                last.end = one.end.max(std::mem::take(&mut last.end));
+            } else {
+                apart.push(one);
+            }
+        }
+        apart
+    }
+
     /// Whether nothing is in it.
     pub(crate) fn is_empty(&self) -> bool {
         self.start >= self.end
@@ -526,6 +562,19 @@ pub(super) fn vertex(key: &[u8], value: &[u8]) -> Option<GlobalVertexId> {
         vertex => vertex.first_chunk::<8>(),
     };
     GlobalVertexId::from_bits(u64::from_be_bytes(*vertex?))
+}
+
+/// What of the entry at `key`, which keeps `value`, tells of which of the `carriers` it is
+/// in an index of contents: it is behind what all have that have the same there.
+pub(super) fn whom<'k>(carriers: Carriers, key: &'k [u8], value: &[u8]) -> &'k [u8] {
+    let length = match carriers {
+        Carriers::Nodes(_) => 8,
+        // Where the other end is not kept, it is in the key.
+        Carriers::Edges(_) | Carriers::EdgesAt(..) if value.is_empty() => 24,
+        Carriers::Edges(_) | Carriers::EdgesAt(..) => 16,
+    };
+    let before = key.len().saturating_sub(length);
+    key.get(before..).unwrap_or_default()
 }
 
 /// The edge, of those of `label` that have properties, that the entry at `key`,
@@ -688,6 +737,7 @@ mod tests {
         value_to_index_key_bytes,
     };
     use crate::catalog::by::By;
+    use crate::catalog::index::entry::whom;
     use crate::catalog::index::part::tests::Nothing;
     use crate::catalog::index::{Carriers, Finds, Indexes, Phase, Purpose};
     use crate::catalog::mark::Mark;
@@ -708,6 +758,26 @@ mod tests {
             (past, key(b"Z")),
         ] {
             assert_eq!(Stretch::new(start.clone(), end), None, "{start:?}");
+        }
+    }
+
+    #[test]
+    fn stretches_are_told_apart_where_nothing_is_between() {
+        let of = |ends: &[(u8, u8)]| {
+            let of = |(start, end): &(u8, u8)| Stretch {
+                start: vec![*start],
+                end: vec![*end],
+            };
+            ends.iter().map(of).collect::<Vec<_>>()
+        };
+        for (all, apart) in [
+            (&[(7, 9), (1, 2), (3, 5)][..], &[(1, 2), (3, 5), (7, 9)][..]),
+            (&[(1, 3), (3, 5), (6, 7)], &[(1, 5), (6, 7)]),
+            (&[(1, 9), (2, 3), (4, 10)], &[(1, 10)]),
+            (&[(1, 9), (1, 9), (2, 3)], &[(1, 9)]),
+            (&[(4, 4), (5, 2)], &[]),
+        ] {
+            assert_eq!(Stretch::apart(of(all)), of(apart));
         }
     }
 
@@ -908,7 +978,7 @@ mod tests {
             let made = Indexes::default().with((&named, Purpose::Asked), of, finds);
             made.map(|(indexes, _)| indexes)
         };
-        assert!(of(by.clone(), Sharing::Many.into()).is_err());
+        let of_values = of(by.clone(), Sharing::Many.into()).unwrap();
         let indexes = of(by, Finds::Words).unwrap();
         let kept = |value: &Value| value.to_binary_bytes().unwrap();
         let text = |text: &str| kept(&Value::Text(text.to_owned()));
@@ -930,6 +1000,12 @@ mod tests {
         let told = upkeep([one, one], [&bare, &tall]).unwrap();
         assert_eq!(told.beside, [(height, five)], "one is too long to tell by");
         assert_eq!(upkeep([one, one], [&tall, &tall]), None);
+        let both = [&bare, &tall].map(|its| Some(Seen::Node(one, its)));
+        let upkept = of_values.upkeep(both, &Nothing).unwrap();
+        assert!(
+            upkept.lost.is_empty() && upkept.gained.is_empty(),
+            "one of values keeps none"
+        );
         let more = upkeep([one, &[LABEL, other]], [&bare, &bare]).unwrap();
         assert_eq!(more.labels, [LABEL.id(), other.id()]);
     }
@@ -1160,7 +1236,8 @@ mod tests {
             let entry = |between, number, has: Option<i64>| {
                 let kept = has.map(|has| record(&Value::Int64(has)));
                 let kept = kept.unwrap_or_default();
-                let place = building.place(Seen::Edge(label, &kept), &Nothing).unwrap();
+                let places = building.places(Seen::Edge(label, &kept), &Nothing);
+                let place = places.unwrap().pop();
                 let place = place.unwrap();
                 assert_eq!(place.sharing(), Sharing::Many);
                 let edges = [Form::Numbered, Form::Packed].map(|form| edge(form, between, number));
@@ -1214,5 +1291,22 @@ mod tests {
             indexes.upkeep([seen, None], &Nothing),
             Ok(Upkeep::default())
         );
+    }
+
+    #[test]
+    fn what_an_entry_of_contents_is_of_is_the_end_of_its_key() {
+        let key: Vec<u8> = (0..40).collect();
+        let edges = EdgeLabel::new(0x8000);
+        for (carriers, value, begins) in [
+            (Carriers::Nodes(LABEL), &[][..], 32),
+            (Carriers::Edges(edges), &[], 16),
+            (Carriers::Edges(edges), &[1], 24),
+            (Carriers::EdgesAt(End::From, edges), &[], 16),
+            (Carriers::EdgesAt(End::From, edges), &[1], 24),
+        ] {
+            let told = whom(carriers, &key, value);
+            assert_eq!(told.first(), Some(&begins), "{carriers:?} {value:?}");
+            assert_eq!(told.last(), Some(&39));
+        }
     }
 }

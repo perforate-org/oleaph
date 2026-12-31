@@ -335,6 +335,14 @@ exclude_re = [
     # A client that waits without waiting tries again forever, and starves
     # the thread it shares with the others: a timeout, not a failure.
     "replace <impl Keyspace for Area<S>>::blocked -> Result<\\(\\), Error> with Ok",
+    # Whoever needs a seed that nothing writes waits for it forever: a
+    # timeout, not a failure.
+    "replace Nursery<P>::write_(later|seed) with ",
+    # A checkpoint that never finds the seeds before it written waits for them
+    # forever: a timeout, not a failure.
+    "replace Sowing::ended with ",
+    "replace (Nursery<P>::is_sown_through|Sowing::is_through) -> bool with false",
+    "delete ! in Sowing::is_through",
     # A shard that ticks though it applied something, or whose replica does
     # not lead, so that its tick is refused, holds the same keys.
     "replace && with \\|\\| in Archiving::idle",

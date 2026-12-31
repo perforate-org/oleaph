@@ -157,7 +157,7 @@ impl Partitions<SharedMemory> {
     #[cfg(feature = "replica")]
     pub(crate) fn moved(
         &mut self,
-        change: impl Fn(Sheet, &mut SharedMemory) -> io::Result<()>,
+        mut change: impl FnMut(Sheet, &mut SharedMemory) -> io::Result<()>,
     ) -> io::Result<()> {
         for held in self.held.iter_mut() {
             let tract = held.tract();

@@ -132,7 +132,7 @@ pub(crate) async fn gathered(
 }
 
 /// Where the apps of `space` run, by the id `client` knows it by.
-fn place(client: &Client<impl Reach, Wall>, space: SpaceId) -> Place {
+pub(super) fn place(client: &Client<impl Reach, Wall>, space: SpaceId) -> Place {
     client.home(space).map_or_else(
         || whole(space),
         |(shard, tenant)| place_of(shard.get(), &tenant.prefix()),

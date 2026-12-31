@@ -111,7 +111,8 @@ on `SKIP LOCKED` still hands each job out once, but its workers get in each othe
 | Numbers: `sin`, `atan2`, `degrees`, `pi` | yes | `SELECT sin(1), atan2(1, 2), degrees(1), pi()` |
 | `random` | yes | `SELECT random()` |
 | `setseed` | no | `SELECT setseed(0.5)` |
-| `random` between two numbers | no | `SELECT random(1, 6)` |
+| `random` between two whole numbers that are written out | yes | `SELECT random(1, 6)` |
+| `random` between others | no | `SELECT random(0.5, 2.5)` |
 | `width_bucket` | yes | `SELECT width_bucket(5.3, 0, 10, 5)` |
 | `gcd`, `lcm`, `factorial` | yes | `SELECT gcd(12, 18)` `SELECT lcm(4, 6)` `SELECT factorial(5)` |
 | Texts: `length`, `upper`, `lower`, `trim`, `substring`, `left`, `right`, `lpad`, `rpad`, `replace`, `position`, `strpos`, `reverse`, `repeat` | yes | `SELECT length('ab'), upper('a'), lower('A'), trim(' a '), substring('abc' FROM 2 FOR 1), left('abc', 2), right('abc', 2), lpad('1', 3, '0'), rpad('1', 3, '0'), replace('aa', 'a', 'b'), position('b' IN 'abc'), strpos('abc', 'b'), reverse('abc'), repeat('a', 3)` |
@@ -200,9 +201,14 @@ unknown one is refused with `0A000`.
 | `ALTER TABLE`: adding and dropping columns | yes | `ALTER TABLE person ADD COLUMN phone TEXT` `ALTER TABLE person DROP COLUMN age` |
 | Renaming a column, a table, a constraint or an index | yes | `ALTER TABLE person RENAME COLUMN age TO years` `ALTER TABLE person RENAME TO people` `ALTER TABLE person RENAME CONSTRAINT person_mail_key TO mails` `CREATE INDEX ages ON person (age); ALTER INDEX ages RENAME TO years` |
 | `ALTER COLUMN`: type, `NOT NULL` and `DEFAULT` | yes | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT` `ALTER TABLE person ALTER COLUMN name DROP NOT NULL` `ALTER TABLE person ALTER COLUMN age SET DEFAULT 1` |
-| `ALTER COLUMN … TYPE … USING`, with a plain cast | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` |
-| `ALTER COLUMN … TYPE … USING`, with anything else | no | `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
+| `ALTER COLUMN … TYPE … USING` | yes | `ALTER TABLE person ALTER COLUMN age TYPE TEXT USING age::text` `ALTER TABLE person ALTER COLUMN age TYPE BIGINT USING age * 2` |
+| `USING` with `gen_random_uuid()`, `random()` or `now()` | no | `ALTER TABLE person ALTER COLUMN age TYPE UUID USING gen_random_uuid()` |
+| `USING` that reads a column which the same statement gave another type before | no | `ALTER TABLE person ALTER COLUMN age TYPE TEXT, ALTER COLUMN name TYPE TEXT USING name \|\| age` |
 | `ADD CONSTRAINT` and `DROP CONSTRAINT` | yes | `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0)` `ALTER TABLE person ADD CONSTRAINT names UNIQUE (name)` `ALTER TABLE person DROP CONSTRAINT person_mail_key` |
+| `ADD CONSTRAINT … NOT VALID` and [`VALIDATE CONSTRAINT`](../tables.md#changing-a-table-that-is-in-use), of checks and foreign keys | yes | `ALTER TABLE person ADD CONSTRAINT old CHECK (age > 30) NOT VALID` `ALTER TABLE person ADD CONSTRAINT grown CHECK (age > 0) NOT VALID; ALTER TABLE person VALIDATE CONSTRAINT grown` |
+| `ADD … UNIQUE USING INDEX` and `PRIMARY KEY USING INDEX` | yes | `CREATE UNIQUE INDEX one ON person (name); ALTER TABLE person ADD CONSTRAINT names UNIQUE USING INDEX one` |
+| `SET (fillfactor = …)`, `SET STATISTICS`, `SET STORAGE` and `CLUSTER ON`, which change nothing | yes | `ALTER TABLE person SET (fillfactor = 70)` `ALTER TABLE person ALTER COLUMN name SET STATISTICS 100` |
+| `UNIQUE (…) INCLUDE (…)` and `PRIMARY KEY (…) INCLUDE (…)`, where `INCLUDE` has no effect | yes | `CREATE TABLE a (id INT, says TEXT, UNIQUE (id) INCLUDE (says))` |
 | `DROP TABLE` of an empty table | yes | `CREATE TABLE a (id INT PRIMARY KEY); DROP TABLE a` |
 | `DROP TABLE` of a table with rows | no | `DROP TABLE knows` `DROP TABLE person CASCADE` |
 | `CREATE EDGE TABLE` | yes | `CREATE EDGE TABLE likes (FROM person TO team, since DATE)` |
@@ -210,16 +216,20 @@ unknown one is refused with `0A000`.
 | `CREATE INDEX CONCURRENTLY` | yes | `CREATE INDEX CONCURRENTLY ages ON person (age)` |
 | Indexes on expressions | yes | `CREATE INDEX ON person (lower(name))` `CREATE UNIQUE INDEX ON person (lower(mail))` |
 | Indexes on some of the rows | yes | `CREATE INDEX ON person (name) WHERE age > 30` `CREATE UNIQUE INDEX ON person (team) WHERE age > 30` |
-| `INCLUDE` | no | `CREATE INDEX ON person (age) INCLUDE (name)` |
+| `INCLUDE`, which has no effect but in an index of words: the other columns are read from the row | yes | `CREATE INDEX ON person (age) INCLUDE (name)` |
 | `USING btree` and `USING hash`, which make the same index | yes | `CREATE INDEX ON person USING btree (age)` `CREATE INDEX ON person USING hash (age)` |
-| `USING gin`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING brin (age)` |
+| [`USING gin`](../tables.md#indexes) of arrays, `jsonb` and `tsvector`, also with `jsonb_path_ops` | yes | `CREATE INDEX ON person USING gin (doc)` `CREATE INDEX ON person USING gin (doc jsonb_path_ops)` `CREATE INDEX ON person USING gin (to_tsvector('english', name))` |
+| `USING gin` with `gin_trgm_ops`, `gist` and `brin` | no | `CREATE INDEX ON person USING gin (name gin_trgm_ops)` `CREATE INDEX ON person USING brin (age)` |
 | `CREATE SEQUENCE`, `nextval`, `setval` | yes | `CREATE SEQUENCE nr; SELECT nextval('nr'), setval('nr', 10)` |
+| `ALTER SEQUENCE`, and `SET INCREMENT` and the like of an identity column | yes | `CREATE SEQUENCE nr; ALTER SEQUENCE nr INCREMENT BY 5 MAXVALUE 100 RESTART WITH 10` `CREATE TABLE a (id INT GENERATED ALWAYS AS IDENTITY); ALTER TABLE a ALTER COLUMN id SET INCREMENT BY 5 RESTART` |
+| `CYCLE` | no | `CREATE SEQUENCE nr CYCLE` |
 | `CREATE VIEW` | yes | `CREATE VIEW old AS SELECT * FROM person WHERE age > 30; SELECT name FROM old` `CREATE OR REPLACE VIEW old AS SELECT name FROM person; DROP VIEW old` |
 | `CREATE MATERIALIZED VIEW` and [`REFRESH`](../tables.md#materialized-views) | yes | `CREATE MATERIALIZED VIEW old AS SELECT * FROM person; REFRESH MATERIALIZED VIEW old` `CREATE MATERIALIZED VIEW ages AS SELECT age FROM person WITH NO DATA; DROP MATERIALIZED VIEW ages` |
 | `CREATE TYPE … AS ENUM` | yes | `CREATE TYPE mood AS ENUM ('ok', 'bad'); CREATE TABLE day (at DATE PRIMARY KEY, how mood)` `CREATE TYPE mood AS ENUM ('ok'); ALTER TYPE mood ADD VALUE 'bad'` |
 | `CREATE CAST … WITH INOUT` between a type of `CREATE TYPE` and text, which change into each other without it | yes | `CREATE TYPE mood AS ENUM ('ok'); CREATE CAST (varchar AS mood) WITH INOUT AS IMPLICIT` |
 | `CREATE CAST` by a function | no | `CREATE CAST (int AS text) WITH FUNCTION f(int)` |
-| `CREATE DOMAIN` | no | `CREATE DOMAIN age AS INT CHECK (VALUE > 0)` |
+| [`CREATE DOMAIN`](../tables.md#domains), `ALTER DOMAIN` and `DROP DOMAIN` | yes | `CREATE DOMAIN years AS INT CHECK (VALUE > 0); CREATE TABLE pet (id INT PRIMARY KEY, age years); INSERT INTO pet VALUES (1, 3)` `CREATE DOMAIN years AS INT; ALTER DOMAIN years ADD CONSTRAINT grown CHECK (VALUE > 0); ALTER DOMAIN years SET NOT NULL` `CREATE DOMAIN years AS INT; SELECT 3::years; DROP DOMAIN years` |
+| `ALTER DOMAIN … ADD CONSTRAINT … NOT VALID` and arrays of domains | no | `CREATE DOMAIN years AS INT; ALTER DOMAIN years ADD CONSTRAINT grown CHECK (VALUE > 0) NOT VALID` `CREATE DOMAIN years AS INT; CREATE TABLE pet (id INT PRIMARY KEY, ages years[])` |
 | `CREATE SCHEMA`, `ALTER SCHEMA … RENAME TO` and `DROP SCHEMA` | yes | `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); SELECT id FROM shop.item` `CREATE SCHEMA IF NOT EXISTS shop; ALTER SCHEMA shop RENAME TO store` `CREATE SCHEMA shop; CREATE TABLE shop.item (id INT PRIMARY KEY); DROP SCHEMA shop CASCADE` |
 | `SET SCHEMA`, of a table, a sequence, a view or a type | yes | `CREATE SCHEMA hr; ALTER TABLE person SET SCHEMA hr; SELECT name FROM hr.person` |
 | `CREATE SCHEMA` with an owner or with what is to be in it | no | `CREATE SCHEMA shop AUTHORIZATION me` `CREATE SCHEMA shop CREATE TABLE item (id INT)` |
@@ -259,7 +269,11 @@ unknown one is refused with `0A000`.
 | `xml` | no | `SELECT '<a/>'::xml` |
 | `point` and other shapes | no | `SELECT '(1,2)'::point` |
 | `bit` | no | `SELECT B'101'` |
-| `tsvector`, `tsquery` | no | `SELECT to_tsvector('a b')` `to_tsquery('a')` |
+| [`tsvector`, `tsquery`](../queries.md#words-as-postgresql-finds-them) and `@@`, `\|\|`, `&&`, `!!`, `<->`, `@>`, `<@` | yes | `SELECT 'cat:1A sat:2'::tsvector, 'cat & !dog'::tsquery` `SELECT 'the fat cats' @@ to_tsquery('cat'), 'a'::tsquery <-> 'b' && !!'c'` |
+| `to_tsvector`, `to_tsquery`, `plainto_tsquery`, `phraseto_tsquery`, `websearch_to_tsquery`, for 29 languages | yes | `SELECT to_tsvector('english', 'The cats'), websearch_to_tsquery('german', '"zwei Katzen" -hund')` `SELECT jsonb_to_tsvector('{"a": "cats"}', '"all"')` |
+| `ts_rank`, `ts_rank_cd`, `ts_headline`, `setweight`, `strip`, `ts_delete`, `ts_filter`, `numnode`, `querytree`, `ts_lexize` | yes | `SELECT ts_rank(setweight(to_tsvector('cats'), 'A'), 'cat'), ts_headline('fat cats', 'cat'), numnode('a & b'), ts_lexize('english_stem', 'cats')` |
+| `ts_parse`, `ts_token_type`, `ts_debug`, `ts_stat`, `ts_rewrite`, `unnest` of a `tsvector` | no | `SELECT ts_rewrite('a & b', 'a', 'c')` `SELECT * FROM ts_parse('default', 'a b')` |
+| `CREATE TEXT SEARCH CONFIGURATION` and the like | no | `CREATE TEXT SEARCH CONFIGURATION mine (COPY = english)` |
 | `citext`, `hstore`, `vector` | no | `SELECT 'a'::citext` `SELECT 'a=>1'::hstore` `SELECT '[1,2]'::vector` |
 
 ## Transactions and sessions
@@ -287,7 +301,7 @@ unknown one is refused with `0A000`.
 | Advisory locks | yes | `SELECT pg_advisory_lock(7); SELECT pg_advisory_unlock(7)` `BEGIN; SELECT pg_advisory_xact_lock(7); COMMIT` |
 | `EXPLAIN`, with `ANALYZE` and `FORMAT JSON` | yes | `EXPLAIN SELECT * FROM person` `EXPLAIN ANALYZE SELECT * FROM person` `EXPLAIN (FORMAT JSON) SELECT * FROM person` |
 | `EXPLAIN` in YAML or XML | no | `EXPLAIN (FORMAT YAML) SELECT * FROM person` |
-| `ANALYZE` and `VACUUM`, which have nothing to do | yes | `ANALYZE person` `VACUUM` |
+| `ANALYZE`, `VACUUM` and `REINDEX`, which have nothing to do | yes | `ANALYZE person` `VACUUM` `REINDEX TABLE person` |
 | `pg_catalog` and `information_schema` | yes | `SELECT relname FROM pg_catalog.pg_class WHERE relkind = 'r'` `SELECT column_name FROM information_schema.columns WHERE table_name = 'person'` `SELECT word FROM pg_get_keywords()` |
 | `pg_catalog` beside tables of your own | yes | `SELECT p.name FROM person p LEFT JOIN pg_catalog.pg_class c ON c.relname = p.name WHERE c.oid IS NULL` `INSERT INTO person (id, name) SELECT 9, nspname FROM pg_namespace WHERE nspname = 'public'` |
 | Functions of `pg_catalog` beside tables of your own | yes | `SELECT name FROM person WHERE name = current_setting('TimeZone')` `SELECT 'person'::regclass, name FROM person` |

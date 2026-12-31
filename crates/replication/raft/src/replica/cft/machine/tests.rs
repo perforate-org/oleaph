@@ -20,9 +20,10 @@ use oleaph_storage::{
 use oleaph_watches::{Heard as WordsHeard, Holder, Number, Placed, Recorder, Reign, Seen};
 
 use super::herald::testing::{Heard, install, logged, say};
+use super::nursery::Start;
 use super::{Following, Ground, Held, Heralds, Looked, Nursery, ShardImage, ShardMachine};
 use crate::config::Drive;
-use crate::layout::{Layout, Seed};
+use crate::layout::{Layout, Origin, Planted, Seed};
 use crate::proposal::Proposal;
 use crate::replica::cft::order::Order;
 use crate::snapshot::{SnapshotBytes, SnapshotDir};
@@ -310,7 +311,10 @@ fn a_right_half_in_memory_is_kept_until_it_is_taken() {
             .is_ok()
     );
     let right = ShardId::new(9);
-    let (held, state) = replica.nursery.take(right).expect("kept");
+    let Some(Start::InMemory(first)) = replica.nursery.take(right) else {
+        panic!("not kept in memory");
+    };
+    let (held, state) = *first;
     assert_eq!(held.applied, Index::new(7));
     assert!(state.kv().len().unwrap() > 0, "what the split gave it");
     assert!(replica.nursery.take(right).is_none(), "taken");
@@ -332,15 +336,48 @@ fn a_right_half_whose_home_is_in_pages_does_not_open_on_the_one_in_memory() {
 }
 
 #[test]
-fn a_right_half_in_pages_is_not_kept_in_memory() {
+fn a_right_half_in_pages_is_planted_with_its_checkpoint() {
     let replica = Replica::new(Keys::InPages);
     let mut machine = filled(&replica, 4);
-    assert!(
-        machine
-            .apply(Index::new(7), &split(9).encode().unwrap())
-            .is_ok()
+    let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+    assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    let shard = ShardId::new(9);
+    let seeds = replica.layout.seeds().unwrap();
+    assert_eq!(seeds, [(shard, Seed::Paged)], "no store plants it: at once");
+    let home = replica.layout.home(shard);
+    let early = replica.nursery.take_for(shard, &home);
+    assert!(early.is_none(), "its pages are not in the home yet");
+    assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Moved);
+    assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Held);
+    let mut right = replica.open_shard(shard);
+    assert!(replica.nursery.take(shard).is_none(), "it took the state");
+    assert_eq!(right.applied(), Index::new(7));
+    assert!(right.apply(Index::new(8), &put(&[5])).is_ok());
+    let _image = right.image(Index::new(8)).unwrap();
+    drop(right);
+    let again = replica.open_shard(shard);
+    assert_eq!(
+        again.applied(),
+        Index::new(8),
+        "it checkpoints where it went"
     );
-    assert!(replica.nursery.take(ShardId::new(9)).is_none());
+    assert_eq!(keys(&again).kv().len(), Ok(3), "from 2 on, and the one put");
+}
+
+#[test]
+fn a_split_that_applies_again_makes_no_seed_for_a_home_with_a_state() {
+    let replica = Replica::new(Keys::InPages);
+    let shard = ShardId::new(9);
+    let split_off = || {
+        let mut machine = filled(&replica, 4);
+        let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+        assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    };
+    split_off();
+    assert_eq!(replica.nursery.plant_pages(shard).unwrap(), Planted::Moved);
+    replica.nursery.forget(shard);
+    split_off();
+    assert_eq!(replica.layout.seeds().unwrap(), [], "it needs none");
 }
 
 /// Sends `from`'s image at its applied index to `to`, chunk by chunk.
@@ -399,7 +436,7 @@ fn an_image_is_durable_once_taken() {
         assert_eq!(keys(&again).kv().len(), Ok(5));
         let stored = SnapshotDir::open(&replica.layout.home(SHARD).snapshot())
             .unwrap()
-            .load()
+            .bytes()
             .unwrap();
         match place {
             Keys::InMemory => {
@@ -445,7 +482,7 @@ fn an_image_taken_late_does_not_replace_a_newer_one() {
     assert!(matches!(late.take().unwrap(), Imaged::Overtaken));
     let dir = replica.layout.home(SHARD).snapshot();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no draft left");
-    let stored = SnapshotDir::open(&dir).unwrap().load().unwrap().unwrap();
+    let stored = SnapshotDir::open(&dir).unwrap().bytes().unwrap().unwrap();
     assert_eq!(stored.decode::<Held>().unwrap().0.applied, at);
 }
 
@@ -583,7 +620,7 @@ fn pages_that_take_an_image_drop_the_one_stored_before() {
     let mut sent = filled(&leader, 4);
     let mut taken = follower.open();
     send(&mut sent, &mut taken);
-    assert_eq!(snapshots.load().unwrap(), None, "its pages hold the image");
+    assert_eq!(snapshots.bytes().unwrap(), None, "its pages hold the image");
 }
 
 /// The write `id` on the fast path of `command`.
@@ -708,6 +745,201 @@ fn a_split_on_threads_writes_its_seed_aside_and_plants_it_once_written() {
     let _planted = replica.layout.plant_snapshot(ShardId::new(9)).unwrap();
     let right = replica.open_shard(ShardId::new(9));
     assert_eq!(keys(&right), sown, "the state the seed holds");
+}
+
+/// Splits shard 9 off a machine of four keys that a store plants, whose seed
+/// waits to be written, and has the new shard's home say so.
+fn split_unseeded(replica: &Replica) -> ShardMachine {
+    split_unseeded_off(replica, filled(replica, 4))
+}
+
+/// As [`split_unseeded`], off `machine`.
+fn split_unseeded_off(replica: &Replica, mut machine: ShardMachine) -> ShardMachine {
+    replica.nursery.planting(|| ());
+    let applied = machine.apply(Index::new(7), &split(9).encode().unwrap());
+    assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+    let right = ShardId::new(9);
+    let origin = Origin::new(SHARD, Index::new(7));
+    assert_eq!(replica.nursery.unseeded(), [], "the disk may lose it");
+    machine.retained(Index::new(7));
+    let unseeded = replica.nursery.unseeded();
+    assert_eq!(unseeded, [(right, origin)], "its seed waits");
+    assert!(replica.layout.seed_snapshot(right).is_none(), "not written");
+    std::fs::create_dir_all(replica.layout.home(right).log()).unwrap();
+    replica.layout.home(right).unseeded(origin).unwrap();
+    machine
+}
+
+#[test]
+fn the_right_half_opens_before_its_seed_is_written() {
+    for (kept, seeded) in [(Keys::InMemory, 7), (Keys::InPages, 8)] {
+        let replica = Replica::new(kept);
+        let _left = split_unseeded(&replica);
+        let shard = ShardId::new(9);
+        let home = replica.layout.home(shard);
+        let mut right = replica.open_shard(shard);
+        assert_eq!(keys(&right).kv().len(), Ok(2), "the keys from 2 on");
+        assert_eq!(replica.nursery.unseeded(), [], "it took the state");
+        assert!(replica.nursery.sowing(shard), "the seed waits still");
+        assert!(right.apply(Index::new(8), &put(&[5])).is_ok(), "it goes on");
+        assert!(home.lacks_state(), "a crash would leave it without");
+        replica.nursery.sown(shard).unwrap();
+        right.seed().unwrap();
+        assert!(!home.is_unseeded(), "it has a state of its own");
+        drop(right);
+        let again = replica.open_shard(shard);
+        let at = again.applied();
+        assert_eq!(at, Index::new(seeded), "a copy as of the split, or itself");
+    }
+}
+
+#[test]
+fn an_image_of_its_own_stands_in_for_a_seed_not_written_yet() {
+    for kept in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(kept);
+        let _left = split_unseeded(&replica);
+        let shard = ShardId::new(9);
+        let mut right = replica.open_shard(shard);
+        assert!(right.apply(Index::new(8), &put(&[5])).is_ok());
+        let _image = right.image(Index::new(8)).unwrap();
+        let home = replica.layout.home(shard);
+        assert!(home.holds_state() && !home.is_unseeded(), "it has a state");
+        assert!(right.apply(Index::new(9), &put(&[6])).is_ok());
+        replica.nursery.sown(shard).unwrap();
+        right.seed().unwrap();
+        drop(right);
+        let again = replica.open_shard(shard);
+        assert_eq!(again.applied(), Index::new(8), "not another seed");
+    }
+}
+
+/// A split asked for twice is refused the second time, and one applied twice
+/// before the first one's half has its seed fails: neither takes the files of
+/// that half away.
+#[test]
+fn a_split_asked_for_again_leaves_the_half_not_seeded_yet_alone() {
+    let replica = Replica::new(Keys::InPages);
+    let mut left = filled(&replica, 4);
+    let _files = left.image(Index::new(6)).unwrap();
+    let mut left = split_unseeded_off(&replica, left);
+    let shard = ShardId::new(9);
+    let right = replica.open_shard(shard);
+    let again = split(9).encode().unwrap();
+    let refused = left.apply(Index::new(8), &again);
+    assert!(
+        matches!(refused, Ok(ref applied) if !matches!(applied, Applied::Split(_))),
+        "{refused:?}"
+    );
+    drop(left);
+    let mut left_again = replica.open();
+    assert_eq!(left_again.applied(), Index::new(6), "before the split");
+    let twice = left_again.apply(Index::new(7), &again);
+    assert!(twice.is_err(), "{twice:?}");
+    replica.nursery.sown(shard).unwrap();
+    right.seed().unwrap();
+    drop(right);
+    let kept = replica.open_shard(shard);
+    assert_eq!(keys(&kept).kv().len(), Ok(2), "the keys from 2 on");
+}
+
+/// The shard that a split makes may split before its own seed is written: a
+/// checkpoint of it past that split waits for the seed of the third.
+#[test]
+fn the_right_half_splits_before_its_seed_is_written() {
+    for kept in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(kept);
+        let mut left = split_unseeded(&replica);
+        let (shard, third) = (ShardId::new(9), ShardId::new(10));
+        let mut right = replica.open_shard(shard);
+        let again = Split::new([3_u8], third, right.read(|state| state.shard().epoch()));
+        let again = Order::Split(Proposal::split(again).unwrap(), members());
+        let applied = right.apply(Index::new(8), &again.encode().unwrap());
+        assert!(matches!(applied, Ok(Applied::Split(_))), "{applied:?}");
+        assert!(replica.nursery.sowing(third), "its seed waits too");
+        left.relinquish().unwrap();
+        assert!(!replica.nursery.sowing(shard) && !replica.nursery.sowing(third));
+        right.seed().unwrap();
+        assert_eq!(keys(&right).kv().len(), Ok(1));
+        let seeds = replica.layout.seeds().unwrap();
+        assert!(seeds.iter().any(|(id, _)| *id == third), "{seeds:?}");
+    }
+}
+
+/// A leader's image takes the place of a half in pages that no checkpoint
+/// holds yet: what was to be its seed goes.
+#[test]
+fn a_leaders_image_takes_the_place_of_a_half_not_seeded_yet() {
+    let replica = Replica::new(Keys::InPages);
+    let mut left = split_unseeded(&replica);
+    let shard = ShardId::new(9);
+    let mut right = replica.open_shard(shard);
+    let elsewhere = Replica::new(Keys::InPages);
+    let _left = split_unseeded(&elsewhere);
+    let mut leader = elsewhere.open_shard(shard);
+    assert!(leader.apply(Index::new(8), &put(&[5])).is_ok());
+    send(&mut leader, &mut right);
+    assert!(!replica.layout.home(shard).is_unseeded(), "it has a state");
+    left.relinquish().unwrap();
+    drop(right);
+    let again = replica.open_shard(shard);
+    assert_eq!(again.applied(), Index::new(8), "the leader's");
+}
+
+/// A seed the disk had no room for is written once something needs it to be
+/// there and there is room.
+#[test]
+fn a_seed_that_could_not_be_written_is_written_later() {
+    for kept in [Keys::InMemory, Keys::InPages] {
+        let replica = Replica::new(kept);
+        let mut left = split_unseeded(&replica);
+        let shard = ShardId::new(9);
+        let right = replica.open_shard(shard);
+        let seed = replica.layout.seed_dir(shard);
+        let aside = seed.with_extension("aside");
+        if seed.exists() {
+            std::fs::rename(&seed, &aside).unwrap();
+        }
+        // A file in the place of the directory: nothing goes in.
+        std::fs::write(&seed, b"").unwrap();
+        assert!(left.relinquish().is_err(), "it has no seed");
+        assert!(replica.nursery.sowing(shard), "nor forgets that");
+        std::fs::remove_file(&seed).unwrap();
+        if aside.exists() {
+            std::fs::rename(&aside, &seed).unwrap();
+        }
+        left.relinquish().unwrap();
+        right.seed().unwrap();
+        assert!(!replica.layout.home(shard).is_unseeded(), "it has a state");
+        drop(right);
+        assert_eq!(keys(&replica.open_shard(shard)).kv().len(), Ok(2));
+    }
+}
+
+#[test]
+fn a_shard_whose_first_state_a_crash_took_stays_closed() {
+    let replica = Replica::new(Keys::InMemory);
+    let _left = split_unseeded(&replica);
+    let shard = ShardId::new(9);
+    replica.nursery.forget(shard);
+    let ground = Ground::new(
+        replica.layout.home(shard),
+        replica.nursery.clone(),
+        replica.heralds,
+    );
+    let opened = ShardMachine::open(ground, shard);
+    let closed = matches!(opened, Err(crate::Error::NoReplica { shard: of }) if of == shard);
+    assert!(closed, "{opened:?}");
+}
+
+#[test]
+fn a_log_goes_only_once_the_seeds_of_its_splits_are_written() {
+    let replica = Replica::new(Keys::InMemory);
+    let mut machine = split_unseeded(&replica);
+    let split = Index::new(7);
+    assert!(!replica.nursery.is_sown_through(SHARD, split), "not yet");
+    machine.relinquish().unwrap();
+    assert!(replica.nursery.is_sown_through(SHARD, split), "written");
+    assert!(replica.layout.seed_snapshot(ShardId::new(9)).is_some());
 }
 
 /// An order that adds a vertex to partition `vgp`.

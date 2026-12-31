@@ -4,6 +4,7 @@ mod column;
 mod comments;
 mod conditions;
 pub(crate) mod derived;
+mod domains;
 mod emptying;
 mod keys;
 pub(crate) mod likened;
@@ -17,8 +18,9 @@ mod views;
 use std::collections::BTreeSet;
 
 use leaph_sql::schema::{
-    AlterTable, ColumnChange, Dependents as Needing, Dropped, Mode, OnDelete, OnExisting,
-    OnMissing, Part, Rule, SchemaChange, Shape, Table as Declared, TableChange as Altered,
+    AlterTable, ColumnChange, Constraint, Dependents as Needing, Dropped, Mode, OnDelete,
+    OnExisting, OnMissing, Part, Rule, SchemaChange, Shape, Table as Declared,
+    TableChange as Altered,
 };
 use leaph_sql::{Lowered, SqlError, Verb};
 
@@ -38,10 +40,12 @@ use super::views::by;
 use crate::catalog::layout::{Layout, Unlaid};
 use crate::catalog::name::{Name, PUBLIC};
 use crate::catalog::table::alteration::Alteration;
+use crate::catalog::table::alteration::recounting::Recounting;
 use crate::catalog::table::comment::Subject;
 use crate::catalog::table::condition::Condition;
-use crate::catalog::table::key::Key;
+use crate::catalog::table::domain::Domain;
 use crate::catalog::table::reference::Reference;
+use crate::catalog::table::reference::key::Key;
 use crate::catalog::table::rows::Owner;
 use crate::catalog::table::sequence::{Separate, Sequence};
 use crate::catalog::table::view::{Instead, Virtual};
@@ -101,6 +105,10 @@ pub enum TableChange {
     Refer(Rows, Reference),
     /// Its rows are to meet this as well.
     Require(Rows, Condition),
+    /// All its rows are to keep to the reference or the condition of this name.
+    Prove(Rows, Name),
+    /// It is to have one more key, which the index of this name sees to.
+    Adopt(Rows, Key, Name),
     /// It is to be without the key, the reference or the condition of this name.
     Unbind(Rows, Name, Dependents, Otherwise),
     /// There is to be none any more.
@@ -113,6 +121,8 @@ pub enum TableChange {
     Own(Name, Option<Owner>),
     /// The sequence is to go on with this number.
     Restart(Sequence, i64),
+    /// A sequence is to count otherwise.
+    Recount(Box<Recounting>),
     /// There is to be no sequence of this name any more.
     Uncount(Name, Dependents, Otherwise),
     /// There is to be a view of this name, and one that is there does that.
@@ -125,9 +135,12 @@ pub enum TableChange {
     Unshow(Name, Dependents, Otherwise),
     /// There is to be an enumerated type of this name, with these labels.
     Enumerate(Name, Vec<String>),
-    /// An enumerated type is to have other labels, or another name.
+    /// There is to be a domain of this name.
+    Confine(Name, Box<Domain>),
+    /// An enumerated type is to have other labels, or another name, or a domain to be
+    /// another.
     Relabel(Relabelling),
-    /// There is to be no enumerated type of this name any more.
+    /// There is to be no enumerated type and no domain of this name any more.
     Unenumerate(Name, Dependents, Otherwise),
     /// Something is to be called otherwise.
     Rename(Renaming),
@@ -182,7 +195,8 @@ impl TableChange {
     #[must_use]
     pub fn goes_first(&self, why: &Undeclared, catalog: &Catalog) -> bool {
         match (self, why) {
-            (Self::Unshow(gone, ..), Undeclared::Viewed(name)) => gone.is_same(name),
+            (Self::Unshow(gone, ..), Undeclared::Viewed(name))
+            | (Self::Unenumerate(gone, ..), Undeclared::Confined(name)) => gone.is_same(name),
             (Self::Drop(gone, ..), Undeclared::Needed(name) | Undeclared::Viewed(name)) => {
                 catalog.rows_called(name) == Some(*gone)
             }
@@ -208,14 +222,18 @@ impl TableChange {
             | Self::Bind(..)
             | Self::Refer(..)
             | Self::Require(..)
+            | Self::Prove(..)
+            | Self::Adopt(..)
             | Self::Index(_)
             | Self::Count(..)
             | Self::Own(..)
             | Self::Restart(..)
+            | Self::Recount(_)
             | Self::Show(..)
             | Self::Fill(..)
             | Self::Blank(_)
             | Self::Enumerate(..)
+            | Self::Confine(..)
             | Self::Relabel(_)
             | Self::Rename(_)
             | Self::House(..)
@@ -331,7 +349,14 @@ impl Definition {
                 _ => return false,
             };
             let said = column.said();
-            matches!(said, ColumnChange::Type(_) | ColumnChange::Restart(_))
+            matches!(
+                said,
+                ColumnChange::Type(_)
+                    | ColumnChange::Work { .. }
+                    | ColumnChange::Domain { .. }
+                    | ColumnChange::Restart(_)
+                    | ColumnChange::Count(_)
+            )
         };
         // A table that goes with it may have to lose its rows first.
         let is_alone = |needing| dependents(needing) == Dependents::Hold;
@@ -360,6 +385,9 @@ impl Definition {
             | SchemaChange::CreateType(_)
             | SchemaChange::AlterType(_)
             | SchemaChange::DropType(_)
+            | SchemaChange::CreateDomain(_)
+            | SchemaChange::AlterDomain(_)
+            | SchemaChange::DropDomain(_)
             | SchemaChange::CreateSchema(_)
             | SchemaChange::DropSchema(_)
             | SchemaChange::Rename(_)
@@ -380,6 +408,7 @@ impl Definition {
             | SchemaChange::DropView(drop)
             | SchemaChange::DropMaterializedView(drop)
             | SchemaChange::DropType(drop)
+            | SchemaChange::DropDomain(drop)
             | SchemaChange::DropSchema(drop) => drop.names().len(),
             _ => 1,
         };
@@ -510,6 +539,9 @@ impl Piece<'_> {
             SchemaChange::CreateType(create) => types::made(create),
             SchemaChange::AlterType(alter) => types::altered(alter, catalog),
             SchemaChange::DropType(drop) => Ok(types::dropped(self.named(drop)?, drop)),
+            SchemaChange::CreateDomain(create) => domains::made(create, catalog),
+            SchemaChange::AlterDomain(alter) => domains::altered(alter, catalog),
+            SchemaChange::DropDomain(drop) => domains::dropped(self.named(drop)?, drop, catalog),
             SchemaChange::CreateSchema(create) => {
                 let otherwise = existing(create.existing());
                 Ok(match house(create.name()) {
@@ -529,16 +561,18 @@ impl Piece<'_> {
                     missing(drop.missing()),
                 ))
             }
-            SchemaChange::Rename(rename) => renames::made(rename, catalog),
+            SchemaChange::Rename(rename) => {
+                if let Some(rule) = domains::renames(rename) {
+                    return domains::recalled(rename, rule, catalog);
+                }
+                renames::made(rename, catalog)
+            }
             SchemaChange::Truncate(truncate) => emptying::made(truncate, catalog),
             SchemaChange::Comment(comment) => comments::made(comment, catalog),
             // They are of several statements.
             SchemaChange::FillTable(_) | SchemaChange::LikeTable(_) => {
                 Err(refused("a table like something else at once").into())
             }
-            SchemaChange::CreateDomain(_)
-            | SchemaChange::AlterDomain(_)
-            | SchemaChange::DropDomain(_) => Err(refused("a domain").into()),
             _ => Err(refused("this change of a table").into()),
         }
     }
@@ -597,29 +631,20 @@ fn altered(
                 },
             ))
         }
-        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::References(_)) => {
-            let named = Referring::new(catalog, rows, (table.columns(), &[]), Some(table));
-            let mut references = named.all(std::slice::from_ref(constraint))?;
-            let reference = references.pop();
-            let reference = reference.ok_or_else(|| refused("this constraint"))?;
-            Ok(TableChange::Refer(rows, reference))
-        }
-        Altered::AddConstraint(constraint) if matches!(constraint.rule(), Rule::Check(_)) => {
-            let required = Requiring::new(catalog, rows, &More::default(), Some(table));
-            let mut conditions = required.all(std::slice::from_ref(constraint))?;
-            let condition = conditions.pop();
-            let condition = condition.ok_or_else(|| refused("this constraint"))?;
-            Ok(TableChange::Require(rows, condition))
-        }
-        Altered::AddConstraint(constraint) => {
-            let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
-            let key = keys.key(constraint)?;
-            // What is no key does not say its schema.
-            let own = plain(key.name(), catalog);
-            if own != *key.name() && table.keeps(&own) {
-                return Err(Undeclared::KeyExists(own).into());
+        Altered::AddConstraint(constraint) => constrained(constraint, (rows, table), catalog),
+        Altered::ValidateConstraint(named) => {
+            let name = ruling((rows, table), named, catalog)?;
+            if table.key(&name).is_some() {
+                return Err(
+                    refused("VALIDATE CONSTRAINT of a key, which an index sees to,").into(),
+                );
             }
-            Ok(TableChange::Bind(rows, key))
+            Ok(TableChange::Prove(rows, name))
+        }
+        Altered::AdoptIndex(adopt) => {
+            let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
+            let (key, index) = keys.adopted(adopt)?;
+            Ok(TableChange::Adopt(rows, key, index))
         }
         Altered::DropConstraint(drop) => {
             let otherwise = missing(drop.missing());
@@ -636,7 +661,7 @@ fn altered(
                     Otherwise::Fails,
                 ));
             };
-            if let Some(restarted) = sequences::restarted((rows, was), change.said()) {
+            if let Some(restarted) = sequences::restarted((rows, was), change.said(), catalog) {
                 return restarted;
             }
             let now = column::altered((rows, was), change.said(), catalog)?;
@@ -644,11 +669,49 @@ fn altered(
             if is_keyed && column::has_documents(now.kind()) {
                 return Err(refused("an index of a column of this type").into());
             }
-            let alteration = Alteration::new([was.clone(), now]);
+            let mut alteration = Alteration::new([was.clone(), now]);
+            if let ColumnChange::Work { by, .. } = change.said() {
+                if was.computed().is_some() {
+                    return Err(refused("USING for a column that is computed").into());
+                }
+                alteration = alteration.worked(conditions::clause(by, catalog)?);
+            }
             let alteration = conditions::retyped(alteration, (rows, table), catalog)?;
             Ok(TableChange::Alter(rows, Box::new(alteration)))
         }
         _ => Err(refused("this change of a table").into()),
+    }
+}
+
+/// What `constraint` makes of `table`, that of `rows`, by the numbers of `catalog`.
+fn constrained(
+    constraint: &Constraint,
+    (rows, table): (Rows, &Table),
+    catalog: &Catalog,
+) -> Result<TableChange, Unmade> {
+    let one = std::slice::from_ref(constraint);
+    let unread = || refused("this constraint");
+    match constraint.rule() {
+        Rule::References(_) => {
+            let named = Referring::new(catalog, rows, (table.columns(), &[]), Some(table));
+            let reference = named.all(one)?.pop();
+            Ok(TableChange::Refer(rows, reference.ok_or_else(unread)?))
+        }
+        Rule::Check(_) => {
+            let required = Requiring::new(catalog, rows, &More::default(), Some(table));
+            let condition = required.all(one)?.pop();
+            Ok(TableChange::Require(rows, condition.ok_or_else(unread)?))
+        }
+        Rule::Primary(_) | Rule::Unique(..) | _ => {
+            let keys = Keys::new(catalog, rows, (table.columns(), table.keys()));
+            let key = keys.key(constraint)?;
+            // What is no key does not say its schema.
+            let own = plain(key.name(), catalog);
+            if own != *key.name() && table.keeps(&own) {
+                return Err(Undeclared::KeyExists(own).into());
+            }
+            Ok(TableChange::Bind(rows, key))
+        }
     }
 }
 

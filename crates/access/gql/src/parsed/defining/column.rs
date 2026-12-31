@@ -11,12 +11,14 @@ use leaph_sql::schema::{
     Column as Written, ColumnChange, ColumnDefault, Generated, Giving as Given, Nullability,
     OnMissing, Storage as Kept,
 };
+use oleaph_data::PropertyId;
 
-use super::conditions::clause;
+use super::conditions::{clause, under};
 use super::{Unmade, name, refused};
 use crate::catalog::Catalog;
 use crate::catalog::name::Name;
 use crate::catalog::source::Source;
+use crate::catalog::table::column::Under;
 use crate::catalog::table::kind::{self, Kind};
 use crate::catalog::table::preset::{Filling, Giving, Preset, Uuids};
 use crate::catalog::table::{Column, Need, Rows, Storage, Undeclared};
@@ -56,9 +58,18 @@ pub(super) fn declared(
         Kept::Inline => Storage::Inline,
         _ => Storage::Record,
     };
+    let domain = written.domain().map(|of| confined(of, property, catalog));
     let column = Column::new(property, kind).needed(need);
-    let column = column.stored_in(storage);
+    let column = column.stored_in(storage).confined(domain.transpose()?);
     Ok(column.preset_to(preset))
+}
+
+/// How the column for `property` goes by the domain called `of`.
+fn confined(of: &str, property: PropertyId, catalog: &Catalog) -> Result<Under, Unmade> {
+    let of = name(of)?;
+    let there = catalog.domains().get(&of).map(|(called, _)| called);
+    let called = there.ok_or(Undeclared::NoType(of))?;
+    Ok(under(catalog, called, property)?)
 }
 
 /// Nothing, unless one of the columns is computed of another that is, or of itself.
@@ -81,7 +92,7 @@ pub(super) fn are_of_kept<'c>(
     clippy::wildcard_enum_match_arm,
     reason = "leaph may come to say more than this knows"
 )]
-fn default(
+pub(super) fn default(
     value: &ColumnDefault,
     kind: &ValueType,
     own: impl FnOnce() -> Result<Name, Unmade>,
@@ -174,7 +185,21 @@ pub(super) fn altered(
 ) -> Result<Column, Unmade> {
     let same = column.clone();
     match change {
-        ColumnChange::Type(kind) => Ok(retyped(column, kind, catalog)?),
+        ColumnChange::Type(kind)
+        | ColumnChange::Work {
+            value_type: kind,
+            domain: None,
+            ..
+        } => Ok(retyped(column, kind, catalog)?.confined(None)),
+        ColumnChange::Domain { name, value_type }
+        | ColumnChange::Work {
+            value_type,
+            domain: Some(name),
+            ..
+        } => {
+            let under = confined(name, column.property(), catalog)?;
+            Ok(retyped(column, value_type, catalog)?.confined(Some(under)))
+        }
         ColumnChange::Nullability(Nullability::NotNull) => Ok(same.needed(Need::Required)),
         ColumnChange::Nullability(_) => Ok(same.needed(Need::Optional)),
         ColumnChange::Default(_) if column.computed().is_some() => {
@@ -201,7 +226,7 @@ pub(super) fn altered(
             Ok(same.preset_to(preset))
         }
         ColumnChange::Identity(given, steps, called) => {
-            if column.filling().is_some() {
+            if column.own_filling().is_some() {
                 return Err(refused("an identity that has a default already").into());
             }
             if column.need() == Need::Optional {
@@ -230,7 +255,7 @@ pub(super) fn altered(
 /// `column`, whose values are to be of `kind`.
 fn retyped(column: &Column, kind: &ValueType, catalog: &Catalog) -> Result<Column, Refused> {
     let retyped = column.clone().of_kind(stored(kind)?);
-    match column.filling() {
+    match column.own_filling() {
         // What is computed is computed again.
         None | Some(Filling::Computed(_)) => Ok(retyped),
         Some(Filling::Written(value, written)) => {
@@ -290,6 +315,18 @@ pub(super) fn has_documents(kind: &ValueType) -> bool {
         return has_documents(inner);
     }
     *kind == ValueType::Json
+}
+
+/// Whether something is in values of `kind` that an index can tell of: they are documents,
+/// texts that are searched, or arrays of what is none.
+pub(super) fn has_contents(kind: &ValueType) -> bool {
+    if let ValueType::NotNull(inner) = kind {
+        return has_contents(inner);
+    }
+    if let ValueType::List { element_type, .. } = kind {
+        return !has_documents(element_type);
+    }
+    matches!(kind, ValueType::Json | ValueType::TsVector)
 }
 
 /// Whether values of `kind` are texts, which have words.
@@ -378,8 +415,10 @@ fn literal(value: Value) -> Expr {
 /// `column`, whose values are labels, where the second of `labels` is in place of
 /// the first.
 pub(super) fn reworded(column: &Column, labels: &[String; 2]) -> Column {
-    let preset = column.preset();
-    let preset = preset.and_then(|preset| Source::new(&other(preset, labels)));
+    let preset = column.own_filling().and_then(|own| match own {
+        Filling::Written(value, _) => Source::new(&other(value, labels)),
+        Filling::Number(_) | Filling::Next(_) | Filling::Uuid(_) | Filling::Computed(_) => None,
+    });
     // It is told by the label that it is.
     let after = column.clone().reworded(labels.clone());
     after.preset_to(preset.map(|preset| Preset::Source(preset, String::new())))
@@ -403,7 +442,7 @@ mod tests {
 
     use super::altered;
     use crate::catalog::Catalog;
-    use crate::catalog::table::tests::{PERSON, done};
+    use crate::catalog::table::alteration::tests::{PERSON, done};
 
     #[test]
     fn a_column_that_is_there_does_not_come_to_number_the_rows() {

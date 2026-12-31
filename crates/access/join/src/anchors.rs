@@ -38,7 +38,8 @@ const HEADER: &[u8] = b"OLAN\x01";
 /// followed the shards they charter.
 #[derive(Debug, Clone)]
 pub struct Anchors {
-    dir: PathBuf,
+    /// Where it keeps that, if anywhere.
+    dir: Option<PathBuf>,
     charters: Arc<[Anchor]>,
 }
 
@@ -98,9 +99,8 @@ impl Anchor {
 
     /// Where the shard stands: as kept in `dir`, if a client followed it
     /// from this charter before, or else as the charter says.
-    fn standing(&self, dir: &Path) -> Standing {
-        fs::read(self.file(dir))
-            .ok()
+    fn standing(&self, dir: Option<&Path>) -> Standing {
+        dir.and_then(|dir| fs::read(self.file(dir)).ok())
             .and_then(|bytes| {
                 let kept = bytes
                     .strip_prefix(HEADER)?
@@ -112,7 +112,7 @@ impl Anchor {
 
     /// `client`, believing the shard's committee, from where the one kept
     /// in `dir` got to.
-    fn give<R: Reach, T: Time>(&self, client: Client<R, T>, dir: &Path) -> Client<R, T> {
+    fn give<R: Reach, T: Time>(&self, client: Client<R, T>, dir: Option<&Path>) -> Client<R, T> {
         let standing = self.standing(dir);
         match &self.leads {
             Leads::Names => client.finding(self.shard, standing),
@@ -126,7 +126,7 @@ impl Anchor {
     /// not where a client would start from already.
     fn keep(&self, dir: &Path, standings: &BTreeMap<ShardId, Standing>) -> io::Result<()> {
         let on = standings.get(&self.shard);
-        let Some(standing) = on.filter(|standing| **standing != self.standing(dir)) else {
+        let Some(standing) = on.filter(|standing| **standing != self.standing(Some(dir))) else {
             return Ok(());
         };
         let bytes = [HEADER, self.domain().as_bytes(), &standing.to_bytes()].concat();
@@ -144,19 +144,19 @@ impl Anchors {
     /// spaces, and those of `kept`, which a node keeps,
     /// that lead a client somewhere: a node may keep a shard that no
     /// client is routed to. For a client that keeps its own files in
-    /// `dir`.
+    /// `dir`: without one it starts from the charters each time.
     ///
     /// # Errors
     ///
     /// When a charter cannot be read, or leads a client nowhere.
-    pub fn read(dir: &Path, files: &[PathBuf], kept: &[Charter]) -> Result<Self, Error> {
+    pub fn read(dir: Option<&Path>, files: &[PathBuf], kept: &[Charter]) -> Result<Self, Error> {
         let named = files.iter().map(|file| {
             Anchor::of(&Charter::read(file)?).ok_or_else(|| Error::Aimless(file.clone()))
         });
         let kept = kept.iter().filter_map(Anchor::of).map(Ok);
         let charters = named.chain(kept).collect::<Result<_, _>>()?;
         Ok(Self {
-            dir: dir.join("anchors"),
+            dir: dir.map(|dir| dir.join("anchors")),
             charters,
         })
     }
@@ -171,9 +171,9 @@ impl Anchors {
     /// it followed them to.
     #[must_use]
     pub fn give<R: Reach, T: Time>(&self, client: Client<R, T>) -> Client<R, T> {
-        self.charters
-            .iter()
-            .fold(client, |client, anchor| anchor.give(client, &self.dir))
+        self.charters.iter().fold(client, |client, anchor| {
+            anchor.give(client, self.dir.as_deref())
+        })
     }
 
     /// Has `client` follow each chartered shard on, and keeps where it got
@@ -184,10 +184,13 @@ impl Anchors {
     /// When a file cannot be written.
     pub async fn follow<R: Reach, T: Time>(&self, client: &Client<R, T>) -> io::Result<()> {
         client.follow_on().await;
+        let Some(dir) = &self.dir else {
+            return Ok(());
+        };
         let standings = client.standings();
         self.charters
             .iter()
-            .try_for_each(|anchor| anchor.keep(&self.dir, &standings))
+            .try_for_each(|anchor| anchor.keep(dir, &standings))
     }
 }
 
@@ -276,7 +279,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let text = charter(1, "space 7 ledger");
         let ledger = written(dir.path(), "ledger", &text);
-        let anchors = Anchors::read(dir.path(), &[ledger], &[]).unwrap();
+        let anchors = Anchors::read(Some(dir.path()), &[ledger], &[]).unwrap();
         assert!(!anchors.is_empty(), "one");
         let first = Charter::parse(&text).unwrap().standing();
         assert_eq!(standing(&anchors), Some(first.clone()), "by the charter");
@@ -301,7 +304,7 @@ mod tests {
         // Another charter of the shard's id starts where it says itself.
         let other = charter(2, "space 7 ledger");
         let elsewhere = written(dir.path(), "other", &other);
-        let others = Anchors::read(dir.path(), &[elsewhere], &[]).unwrap();
+        let others = Anchors::read(Some(dir.path()), &[elsewhere], &[]).unwrap();
         let theirs = Charter::parse(&other).unwrap().standing();
         assert_eq!(standing(&others), Some(theirs), "another charter");
 
@@ -316,19 +319,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bare = charter(1, "");
         let file = written(dir.path(), "bare", &bare);
-        let refused = Anchors::read(dir.path(), std::slice::from_ref(&file), &[]);
+        let refused = Anchors::read(Some(dir.path()), std::slice::from_ref(&file), &[]);
         assert!(
             matches!(refused, Err(Error::Aimless(at)) if at == file),
             "neither a space nor the registry"
         );
-        let none = Anchors::read(dir.path(), &[], &[]).unwrap();
+        let none = Anchors::read(Some(dir.path()), &[], &[]).unwrap();
         assert!(none.is_empty(), "none");
         // A node keeps the shard of a charter no client is routed to.
         let kept = [
             Charter::parse(&bare).unwrap(),
             Charter::parse(&charter(1, "registry")).unwrap(),
         ];
-        let anchors = Anchors::read(dir.path(), &[], &kept).unwrap();
+        let anchors = Anchors::read(Some(dir.path()), &[], &kept).unwrap();
         assert!(!anchors.is_empty(), "the registry's");
         assert_eq!(standing(&anchors), Some(kept[1].standing()), "to find in");
     }

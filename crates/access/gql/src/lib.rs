@@ -32,7 +32,8 @@ pub use catalog::columns::Laying;
 pub use catalog::index::entry::{Doubled, Place, Seen, Sought, Stretch, Upkeep};
 pub use catalog::index::part::{Extent as IndexExtent, Part as IndexPart, Unordered};
 pub use catalog::index::{
-    Building, Carriers, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing, Unindexed,
+    Building, Carriers, Contents, End, Finds, Index, IndexId, Indexes, Phase, Purpose, Sharing,
+    Unindexed,
 };
 pub use catalog::layout::Unlaid;
 pub use catalog::layout::{Bond, Numbered};
@@ -50,13 +51,15 @@ pub use catalog::permit::written::{Requirement, wording};
 pub use catalog::permit::{Allowed, Extent, Permit, Right, Selected};
 pub use catalog::source::Clause;
 pub use catalog::system::{Lore, Missed, Sheet, Untold};
-pub use catalog::table::alteration::renaming::{recalls, unenumerated};
+pub use catalog::table::alteration::recounting::Recounting;
+pub use catalog::table::alteration::renaming::{adopted, recalls, unenumerated};
 pub use catalog::table::alteration::{Alteration, Moving};
 pub use catalog::table::comment::Subject;
-pub use catalog::table::condition::Condition;
-pub use catalog::table::enumeration::Enumerated;
-pub use catalog::table::key::{Key, Rank};
+pub use catalog::table::condition::{Binds, Condition};
+pub use catalog::table::domain::{Check, Domain};
+pub use catalog::table::kind::Enumerated;
 pub use catalog::table::preset::{Filling, Giving, Occasion, Uuids};
+pub use catalog::table::reference::key::{Key, Rank};
 pub use catalog::table::reference::timing::{Timed, Timing, Untimed};
 pub use catalog::table::reference::{Action, Actions, Checked, Reference};
 pub use catalog::table::rules::{About, Blamed, Shown};
@@ -116,8 +119,8 @@ pub use run::facts::changed::{Added, Changes, Linked, Moved, Revised, Rewritten,
 pub use run::facts::claims::Claimed;
 pub use run::fault::Fault;
 pub use run::graph::{
-    Among, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population, RecordOf,
-    Scored, Scoring, Untellable,
+    Among, Beginning, Counted, Distance, Graph, Heeded, Listing, Notice, Page, Paged, Population,
+    RecordOf, Scored, Scoring, Untellable,
 };
 pub use spread::Parted;
 pub use spread::apart::Apart;

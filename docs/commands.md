@@ -8,12 +8,13 @@ the page that explains it. A test compares this page with the program.
 | Command | What it does |
 | --- | --- |
 | `oleaph run` | runs a node: see [below](#options-of-oleaph-run) and [Running a cluster](cluster.md) |
-| `oleaph key <dir>` | prints the public key of a node or client, and makes its secret if there is none. `--caller` prints its principal, `--caller-key` the key behind that, `--enrolment` and `--vote` the keys for [committees](bft.md) |
+| `oleaph key <dir>` | prints the public key of a node or client, and makes its secret if there is none. `--secret` prints the secret itself, which a program takes as `OLEAPH_KEY`, and `--url <host>:<port>` the URL that programs connect to the node at, as `OLEAPH_URL`. `--caller` prints its principal, `--caller-key` the key behind that, `--enrolment` and `--vote` the keys for [committees](bft.md) |
 | `oleaph client` | runs reads and writes as one transaction ([Clients](cluster.md#clients)) |
 | `oleaph apps` | installs and changes [apps](apps.md#install-an-app) from another machine, and says with `daemons` which [daemons](daemons.md#apps-of-a-bft-space) a `bft` space lets in |
 | `oleaph deploy` | puts [an app and its files](apps.md#deploy-a-site) in place |
 | `oleaph logs <app>` | shows [what the calls of an app logged](apps.md#read-its-logs), on every node |
 | `oleaph statements` | shows [how often each statement was asked](queries.md#see-what-costs-time) of a space, and how long it took |
+| `oleaph forward <places>` | sends [what a space logs on](apps.md#send-the-logs-elsewhere) to a collector or to files |
 | `oleaph link <app>` | has [the CI jobs of a repository](apps.md#link-a-repository) deploy an app from then on |
 | `oleaph follow <app>` | builds an app and puts it in place whenever [a branch](apps.md#follow-a-branch) has a new commit |
 | `oleaph radicle <app>` | puts what [a Radicle node's CI broker](apps.md#publish-from-radicle) tells of in place |

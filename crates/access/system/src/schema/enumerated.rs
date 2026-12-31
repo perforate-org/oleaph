@@ -4,8 +4,9 @@ use leaph_gql::ast::{Enumeration, ValueType};
 use leaph_gql::type_check::Type;
 use oleaph_gql::{Catalog, Enumerated as Declared, Name, Value};
 
+use super::typed::Typed;
 use crate::cell::Cell as _;
-use crate::home::{Home, Placed, Searched};
+use crate::home::{Placed, Searched};
 use crate::kind::Kind;
 use crate::object::Oid;
 
@@ -25,9 +26,7 @@ pub(crate) struct Enumerated {
 /// The type of a column whose values are labels, or arrays of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Labels {
-    id: Oid,
-    placed: Placed,
-    spoken: String,
+    typed: Typed,
     /// How long a value is, and how it is aligned and stored, and its category.
     size: i16,
     letters: [char; 3],
@@ -66,19 +65,16 @@ impl Enumerated {
     pub(crate) fn each(&self) -> [Labels; 2] {
         let spoken = &self.spoken;
         let one = Labels {
-            id: self.ids.0,
-            placed: self.placed.clone(),
-            spoken: spoken.clone(),
+            typed: Typed::new(self.ids.0, self.placed.clone(), spoken.clone()),
             size: 4,
             letters: ['i', 'p', 'E'],
         };
+        let placed = Placed::new(
+            self.placed.home().clone(),
+            format!("_{}", self.placed.name()),
+        );
         let many = Labels {
-            id: self.ids.1,
-            placed: Placed::new(
-                self.placed.home().clone(),
-                format!("_{}", self.placed.name()),
-            ),
-            spoken: format!("{spoken}[]"),
+            typed: Typed::new(self.ids.1, placed, format!("{spoken}[]")),
             size: -1,
             letters: ['i', 'x', 'A'],
         };
@@ -127,19 +123,14 @@ impl Labels {
         }
     }
 
-    /// What it is known by.
-    pub(crate) const fn oid(&self) -> Oid {
-        self.id
+    /// What it is called.
+    pub(crate) const fn typed(&self) -> &Typed {
+        &self.typed
     }
 
-    /// Its name.
-    pub(crate) fn name(&self) -> &str {
-        self.placed.name()
-    }
-
-    /// The same as a statement has it.
-    pub(crate) fn spoken(&self) -> &str {
-        &self.spoken
+    /// The same, and nothing else of it.
+    pub(super) fn called(self) -> Typed {
+        self.typed
     }
 
     /// How many bytes a value takes, -1 where that differs.
@@ -150,11 +141,6 @@ impl Labels {
     /// How values are aligned and stored, and which category it is of.
     pub(crate) const fn letters(&self) -> [char; 3] {
         self.letters
-    }
-
-    /// The schema that it is in.
-    pub(crate) const fn home(&self) -> &Home {
-        self.placed.home()
     }
 }
 

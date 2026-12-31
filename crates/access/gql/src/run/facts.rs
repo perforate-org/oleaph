@@ -50,7 +50,7 @@ use crate::catalog::system::{Lore, Untold, names};
 use crate::catalog::table::alteration::Moving;
 use crate::catalog::table::reference::Reference;
 use crate::catalog::table::reference::timing::Timed;
-use crate::catalog::table::rules::{self, Breach, Doubt, Why};
+use crate::catalog::table::rules::{self, Breach, Doubt, Rule, Why};
 use crate::catalog::table::{Orphan, Rows, Table, Tables};
 use crate::plan::given::Given;
 use crate::plan::{Along, Hop, Taken};
@@ -256,7 +256,7 @@ impl Facts {
         let now = |(rows, place): Through| {
             let was = before.get(rows)?.references().get(place)?;
             let mut all = self.tables.get(rows)?.references().iter();
-            Some((rows, all.position(|reference| reference == was)?))
+            Some((rows, all.position(|reference| reference.is_as(was))?))
         };
         self.waiting = mem::take(&mut self.waiting).moved(now);
         self.heed(catalog);
@@ -513,16 +513,20 @@ impl Facts {
         edges
     }
 
-    /// The conditions of the table of `rows` that `record`, what a row of it
-    /// keeps that was there before them, may not meet.
+    /// The rules of the table of `rows`, and of the types of its columns, that `record`,
+    /// what a row of it keeps that was there before them, may not meet.
     pub(super) fn unmet<'s>(
         &'s self,
         rows: Rows,
         record: &'s Record,
     ) -> impl Iterator<Item = Doubt<'s>> {
         let table = self.tables.get(rows).into_iter();
+        let domains = table.clone().flat_map(Table::unruled);
+        let domains = domains.map(move |rules| (Rule::Domain, rules, record));
         let unmet = table.flat_map(Table::unmet);
-        unmet.map(move |(place, condition)| ((rows, place), condition.says(), record))
+        domains.chain(unmet.map(move |(place, condition)| {
+            (Rule::Condition(rows, place), condition.says(), record)
+        }))
     }
 
     /// Has what was written since [`Self::added`] was last asked keep values of
@@ -1558,7 +1562,7 @@ mod tests {
     use crate::catalog::numbers::Form;
     use crate::catalog::source::Clause;
     use crate::catalog::table::Rows;
-    use crate::catalog::table::tests::done;
+    use crate::catalog::table::alteration::tests::done;
     use crate::plan::Taken;
     use crate::plan::expr::Labels;
 

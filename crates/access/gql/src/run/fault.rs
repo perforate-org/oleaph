@@ -14,6 +14,15 @@ use crate::catalog::table::rules::Breach;
 use crate::catalog::table::sequence::Sequence;
 use crate::run::graph::Untellable;
 
+/// Why a value is none of the domain called `domain`, for its rule called `rule`, or as it
+/// is nothing.
+fn outside(domain: &str, rule: Option<&str>) -> String {
+    rule.map_or_else(
+        || format!("domain {domain} does not allow null values"),
+        |rule| format!("value for domain {domain} violates check constraint \"{rule}\""),
+    )
+}
+
 /// Why something could not be computed.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[non_exhaustive]
@@ -143,6 +152,10 @@ pub enum Fault {
     /// What the system has nothing to tell of.
     #[error("{0}")]
     Untold(Untold),
+    /// A value that is none of the domain of this name: it does not keep to the rule of the
+    /// second, or is nothing where there has to be something.
+    #[error("{}", outside(.0, .1.as_deref()))]
+    Domain(String, Option<String>),
     /// Something that does not keep to what is declared of its label.
     #[error("{0}")]
     Breach(Breach),

@@ -23,7 +23,7 @@ use std::fmt;
 use std::fs;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,8 +75,8 @@ use crate::shown::noticing;
 use crate::shown::others::Others;
 use crate::shown::overview::{Desk, Doors, Protocol, View};
 use oleaph_charter::{Charter, Keeps};
-use oleaph_join::Anchors;
 use oleaph_join::secret::SecretFile;
+use oleaph_join::{Anchors, ClusterUrl, HostPort};
 use oleaph_release as release;
 use oleaph_vault::Directory;
 use oleaph_words::Words;
@@ -204,6 +204,10 @@ pub enum NodeError {
     /// be copied to: how each of them fared.
     #[error("not all is copied\n{0}")]
     Uncopied(String),
+    /// Some logs are not sent to all places they are to be sent to: how it went
+    /// at each.
+    #[error("not all is sent\n{0}")]
+    Unforwarded(String),
     /// An archive did not come back whole from its copies: what of it did.
     #[error("not all came back: it restores nothing for sure\n{0}")]
     Unbrought(String),
@@ -309,6 +313,42 @@ pub fn operator_sign(path: &Path, statement: &[u8]) -> io::Result<String> {
     Ok(format!("signature {}", secret.sign(statement)))
 }
 
+/// The secret in `dir` as the text that a client goes by, creating it if there
+/// is none.
+///
+/// # Errors
+///
+/// When the secret cannot be read or written.
+pub fn secret(dir: &Path) -> io::Result<String> {
+    Ok(SecretFile::of_node(dir).text()?.reveal())
+}
+
+/// The URL that clients connect to the node in `dir` at, which is at `at`,
+/// creating its secret if there is none.
+///
+/// # Errors
+///
+/// When the secret cannot be read or written.
+pub fn url(dir: &Path, at: HostPort) -> io::Result<ClusterUrl> {
+    Ok(ClusterUrl::of_node(
+        principal(dir, KeyPurpose::Transport)?,
+        at,
+    ))
+}
+
+/// The URL that clients connect to the node `me` at: from this machine, if it
+/// listens at every address.
+fn url_of(me: &Peer) -> ClusterUrl {
+    let addr = me.addr();
+    let host = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+        ip @ (IpAddr::V4(_) | IpAddr::V6(_)) => ip,
+    };
+    let at = SocketAddr::new(host, addr.port());
+    ClusterUrl::of_node(Principal::of(me.key()), at.into())
+}
+
 /// The principal of the key for `purpose` of the node in `dir`, creating its
 /// secret if there is none.
 ///
@@ -326,13 +366,17 @@ async fn announce(
     scrapes: &shown::metrics::Endpoint,
     serving: &Serving,
     engine: Option<&TcpListener>,
+    me: &Peer,
 ) -> io::Result<()> {
     if let Some(engine) = engine {
         let addr = engine.local_addr()?;
         return say(out, &format!("searching at http://{addr}")).await;
     }
-    out.write_all(b"ready; type a command, or anything else for help\n")
-        .await?;
+    let ready = format!(
+        "ready at {} (type a command, or anything else for help)",
+        url_of(me)
+    );
+    say(out, &ready).await?;
     if let Some(addr) = serving.redis() {
         out.write_all(format!("serving default to Redis clients at {addr}\n").as_bytes())
             .await?;
@@ -557,7 +601,7 @@ pub async fn run(settings: Settings) -> Result<(), NodeError> {
         None => Commands::console(),
     };
     let searching = engine.as_ref().map(|(listener, _)| listener);
-    announce(&mut out, &scrapes, &server, searching).await?;
+    announce(&mut out, &scrapes, &server, searching, &me).await?;
     journal.note(Level::Info, &starting_as(settings.listen(), env::args()));
     for line in restored {
         say(&mut out, &line).await?;
@@ -1505,7 +1549,7 @@ async fn open(
         chartered.extend(started.chartered);
         said.extend(started.said);
     }
-    let anchors = Anchors::read(settings.dir(), settings.trusted(), &kept)?;
+    let anchors = Anchors::read(Some(settings.dir()), settings.trusted(), &kept)?;
     let votes = credentials.votes().clone();
     let starts = Starts::new(&anchors, credentials);
     let mut lineage = Lineage::new(settings.dir().join(REPLICAS), votes, kin);

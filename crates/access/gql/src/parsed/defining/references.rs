@@ -8,6 +8,7 @@ use leaph_gql_eval::store::store;
 use leaph_sql::schema::{Action as Acted, Checked as When, Constraint, Reference as Written, Rule};
 
 use super::column::has_documents;
+use super::conditions::binds;
 use super::free;
 use super::keys::column;
 use super::{Unmade, name, plain, refused};
@@ -15,8 +16,8 @@ use crate::catalog::Catalog;
 use crate::catalog::by::{By, Sorted};
 use crate::catalog::name::Name;
 use crate::catalog::table::condition::Condition;
-use crate::catalog::table::key::{Key, Rank};
 use crate::catalog::table::preset::Filling;
+use crate::catalog::table::reference::key::{Key, Rank};
 use crate::catalog::table::reference::{Action, Actions, Checked, Reference};
 use crate::catalog::table::{Column, Rows, Table, Undeclared};
 use crate::plan::lower;
@@ -145,7 +146,8 @@ impl<'c> Referring<'c> {
             When::Commit => Checked::Commit,
             _ => return Err(refused("this time to check a foreign key").into()),
         };
-        Ok(Reference::new(called, by, (to, key), (actions, checked)))
+        let rest = (actions, checked, binds(constraint)?);
+        Ok(Reference::new(called, by, (to, key), rest))
     }
 
     /// Whether `rows` are of a table, or are to be.
