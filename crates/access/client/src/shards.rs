@@ -155,6 +155,11 @@ pub trait Shards: Sync {
         BTreeSet::new()
     }
 
+    /// The node that this client is in, if it is in one.
+    fn inside(&self) -> Option<NodeId> {
+        None
+    }
+
     /// What the replica of `shard` beside this client says that `query`, a
     /// [`Call::Query`], comes to, which no other member confirms: `None` when
     /// there is none beside it, or it has no reply to it.
@@ -285,6 +290,10 @@ impl<S: Shards + Send + 'static> Shards for Arc<S> {
 
     fn nodes(&self) -> BTreeSet<NodeId> {
         S::nodes(self)
+    }
+
+    fn inside(&self) -> Option<NodeId> {
+        S::inside(self)
     }
 
     fn alone(&self, shard: ShardId, query: &Call) -> impl Future<Output = Option<Reply>> + Send {

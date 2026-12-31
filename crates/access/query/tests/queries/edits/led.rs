@@ -34,6 +34,7 @@ fn what_a_statement_read_elsewhere_is_told_where_it_was_asked() {
             for (text, read) in [
                 ("INSERT (:Person {name: 'a'})", "0 rows"),
                 ("MATCH (n:Person) SET n.age = 7", set),
+                ("MATCH (n:Person) RETURN n.age", set),
             ] {
                 let _done = queries.gql(HERE, text, &none).await.unwrap();
                 let told = noting.last();
@@ -95,6 +96,15 @@ impl<'cluster> Led<'cluster> {
             calls: AtomicUsize::new(0),
             known: Arc::new(Known::nothing()),
             late: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// One whose graph a committee keeps: nobody takes one node's word for
+    /// what is read there, so whoever asks runs the queries.
+    fn kept_by_a_committee(cluster: &'cluster Cluster) -> Self {
+        Self {
+            assurance: Some(Assurance::Bft),
+            ..Self::new(cluster, Way::Clear)
         }
     }
 
@@ -336,6 +346,94 @@ fn a_change_takes_one_call() {
     });
 }
 
+const FRIENDS: &str = "MATCH (:Person {name: 'Ann'})-[:KNOWS]->{1,2}(b) \
+                       RETURN b.name AS name ORDER BY name";
+
+/// Has `cluster` hold a few people on either of its shards.
+async fn befriended(cluster: &Cluster) {
+    let queries = Queries::new(cluster);
+    let none = BTreeMap::new();
+    for text in [
+        "INSERT (:Person {name: 'Ann'})",
+        "INSERT (:Person {name: 'Bob'}), (:Person {name: 'Cat'}), (:Person {name: 'Dan'})",
+        "MATCH (a:Person {name: 'Ann'}) MATCH (b:Person) WHERE b.name <> 'Ann' \
+         INSERT (a)-[:KNOWS]->(b)",
+        "MATCH (a:Person {name: 'Bob'}) MATCH (b:Person {name: 'Dan'}) \
+         INSERT (a)-[:KNOWS]->(b)",
+    ] {
+        let _done = queries.gql(HERE, text, &none).await.unwrap();
+    }
+}
+
+#[test]
+fn a_read_that_goes_from_shard_to_shard_takes_one_call() {
+    SimRuntime::with_seed(72).block_on(async {
+        let cluster = cluster(72).await;
+        befriended(&cluster).await;
+        let led = Led::new(&cluster, Way::Clear);
+        for text in [FRIENDS, "MATCH (n) RETURN count(*) AS n"] {
+            assert_eq!(led.calls_of(text).await, 1, "{text}");
+        }
+        let kept = Led::kept_by_a_committee(&cluster);
+        let calls = kept.calls_of(FRIENDS).await;
+        assert!(calls > 1, "each shard is asked: {calls}");
+    });
+}
+
+#[test]
+fn a_read_has_its_answer_whatever_becomes_of_it_on_the_way() {
+    SimRuntime::with_seed(98).block_on(async {
+        let cluster = cluster(98).await;
+        befriended(&cluster).await;
+        let names = ["Bob", "Cat", "Dan", "Dan"].map(|name| vec![Value::Text(name.into())]);
+        for way in ALL {
+            let led = Led::new(&cluster, way);
+            let answer = led.gql(FRIENDS).await.unwrap();
+            assert_eq!(answer.rows(), names, "{way:?}");
+            let refused = led.gql("MATCH (n:Person) RETURN n.name + 1 AS n").await;
+            assert!(refused.is_err(), "{way:?}: {refused:?}");
+        }
+    });
+}
+
+#[test]
+fn a_read_that_no_node_answers_is_not_sent_again_for_a_while() {
+    SimRuntime::with_seed(98).block_on(async {
+        let cluster = cluster(98).await;
+        befriended(&cluster).await;
+        let direct = Led::kept_by_a_committee(&cluster).calls_of(FRIENDS).await;
+        let led = Led::new(&cluster, Way::Closed);
+        assert_eq!(led.calls_of(FRIENDS).await, direct);
+        let queries = Queries::new(&led);
+        let none = BTreeMap::new();
+        for sent in [1, 0] {
+            let before = led.calls.load(Ordering::Relaxed);
+            let answer = queries.gql(HERE, FRIENDS, &none).await.unwrap();
+            assert_eq!(answer.rows().len(), 4);
+            let calls = led.calls.load(Ordering::Relaxed) - before;
+            // The first one also learns what the names mean.
+            assert!(calls >= direct + sent, "{calls}");
+        }
+        cluster.pause(Duration::from_secs(61)).await;
+        let before = led.calls.load(Ordering::Relaxed);
+        drop(queries.gql(HERE, FRIENDS, &none).await.unwrap());
+        assert_eq!(led.calls.load(Ordering::Relaxed) - before, direct + 1);
+    });
+}
+
+#[test]
+fn a_read_finds_what_whoever_asks_has_changed() {
+    SimRuntime::with_seed(99).block_on(async {
+        let cluster = cluster(99).await;
+        let led = Led::new(&cluster, Way::Clear);
+        for made in 1..=20 {
+            let _added = led.gql("INSERT (:Person)").await.unwrap();
+            let count = led.gql("MATCH (n:Person) RETURN count(*) AS n").await;
+            assert_eq!(count.unwrap().rows(), [vec![Value::Int64(made)]]);
+        }
+    });
+}
+
 #[test]
 fn an_edge_like_one_that_is_there_takes_one_call_more() {
     SimRuntime::with_seed(80).block_on(async {
@@ -404,7 +502,7 @@ fn who_made_a_table_in_a_transaction_does_not_read_of_it_again() {
 fn what_only_the_system_tells_reads_the_names_and_the_grants_once() {
     SimRuntime::with_seed(82).block_on(async {
         let cluster = cluster(82).await;
-        let led = Led::new(&cluster, Way::Clear);
+        let led = Led::kept_by_a_committee(&cluster);
         let queries = Queries::new(&led);
         let then = Snapshot::now(&cluster, HERE).moment();
         let text = Text::sql("SELECT nspname FROM pg_namespace WHERE nspname = 'public'");
@@ -419,7 +517,7 @@ fn what_only_the_system_tells_reads_the_names_and_the_grants_once() {
 fn a_query_that_fails_for_good_is_asked_once() {
     SimRuntime::with_seed(81).block_on(async {
         let cluster = cluster(81).await;
-        let led = Led::new(&cluster, Way::Clear);
+        let led = Led::kept_by_a_committee(&cluster);
         let queries = Queries::new(&led);
         let none = BTreeMap::new();
         let made = "INSERT (:Person {name: 'Ann', age: 0})";
@@ -445,7 +543,7 @@ fn a_query_that_fails_for_good_is_asked_once() {
 fn a_node_is_found_and_shown_in_one_call() {
     SimRuntime::with_seed(79).block_on(async {
         let cluster = cluster(79).await;
-        let led = Led::new(&cluster, Way::Clear);
+        let led = Led::kept_by_a_committee(&cluster);
         let added = led.gql("INSERT (n:Person {name: 'Ann'}) RETURN ELEMENT_ID(n)");
         let Value::Uint64(id) = added.await.unwrap().rows()[0][0] else {
             panic!("a node has an id")
