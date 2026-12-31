@@ -26,7 +26,7 @@ use oleaph_storage::{Deadline, Outcome, TxnId, Version};
 use parking_lot::Mutex;
 
 #[cfg(feature = "bft")]
-use self::agree::{Chance, Tally};
+use self::agree::Tally;
 #[cfg(feature = "bft")]
 use self::anchor::{Anchor, Checks, Following};
 use self::fast::Fasts;
