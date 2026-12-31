@@ -39,6 +39,7 @@ if runs mutants; then
   mutants=(
     "the leader counts its log in memory|s/if \(p == r\) counted\(s\) >= n/if (p == r) s.log.length() >= n/"
     "a follower acknowledges what its disk lacks|s/pure def acknowledged\(s: Replica\): int = min\(s\.verified, held\(s\)\)/pure def acknowledged(s: Replica): int = s.verified/"
+    "a change counts from memory|s/if \(s\.loose\) firm\(s\) else/if (s.loose) s.log.length() else/"
     "a crash while loose forgets nothing|s/recall: if \(s\.loose and s\.recall == Whole\) Forgetful else s\.recall,/recall: s.recall,/"
     "a replica that forgot votes|s/      if \(m\.revive\) named else s\.recall == Whole or invited,\n//"
     "a replica that forgot would vote|s/      s\.recall == Whole or \(m\.founding and s\.recall == Empty\),\n//"

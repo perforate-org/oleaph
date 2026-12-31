@@ -503,7 +503,8 @@ impl<C: Config> Replica<C> {
         let started = Instant::now();
         let order = |moment| {
             let order = Order::Split(moment, proposal, members).encode()?;
-            Ok(self.handle.fence(order))
+            // The registry goes by it once it applied.
+            Ok(self.handle.firm(order))
         };
         let ordered = match self.at_a_stamp(None, order) {
             Ok(ticket) => self.ordered(ticket, started).await,

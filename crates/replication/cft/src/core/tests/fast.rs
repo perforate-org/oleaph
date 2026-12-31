@@ -24,7 +24,11 @@ fn fast_writes(cluster: &Cluster, id: u64) -> Vec<FastId> {
     (1..=core.last().index().get())
         .filter_map(|at| match core.entry(Index::new(at))?.payload() {
             Payload::Fast(fast) => Some(fast.id()),
-            Payload::Blank | Payload::Command(_) | Payload::Change(_) | Payload::Drop(_) => None,
+            Payload::Blank
+            | Payload::Command(_)
+            | Payload::Firm(_)
+            | Payload::Change(_)
+            | Payload::Drop(_) => None,
         })
         .collect()
 }
@@ -447,6 +451,7 @@ impl Writers {
                         Payload::Fast(fast) => Some((fast.id(), entry.term())),
                         Payload::Blank
                         | Payload::Command(_)
+                        | Payload::Firm(_)
                         | Payload::Change(_)
                         | Payload::Drop(_) => None,
                     }

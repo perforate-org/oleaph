@@ -25,27 +25,26 @@ fn lose(cluster: &mut Cluster, (id, loss): (NodeId, Loss), draws: &mut Draws) {
     if spared <= cluster.replicas.len().div_euclid(2) {
         return;
     }
+    if loss == Loss::All {
+        cluster.replace_disk(id);
+        return;
+    }
     let _new = cluster.lost.insert(id);
     let new = Incarnation::new(cluster.now.as_millis());
     let replica = cluster.replicas.get_mut(&id).unwrap();
     replica.testimony.clear();
     let start = replica.base.last().index().since(Index::ZERO);
     let kept = draws.below(replica.disk.len().saturating_add(1));
-    if loss == Loss::All || kept < start {
+    if kept < start {
         replica.disk.clear();
         replica.base = Base::default();
     } else {
         replica.disk.truncate(kept);
     }
-    replica.hard = match loss {
-        Loss::All => Hard::default().incarnated(new),
-        Loss::End => {
-            let term = replica.disk.last().map_or(Term::ZERO, Entry::term);
-            Hard::new(term, None)
-                .kept(Keeping::Synced, Recall::Lost)
-                .incarnated(new.max(replica.hard.incarnation().unnamed()))
-        }
-    };
+    let term = replica.disk.last().map_or(Term::ZERO, Entry::term);
+    replica.hard = Hard::new(term, None)
+        .kept(Keeping::Synced, Recall::Lost)
+        .incarnated(new.max(replica.hard.incarnation().unnamed()));
     cluster.crash(id);
 }
 

@@ -17,7 +17,9 @@ pub enum Keeping {
     Synced,
     /// Its disk syncs now and then: a follower acknowledges what its log
     /// holds in memory, and a leader commits on a quorum's memories. A
-    /// crash may lose what it acknowledged.
+    /// crash may lose what it acknowledged, but no change of members and no
+    /// [firm](crate::Payload::Firm) command, nor what came before one: these it
+    /// syncs at once, and counts only then.
     Loose,
 }
 
@@ -402,6 +404,12 @@ impl Write {
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    /// Whether the replica counts it only once it is durable, however it
+    /// keeps its log.
+    pub(crate) fn is_firm(&self) -> bool {
+        self.entries.iter().any(Entry::is_firm)
     }
 
     /// The term of the entry it puts at `at`, if it puts one there.
