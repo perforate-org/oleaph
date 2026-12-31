@@ -41,8 +41,9 @@ fn common(release: &str) -> Option<String> {
     Some(format!("oleaph/{major}.{minor}/{trial}"))
 }
 
-/// The folder that names the release.
-const FOLDER: &str = "release";
+/// The folder that names the release. It may be there before the name is, while
+/// a release puts that: alone and empty, it says nothing of what the files are.
+pub const FOLDER: &str = "release";
 
 /// Why files are not to be read by this release, or added to.
 #[derive(Debug, thiserror::Error)]

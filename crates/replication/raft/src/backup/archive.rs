@@ -214,9 +214,11 @@ impl Archive {
         }
     }
 
-    /// Whether anything is there, whoever put it.
+    /// Whether anything is there, whoever put it, but the folder that another
+    /// node may be about to name its release in.
     fn is_used(&self) -> io::Result<bool> {
-        Ok(!self.vault.names("")?.is_empty())
+        let names = self.vault.names("")?;
+        Ok(names.iter().any(|name| name != release::FOLDER))
     }
 
     /// Whether nothing was ever sent to it.
@@ -842,6 +844,28 @@ mod tests {
     fn section(after: u64) -> Section {
         let entry = Entry::new(Term::new(1), Payload::Blank);
         Section::new(ShardId::FIRST, Index::new(after), vec![entry])
+    }
+
+    #[test]
+    fn a_node_claims_what_another_is_about_to_name() {
+        let root = tempfile::tempdir().unwrap();
+        // The other made the folder, and not the file in it yet.
+        std::fs::create_dir_all(root.path().join("release")).unwrap();
+        let archive = Archive::new(root.path().to_owned());
+        archive.check().unwrap();
+        archive.claim().unwrap();
+        archive.check().unwrap();
+    }
+
+    #[test]
+    fn files_that_no_release_is_named_beside_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        for folder in ["release", "marks"] {
+            std::fs::create_dir_all(root.path().join(folder)).unwrap();
+        }
+        let archive = Archive::new(root.path().to_owned());
+        assert!(matches!(archive.check(), Err(Broken::Release(_))));
+        assert!(matches!(archive.claim(), Err(Broken::Release(_))));
     }
 
     #[test]
