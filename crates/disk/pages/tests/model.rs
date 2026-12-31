@@ -709,3 +709,29 @@ fn pages_read_from_files_stay_in_memory_as_far_as_they_may() {
     assert_eq!(pages.cached(), 2 * page);
     assert_eq!(read(&pages), 2 * page, "no more from then on");
 }
+
+#[test]
+fn a_damaged_page_leaves_word_for_who_opens_the_space_next() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pages = Pages::open(dir.path()).unwrap();
+    pages.write(PageId::new(1)).unwrap()[5] = 9;
+    checkpoint(&mut pages);
+    drop(pages);
+    let spoilt = || oleaph_wal::loss::is_spoilt(dir.path()).unwrap();
+    assert_eq!(
+        Pages::open(dir.path())
+            .unwrap()
+            .read(PageId::new(1))
+            .unwrap()[5],
+        9
+    );
+    assert!(!spoilt(), "it reads");
+    let overlay = dir.path().join("1.overlay");
+    let mut bytes = std::fs::read(&overlay).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&overlay, bytes).unwrap();
+    let reopened = Pages::open(dir.path()).unwrap();
+    assert!(!spoilt(), "nobody read the page");
+    assert!(reopened.read(PageId::new(1)).is_err());
+    assert!(spoilt());
+}

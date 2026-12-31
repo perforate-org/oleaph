@@ -210,6 +210,15 @@ impl Members {
         majority(&self.old, holders) && majority(&self.new, holders)
     }
 
+    /// Whether every quorum takes one of `holders`: of these members, and of
+    /// those a change goes from or to.
+    pub(crate) fn blocks(&self, holders: &BTreeSet<NodeId>) -> bool {
+        [&self.old, &self.new].into_iter().all(|group| {
+            let others: BTreeSet<NodeId> = group.difference(holders).copied().collect();
+            !majority(group, &others)
+        })
+    }
+
     /// Whether a new leader takes back a write on the fast path that
     /// `holders`, among the voters that elected it, recorded: ⌈f/2⌉ + 1 of
     /// the old voters or of the new hold it, of 2f + 1 each. A write a

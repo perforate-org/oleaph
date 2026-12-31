@@ -26,13 +26,19 @@ pub(crate) const MOST_UNHEARD: usize = 64;
 const GRANTED: u8 = 0;
 const REFUSED: u8 = 1;
 const FORGOT: u8 = 2;
+const GRANTED_LOST: u8 = 3;
+const FORGOT_LOST: u8 = 4;
 
 const VOTE_FOR: u8 = 0;
 const REVIVE: u8 = 1;
 const HANDED: u8 = 2;
+const FOUND: u8 = 3;
 
 const HOLDS: u8 = 0;
 const LACKS: u8 = 1;
+
+const COUNTS: u8 = 0;
+const IDLE: u8 = 1;
 
 const UNSTAMPED: u8 = 0;
 const STAMPED: u8 = 1;
@@ -40,19 +46,42 @@ const STAMPED: u8 = 1;
 const UNKNOWN: u8 = 0;
 const KNOWN: u8 = 1;
 
+/// Whether a voter's disk lost something it held, as far as the voter
+/// knows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Disk {
+    /// It lost nothing.
+    Kept,
+    /// It did, or it held nothing when the voter started: the voter may
+    /// lack what a quorum acknowledged.
+    Lost,
+}
+
+/// Whether what a follower acknowledges counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Voice {
+    /// It does.
+    Counts,
+    /// It does not: the follower started from an empty disk, and does not
+    /// know whether it voted for a later leader before it lost one.
+    Idle,
+}
+
 /// A voter's answer to a request for its vote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Verdict {
     /// It votes for the candidate in the message's term.
-    Granted,
+    Granted(Disk),
     /// It does not: it voted for another, or its log is more up to date.
     Refused,
     /// To a pre-vote: it does not, because it forgot what it
     /// acknowledged, and its log is no more up to date than the
     /// pre-candidate's. A pre-candidate that forgot too stands once every
-    /// voter answered so.
-    Forgot,
+    /// voter answered so, if enough of their disks lost nothing.
+    Forgot(Disk),
 }
 
 /// What a candidate asks for.
@@ -61,13 +90,68 @@ pub enum Verdict {
 pub enum Plea {
     /// A vote, from a voter that did not forget.
     Vote,
-    /// A vote to revive the shard, which every voter forgot: from every
-    /// voter, which grants it even though it forgot.
-    Revive,
+    /// A vote to revive the shard, which some voter forgot: from every
+    /// voter, which grants it even though it forgot, if the request names
+    /// the incarnation it is in, in which it said it would. An old request
+    /// would revive the shard over what it wrote since.
+    Revive(Option<Incarnation>),
     /// A vote for the replica the leader of the term before handed its
     /// lead to: from a quorum, which grant it even while they wait for
     /// that leader, whose lease ended as it handed over.
     Handed,
+    /// A vote for the replica that founds the shard, from a quorum: an
+    /// empty replica grants it too, if the request names the incarnation
+    /// it is in, in which it said it would. An old request would have it
+    /// vote as if it were new after it lost its disk.
+    Found(Option<Incarnation>),
+}
+
+/// What a candidate asks each voter, or a pre-candidate before it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ask {
+    term: Term,
+    last: Position,
+    plea: Plea,
+    incarnation: Incarnation,
+}
+
+impl Ask {
+    /// A candidate in `incarnation`, whose log ends at `last`, asks for
+    /// `plea` in `term`.
+    #[must_use]
+    pub const fn new(term: Term, last: Position, plea: Plea, incarnation: Incarnation) -> Self {
+        Self {
+            term,
+            last,
+            plea,
+            incarnation,
+        }
+    }
+
+    /// The term it stands in, or would.
+    #[must_use]
+    pub const fn term(&self) -> Term {
+        self.term
+    }
+
+    /// Where its log ends.
+    #[must_use]
+    pub const fn last(&self) -> Position {
+        self.last
+    }
+
+    /// What it asks for.
+    #[must_use]
+    pub const fn plea(&self) -> Plea {
+        self.plea
+    }
+
+    /// The candidate's incarnation. The answer repeats it: what it asked for
+    /// before its disk lost something counts for nothing.
+    #[must_use]
+    pub const fn incarnation(&self) -> Incarnation {
+        self.incarnation
+    }
 }
 
 /// A follower's answer to entries from a leader.
@@ -85,40 +169,33 @@ pub enum Answer {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Message {
-    /// A candidate asks for votes in `term`; its log ends at `last`.
-    RequestVote {
-        /// The candidate's term.
-        term: Term,
-        /// Where its log ends.
-        last: Position,
-        /// What it asks for.
-        plea: Plea,
-    },
+    /// A candidate asks for votes.
+    RequestVote(Ask),
     /// A voter's answer.
     Vote {
         /// The voter's term.
         term: Term,
         /// Its answer.
         verdict: Verdict,
+        /// The candidate's incarnation as it asked.
+        asked: Incarnation,
         /// With a granted vote, the voter's records of writes on the fast
         /// path, from which the leader takes back those that may be done.
         testimony: Vec<Testimony>,
     },
-    /// A pre-candidate asks whether a voter would vote for it in `term`,
-    /// the term after its own, which it has not started; its log ends at
-    /// `last`.
-    PreVote {
-        /// The term it would stand in.
-        term: Term,
-        /// Where its log ends.
-        last: Position,
-    },
+    /// A pre-candidate asks whether a voter would vote for it in the term
+    /// after its own, which it has not started.
+    PreVote(Ask),
     /// A voter's answer to a pre-vote.
     PreVoted {
         /// The term the pre-candidate would stand in.
         term: Term,
         /// Whether it would vote for it.
         verdict: Verdict,
+        /// The voter's incarnation.
+        incarnation: Incarnation,
+        /// The pre-candidate's incarnation as it asked.
+        asked: Incarnation,
     },
     /// The leader sends entries.
     Append(Append),
@@ -134,6 +211,8 @@ pub enum Message {
         /// The follower's incarnation: an answer from an earlier one may
         /// tell of entries it lost since.
         incarnation: Incarnation,
+        /// Whether the answer counts.
+        voice: Voice,
     },
     /// A witness tells the leader of records it held for long, of writes
     /// on the fast path its log does not hold: the leader drops those its
@@ -186,9 +265,8 @@ impl Message {
     #[must_use]
     pub const fn term(&self) -> Term {
         match self {
-            Self::RequestVote { term, .. }
-            | Self::Vote { term, .. }
-            | Self::PreVote { term, .. }
+            Self::RequestVote(ask) | Self::PreVote(ask) => ask.term,
+            Self::Vote { term, .. }
             | Self::PreVoted { term, .. }
             | Self::Ack { term, .. }
             | Self::Unheard { term, .. }
@@ -208,21 +286,16 @@ impl Message {
     /// more than `u32::MAX` entries.
     pub fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
-            Self::RequestVote { term, last, plea } => {
-                put_ask(out, REQUEST_VOTE, *term, *last);
-                out.push(match plea {
-                    Plea::Vote => VOTE_FOR,
-                    Plea::Revive => REVIVE,
-                    Plea::Handed => HANDED,
-                });
-            }
-            Self::PreVote { term, last } => put_ask(out, PRE_VOTE, *term, *last),
+            Self::RequestVote(ask) => put_ask(out, REQUEST_VOTE, ask),
+            Self::PreVote(ask) => put_ask(out, PRE_VOTE, ask),
             Self::Vote {
                 term,
                 verdict,
+                asked,
                 testimony,
             } => {
                 put_verdict(out, VOTE, *term, *verdict);
+                put_u64s(out, [asked.get()]);
                 let count =
                     u32::try_from(testimony.len()).map_err(|_| too_long(testimony.len()))?;
                 out.extend_from_slice(&count.to_le_bytes());
@@ -230,7 +303,15 @@ impl Message {
                     record.encode(out)?;
                 }
             }
-            Self::PreVoted { term, verdict } => put_verdict(out, PRE_VOTED, *term, *verdict),
+            Self::PreVoted {
+                term,
+                verdict,
+                incarnation,
+                asked,
+            } => {
+                put_verdict(out, PRE_VOTED, *term, *verdict);
+                put_u64s(out, [incarnation.get(), asked.get()]);
+            }
             Self::Append(append) => {
                 out.push(APPEND);
                 append.encode(out)?;
@@ -240,6 +321,7 @@ impl Message {
                 answer,
                 stamp,
                 incarnation,
+                voice,
             } => {
                 out.push(ACK);
                 put_u64s(out, [term.get()]);
@@ -257,6 +339,10 @@ impl Message {
                     None => out.push(UNSTAMPED),
                 }
                 put_u64s(out, [incarnation.get()]);
+                out.push(match voice {
+                    Voice::Counts => COUNTS,
+                    Voice::Idle => IDLE,
+                });
             }
             Self::Unheard { term, writes } => {
                 out.push(UNHEARD);
@@ -305,22 +391,11 @@ impl Message {
         let tag: u8 = reader.read()?;
         let term = Term::new(reader.read()?);
         let message = match tag {
-            REQUEST_VOTE => Self::RequestVote {
-                term,
-                last: position(&mut reader)?,
-                plea: match reader.read::<u8>()? {
-                    VOTE_FOR => Plea::Vote,
-                    REVIVE => Plea::Revive,
-                    HANDED => Plea::Handed,
-                    other => return Err(DecodeError::Tag(other)),
-                },
-            },
-            PRE_VOTE => Self::PreVote {
-                term,
-                last: position(&mut reader)?,
-            },
+            REQUEST_VOTE => Self::RequestVote(ask(term, &mut reader)?),
+            PRE_VOTE => Self::PreVote(ask(term, &mut reader)?),
             VOTE => {
                 let verdict = verdict(&mut reader)?;
+                let asked = Incarnation::new(reader.read()?);
                 let count: u32 = reader.read()?;
                 let mut testimony = Vec::new();
                 for _ in 0..count {
@@ -329,23 +404,22 @@ impl Message {
                 Self::Vote {
                     term,
                     verdict,
+                    asked,
                     testimony,
                 }
             }
             PRE_VOTED => Self::PreVoted {
                 term,
                 verdict: verdict(&mut reader)?,
+                incarnation: Incarnation::new(reader.read()?),
+                asked: Incarnation::new(reader.read()?),
             },
             APPEND => {
                 let prev = position(&mut reader)?;
                 let commit = Index::new(reader.read()?);
                 let stamp = Time::from_millis(reader.read()?);
                 let everywhere = Index::new(reader.read()?);
-                let incarnation = match reader.read::<u8>()? {
-                    UNKNOWN => None,
-                    KNOWN => Some(Incarnation::new(reader.read()?)),
-                    other => return Err(DecodeError::Tag(other)),
-                };
+                let incarnation = known(&mut reader)?;
                 let count: u32 = reader.read()?;
                 let mut entries = Vec::new();
                 for _ in 0..count {
@@ -376,6 +450,11 @@ impl Message {
                     answer,
                     stamp,
                     incarnation: Incarnation::new(reader.read()?),
+                    voice: match reader.read::<u8>()? {
+                        COUNTS => Voice::Counts,
+                        IDLE => Voice::Idle,
+                        other => return Err(DecodeError::Tag(other)),
+                    },
                 }
             }
             UNHEARD => Self::Unheard {
@@ -431,13 +510,7 @@ impl Append {
                 self.everywhere.get(),
             ],
         );
-        match self.incarnation {
-            Some(incarnation) => {
-                out.push(KNOWN);
-                put_u64s(out, [incarnation.get()]);
-            }
-            None => out.push(UNKNOWN),
-        }
+        put_known(out, self.incarnation);
         Entry::encode_all(&self.entries, out)
     }
 
@@ -535,9 +608,62 @@ impl Append {
 }
 
 /// A request for votes, or whether a voter would vote.
-fn put_ask(out: &mut Vec<u8>, tag: u8, term: Term, last: Position) {
+fn put_ask(out: &mut Vec<u8>, tag: u8, ask: &Ask) {
     out.push(tag);
-    put_u64s(out, [term.get(), last.index().get(), last.term().get()]);
+    let last = ask.last;
+    let numbers = [ask.term.get(), last.index().get(), last.term().get()];
+    put_u64s(out, numbers);
+    put_u64s(out, [ask.incarnation.get()]);
+    match ask.plea {
+        Plea::Vote => out.push(VOTE_FOR),
+        Plea::Revive(incarnation) => {
+            out.push(REVIVE);
+            put_known(out, incarnation);
+        }
+        Plea::Handed => out.push(HANDED),
+        Plea::Found(incarnation) => {
+            out.push(FOUND);
+            put_known(out, incarnation);
+        }
+    }
+}
+
+/// An incarnation, if it is known.
+fn put_known(out: &mut Vec<u8>, incarnation: Option<Incarnation>) {
+    match incarnation {
+        Some(incarnation) => {
+            out.push(KNOWN);
+            put_u64s(out, [incarnation.get()]);
+        }
+        None => out.push(UNKNOWN),
+    }
+}
+
+fn known(reader: &mut Reader<'_>) -> Result<Option<Incarnation>, DecodeError> {
+    match reader.read::<u8>()? {
+        UNKNOWN => Ok(None),
+        KNOWN => Ok(Some(Incarnation::new(reader.read()?))),
+        other => Err(DecodeError::Tag(other)),
+    }
+}
+
+fn ask(term: Term, reader: &mut Reader<'_>) -> Result<Ask, DecodeError> {
+    Ok(Ask {
+        term,
+        last: position(reader)?,
+        incarnation: Incarnation::new(reader.read()?),
+        plea: plea(reader)?,
+    })
+}
+
+fn plea(reader: &mut Reader<'_>) -> Result<Plea, DecodeError> {
+    match reader.read::<u8>()? {
+        VOTE_FOR => Ok(Plea::Vote),
+        REVIVE => Ok(Plea::Revive(known(reader)?)),
+        HANDED => Ok(Plea::Handed),
+        FOUND => Ok(Plea::Found(known(reader)?)),
+        other => Err(DecodeError::Tag(other)),
+    }
 }
 
 /// A vote, or whether a voter would vote.
@@ -545,17 +671,21 @@ fn put_verdict(out: &mut Vec<u8>, tag: u8, term: Term, verdict: Verdict) {
     out.push(tag);
     put_u64s(out, [term.get()]);
     out.push(match verdict {
-        Verdict::Granted => GRANTED,
+        Verdict::Granted(Disk::Kept) => GRANTED,
+        Verdict::Granted(Disk::Lost) => GRANTED_LOST,
         Verdict::Refused => REFUSED,
-        Verdict::Forgot => FORGOT,
+        Verdict::Forgot(Disk::Kept) => FORGOT,
+        Verdict::Forgot(Disk::Lost) => FORGOT_LOST,
     });
 }
 
 fn verdict(reader: &mut Reader<'_>) -> Result<Verdict, DecodeError> {
     match reader.read::<u8>()? {
-        GRANTED => Ok(Verdict::Granted),
+        GRANTED => Ok(Verdict::Granted(Disk::Kept)),
+        GRANTED_LOST => Ok(Verdict::Granted(Disk::Lost)),
         REFUSED => Ok(Verdict::Refused),
-        FORGOT => Ok(Verdict::Forgot),
+        FORGOT => Ok(Verdict::Forgot(Disk::Kept)),
+        FORGOT_LOST => Ok(Verdict::Forgot(Disk::Lost)),
         other => Err(DecodeError::Tag(other)),
     }
 }

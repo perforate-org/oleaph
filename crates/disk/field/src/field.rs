@@ -19,8 +19,7 @@ use std::path::{Path, PathBuf};
 
 use oleaph_codec::{DecodeError, Format, Reader, put_bytes};
 use oleaph_crypto::merkle::{Digest, Plot, Stand};
-use oleaph_wal::disk;
-use oleaph_wal::{Apart, At as _};
+use oleaph_wal::{Apart, At as _, disk, loss};
 
 use crate::FieldError;
 use crate::bounds::Bounds;
@@ -470,10 +469,24 @@ impl Field {
 
     /// What there is to say of `error` in the file.
     fn damaged(&self, error: DecodeError) -> FieldError {
-        FieldError::Damaged {
+        self.told(FieldError::Damaged {
             path: self.path.clone(),
             error,
+        })
+    }
+
+    /// What there is to say of `error`, with which a read of the file failed.
+    fn unread(&self, error: io::Error) -> FieldError {
+        self.told(error.into())
+    }
+
+    /// `error`, which whoever opens the file next is to know of if the disk
+    /// lost a part of it.
+    fn told(&self, error: FieldError) -> FieldError {
+        if error.is_loss() {
+            loss::spoil(&self.path);
         }
+        error
     }
 
     /// The bytes of the page of the plot at `place`, and where the file
@@ -489,7 +502,8 @@ impl Field {
         let plot = usize::try_from(place & u64::from(u32::MAX)).map_err(io::Error::other)?;
         let spot = self.index.spot(plot).ok_or_else(missing)?;
         let mut page = vec![0; usize::try_from(spot.len).map_err(io::Error::other)?];
-        self.file.get()?.read_exact_at(&mut page, spot.at)?;
+        let read = self.file.get()?.read_exact_at(&mut page, spot.at);
+        read.map_err(|error| self.unread(error))?;
         let after = spot.at.saturating_add(u64::from(spot.len));
         Ok((page, after))
     }
@@ -505,7 +519,8 @@ impl Field {
             Held::Long(long) => long,
         };
         let mut content = vec![0; long.size()];
-        self.file.get()?.read_exact_at(&mut content, long.at())?;
+        let read = self.file.get()?.read_exact_at(&mut content, long.at());
+        read.map_err(|error| self.unread(error))?;
         if !self.is_named(&long, &content) {
             return Err(self.damaged(DecodeError::Checksum));
         }

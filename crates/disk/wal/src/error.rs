@@ -78,6 +78,10 @@ pub enum Corruption {
     /// The segment header is missing or malformed.
     #[error("bad segment header")]
     BadHeader,
+    /// The segment is of a format this build does not read: another
+    /// version of Oleaph DB wrote it.
+    #[error("unknown segment format version {0}")]
+    Version(u16),
     /// The header and the file name name different first records.
     #[error("file name says the segment starts at {named}, header says {header}")]
     NameMismatch {
@@ -97,6 +101,13 @@ pub enum Corruption {
     /// A record frame is damaged before the end of the log.
     #[error("{0}")]
     Frame(InvalidFrame),
+    /// Records that the disk held are not there any more: a later mark
+    /// says that they were synced.
+    #[error("record {lsn} was synced, and is damaged or gone")]
+    Lost {
+        /// The first of them.
+        lsn: Lsn,
+    },
     /// The segment protects its records differently from what the log was
     /// opened with, or is signed and the log was opened without a key.
     #[error("segment is {found}, but the log was opened as {expected}")]
@@ -115,6 +126,23 @@ pub enum Corruption {
         /// What is wrong.
         damage: SealDamage,
     },
+}
+
+impl Corruption {
+    /// Whether the disk lost what it held, rather than that the log was
+    /// opened with another key, setting or build than wrote it, or was
+    /// changed.
+    #[must_use]
+    pub const fn is_loss(self) -> bool {
+        match self {
+            Self::BadHeader
+            | Self::NameMismatch { .. }
+            | Self::LsnMismatch { .. }
+            | Self::Frame(_)
+            | Self::Lost { .. } => true,
+            Self::Version(_) | Self::Protection { .. } | Self::Seal { .. } => false,
+        }
+    }
 }
 
 /// Why the bytes at some offset are not a valid frame.

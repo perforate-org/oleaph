@@ -95,13 +95,20 @@ fn run(seed: u64, flush: Flush) -> Run {
             cluster.set_flush(flush);
             let _placed = cluster.restrata(&paged(step), room(step)).unwrap();
             let event = act(&mut cluster, &mut rng, step, &mut run).await.unwrap();
+            // A machine that left goes once no power loss takes that back.
+            if event.starts_with("leave") && event.ends_with("Acked") {
+                SimRuntime::sleep(kept_after(flush)).await;
+            }
             run.trace.push(format!("{step}: {event}"));
             SimRuntime::sleep(Duration::from_millis(rng.below(MAX_GAP_MS))).await;
         }
-        cluster
-            .settle()
-            .await
-            .unwrap_or_else(|error| panic!("seed {seed}: {error}"));
+        let mut settled = cluster.settle().await;
+        if settled.is_err() && flush != Flush::EachAppend {
+            // Most replicas of a shard may have lost what no disk held.
+            cluster.forfeit().await.unwrap();
+            settled = cluster.settle().await;
+        }
+        settled.unwrap_or_else(|error| panic!("seed {seed}: {error}"));
         // A few calls take every replica where its keys go: some first wait
         // for an image of what changed, which pages keep.
         let last = STEPS.saturating_sub(1);
@@ -123,6 +130,15 @@ fn run(seed: u64, flush: Flush) -> Run {
         cluster.shutdown().unwrap();
         run
     })
+}
+
+/// How long a node that left still runs where logs sync as `flush` says.
+const fn kept_after(flush: Flush) -> Duration {
+    if let Flush::Every(period) | Flush::Leader(period) = flush {
+        period.saturating_mul(2)
+    } else {
+        Duration::ZERO
+    }
 }
 
 /// The spans whose keys every replica keeps in pages at `step`: none,
