@@ -126,6 +126,18 @@ impl Cluster {
         promise(env, self.joined.space(name), |here| Space { here, answers })
     }
 
+    /// Lets the call `id`, which is made next, be stopped.
+    #[napi]
+    pub fn stoppable(&self, id: u32) {
+        self.answers.stoppable(id);
+    }
+
+    /// Stops the call `id`, if it only reads. Nobody waits for it any more.
+    #[napi]
+    pub fn stop(&self, id: u32) {
+        self.answers.stop(id);
+    }
+
     /// Leaves the cluster once what is under way is done.
     #[napi]
     pub fn close(&self) {
@@ -159,7 +171,8 @@ impl Space {
     /// The entries the window of the frame `asked` asks for.
     #[napi]
     pub fn range(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.range(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.here.range(asked, stop));
     }
 
     /// The first of the entries [`Space::range`] reads, and the frame to
@@ -179,7 +192,8 @@ impl Space {
     /// What the statement of the frame `asked` comes to.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.here.query(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.here.query(asked, stop));
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -265,7 +279,8 @@ impl Snapshot {
     /// What the statement of the frame `asked` finds.
     #[napi]
     pub fn query(&self, id: u32, asked: &[u8]) {
-        self.answers.answer(id, self.then.query(asked));
+        let stop = self.answers.stop_of(id);
+        self.answers.answer(id, self.then.query(asked, stop));
     }
 }
 

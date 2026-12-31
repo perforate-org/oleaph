@@ -3380,6 +3380,7 @@ dependencies = [
 name = "oleaph-driver"
 version = "0.0.1"
 dependencies = [
+ "futures-util",
  "oleaph-client",
  "oleaph-codec",
  "oleaph-crypto",

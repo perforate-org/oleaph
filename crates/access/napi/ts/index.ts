@@ -67,4 +67,5 @@ export {
 } from "./client.ts";
 export { OleaphError, type ErrorCode } from "./error.ts";
 export { Graph, type GraphReads, Snapshot, SubGraph } from "./graph.ts";
+export { type CallOptions } from "./options.ts";
 export { type Transaction } from "./transaction.ts";

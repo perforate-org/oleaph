@@ -156,3 +156,25 @@ async def test_it_is_over_once_its_function_returned(node: Node) -> None:
             kept[0].put(accounts, "alice", 0)
         with pytest.raises(RuntimeError, match="has ended"):
             await kept[0].get(accounts, "alice")
+
+
+async def test_what_takes_too_long_is_given_up(node: Node) -> None:
+    async with opened(node) as db:
+
+        async def slow(tx: Transaction) -> None:
+            tx.put(accounts, "late", 1)
+            await tx.get(accounts, "late")
+            await asyncio.sleep(1)
+
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await db.transact(slow)
+        assert await db.get(accounts, "late") is None
+
+        for call in (db.gql("MATCH (n) RETURN n"), db.range(accounts)):
+            task = asyncio.ensure_future(call)
+            await asyncio.sleep(0)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert await db.get(accounts, "late") is None, "the rest goes on"

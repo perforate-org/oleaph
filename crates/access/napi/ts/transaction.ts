@@ -10,6 +10,7 @@ import type { Calls } from "./calls.ts";
 import type { OleaphError } from "./error.ts";
 import { returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
+import type { CallOptions } from "./options.ts";
 import { encodeWindow, entries } from "./window.ts";
 
 /** Keys to read in one call, which goes once the code that asks awaits. */
@@ -22,6 +23,7 @@ type Gets = { readonly keys: Writer; readonly read: Promise<Answer> };
 export class Transaction {
   readonly #space: native.Space;
   readonly #calls: Calls;
+  readonly #options: CallOptions;
   /** Begun by the first read. */
   #begun: native.Transaction | undefined;
   /** What was written since the last call: it goes with the next. */
@@ -31,9 +33,10 @@ export class Transaction {
   #ended = false;
 
   /** @internal */
-  constructor(space: native.Space, calls: Calls) {
+  constructor(space: native.Space, calls: Calls, options: CallOptions) {
     this.#space = space;
     this.#calls = calls;
+    this.#options = options;
   }
 
   /**
@@ -73,7 +76,8 @@ export class Transaction {
     if (asked === undefined) {
       return [];
     }
-    return [...entries(map, await this.#call((begun, id, writes) => begun.range(id, writes, asked)))];
+    const read = await this.#call((begun, id, writes) => begun.range(id, writes, asked));
+    return [...entries(map, read)];
   }
 
   /** Sets `key` of `map` to `value` when the transaction commits. */
@@ -119,7 +123,7 @@ export class Transaction {
     try {
       this.#begun ??= returned(() => this.#space.transact());
       const begun = this.#begun;
-      return await this.#calls.read((id) => act(begun, id, writes));
+      return await this.#calls.read((id) => act(begun, id, writes), this.#options);
     } catch (error) {
       if (isConflict(error)) {
         this.#conflict ??= error;
@@ -142,7 +146,7 @@ export class Transaction {
       await this.#call((begun, id, writes) => begun.commit(id, writes));
     } else if (this.#writes.size > 0) {
       const { frame } = this.#writes;
-      await this.#calls.answer((id) => this.#space.write(id, frame));
+      await this.#calls.answer((id) => this.#space.write(id, frame), this.#options);
     }
   }
 
@@ -167,9 +171,10 @@ export function transact<T>(
   space: native.Space,
   calls: Calls,
   run: (tx: Transaction) => T | Promise<T>,
+  options: CallOptions,
 ): Promise<T> {
   return retried(async () => {
-    const tx = new Transaction(space, calls);
+    const tx = new Transaction(space, calls, options);
     try {
       const value = await run(tx);
       await tx.commit();

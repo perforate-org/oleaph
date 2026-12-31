@@ -220,6 +220,10 @@ const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
   remembers that between runs; others start from the charter each time.
 - A call that fails rejects with an `OleaphError`, whose `code` says what kind
   of failure it was.
+- Every call takes a `signal` last, and rejects with its `reason` when it aborts:
+  `db.get(users, "alice", { signal: AbortSignal.timeout(500) })`. A long read is
+  stopped. A write given up may still apply, as one that fails with
+  `"unknown-result"`, so give up a write only if you can look what became of it.
 - `range` reads a whole range at once; `scan` reads it a page at a time.
 - A batch with an `insert` or an `add` must keep to one shard. Keys of a map
   `inPlot` always share one.

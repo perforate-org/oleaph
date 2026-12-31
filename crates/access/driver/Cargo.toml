@@ -24,9 +24,10 @@ oleaph-sdk.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 parking_lot.workspace = true
-tokio = { workspace = true, features = ["rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 
 [dev-dependencies]
+futures-util.workspace = true
 oleaph-graph.workspace = true
 oleaph-raft.workspace = true
 proptest.workspace = true

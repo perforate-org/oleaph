@@ -1,6 +1,12 @@
 /** A cluster joined, and typed reads and writes of its spaces. */
 
-import type { IntegerLayout, QueryParameter, QueryResult, RangeOptions, TypedMap } from "@oleaph/data";
+import type {
+  IntegerLayout,
+  QueryParameter,
+  QueryResult,
+  RangeOptions,
+  TypedMap,
+} from "@oleaph/data";
 import { asks, Writer } from "@oleaph/data/wire";
 
 import * as native from "../native/binding.cjs";
@@ -10,6 +16,7 @@ import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
 import type { Answer } from "./frame.ts";
 import { Graph } from "./graph.ts";
+import { type CallOptions, unlessAborted } from "./options.ts";
 import { transact, type Transaction } from "./transaction.ts";
 import { encodeWindow, entries } from "./window.ts";
 
@@ -35,7 +42,7 @@ export type KeyOptions = {
 };
 
 /** How to join a cluster. */
-export type ConnectOptions = KeyOptions & {
+export type ConnectOptions = KeyOptions & CallOptions & {
   /**
    * Files of the charters it believes, of Byzantine fault tolerant
    * spaces or of the global registry that names them. With one, the URL may
@@ -79,10 +86,14 @@ export function publicKey(options: KeyOptions = {}): string {
  * in `options` that is `OLEAPH_KEY`.
  */
 export async function connect(url?: string, options: ConnectOptions = {}): Promise<Cluster> {
-  const { charters = [], ...holding } = options;
+  const { charters = [], signal, ...holding } = options;
   const calls = new Calls();
-  const joined = native.connect(url, holding, [...charters], calls.take);
-  return new Cluster(await answered(joined), calls);
+  const joined = await unlessAborted(
+    () => answered(native.connect(url, holding, [...charters], calls.take)),
+    { signal },
+    (late) => late.close(),
+  );
+  return new Cluster(joined, calls);
 }
 
 /**
@@ -97,11 +108,13 @@ export class Cluster implements Disposable {
   constructor(joined: native.Cluster, calls: Calls) {
     this.#native = joined;
     this.#calls = calls;
+    calls.cluster = joined;
   }
 
   /** The space named `name`, or else the one that the URL names, or `default`. */
-  async space(name?: string): Promise<Space> {
-    return new Space(await answered(this.#native.space(name)), this.#calls);
+  async space(name?: string, options: CallOptions = {}): Promise<Space> {
+    const found = await unlessAborted(() => answered(this.#native.space(name)), options);
+    return new Space(found, this.#calls);
   }
 
   /**
@@ -129,8 +142,8 @@ export class Space {
   }
 
   /** The frame that answers the call `begin` makes. */
-  #read(begin: (id: number) => void): Promise<Answer> {
-    return this.#calls.read(begin);
+  #read(begin: (id: number) => void, options: CallOptions): Promise<Answer> {
+    return this.#calls.read(begin, options);
   }
 
   /** The space's graph. */
@@ -155,8 +168,12 @@ export class Space {
    * supported fails as `"invalid-argument"`, and one that fails over the
    * values it finds as `"query-failed"`.
    */
-  async gql(query: string, parameters: Readonly<Record<string, QueryParameter>> = {}): Promise<QueryResult> {
-    return this.#ask(asks.gql(query, parameters));
+  async gql(
+    query: string,
+    parameters: Readonly<Record<string, QueryParameter>> = {},
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.gql(query, parameters), options);
   }
 
   /**
@@ -170,17 +187,25 @@ export class Space {
    * and one of edges has `id`, `src` and `dst` too. It answers, changes the
    * graph and fails as {@link Space.gql} does.
    */
-  async sql(query: string, parameters: readonly QueryParameter[] = []): Promise<QueryResult> {
-    return this.#ask(asks.sql(query, parameters));
+  async sql(
+    query: string,
+    parameters: readonly QueryParameter[] = [],
+    options: CallOptions = {},
+  ): Promise<QueryResult> {
+    return this.#ask(asks.sql(query, parameters), options);
   }
 
-  async #ask<T>({ frame, read }: asks.Ask<T>): Promise<T> {
-    return read(await this.#read((id) => this.#native.query(id, frame)));
+  async #ask<T>({ frame, read }: asks.Ask<T>, options: CallOptions): Promise<T> {
+    return read(await this.#read((id) => this.#native.query(id, frame), options));
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */
-  async get<K, V>(map: TypedMap<K, V>, key: K): Promise<V | undefined> {
-    const held = await this.#calls.answer((id) => this.#native.get(id, map.key(key)));
+  async get<K, V>(
+    map: TypedMap<K, V>,
+    key: K,
+    options: CallOptions = {},
+  ): Promise<V | undefined> {
+    const held = await this.#calls.answer((id) => this.#native.get(id, map.key(key)), options);
     return held === undefined ? undefined : map.value.fromBytes(held);
   }
 
@@ -188,9 +213,13 @@ export class Space {
    * The values `keys` of `map` hold, in their order: one round trip to each
    * shard they lie on, read at one version of it.
    */
-  async getMany<K, V>(map: TypedMap<K, V>, keys: readonly K[]): Promise<Array<V | undefined>> {
+  async getMany<K, V>(
+    map: TypedMap<K, V>,
+    keys: readonly K[],
+    options: CallOptions = {},
+  ): Promise<Array<V | undefined>> {
     const asked = keys.reduce((frame, key) => frame.bytes(map.key(key)), new Writer());
-    const read = await this.#read((id) => this.#native.getMany(id, asked.frame));
+    const read = await this.#read((id) => this.#native.getMany(id, asked.frame), options);
     return keys.map(() => {
       const held = read.held();
       return held === undefined ? undefined : map.value.fromBytes(held);
@@ -210,12 +239,16 @@ export class Space {
    * trip, and one more to each further shard they lie on. For more entries
    * than fit in memory, see {@link Space.scan}.
    */
-  async range<K, V>(map: TypedMap<K, V>, options: RangeOptions<K> = {}): Promise<Array<[K, V]>> {
+  async range<K, V>(
+    map: TypedMap<K, V>,
+    options: RangeOptions<K> & CallOptions = {},
+  ): Promise<Array<[K, V]>> {
     const asked = encodeWindow(map, options);
     if (asked === undefined) {
       return [];
     }
-    return [...entries(map, await this.#read((id) => this.#native.range(id, asked)))];
+    const read = await this.#read((id) => this.#native.range(id, asked), options);
+    return [...entries(map, read)];
   }
 
   /**
@@ -226,31 +259,42 @@ export class Space {
    */
   async *scan<K, V>(
     map: TypedMap<K, V>,
-    options: RangeOptions<K> = {},
+    options: RangeOptions<K> & CallOptions = {},
   ): AsyncGenerator<[K, V], void> {
     let next = encodeWindow(map, options);
     while (next !== undefined) {
       const asked = next;
-      const page = await this.#read((id) => this.#native.page(id, asked));
+      const page = await this.#read((id) => this.#native.page(id, asked), options);
       next = page.held();
       yield* entries(map, page);
     }
   }
 
   /** Sets `key` of `map` to `value`, whatever it holds. */
-  async put<K, V>(map: TypedMap<K, V>, key: K, value: V): Promise<void> {
-    await this.write(new Batch().put(map, key, value));
+  async put<K, V>(
+    map: TypedMap<K, V>,
+    key: K,
+    value: V,
+    options: CallOptions = {},
+  ): Promise<void> {
+    await this.write(new Batch().put(map, key, value), options);
   }
 
   /** Sets `key` of `map` to `value`, or fails as `"already-exists"` if it holds one. */
-  async insert<K, V>(map: TypedMap<K, V>, key: K, value: V): Promise<void> {
-    await this.write(new Batch().insert(map, key, value));
+  async insert<K, V>(
+    map: TypedMap<K, V>,
+    key: K,
+    value: V,
+    options: CallOptions = {},
+  ): Promise<void> {
+    await this.write(new Batch().insert(map, key, value), options);
   }
 
   /**
    * Adds `by` to the integer that `key` of `map` holds, or to zero if it holds
    * none, and answers the sum. It fails as `"out-of-range"` when the sum would
-   * leave `limits`, or what the type of the map's values holds.
+   * be less than `min` or more than `max` of `options`, or leave what the type of
+   * the map's values holds.
    *
    * The shard adds, so adds made at once all count.
    */
@@ -258,25 +302,25 @@ export class Space {
     map: TypedMap<K, N>,
     key: K,
     by: N,
-    limits: SumLimits<N> = {},
+    options: SumLimits<N> & CallOptions = {},
   ): Promise<N> {
-    const { frame } = new Batch().add(map, key, by, limits);
-    const sums = await this.#read((id) => this.#native.write(id, frame));
+    const { frame } = new Batch().add(map, key, by, options);
+    const sums = await this.#read((id) => this.#native.write(id, frame), options);
     const { narrow } = map.value as IntegerLayout<N>;
     return narrow(sums.signed());
   }
 
   /** Deletes `key` of `map`, if it holds anything. */
-  async delete<K, V>(map: TypedMap<K, V>, key: K): Promise<void> {
-    await this.write(new Batch().delete(map, key));
+  async delete<K, V>(map: TypedMap<K, V>, key: K, options: CallOptions = {}): Promise<void> {
+    await this.write(new Batch().delete(map, key), options);
   }
 
   /**
    * Applies `batch`, all of it or none: one round trip when one shard holds
    * its keys, one transaction across the shards otherwise.
    */
-  async write(batch: Batch): Promise<void> {
-    await this.#calls.answer((id) => this.#native.write(id, batch.frame));
+  async write(batch: Batch, options: CallOptions = {}): Promise<void> {
+    await this.#calls.answer((id) => this.#native.write(id, batch.frame), options);
   }
 
   /**
@@ -299,9 +343,10 @@ export class Space {
     map: TypedMap<K, V>,
     key: K,
     change: (held: V | undefined) => R | Promise<R>,
+    options: CallOptions = {},
   ): Promise<Kept<R>> {
     const place = map.key(key);
-    return retried(async () => {
+    const update = () => retried(async () => {
       const look = await answered(this.#native.look(place));
       const held = look.held() ?? undefined;
       const changed = await change(held && map.value.fromBytes(plain(held)));
@@ -316,7 +361,7 @@ export class Space {
       const { frame } =
         value === undefined ? new Batch().delete(map, key) : new Batch().put(map, key, value as V);
       try {
-        await this.#calls.answer((id) => look.write(id, frame));
+        await this.#calls.answer((id) => look.write(id, frame), options);
         return value;
       } catch (error) {
         if (isConflict(error)) {
@@ -325,6 +370,7 @@ export class Space {
         throw error;
       }
     });
+    return unlessAborted(update, options);
   }
 
   /**
@@ -352,8 +398,11 @@ export class Space {
    * To change one key, {@link Space.update} is shorter; to write without
    * reading, use {@link Space.write}.
    */
-  async transact<T>(run: (tx: Transaction) => T | Promise<T>): Promise<T> {
-    return transact(this.#native, this.#calls, run);
+  async transact<T>(
+    run: (tx: Transaction) => T | Promise<T>,
+    options: CallOptions = {},
+  ): Promise<T> {
+    return unlessAborted(() => transact(this.#native, this.#calls, run, options), options);
   }
 }
 

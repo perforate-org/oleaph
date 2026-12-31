@@ -223,6 +223,10 @@ older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 - A call that fails raises an `OleaphError`, of the class in `oleaph.errors`
   that says what kind of failure it was: `except
   errors.AlreadyExistsError`.
+- Time limits are asyncio's own, on every call: `async with asyncio.timeout(0.5):`.
+  A long read is stopped. A write given up may still apply, as one that fails
+  with an `errors.UnknownResultError`, so give up a write only if you can look
+  what became of it.
 - `range` reads a whole range at once; `scan` reads it a page at a time.
 - A batch with an `insert` or an `add` must keep to one shard. Keys of a map
   `in_plot` always share one.

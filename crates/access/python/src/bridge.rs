@@ -112,7 +112,7 @@ impl Space {
 
     /// The entries the window of the frame `asked` asks for.
     pub fn range<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.range(asked))
+        self.answers.long(py, |stop| self.here.range(asked, stop))
     }
 
     /// The first of the entries [`Space::range`] reads, and the frame
@@ -129,7 +129,7 @@ impl Space {
 
     /// What the statement of the frame `asked` comes to.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.here.query(asked))
+        self.answers.long(py, |stop| self.here.query(asked, stop))
     }
 
     /// The graph as it is now, for reads that agree with each other.
@@ -205,7 +205,7 @@ pub struct Snapshot {
 impl Snapshot {
     /// What the statement of the frame `asked` finds.
     pub fn query<'py>(&self, py: Python<'py>, asked: &[u8]) -> Future<'py> {
-        self.answers.bytes(py, self.then.query(asked))
+        self.answers.long(py, |stop| self.then.query(asked, stop))
     }
 }
 
