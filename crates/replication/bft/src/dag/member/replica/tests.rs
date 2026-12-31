@@ -23,6 +23,7 @@ use oleaph_storage::{
     Abort, Barred, Collect, Command as Write, Deadline, Digest, End, Install, KvState, Lacked,
     Outcome, Packed, SpaceId, Span, Version, WriteBatch,
 };
+use oleaph_turns::Whose;
 use oleaph_wal::Options;
 use parking_lot::Mutex;
 use tempfile::TempDir;
@@ -460,7 +461,7 @@ fn a_client_learns_what_became_of_the_command_it_gave_once_a_height_ran_it() {
         for node in 1..=4 {
             let replica = cluster.replica(node);
             assert_eq!(cluster.read(node, "a"), Some(b"1".to_vec()), "{node}");
-            let apart = replica.read_apart(|state| {
+            let apart = replica.read_apart(Whose::of(1), |state| {
                 let value = state.kv().get(b"a").unwrap().map(|value| value.to_vec());
                 (state.source(), value)
             });

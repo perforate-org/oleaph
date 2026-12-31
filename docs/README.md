@@ -48,6 +48,7 @@ Each list says yes or no with an example, and tests compare it with the code.
 | --- | --- |
 | [HTTPS](https.md) | taking browsers with or without a proxy in front |
 | [Protection](protection.md) | what a node lets a crowd or an attacker take of it |
+| [In front of a node](front.md) | a firewall, a service that takes attacks, and what to do during one |
 | [The console in a browser](browser.md) | seeing nodes, shards and committees, and who may |
 | [Backup and restore](backup.md) | going back to any moment of the last days |
 | [Copies outside the cluster](copies.md) | long-term copies on S3, Filecoin or a disk |

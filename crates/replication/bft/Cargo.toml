@@ -23,6 +23,7 @@ oleaph-cow.workspace = true
 oleaph-cohort.workspace = true
 oleaph-hands.workspace = true
 oleaph-idle.workspace = true
+oleaph-turns.workspace = true
 oleaph-consensus.workspace = true
 oleaph-field.workspace = true
 # Callers who sign in with Internet Identity need its canister signatures.

@@ -34,6 +34,7 @@ use oleaph_shard::{
     Admission, Applied, Halves, Reading, Shard, ShardId, ShardState, ShardStateOn, Split,
 };
 use oleaph_storage::{AnyMedium, Command, Deadline, Restrata, Room, Span, Spans, WriteBatch};
+use oleaph_turns::Whose;
 use oleaph_wal::{Integrity, Keyring, Protection};
 
 use super::load::{Busy, Load};
@@ -1158,9 +1159,11 @@ impl<C: Config> Replicated for Replica<C> {
     }
 
     /// Runs `read` on a copy of the state, if the keys are in memory alone,
-    /// and on a thread of its own, if the replica has threads.
+    /// and on a thread of its own, if the replica has threads, which those who
+    /// ask take turns at.
     async fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, AnyMedium>) -> R + Send + 'static,
     ) -> oleaph_consensus::Result<R> {
         self.readable().await?;
@@ -1168,7 +1171,7 @@ impl<C: Config> Replicated for Replica<C> {
         let work = move || read(Reading::from(&copy).copied());
         match C::DRIVE {
             Drive::Runtime => Ok(work()),
-            Drive::Threads => aside(work)
+            Drive::Threads => aside(whose, work)
                 .await
                 .map_err(|stopped| Error::Stopped(stopped.into()).into()),
         }

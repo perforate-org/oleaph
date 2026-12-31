@@ -24,6 +24,7 @@ use oleaph_storage::{
     Command, Deadline, Draft, Install, KvStateOn, Lineup, Prepare, Primary, Restrata, Revision,
     Room, Span, Spans, TxnId, WriteBatch,
 };
+use oleaph_turns::Whose;
 use openraft_rt::AsyncRuntime as _;
 use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
@@ -336,7 +337,7 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         for paged in [Spans::default(), Spans::from(Span::FULL)] {
             while leader.restrata(&paged, Room::All).unwrap() == Restrata::Going {}
             let machine = Arc::clone(&leader);
-            let apart = Replicated::read_apart(&*leader, move |state| {
+            let apart = Replicated::read_apart(&*leader, Whose::of(1), move |state| {
                 // The state itself is free for writes meanwhile.
                 assert!(machine.machine.is_free(), "none waits for it");
                 let value = state.kv().get(b"k").unwrap().map(Cow::into_owned);
@@ -356,7 +357,7 @@ fn a_leader_reads_every_write_before_and_a_follower_points_at_it() {
         assert!((1..=3).all(|node| members.votes(id(node))), "{members:?}");
         for refused in [
             Replicated::read(&*follower, |_| ()).await.unwrap_err(),
-            Replicated::read_apart(&*follower, |_| ())
+            Replicated::read_apart(&*follower, Whose::of(1), |_| ())
                 .await
                 .unwrap_err(),
         ] {

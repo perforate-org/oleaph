@@ -29,6 +29,7 @@ use oleaph_storage::{
     Lacked, MessageId, OutcallId, Outcalled, Outcome, Packed, PagedError, Prefix, Request, Span,
     Version, Window, log,
 };
+use oleaph_turns::Whose;
 use parking_lot::{Mutex, MutexGuard, RwLock};
 
 use self::desk::Desk;
@@ -119,13 +120,15 @@ pub trait Host: Send + Sync {
     }
 
     /// Does `work`, which may take long, where it holds up nothing else the
-    /// node does, if there is such a place.
+    /// node does, if there is such a place. Where there is more than it does at
+    /// once, they take turns by whose each is.
     ///
     /// # Errors
     ///
     /// When the node shuts down first.
     fn aside<T: Send + 'static>(
         &self,
+        _whose: Whose,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> impl Future<Output = Result<T>> + Send {
         ready(Ok(work()))
@@ -1761,11 +1764,12 @@ impl<H: Host> Replicated for Replica<H> {
     /// Runs `read` on a copy of the state, where the host has such work done.
     async fn read_apart<R: Send + 'static>(
         &self,
+        whose: Whose,
         read: impl FnOnce(Reading<'_, Fielded>) -> R + Send + 'static,
     ) -> Result<R> {
         let copy = self.holding.copy();
         self.host
-            .aside(move || read(Reading::from(&copy).copied()))
+            .aside(whose, move || read(Reading::from(&copy).copied()))
             .await
     }
 
