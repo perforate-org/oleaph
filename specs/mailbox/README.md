@@ -38,8 +38,8 @@ tolerant one.
 - **The new half of a split numbers its mails apart**, in a line of its own. Otherwise both halves
   would give out the same numbers.
 - **The mailbox keeps a result until the app's shard says that the mail is gone from its outbox.**
-- **A proof of an outbox may be old.** A member may show a moment before a mail was sent or answered.
-  So a runner never concludes from it that a mail is gone. It sends the result back, and only the
+- **A proof of an outbox may be old.** A member may show a moment before a mail was sent or
+  answered. So a runner never concludes from it that a mail is gone. It sends the result back, and only the
   shard's answer to that lets the mailbox forget.
 - **A shard gives a mail up if no runner comes for it.** The app is then told that nobody knows what
   came of the mail, as a runner may have it.
