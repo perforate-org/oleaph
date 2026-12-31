@@ -645,7 +645,7 @@ mod tests {
     fn node() -> impl Strategy<Value = Node> {
         let life = prop_oneof![Just(Life::Live), Just(Life::Dead)];
         let upkeep = prop_oneof![Just(Upkeep::None), Just(Upkeep::Due)];
-        let standing = (life, upkeep).prop_map(|(life, upkeep)| Standing { life, upkeep });
+        let standing = (life, upkeep).prop_map(|(life, upkeep)| Standing::new(life, upkeep));
         let entry = (payload(Cut::Key), payload(Cut::Value), standing)
             .prop_map(|(key, value, standing)| Entry::new(key, value, standing));
         let leaf = proptest::collection::vec(entry, 0..4).prop_map(Node::Leaf);

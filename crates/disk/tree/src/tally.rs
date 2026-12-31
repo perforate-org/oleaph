@@ -28,8 +28,8 @@ pub enum Upkeep {
 /// What the owner of an entry says of it beside its value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Standing {
-    pub(crate) life: Life,
-    pub(crate) upkeep: Upkeep,
+    life: Life,
+    upkeep: Upkeep,
 }
 
 impl Standing {
@@ -38,6 +38,21 @@ impl Standing {
         life: Life::Live,
         upkeep: Upkeep::None,
     };
+
+    #[cfg(test)]
+    pub(crate) const fn new(life: Life, upkeep: Upkeep) -> Self {
+        Self { life, upkeep }
+    }
+
+    /// The same, of an entry that is `life`.
+    pub(crate) const fn living(self, life: Life) -> Self {
+        Self { life, ..self }
+    }
+
+    /// The same, of an entry that is `upkeep`.
+    pub(crate) const fn needing(self, upkeep: Upkeep) -> Self {
+        Self { upkeep, ..self }
+    }
 
     /// The bytes it takes in a page: a tag.
     pub(crate) const SIZE: usize = size_of::<u8>();

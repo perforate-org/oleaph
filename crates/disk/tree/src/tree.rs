@@ -738,8 +738,8 @@ mod tests {
             (Order::Descending, [last, first]),
         ] {
             let walk = || tree.walk(order, Bound::Unbounded, Bound::Unbounded);
-            for walk in [walk().live(), walk().due()] {
-                let read: Result<Vec<_>, _> = walk.map(|read| read.map(|(key, _)| key)).collect();
+            for sifted in [walk().live(), walk().due()] {
+                let read: Result<Vec<_>, _> = sifted.map(|read| read.map(|(key, _)| key)).collect();
                 assert!(read.is_ok_and(|read| read.iter().eq(ends)), "{order:?}");
             }
             assert!(walk().any(|read| read.is_err()), "it is one of theirs");

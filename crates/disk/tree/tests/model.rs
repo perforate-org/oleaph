@@ -258,7 +258,7 @@ proptest! {
                         Life::Dead => dead.insert(key.clone()),
                         Life::Live | _ => dead.remove(&key),
                     };
-                    let _was = match upkeep {
+                    let _listed = match upkeep {
                         Upkeep::Due => due.insert(key.clone()),
                         Upkeep::None | _ => due.remove(&key),
                     };

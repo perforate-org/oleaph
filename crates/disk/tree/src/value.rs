@@ -80,7 +80,7 @@ impl Change {
     /// says otherwise.
     #[must_use]
     pub const fn being(mut self, life: Life) -> Self {
-        self.standing.life = life;
+        self.standing = self.standing.living(life);
         self
     }
 
@@ -88,7 +88,7 @@ impl Change {
     /// this says otherwise.
     #[must_use]
     pub const fn needing(mut self, upkeep: Upkeep) -> Self {
-        self.standing.upkeep = upkeep;
+        self.standing = self.standing.needing(upkeep);
         self
     }
 

@@ -1206,15 +1206,15 @@ impl<M: Memory + Clone> Partitions<M> {
         for at in endings.by_vertex() {
             let home = at.vgp();
             let held = self.held.get(home).ok_or(Error::Unheld(home))?;
-            let node = held.names().node(at.vertex()).map(Seat::Node);
-            let seat = node.unwrap_or(
+            let is_added = || {
                 // Elsewhere it is a ghost, as any other.
-                if added.contains(&at.vertex()) && self.home(at.vertex().vgp()) == home {
-                    Seat::Added
-                } else {
-                    Seat::Ghost
-                },
-            );
+                added.contains(&at.vertex()) && self.home(at.vertex().vgp()) == home
+            };
+            let seat = match held.names().node(at.vertex()) {
+                Some(node) => Seat::Node(node),
+                None if is_added() => Seat::Added,
+                None => Seat::Ghost,
+            };
             at.check(held.graph(), seat).map_err(|source| {
                 let vgp = self.at_home(at.vertex(), home).unwrap_or(home);
                 Error::Graph { vgp, source }

@@ -153,7 +153,7 @@ pub(in crate::partitions) enum Being {
     Added,
 }
 
-#[cfg(all(test, feature = "replica"))]
+#[cfg(test)]
 mod tests {
     use lara_graph::{EdgeLabel, NodeId, NodeLabel};
     use proptest::collection::vec;

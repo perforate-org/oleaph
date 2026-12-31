@@ -161,9 +161,9 @@ impl<'held> Draft<'held> {
     fn changing(&mut self) -> &mut Partitions {
         let Drafted { left, kept, .. } = &mut self.drafted;
         left.get_or_insert_with(|| {
-            let mut left = self.held.clone();
-            left.keep(std::mem::take(kept));
-            left
+            let mut copy = self.held.clone();
+            copy.keep(std::mem::take(kept));
+            copy
         })
     }
 }
@@ -443,15 +443,15 @@ mod tests {
         assert_ne!(kept, held);
         assert!(kept.fill(next).is_ok() && kept.fill(after).is_err());
 
-        let mut draft = Draft::over(&held);
-        assert_eq!(draft.reserve(&of(next)), Ok(()));
+        let mut going_on = Draft::over(&held);
+        assert_eq!(going_on.reserve(&of(next)), Ok(()));
         let mut touched = Touched::NONE;
-        let more = draft.make(node(2), &[], &mut touched);
+        let more = going_on.make(node(2), &[], &mut touched);
         assert_eq!(more, Ok(Applied::Added(after)), "after the one kept");
-        let mut kept = held.clone();
-        assert_eq!(draft.into_drafted().adopt_into(&mut kept).len(), 1);
-        assert!(kept.fill(next).is_ok(), "kept once");
-        assert!(kept.numbers(&of(vertex(2, 3))));
+        let mut both = held.clone();
+        assert_eq!(going_on.into_drafted().adopt_into(&mut both).len(), 1);
+        assert!(both.fill(next).is_ok(), "kept once");
+        assert!(both.numbers(&of(vertex(2, 3))));
     }
 
     #[test]

@@ -746,8 +746,8 @@ fn the_keys_with_versions_to_forget_are_listed() {
     }
     paged.set(&[4], Some(&written(&[1, 2, 3]))).unwrap();
     let mut strata = Strata::from(paged);
-    let listed = |strata: &Strata| {
-        let mut listed = strata.listed().unwrap().unwrap();
+    let listed = |of: &Strata| {
+        let mut listed = of.listed().unwrap().unwrap();
         listed.sort_unstable();
         listed
             .iter()

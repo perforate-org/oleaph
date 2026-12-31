@@ -45,7 +45,13 @@ impl Own {
             } => (vertex, Self::Unset(property, of)),
             Change::AddNodeLabel { vertex, label } => (vertex, Self::Label(label)),
             Change::RemoveNodeLabel { vertex, label } => (vertex, Self::Unlabel(label)),
-            _ => return None,
+            Change::AddNode { .. }
+            | Change::PlaceNode { .. }
+            | Change::RemoveNode(_)
+            | Change::AddEdge(_)
+            | Change::AddEdgeWithValue { .. }
+            | Change::RemoveEdge(_)
+            | Change::RemoveEdgeWithValue { .. } => return None,
         })
     }
 
