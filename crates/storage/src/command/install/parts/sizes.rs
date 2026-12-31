@@ -12,8 +12,10 @@ use oleaph_codec::{DecodeError, Reader};
 /// Written `body <bytes> code <bytes> functions <n> globals <n>`. The
 /// default is the Internet Computer's for a canister's module, but for
 /// the body, which also holds a web app's files, an engine it carries
-/// taking 18 MiB of it: 64 MiB of body, and per module 12 MiB of code,
-/// 50 000 functions and 1 000 globals. None may go past [`Sizes::MOST`].
+/// taking 18 MiB of it, and for the code, of which an app in Go has 12 MiB
+/// with the standard library alone and 27 MiB with gin: 64 MiB of body, and
+/// per module 32 MiB of code, 50 000 functions and 1 000 globals. None may go
+/// past [`Sizes::MOST`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sizes {
     body: u64,
@@ -57,7 +59,7 @@ impl Sizes {
     /// The bounds of a space that sets none.
     pub const DEFAULT: Self = Self {
         body: 64 << 20,
-        code: 12 << 20,
+        code: 32 << 20,
         functions: 50_000,
         globals: 1_000,
     };
@@ -237,7 +239,7 @@ mod tests {
 
     #[test]
     fn bounds_read_as_they_show_and_admit_up_to_each() {
-        let text = "body 67108864 code 12582912 functions 50000 globals 1000";
+        let text = "body 67108864 code 33554432 functions 50000 globals 1000";
         assert_eq!(text.parse(), Ok(Sizes::DEFAULT));
         assert_eq!(Sizes::DEFAULT.to_string(), text);
         assert_eq!(Sizes::default(), Sizes::DEFAULT);

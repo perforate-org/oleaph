@@ -6,7 +6,7 @@ use std::ops::Range;
 use wasm_encoder::reencode::{Reencode as _, RoundtripReencoder};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, Encode as _, FunctionSection, GlobalSection, GlobalType,
-    Instruction, NameMap, NameSection, RawSection, TypeSection, ValType,
+    Instruction, RawSection, TypeSection, ValType,
 };
 use wasmparser::{
     BinaryReader, CompositeInnerType, FuncToValidate, FuncValidatorAllocations, FunctionBody,
@@ -15,7 +15,7 @@ use wasmparser::{
 };
 
 use super::weight::{Tally, Weight};
-use super::{TOO_DEEP, Uncounted};
+use super::{Uncounted, named};
 
 /// The ids of the sections that come after a module's globals: its exports,
 /// what it starts with, its elements, how much data it has, its code and its
@@ -219,11 +219,7 @@ impl Writing {
 
     /// The module, with the name of the function that is told apart by it.
     fn finish(mut self) -> Vec<u8> {
-        let mut functions = NameMap::new();
-        functions.append(self.functions, TOO_DEEP);
-        let mut names = NameSection::new();
-        names.functions(&functions);
-        let _added = self.module.section(&names);
+        let _added = self.module.section(&named(self.functions));
         self.module.finish()
     }
 }

@@ -109,7 +109,7 @@
 //!                          let an app's version in the space hold at most <bytes> in all, and each module it holds
 //!                          at most <bytes> of code, <n> functions and <n> globals, up to
 //!                          body 104857600 code 104857600 functions 1000000 globals 20000. `sizes <name> default`
-//!                          for body 67108864 code 12582912 functions 50000 globals 1000 (the default)
+//!                          for body 67108864 code 33554432 functions 50000 globals 1000 (the default)
 //! searchable <name> text|reranked|judged|none
 //!                          have the space's replicas index the text of its values for search, or not (the default);
 //!                          `reranked` and `judged` also say how a search ranks unless it says so itself

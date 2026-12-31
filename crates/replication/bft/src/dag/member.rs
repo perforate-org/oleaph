@@ -67,7 +67,7 @@ use crate::view::{Epoch, Time};
 pub use self::apart::Applying;
 use self::apart::{Applier, Audience, Nobody, Until};
 pub use self::archive::Attesting;
-use self::archive::{Archive, Lending, Word};
+use self::archive::{Archive, Lending, Offered, Word};
 pub use self::consents::Consent;
 use self::consents::Consents;
 use self::eras::{Ahead, Eras, Tracks};
@@ -530,9 +530,9 @@ impl Member {
         self
     }
 
-    /// The same member, which holds the heights it applies, up to `bytes`
-    /// of them, until its node has a record of them
-    /// ([`Replica::trailed`]).
+    /// The same member, which holds the heights it applies until its node has a
+    /// record of them ([`Replica::trailed`]): up to `bytes` of them, and those
+    /// after the state it settled on last.
     #[must_use]
     pub fn trailing(self, bytes: u64) -> Self {
         let (height, time) = self.handed;
@@ -1318,13 +1318,22 @@ impl Member {
         Ok(())
     }
 
+    /// Hands over `offered`, the state it settled on, from now on: to whoever
+    /// lags, and to the record of the shard.
+    fn lend(&mut self, offered: Option<Offered>) {
+        self.lending.settle(offered, self.now);
+        if let Some((trail, whole)) = self.trail.as_mut().zip(self.lending.whole()) {
+            trail.settle(whole.height());
+        }
+    }
+
     /// Moves the ledger on to the state `taken`, and keeps it: nothing it
     /// handed over is yet to be applied. Says whether it did: it stays as it
     /// is when that is not the state named, or no further than its own. It
     /// settles on the state once it wrote down that it starts again there.
     fn leap(&mut self, taken: &Taken) -> io::Result<bool> {
         let (leap, reached) = self.holding.leap(taken)?;
-        self.lending.settle(self.holding.offered(), self.now);
+        self.lend(self.holding.offered());
         if let Leap::Stayed(saved) = leap {
             let passed = self.lending.passes(saved);
             self.due.extend(passed.map(Event::Saved));
@@ -1342,7 +1351,7 @@ impl Member {
     /// nothing it handed over is yet to be applied.
     fn settle(&mut self, shown: Message) -> io::Result<()> {
         self.holding.settle(shown)?;
-        self.lending.settle(self.holding.offered(), self.now);
+        self.lend(self.holding.offered());
         Ok(())
     }
 
@@ -1727,7 +1736,7 @@ impl Member {
             done.settled.push(settling);
             self.reached = reached;
             if offered.is_some() {
-                self.lending.settle(offered, self.now);
+                self.lend(offered);
             }
             let (named, saved, urges, renews) = match went {
                 Went::On {
