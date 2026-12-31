@@ -3431,6 +3431,7 @@ dependencies = [
  "oleaph-raft",
  "oleaph-sdk",
  "oleaph-shard",
+ "oleaph-statements",
  "oleaph-storage",
  "parking_lot",
  "proptest",

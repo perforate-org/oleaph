@@ -57,6 +57,7 @@ type User = { name: string; visits: number };
 const users = defineMap("users", t.text, t.json<User>());
 const scores = defineMap("scores", t.tuple(t.text, t.u32), t.i64);
 const sessions = defineMap("sessions", t.text, t.text);
+const orders = defineMap("orders", t.text, t.nodeId);
 
 const cluster = await connect("oleaph://<id>@db.example:7000", { key: secrets.oleaph });
 const db = await cluster.space();
@@ -92,6 +93,14 @@ await db.transact(async (tx) => {
   if ((alice ?? 0n) < 30n) throw new Error("not enough"); // nothing is written
   tx.put(scores, ["alice", 2], (alice ?? 0n) - 30n);
   tx.put(scores, ["bob", 2], (bob ?? 0n) + 30n);
+});
+
+// So are the graph and queries over it: the node and the key come together.
+await db.transact(async (tx) => {
+  const id = await tx.graph.addNode({ labels: ["Order"], properties: { of: "alice" } });
+  const { rows } = await tx.gql("MATCH (o:Order {of: $of}) RETURN count(*) AS n", { of: "alice" });
+  if (rows[0]?.["n"] === 11n) throw new Error("ten at most"); // nothing is written
+  tx.put(orders, "alice", id);
 });
 
 cluster.close();
@@ -222,6 +231,51 @@ The same graph answers SQL, in which each label is a table. The parameters are
 await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", ["Dan", 41]);
 const older = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
 ```
+
+### As one of your users
+
+A client owns the space, so its queries see and change everything. What
+`forUser` returns sees and changes only what `GRANT` gave one user:
+
+```ts
+import { principalOf } from "@oleaph/client";
+
+// Once: everyone sees the posts that are theirs, and the titles of those.
+await db.gql(`GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Post
+  FOR (p:Post) WHERE p.owner = MSG_CALLER() TO PUBLIC`);
+await db.gql("GRANT READ ON GRAPH CURRENT_GRAPH NODES Post {title} TO PUBLIC");
+
+// For each request:
+const owner = principalOf(session.userId);
+await db.gql("INSERT (:Post {title: $title, owner: $owner})", { title: "Hello", owner });
+const { rows } = await db.forUser(owner).gql("MATCH (p:Post) RETURN p.title AS title");
+```
+
+- `principalOf` makes a principal of your own id of a user, the same one each
+  time, and `MSG_CALLER()` is that text. A user who signs requests with
+  `@oleaph/signer` has a principal already.
+- `forUser(null)` is someone who did not sign in.
+- It has `gql`, `sql` and `graph`. Maps know no permissions.
+- What a user may not see is not there. A change that was not granted fails with
+  `"rejected"`, and so does every change to a Byzantine fault tolerant space.
+- Until the space grants anything, users see all of the graph and change nothing.
+
+[Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
+says what can be granted.
+
+## What it tells OpenTelemetry
+
+Each call is a span, such as `get users`, and its duration goes to the metric
+`db.client.operation.duration`. Both are named as the [conventions for database
+clients][semconv] ask, and go where your program sends its own; until it sets an
+SDK up, nothing is recorded.
+
+A call that is tried again is one span. So is each run of the function that
+`transact` or `update` takes, with what it reads and its commit inside. A query's
+text has a `?` for each value that is written in it, and neither keys, values,
+parameters nor the messages of errors are told.
+
+[semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 
 ## Good to know
 

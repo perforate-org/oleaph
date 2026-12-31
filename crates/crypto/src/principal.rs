@@ -3,7 +3,9 @@
 //!
 //! A principal is up to 29 bytes. One that a key authenticates is the
 //! SHA-224 hash of the key's DER `SubjectPublicKeyInfo`, then the byte
-//! `0x02`: whoever holds the key, and only they, speak for it. Its text
+//! `0x02`: whoever holds the key, and only they, speak for it. One that a
+//! program's user goes by, whom the program signs in itself, ends in `0x03`,
+//! and no key speaks for it. The text
 //! form is the CRC-32 (IEEE) of the bytes, big-endian, then the bytes, in
 //! lowercase base32 (RFC 4648) without padding, in groups of five joined
 //! by `-`: `aaaaa-aa` is the empty principal, `2vxsx-fae` the anonymous
@@ -22,6 +24,14 @@ const MAX_LEN: usize = 29;
 
 /// The last byte of a principal a key authenticates.
 const SELF_AUTHENTICATING: u8 = 0x02;
+
+/// The last byte of a principal that another gave a name.
+const DERIVED: u8 = 0x03;
+
+/// Under whom the users of programs get their principals, after its length, as
+/// the Internet Computer derives them from the principal of whoever names them.
+/// Nobody goes by this one, so nobody else gives the same out.
+const PROGRAMS: &[u8] = b"\x0eoleaph program";
 
 /// How many characters a group of the text form holds.
 const GROUP: usize = 5;
@@ -46,12 +56,26 @@ impl Principal {
     /// signature key's.
     #[must_use]
     pub fn self_authenticating(der: &[u8]) -> Self {
-        let mut bytes = [0; MAX_LEN];
-        let hash = Sha224::digest(der);
-        let (head, tail) = bytes.split_at_mut(hash.len());
-        head.copy_from_slice(&hash);
-        if let Some(last) = tail.first_mut() {
-            *last = SELF_AUTHENTICATING;
+        Self::hashed(Sha224::digest(der).into(), SELF_AUTHENTICATING)
+    }
+
+    /// The principal of the user whom a program that signs its users in itself
+    /// knows as `id`: the same for the same `id`. No key authenticates it, so
+    /// nobody can sign as that user.
+    #[must_use]
+    pub fn of_user(id: &str) -> Self {
+        let hash = Sha224::new()
+            .chain_update(PROGRAMS)
+            .chain_update(id)
+            .finalize();
+        Self::hashed(hash.into(), DERIVED)
+    }
+
+    /// `hash`, then `kind`, which says of what it is one.
+    fn hashed(hash: [u8; MAX_LEN - 1], kind: u8) -> Self {
+        let mut bytes = [kind; MAX_LEN];
+        for (byte, hashed) in bytes.iter_mut().zip(hash) {
+            *byte = hashed;
         }
         Self { len: 29, bytes }
     }
@@ -193,6 +217,19 @@ mod tests {
         );
         assert!(principal.is_of(&key), "its key");
         assert!(!principal.is_of(&other), "not another's");
+    }
+
+    #[test]
+    fn a_program_s_user_has_a_principal_that_no_key_authenticates() {
+        let principal = Principal::of_user("user-1234");
+        assert_eq!(
+            principal.to_string(),
+            "g6dxd-xrwf2-voa63-io3oc-ib5o6-s5wog-tbcvp-rbthi-k5yxi-xltmm-wqg",
+            "it stays what it is: rows name their owners by it"
+        );
+        assert_eq!(principal.as_bytes().len(), 29, "29 bytes");
+        assert_eq!(principal.as_bytes().last(), Some(&0x03), "derived");
+        assert_ne!(principal, Principal::of_user("user-1235"), "another's");
     }
 
     #[test]

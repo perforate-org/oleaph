@@ -64,9 +64,10 @@ class Map[K, V]:
     reads and writes the same data.
     """
 
-    __slots__ = ("_key", "prefix", "value")
+    __slots__ = ("_key", "name", "prefix", "value")
 
     def __init__(self, name: str, key: KeyType[K], value: ValueType[V]) -> None:
+        self.name = name
         self.prefix = escaped(name.encode())
         self._key = key.key
         self.value = value.value

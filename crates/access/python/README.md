@@ -66,6 +66,7 @@ from oleaph import Batch, Map, Transaction, t
 users = Map("users", t.text, t.json)
 scores = Map("scores", t.tuple(t.text, t.u32), t.i64)
 sessions = Map("sessions", t.text, t.text)
+orders = Map("orders", t.text, t.node_id)
 
 
 async def main() -> None:
@@ -110,6 +111,18 @@ async def main() -> None:
             tx.put(scores, ("bob", 2), (bob or 0) + 30)
 
         await db.transact(pay)
+
+        # So are the graph and queries over it: the node and the key come together.
+        async def order(tx: Transaction) -> None:
+            id = await tx.graph.add_node(["Order"], {"of": "alice"})
+            found = await tx.gql(
+                "MATCH (o:Order {of: $of}) RETURN count(*) AS n", of="alice"
+            )
+            if found.rows == [{"n": 11}]:
+                raise ValueError("ten at most")  # nothing is written
+            tx.put(orders, "alice", id)
+
+        await db.transact(order)
 
 
 asyncio.run(main())
@@ -230,6 +243,57 @@ The same graph answers SQL, in which each label is a table. The parameters are
 await db.sql("INSERT INTO person (name, age) VALUES ($1, $2)", "Dan", 41)
 older = await db.sql("SELECT name FROM person WHERE age > $1", 30)
 ```
+
+### As one of your users
+
+A client owns the space, so its queries see and change everything. What
+`for_user` returns sees and changes only what `GRANT` gave one user:
+
+```python
+from oleaph import principal_of
+
+# Once: everyone sees the posts that are theirs, and the titles of those.
+await db.gql("""
+    GRANT MATCH ON GRAPH CURRENT_GRAPH NODES Post
+    FOR (p:Post) WHERE p.owner = MSG_CALLER() TO PUBLIC
+""")
+await db.gql("GRANT READ ON GRAPH CURRENT_GRAPH NODES Post {title} TO PUBLIC")
+
+# For each request:
+owner = principal_of(session.user_id)
+await db.gql(
+    "INSERT (:Post {title: $title, owner: $owner})", title="Hello", owner=owner
+)
+result = await db.for_user(owner).gql("MATCH (p:Post) RETURN p.title AS title")
+```
+
+- `principal_of` makes a principal of your own id of a user, the same one each
+  time, and `MSG_CALLER()` is that text. A user who signs requests with
+  `@oleaph/signer` has a principal already.
+- `for_user(None)` is someone who did not sign in.
+- It has `gql`, `sql` and `graph`. Maps know no permissions.
+- What a user may not see is not there. A change that was not granted raises an
+  `errors.RejectedError`, and so does every change to a Byzantine fault tolerant
+  space.
+- Until the space grants anything, users see all of the graph and change nothing.
+
+[Permissions](https://github.com/perforate-org/oleaph/blob/main/docs/queries.md#permissions)
+says what can be granted.
+
+## What it tells OpenTelemetry
+
+With `pip install 'oleaph[opentelemetry]'`, or `opentelemetry-api` 1.30 or later
+installed otherwise, each call is a span, such as `get users`, and its duration
+goes to the metric `db.client.operation.duration`. Both are named as the
+[conventions for database clients][semconv] ask, and go where your program sends
+its own; until it sets an SDK up, nothing is recorded.
+
+A call that is tried again is one span. So is each run of the function that
+`transact` or `update` takes, with what it reads and its commit inside. A query's
+text has a `?` for each value that is written in it, and neither keys, values,
+parameters nor the messages of errors are told.
+
+[semconv]: https://opentelemetry.io/docs/specs/semconv/db/database-spans/
 
 ## Good to know
 

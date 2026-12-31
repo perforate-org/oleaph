@@ -2,22 +2,20 @@
 
 import type {
   IntegerLayout,
-  QueryParameter,
-  QueryResult,
   RangeOptions,
   TypedMap,
 } from "@oleaph/data";
-import { asks, Writer } from "@oleaph/data/wire";
+import { Writer } from "@oleaph/data/wire";
 
 import * as native from "../native/binding.cjs";
 import { isConflict, Outrun, retried } from "./again.ts";
 import { Batch, type PutOptions, type SumLimits } from "./batch.ts";
 import { Calls } from "./calls.ts";
 import { answered, returned } from "./error.ts";
-import type { Answer } from "./frame.ts";
-import { Graph } from "./graph.ts";
+import { SpaceView } from "./graph.ts";
 import { type CallOptions, unlessAborted } from "./options.ts";
 import { transact, type Transaction } from "./transaction.ts";
+import { type Call, Traced } from "./trace.ts";
 import { encodeWindow, entries } from "./window.ts";
 
 /** The type of {@link DELETE}. */
@@ -74,6 +72,22 @@ export function publicKey(options: KeyOptions = {}): string {
 }
 
 /**
+ * The principal of the user whom your program knows as `id`, for a program that
+ * signs its users in itself: `GRANT` and {@link Space.forUser} go by principals.
+ *
+ * ```ts
+ * const owner = principalOf(session.userId); // "g6dxd-…-wqg", the same each time
+ * await db.gql("INSERT (:Post {title: $title, owner: $owner})", { title, owner });
+ * ```
+ *
+ * `MSG_CALLER()` in a permission is this text. No key goes with it, so nobody
+ * can sign a request as that user.
+ */
+export function principalOf(id: string): string {
+  return native.principalOf(id);
+}
+
+/**
  * Joins the cluster at `url`, which is what a node prints as it starts:
  *
  * ```ts
@@ -114,7 +128,7 @@ export class Cluster implements Disposable {
   /** The space named `name`, or else the one that the URL names, or `default`. */
   async space(name?: string, options: CallOptions = {}): Promise<Space> {
     const found = await unlessAborted(() => answered(this.#native.space(name)), options);
-    return new Space(found, this.#calls);
+    return new Space(found, new Traced(this.#calls, found.name));
   }
 
   /**
@@ -131,72 +145,44 @@ export class Cluster implements Disposable {
 }
 
 /** Typed reads and writes of the maps in one space, and its graph. */
-export class Space {
+export class Space extends SpaceView {
   readonly #native: native.Space;
-  readonly #calls: Calls;
+  readonly #calls: Traced;
 
   /** @internal */
-  constructor(space: native.Space, calls: Calls) {
+  constructor(space: native.Space, calls: Traced) {
+    super(space.graph(), calls);
     this.#native = space;
     this.#calls = calls;
   }
 
-  /** The frame that answers the call `begin` makes. */
-  #read(begin: (id: number) => void, options: CallOptions): Promise<Answer> {
-    return this.#calls.read(begin, options);
-  }
-
-  /** The space's graph. */
-  get graph(): Graph {
-    return new Graph(this.#native, this.#calls);
-  }
-
   /**
-   * What the space's graph answers `query`, in GQL (ISO/IEC 39075),
-   * whose parameters `$name` are the values of `parameters`:
+   * The space's graph as the user `user` may see and change it, by what `GRANT`
+   * gave them: a program that answers many users need not check who may do
+   * what.
    *
    * ```ts
-   * const query = "MATCH (p:Person) WHERE p.age > $age RETURN p.name AS name";
-   * const { rows } = await db.gql(query, { age: 30 });
-   * rows; // [{ name: "Alice" }, ...]
+   * const mine = db.forUser(principalOf(session.userId));
+   * await mine.gql("MATCH (p:Post) RETURN p.title AS title"); // those they may read
+   * await db.forUser(null).gql("MATCH (p:Post) RETURN p.title AS title"); // those all may
    * ```
    *
-   * It sees the graph as of one moment, whichever shards hold it. One that
-   * changes the graph (`INSERT`, `MERGE`, `SET`, `REMOVE`, `DELETE`) makes all
-   * its changes at one moment, or none. Give what comes from outside as a
-   * parameter, never as a part of `query`. A query that is not valid or not
-   * supported fails as `"invalid-argument"`, and one that fails over the
-   * values it finds as `"query-failed"`.
-   */
-  async gql(
-    query: string,
-    parameters: Readonly<Record<string, QueryParameter>> = {},
-    options: CallOptions = {},
-  ): Promise<QueryResult> {
-    return this.#ask(asks.gql(query, parameters), options);
-  }
-
-  /**
-   * The same in SQL, whose parameters `$1`, `$2`, … are `parameters` in order:
+   * `user` is a principal: the one that signed the user's request, or what
+   * {@link principalOf} makes of your own id of them. `null` is someone who did
+   * not sign in. The program says who it is, so it has to know.
    *
-   * ```ts
-   * const result = await db.sql("SELECT name FROM person WHERE age > $1", [30]);
-   * ```
+   * What the user may not see is not there, in no count and with no error. A
+   * change that was not granted fails as `"rejected"`, and so does each in a
+   * Byzantine fault tolerant space, where users change the graph through an
+   * app. Until the space grants anything, users see all of the graph and change
+   * none of it.
    *
-   * Each label is a table: one of nodes has their properties as its columns,
-   * and one of edges has `id`, `src` and `dst` too. It answers, changes the
-   * graph and fails as {@link Space.gql} does.
+   * It asks nothing, so make one for each request. Maps know no permissions, so
+   * it has none.
    */
-  async sql(
-    query: string,
-    parameters: readonly QueryParameter[] = [],
-    options: CallOptions = {},
-  ): Promise<QueryResult> {
-    return this.#ask(asks.sql(query, parameters), options);
-  }
-
-  async #ask<T>({ frame, read }: asks.Ask<T>, options: CallOptions): Promise<T> {
-    return read(await this.#read((id) => this.#native.query(id, frame), options));
+  forUser(user: string | null): SpaceView {
+    const graph = returned(() => this.#native.graph().forUser(user));
+    return new SpaceView(graph, this.#calls);
   }
 
   /** The value `key` of `map` holds, or `undefined` if it holds none. */
@@ -205,7 +191,11 @@ export class Space {
     key: K,
     options: CallOptions = {},
   ): Promise<V | undefined> {
-    const held = await this.#calls.answer((id) => this.#native.get(id, map.key(key)), options);
+    const held = await this.#calls.answer(
+      { operation: "get", map },
+      (id) => this.#native.get(id, map.key(key)),
+      options,
+    );
     return held === undefined ? undefined : map.value.fromBytes(held);
   }
 
@@ -219,7 +209,11 @@ export class Space {
     options: CallOptions = {},
   ): Promise<Array<V | undefined>> {
     const asked = keys.reduce((frame, key) => frame.bytes(map.key(key)), new Writer());
-    const read = await this.#read((id) => this.#native.getMany(id, asked.frame), options);
+    const read = await this.#calls.read(
+      { operation: "getMany", map },
+      (id) => this.#native.getMany(id, asked.frame),
+      options,
+    );
     return keys.map(() => {
       const held = read.held();
       return held === undefined ? undefined : map.value.fromBytes(held);
@@ -247,7 +241,11 @@ export class Space {
     if (asked === undefined) {
       return [];
     }
-    const read = await this.#read((id) => this.#native.range(id, asked), options);
+    const read = await this.#calls.read(
+      { operation: "range", map },
+      (id) => this.#native.range(id, asked),
+      options,
+    );
     return [...entries(map, read)];
   }
 
@@ -264,7 +262,11 @@ export class Space {
     let next = encodeWindow(map, options);
     while (next !== undefined) {
       const asked = next;
-      const page = await this.#read((id) => this.#native.page(id, asked), options);
+      const page = await this.#calls.read(
+        { operation: "scan", map },
+        (id) => this.#native.page(id, asked),
+        options,
+      );
       next = page.held();
       yield* entries(map, page);
     }
@@ -287,7 +289,8 @@ export class Space {
     value: V,
     options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().put(map, key, value, options), options);
+    const batch = new Batch().put(map, key, value, options);
+    await this.#write({ operation: "put", map }, batch, options);
   }
 
   /** Sets `key` of `map` to `value`, or fails as `"already-exists"` if it holds one. */
@@ -297,7 +300,8 @@ export class Space {
     value: V,
     options: PutOptions & CallOptions = {},
   ): Promise<void> {
-    await this.write(new Batch().insert(map, key, value, options), options);
+    const batch = new Batch().insert(map, key, value, options);
+    await this.#write({ operation: "insert", map }, batch, options);
   }
 
   /**
@@ -316,14 +320,18 @@ export class Space {
     options: SumLimits<N> & CallOptions = {},
   ): Promise<N> {
     const { frame } = new Batch().add(map, key, by, options);
-    const sums = await this.#read((id) => this.#native.write(id, frame), options);
+    const sums = await this.#calls.read(
+      { operation: "add", map },
+      (id) => this.#native.write(id, frame),
+      options,
+    );
     const { narrow } = map.value as IntegerLayout<N>;
     return narrow(sums.signed());
   }
 
   /** Deletes `key` of `map`, if it holds anything. */
   async delete<K, V>(map: TypedMap<K, V>, key: K, options: CallOptions = {}): Promise<void> {
-    await this.write(new Batch().delete(map, key), options);
+    await this.#write({ operation: "delete", map }, new Batch().delete(map, key), options);
   }
 
   /**
@@ -331,7 +339,11 @@ export class Space {
    * its keys, one transaction across the shards otherwise.
    */
   async write(batch: Batch, options: CallOptions = {}): Promise<void> {
-    await this.#calls.answer((id) => this.#native.write(id, batch.frame), options);
+    await this.#write({ operation: "write", writes: batch.size }, batch, options);
+  }
+
+  async #write(call: Call, { frame }: Batch, options: CallOptions): Promise<void> {
+    await this.#calls.answer(call, (id) => this.#native.write(id, frame), options);
   }
 
   /**
@@ -382,7 +394,7 @@ export class Space {
         batch.replace(map, key, value as V);
       }
       try {
-        await this.#calls.answer((id) => look.write(id, batch.frame), options);
+        await this.#calls.calls.answer((id) => look.write(id, batch.frame), options);
         return value;
       } catch (error) {
         if (isConflict(error)) {
@@ -391,7 +403,7 @@ export class Space {
         throw error;
       }
     });
-    return unlessAborted(update, options);
+    return this.#calls.run({ operation: "update", map }, () => unlessAborted(update, options));
   }
 
   /**
@@ -407,9 +419,9 @@ export class Space {
    * });
    * ```
    *
-   * It may read and write any keys of the space. `tx` sees what it wrote
-   * itself, and others see it once `run` has returned; if `run` throws, nothing
-   * is written.
+   * It may read and write any keys of the space, and its graph, with
+   * `tx.graph`, `tx.gql` and `tx.sql`. `tx` sees what it wrote itself, and
+   * others see it once `run` has returned; if `run` throws, nothing is written.
    *
    * If another write changes what `run` read, `run` is called again, so it
    * should do nothing but read and write with `tx`. After many tries it fails
@@ -423,7 +435,8 @@ export class Space {
     run: (tx: Transaction) => T | Promise<T>,
     options: CallOptions = {},
   ): Promise<T> {
-    return unlessAborted(() => transact(this.#native, this.#calls, run, options), options);
+    const made = () => transact(this.#native, this.#calls, run, options);
+    return this.#calls.run({ operation: "transact" }, () => unlessAborted(made, options));
   }
 }
 
