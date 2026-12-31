@@ -327,10 +327,17 @@ pub(crate) struct Asked {
 }
 
 impl Asked {
-    /// What `ingress` asks.
+    /// What `ingress` asks. A call that nothing tells from another gets a
+    /// number made of the ingress's id, so that it runs the same before its
+    /// turn and in it.
     pub(crate) fn of(ingress: &Ingress) -> Self {
+        let command = Command::decode(ingress.command()).ok();
+        let told_apart = |command| match command {
+            Command::Call(call) => Command::Call(call.told_apart(ingress.id().start())),
+            other => other,
+        };
         Self {
-            command: Command::decode(ingress.command()).ok(),
+            command: command.map(told_apart),
             by_user: OnceLock::new(),
         }
     }

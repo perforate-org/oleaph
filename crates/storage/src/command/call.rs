@@ -15,6 +15,7 @@
 //! [`Abort::Unscripted`]: crate::Abort::Unscripted
 //! [`Abort::Undeclared`]: crate::Abort::Undeclared
 
+use std::borrow::Cow;
 use std::ops::Bound;
 use std::sync::Arc;
 
@@ -40,6 +41,7 @@ use crate::error::{Error, Result};
 use crate::group::{self, Slot};
 use crate::outcome::{Abort, Interpreted};
 use crate::span::{End, Prefix, Reach, Span, Spans};
+use crate::version::Version;
 
 /// What a call runs: the script or component of a digest, or the Wasm
 /// component an app installed on the shard is.
@@ -374,6 +376,38 @@ impl Call {
             self.beyond.get_or_insert_default().request = Some(request);
         }
         self
+    }
+
+    /// The call, told from every other that asks the same: one that
+    /// [nothing tells apart](Call::is_like_another) gets the number that `hash`
+    /// makes. Two of them at one moment would else [draw](Call::draws) the same.
+    #[must_use]
+    pub fn told_apart(self, hash: [u8; 16]) -> Self {
+        if self.is_like_another() {
+            self.numbered(RequestId::hashed(hash))
+        } else {
+            self
+        }
+    }
+
+    /// Whether another call may be the same as this one, which is of an app:
+    /// it has no [number](Call::request), and no cause for which it runs once.
+    #[must_use]
+    pub fn is_like_another(&self) -> bool {
+        self.app_name().is_some() && self.request().is_none() && self.cause().is_none()
+    }
+
+    /// The call as it applies at `version`, at the moment `now`,
+    /// [told apart](Call::told_apart) by them.
+    pub(crate) fn placed(&self, version: Version, now: Deadline) -> Cow<'_, Self> {
+        if !self.is_like_another() {
+            return Cow::Borrowed(self);
+        }
+        let drawn = self.draws(now).ok();
+        let drawn = drawn.as_ref().map_or(&[][..], Digest::bytes);
+        let hash = Digest::of(&[&version.get().to_le_bytes(), drawn].concat());
+        let hash = hash.bytes().first_chunk().copied().unwrap_or_default();
+        Cow::Owned(self.clone().told_apart(hash))
     }
 
     /// The call of an app, of `person`, if anyone: it runs the version of the

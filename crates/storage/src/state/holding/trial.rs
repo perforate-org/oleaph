@@ -223,9 +223,10 @@ where
     /// `held`, on what the calls that ran here before left: what
     /// [`KvStateOn::apply_tried`] takes with it, or `None` when it is not to
     /// be told before the call's turn. One that brings its body, or whose
-    /// body lies among the keys, waits for that.
+    /// body lies among the keys, waits for that, as does one that
+    /// [nothing tells apart](Call::is_like_another): its turn does.
     pub fn try_call(&self, call: &Call, held: &Spans) -> Option<Tried> {
-        if !call.is_beside() || call.body().is_some() {
+        if !call.is_beside() || call.body().is_some() || call.is_like_another() {
             return None;
         }
         let state = self.holding();

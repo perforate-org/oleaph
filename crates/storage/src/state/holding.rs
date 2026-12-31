@@ -760,6 +760,7 @@ impl<M: Medium> KvStateOn<M> {
             Err(abort) => return Ok(Outcome::Aborted(abort)),
         }
         let now = self.clock.now();
+        let call = &*call.placed(version, now);
         let kept = match self.procedures.resolve(call, now) {
             Ok(resolved) => resolved,
             Err(abort) => return Ok(Outcome::Aborted(abort)),

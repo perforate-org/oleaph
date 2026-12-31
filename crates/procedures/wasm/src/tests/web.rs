@@ -149,6 +149,24 @@ fn a_handlers_randomness_is_the_same_on_every_replica_and_new_for_each_moment() 
 }
 
 #[test]
+fn calls_that_ask_the_same_at_one_moment_draw_apart() {
+    let mut state = installed();
+    let first = get(&mut state, 2, "/random");
+    assert_eq!(first.0, 200);
+    assert_ne!(first, get(&mut state, 3, "/random"));
+
+    let incoming = Incoming::new(Method::Get, "/random", Vec::new(), Vec::new());
+    let call = Call::web(web(), &incoming).unwrap();
+    let now = Deadline::from_millis(1_000);
+    let seeded = crate::web::seed(&call, now);
+    assert_eq!(seeded, crate::web::seed(&call, now));
+    let numbered = call.clone().told_apart([1; 16]);
+    assert_ne!(seeded, crate::web::seed(&numbered, now), "another number");
+    let called = call.by(Caller::Shard);
+    assert_ne!(seeded, crate::web::seed(&called, now), "another caller");
+}
+
+#[test]
 fn a_handler_that_waits_on_the_clock_fails() {
     let mut state = installed();
     assert_eq!(

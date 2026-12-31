@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use oleaph_crypto::{Broken, Chain, Delegation, Principal, SignedDelegation, SigningKey, Trust};
 use oleaph_shard::{Shard, ShardId};
-use oleaph_storage::{Command, Deadline, Face, Forged, RequestHead, SpaceId, WriteBatch};
+use oleaph_storage::{Call, Command, Deadline, Face, Forged, RequestHead, SpaceId, WriteBatch};
 use oleaph_web::Unproven;
 
 use super::{Asked, Docket, Gist, Illegible, Signed};
@@ -42,6 +42,25 @@ fn by_itself(ingress: &Ingress) -> Ingress {
     let sender = Principal::of(&key(1).verifying_key());
     let nonce = Nonce::new([1; 16]);
     Ingress::new(ingress.expiry(), nonce, sender, ingress.command().to_vec())
+}
+
+#[test]
+fn a_call_that_nothing_tells_apart_is_by_its_ingress() {
+    let app = "shop".parse().unwrap();
+    let call = Call::app(app, Vec::new(), Vec::new(), Vec::new());
+    let command = |call| Command::Call(call).encode().unwrap().payload().to_vec();
+    let asks = |ingress: &Ingress| Asked::of(ingress).call().and_then(Call::request);
+    let first = ingress(1, 1, command(call.clone()));
+    let told = asks(&first);
+    assert!(told.is_some());
+    assert_eq!(asks(&first), told, "the same whenever it is read");
+    assert_ne!(asks(&ingress(2, 1, command(call.clone()))), told);
+
+    let numbered = call.told_apart([1; 16]);
+    assert_eq!(
+        asks(&ingress(1, 1, command(numbered.clone()))),
+        numbered.request()
+    );
 }
 
 #[test]

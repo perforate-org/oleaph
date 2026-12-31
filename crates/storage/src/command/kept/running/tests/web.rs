@@ -268,6 +268,7 @@ fn what_one_version_answered_the_next_is_tried_on() {
     let mut state = replacing("echo", "fail", "0%");
     assert!(state.shadowing().is_none(), "nothing was asked");
     let call = Call::web(shop(), &incoming(Method::Get)).unwrap();
+    let call = call.told_apart([1; 16]);
     let _answered = answered(apply(&mut state, 3, call.clone()));
     let shadowing = state.shadowing().unwrap();
     assert_eq!(shadowing.call(), &call);

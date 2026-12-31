@@ -263,6 +263,30 @@ fn a_call_reads_one_shard_and_writes_another() {
     }
 }
 
+/// Its shards come to the same, as each is told the same number.
+#[test]
+fn each_call_across_shards_has_a_number_of_its_own() {
+    let pair = Pair::new();
+    let copy = ["app/shop/a", "app/shop/y"];
+    let numbers = || {
+        assert_eq!(pair.run("copy", &copy), Ok(replied("1")));
+        let sent = mem::take(&mut *pair.sent.lock());
+        let asked = sent.iter().filter_map(|(_, command)| match command {
+            Command::Ahead(ahead) => Some(ahead.call().request()),
+            _ => None,
+        });
+        asked.collect::<Vec<_>>()
+    };
+    let (first, second) = (numbers(), numbers());
+    for told in [&first, &second] {
+        assert!(
+            matches!(told[..], [Some(one), Some(other)] if one == other),
+            "{told:?}"
+        );
+    }
+    assert_ne!(first, second);
+}
+
 /// No shard is asked to run it alone first, which would cost a write that
 /// comes to nothing.
 #[test]
