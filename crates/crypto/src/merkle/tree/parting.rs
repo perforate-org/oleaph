@@ -170,7 +170,7 @@ impl<'t> Parting<'t> {
         let is_before = |key: &[u8]| end.is_none_or(|end| key < end);
         if first >= start && is_before(last) {
             Lies::Within
-        } else if last < start || !is_before(first) {
+        } else if last.cmp(start).is_lt() || !is_before(first) {
             Lies::Beside
         } else {
             Lies::Across
@@ -333,5 +333,29 @@ mod tests {
         assert_eq!((tree.len(), right.len()), (5_003, 4_997));
         swept(&mut right);
         assert!(right.beds.places().1 < beds.div_ceil(2) + 4, "let go");
+    }
+
+    #[test]
+    fn a_split_goes_down_one_path_alone() {
+        let mut tree = Tree::new();
+        for key in 0..10_000_usize {
+            let _new = tree.insert(&key.to_be_bytes(), digest(key));
+        }
+        let start = 5_003_usize.to_be_bytes();
+        let generation = tree.generation;
+        let mut left = super::Leavings::new();
+        let nodes = (&mut tree.beds, &mut tree.forks);
+        let parting = super::Parting::new(nodes, &mut left, generation);
+        let mut pending: Vec<_> = tree.root.iter().map(|(root, _)| *root).collect();
+        let mut across = 0_usize;
+        while let Some(place) = pending.pop() {
+            if let (super::Lies::Across, super::Place::Fork(at)) =
+                (parting.lies(place, &start, None), place)
+            {
+                across += 1;
+                pending.extend(parting.sides(at).into_iter().flatten().map(|(on, _)| on));
+            }
+        }
+        assert!((1..40).contains(&across), "{across} branches");
     }
 }

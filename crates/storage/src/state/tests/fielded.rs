@@ -955,3 +955,79 @@ fn files_go_while_the_next_layer_is_written() {
         assert!(files <= 24, "{files} at {version}");
     }
 }
+
+/// Those that fields were in before go though no later layer was started, and
+/// though the first of all is being written.
+#[test]
+fn files_go_whatever_was_started_since() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    let gather = |pair: &mut Pair, version: u8| {
+        pair.apply(u64::from(version), put(0..10, version));
+        let gathering = pair.fielded.keys.gathering().unwrap();
+        pair.install(gathering);
+    };
+    gather(&mut pair, 1);
+    gather(&mut pair, 2);
+    assert_eq!(files(), 2, "the fields before are there");
+    let first = pair.fielded.shelving().unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 1, "the first layer needs none of those");
+
+    let _shelf = pair.shelve(first);
+    gather(&mut pair, 3);
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "the new fields, and the layer");
+}
+
+/// A layer that is being written as the keys split goes over those before
+/// still: their files go, as its own does, once it is written.
+#[test]
+fn what_a_layer_goes_over_stays_until_it_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = || std::fs::read_dir(dir.path()).unwrap().count();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let first = pair.fielded.shelving().unwrap();
+    pair.apply(2, put(0..1, 2));
+    let second = pair.fielded.shelving().unwrap();
+    pair.fielded.shelved(&first.write().unwrap());
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 1, "the second goes over it");
+    let _shelf = pair.shelve(second);
+    pair.apply(3, put(1..2, 3));
+    let (third, then) = (pair.fielded.shelving().unwrap(), pair.memory.clone());
+
+    let beyond = [u8::MAX; 4];
+    let _none = pair.fielded.split_off(&beyond, Fielded::default()).unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "the third goes over both");
+    let next = pair.fielded.shelving().unwrap();
+    pair.fielded.tidy(&[]).unwrap();
+    assert_eq!(files(), 2, "whatever was started since");
+
+    let third = third.write().unwrap();
+    pair.fielded.shelved(&third);
+    pair.fielded.tidy(&[third.shelf()]).unwrap();
+    assert_kept(dir.path(), third.shelf(), &then);
+    let _shelf = pair.shelve(next);
+    assert_eq!(files(), 1, "the one of all keys");
+}
+
+/// What is being written is as large as what it was set apart from was.
+#[test]
+fn a_layer_to_write_says_how_large_its_keys_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut pair = Pair::new(Some(dir.path()), 1);
+    pair.apply(1, put(0..100, 1));
+    let gathering = pair.fielded.keys.gathering().unwrap();
+    pair.install(gathering);
+    pair.apply(2, put(50..60, 2));
+    let [first, last] = [0_u32, 99].map(|key| Fielded::label(&key.to_be_bytes()));
+    let extent = pair.fielded.keys.extent(&first, &last);
+    assert!(extent > 50_000, "{extent}");
+    let shelving = pair.fielded.shelving().unwrap();
+    pair.apply(3, put(60..70, 3));
+    assert_eq!(shelving.extent(&first, &last), extent);
+}

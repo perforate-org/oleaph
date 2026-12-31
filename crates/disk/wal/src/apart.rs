@@ -146,8 +146,10 @@ impl Drop for Apart {
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs::{self, File};
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
-    use super::{CUT, cuts, free};
+    use super::{Apart, CUT, Closing, cuts, free};
     use crate::At as _;
 
     #[test]
@@ -157,6 +159,55 @@ mod tests {
         assert_eq!(cuts(CUT).collect::<Vec<_>>(), [0]);
         let more = cuts(2 * CUT + 1).collect::<Vec<_>>();
         assert_eq!(more, [2 * CUT, CUT, 0]);
+    }
+
+    /// Waits until the file that `watch` has open is empty.
+    fn emptied(watch: &File) {
+        // Nothing ever comes: it waits as long as is given each time.
+        let (_quiet, never) = channel::<()>();
+        let is_empty = (0..2_000).any(|_| {
+            let _late = never.recv_timeout(Duration::from_millis(5));
+            watch.metadata().unwrap().len() == 0
+        });
+        assert!(is_empty, "it was not freed");
+    }
+
+    #[test]
+    fn a_file_is_freed_once_the_last_has_let_it_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, b"held").unwrap();
+        // It has no lock, and so does not count.
+        let watch = File::open(&path).unwrap();
+        let [first, last] = [(); 2].map(|()| Apart::open(&path).unwrap());
+        fs::remove_file(&path).unwrap();
+        drop(first);
+        // Closed one after another: by now the first is.
+        let other = dir.path().join("other");
+        fs::write(&other, b"more").unwrap();
+        let after = File::open(&other).unwrap();
+        let named = Apart::open(&other).unwrap();
+        fs::remove_file(&other).unwrap();
+        drop(named);
+        emptied(&after);
+        assert_eq!(watch.metadata().unwrap().len(), 4, "the last has it");
+        drop(last);
+        emptied(&watch);
+    }
+
+    #[test]
+    fn what_others_may_have_open_is_closed_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file");
+        fs::write(&path, b"held").unwrap();
+        let open = || File::options().read(true).write(true).open(&path);
+        let [whole, locked, watch] = [(); 3].map(|()| open().unwrap());
+        fs::remove_file(&path).unwrap();
+        let len = || watch.metadata().unwrap().len();
+        Closing::Whole(whole).close();
+        assert_eq!(len(), 4, "they read it still");
+        Closing::Locked(locked).close();
+        assert_eq!(len(), 0);
     }
 
     #[test]

@@ -390,6 +390,8 @@ exclude_re = [
     "replace > with >= in Tally::add_(all|rows)",
     # An empty list finds its room as it grows.
     "replace Fans::of -> Self with Default::default",
+    # A file holds nothing back to flush: its own flush does nothing.
+    "replace <impl Write for Sheet<'_>>::flush",
     # A TCP stream holds nothing back to flush, and always takes several
     # slices at once: what a client's connection passes on of the two is
     # what these answer.

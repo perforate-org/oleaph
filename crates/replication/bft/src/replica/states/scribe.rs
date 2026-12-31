@@ -242,3 +242,26 @@ impl Scribe {
 fn ended() -> io::Error {
     io::Error::other("the thread that writes the states ended")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::{Lasts, Scribe, States};
+    use crate::view::Height;
+
+    /// The member learns what the thread did without waiting for it.
+    #[test]
+    fn a_scribe_hears_of_what_is_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let states = States::open(dir.path().join("states")).unwrap();
+        let mut scribe = Scribe::new(states, Lasts::default());
+        assert!(!scribe.hear().unwrap(), "it was told nothing");
+        assert_eq!(scribe.retain(BTreeSet::new(), Height::ZERO).unwrap(), 1);
+        let thread = scribe.thread.as_mut().unwrap();
+        thread.jobs = None;
+        thread.works.take().unwrap().join().unwrap();
+        assert!(scribe.hear().unwrap());
+        assert_eq!(scribe.retained, 1);
+    }
+}

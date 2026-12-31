@@ -139,15 +139,15 @@ mod tests {
 
     type Ends = (Vec<u8>, Vec<u8>);
 
-    /// About how much more than goes together four keys take.
-    const EACH: u64 = 80_000;
-
-    /// What the keys from `first` to `last` of `keys` take.
+    /// What the keys from `first` to `last` of `keys` take. Up to 26 of those
+    /// that start with a small byte go together, but no four of the others:
+    /// fewer than a tree keeps side by side.
     fn extent(keys: &BTreeSet<Vec<u8>>, (first, last): (&[u8], &[u8])) -> u64 {
         let between = keys
             .iter()
             .filter(|key| (first..=last).contains(&key.as_slice()));
-        between.fold(0_u64, |sum, _| sum.saturating_add(EACH))
+        let each = |key: &Vec<u8>| if key[0] < 128 { 10_000 } else { 80_000 };
+        between.map(each).fold(0_u64, u64::saturating_add)
     }
 
     /// The twigs of the tree over `keys`, cut as `cuts` say, and those whose keys
@@ -188,6 +188,22 @@ mod tests {
         assert_eq!(asked.first(), Some(&(vec![0], vec![39])), "from the top");
         assert!(asked.len() >= twigs.len().saturating_sub(1), "each branch");
         assert!(twigs.len() > 1);
+    }
+
+    /// Subtrees that shrank go together again, though each was cut before.
+    #[test]
+    fn what_fits_goes_together_once_learned() {
+        let keys: BTreeSet<_> = (0..100_u8).map(|key| vec![key]).collect();
+        let mut tree = Tree::new();
+        for key in &keys {
+            let _new = tree.insert(key, Digest::of(key));
+        }
+        let ends = tree.ends(&[]).unwrap();
+        let fine = tree.twigs(ends, |_, _| true).unwrap();
+        let (whole, _) = cut(&keys, &Cuts::default());
+        assert!(1 < whole.len() && whole.len() < fine.len());
+        let (again, asked) = cut(&keys, &learn(&keys, &fine));
+        assert_eq!((again, asked), (whole, Vec::new()));
     }
 
     proptest! {

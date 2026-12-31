@@ -293,7 +293,10 @@ impl StateTree {
     ) -> Result<Self, PagedError> {
         let kv = state.kv();
         let Some(fields) = kv.fields() else {
-            return Self::of(state, held, taken);
+            return Ok(Self {
+                cuts,
+                ..Self::of(state, held, taken)?
+            });
         };
         let mut tree = Tree::new();
         let since = kv.ungathered(None);

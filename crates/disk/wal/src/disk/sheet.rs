@@ -41,7 +41,7 @@ impl<'file> Sheet<'file> {
     pub fn copy(&mut self, source: &File, len: u64) -> io::Result<()> {
         let mut rest = len;
         while let Some(more) = NonZeroU64::new(rest) {
-            let some = more.get().min(size(self.left));
+            let some = more.get().min(u64::try_from(self.left).unwrap_or(u64::MAX));
             let copied = io::copy(&mut source.take(some), self.file)?;
             if copied != some {
                 return Err(io::ErrorKind::UnexpectedEof.into());
@@ -62,11 +62,6 @@ impl<'file> Sheet<'file> {
         }
         Ok(())
     }
-}
-
-/// `len` as a file has it.
-fn size(len: usize) -> u64 {
-    u64::try_from(len).unwrap_or(u64::MAX)
 }
 
 impl Write for Sheet<'_> {

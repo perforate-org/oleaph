@@ -1231,7 +1231,7 @@ mod tests {
     use super::super::rules::apps::Apps;
     use super::{
         BTreeSet, Depot, Drawn, Height, Keeps, Lasts, PATCHES, Patches, Piece, Roots, SUFFIX,
-        Snapshot, States, Whole, Writing, leading, leaves, name, parse,
+        Scribe, Snapshot, States, Whole, Writing, leading, leaves, name, parse,
     };
     use crate::checkpoint::Tips;
     use crate::checkpoint::{ChunkHash, Milestone};
@@ -1443,6 +1443,28 @@ mod tests {
             Some(now),
             "to hand over"
         );
+    }
+
+    /// What reads the keys of a state goes by its files until the state went,
+    /// which it does behind.
+    #[test]
+    fn the_files_of_a_state_stay_until_it_went() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut depot = Depot::open(dir.path().join("states")).unwrap();
+        let mut held = state(10, &depot.keys());
+        for height in [2, 4] {
+            write(&mut held, height, "new");
+            depot.keep(snapshot(height, &mut held)).unwrap();
+            held.shelved(&depot.written(0).unwrap().unwrap());
+            depot.settle(b"shown").unwrap();
+        }
+        depot.scribe.finish().unwrap();
+        let left = depot.leaving.pop().unwrap();
+        assert_eq!(depot.shelves().unwrap().len(), 1, "the first went");
+        // As if its thread had done nothing yet.
+        depot.scribe = Scribe::new(depot.states.clone(), Lasts::default());
+        depot.leaving = vec![left];
+        assert_eq!(depot.shelves().unwrap().len(), 2);
     }
 
     /// A member that stopped before it went on to a state it took starts

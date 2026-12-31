@@ -142,7 +142,7 @@ mod tests {
         Window, WriteBatch,
     };
 
-    use super::{claim, one, status, told};
+    use super::{claim, is_waited_for, one, status, told};
     use crate::remote::{Call, Progress, Status};
 
     fn key(seed: u8) -> SigningKey {
@@ -198,6 +198,17 @@ mod tests {
         }
         let one = one(b"a").unwrap();
         assert!(one.contains(b"a") && !one.contains(b"a\0"), "the key alone");
+    }
+
+    #[test]
+    fn only_what_another_shard_did_is_waited_for() {
+        let txn = Call::Txn(TxnId::new(5), Progress::Prepared);
+        for call in [txn, Call::Deliver(BTreeSet::new(), Vec::new())] {
+            assert!(is_waited_for(&call), "{call:?}");
+        }
+        for call in [Call::Begin, Call::Latest(Vec::new())] {
+            assert!(!is_waited_for(&call), "{call:?}");
+        }
     }
 
     #[test]
