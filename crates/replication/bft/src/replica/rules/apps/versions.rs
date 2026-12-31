@@ -5,13 +5,15 @@
 use oleaph_changes::Change;
 use oleaph_storage::Digest;
 
+mod lineups;
 mod publishing;
 mod rollouts;
 
-pub use self::publishing::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
-pub(crate) use self::publishing::{Publishing, Putting};
-pub(crate) use self::rollouts::{Act, Rollouts};
+pub(crate) use self::lineups::Lineups;
+pub(crate) use self::publishing::{Arrival, Publishing, Putting, Telling, history};
+pub use self::publishing::{Commission, Consignment, Delivered, Delivery, Pass, Sighting, Step};
+pub(crate) use self::rollouts::{Act, Rollouts, housed};
 pub use self::rollouts::{Finding, Report};
 
 /// What was done with the version of an app that has this digest.
-type Step = (Change, Digest);
+type Done = (Change, Digest);

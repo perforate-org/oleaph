@@ -17,7 +17,6 @@
 
 use crate::rejection::{Fault, Undone};
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use oleaph_shard::{Applied, Shard};
 use oleaph_storage::{
@@ -110,12 +109,8 @@ pub(super) fn due(
 /// daemon in that it is for: one that is not cannot say.
 fn given_up(kv: &FieldedState, mail: &Mail) -> Option<Deadline> {
     let _principal = kv.addressee(mail)?;
-    Some(mail.posted()?.until().after(RETURNS))
+    Some(mail.posted()?.given_up())
 }
-
-/// How long past the moment a mail waits until its daemon has to bring what
-/// came of it: its program may have taken it on just before.
-const RETURNS: Duration = Duration::from_secs(60 * 60);
 
 /// The first moment `kv`, the keys `shard` holds, has an errand at on its
 /// `terms`, if it has any, by what the members of `committee` say in

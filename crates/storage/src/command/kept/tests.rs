@@ -6,13 +6,14 @@ use oleaph_graph::EdgeIntents;
 use proptest::prelude::*;
 
 use super::Procedures;
+use super::area::Installed;
 use super::modules::Held;
 use super::running::leaving::Leaving;
 use super::shadow::Shadowing;
 use super::usage::Usage;
 use crate::Incoming;
 use crate::across::Deadline;
-use crate::command::app::AppName;
+use crate::command::app::{AppName, Resident};
 use crate::command::body::{Access, Digest, Writing};
 use crate::command::call::Call;
 use crate::command::install::{
@@ -34,6 +35,16 @@ fn sent_by(app: &str, outcalls: Vec<Outcall>) -> Vec<(Vec<u8>, Sent)> {
     let sent = outcalls.into_iter();
     sent.map(|outcall| (Vec::new(), Sent::new(app.clone(), outcall)))
         .collect()
+}
+
+#[test]
+fn an_area_knows_the_keys_that_the_members_look_at() {
+    let area = Prefix::new(b"shop/");
+    let own = |key: &[u8]| Installed::is_for_members(area.strip(key).unwrap());
+    assert!(own(&Installed::publishers(&area)));
+    assert!(own(&Installed::rollouts(&area)));
+    assert!(!own(&Installed::key(&area)));
+    assert!(!own(&Installed::made_of(&area)));
 }
 
 proptest! {
@@ -361,7 +372,7 @@ fn what_is_to_be_tried_stays_where_it_was_answered() {
     let shop: AppName = "shop".parse().unwrap();
     let call = Call::app(shop.clone(), Vec::new(), Vec::new(), Vec::new());
     let asked = Shadowing::new(two, &call, Deadline::from_millis(5_000));
-    low.shadows.offer(&shop, asked);
+    low.shadows.offer(Resident::new(None, &shop), asked);
     let high = low.split_off(b"m", Usage::default());
     assert!(high.shadowing().is_none(), "it has other keys");
     assert!(low.shadowing().is_some());
