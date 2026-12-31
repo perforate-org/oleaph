@@ -173,8 +173,10 @@ fn trees(c: &mut Criterion) {
             },
         );
         let half = key(0x8000_0000);
-        let _: &mut _ =
-            group.bench_with_input(BenchmarkId::new("split in two", keys), &held, |bench, held| {
+        let _: &mut _ = group.bench_with_input(
+            BenchmarkId::new("split in two", keys),
+            &held,
+            |bench, held| {
                 bench.iter_batched(
                     || held.clone(),
                     |mut held| {
@@ -183,7 +185,8 @@ fn trees(c: &mut Criterion) {
                     },
                     BatchSize::LargeInput,
                 );
-            });
+            },
+        );
         let one = key(keys >> 1);
         let _: &mut _ =
             group.bench_with_input(BenchmarkId::new("witness", keys), &held, |bench, held| {

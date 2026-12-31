@@ -3,12 +3,13 @@
 //!
 //! A replica hands each one on as the decided block that split it
 //! applies, and each one founded as the block does that follows the
-//! directory which tells of it. The node keeps it, as `<shard>.birth` beside
-//! the replicas' journals, with its keys in the directory `<shard>.keys`,
-//! before it starts a replica of the new shard there,
-//! so that it starts the replica again when it starts again: the shard it
-//! split from holds none of its keys any more. A birth the node kept already
-//! changes nothing, since every replay of the block hands it on again.
+//! directory which tells of it. The node starts a replica of the new shard at
+//! once, and keeps the birth behind, as `<shard>.birth` beside
+//! the replicas' journals, with its keys in the directory `<shard>.keys`
+//! ([`Nursery`]), so that it starts the replica again when it starts again:
+//! the shard it split from holds none of its keys any more. A birth the node
+//! kept already changes nothing, since every replay of the block hands it on
+//! again.
 //!
 //! The new shard's replica starts like the chartered shard it descends
 //! from ([`Kin`]), and reaches the members of its first committee where
@@ -43,8 +44,10 @@ use crate::charter::votes::Votes;
 use crate::charter::{Committees, Kin};
 use crate::{Net, NodeError};
 
+pub use self::nursery::{Born, Cradles, Nursery};
 pub use self::removed::Removed;
 
+mod nursery;
 mod removed;
 
 /// What starts the replicas of the shards splits make, or that are founded:
@@ -52,7 +55,7 @@ mod removed;
 /// each shard's replicas start like.
 #[derive(Debug)]
 pub struct Lineage {
-    dir: PathBuf,
+    cradles: Cradles,
     votes: Votes,
     kin: BTreeMap<ShardId, Kin>,
     /// Which shard each came of that no charter names.
@@ -64,12 +67,12 @@ pub struct Lineage {
 }
 
 impl Lineage {
-    /// The replicas' journals in `dir`, and the keys they vote with in
+    /// The replicas' journals beside `cradles`, and the keys they vote with in
     /// `votes`, of the chartered shards `kin` names.
     #[must_use]
-    pub const fn new(dir: PathBuf, votes: Votes, kin: BTreeMap<ShardId, Kin>) -> Self {
+    pub const fn new(cradles: Cradles, votes: Votes, kin: BTreeMap<ShardId, Kin>) -> Self {
         Self {
-            dir,
+            cradles,
             votes,
             kin,
             came: BTreeMap::new(),
@@ -129,7 +132,7 @@ impl Lineage {
         if self.came.values().any(|from| *from == shard) {
             return Ok(());
         }
-        Removed::new(shard, replica.founded(), now).note(&self.dir)?;
+        Removed::new(shard, replica.founded(), now).note(self.dir())?;
         drop(replica);
         let _new = self.gone.insert(shard);
         let leaving = replicas.remove(shard).map(|left| (shard, left));
@@ -164,21 +167,22 @@ impl Lineage {
             Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
             Ok(()) | Err(_) => Ok(()),
         };
-        there(fs::remove_dir_all(self.dir.join(shard.get().to_string())))?;
+        there(fs::remove_dir_all(self.dir().join(shard.get().to_string())))?;
         there(self.votes.forget(shard))?;
         for extension in [BORN, ADOPTED] {
-            there(fs::remove_file(path(&self.dir, shard, extension)))?;
+            there(fs::remove_file(path(self.dir(), shard, extension)))?;
         }
-        there(fs::remove_dir_all(path(&self.dir, shard, KEYS)))
+        there(fs::remove_dir_all(path(self.dir(), shard, KEYS)))
     }
 
     /// Starts a replica of the shard `birth` names among `replicas`,
-    /// unless one runs already, or the node deleted it, once it kept the birth.
+    /// unless one runs already, or the node deleted it. The birth may be kept
+    /// yet or not ([`Nursery`]).
     ///
     /// # Errors
     ///
-    /// When the node runs no replica of the shard it came of, or the
-    /// birth cannot be kept, or the replica cannot start.
+    /// When the node runs no replica of the shard it came of, or the replica
+    /// cannot start.
     pub fn bear(&mut self, birth: &Birth, replicas: &Replicas) -> Result<Taken, NodeError> {
         let shard = birth.parted().shard();
         if self.gone.contains(&shard) || replicas.get(shard).is_some() {
@@ -186,16 +190,16 @@ impl Lineage {
         }
         let from = birth.from();
         let (kin, peers) = self.kin(shard, from, replicas)?;
-        let birth = keep(&self.dir, birth)?;
-        let journal = self.dir.join(shard.get().to_string());
-        let replica = kin.start(&birth, &journal, peers)?;
+        let journal = self.dir().join(shard.get().to_string());
+        let replica = kin.start(birth, &journal, peers)?;
         drop((self.kin.insert(shard, kin), self.came.insert(shard, from)));
         Ok(replicas.insert(shard, replica)?)
     }
 
     /// Starts a blank replica of the shard `adoption` names among
     /// `replicas`, unless one runs already, or the node deleted it, once it kept
-    /// the adoption.
+    /// the adoption. While the shard it came of is not on disk, it is for a later
+    /// call: that one starts again first.
     ///
     /// # Errors
     ///
@@ -206,12 +210,20 @@ impl Lineage {
             return Ok(Taken::Held);
         }
         let from = adoption.from;
+        if self.cradles.owe(from) {
+            return Ok(Taken::Held);
+        }
         let (kin, peers) = self.kin(shard, from, replicas)?;
-        adoption.keep(&self.dir)?;
-        let journal = self.dir.join(shard.get().to_string());
+        adoption.keep(self.dir())?;
+        let journal = self.dir().join(shard.get().to_string());
         let replica = kin.adopt(shard, &adoption.vouchers, &journal, peers)?;
         drop((self.kin.insert(shard, kin), self.came.insert(shard, from)));
         Ok(replicas.insert(shard, replica)?)
+    }
+
+    /// Where the replicas' journals are.
+    fn dir(&self) -> &Path {
+        self.cradles.dir()
     }
 
     /// What the replica of `shard`, which came of `from`, starts like,
@@ -243,11 +255,11 @@ impl Lineage {
     /// As [`Lineage::bear`], or when a kept birth or adoption does not
     /// read.
     pub fn restart(&mut self, replicas: &Replicas) -> Result<(), NodeError> {
-        for removed in Removed::all(&self.dir)? {
+        for removed in Removed::all(self.dir())? {
             self.delete(removed.shard())?;
             let _new = self.gone.insert(removed.shard());
         }
-        let mut left: Vec<_> = kept(&self.dir)?.into_values().collect();
+        let mut left: Vec<_> = kept(self.dir())?.into_values().collect();
         while !left.is_empty() {
             let next = next(&left, |shard| self.kin.contains_key(&shard));
             let _taken = match left.swap_remove(next) {
@@ -438,18 +450,17 @@ fn path(dir: &Path, shard: ShardId, extension: &str) -> PathBuf {
     dir.join(format!("{}.{extension}", shard.get()))
 }
 
-/// Keeps `birth` in `dir`, as [`Kept::Born`], unless it is kept already, and
-/// gives it as it is there.
-fn keep(dir: &Path, birth: &Birth) -> io::Result<Birth> {
+/// Keeps `birth` in `dir`, as [`Kept::Born`], unless it is kept already, or the
+/// node deleted the shard.
+fn keep(dir: &Path, birth: &Birth) -> io::Result<()> {
     let shard = birth.parted().shard();
     let (kept, keys) = (path(dir, shard, BORN), path(dir, shard, KEYS));
-    if kept.exists() {
-        return born(&keys, &fs::read(&kept)?);
+    if kept.try_exists()? || Removed::is_noted(dir, shard)? {
+        return Ok(());
     }
     let mut bytes = birth.from().get().to_le_bytes().to_vec();
-    let parted = birth.parted().keep(&keys, &mut bytes)?;
-    place(dir, &kept, &bytes)?;
-    Ok(Birth::new(birth.from(), parted))
+    let _parted = birth.parted().keep(&keys, &mut bytes)?;
+    place(dir, &kept, &bytes)
 }
 
 /// The births and adoptions kept in `dir`, by the shard each names.
@@ -527,13 +538,14 @@ mod tests {
     use oleaph_raft::NodeId;
 
     use super::{
-        ADOPTED, Adoption, BORN, Kept, Lineage, Removed, adoptions, keep, kept, next, origin, path,
+        ADOPTED, Adoption, BORN, Cradles, Kept, Lineage, Removed, adoptions, keep, kept, next,
+        origin, path,
     };
     use crate::NodeError;
     use crate::charter::votes::Votes;
 
     /// Shard `id`, from `m` on, split from shard 7, holding `value` at `m`.
-    fn birth(id: u64, value: &str) -> Birth {
+    pub(super) fn birth(id: u64, value: &str) -> Birth {
         let span = Span::new("m", End::Unbounded).unwrap();
         let shard = Shard::new(SpaceId::DEFAULT, ShardId::new(id), span, Epoch::ZERO);
         let mut kv = KvState::default();
@@ -553,10 +565,9 @@ mod tests {
         let bft = dir.path().join("bft");
         assert!(kept(&bft).unwrap().is_empty(), "no place yet");
         let first = birth(8, "1");
-        assert_eq!(keep(&bft, &first).unwrap(), first);
-        let again = keep(&bft, &birth(8, "2")).unwrap();
-        assert_eq!(again, first, "as it is there");
-        assert_eq!(keep(&bft, &birth(9, "3")).unwrap(), birth(9, "3"));
+        for birth in [&first, &birth(8, "2"), &birth(9, "3")] {
+            keep(&bft, birth).unwrap();
+        }
         fs::write(bft.join("8.journal"), b"not a birth").unwrap();
         let read = kept(&bft).unwrap();
         assert_eq!(
@@ -572,7 +583,7 @@ mod tests {
         let file = dir.path().join("file");
         fs::write(&file, b"").unwrap();
         assert!(kept(&file).is_err(), "a place that is no directory");
-        let mut lineage = Lineage::new(bft.clone(), Votes::new(dir.path()), BTreeMap::new());
+        let mut lineage = Lineage::new(bft.clone().into(), Votes::new(dir.path()), BTreeMap::new());
         assert!(
             matches!(
                 lineage.restart(&Replicas::default()),
@@ -595,7 +606,7 @@ mod tests {
         let adoption = Adoption::new(ShardId::new(7), ShardId::new(9), vouchers(1));
         assert_eq!(adoption.shard(), ShardId::new(9), "its shard");
         adoption.keep(&bft).unwrap();
-        let _kept = keep(&bft, &birth(8, "1")).unwrap();
+        keep(&bft, &birth(8, "1")).unwrap();
         let read = kept(&bft).unwrap();
         assert_eq!(
             read.get(&ShardId::new(9)),
@@ -609,7 +620,16 @@ mod tests {
         fs::create_dir_all(path(&bft, ShardId::new(10), ADOPTED)).unwrap();
         assert!(origin(&bft, ShardId::new(10)).is_err(), "no file");
         fs::remove_dir(path(&bft, ShardId::new(10), ADOPTED)).unwrap();
-        let mut lineage = Lineage::new(bft.clone(), Votes::new(dir.path()), BTreeMap::new());
+        let cradles = Cradles::from(bft.clone());
+        let mut lineage = Lineage::new(cradles.clone(), Votes::new(dir.path()), BTreeMap::new());
+        cradles.expect(ShardId::new(7));
+        assert_eq!(
+            lineage.adopt(&adoption, &Replicas::default()).unwrap(),
+            Taken::Held,
+            "one of a shard that is not on disk is for later"
+        );
+        let cradles = Cradles::from(bft.clone());
+        let mut lineage = Lineage::new(cradles, Votes::new(dir.path()), BTreeMap::new());
         assert!(
             matches!(
                 lineage.adopt(&adoption, &Replicas::default()),
@@ -631,12 +651,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let bft = dir.path().join("bft");
         let votes = Votes::new(dir.path());
-        let mut lineage = Lineage::new(bft.clone(), votes.clone(), BTreeMap::new());
+        let mut lineage = Lineage::new(bft.clone().into(), votes.clone(), BTreeMap::new());
         let replicas = Replicas::default();
         let (born, adopted) = (ShardId::new(8), ShardId::new(9));
         let adoption = Adoption::new(ShardId::new(7), adopted, vouchers(1));
         // One that stopped after it noted that they are gone.
-        let _kept = keep(&bft, &birth(8, "1")).unwrap();
+        keep(&bft, &birth(8, "1")).unwrap();
         adoption.keep(&bft).unwrap();
         for shard in [born, adopted] {
             fs::create_dir_all(bft.join(shard.get().to_string()).join("deeper")).unwrap();
@@ -667,7 +687,7 @@ mod tests {
     fn what_a_shard_left_is_deleted_once_its_replica_ended() {
         let dir = tempfile::tempdir().unwrap();
         let bft = dir.path().join("bft");
-        let mut lineage = Lineage::new(bft.clone(), Votes::new(dir.path()), BTreeMap::new());
+        let mut lineage = Lineage::new(bft.clone().into(), Votes::new(dir.path()), BTreeMap::new());
         let shard = ShardId::new(8);
         let journal = bft.join("8");
         fs::create_dir_all(&journal).unwrap();

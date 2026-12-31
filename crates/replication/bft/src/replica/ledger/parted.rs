@@ -11,6 +11,7 @@ use oleaph_wal::disk;
 use crate::checkpoint::{Framed, cut};
 use crate::committee::Vouchers;
 use crate::rejection::{Fault, Faulty as _, Undone};
+use crate::replica::births::{Birth, Birthmark, Fate};
 use crate::replica::certified::{Offshoot, Sapling, Touched};
 use crate::replica::imports::Imports;
 use crate::replica::listing::{Issue, Unlisted};
@@ -35,6 +36,8 @@ pub struct Parted {
     terms: Terms,
     /// The trees over its keys and its graph, if they came along.
     sapling: Sapling,
+    /// Where its node says what became of it, if it was handed to one.
+    mark: Birthmark,
 }
 
 impl Parted {
@@ -47,6 +50,7 @@ impl Parted {
             apps: Apps::new(),
             terms,
             sapling: Sapling::default(),
+            mark: Birthmark::default(),
         }
     }
 
@@ -82,6 +86,27 @@ impl Parted {
     pub(super) fn grow(&mut self, offshoot: &mut Offshoot) -> Result<(), Fault> {
         self.sapling = offshoot.sapling(&self.state)?;
         Ok(())
+    }
+
+    /// The same, for a node to [tell](Parted::tell) what became of it, and
+    /// how the replica that hands it on learns of that.
+    pub(crate) fn handed(&self) -> (Self, Birth) {
+        let (mark, birth) = Birthmark::new();
+        let handed = Self {
+            mark,
+            ..self.clone()
+        };
+        (handed, birth)
+    }
+
+    /// Tells the replica that handed it on what became of it at its node.
+    ///
+    /// Until it is [`Fate::Kept`], that replica keeps on disk what makes it
+    /// again, so it is to be told once this is on disk, not before. The first
+    /// told stays, and one that every holder let go of untold is
+    /// [`Fate::Lost`].
+    pub fn tell(&self, fate: Fate) {
+        self.mark.tell(fate);
     }
 
     /// The new shard's id.

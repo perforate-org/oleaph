@@ -12,6 +12,7 @@ use std::sync::Arc;
 use oleaph_changes::Author;
 use oleaph_crypto::{Chain, Principal, Trust};
 
+#[cfg(test)]
 use oleaph_graph::Roots;
 use oleaph_shard::{Applied, FieldedShard, Reading, Shard, ShardId, ShardState};
 use oleaph_storage::{

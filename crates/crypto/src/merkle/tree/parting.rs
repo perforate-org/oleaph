@@ -301,7 +301,10 @@ mod tests {
         }
         let right = tree.split_off(&[0x40], Some(&[0x81]));
         let place = |tree: &Tree, key| tree.plot(&[key]).map(Plot::place);
-        assert_eq!([0, 0x40, 0x80].map(|key| place(&tree, key)), [Some(0), None, None]);
+        assert_eq!(
+            [0, 0x40, 0x80].map(|key| place(&tree, key)),
+            [Some(0), None, None]
+        );
         let moved = [None, Some(0x40), Some(0x80)];
         assert_eq!([0, 0x40, 0x80].map(|key| place(&right, key)), moved);
     }
@@ -316,7 +319,10 @@ mod tests {
         let mut right = tree.split_off(&5_003_usize.to_be_bytes(), None);
         for half in [&tree, &right] {
             assert!(half.beds.places().1.abs_diff(beds) < 4, "but on the path");
-            assert!(half.forks.places().1.abs_diff(forks) < 40, "but on the path");
+            assert!(
+                half.forks.places().1.abs_diff(forks) < 40,
+                "but on the path"
+            );
         }
         assert_eq!((tree.len(), right.len()), (5_003, 4_997));
         swept(&mut right);

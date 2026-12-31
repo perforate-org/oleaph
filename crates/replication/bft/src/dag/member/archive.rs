@@ -10,7 +10,7 @@ use std::io;
 
 use crate::checkpoint::{ChunkHash, Height};
 use crate::dag::Message;
-use crate::replica::{Depot, Ledger, Snapshot, Whole};
+use crate::replica::{Birth, Births, Depot, Ledger, Snapshot, Whole};
 
 mod attesting;
 mod lending;
@@ -56,6 +56,9 @@ pub(super) struct Archive {
     offered: Option<Offered>,
     /// What shows one to others that it did not settle on yet.
     word: Option<Word>,
+    /// The shards split off that may not be on disk yet: a state after them
+    /// is only once they are.
+    births: Births,
 }
 
 impl Archive {
@@ -67,6 +70,7 @@ impl Archive {
             depot,
             offered,
             word: None,
+            births: Births::default(),
         }
     }
 
@@ -138,13 +142,19 @@ impl Archive {
         self.clear(ledger)
     }
 
+    /// Has each state from now on wait for `birth`, a shard just split off, and
+    /// keeps the files that goes by.
+    pub(super) fn bears(&mut self, birth: Birth) {
+        self.births.add(birth);
+    }
+
     /// Keeps `snapshot`, the state of the ledger at a checkpoint, behind.
     ///
     /// # Errors
     ///
     /// When it cannot start to be written.
     pub(super) fn keep(&mut self, snapshot: Snapshot) -> io::Result<()> {
-        self.depot.keep(snapshot)
+        self.depot.keep(snapshot.after(self.births.clone()))
     }
 
     /// Keeps `snapshot`, the state `ledger` is at, on disk once it returns,
@@ -152,7 +162,7 @@ impl Archive {
     ///
     /// # Errors
     ///
-    /// When it cannot be written.
+    /// When it cannot be written, or a shard split off is not on disk.
     pub(super) fn take(
         &mut self,
         snapshot: Snapshot,
@@ -160,6 +170,7 @@ impl Archive {
         ledger: &mut Ledger,
     ) -> io::Result<()> {
         let shown = shown.map(written).transpose()?;
+        let snapshot = snapshot.after(self.births.clone());
         let shelved = self.depot.take(snapshot, shown.as_deref())?;
         ledger.shelved(&shelved);
         self.clear(ledger)
@@ -183,8 +194,12 @@ impl Archive {
         Ok(())
     }
 
-    /// Lets go of the files that neither `ledger` nor a state needs anymore.
-    fn clear(&self, ledger: &mut Ledger) -> io::Result<()> {
+    /// Lets go of the files that neither `ledger` nor a state needs anymore:
+    /// of none while a shard split off may go by some.
+    fn clear(&mut self, ledger: &mut Ledger) -> io::Result<()> {
+        if !self.births.are_over() {
+            return Ok(());
+        }
         ledger.clear(&self.depot.shelves())
     }
 }

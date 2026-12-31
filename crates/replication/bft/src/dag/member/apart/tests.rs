@@ -21,7 +21,7 @@ use crate::dag::{Base, BlockId, Config, Making, Round, Slot, Standing, Subdag};
 use crate::fixture::{change_to, ingress, key, order, vouchers};
 use crate::order::Order;
 use crate::replica::fixture::{TOLD, called, installed};
-use crate::replica::{Depot, Ledger, Parted, Settled};
+use crate::replica::{Depot, Fate, Ledger, Parted, Settled};
 use crate::view::{Rank, Time};
 
 /// How long a test waits for a thread at most.
@@ -43,7 +43,9 @@ impl Applier {
 struct Told(Mutex<mpsc::Sender<(Height, Vec<u8>)>>);
 
 impl Audience for Told {
-    fn part(&self, _parted: &Parted) {}
+    fn part(&self, parted: &Parted) {
+        parted.tell(Fate::Kept);
+    }
 
     fn gather<'a>(&'a self, ran: &'a [Ran]) -> Telling<'a> {
         assert!(matches!(ran[0].settled(), Settled::Applied(_)));

@@ -32,7 +32,7 @@ use crate::fixture::{
 };
 use crate::order::Order;
 use crate::rejection::Rejection;
-use crate::replica::{Claim, KeysIn, Ledger, Parted, Settled, Slack};
+use crate::replica::{Claim, Fate, KeysIn, Ledger, Parted, Settled, Slack};
 use crate::view::{Epoch, Time};
 use oleaph_codec::Reader;
 use oleaph_crypto::merkle::Digest;
@@ -536,7 +536,9 @@ fn a_member_that_was_cut_off_is_sent_what_it_missed_when_it_says_what_it_holds()
 struct Slow(Arc<Mutex<()>>);
 
 impl Audience for Slow {
-    fn part(&self, _parted: &Parted) {}
+    fn part(&self, parted: &Parted) {
+        parted.tell(Fate::Kept);
+    }
 
     fn gather<'a>(&'a self, _ran: &'a [Ran]) -> Telling<'a> {
         Box::new(|_holding| drop(self.0.lock()))

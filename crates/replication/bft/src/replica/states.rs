@@ -52,7 +52,7 @@ use super::rules::apps::Apps;
 use super::terms::Terms;
 use crate::checkpoint::{ChunkHash, Framed, Height, Manifest, Milestone, Tips};
 use crate::order::callers::Callers;
-use crate::replica::Annals;
+use crate::replica::{Annals, Births};
 use crate::wire::{put_count, read_count};
 pub(crate) use graph::{Chunks, Drawn, Grown};
 use graph::{Lasts, Patches};
@@ -128,6 +128,8 @@ pub(crate) struct Snapshot {
     fresh: Vec<(ChunkHash, Vec<u8>)>,
     graph: Drawn,
     keys: Keeps,
+    /// The shards split off before it that are to be on disk first.
+    births: Births,
 }
 
 impl Snapshot {
@@ -159,7 +161,13 @@ impl Snapshot {
             fresh,
             graph,
             keys,
+            births: Births::default(),
         })
+    }
+
+    /// The same, which is written once each of `births` is on disk.
+    pub(crate) fn after(self, births: Births) -> Self {
+        Self { births, ..self }
     }
 
     /// The state it is, as a later ledger says it was kept.
@@ -788,6 +796,8 @@ fn write(dir: &Path, snapshot: Snapshot, lasts: Lasts) -> io::Result<Written> {
     };
     let bytes = entry.encode()?;
     let path = path(dir, height);
+    // From here on the replica starts again after the splits before the state.
+    snapshot.births.wait()?;
     disk::replace(dir, &path, TEMP_PREFIX, |file| file.write_all(&bytes))?;
     Ok(Written {
         height,

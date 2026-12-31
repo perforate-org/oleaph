@@ -8,6 +8,8 @@ pub use self::receipts::{DRIFT, KEPT, LIFETIME, Lookup, Receipt, SLOT, WINDOW};
 pub(crate) use self::receipts::{Page, Receipts};
 
 pub use self::annals::Annals;
+pub use self::births::Fate;
+pub(crate) use self::births::{Birth, Births};
 pub(crate) use self::certified::{Between, Near};
 pub use self::certified::{Certified, Claim, Keys, Outline, Proof, Summary, Unproved, Vouched};
 pub(crate) use self::imports::moment;
@@ -42,6 +44,7 @@ pub use self::terms::{
 };
 
 mod annals;
+mod births;
 mod certified;
 mod imports;
 mod ledger;

@@ -50,6 +50,7 @@ use crate::order::callers::Callers;
 use crate::order::{Asked, Forgery, Order, SignedBatch, SignedIngress};
 use crate::order::{Division, Reshaping};
 use crate::rejection::Rejection;
+use crate::replica::Fate;
 use crate::replica::{
     Amendment, AmendmentCertificate, Certified, Claim, DRIFT, Directory, Disallowed, Granted, Keys,
     Ledger, Listed, Listing, Lookup, Parted, Peers, Posted, Setting, Settled, Terms, Unlisted,
@@ -74,6 +75,15 @@ mod hosts;
 mod letters;
 mod publishing;
 
+/// When the nodes of a test have the shards that splits made on disk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Keeping {
+    #[default]
+    AtOnce,
+    /// Not before the test ends.
+    Never,
+}
+
 /// What the replicas of a test share: the messages on their way, the
 /// rounds they wait for, and their clock.
 #[derive(Debug, Default)]
@@ -88,6 +98,8 @@ struct Net {
     sent: Mutex<Vec<NodeId>>,
     /// Where each node learned each member is.
     met: Mutex<BTreeMap<(NodeId, NodeId), Peer>>,
+    /// Whether the nodes have those on disk at once.
+    keeping: Keeping,
     /// The shards each node learned a split made.
     parted: Mutex<Vec<(NodeId, Parted)>>,
     /// What each node was given to hand to those who listen.
@@ -117,7 +129,12 @@ impl Host for Bus {
 
     fn parting(&self) -> Parting {
         let (net, node) = (Arc::clone(&self.net), self.node);
-        Parting::new(move |parted| net.parted.lock().push((node, parted.clone())))
+        Parting::new(move |parted| {
+            if net.keeping == Keeping::AtOnce {
+                parted.tell(Fate::Kept);
+            }
+            net.parted.lock().push((node, parted.clone()));
+        })
     }
 
     fn post(&self, space: SpaceId, posted: &Posted) {
@@ -220,10 +237,18 @@ impl Cluster {
     /// As [`Cluster::shaped`], of replicas that apply the heights they
     /// commit `when` it says.
     fn when(shape: Shape, when: When) -> Self {
-        let net = Arc::new(Net {
-            when,
-            ..Net::default()
-        });
+        Self::on(
+            Net {
+                when,
+                ..Net::default()
+            },
+            shape,
+        )
+    }
+
+    /// As [`Cluster::shaped`], of replicas that share `net`.
+    fn on(net: Net, shape: Shape) -> Self {
+        let net = Arc::new(net);
         let dirs: Vec<TempDir> = (0..4).map(|_| tempfile::tempdir().unwrap()).collect();
         let replicas = (1..)
             .zip(&dirs)

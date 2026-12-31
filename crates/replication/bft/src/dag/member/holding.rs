@@ -83,9 +83,7 @@ impl Holding {
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
-        let executed = runner.finish(due, came)?;
-        let each = executed.settling().ran().iter();
-        each.flat_map(|one| one.settled().parted()).for_each(part);
+        let executed = runner.finish(due, came, part)?;
         drop(runner);
         Ok(executed)
     }

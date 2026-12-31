@@ -73,7 +73,7 @@ pub use replica::{
     Asking, ImportId, ImportStep, Joining, Landing, Opening, STAGED_BYTES, Unimported,
 };
 pub use replica::{Commission, Delivered, Delivery, Enrolled, Pass, Sighting};
-pub use replica::{Directory, Entries, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
+pub use replica::{Directory, Entries, Fate, Listed, Listing, Parted, Unlisted, Unwhole, reunite};
 pub use replica::{
     Disallowed, Due, Finding, Handler, Letter, Makeup, Posted, Proofs, Reaps, Report, Rules, Sight,
     Turn,
