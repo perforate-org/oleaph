@@ -178,7 +178,6 @@ jobs:
       - run: specs/"$SPEC"/check.sh replay
         env:
           SPEC: ${{ matrix.spec }}
-        env:
           QUINT_TRACES: 1000
           QUINT_TRACE_STEPS: 80
           QUINT_TRACE_DIR: ${{ runner.temp }}/traces
