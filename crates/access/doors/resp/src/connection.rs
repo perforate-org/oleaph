@@ -608,7 +608,10 @@ impl<'server, K: Keyspace> Connection<'server, K> {
                     None => Vec::new(),
                 }
             } else {
-                self.runner().advance(&mut asked.row).await
+                match self.runner().advance(&mut asked.row).await {
+                    none if none.is_empty() => break,
+                    some => some,
+                }
             };
             weight = more.iter().fold(weight, |weight, one| {
                 weight.saturating_add(one.reply().weight())

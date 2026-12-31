@@ -71,8 +71,8 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
         Fetch::new(self.keyspace, self.whose.another(), reach)
     }
 
-    /// Runs some of `row`, and gives what was answered to the first of it,
-    /// which may be none yet: then it goes on with fewer at once.
+    /// Runs some of `row`, and gives what was answered to the first of it: with
+    /// fewer at once until one was.
     ///
     /// Plans run together on each shard they lie on, and on several shards
     /// at once, as a pipeline asks nothing more of them, rather than as one
@@ -82,9 +82,16 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
         if !done.is_empty() {
             return done;
         }
-        if row.stride() > 1 {
+        let mut stride = row.stride();
+        while stride > 1 {
             self.pass(row).await;
-        } else if let Some((place, job)) = row.first() {
+            let done = row.done();
+            if !done.is_empty() {
+                return done;
+            }
+            stride = fewer(stride).min(row.stride());
+        }
+        if let Some((place, job)) = row.first() {
             let mut fetch = self.fetch();
             let reply = one(&mut fetch, &job).await.unwrap_or_else(Reply::from);
             let load = Arc::new(fetch.into_load());
@@ -140,7 +147,7 @@ impl<'keys, K: Keyspace> Runner<'keys, K> {
     /// Runs `jobs` as one, of `stride` that run at once: what each was
     /// answered.
     async fn group(self, jobs: &[Job], stride: usize) -> Result<Vec<Answered>, Narrower> {
-        let fewer = Narrower(stride.checked_div(FEWER).unwrap_or(1));
+        let fewer = Narrower(fewer(stride));
         let mut fetch = self.reaching(Reach::Near);
         let replies = if let [job] = jobs {
             match one(&mut fetch, job).await {
@@ -196,6 +203,11 @@ fn routed<'key>(
         return Err(Refusal::CrossSlot);
     }
     cluster.moved(slot).map_or(Ok(()), Err)
+}
+
+/// How many run at once after `stride` were too many.
+fn fewer(stride: usize) -> usize {
+    stride.checked_div(FEWER).unwrap_or(1)
 }
 
 const fn planned(job: &Job) -> Option<&Plan> {
