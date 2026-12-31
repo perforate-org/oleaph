@@ -80,7 +80,7 @@ use oleaph_codec::{DecodeError, Reader};
 use oleaph_cow::{Id, Lasting, Lasts};
 use oleaph_graph::EdgeIntents;
 
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Primary, Stamp, TxnId};
 use crate::command::app::AppName;
 use crate::command::body::Release;
 use crate::command::kept::running::leaving::Leaving;
@@ -789,10 +789,10 @@ impl fmt::Display for Short<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Decision {
-    /// Commit it, for the primary alone: at its clock's moment, or at this
-    /// one if that is later. It is the moment just past every part's, so
-    /// that no shard answered a read as of the commit's moment before.
-    Commit(Deadline),
+    /// Commit it, for the primary alone: at its clock's moment, or at the
+    /// first of these if that is later, and not at all once they are over.
+    /// They are the moments every part may commit at.
+    Commit(Moments),
     /// Apply the writes held back, as of this moment, the one the primary
     /// committed it at: for every other shard.
     Committed(Deadline),
@@ -814,12 +814,13 @@ const DECISION_ABORT: u8 = 2;
 const DECISION_COMMITTED: u8 = 3;
 
 impl Decision {
-    /// Appends commit 1 or committed 3 and its moment `u64`, or abort 2.
+    /// Appends commit 1 and its moments, first and end, `u64` each, committed
+    /// 3 and its moment `u64`, or abort 2.
     pub fn encode(self, out: &mut Vec<u8>) {
         match self {
-            Self::Commit(past) => {
+            Self::Commit(moments) => {
                 out.push(DECISION_COMMIT);
-                past.encode(out);
+                moments.encode(out);
             }
             Self::Committed(at) => {
                 out.push(DECISION_COMMITTED);
@@ -836,7 +837,7 @@ impl Decision {
     /// When the input is not one.
     pub fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         match reader.read::<u8>()? {
-            DECISION_COMMIT => Ok(Self::Commit(Deadline::decode(reader)?)),
+            DECISION_COMMIT => Ok(Self::Commit(Moments::decode(reader)?)),
             DECISION_COMMITTED => Ok(Self::Committed(Deadline::decode(reader)?)),
             DECISION_ABORT => Ok(Self::Abort),
             other => Err(DecodeError::Tag(other)),
@@ -1476,7 +1477,7 @@ mod whole {
         let elsewhere = Primary::new(SPACE, "a");
         let gives = Prepare::alone(TxnId::new(9), elsewhere, EXPIRES, handing(Way::Give));
         let prepared = log.apply(Command::Prepare(gives.unwrap()));
-        assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+        assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
         let held = log.apply(adding(1, 1));
         let by = TxnId::new(9);
         assert!(

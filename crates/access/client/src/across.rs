@@ -56,9 +56,9 @@ use oleaph_shard::{Shard, ShardId, SpaceId};
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, AppName, Barred, Command, Deadline, Decide, Decided, Decision, Draft, KeyValue, KvOp,
-    Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Outcome, Outline, Part as Piece,
-    PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version, Whole, Window,
-    WriteBatch, run_apart,
+    Leaving, Lifetime, Limit, Lock, LogEntry, Metered, Missing, Moments, Outcome, Outline,
+    Part as Piece, PartDigest, Prepare, Primary, Quota, Release, Scout, Span, TxnId, Version,
+    Whole, Window, WriteBatch, run_apart,
 };
 
 use self::ahead::too_many;
@@ -502,8 +502,8 @@ type Touched = (ShardId, Part);
 /// How a shard answered a prepare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Prepared {
-    /// It holds the part, locked, prepared at this moment.
-    Locked(Deadline),
+    /// It holds the part, locked, which may commit at these moments.
+    Locked(Moments),
     /// It refused; the part locked nothing.
     Refused,
     /// The part is too large for its log, and locked nothing.
@@ -1386,26 +1386,29 @@ fn outline(parts: BTreeMap<ShardId, Part>, by: Option<&Author>) -> Option<(Outli
 }
 
 /// What to tell the primary once every part was answered as `answers`
-/// say: to commit past the moment of every part, when each is locked
-/// (see `specs/snapshot/snapshot.qnt`), or else to abort.
+/// say: to commit at the moments every part may, when each is locked, or
+/// else to abort.
 fn proposed<'answers>(answers: impl IntoIterator<Item = &'answers Prepared>) -> Decision {
     answers
         .into_iter()
-        .try_fold(Deadline::ZERO, |past, prepared| match prepared {
-            Prepared::Locked(at) => Some(past.max(at.next())),
-            Prepared::Refused | Prepared::TooLarge | Prepared::Aborted(_) | Prepared::Unknown => {
-                None
-            }
-        })
+        .try_fold(
+            Moments::since(Deadline::ZERO),
+            |all, prepared| match prepared {
+                Prepared::Locked(moments) => Some(all.and(*moments)),
+                Prepared::Refused
+                | Prepared::TooLarge
+                | Prepared::Aborted(_)
+                | Prepared::Unknown => None,
+            },
+        )
         .map_or(Decision::Abort, Decision::Commit)
 }
 
 /// How a shard answered a prepare with `reply`.
 fn prepared(reply: Option<Reply>) -> Prepared {
     match reply {
-        Some(Reply::Applied(Outcome::Decided(at) | Outcome::Prepared(at))) => {
-            Prepared::Locked(at.moment())
-        }
+        Some(Reply::Applied(Outcome::Prepared { moments, .. })) => Prepared::Locked(moments),
+        Some(Reply::Applied(Outcome::Decided(at))) => Prepared::Locked(Moments::past(at.moment())),
         Some(Reply::Applied(Outcome::Aborted(abort))) => Prepared::Aborted(abort),
         Some(Reply::Misrouted(_)) => Prepared::Refused,
         Some(Reply::TooLarge) => Prepared::TooLarge,

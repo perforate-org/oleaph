@@ -15,7 +15,7 @@ use super::{
     Medium, Memory, Noted, Paged, PagedCheckpoint, PagedState, Spans, Sure, Versions, View,
 };
 use super::{History, Record};
-use crate::across::{Deadline, Stamp};
+use crate::across::{Deadline, Moments};
 use crate::command::Command;
 use crate::command::script::{Script, Watch, When};
 use crate::command::txn::{KeyRange, ReadSet, Transaction, WriteBatch};
@@ -1248,7 +1248,10 @@ fn a_script_waits_for_a_prepared_transaction_on_its_keys() {
         state
             .apply(Version::new(3), Command::Prepare(prepare.clone()))
             .sure(),
-        Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO)),
+        Outcome::Prepared {
+            version: Version::new(2),
+            moments: Moments::past(Deadline::ZERO)
+        },
         "prepared"
     );
     assert!(!state.is_new(&prepare), "held");
@@ -1835,7 +1838,8 @@ fn a_vertex_waits_for_a_prepared_part_that_read_a_list_it_joins() {
     let prepare = Prepare::alone(TxnId::new(1), primary, Deadline::from_millis(9), part).unwrap();
     let listed = prepare.listed().unwrap();
     // As the shard's graph, which this state lacks, would let it.
-    state.locks.lock(prepare, listed, Deadline::from_millis(1));
+    let moments = (Deadline::from_millis(1), Deadline::MAX);
+    state.locks.lock(prepare, listed, moments);
     assert!(state.blocks_addition(&adding(2)).is_some());
     assert_eq!(state.blocks_addition(&adding(4)), None, "not in the list");
 }

@@ -569,7 +569,7 @@ mod tests {
     use std::ops::Bound;
 
     use super::{Command, Encoded};
-    use crate::across::{Deadline, Primary, TxnId};
+    use crate::across::{Deadline, Moments, Primary, TxnId};
     use crate::command::script::{Script, Watch};
     use crate::command::two_phase::{Collect, Decide, Decision, Part, Prepare, Whole};
     use crate::command::txn::{KeyRange, KvOp, ReadSet, Transaction, WriteBatch};
@@ -627,7 +627,8 @@ mod tests {
     fn decision() -> impl Strategy<Value = Decision> {
         let moment = || any::<u64>().prop_map(Deadline::from_millis);
         prop_oneof![
-            moment().prop_map(Decision::Commit),
+            (moment(), moment())
+                .prop_map(|(first, end)| { Decision::Commit(Moments::since(first).until(end)) }),
             moment().prop_map(Decision::Committed),
             Just(Decision::Abort),
         ]

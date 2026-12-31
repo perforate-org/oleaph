@@ -23,8 +23,8 @@ use oleaph_shard::{
 use oleaph_storage::group::beside;
 use oleaph_storage::{
     Abort, Collect, Command, Contents, Deadline, Decide, Decided, Decision, Draft, End, Hand,
-    Handing, KvState, Memory, Noted, Outcome, Outline, Part, Passage, Piece, Prepare, Primary,
-    Span, Sure, TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
+    Handing, KvState, Memory, Moments, Noted, Outcome, Outline, Part, Passage, Piece, Prepare,
+    Primary, Span, Sure, TxnId, Unhanded, Unreadable, Version, Way, WriteBatch,
 };
 use proptest::prelude::*;
 use tempfile as _;
@@ -230,10 +230,10 @@ fn stage(giver: &Side, taker: &mut Side, id: u128) -> usize {
 
 /// The moment a part was prepared at.
 fn prepared(outcome: &Outcome) -> Deadline {
-    let Outcome::Prepared(at) = outcome else {
+    let Outcome::Prepared { moments, .. } = outcome else {
         panic!("{outcome:?}");
     };
-    at.moment()
+    moments.first().before()
 }
 
 fn hand_over(giver: &mut Side, taker: &mut Side, id: u128) {
@@ -243,7 +243,7 @@ fn hand_over(giver: &mut Side, taker: &mut Side, id: u128) {
     let contents = giver.manifest().contents();
     let gave = prepared(&giver.prepare(id, Way::Give, contents));
     let took = prepared(&taker.prepare(id, Way::Take, contents));
-    let past = Decision::Commit(gave.max(took).next());
+    let past = Decision::Commit(Moments::since(gave.max(took).next()));
     let Outcome::Decided(at) = giver.decide(id, past) else {
         panic!("the giver commits");
     };
@@ -315,7 +315,9 @@ fn a_span_and_its_partitions_change_hands() {
     let took = prepared(&taker.prepare(1, Way::Take, contents));
     let gave = prepared(&giver.prepare(1, Way::Give, contents));
     assert_eq!(giver.values().len(), 3_001, "read until it is given");
-    let Outcome::Decided(at) = giver.decide(1, Decision::Commit(gave.max(took).next())) else {
+    let Outcome::Decided(at) =
+        giver.decide(1, Decision::Commit(Moments::since(gave.max(took).next())))
+    else {
         panic!("the giver commits");
     };
     assert!(!giver.holds() && !taker.holds(), "between the two");
@@ -401,7 +403,7 @@ fn a_span_that_changes_hands_is_told_of() {
     let gave = prepared(&giver.prepare(1, Way::Give, contents));
     let at = gave.max(took).next();
     for (side, decision) in [
-        (&mut giver, Decision::Commit(at)),
+        (&mut giver, Decision::Commit(Moments::since(at))),
         (&mut taker, Decision::Committed(at)),
     ] {
         let passage = passage(1);
@@ -615,8 +617,10 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     let before = giver.manifest().contents();
     let locked = giver.prepare(1, Way::Give, before);
     assert!(matches!(locked, Outcome::Aborted(Abort::Held { by, .. }) if by == TxnId::new(7)));
-    let Outcome::Decided(at) = giver.apply(decide(7, Decision::Commit(Deadline::from_millis(3))))
-    else {
+    let Outcome::Decided(at) = giver.apply(decide(
+        7,
+        Decision::Commit(Moments::since(Deadline::from_millis(3))),
+    )) else {
         panic!("7 commits");
     };
     let _dropped = giver.apply(decide(8, Decision::Abort));
@@ -634,7 +638,9 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert!(matches!(waits, Outcome::Aborted(Abort::Held { by, .. }) if by == TxnId::new(7)));
     let _told = taker.apply(decide(7, Decision::Committed(at.moment())));
     let took = prepared(&taker.prepare(1, Way::Take, contents));
-    let Outcome::Decided(handed) = giver.decide(1, Decision::Commit(gave.max(took).next())) else {
+    let Outcome::Decided(handed) =
+        giver.decide(1, Decision::Commit(Moments::since(gave.max(took).next())))
+    else {
         panic!("the giver commits");
     };
     assert_eq!(giver.state.kv().decided(TxnId::new(7)), None);
@@ -644,7 +650,10 @@ fn a_transaction_decided_in_the_span_is_asked_of_its_taker() {
     assert_eq!(decided(8), Some(Decided::Aborted));
     assert!(!taker.state.kv().is_locked(), "the part of 8 is dropped");
     assert_eq!(nodes(&taker), (2, 1), "and the number it kept given up");
-    let told = taker.apply(decide(8, Decision::Commit(Deadline::from_millis(3))));
+    let told = taker.apply(decide(
+        8,
+        Decision::Commit(Moments::since(Deadline::from_millis(3))),
+    ));
     assert_eq!(told, Outcome::Aborted(Abort::RolledBack(TxnId::new(8))));
 }
 
@@ -790,7 +799,7 @@ proptest! {
                     if let [Some(give), Some(take)] = ready
                         && give.outline() == take.outline()
                     {
-                        let commit = giver.decide(1, Decision::Commit(Deadline::from_millis(2)));
+                        let commit = giver.decide(1, Decision::Commit(Moments::since(Deadline::from_millis(2))));
                         let Outcome::Decided(at) = commit else {
                             panic!("{commit:?}");
                         };

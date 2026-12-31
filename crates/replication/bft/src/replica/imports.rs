@@ -829,7 +829,7 @@ impl Imports {
             (Then::Close, Some(Outcome::Committed(_))) | (Then::Settled, Some(_)) => {
                 drop(self.pending.remove(&id));
             }
-            (Then::Join(joining), Some(Outcome::Prepared(_))) => {
+            (Then::Join(joining), Some(Outcome::Prepared { .. })) => {
                 pending.joined = Some(joining);
                 pending.staged.clear();
             }

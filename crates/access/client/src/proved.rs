@@ -256,10 +256,11 @@ impl Provers {
             return;
         };
         let at = match outcome {
-            Outcome::Committed(at) | Outcome::Ran { at, .. } | Outcome::Graphed { at, .. } => *at,
-            Outcome::Prepared(at) | Outcome::Decided(at) | Outcome::Called { at, .. } => {
-                at.version()
-            }
+            Outcome::Committed(at)
+            | Outcome::Prepared { version: at, .. }
+            | Outcome::Ran { at, .. }
+            | Outcome::Graphed { at, .. } => *at,
+            Outcome::Decided(at) | Outcome::Called { at, .. } => at.version(),
             Outcome::Aborted(_) | _ => return,
         };
         self.reach(shard, at);
@@ -391,7 +392,7 @@ mod tests {
     use oleaph_storage::{
         Abort, Command, End, Outcome, Quota, Span, Unreadable, Version, WriteBatch,
     };
-    use oleaph_storage::{Deadline, Stamp};
+    use oleaph_storage::{Deadline, Moments, Stamp};
 
     use oleaph_bft::{Consented, Division, Reshaping, Signatures};
 
@@ -669,7 +670,13 @@ mod tests {
         provers.saw(shard, &committed(3));
         assert_eq!(provers.floor(shard), Version::new(5), "never lower");
         let stamp = |at| Stamp::new(Version::new(at), Deadline::ZERO);
-        provers.saw(shard, &Reply::Applied(Outcome::Prepared(stamp(6))));
+        provers.saw(
+            shard,
+            &Reply::Applied(Outcome::Prepared {
+                version: Version::new(6),
+                moments: Moments::past(Deadline::ZERO),
+            }),
+        );
         assert_eq!(provers.floor(shard), Version::new(6), "prepared");
         provers.saw(shard, &Reply::Applied(Outcome::Decided(stamp(7))));
         assert_eq!(provers.floor(shard), Version::new(7), "decided");

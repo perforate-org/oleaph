@@ -235,6 +235,84 @@ impl Stamp {
     }
 }
 
+/// The moments a transaction across shards may commit at: past the one each
+/// of its parts was prepared at, so that no shard answered a read as of the
+/// commit before (`specs/snapshot/snapshot.qnt`), and before any value it
+/// read alive expires, so that whoever finds the value gone comes after it
+/// (`specs/txn/txn.qnt`, `expiry`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Moments {
+    first: Deadline,
+    end: Deadline,
+}
+
+impl Moments {
+    /// Those from `first` on.
+    #[must_use]
+    pub const fn since(first: Deadline) -> Self {
+        Self {
+            first,
+            end: Deadline::MAX,
+        }
+    }
+
+    /// Those past `prepared`, the moment a part was prepared at.
+    #[must_use]
+    pub const fn past(prepared: Deadline) -> Self {
+        Self::since(prepared.next())
+    }
+
+    /// Those of these before `end`.
+    #[must_use]
+    pub fn until(self, end: Deadline) -> Self {
+        Self {
+            first: self.first,
+            end: self.end.min(end),
+        }
+    }
+
+    /// Those that are of `other` too.
+    #[must_use]
+    pub fn and(self, other: Self) -> Self {
+        Self {
+            first: self.first.max(other.first),
+            end: self.end.min(other.end),
+        }
+    }
+
+    /// The first of them.
+    #[must_use]
+    pub const fn first(self) -> Deadline {
+        self.first
+    }
+
+    /// The first of them that is not before `now`, if there is one.
+    #[must_use]
+    pub fn at(self, now: Deadline) -> Option<Deadline> {
+        let at = self.first.max(now);
+        (at < self.end).then_some(at)
+    }
+
+    /// Whether all of them are of `other` too.
+    #[must_use]
+    pub fn lie_in(self, other: Self) -> bool {
+        self.and(other) == self
+    }
+
+    /// Appends `first u64 | end u64`.
+    pub(crate) fn encode(self, out: &mut Vec<u8>) {
+        self.first.encode(out);
+        self.end.encode(out);
+    }
+
+    /// Reads what [`Moments::encode`] wrote.
+    pub(crate) fn decode(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let first = Deadline::decode(reader)?;
+        let end = Deadline::decode(reader)?;
+        Ok(Self { first, end })
+    }
+}
+
 /// Where a transaction across shards is decided: its primary key, and the
 /// space that key is a key of. A transaction may span spaces, so
 /// the key alone does not say which shard holds it.
@@ -306,8 +384,26 @@ impl Primary {
 mod tests {
     use std::time::Duration;
 
-    use super::{Deadline, Primary};
+    use super::{Deadline, Moments, Primary};
     use crate::span::{End, SpaceId, Span, Spans};
+
+    #[test]
+    fn a_transaction_commits_at_the_moments_all_its_parts_may() {
+        let [three, five, nine] = [3, 5, 9].map(Deadline::from_nanos);
+        let one = Moments::past(three).until(nine);
+        assert_eq!(one.first(), Deadline::from_nanos(4), "past it");
+        assert_eq!(one.at(three), Some(Deadline::from_nanos(4)), "not before");
+        assert_eq!(one.at(five), Some(five), "now");
+        assert_eq!(one.at(nine.before()), Some(nine.before()), "the last");
+        assert_eq!(one.at(nine), None, "over");
+        let another = Moments::since(five);
+        let both = Moments::since(five).until(nine);
+        assert_eq!(one.and(another), both);
+        assert_eq!(another.and(one), both);
+        assert!(both.lie_in(one) && both.lie_in(another) && both.lie_in(both));
+        assert!(!one.lie_in(another), "it starts before");
+        assert!(!another.lie_in(one), "it ends after");
+    }
 
     #[test]
     fn a_primary_is_elsewhere_unless_the_shard_holds_its_key() {

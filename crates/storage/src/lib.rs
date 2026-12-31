@@ -51,7 +51,7 @@ mod span;
 mod state;
 mod version;
 
-pub use across::{Deadline, Primary, Stamp, TxnId};
+pub use across::{Deadline, Moments, Primary, Stamp, TxnId};
 pub use command::ahead::{Ahead, Claim, Nearby, Scouting, run_apart};
 pub use command::app::{AppName, BadAppName, is_label};
 pub use command::body::{Access, Card, Digest, Kind, Need, Parameter, Release, Writing};

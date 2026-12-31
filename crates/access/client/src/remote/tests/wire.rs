@@ -11,8 +11,9 @@ use oleaph_meta::{Left, Registry};
 use oleaph_rollout::{Plan, Rollout, Underway};
 use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{
-    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Order, Outcome,
-    ParcelDigest, Prefix, Quota, Scout, Shown, Span, Stamp, Unsettled, Version, Window, WriteBatch,
+    Abort, Command, Deadline, Digest, Edition, Editions, End, KvState, Limit, Moments, Order,
+    Outcome, ParcelDigest, Prefix, Quota, Scout, Shown, Span, Unsettled, Version, Window,
+    WriteBatch,
 };
 use oleaph_turns::Sender;
 use proptest::prelude::*;
@@ -550,8 +551,10 @@ fn reply() -> impl Strategy<Value = Reply> {
             )
         ),
         (any::<u64>(), any::<u64>()).prop_map(|(at, moment)| {
-            let at = Stamp::new(Version::new(at), Deadline::from_millis(moment));
-            Reply::Applied(Outcome::Prepared(at))
+            Reply::Applied(Outcome::Prepared {
+                version: Version::new(at),
+                moments: Moments::past(Deadline::from_millis(moment)),
+            })
         }),
         node.clone().prop_map(Reply::NotLeader),
         node.prop_map(Reply::Discarded),

@@ -34,7 +34,8 @@ use oleaph_raft::rt::AsyncRuntime as _;
 use oleaph_shard::{ShardId, SpaceId};
 use oleaph_sim::{Cluster, Faults, Outcome, Rng, each_seed};
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Outcome as Applied, Outline, Part, Prepare, Primary,
+    Command, Deadline, Decide, Decision, Draft, Moments, Outcome as Applied, Outline, Part,
+    Prepare, Primary,
 };
 use openraft_rt_sim::SimRuntime;
 
@@ -245,18 +246,18 @@ async fn stranded(cluster: &Cluster, steps: &[Step]) -> (Txn, Fate) {
             .map(|(_, part)| part.digest().expect("a small part")),
     )
     .expect("some parts");
-    let mut past = Deadline::ZERO;
+    let mut all = Moments::since(Deadline::ZERO);
     for (shard, part) in parts {
         let prepare = Prepare::new(id, primary_key.clone(), deadline, outline.clone(), part);
         let reply = cluster
             .call(shard, Call::Propose(Command::Prepare(prepare)))
             .await;
-        let Some(Reply::Applied(Applied::Prepared(at))) = reply else {
+        let Some(Reply::Applied(Applied::Prepared { moments, .. })) = reply else {
             return (seen, Fate::Unknown);
         };
-        past = past.max(at.moment().next());
+        all = all.and(moments);
     }
-    let decide = Decide::new(id, primary_key, deadline, Decision::Commit(past));
+    let decide = Decide::new(id, primary_key, deadline, Decision::Commit(all));
     let _committed: Option<Reply> = cluster
         .call(primary, Call::Propose(Command::Decide(decide)))
         .await;

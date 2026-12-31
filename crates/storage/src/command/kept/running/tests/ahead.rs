@@ -2,7 +2,7 @@
 
 use super::apps::{command, install, prepare, shop, version};
 use super::interpreting;
-use crate::across::{Deadline, Primary, Stamp, TxnId};
+use crate::across::{Deadline, Moments, Primary, TxnId};
 use crate::command::Command;
 use crate::command::ahead::{Ahead, Claim};
 use crate::command::body::Digest;
@@ -64,7 +64,7 @@ fn write(state: &mut KvState, key: &str, value: &str) {
     let sums = Digest::component(SUMS.as_bytes());
     assert_eq!(prepare(state, 3, batch, Some(sums)), prepared());
     let primary = Primary::new(SpaceId::DEFAULT, key);
-    let commit = Decision::Commit(Deadline::ZERO);
+    let commit = Decision::Commit(Moments::since(Deadline::ZERO));
     let decide = Decide::new(TxnId::new(3), primary, Deadline::from_millis(100), commit);
     let decided = command(state, 4, Command::Decide(decide));
     assert!(matches!(decided, Outcome::Decided(_)), "{decided:?}");
@@ -140,7 +140,10 @@ fn send(state: &mut KvState, claim: &Claim, place: usize) -> Outcome {
 
 /// What a part told that it prepared comes to: it makes no version.
 fn prepared() -> Outcome {
-    Outcome::Prepared(Stamp::new(Version::new(2), Deadline::ZERO))
+    Outcome::Prepared {
+        version: Version::new(2),
+        moments: Moments::past(Deadline::ZERO),
+    }
 }
 
 /// The part the shard holds prepared.
@@ -182,7 +185,7 @@ fn each_shard_finds_its_own_part_of_what_the_call_wrote() {
         id,
         primary,
         deadline,
-        Decision::Commit(Deadline::from_millis(1)),
+        Decision::Commit(Moments::since(Deadline::from_millis(1))),
     );
     let _decided = command(&mut held, 5, Command::Decide(commit));
     let written = held.get(b"app/shop/b").unwrap();
@@ -544,7 +547,7 @@ fn a_call_across_shards_takes_its_message_as_it_commits() {
             "whether it takes it is not decided"
         );
     }
-    let commit = Decision::Commit(Deadline::from_millis(1));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(1)));
     for state in [&mut left, &mut right] {
         assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
     }
@@ -596,7 +599,7 @@ fn a_daemon_s_call_across_shards_runs_once() {
         matches!(held, Outcome::Aborted(Abort::Held { by: ID, .. })),
         "whether it ran is not decided: {held:?}"
     );
-    let commit = Decision::Commit(Deadline::from_millis(1));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(1)));
     for state in [&mut left, &mut right] {
         assert!(matches!(decide(state, 6, commit), Outcome::Decided(_)));
     }
@@ -614,7 +617,7 @@ fn a_call_across_shards_that_aborts_takes_no_message() {
     let _aborted = decide(&mut left, 4, Decision::Abort);
     assert_eq!(left.recalled(&Command::Call(delivered())), None);
     let taken = command(&mut left, 5, taking(&delivered()));
-    assert!(matches!(taken, Outcome::Prepared(_)), "{taken:?}");
+    assert!(matches!(taken, Outcome::Prepared { .. }), "{taken:?}");
 }
 
 #[test]
@@ -635,7 +638,10 @@ fn a_call_across_shards_takes_no_message_past_its_moment() {
 fn a_message_a_part_takes_is_not_late_before_the_part_is_decided() {
     let late = Deadline::from_millis(51);
     for (decision, runs) in [
-        (Decision::Commit(Deadline::from_millis(51)), true),
+        (
+            Decision::Commit(Moments::since(Deadline::from_millis(51))),
+            true,
+        ),
         (Decision::Abort, false),
     ] {
         let [mut left, _] = delivering();
@@ -745,7 +751,7 @@ fn a_call_across_shards_asks_as_it_commits() {
     for state in [&left, &right] {
         assert_eq!(awaited(state), [], "not yet");
     }
-    let commit = Decision::Commit(Deadline::from_millis(20));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(20)));
     let say = |text: &str| Published::new("room", Said::Text(text.into()));
     let told_left = told(&mut left, 6, commit);
     assert_eq!(told_left, [say("hi"), say("bye")], "in order");
@@ -885,7 +891,10 @@ fn a_handler_across_shards_is_handed_its_answer_once() {
     let ([mut left, mut right], handler) = ringing();
     for (place, state) in [&mut left, &mut right].into_iter().enumerate() {
         let sent = hand(state, &handler, place);
-        assert!(matches!(sent, Outcome::Prepared(_)), "{place}: {sent:?}");
+        assert!(
+            matches!(sent, Outcome::Prepared { .. }),
+            "{place}: {sent:?}"
+        );
     }
     assert_eq!(part(&right).part().cause(), None, "the first key's alone");
     let fired = Command::Outcalled(Outcalled::fired(TIMER));
@@ -897,7 +906,7 @@ fn a_handler_across_shards_is_handed_its_answer_once() {
         );
         assert_eq!(left.outbox().count(), 1, "awaited until it is decided");
     }
-    let commit = Decision::Commit(Deadline::from_millis(1));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(1)));
     for (state, wrote) in [(&mut left, "app/shop/b"), (&mut right, "app/shop/y")] {
         assert!(matches!(decide(state, 7, commit), Outcome::Decided(_)));
         assert_eq!(
@@ -917,7 +926,10 @@ fn a_handler_across_shards_is_handed_its_answer_once() {
 #[test]
 fn a_handler_across_shards_that_aborts_is_awaited_still() {
     let ([mut left, _], handler) = ringing();
-    assert!(matches!(hand(&mut left, &handler, 0), Outcome::Prepared(_)));
+    assert!(matches!(
+        hand(&mut left, &handler, 0),
+        Outcome::Prepared { .. }
+    ));
     let _aborted = decide(&mut left, 5, Decision::Abort);
     assert_eq!(left.outbox().count(), 1);
     // Whose shard's keys hold both runs it alone, once.
@@ -932,7 +944,7 @@ fn a_call_that_hands_an_answer_on_round_trips() {
     assert_eq!(handler.cause(), Some(&Cause::Answer(TIMER)));
     assert_eq!(handler.delivery(), None, "no message");
     let sent = hand(&mut left, &handler, 0);
-    assert!(matches!(sent, Outcome::Prepared(_)), "{sent:?}");
+    assert!(matches!(sent, Outcome::Prepared { .. }), "{sent:?}");
     let whole = Command::Prepare(part(&left).clone());
     assert_eq!(whole.follows(), None, "from no other shard's clock");
     for command in [Command::Call(handler), whole] {

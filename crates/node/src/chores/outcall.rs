@@ -351,7 +351,7 @@ const fn dropping(outcome: &Outcome) -> Told {
         Outcome::Aborted(Abort::Unawaited) => Told::Settled,
         Outcome::Aborted(_) => Told::Later,
         Outcome::Committed(_)
-        | Outcome::Prepared(_)
+        | Outcome::Prepared { .. }
         | Outcome::Decided(_)
         | Outcome::Ran { .. }
         | Outcome::Called { .. }

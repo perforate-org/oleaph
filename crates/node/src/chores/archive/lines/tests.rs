@@ -17,7 +17,7 @@ use oleaph_net::{BftReplica, Endpoint, Quic, Tidings, Wiring};
 use oleaph_raft::{Archive, Broken};
 use oleaph_shard::ShardId;
 use oleaph_storage::{
-    Command, Deadline, Decide, Decision, Draft, Outcome, Prepare, Primary, SpaceId, TxnId,
+    Command, Deadline, Decide, Decision, Draft, Moments, Outcome, Prepare, Primary, SpaceId, TxnId,
     WriteBatch,
 };
 use tempfile::TempDir;
@@ -405,7 +405,9 @@ async fn a_state_that_holds_a_later_change_is_none_to_start_from() {
     let (id, until) = (TxnId::new(1), Deadline::MAX);
     let prepare = Prepare::alone(id, primary(), until, part).unwrap();
     let ahead = alone.replica.now().after(Duration::from_secs(5));
-    let commit = Decision::Commit(Deadline::from_millis(ahead.get().div_euclid(1_000_000)));
+    let commit = Decision::Commit(Moments::since(Deadline::from_millis(
+        ahead.get().div_euclid(1_000_000),
+    )));
     let decide = Decide::new(id, primary(), until, commit);
     for command in [Command::Prepare(prepare), Command::Decide(decide)] {
         let _outcome = alone.replica.propose(command).await.unwrap();

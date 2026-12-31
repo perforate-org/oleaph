@@ -565,7 +565,7 @@ fn an_app_of_an_area_goes_on_past_what_was_in_its_way() {
     done(&mut state, 5, (&area, format_with(NEW)));
     let put = WriteBatch::new().put("a/app/shop/n1", "w");
     let prepared = prepare(&mut state, 6, put, None);
-    assert!(matches!(prepared, Outcome::Prepared(_)), "{prepared:?}");
+    assert!(matches!(prepared, Outcome::Prepared { .. }), "{prepared:?}");
     assert_eq!(fire(&mut state, 7), Outcome::Committed(Version::new(8)));
     assert_eq!(
         value(&state, "a/app/shop/n1").0,
