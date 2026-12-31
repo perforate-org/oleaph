@@ -234,6 +234,19 @@ fn a_domain_goes_by_another_name_with_all_that_are_of_it() {
 }
 
 #[test]
+fn only_those_of_a_domain_go_by_its_new_name() {
+    let mut asked = Asked::default();
+    asked.does("CREATE DOMAIN low AS INT CHECK (VALUE > 0)");
+    asked.does("CREATE DOMAIN high AS INT CHECK (VALUE < 9)");
+    asked.does("CREATE DOMAIN odd AS \"LOW\" CHECK (VALUE <> 5)");
+    asked.does("CREATE DOMAIN even AS high CHECK (VALUE <> 5)");
+    asked.does("ALTER DOMAIN low RENAME TO least");
+    asked.query_fails("SELECT 0::odd", "violates check constraint \"low_check\"");
+    asked.query_fails("SELECT 9::even", "violates check constraint \"high_check\"");
+    asked.agrees(&[("SELECT 1::least, 1::odd, 0::even", "1 | 1 | 0")]);
+}
+
+#[test]
 fn what_says_something_by_a_domain_says_it_by_what_that_is_now() {
     let mut asked = there();
     asked.does(
