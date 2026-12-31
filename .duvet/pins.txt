@@ -233,11 +233,13 @@ a18c9fdddd6d29e5 crates/access/query/tests/queries/statements.rs a_short_text_is
 d83460dc4029b606 crates/access/query/tests/queries/tables.rs the_same_graph_is_asked_in_both_languages
 61183916b872e944 crates/access/system/tests/clients/granted.rs another_is_told_what_is_theirs_and_not_that_something_is_hidden
 c60debc3b5661947 crates/access/system/tests/clients/granted.rs numbers_are_for_whoever_may_make_or_write_what_has_them
+aa8d9de98121903f crates/checks/sim/tests/sim/answering/fast.rs a_write_on_the_fast_path_takes_one_round_trip
+98660cc5cc3882cf crates/checks/sim/tests/sim/answering/fast.rs a_write_on_the_fast_path_that_was_done_stays
+944e0f612ea93269 crates/checks/sim/tests/sim/answering/standstill.rs a_shard_goes_on_when_a_follower_goes
+1c8de420b0f6c2db crates/checks/sim/tests/sim/answering/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
 46587fb27c0a4197 crates/checks/sim/tests/sim/byzantine.rs a_lying_member_cannot_break_serializability
 512dcb34dae4f051 crates/checks/sim/tests/sim/direct.rs an_mset_over_two_shards_sets_all_or_none
 4788b453a74bbbce crates/checks/sim/tests/sim/direct.rs concurrent_increments_apply_once_each
-aa8d9de98121903f crates/checks/sim/tests/sim/fast.rs a_write_on_the_fast_path_takes_one_round_trip
-98660cc5cc3882cf crates/checks/sim/tests/sim/fast.rs a_write_on_the_fast_path_that_was_done_stays
 55155385537f408c crates/checks/sim/tests/sim/isolation.rs committed_transactions_are_serializable
 729f9fbfbb8b0d8c crates/checks/sim/tests/sim/isolation/early.rs a_client_answered_early_sees_what_it_wrote
 b8677bc286c363e7 crates/checks/sim/tests/sim/layout/membership.rs a_new_node_votes_only_after_it_caught_up_and_then_counts_in_the_quorum
@@ -255,8 +257,6 @@ ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_wr
 0b2bcae32d3a2d79 crates/checks/sim/tests/sim/simulation.rs logs_synced_every_so_often_lose_only_what_a_power_loss_caught
 d06a2efa0f5cd335 crates/checks/sim/tests/sim/simulation.rs random_faults_never_lose_an_acknowledged_write
 630e35e1ca338fcd crates/checks/sim/tests/sim/simulation.rs the_same_seed_replays_the_same_run
-944e0f612ea93269 crates/checks/sim/tests/sim/standstill.rs a_shard_goes_on_when_a_follower_goes
-1c8de420b0f6c2db crates/checks/sim/tests/sim/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
 f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for

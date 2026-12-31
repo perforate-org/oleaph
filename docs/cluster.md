@@ -127,10 +127,10 @@ This is for a `cft` space whose [durability](#durability) is `sync` or `fast`:
 It stays so while nodes are added and removed. The second column is
 [proved](../lean/Raft/README.md) for any number of replicas and any order of failures. Nothing can
 prove the third, as it depends on the network and the machines: it is
-[measured](../crates/checks/sim/tests/sim/standstill.rs) in simulated clusters of three and five
-nodes with a millisecond between them. When we killed the leader of three real nodes on one machine
-40 times, the first write after it was answered within 0.25 seconds half of the time, and within
-0.47 seconds always.
+[measured](../crates/checks/sim/tests/sim/answering/standstill.rs) in simulated clusters of three
+and five nodes with a millisecond between them. When we killed the leader of three real nodes on one
+machine 40 times, the first write after it was answered within 0.25 seconds half of the time, and
+within 0.47 seconds always.
 
 A write that the leader has yet to answer when it stops may get the answer that it may or may not
 have applied. The client does not make it again by itself.
