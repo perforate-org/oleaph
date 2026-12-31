@@ -18,6 +18,14 @@ const ANSWERS: &[(&str, &str)] = &[
     ("SELECT count(*) FROM person WHERE random() = random()", "0"),
     ("SELECT count(DISTINCT random()) FROM person", "4"),
     (
+        "SELECT min(random(3, 4)) >= 3, max(random(-9, 4)) <= 4, count(DISTINCT random(7, 7)) FROM person",
+        "t | t | 1",
+    ),
+    (
+        "SELECT pg_typeof(random(1, 6)), pg_typeof(random(1, 6000000000))",
+        "integer | bigint",
+    ),
+    (
         "SELECT city, random() < 1 FROM person GROUP BY city ORDER BY city",
         "oslo | t ; pisa | t ; rome | t ; NULL | t",
     ),

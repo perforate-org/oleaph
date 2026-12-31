@@ -18,6 +18,7 @@ use crate::args::archival::moment::Moment;
 use crate::args::archival::{self, Opening, key};
 use crate::args::{Joining, Joins, Taken, UsageError, read};
 
+pub mod forwarding;
 pub mod tending;
 
 /// Which places a bucket is copied to.
@@ -92,24 +93,7 @@ impl Listed {
     ///
     /// When it does not read.
     pub fn open(&self) -> io::Result<Vec<Files>> {
-        let unread =
-            |error: String| io::Error::other(format!("places {}: {error}", self.0.display()));
-        let text = fs::read_to_string(&self.0).map_err(|error| unread(error.to_string()))?;
-        let mut places: Vec<Files> = Vec::new();
-        for line in text.lines().map(str::trim) {
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            let files = place(line).map_err(|error| unread(format!("{line:?}: {error}")))?;
-            if places.iter().any(|place| place.name() == files.name()) {
-                return Err(unread(format!("it names {} twice", files.name())));
-            }
-            places.push(files);
-        }
-        if places.is_empty() {
-            return Err(unread("it names no place".to_owned()));
-        }
-        Ok(places)
+        listed(&self.0, files)
     }
 }
 
@@ -143,32 +127,83 @@ impl Places {
     }
 }
 
-/// The files of the place that `line` says.
-fn place(line: &str) -> io::Result<Files> {
-    let words: Vec<&str> = line.split_whitespace().collect();
-    let (place, period) = match words.as_slice() {
-        [place @ .., "every", minutes] => {
-            let minutes: NonZeroU32 = minutes
-                .parse()
-                .map_err(|_| io::Error::other(format!("{minutes:?} is no number of minutes")))?;
-            (place, Some(lasting(minutes)))
-        }
-        place => (place, None),
-    };
-    let (name, address, keys) = match place {
-        [name, address] => (name, address, None),
-        [name, address, keys] => (name, address, Some(Path::new(keys))),
-        _ => {
-            return Err(io::Error::other(
-                "a place is its name, its address and the file of its access key",
-            ));
-        }
-    };
-    let files = archival::files(name.parse().map_err(io::Error::other)?, address, keys)?;
-    Ok(match period {
+/// A line of a file that says where places are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Row<'a> {
+    /// What the place is called.
+    pub name: PlaceName,
+    pub address: &'a str,
+    /// The file that says what opens it.
+    pub keys: Option<&'a Path>,
+    /// How long after something is put there the next is, at the least.
+    pub period: Option<Duration>,
+}
+
+impl<'a> Row<'a> {
+    fn read(line: &'a str) -> io::Result<Self> {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (place, period) = match words.as_slice() {
+            [place @ .., "every", minutes] => {
+                let minutes: NonZeroU32 = minutes.parse().map_err(|_| {
+                    io::Error::other(format!("{minutes:?} is no number of minutes"))
+                })?;
+                (place, Some(lasting(minutes)))
+            }
+            place => (place, None),
+        };
+        let (name, address, keys) = match place {
+            [name, address] => (name, address, None),
+            [name, address, keys] => (name, address, Some(Path::new(*keys))),
+            _ => {
+                return Err(io::Error::other(
+                    "a place is its name, its address and the file of its access key",
+                ));
+            }
+        };
+        Ok(Self {
+            name: name.parse().map_err(io::Error::other)?,
+            address,
+            keys,
+            period,
+        })
+    }
+}
+
+/// The files of the place that `row` says.
+fn files(row: &Row<'_>) -> io::Result<Files> {
+    let files = archival::files(row.name.clone(), row.address, row.keys)?;
+    Ok(match row.period {
         Some(period) => files.every(period),
         None => files,
     })
+}
+
+/// What `open` makes of each place that the file at `path` says, a line for
+/// each, and none twice.
+pub(super) fn listed<T>(
+    path: &Path,
+    open: impl Fn(&Row<'_>) -> io::Result<T>,
+) -> io::Result<Vec<T>> {
+    let unread = |error: String| io::Error::other(format!("places {}: {error}", path.display()));
+    let text = fs::read_to_string(path).map_err(|error| unread(error.to_string()))?;
+    let mut names = BTreeSet::new();
+    let mut places = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let row = Row::read(line).and_then(|row| open(&row).map(|place| (row.name, place)));
+        let (name, place) = row.map_err(|error| unread(format!("{line:?}: {error}")))?;
+        if names.contains(&name) {
+            return Err(unread(format!("it names {name} twice")));
+        }
+        let _new = names.insert(name);
+        places.push(place);
+    }
+    if places.is_empty() {
+        return Err(unread("it names no place".to_owned()));
+    }
+    Ok(places)
 }
 
 /// The options that a copy is read with, one at a time.
@@ -485,7 +520,7 @@ mod tests {
     use oleaph_crypto::{KeyPurpose, NodeSecret};
 
     use super::{
-        Assigning, Bringing, Copied, Listed, Pace, Places, Rounds, Showing, Target, place,
+        Assigning, Bringing, Copied, Listed, Pace, Places, Rounds, Row, Showing, Target, files,
     };
     use crate::args::UsageError;
     use crate::args::archival;
@@ -637,11 +672,9 @@ mod tests {
         let text = format!("# ours\n\nb2 https://b2.example/bucket/oleaph {key}\n nas /mnt/nas\n");
         assert_eq!(read(&text), Ok(vec!["b2".to_owned(), "nas".to_owned()]));
         assert_eq!(read("nas /a every 5"), Ok(vec!["nas".to_owned()]));
-        assert_eq!(
-            place("nas /a every 5").unwrap().period(),
-            Duration::from_secs(300)
-        );
-        assert_eq!(place("nas /a").unwrap().period(), Duration::ZERO);
+        let open = |line| Row::read(line).and_then(|row| files(&row)).unwrap();
+        assert_eq!(open("nas /a every 5").period(), Duration::from_secs(300));
+        assert_eq!(open("nas /a").period(), Duration::ZERO);
         for (wrong, why) in [
             ("# none", "no place"),
             ("nas /a\nnas /b", "nas twice"),

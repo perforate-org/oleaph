@@ -17,12 +17,17 @@
 /// looks at: a row that was named may otherwise go after the look, by someone
 /// who has not heard of the reference.
 ///
+/// A reference may also bind only what is written from then on (`NOT VALID`): it is
+/// declared, and nobody looks. When all rows are to keep to it after all, that is
+/// declared as if it were new, with marks and a look of its own. If a row does not,
+/// it is as before.
+///
 /// Rows that name some are found by an index. Where none is ready by the
 /// catalog that a transaction goes by, it looks at all of them; that nothing is
 /// missed by an index that is ready is what `specs/indexes` checks.
 ///
-/// The code is `crates/access/query/src/tabling.rs` (`Tabling::refer`, who
-/// builds) and `crates/access/gql/src/run/change/refer.rs`: `follow`, which is
+/// The code is `crates/access/query/src/tabling.rs` (`Tabling::refer` and
+/// `Tabling::prove`, who build) and `crates/access/gql/src/run/change/refer.rs`: `follow`, which is
 /// `name` and `remove`, and `hold`, which is `look`.
 module references {
   /// Those who read catalogs and go by them: nodes, and whoever builds.
@@ -48,6 +53,8 @@ module references {
   pure val Declared = 1
   /// Each row that names something names what is there.
   pure val Settled = 2
+  /// Writers keep to it, and nobody looks at what was there before.
+  pure val Unproven = 3
 
   /// What becomes of the rows that name one that goes.
   /// They are in its way.
@@ -226,7 +233,10 @@ module references {
     known.get(c) == catalog,
     catalog < Most,
     or {
-      phase == Absent and said == Declared,
+      phase == Absent and Set(Declared, Unproven).contains(said),
+      phase == Unproven and said == Declared,
+      // Some row names what is not there, and it is as before.
+      phase == Declared and said == Unproven,
       and {
         phase == Declared,
         said == Settled,
@@ -252,7 +262,7 @@ module references {
     nondet parent = Parents.oneOf()
     nondet none = Set(parent, Nothing).oneOf()
     nondet what = Set(Refuse, LetGo).oneOf()
-    nondet said = Absent.to(Settled).oneOf()
+    nondet said = Absent.to(Unproven).oneOf()
     any {
       learn(c),
       name(c, child, none),
@@ -366,6 +376,31 @@ module many {
   run aLookWaitsForWhatIsFoundTest = start(Fine, Both)
     .then(advance("A", Declared))
     .then(look("A", 0))
+    .fail()
+
+  /// Nobody looks at what names nothing there, but more of it does not come.
+  run aReferenceBindsWhatIsWrittenTest = changed(Fine, Set("y"))
+    .then(advance("A", Unproven))
+    .then(mark("A", 0))
+    .expect(safety and names.get("u") == "x")
+    .then(name("A", "v", "x"))
+    .fail()
+  run whatIsLookedAtLaterIsFoundTest = changed(Fine, Set("y"))
+    .then(advance("A", Unproven)).then(advance("A", Declared))
+    .then(find("A"))
+    .then(mark("A", 0)).then(mark("A", 1)).then(mark("A", 2))
+    .then(look("A", 0))
+    .fail()
+  run aReferenceComesToBindAllTest = changed(Fine, Both)
+    .then(advance("A", Unproven)).then(advance("A", Declared))
+    .then(find("A"))
+    .then(mark("A", 0)).then(mark("A", 1)).then(mark("A", 2))
+    .then(look("A", 0)).then(look("A", 1)).then(look("A", 2))
+    .then(advance("A", Settled))
+    .expect(safety and not(isSettled))
+  run whatBindsSomeIsNotSettledTest = changed(Fine, Both)
+    .then(advance("A", Unproven))
+    .then(advance("A", Settled))
     .fail()
 
   /// What "A" saw is of a reference that was taken back.

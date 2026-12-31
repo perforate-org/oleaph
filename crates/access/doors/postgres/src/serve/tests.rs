@@ -372,6 +372,13 @@ fn what_is_stored_needs_no_looking_after() {
                 ("ANALYZE", "ANALYZE, idle"),
                 ("ANALYZE VERBOSE t (k)", "ANALYZE, idle"),
                 ("ANALYZE none", "error 42P01, idle"),
+                ("REINDEX TABLE CONCURRENTLY t", "REINDEX, idle"),
+                ("REINDEX (VERBOSE) INDEX t_pkey", "REINDEX, idle"),
+                ("REINDEX INDEX none", "error 42P01, idle"),
+                (
+                    "BEGIN; REINDEX TABLE t; ROLLBACK",
+                    "BEGIN, REINDEX, ROLLBACK, idle",
+                ),
                 ("VACUUM (ANALYZE, FULL) t", "VACUUM, idle"),
                 ("VACUUM none", "error 42P01, idle"),
                 ("BEGIN; ANALYZE t", "BEGIN, ANALYZE, within"),
@@ -403,6 +410,24 @@ fn rows_meet_conditions() {
                     "error 42710, idle",
                 ),
                 ("ALTER TABLE t ADD CHECK (j < 8)", "error 42703, idle"),
+                (
+                    "ALTER TABLE t ADD CONSTRAINT more CHECK (k > 1) NOT VALID",
+                    "ALTER TABLE, idle",
+                ),
+                ("INSERT INTO t VALUES (0, 'x')", "error 23514, idle"),
+                (
+                    "ALTER TABLE t VALIDATE CONSTRAINT more",
+                    "error 23514, idle",
+                ),
+                (
+                    "ALTER TABLE t VALIDATE CONSTRAINT none",
+                    "error 42704, idle",
+                ),
+                (
+                    "BEGIN; ALTER TABLE t DROP CONSTRAINT more; ALTER TABLE t ADD CONSTRAINT more \
+                     CHECK (k > 0) NOT VALID; ALTER TABLE t VALIDATE CONSTRAINT more; COMMIT",
+                    "BEGIN, ALTER TABLE, ALTER TABLE, ALTER TABLE, COMMIT, idle",
+                ),
                 ("ALTER TABLE t ADD CHECK (v < now())", "error 0A000, idle"),
                 (
                     "BEGIN; ALTER TABLE t DROP CONSTRAINT few; INSERT INTO t VALUES (9, 'x'); \

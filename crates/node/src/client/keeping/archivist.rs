@@ -19,7 +19,7 @@ pub(super) struct Archivist {
 }
 
 /// Runs `work`, which waits for files, where that holds up nothing else.
-pub(super) async fn off<T: Send + 'static>(
+pub(in crate::client) async fn off<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> io::Result<T> {
     tokio::task::spawn_blocking(work)
