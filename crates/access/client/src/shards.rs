@@ -418,20 +418,15 @@ pub struct Witnesses {
 }
 
 impl Witnesses {
-    /// The write `id`, to go to `replicas`, with none given up on.
+    /// The write `id`, to go to `replicas`, once its gateway had `given_up` on
+    /// others.
     #[must_use]
-    pub fn new(id: FastId, replicas: BTreeSet<NodeId>) -> Self {
+    pub const fn new(id: FastId, replicas: BTreeSet<NodeId>, given_up: GivenUp) -> Self {
         Self {
             id,
-            given_up: GivenUp::default(),
+            given_up,
             replicas,
         }
-    }
-
-    /// The write, sent once its gateway had `given_up` on others.
-    #[must_use]
-    pub fn giving_up(self, given_up: GivenUp) -> Self {
-        Self { given_up, ..self }
     }
 
     /// Its id.
@@ -596,7 +591,7 @@ mod tests {
     use std::time::Duration;
 
     use futures_util::FutureExt as _;
-    use oleaph_consensus::{FastId, NodeId};
+    use oleaph_consensus::{FastId, GivenUp, NodeId};
     use oleaph_meta::Assurance;
     use oleaph_meta::keepers::Layouts;
     use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -634,7 +629,11 @@ mod tests {
     }
 
     fn witnesses() -> Witnesses {
-        Witnesses::new(FastId::new(9, 1), BTreeSet::from([NodeId::new(2)]))
+        Witnesses::new(
+            FastId::new(9, 1),
+            BTreeSet::from([NodeId::new(2)]),
+            GivenUp::default(),
+        )
     }
 
     impl Shards for Noted {
