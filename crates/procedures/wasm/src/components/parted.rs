@@ -35,7 +35,8 @@ use wasm_encoder::{
     ModuleArg, ModuleSection, ModuleType,
 };
 use wasmparser::{
-    BinaryReader, ComponentAlias, ComponentAliasSectionReader, ComponentExternalKind,
+    BinaryReader, ComponentAlias, ComponentAliasSectionReader, ComponentExportSectionReader,
+    ComponentExternalKind, ComponentInstance, ComponentInstanceSectionReader,
     ComponentOuterAliasKind, Parser, Payload,
 };
 
@@ -120,13 +121,47 @@ fn numbers_no_module(section: &Section<'_>) -> bool {
 /// Whether `section` is past the main module and either renumbered here or
 /// numbers nothing that moves: no core type, and no component that reaches
 /// out to a core module. With no core type, it imports no module either, a
-/// module's type being one.
+/// module's type being one. Nor may it hand the main module itself to others,
+/// who would get one that takes its memory from the image.
 fn sees_shift_alike(section: &Section<'_>) -> bool {
     match section.id() {
         id::CORE_TYPE => false,
         id::COMPONENT => reaches_no_module(section.bytes()),
+        id::INSTANCE => gives_no_main(section.reader()),
+        id::EXPORT => exports_no_main(section.reader()),
         _ => true,
     }
+}
+
+/// Whether what the component names as `kind` and `index` is its main module.
+fn is_main(kind: ComponentExternalKind, index: u32) -> bool {
+    kind == ComponentExternalKind::Module && index == 0
+}
+
+/// Whether the instances `reader` reads are given nothing that is the main
+/// module.
+fn gives_no_main(reader: BinaryReader<'_>) -> bool {
+    ComponentInstanceSectionReader::new(reader).is_ok_and(|instances| {
+        instances.into_iter().all(|instance| {
+            instance.is_ok_and(|instance| match instance {
+                ComponentInstance::Instantiate { args, .. } => {
+                    !args.iter().any(|arg| is_main(arg.kind, arg.index))
+                }
+                ComponentInstance::FromExports(exports) => !exports
+                    .iter()
+                    .any(|export| is_main(export.kind, export.index)),
+            })
+        })
+    })
+}
+
+/// Whether none of the exports `reader` reads is the main module.
+fn exports_no_main(reader: BinaryReader<'_>) -> bool {
+    ComponentExportSectionReader::new(reader).is_ok_and(|exports| {
+        exports
+            .into_iter()
+            .all(|export| export.is_ok_and(|export| !is_main(export.kind, export.index)))
+    })
 }
 
 /// Whether the aliases `reader` reads add no core module.

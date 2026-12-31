@@ -143,7 +143,7 @@ impl Reencode for Moved {
 impl ReencodeComponent for Moved {
     fn module_index(&mut self, ty: u32) -> u32 {
         match self.0 {
-            Ahead::Image if ty == 0 => 0,
+            // The main module is only ever instantiated, by `instance`.
             Ahead::Image => ty.saturating_add(1),
             Ahead::Base(_) => ty.saturating_add(2),
         }
