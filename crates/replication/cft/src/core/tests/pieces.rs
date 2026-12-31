@@ -159,6 +159,22 @@ fn a_follower_that_does_not_answer_is_sent_so_many_small_appends() {
     assert!((15 << 10..=16 << 10).contains(&count), "{count} appends");
 }
 
+/// What is under way to a follower that lacked something fills a piece, with
+/// what the append takes besides its entries.
+#[test]
+fn a_leader_that_went_back_sends_a_piece_and_no_more() {
+    let mut cluster = committed_at_1000();
+    cluster.flight.clear();
+    let leader = cluster.replicas.get_mut(&node(1)).unwrap();
+    let commands = (0..3).map(|_| vec![7_u8; PIECE - 1024 - 16]);
+    let (_, step) = leader.core.propose(commands).unwrap();
+    cluster.carry(node(1), step);
+    cluster.flight.clear();
+    let at = Time::from_millis(1000);
+    answer(&mut cluster, Answer::Lacks(Index::new(2)), at);
+    assert_eq!(entries(&sent(&mut cluster)), 1);
+}
+
 /// That a follower still holds what it held as the leader went back says
 /// nothing of what was sent since.
 #[test]
@@ -353,6 +369,21 @@ fn pieces_that_cut_the_log_wait_for_an_entry_of_the_leaders_term() {
     assert_eq!(hand(&mut core, at(2), &entries[..1]), took(4), "once more");
     assert_eq!(core.log.last(), ended);
     let _written = hand(&mut core, at(4), &entries[2..]);
+    assert_eq!(core.log.after(Index::new(2)), entries, "all at once");
+}
+
+/// The leader went back further than the pieces that came begin.
+#[test]
+fn a_piece_before_those_that_came_takes_their_place() {
+    let (mut core, entries) = n3_ends_in_term_2();
+    let ended = core.log.last();
+    let at = |index, term| Position::new(Index::new(index), Term::new(term));
+    let took = |index| vec![Answer::Took(Index::new(index))];
+    assert_eq!(hand(&mut core, at(2, 1), &entries[..2]), took(4));
+    let earlier = [entries[0].clone(), entries[0].clone()];
+    assert_eq!(hand(&mut core, at(1, 0), &earlier), took(3));
+    assert_eq!(core.log.last(), ended);
+    let _written = hand(&mut core, at(3, 1), &entries[1..]);
     assert_eq!(core.log.after(Index::new(2)), entries, "all at once");
 }
 
