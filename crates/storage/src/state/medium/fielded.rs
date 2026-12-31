@@ -3,12 +3,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::convert::Infallible;
 use std::ops::Bound;
 use std::path::Path;
 
 use oleaph_codec::Order;
 use oleaph_crypto::merkle::Digest;
 use oleaph_field::{Bounds, FieldError, FieldId, Fields, Written};
+use oleaph_hands::{most, split};
 
 use self::gathering::{Freed, freed};
 pub use self::gathering::{Gathered, Gathering, Gathers};
@@ -40,6 +42,10 @@ mod range;
 mod stock;
 #[cfg(test)]
 mod stretches;
+
+/// How many changed keys one thread hashes at a time: too few of them are not
+/// worth handing over.
+const HASHED: usize = 1 << 10;
 
 /// Keys kept in [`Fields`], a tree over the state among them: each key's
 /// [`Versions`] as [`Versions::encode`] writes them, under its
@@ -198,6 +204,13 @@ impl Fielded {
         self.gathered().map(|kept| &kept.fields)
     }
 
+    /// The keys as they were opened, or as they were last kept, unless they are
+    /// not kept, or were split since.
+    #[must_use]
+    pub fn stock(&self) -> Option<Stock> {
+        self.kept.as_ref()?.layers.files().map(Stock::new)
+    }
+
     /// The directory, once some keys were gathered in it.
     fn gathered(&self) -> Option<&Kept> {
         self.kept.as_ref().filter(|kept| !kept.fields.is_empty())
@@ -219,9 +232,12 @@ impl Fielded {
     pub fn written(&self, within: &Bounds) -> Vec<Written> {
         let (start, end) = keys(within);
         let written = self.changed.0.range(start, end);
-        written
-            .map(|(key, versions)| (label(key), digest(&versions.into())))
-            .collect()
+        let written = written.map(|(key, versions)| (key, History::from(versions)));
+        let written: Vec<_> = written.collect();
+        let some = written.chunks(HASHED).collect();
+        let named = split(some, most(), |some| Ok::<_, Infallible>(hashed(some)));
+        let named = named.unwrap_or_else(|never| match never {});
+        named.into_iter().flatten().collect()
     }
 
     /// The labels from `first` to `last` of the keys, in order, each with the
@@ -386,12 +402,7 @@ impl Housing for Fielded {
     }
 
     fn extent(&self, first: &[u8], last: &[u8]) -> u64 {
-        let (from, to) = (key_of(first), key_of(last));
-        let from = from.map_or(Bound::Unbounded, Bound::Included);
-        let to = to.map_or(Bound::Unbounded, Bound::Included);
-        let changed = self.changed.0.weigh(from, to).bytes();
-        let fields = self.fields();
-        changed.saturating_add(fields.map_or(0, |fields| fields.extent(first, last)))
+        layers::extent(self.fields(), &self.changed.0, (first, last))
     }
 
     fn shelving(&mut self) -> Option<Shelving> {
@@ -524,6 +535,12 @@ fn left(key: &[u8], versions: &Versions, swept: Swept) -> Tally {
     } else {
         Tally::of(key, versions)
     }
+}
+
+/// Each key of `some` by its label, with the digest of what it holds.
+fn hashed(some: &[(&[u8], History<'_>)]) -> Vec<Written> {
+    let named = |(key, versions): &(&[u8], History<'_>)| (label(key), digest(versions));
+    some.iter().map(named).collect()
 }
 
 /// The digest of the leaf of a key that holds `versions`, if it holds any.

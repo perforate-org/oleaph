@@ -17,6 +17,7 @@ use futures_channel::oneshot;
 use oleaph_changes::History;
 use oleaph_consensus::{
     Duty, Error, FastPath, Members, NodeId, Peer, Reads, Replicated, Result, Route, Transaction,
+    Watched,
 };
 use oleaph_crypto::{Chain, Principal, Signature, SigningKey, VerifyingKey};
 use oleaph_graph::Swap;
@@ -95,6 +96,10 @@ pub trait Host: Send + Sync {
     /// height, and again of those the heights hold that it applies
     /// anew when it starts again; of one a state it took is past, the
     /// node learns by [`Replica::issue_of`].
+    ///
+    /// The node [tells](crate::Parted::tell) once it has the shard on disk: until then
+    /// the replica keeps on disk what makes it again, and takes no state of
+    /// after the split for its own.
     ///
     /// It learns of the shard before anyone sees by the replica that the
     /// height ran. Whatever applies the height calls it, so it must not
@@ -713,8 +718,46 @@ impl<H: Host> Replica<H> {
     /// import's sender asked so, or its state is above `ceiling`.
     #[must_use]
     pub fn outgrows(&self, ceiling: Ceiling) -> bool {
-        let point = self.holding.split_point(ceiling);
+        let point = self.holding.split_point((ceiling, Ceiling::GRAPH));
         matches!(point, Ok(Some(_)))
+    }
+
+    /// Whether a shard that [outgrows](Self::outgrows) `ceiling` is to split
+    /// now: every member posted the key it votes with in the new shard
+    /// ([`Replica::renew`]), or the shard waited for long enough
+    /// ([`Ceiling::waiting`]). One that posted none has no vote there until
+    /// that shard's committee knows it by another key.
+    #[must_use]
+    pub fn is_split_due(&self, ceiling: Ceiling) -> bool {
+        let tenure = Tenure::Heir(self.shard().epoch());
+        let late = (ceiling.waiting(), Ceiling::GRAPH.waiting());
+        self.has_all(tenure, None) || matches!(self.holding.split_point(late), Ok(Some(_)))
+    }
+
+    /// Whether this replica need wait for no more keys to endorse a split of
+    /// the shard with: every member posted its own, or it endorsed the one of
+    /// [`Replica::division`] already.
+    #[must_use]
+    pub fn knows_heirs(&self, ceiling: Ceiling) -> bool {
+        let tenure = Tenure::Heir(self.shard().epoch());
+        self.has_all(tenure, self.division(ceiling).map(Reshaping::Split))
+    }
+
+    /// The same to found `shard` with, of [`Replica::founding`] in `round`.
+    #[must_use]
+    pub fn knows_founders(&self, shard: ShardId, round: u64) -> bool {
+        let founding = self.founding(shard, round).map(Reshaping::Found);
+        self.has_all(Tenure::Founder(round), founding)
+    }
+
+    /// Whether every member posted its key for `tenure`, or this replica
+    /// endorsed `made`.
+    fn has_all(&self, tenure: Tenure, made: Option<Reshaping>) -> bool {
+        let is_made = made.is_some_and(|made| self.reshapes(&made));
+        is_made
+            || self
+                .holding
+                .consent(|consent| consent.all_renewed_for(tenure))
     }
 
     /// The split of the shard to endorse, as this replica applied it,
@@ -726,7 +769,7 @@ impl<H: Host> Replica<H> {
     /// shard ([`Replica::renew`]).
     #[must_use]
     pub fn division(&self, ceiling: Ceiling) -> Option<Division> {
-        let (at, shard) = self.holding.split_point(ceiling).ok()??;
+        let (at, shard) = self.holding.split_point((ceiling, Ceiling::GRAPH)).ok()??;
         self.holding.consent(|consent| consent.division(&shard, at))
     }
 
@@ -1748,6 +1791,9 @@ fn is_news(time: Time, now: Time) -> bool {
 /// It takes no writes on the fast path: its blocks have a fast path of
 /// their own.
 impl<H: Host> FastPath for Replica<H> {}
+
+/// The word of one member is not to be believed.
+impl<H: Host> Watched for Replica<H> {}
 
 impl<H: Host> Replicated for Replica<H> {
     type Medium = Fielded;

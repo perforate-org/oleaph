@@ -14,6 +14,7 @@ categories.workspace = true
 blake3.workspace = true
 crc32c.workspace = true
 oleaph-crypto.workspace = true
+oleaph-hands.workspace = true
 oleaph-metrics.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

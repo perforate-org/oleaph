@@ -114,6 +114,6 @@ impl Nursery {
     /// Takes the files of the fields `gone` out of the directory.
     pub(crate) fn remove(&self, gone: &[FieldId]) -> io::Result<()> {
         gone.iter()
-            .try_for_each(|&id| disk::remove_file(&self.path(id)))
+            .try_for_each(|&id| disk::remove_apart(&self.path(id)))
     }
 }

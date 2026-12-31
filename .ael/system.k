@@ -58,7 +58,7 @@ ael.Component("edge") {
 
 ael.Component("hands") {
     title = "Threads to split work among"
-    statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long."
+    statement = "The threads that wait to take part of a piece of the database's own work, such as applying a height, when one takes too long. Work for later, such as writing a state to disk, is split among others, which give way to them."
 }
 
 ael.Component("rates") {
@@ -172,6 +172,11 @@ ael.Component("shard") {
     statement = "Key spans, shard maps for routing, and the state of one shard with its splits."
 }
 
+ael.Component("watches") {
+    title = "Watches of what was read"
+    statement = "What a shard's leader watches for the nodes that keep answers up to date: what a question read there. The first write to some of it is told once. It is in memory alone, and a node learns when it is gone."
+}
+
 ael.Component("consensus") {
     title = "Consensus boundary"
     statement = "What a replicated shard offers, whatever protocol replicates it."
@@ -227,6 +232,11 @@ ael.Component("deploy") {
 ael.Component("link") {
     title = "Linking a repository"
     statement = "Has the CI jobs of a repository at GitHub or a GitLab deploy an app: asks the service for the numbers it is known by, has its jobs added to the publishers of a space, and says which files the repository is to have. No job that may ask for a token runs what is in the repository."
+}
+
+ael.Component("live") {
+    title = "Answers kept up to date"
+    statement = "Reads an answer again once a leader tells that something it was read from changed, as the same caller and with what that caller may see by then. Whoever follows several has them all as of one moment, and is told of those alone that are another. Where a node cannot tell whether an answer stands, it does not say that it does."
 }
 
 ael.Component("http") {
@@ -534,6 +544,7 @@ impl.Bind(ref.component("tree")) { owns = [impl.glob("crates/disk/tree/**")] }
 impl.Bind(ref.component("field")) { owns = [impl.glob("crates/disk/field/**")] }
 impl.Bind(ref.component("storage")) { owns = [impl.glob("crates/storage/**")] }
 impl.Bind(ref.component("shard")) { owns = [impl.glob("crates/shard/**")] }
+impl.Bind(ref.component("watches")) { owns = [impl.glob("crates/shard/watches/**")] }
 impl.Bind(ref.component("consensus")) { owns = [impl.glob("crates/consensus/**")] }
 impl.Bind(ref.component("cft")) { owns = [impl.glob("crates/replication/cft/**")] }
 impl.Bind(ref.component("raft")) { owns = [impl.glob("crates/replication/raft/**")] }
@@ -545,6 +556,7 @@ impl.Bind(ref.component("changes")) { owns = [impl.glob("crates/procedures/chang
 impl.Bind(ref.component("deploy")) { owns = [impl.glob("crates/procedures/deploy/**")] }
 impl.Bind(ref.component("link")) { owns = [impl.glob("crates/procedures/link/**")] }
 impl.Bind(ref.component("search")) { owns = [impl.glob("crates/access/doors/search/**")] }
+impl.Bind(ref.component("live")) { owns = [impl.glob("crates/access/client/live/**")] }
 impl.Bind(ref.component("http")) { owns = [impl.glob("crates/access/http/**")] }
 impl.Bind(ref.component("mcp")) { owns = [impl.glob("crates/access/mcp/**")] }
 impl.Bind(ref.component("lua")) { owns = [impl.glob("crates/procedures/lua/**")] }

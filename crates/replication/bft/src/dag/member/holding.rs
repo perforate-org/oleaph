@@ -84,9 +84,7 @@ impl Holding {
             None => (By::Ledger, runner.pass(due.load())?),
         };
         ran(came.0, &runner);
-        let executed = runner.finish(due, came)?;
-        let each = executed.settling().ran().iter();
-        each.flat_map(|one| one.settled().parted()).for_each(part);
+        let executed = runner.finish(due, came, part)?;
         drop(runner);
         Ok(executed)
     }
@@ -120,6 +118,12 @@ impl Holding {
     pub(super) fn gather(&self) -> io::Result<()> {
         let runner = self.runner.try_write();
         runner.map_or(Ok(()), |mut runner| runner.gather())
+    }
+
+    /// Has it wait at each checkpoint for the states before, as
+    /// [`Archive::wait`](super::archive::Archive::wait) does.
+    pub(super) fn wait(&self) {
+        self.runner.write().wait();
     }
 
     /// How many bytes of the ledger's graph are in memory.
@@ -254,13 +258,16 @@ impl Holding {
     /// # Errors
     ///
     /// When a key cannot be read.
-    pub fn split_point(&self, ceiling: Ceiling) -> Result<Option<(Vec<u8>, Shard)>, Fault> {
+    pub fn split_point(
+        &self,
+        (ceiling, graph): (Ceiling, Ceiling),
+    ) -> Result<Option<(Vec<u8>, Shard)>, Fault> {
         let ledger = self.ledger();
         let at = match ledger.asked() {
             Some(asked) => Some(asked.to_vec()),
             None => ceiling
                 .split_point(ledger.reading())?
-                .or_else(|| Ceiling::GRAPH.graph_split_point(ledger.reading())),
+                .or_else(|| graph.graph_split_point(ledger.reading())),
         };
         let split = at.map(|at| (at, ledger.shard().clone()));
         drop(ledger);

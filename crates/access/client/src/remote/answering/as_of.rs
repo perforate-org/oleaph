@@ -9,14 +9,16 @@ mod walk;
 use std::error::Error;
 use std::mem::take;
 use std::slice;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use oleaph_consensus::Replicated;
-use oleaph_gql::{Posed, Stage};
+use oleaph_gql::{Posed, Room, Stage};
 use oleaph_graph::Found;
-use oleaph_shard::Reading;
-use oleaph_storage::{Deadline, Keys, Unsettled};
+use oleaph_shard::{Reading, SpaceId};
+use oleaph_shares::{Portion, Store};
+use oleaph_storage::{Deadline, Keys, Unsettled, Witness};
 use oleaph_turns::Whose;
+use oleaph_watches::Recorder;
 
 use self::part::{Part, Unread};
 use self::query::Begun;
@@ -32,6 +34,19 @@ const MOST_AT_ONCE: usize = 1 << 10;
 
 /// How often the shard goes on with the rows or the walk of one look.
 const TURNS: u32 = 16;
+
+/// The most bytes that the queries take which the members in this process answer for
+/// those who asked them, all together. What finds no room is left to whoever asked, who
+/// has room of their own for it or not.
+const MOST_TAKEN: usize = 536_870_912;
+
+/// What they take, by the space that they are asked of.
+static TAKEN: LazyLock<Store<SpaceId>> = LazyLock::new(|| Store::of(MOST_TAKEN));
+
+/// The memory for what is asked of `space` in one call.
+fn room(space: SpaceId) -> Room {
+    Room::sharing(TAKEN.load(space, Portion::Same))
+}
 
 /// Why a [`Look`] finds nothing in a shard.
 #[derive(Debug)]
@@ -98,14 +113,17 @@ struct Sights<'a> {
     /// What has not gone as far as it may.
     way: Option<Way<'a>>,
     seen: Vec<Sight>,
+    /// The memory for each of them.
+    room: Room,
 }
 
 impl<'a> Sights<'a> {
-    fn new(looks: &'a [Look]) -> Self {
+    fn new(looks: &'a [Look], room: Room) -> Self {
         Self {
             ahead: looks.iter(),
             way: None,
             seen: Vec::new(),
+            room,
         }
     }
 
@@ -127,13 +145,19 @@ impl<'a> Sights<'a> {
             self.seen.extend(vertices(&mut self.ahead, part)?);
             match self.ahead.next() {
                 Some(Look::Rows(fragment)) => {
-                    self.way = Some(Way::Rows(Box::new(Rows::begin(part, fragment)?)));
+                    self.way = Some(Way::Rows(Box::new(Rows::begin(
+                        part,
+                        fragment,
+                        self.room.another(),
+                    )?)));
                 }
                 Some(Look::Walk(walk)) => self.way = Some(Way::Walk(Walking::begin(part, walk)?)),
-                Some(Look::Query(question)) => match query::begin(part, question)? {
-                    Begun::Answered(sight) => self.seen.push(sight),
-                    Begun::Long(posed) => return Ok(Seen::Long(posed)),
-                },
+                Some(Look::Query(question)) => {
+                    match query::begin(part, question, self.room.another())? {
+                        Begun::Answered(sight) => self.seen.push(sight),
+                        Begun::Long(posed) => return Ok(Seen::Long(posed)),
+                    }
+                }
                 Some(look) => self.seen.push(see(look, part)?),
                 None => return Ok(Seen::All(take(&mut self.seen))),
             }
@@ -205,13 +229,19 @@ fn see<M: Keys>(look: &Look, part: &Part<'_, M>) -> Result<Sight, Blind<M::Error
 /// committee: when only the shard's clock is short of the moment, it pledges
 /// that nothing more commits by then ([`Replicated::pledge`]) and reads
 /// again, so an idle shard is read in one call too.
-pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
-    let reply = answer(replica, asked, Deadline::ZERO).await;
+///
+/// What it looks at `recorder` notes, if there is one.
+pub(super) async fn lead(
+    replica: &impl Replicated,
+    asked: &AsOf,
+    recorder: Option<&Arc<Recorder>>,
+) -> Reply {
+    let reply = answer(replica, asked, (Deadline::ZERO, recorder)).await;
     if !matches!(reply, Reply::Unsettled(Unsettled::Open { .. })) {
         return reply;
     }
     match replica.pledge(asked.moment()).await {
-        Ok(pledged) => answer(replica, asked, pledged).await,
+        Ok(pledged) => answer(replica, asked, (pledged, recorder)).await,
         Err(error) => failed(error),
     }
 }
@@ -221,12 +251,16 @@ pub(super) async fn lead(replica: &impl Replicated, asked: &AsOf) -> Reply {
 ///
 /// What it finds is of one moment, however often others have a turn in
 /// between.
-async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> Reply {
+async fn answer<R: Replicated>(
+    replica: &R,
+    asked: &AsOf,
+    (pledged, recorder): (Deadline, Option<&Arc<Recorder>>),
+) -> Reply {
     let moment = asked.moment();
-    let mut sights = Sights::new(asked.looks());
+    let mut sights = Sights::new(asked.looks(), room(replica.shard().space()));
     loop {
         let turn = replica.read(|state| {
-            let state = state.pledged(pledged);
+            let state = noted(state.pledged(pledged), recorder);
             told(state, moment, sights.go(&Part::new(state, moment)))
         });
         let posed = match turn.await.map_err(failed).and_then(settled) {
@@ -235,9 +269,10 @@ async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> 
             Ok(Seen::Long(posed)) => posed,
             Err(reply) => return reply,
         };
+        let recorder = recorder.cloned();
         let whose = Whose::of((replica.shard().space(), "queries"));
         let apart = replica.read_apart(whose, move |state| {
-            let state = state.pledged(pledged);
+            let state = noted(state.pledged(pledged), recorder.as_ref());
             told(
                 state,
                 moment,
@@ -249,6 +284,15 @@ async fn answer<R: Replicated>(replica: &R, asked: &AsOf, pledged: Deadline) -> 
             Err(reply) => return reply,
         }
     }
+}
+
+/// `state`, what is read of which `recorder` notes, if there is one.
+pub(super) fn noted<'s, M>(
+    state: Reading<'s, M>,
+    recorder: Option<&'s Arc<Recorder>>,
+) -> Reading<'s, M> {
+    let witness = recorder.map(|recorder| -> &dyn Witness { recorder.as_ref() });
+    state.witnessed(witness)
 }
 
 /// What was seen in a turn, or the reply when there is nothing to see; the
@@ -276,12 +320,46 @@ fn told<M: Keys, T>(
     };
     Ok(Err(match blind {
         Blind::Elsewhere => Reply::Misrouted(state.shard().clone()),
-        Blind::Unsettled(Unsettled::Open { closed }) => state
-            .kv()
-            .held_before(moment)
-            .map_or(Reply::Unsettled(Unsettled::Open { closed }), Reply::Refused),
-        Blind::Unsettled(unsettled) => Reply::Unsettled(unsettled),
+        Blind::Unsettled(unsettled) => waiting(state, moment, unsettled),
         Blind::Unfit(why) => Reply::Failed(why),
         Blind::Medium(error) => return Err(error),
     }))
+}
+
+/// Why `state`, which is `unsettled`, cannot tell what was as of `moment`.
+pub(super) fn waiting<M: Keys>(
+    state: Reading<'_, M>,
+    moment: Deadline,
+    unsettled: Unsettled,
+) -> Reply {
+    let held = match unsettled {
+        Unsettled::Open { .. } => state.kv().held_before(moment),
+        Unsettled::Forgotten | _ => None,
+    };
+    held.map_or(Reply::Unsettled(unsettled), Reply::Refused)
+}
+
+#[cfg(test)]
+mod tests {
+    use oleaph_shard::SpaceId;
+
+    use super::room;
+
+    //= docs/protection.md#memory-for-requests
+    //# What a node
+    //# works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
+    //# of it.
+    #[test]
+    fn one_space_takes_half_of_what_there_is_for_all_of_them() {
+        let [one, other] = [1, 2].map(|space| room(SpaceId::new(space)));
+        let mebibytes = |many: usize| many << 20;
+        assert!(one.take(mebibytes(257)).is_err());
+        let held = one.take(mebibytes(250));
+        assert!(held.is_ok());
+        // Half of what the first left.
+        assert!(other.take(mebibytes(132)).is_err());
+        assert!(other.take(mebibytes(125)).is_ok());
+        drop(held);
+        assert!(other.take(mebibytes(250)).is_ok());
+    }
 }

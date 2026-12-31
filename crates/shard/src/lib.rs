@@ -37,6 +37,7 @@
 //! ```
 
 mod ceiling;
+mod glance;
 mod id;
 mod joined;
 mod manifest;
@@ -50,6 +51,7 @@ mod weight;
 
 pub use ceiling::{BadCeiling, Ceiling};
 
+pub use glance::Glance;
 pub use id::{Epoch, ShardId, SpaceId};
 pub use joined::{Unjoined, settle};
 pub use manifest::{Cutting, Manifest, Missing};

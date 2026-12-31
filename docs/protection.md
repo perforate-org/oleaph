@@ -36,12 +36,26 @@ PostgreSQL clients share 512 MiB for that; change it with `--unanswered <MiB>`.
   `OOM`. A statement of PostgreSQL that finds more rows than there is room for fails with `53200`,
   unless it has changed something for good.
 - **So does what a connection keeps between its requests**: the commands of a `MULTI`, the channels
-  that it listens on, prepared statements, cursors, and the rows of a `COPY` that are on the way.
+  that it listens on, prepared statements, cursors, temporary tables, and the rows of a `COPY` that
+  are on the way.
+- **What a query holds while it runs counts too**: its rows, what it read, and what its transaction
+  changed so far. One query holds at most 512 MiB, and so does one transaction. One that finds no
+  room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. What a node
+  works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half
+  of it.
+- **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for
+  each query within it. One that finds no room for that is refused in the same way, before it is
+  read. An `INSERT` of a hundred thousand values fits; send more in several, or with `COPY`.
+- **A short query does not take long to plan.** One in SQL has at most 1,664 columns, and joins at
+  most 256 tables. One whose queries within each other make more work than its length allows is
+  refused with `54001` over PostgreSQL.
 - **A request has to keep coming.** It may stop for 60 seconds, and what comes buys time at the pace
   of 4 KiB a second. One that comes more slowly than that is given up, with `408` over HTTP. Between
   requests a Redis or PostgreSQL client may say nothing for as long as it likes.
 - **What the head of an HTTP request shows to be in vain is refused without its body**: one that says
   it is too long, one to a space that is not there, and one whose signature expired.
+- **[Answers that are followed](live.md) count too**, once for all who share one. An answer that
+  finds no room comes as a `503`, and is tried again.
 - **A client that is refused while it is still sending** may go on for up to 30 seconds, of which the
   node keeps nothing, so that it gets to read the answer.
 

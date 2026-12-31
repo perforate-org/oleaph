@@ -1,8 +1,11 @@
 //! How much memory that takes which a connection keeps.
 
+use std::vec;
+
 use oleaph_doors::Load;
-use oleaph_gql::Answer;
-use oleaph_query::Value;
+use oleaph_gql::Lease;
+use oleaph_gql::{Answer, weight};
+use oleaph_query::{Room, Value};
 
 use crate::refusal::Refusal;
 
@@ -24,97 +27,73 @@ pub(super) fn of_answer(answer: &Answer) -> usize {
 
 /// The same of `values`.
 pub(super) fn of_values<'v>(values: impl IntoIterator<Item = &'v Value>) -> usize {
-    let values = values.into_iter().map(of_value);
+    let values = values.into_iter().map(weight);
     values.fold(0, usize::saturating_add)
 }
 
-/// The same of `value`.
-fn of_value(value: &Value) -> usize {
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "the others hold nothing beside themselves"
-    )]
-    let held = match value {
-        Value::Text(text) => text.len(),
-        Value::Bytes(bytes) => bytes.len(),
-        Value::Json(json) => json.as_bytes().len(),
-        Value::List(values) => of_values(values),
-        Value::Path(elements) => size_of_val(elements.as_slice()),
-        Value::Record(fields) => {
-            let names = fields.iter().map(|(name, _)| name.len());
-            let names = names.map(|name| name.saturating_add(size_of::<String>()));
-            names.fold(
-                of_values(fields.iter().map(|(_, held)| held)),
-                usize::saturating_add,
-            )
-        }
-        Value::Extension(value) => size_of_val(&**value),
-        _ => 0,
-    };
-    held.saturating_add(size_of::<Value>())
+/// About how many bytes a statement takes beside its text, where many come in one.
+const EACH: usize = 128;
+
+/// The statements of one text that are still to be done, one after another.
+#[derive(Debug)]
+pub(super) struct Statements {
+    texts: vec::IntoIter<String>,
+    #[expect(dead_code, reason = "it counts for as long as it is there")]
+    lease: Lease,
 }
+
+impl Statements {
+    /// Those of `text`, which take their memory of `room`.
+    ///
+    /// # Errors
+    ///
+    /// When there is no room for them, or a quote does not end.
+    pub(super) fn of(text: &str, room: &Room) -> Result<Self, Refusal> {
+        let most = text.split(';').count();
+        let bytes = most.saturating_mul(EACH).saturating_add(text.len());
+        let lease = room.take(bytes);
+        let lease = lease.map_err(|_| Refusal::crowded("so many statements"))?;
+        let texts = leaph_sql::split(text)?.into_iter().map(str::to_owned);
+        let texts = texts.collect::<Vec<_>>().into_iter();
+        Ok(Self { texts, lease })
+    }
+}
+
+impl Iterator for Statements {
+    type Item = String;
+
+    fn next(&mut self) -> Option<String> {
+        self.texts.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.texts.size_hint()
+    }
+}
+
+impl ExactSizeIterator for Statements {}
 
 #[cfg(test)]
 mod tests {
-    use std::any::Any;
-    use std::fmt;
-
-    use leaph_gql::ExtensionValue;
-    use leaph_gql::types::PathElement;
     use oleaph_gql::Answer;
-    use oleaph_query::Value;
+    use oleaph_query::{Room, Value};
 
-    use super::{of_answer, of_value};
-
-    /// A value of a kind that the language does not know.
-    #[derive(Debug, Clone, PartialEq)]
-    struct Odd([u8; 40]);
-
-    impl fmt::Display for Odd {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("odd")
-        }
-    }
-
-    impl ExtensionValue for Odd {
-        fn type_name(&self) -> &'static str {
-            "ODD"
-        }
-
-        fn clone_box(&self) -> Box<dyn ExtensionValue> {
-            Box::new(self.clone())
-        }
-
-        fn eq_ext(&self, other: &dyn ExtensionValue) -> bool {
-            other.as_any().downcast_ref() == Some(self)
-        }
-
-        fn as_any(&self) -> &dyn Any {
-            self
-        }
-    }
+    use super::{EACH, Statements, of_answer};
+    use crate::refusal::State;
 
     #[test]
-    fn a_value_weighs_what_it_holds_and_itself() {
-        let bare = size_of::<Value>();
-        let text = |length| Value::Text("x".repeat(length));
-        let record = Value::Record(vec![("name".to_owned(), text(5))]);
-        for (value, weight) in [
-            (Value::Null, 0),
-            (Value::Int64(1), 0),
-            (text(100), 100),
-            (Value::Bytes(vec![0; 7]), 7),
-            (Value::List(vec![text(3), Value::Null]), 3 + 2 * bare),
-            (Value::Json("[1,2]".parse().unwrap()), 5),
-            (
-                Value::Path(vec![PathElement::Vertex(Vec::new().into()); 3]),
-                3 * size_of::<PathElement>(),
-            ),
-            (Value::Extension(Box::new(Odd([0; 40]))), 40),
-            (record, 4 + size_of::<String>() + 5 + bare),
-        ] {
-            assert_eq!(of_value(&value), weight + bare, "{value}");
-        }
+    fn statements_are_split_where_there_is_room_for_them() {
+        let text = format!("SELECT 1; SELECT 2{}", ";".repeat(10_000));
+        let split = Statements::of(&text, &Room::default()).unwrap();
+        assert_eq!(
+            split.collect::<Vec<_>>(),
+            ["SELECT 1", " SELECT 2"].map(str::trim)
+        );
+
+        let room = Room::for_most(5_000 * EACH);
+        let refused = Statements::of(&text, &room).unwrap_err();
+        assert_eq!(refused.state(), State::OutOfMemory);
+        assert_eq!(room.taken(), 0);
     }
 
     #[test]

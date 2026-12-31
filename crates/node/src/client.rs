@@ -38,9 +38,10 @@ use oleaph_client::{
 };
 use oleaph_consensus::{NodeId, Peer};
 use oleaph_crypto::Principal;
+use oleaph_doors::Load;
 use oleaph_doors::listening::Relay;
 use oleaph_edge::Entrance;
-use oleaph_http::{Channels, Door, Handed, Views};
+use oleaph_http::{Channels, Door, Handed, Live, Views};
 use oleaph_join::resolve;
 use oleaph_logs::RequestId;
 use oleaph_meta::Gateway as Served;
@@ -51,7 +52,7 @@ use oleaph_net::{
 use oleaph_objects::Keys;
 use oleaph_objects::s3::{Access, Gate, Keyring};
 use oleaph_publish::Intake;
-use oleaph_query::{Known, Queries};
+use oleaph_query::{Known, Queries, Room};
 use oleaph_raft::Herald;
 use oleaph_resp::{Cluster, Databases, OneSpace, Server, Topology, serve};
 use oleaph_shard::{Shard, ShardId, SpaceId};
@@ -345,13 +346,19 @@ impl Web {
         (serving, pages): (Serving, oleaph_http::Keeping),
         broadcasting: Arc<Broadcasting>,
     ) -> std::io::Result<Self> {
+        let live = {
+            let statements = Arc::clone(&serving.statements);
+            let known = move || Known::counting(Arc::clone(&statements));
+            Live::of(Arc::clone(&client), known)?
+        };
         let apps = Arc::new(Apps::new(client, serving));
         let (origin, door) = (doors.origin()?, doors.door()?);
         let (entrance, changing) = doors.opened(&apps)?;
         let looks = Arc::clone(&apps);
         let task = tokio::spawn(async move {
             tokio::select! {
-                () = broadcasting.serve(entrance, apps, pages) => {}
+                () = broadcasting.serve(entrance, apps, (pages, live.clone())) => {}
+                () = live.listen() => {}
                 () = changing => {}
                 () = look(&looks.client, |_| {}) => {}
                 () = looks.keep_faces() => {}
@@ -539,7 +546,9 @@ impl Runs {
 impl Running for Runs {
     fn run(self: Arc<Self>, queries: Vec<u8>) -> Pin<Box<dyn Future<Output = Vec<u8>> + Send>> {
         Box::pin(async move {
+            // Whoever asks is unknown here, so they share with this machine.
             Queries::knowing(&self.client, Arc::clone(&self.known))
+                .in_room(Room::sharing(Load::from(None)))
                 .run_sent(&queries)
                 .await
         })
@@ -819,8 +828,9 @@ impl oleaph_http::Apps for Apps {
         space: SpaceId,
         signed: Option<(Principal, Delivery)>,
         (query, request): (oleaph_query::json::Request, Option<RequestId>),
+        room: Room,
     ) -> Result<oleaph_query::Answer, oleaph_query::Unanswered> {
-        let queries = Queries::knowing(&self.client, Arc::clone(&self.known));
+        let queries = Queries::knowing(&self.client, Arc::clone(&self.known)).in_room(room);
         let queries = match signed {
             Some((caller, delivery)) => queries.signed(caller, delivery),
             None => queries.by(None),
@@ -1180,9 +1190,15 @@ impl Broadcasting {
 
     /// Answers the HTTP requests of whoever comes in by `entrance` with
     /// the calls they ask `apps` for, their `WebSockets` on its channels, and
-    /// their pages kept as `pages` says.
-    async fn serve(&self, entrance: Entrance, apps: Arc<Apps>, pages: oleaph_http::Keeping) {
-        oleaph_http::serve_with(entrance, apps, (Arc::clone(&self.channels), pages)).await;
+    /// their pages kept as `pages` says, and with what `live` keeps up to date.
+    async fn serve(
+        &self,
+        entrance: Entrance,
+        apps: Arc<Apps>,
+        (pages, live): (oleaph_http::Keeping, Live),
+    ) {
+        let channels = Arc::clone(&self.channels);
+        oleaph_http::serve_with(entrance, apps, (channels, pages, Some(live))).await;
     }
 
     /// Spreads to the other nodes `client` learns of from now on, until

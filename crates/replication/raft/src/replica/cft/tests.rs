@@ -30,7 +30,7 @@ use openraft_rt_sim::SimRuntime;
 use parking_lot::Mutex;
 
 use super::machine::{Ground, Held, Heralds, Nursery, ShardMachine};
-use super::{Directory, Planted, Reach, Replica, founded};
+use super::{Directory, Loaded, Planted, Reach, Replica, founded};
 use crate::config::{Drive, Settings};
 use crate::error::Error;
 use crate::keys::empty;
@@ -164,16 +164,10 @@ impl Cluster {
         let home = self.layout(node).home(shard);
         std::fs::create_dir_all(home.log()).unwrap();
         let reach = Reach::new(self.wires.clone(), Directory::default(), peer(node));
-        let replica = Arc::new(
-            Replica::open(
-                &member(node),
-                shard,
-                &Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default()),
-                &self.settings,
-                reach,
-            )
-            .unwrap(),
-        );
+        let ground = Ground::new(home, Nursery::driven(Drive::Runtime), Heralds::default());
+        let loaded = Loaded::read(&member(node), shard, ground).unwrap();
+        let replica = Replica::start(&member(node), loaded, &self.settings, reach);
+        let replica = Arc::new(replica.unwrap());
         let _former = self
             .wires
             .0

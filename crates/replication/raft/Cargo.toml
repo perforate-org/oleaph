@@ -20,10 +20,12 @@ oleaph-consensus.workspace = true
 oleaph-cft.workspace = true
 oleaph-crypto.workspace = true
 oleaph-graph = { workspace = true, features = ["replica"] }
+oleaph-hands.workspace = true
 oleaph-metrics.workspace = true
 oleaph-shard.workspace = true
 oleaph-storage.workspace = true
 oleaph-release.workspace = true
+oleaph-watches.workspace = true
 oleaph-vault.workspace = true
 oleaph-wal.workspace = true
 openraft-rt.workspace = true
@@ -32,6 +34,7 @@ tempfile.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+lara-graph.workspace = true
 openraft-rt-sim.workspace = true
 openraft-rt-tokio.workspace = true
 proptest.workspace = true

@@ -8,7 +8,7 @@ pub const BURST: usize = 64;
 
 /// How many bytes of commands the blocks of one message carry at most: 16
 /// MiB, half of what a member's messages to another may take while they wait.
-const LOAD: usize = Batch::LIMIT.saturating_mul(16);
+const LOAD: usize = Batch::LIMIT.saturating_mul(4);
 
 /// The blocks of one message, as they are picked.
 #[derive(Debug, Default)]
@@ -87,7 +87,7 @@ mod tests {
         let long = Payload::External(of(Batch::LIMIT));
         assert_eq!(count(long).0, BURST, "they travel apart");
         let full = Payload::Inline(of(Batch::LIMIT));
-        assert_eq!(count(full), (16, [true, false]));
+        assert_eq!(count(full), (4, [true, false]));
         // A byte more would leave no room for the last.
         assert_eq!(count(Payload::Inline(of(LOAD >> 2))).0, 4);
         assert_eq!(count(Payload::Inline(of((LOAD >> 2) + 1))).0, 3);

@@ -53,22 +53,24 @@ use crate::plan::{
 use crate::row::element::{Element, Walk};
 use crate::row::{Held, Row};
 use crate::run::change::reckon::Reckoner;
+use crate::run::facts::gathered::weight::Weigh;
+use crate::run::facts::gathered::{Excess, Gathered, MOST_ROWS, is_within_bounds};
 use crate::run::graph::Graph;
 use crate::run::group::joined::Joined;
 use crate::run::group::{Alike, Groups, Seen};
+use oleaph_shares::{Full, Lease, Room};
 
 /// The most rows for which a query within another is asked at once.
 const MOST_AROUND: usize = 4096;
 
-/// What `make` makes, in a place of its own: what it took to make it is off the
-/// stack before it runs. Steps lie within one another, and without optimisation
-/// each would keep there what it takes to make any of them.
-fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
+/// What `make` makes, in a place of its own.
+///
+/// What it took to make it is off the stack before it runs. Futures lie within
+/// one another, and without optimisation each would keep there what it takes to
+/// make any of those within.
+pub fn apart<F>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
-
-/// The most rows a query may have at once.
-const MOST_ROWS: usize = 1 << 20;
 
 /// Why a query could not be carried out.
 #[derive(Debug, thiserror::Error)]
@@ -106,6 +108,21 @@ pub enum Broken<E> {
     Unheard,
 }
 
+impl<E> From<Full> for Broken<E> {
+    fn from(full: Full) -> Self {
+        Self::Fault(full.into())
+    }
+}
+
+impl<E> From<Excess> for Broken<E> {
+    fn from(excess: Excess) -> Self {
+        match excess {
+            Excess::TooMany => Self::TooMany,
+            Excess::Crowded => Self::Fault(Fault::Crowded),
+        }
+    }
+}
+
 /// `rows`, or what is to become them, unless they are too many.
 pub(crate) fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
     if is_within_bounds(rows.len()) {
@@ -113,11 +130,6 @@ pub(crate) fn within_bounds<T, E>(rows: Vec<T>) -> Result<Vec<T>, Broken<E>> {
     } else {
         Err(Broken::TooMany)
     }
-}
-
-/// Whether a query may have `rows` rows at once.
-pub(crate) const fn is_within_bounds(rows: usize) -> bool {
-    rows <= MOST_ROWS
 }
 
 /// How the lists of steps within a step are carried out.
@@ -168,6 +180,12 @@ impl<'run, G: Graph> Run<'run, G> {
         let (graph, _) = self.known.parts();
         let facts = self.known.into_facts().for_given(given);
         Self::resumed(graph, facts)
+    }
+
+    /// It, which takes its memory of `room`.
+    pub(crate) fn in_room(self, room: &Room) -> Self {
+        let (graph, _) = self.known.parts();
+        Self::resumed(graph, self.known.into_facts().in_room(room))
     }
 
     /// It, where other parts of the graph told what is known `afar`.
@@ -275,8 +293,11 @@ impl<'run, G: Graph> Run<'run, G> {
         Box::pin(async move {
             let mut rows = Cow::Borrowed(began.as_slice());
             let mut ahead = steps;
+            let _began = self.take(Weigh::weigh_all(&began))?;
+            let mut lease = self.lease();
             while let [_, after @ ..] = ahead {
                 rows = Cow::Owned(self.within(ahead, rows, &began).await?);
+                lease.hold(Weigh::weigh_all(rows.iter()))?;
                 ahead = after;
             }
             Ok(rows.into_owned())
@@ -302,7 +323,29 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: Cow<'_, [Row]>,
         began: &[Row],
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        within_bounds(self.step(ahead, rows, began, &Here).await?)
+        let rows = within_bounds(self.step(ahead, rows, began, &Here).await?)?;
+        self.settled()?;
+        Ok(rows)
+    }
+
+    /// Nothing yet, of the memory for the query.
+    pub(crate) fn lease(&self) -> Lease {
+        self.known.facts().lease()
+    }
+
+    /// So many `bytes` of that memory.
+    pub(crate) fn take(&self, bytes: usize) -> Result<Lease, Full> {
+        self.known.facts().take(bytes)
+    }
+
+    /// No rows yet, which take of that memory.
+    pub(crate) fn gather<T: Weigh>(&self) -> Gathered<T> {
+        self.known.facts().gather()
+    }
+
+    /// Nothing, unless what it knows and changed takes more than there is room for.
+    pub(crate) fn settled(&mut self) -> Result<(), Full> {
+        self.known.facts_mut().settled()
     }
 
     /// What `rows` come to after the first of `ahead`, the steps that are left
@@ -354,7 +397,8 @@ impl<'run, G: Graph> Run<'run, G> {
                 unnested,
             } => {
                 let lists = apart(|| self.each_value(list, &rows)).await?;
-                unnest(*entry, *number, &left_behind(*unnested, rows), &lists)
+                let rows = left_behind(*unnested, rows);
+                unnest(self.gather(), (*entry, *number), &rows, &lists)
             }
             Step::DistinctEdges(slots) => Ok(trails(rows, slots)),
             Step::DistinctNodes(start, edges, ends) => Ok(apart_nodes(rows, *start, edges, *ends)),
@@ -482,7 +526,7 @@ impl<'run, G: Graph> Run<'run, G> {
     ) -> Result<Vec<Row>, Broken<G::Error>> {
         let found = self.branch(within, 0, left, rows).await?;
         let others = self.branch(within, 1, right, rows).await?;
-        found.pair(&others, fills)
+        Ok(found.pair(self.gather(), &others, fills)?)
     }
 
     /// What `branch`, the list `nth` within its step, finds for `rows`.
@@ -526,7 +570,7 @@ impl<'run, G: Graph> Run<'run, G> {
             let began = vec![Row::default()];
             return self.beside_all(within, beside, (rows, began)).await;
         };
-        let mut out = Vec::new();
+        let mut out = self.gather();
         let mut left = rows.as_slice();
         let mut most = MOST_AROUND;
         while !left.is_empty() {
@@ -534,19 +578,18 @@ impl<'run, G: Graph> Run<'run, G> {
             let marked = branch::mark(slot, now);
             let made = self.beside_all(within, beside, (marked.clone(), marked));
             match made.await {
-                Err(Broken::TooMany) => {
+                Err(broken @ (Broken::TooMany | Broken::Fault(Fault::Crowded))) => {
                     // Fewer find less together.
                     let fewer = NonZeroUsize::new(now.len().div_euclid(2));
-                    most = fewer.ok_or(Broken::TooMany)?.get();
+                    most = fewer.ok_or(broken)?.get();
                 }
                 made => {
-                    out.extend(made?);
-                    out = within_bounds(out)?;
+                    out.add(made?)?;
                     left = later;
                 }
             }
         }
-        Ok(out)
+        Ok(out.done())
     }
 
     /// Each of `rows` with what `beside` finds of the rows `began` that is joined to it.
@@ -563,14 +606,14 @@ impl<'run, G: Graph> Run<'run, G> {
         let found = within.steps(self, 0, &beside.steps, began).await?;
         let joined = Joined::of(beside, rows, &found)?;
         if beside.then.is_empty() {
-            return joined.all(beside);
+            return Ok(joined.all(self.gather(), beside)?);
         }
         let mut others = joined.others();
         for alike in others.values_mut() {
             let these = std::mem::take(alike);
             *alike = within.steps(self, 1, &beside.then, these).await?;
         }
-        joined.to(&others).all(beside)
+        Ok(joined.to(&others).all(self.gather(), beside)?)
     }
 
     /// What `beside` makes of each of `rows` and what `steps` finds for it
@@ -582,13 +625,12 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: Vec<Row>,
         beside: impl Fn(Row, &[Row]) -> Vec<Row> + Send + Sync,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let mut out = Vec::new();
+        let mut out = self.gather();
         for row in rows {
             let found = within.steps(self, 0, steps, vec![row.clone()]).await?;
-            out.extend(beside(row, &found));
-            out = within_bounds(out)?;
+            out.add(beside(row, &found))?;
         }
-        Ok(out)
+        Ok(out.done())
     }
 
     /// Each of `rows` with each row that `fixpoint` makes of it: of the ones
@@ -604,12 +646,11 @@ impl<'run, G: Graph> Run<'run, G> {
             .iter()
             .map(|(_, [_, slot])| *slot)
             .collect();
-        let mut out = Vec::new();
+        let mut out = self.gather();
         for row in rows {
-            out.extend(self.grown(within, fixpoint, (&slots, &row)).await?);
-            out = within_bounds(out)?;
+            out.add(self.grown(within, fixpoint, (&slots, &row)).await?)?;
         }
-        Ok(out)
+        Ok(out.done())
     }
 
     /// `rows`, each with what the change `aside` came to, which was made once
@@ -620,17 +661,17 @@ impl<'run, G: Graph> Run<'run, G> {
         aside: &Aside,
         rows: Vec<Row>,
     ) -> Result<Vec<Row>, Broken<G::Error>> {
-        let mut out = Vec::with_capacity(rows.len());
+        let mut out = self.gather();
         for mut row in rows {
             self.known.facts_mut().look_back();
             let found = within.steps(self, 0, &aside.steps, vec![row.clone()]);
             let found = found.await?;
             let columns = aside.columns.iter().map(|(name, slot)| (name, *slot));
             row.put(aside.rows, branch::listed(&columns, &found));
-            out.push(row);
+            out.push(row)?;
         }
         self.known.facts_mut().look_back();
-        Ok(out)
+        Ok(out.done())
     }
 
     /// `row` with each row that `fixpoint` makes of it, whose columns lie in
@@ -652,16 +693,15 @@ impl<'run, G: Graph> Run<'run, G> {
             Row::of(columns.map(|(_, [from, to])| (*to, found.held(*from).clone())))
         });
         let mut newest = kept(first.collect());
-        let mut out = Vec::new();
+        let mut out = self.gather();
         loop {
             if newest.is_empty() {
-                return Ok(out);
+                return Ok(out.done());
             }
             let columns = fixpoint.columns.iter();
             let columns = columns.map(|(name, [_, slot])| (name, *slot));
             let list = branch::listed(&columns, &newest);
-            out.extend(newest.iter().map(|found| branch::filled(row, slots, found)));
-            out = within_bounds(out)?;
+            out.add(newest.iter().map(|found| branch::filled(row, slots, found)))?;
             let began = vec![row.with([(fixpoint.newest, list)])];
             newest = kept(within.steps(self, 1, &fixpoint.step, began).await?);
         }
@@ -695,7 +735,10 @@ impl<'run, G: Graph> Run<'run, G> {
         rows: &[Row],
     ) -> Result<Vec<Value>, Broken<G::Error>> {
         self.known
-            .settle(|sight| rows.iter().map(|row| sight.eval(expr, row)).collect())
+            .settle(|sight| {
+                let value = |row| Ok(sight.keeping(sight.eval(expr, row)?)?);
+                rows.iter().map(value).collect()
+            })
             .await
     }
 
@@ -710,13 +753,12 @@ impl<'run, G: Graph> Run<'run, G> {
             return Ok(Vec::new());
         }
         let vertices = lookup::listed(&mut self.known, listed).await?;
-        let mut found = Vec::new();
+        let mut found = self.gather();
         for row in rows {
             let vertices = vertices.iter();
-            found.extend(vertices.map(|vertex| row.with([(slot, Element::Node(*vertex))])));
-            found = within_bounds(found)?;
+            found.add(vertices.map(|vertex| row.with([(slot, Element::Node(*vertex))])))?;
         }
-        Ok(found)
+        Ok(found.done())
     }
 
     /// A row for each place that `hop` leads by an edge that `lookup` finds, or
@@ -789,8 +831,9 @@ impl<'run, G: Graph> Run<'run, G> {
         let projected = self
             .known
             .settle(|sight| {
-                let rows = rows.iter().map(|row| projected(sight, columns, row));
-                rows.collect::<Result<Vec<_>, _>>()
+                let projected = |row| Ok(sight.keeping(projected(sight, columns, row)?)?);
+                let rows = rows.iter().map(projected);
+                rows.collect::<Result<Vec<_>, Fault>>()
             })
             .await?;
         Ok(match repeats {
@@ -815,6 +858,7 @@ impl<'run, G: Graph> Run<'run, G> {
             .settle(|sight| {
                 let of = |row| -> Result<Vec<_>, Fault> {
                     let keys = keys.iter().map(|(key, _)| sight.eval(key, row));
+                    let keys = keys.map(|key| Ok(sight.keeping(key?)?));
                     keys.collect()
                 };
                 rows.iter().map(of).collect::<Result<Vec<_>, _>>()
@@ -891,14 +935,13 @@ fn left_behind(unnested: Unnested, mut rows: Cow<'_, [Row]>) -> Cow<'_, [Row]> {
     rows
 }
 
-/// A row for each entry of the list of each of `rows`.
+/// A row for each entry of the list of each of `rows`, in `out`.
 fn unnest<E>(
-    entry: Slot,
-    number: Option<(Slot, i64)>,
+    mut out: Gathered<Row>,
+    (entry, number): (Slot, Option<(Slot, i64)>),
     rows: &[Row],
     lists: &[Value],
 ) -> Result<Vec<Row>, Broken<E>> {
-    let mut out = Vec::new();
     for (row, list) in rows.iter().zip(lists) {
         let entries = match entries(list) {
             Some(entries) => entries,
@@ -910,10 +953,10 @@ fn unnest<E>(
             if let Some((slot, first)) = number {
                 unnested.put(slot, Value::Int64(at.saturating_add(first)));
             }
-            out.push(unnested);
+            out.push(unnested)?;
         }
     }
-    Ok(out)
+    Ok(out.done())
 }
 
 /// What the fold `step` made of `rows`: where there are none, `folded` is still of the
@@ -986,7 +1029,8 @@ fn is_trail(row: &Row, slots: &[Slot]) -> bool {
 mod tests {
     use std::convert::Infallible;
 
-    use super::{Broken, MOST_ROWS, within_bounds};
+    use super::{Broken, within_bounds};
+    use crate::run::facts::gathered::MOST_ROWS;
 
     #[test]
     fn a_query_holds_so_many_rows_and_no_more() {

@@ -818,6 +818,8 @@ curl -X POST 'http://127.0.0.1:8080/default/shop/buy?key=player%2F1' --data 'swo
   that apps do not share cookies and storage in the browser. `--http-domains` adds domains of your
   own. See [HTTPS](https.md) and [`oleaph-http`](../crates/access/http/src/lib.rs).
 
+A page can [follow an answer](live.md) of an app, and is sent it again whenever it changes.
+
 ### Kept pages
 
 A node keeps the pages whose app says how long they last or what data they were drawn from, as

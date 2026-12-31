@@ -70,7 +70,9 @@ use oleaph_storage::{
     Stored, TxnId, Unreadable, Unshown, Version, Window,
 };
 
+pub(crate) use self::cuts::Cuts;
 pub(crate) use self::near::{Between, Near};
+pub(crate) use self::offshoot::{Offshoot, Sapling};
 use self::outgoing::{mail_labels, read_mail};
 pub(crate) use self::tree::{StateTree, Touched};
 use super::imports::{ImportId, moment};
@@ -85,7 +87,10 @@ use crate::vertex::attest::Certificate;
 use crate::view::Time;
 use crate::wire::read_count;
 
+mod cuts;
+mod known;
 mod near;
+mod offshoot;
 mod olders;
 mod outgoing;
 mod tree;

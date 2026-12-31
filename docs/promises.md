@@ -426,6 +426,23 @@ below are covered so far.
 | Otherwise a client fails with `incompatible-release`. | Test: [`what_joining_says_names_its_kind`](../crates/access/driver/src/failure.rs) |
 | A node refuses a directory, a backup or an archive that another version wrote, unless the two go together in this way. | Test: [`a_node_refuses_the_data_of_another_release`](../crates/node/tests/console.rs); Test: [`a_backup_of_another_release_is_refused`](../crates/replication/raft/src/backup.rs); Test: [`an_archive_of_another_release_is_refused`](../crates/replication/raft/src/replica/cft/store/tests/archive.rs) |
 
+## [Live answers](live.md)
+
+| Promise | Backed by |
+| --- | --- |
+| **No change is missed.** | Model: [`noneMissed`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| The leaders of the shards that hold them tell the node of the first change to any of it, and the node makes the answer anew. | Test: [`a_change_is_told_once_until_it_is_heard`](../crates/shard/watches/src/watches/tests.rs) |
+| All answers of a connection are of the same moment, as if they had been read at once. | Model: [`shownIsTrue`](../specs/live/live.qnt); Test: [`a_listener_has_the_answers_as_of_the_moment_it_is_told_of`](../crates/checks/sim/tests/sim/live.rs) |
+| One that would be the same as before is not sent. | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
+| so a `REVOKE` takes effect on answers that are followed too | Test: [`what_a_client_follows_is_sent_again_whenever_it_is_another`](../crates/node/tests/console/apps/live.rs) |
+| A client is told every few seconds that its answers still stand. | Test: [`a_change_is_told_soon_and_that_there_is_none_from_time_to_time`](../crates/access/client/live/src/tests/told.rs); Test: [`a_client_is_told_every_few_seconds_that_its_answers_stand`](../crates/node/tests/console/apps/live.rs) |
+| A statement that writes is refused. | Test: [`a_statement_that_writes_is_not_followed`](../crates/node/tests/console/apps/live.rs) |
+| A page of another origin may connect, but its cookies count for nothing, so another site cannot read what a person sees. | Test: [`a_page_of_another_origin_brings_nobody`](../crates/access/http/src/socket/live/tests.rs) |
+| A [signed](apps.md#who-calls) request is followed for as long as its signature lasts | Test: [`a_signed_request_is_followed_until_its_signature_expires`](../crates/access/http/src/socket/live/tests.rs) |
+| When an app answers with `cache-control: public`, one answer serves everyone who follows the same path on a node | Test: [`what_is_everybodys_is_asked_once_for_all_until_it_is_not`](../crates/access/http/src/socket/live/tests.rs) |
+| \| answers that one connection follows \| 100 \| the next is refused \| | Test: [`a_client_follows_a_hundred_at_most`](../crates/access/http/src/socket/live/tests.rs) |
+| \| the size of an answer \| 1 MiB \| `413` \| | Test: [`an_answer_that_is_too_long_says_so`](../crates/access/http/src/socket/live/tests.rs) |
+
 ## [PostgreSQL clients](postgresql.md)
 
 | Promise | Backed by |
@@ -468,7 +485,15 @@ below are covered so far.
 | **Replies count until they are sent.** Commands sent together that read more than there is room for are answered a few at a time. | Test: [`many_large_replies_are_sent_a_few_at_a_time`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
 | One command that reads more than there is room for is refused with `OOM` | Test: [`a_command_that_reads_too_much_is_refused_and_the_next_is_not`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
 | A statement of PostgreSQL that finds more rows than there is room for fails with `53200`, unless it has changed something for good. | Test: [`a_change_that_is_made_is_told_of_however_little_room_there_is`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`a_client_has_as_many_rows_waiting_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
-| **So does what a connection keeps between its requests** | Test: [`a_client_keeps_as_many_statements_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_a_connection_keeps_counts`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
+| **So does what a connection keeps between its requests** | Test: [`a_client_keeps_as_many_statements_as_there_is_room_for`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_temporary_tables_hold_finds_room_or_is_not_added`](../crates/access/doors/postgres/src/serve/tests/crowded.rs); Test: [`what_a_connection_keeps_counts`](../crates/access/doors/resp/src/serve/tests/crowded.rs) |
+| **What a query holds while it runs counts too**: its rows, what it read, and what its transaction changed so far. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One query holds at most 512 MiB, and so does one transaction. | Test: [`one_takes_half_a_gibibyte_at_most`](../crates/host/shares/src/room.rs) |
+| One that finds no room fails with `53200` over PostgreSQL and `503` over HTTP, and the others go on. | Test: [`what_a_query_holds_while_it_runs_finds_room_or_it_fails`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| What a node works out for the queries of other nodes has 512 MiB of its own, and one space takes at most half of it. | Test: [`one_space_takes_half_of_what_there_is_for_all_of_them`](../crates/access/client/src/remote/answering/as_of.rs) |
+| **To read a query takes memory as well**: 512 bytes for each word and sign, and 12 KiB more for each query within it. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One that finds no room for that is refused in the same way, before it is read. | Test: [`a_statement_that_there_is_no_room_to_read_is_refused`](../crates/access/doors/postgres/src/serve/tests/crowded.rs) |
+| One in SQL has at most 1,664 columns, and joins at most 256 tables. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
+| One whose queries within each other make more work than its length allows is refused with `54001` over PostgreSQL. | Test: [`a_short_text_is_no_long_work`](../crates/access/query/tests/queries/statements.rs) |
 | It may stop for 60 seconds, and what comes buys time at the pace of 4 KiB a second. | Test: [`only_what_keeps_coming_is_waited_for`](../crates/host/doors/src/load.rs); Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | Between requests a Redis or PostgreSQL client may say nothing for as long as it likes. | Test: [`a_guest_that_stops_amid_something_is_let_go`](../crates/host/doors/src/tests.rs) |
 | **What the head of an HTTP request shows to be in vain is refused without its body** | Test: [`a_body_that_would_be_read_in_vain_is_not_waited_for`](../crates/access/http/src/tests.rs) |

@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use oleaph_codec::Order;
 use oleaph_crypto::merkle::{Digest, Plot};
+use oleaph_hands::{most, split};
 
 use crate::bounds::Bounds;
 use crate::dates::Dated;
@@ -66,10 +67,8 @@ impl Fields {
     /// The fields `names` whose files are in `nursery`, as [`Fields::open`]
     /// says.
     fn opened(nursery: Nursery, bounds: Bounds, names: &[StripName]) -> Result<Self, FieldError> {
-        let held = names
-            .iter()
-            .map(|name| Ok(Arc::new(nursery.opened(name)?)))
-            .collect::<Result<_, FieldError>>()?;
+        let open = |name| Ok::<_, FieldError>(Arc::new(nursery.opened(name)?));
+        let held = split(names.iter().collect(), most(), open)?.into();
         let fields = Self {
             nursery,
             bounds,
@@ -121,11 +120,9 @@ impl Fields {
     ///
     /// When a file cannot be read.
     pub fn plots(&self) -> Result<Vec<Plot>, FieldError> {
-        let mut plots = Vec::new();
-        for field in &*self.held {
-            plots.extend(field.plots()?);
-        }
-        Ok(plots)
+        let fields = self.held.iter().collect();
+        let plots = split(fields, most(), |field: &Arc<Strip>| field.plots())?;
+        Ok(plots.into_iter().flatten().collect())
     }
 
     /// Which of them is of `key`, unless there are none.
@@ -142,6 +139,13 @@ impl Fields {
         let fields = self.of(last).and_then(|to| self.held.get(from..=to));
         let fields = fields.into_iter().flatten();
         fields.map(|field| field.extent(first, last)).sum()
+    }
+
+    /// About how many bytes the plots of the field at `at` take in its file,
+    /// counted in the order of their keys.
+    #[must_use]
+    pub fn size(&self, at: usize) -> u64 {
+        self.held.get(at).map_or(0, |strip| strip.size())
     }
 
     /// What they hold under `key`.
