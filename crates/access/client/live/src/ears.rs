@@ -172,19 +172,16 @@ impl Ears {
     /// `moment`.
     pub(crate) async fn hear(&self, shards: &impl Shards, watch: &Watch, moment: Deadline) {
         let ear = &watch.ear;
-        ear.in_turn(self.hear_alone(shards, watch, moment)).await;
-    }
-
-    async fn hear_alone(&self, shards: &impl Shards, watch: &Watch, moment: Deadline) {
-        while watch.standing(moment) == Standing::Unheard {
+        let asks = || async {
             let is_answered = self
-                .ask(shards, &watch.ear, |heard| Heed::new(heard, moment))
+                .ask(shards, ear, |heard| Heed::new(heard, moment))
                 .await;
             let pause = if is_answered { OPEN } else { PAUSE };
             if watch.standing(moment) == Standing::Unheard {
                 shards.pause(pause).await;
             }
-        }
+        };
+        ear.settle(watch.number, moment, asks).await;
     }
 
     /// Reads `read` on `shard`, as of the moment of it, and has it watched:

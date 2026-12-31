@@ -324,21 +324,6 @@ pub enum Findings {
 }
 
 impl Findings {
-    /// What `reply` says that the read alone found.
-    ///
-    /// # Errors
-    ///
-    /// `reply`, when it found nothing out.
-    fn of(reply: Reply) -> Result<Self, Reply> {
-        if let Reply::AsOf(sights) = reply {
-            Ok(Self::Sights(sights))
-        } else if let Reply::Applied(outcome) = reply {
-            Ok(Self::Outcome(outcome))
-        } else {
-            Err(reply)
-        }
-    }
-
     fn encode(&self, out: &mut Vec<u8>) -> io::Result<()> {
         match self {
             Self::Sights(sights) => {
@@ -516,7 +501,7 @@ async fn kept(
         // The node that asks checked who calls, as for any call of an app.
         Read::App(_, call) => query::lead(replica, index, (moment, *call), &recorder).await,
     };
-    let findings = match Findings::of(reply) {
+    let findings = match found(reply) {
         Ok(findings) => findings,
         Err(reply) => return reply,
     };
@@ -540,6 +525,21 @@ async fn kept(
             Reply::Told(Box::new(Told::new(reign, What::Kept(kept))))
         }
         Err(error) => failed(error),
+    }
+}
+
+/// What `reply` says that a read found.
+///
+/// # Errors
+///
+/// `reply`, when it found nothing out.
+fn found(reply: Reply) -> Result<Findings, Reply> {
+    if let Reply::AsOf(sights) = reply {
+        Ok(Findings::Sights(sights))
+    } else if let Reply::Applied(outcome) = reply {
+        Ok(Findings::Outcome(outcome))
+    } else {
+        Err(reply)
     }
 }
 

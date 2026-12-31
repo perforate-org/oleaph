@@ -147,11 +147,21 @@ impl Ear {
         self.shard
     }
 
-    /// Does `asks`, which asks the leader for a moment, once the others that do
-    /// are done.
-    pub(crate) async fn in_turn(&self, asks: impl Future<Output = ()>) {
+    /// Asks the leader, as `asks` does each time, until it told whether what
+    /// `number` looks at stands at `moment`: once the others that ask for a
+    /// moment are done, which may have been told that as well.
+    pub(crate) async fn settle<F>(
+        &self,
+        number: Number,
+        moment: Deadline,
+        asks: impl Fn() -> F + Send,
+    ) where
+        F: Future<Output = ()> + Send,
+    {
         let _turn = self.asking.lock().await;
-        asks.await;
+        while self.standing(number, moment) == Standing::Unheard {
+            asks().await;
+        }
     }
 
     /// Hears of `number` from now on, which is about to be read as of `made`;
