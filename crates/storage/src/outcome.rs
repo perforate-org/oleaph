@@ -1246,7 +1246,7 @@ mod tests {
             key: b"a".to_vec(),
             version: Version::new(7),
         };
-        assert_eq!(stale.to_string(), "`a` changed at 7");
+        assert_eq!(stale.to_string(), "`a` changed at v7");
     }
 
     fn abort() -> impl Strategy<Value = Abort> {
