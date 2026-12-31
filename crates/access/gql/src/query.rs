@@ -13,7 +13,7 @@ pub(crate) mod statement;
 pub(crate) mod system;
 pub(crate) mod writer;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use leaph_gql::Value;
@@ -21,6 +21,7 @@ use leaph_gql::Value;
 use self::answer::{Answered, Unplaced};
 use crate::catalog::Catalog;
 use crate::catalog::mark::Mark;
+use crate::catalog::name::Name;
 use crate::parsed::prepared::Prepared;
 use crate::parsed::{Parsed, Unfit};
 use crate::plan::Plan;
@@ -64,6 +65,12 @@ impl Query {
     #[must_use]
     pub fn unknown(&self) -> &[String] {
         &self.prepared.lowered.unknown
+    }
+
+    /// The names of the indexes that it looks into.
+    #[must_use]
+    pub fn indexes(&self) -> BTreeSet<&Name> {
+        self.prepared.lowered.plan.indexes()
     }
 
     /// Whether the edges that it names go by the same numbers in `newer`, a

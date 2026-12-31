@@ -9,7 +9,10 @@ use oleaph_storage::{
     Version, Writers,
 };
 
-use super::{ERASING, Mark, Shape, Step, Steps, asserted, changes, failure, recounted};
+use super::{
+    Deadline, ERASING, Mark, Pausing, Shape, Step, Steps, asserted, changes, failure, paused,
+    recounted,
+};
 
 fn app(name: &str) -> AppName {
     name.parse().unwrap()
@@ -299,6 +302,67 @@ fn curbs_follow_the_meta_shards_judgement_and_none_frees() {
             },
         ]
     );
+}
+
+#[test]
+fn pauses_go_first_and_as_a_whole() {
+    let pauses = |paused: &[(&str, &str)]| {
+        let each = paused.iter();
+        each.map(|&(name, pauses)| (app(name), pauses.parse().unwrap()))
+            .collect::<BTreeMap<_, oleaph_storage::Pauses>>()
+    };
+    let recorded = Shape {
+        pauses: pauses(&[("cart", "/a@7"), ("shop", "/b@8,/c@9")]),
+        writers: Writers::Apps,
+        ..with(&[])
+    };
+    let installed = Shape {
+        pauses: pauses(&[("cart", "/a@7"), ("old", "/*@7"), ("shop", "/b@8")]),
+        ..with(&[])
+    };
+    let only = |name: &str, all: &str| Install::Pause {
+        app: app(name),
+        pausing: Pausing::Only(all.parse().unwrap()),
+    };
+    assert_eq!(
+        changes(recorded, &installed, ready),
+        [
+            only("old", "none"),
+            only("shop", "/b@8,/c@9"),
+            Install::Writers(Writers::Apps),
+        ]
+    );
+}
+
+#[test]
+fn pauses_are_told_with_when_they_end() {
+    let at = Deadline::from_millis;
+    let shop = app("shop");
+    let pauses = "POST+/buy@1800000000500,/*@1800000060000".parse().unwrap();
+    assert_eq!(
+        paused(&shop, &pauses, at(0)),
+        "/* until 2027-01-15T08:01:00Z\nPOST /buy until 2027-01-15T08:00:00Z"
+    );
+    assert_eq!(
+        paused(&shop, &pauses, at(1_800_000_000_500)),
+        "/* until 2027-01-15T08:01:00Z"
+    );
+    let none = paused(&shop, &pauses, at(1_800_000_060_000));
+    assert_eq!(none, "ok: shop is not paused");
+    let history = "1800000000 paused:POST+/buy@1800000060000 000000000000 operator\n\
+                   1800000000 unpaused:/buy 000000000000 operator\n\
+                   1800000000 pauses:none 000000000000 operator";
+    let told = recounted(&shop, &history.parse().unwrap());
+    let whats: Vec<_> = told
+        .lines()
+        .map(|line| line.strip_prefix("2027-01-15T08:00:00Z ").unwrap())
+        .collect();
+    let expected = [
+        "paused POST /buy until 2027-01-15T08:01:00Z 000000000000 operator",
+        "unpaused /buy 000000000000 operator",
+        "unpaused 000000000000 operator",
+    ];
+    assert_eq!(whats, expected);
 }
 
 #[test]

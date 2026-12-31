@@ -649,7 +649,8 @@ impl Ledger {
     fn receive(&mut self, call: &Call) -> Result<Option<Received>, Fault> {
         let refused = |abort| Some(Received::Ran(Applied::Data(Outcome::Aborted(abort))));
         if !call.fits(self.state.shard().keys()) {
-            let unmade = self.state.kv().resolve(call)?.err();
+            let kv = self.state.kv();
+            let unmade = kv.resolve(call, kv.now())?.err();
             let unmade = unmade.or_else(|| (!self.proves()).then_some(Abort::Ungraphed));
             return Ok(unmade.map_or(Some(Received::Apart), refused));
         }

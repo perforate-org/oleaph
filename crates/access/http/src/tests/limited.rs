@@ -179,3 +179,31 @@ async fn a_version_that_some_get_has_limits_of_its_own() {
     }
     assert!((1..12).contains(&away), "{away} of 12 get that version");
 }
+
+//= docs/apps.md#pause-an-app
+//# Whoever asks for it is answered `503 Service Unavailable`, with
+//# `retry-after`, and the app does not run for it.
+#[tokio::test]
+async fn nobody_may_ask_for_what_is_paused_until_then() {
+    let paused = |pause: &str| {
+        let apps = Arc::new(Echo::default());
+        apps.pauses.set(pause.parse().unwrap()).unwrap();
+        apps
+    };
+    let until = super::NOW + 1_500;
+    let apps = paused(&format!("POST+/buy@{until},/gone@{}", super::NOW));
+    for app in ["shop", "site"] {
+        // Its body never comes, and is not waited for.
+        let mut asks = request("POST", &format!("/games/{app}/buy"), "sword");
+        asks.truncate(asks.len() - 5);
+        let answer = exchange(&apps, &asks).await;
+        assert!(answer.starts_with("HTTP/1.1 503 "), "{answer}");
+        assert!(answer.contains("retry-after: 2\r\n"), "{answer}");
+        assert!(answer.contains("the app is paused for this"), "{answer}");
+        assert!(apps.calls.lock().unwrap().is_empty());
+    }
+    for (method, target) in [("GET", "/games/shop/buy"), ("POST", "/games/shop/gone")] {
+        let answer = exchange(&apps, &request(method, target, "")).await;
+        assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+    }
+}

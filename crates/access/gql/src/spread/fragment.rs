@@ -61,6 +61,7 @@ use crate::spread::carried::{Carried, Mark, Placed, Standing};
 use crate::spread::details::Details;
 use crate::spread::list::Place;
 use crate::spread::question::{Posed, Question};
+use crate::spread::tallied::Tallied;
 use crate::spread::viewed::{Known, Viewed};
 
 /// What a row waits for that `broken` stopped. All but what this part of
@@ -689,6 +690,8 @@ pub struct Going {
     /// the query goes by there.
     seen: Option<(Visible, Known)>,
     trail: Trail,
+    /// How many vertices and edges were read so far.
+    read: u64,
 }
 
 /// Rows on their way through steps, and what is told of them.
@@ -773,6 +776,7 @@ impl Going {
                 afar: Arc::new(afar),
                 way: Way::new(rows, Unmoved::Torn),
             },
+            read: 0,
         })
     }
 
@@ -797,11 +801,16 @@ impl Going {
         if let Some(partition) = self.unmarked.take() {
             self.indexes = marked(graph, partition).await?;
         }
-        let Some((visible, known)) = &self.seen else {
-            return self.trail.go((graph, BTreeSet::new), most).await;
+        let graph = Tallied::new(graph);
+        let stage = if let Some((visible, known)) = &self.seen {
+            let viewed = Viewed::part(visible, known, &graph);
+            let doubted = || viewed.doubted();
+            self.trail.go((&viewed, doubted), most).await?
+        } else {
+            self.trail.go((&graph, BTreeSet::new), most).await?
         };
-        let viewed = Viewed::part(visible, known, graph);
-        self.trail.go((&viewed, || viewed.doubted()), most).await
+        self.read = self.read.saturating_add(graph.rows());
+        Ok(stage)
     }
 
     /// Where the rows came to, those that may go on among them.
@@ -809,7 +818,8 @@ impl Going {
     pub fn finish(self) -> Carried {
         let rows = self.trail.way.finish(&self.trail.steps);
         let details = self.trail.details.unwrap_or_default();
-        Carried::of(rows, self.indexes, details, self.trail.briefing.into_told())
+        let told = self.trail.briefing.into_told();
+        Carried::of(rows, self.indexes, details, told).reading(self.read)
     }
 }
 
@@ -894,6 +904,7 @@ mod tests {
                 briefing: Briefing::default(),
                 way: Way::new(Vec::new(), Unmoved::Torn),
             },
+            read: 0,
         };
         assert_eq!(going.finish().indexes(), Some(mark));
     }

@@ -3,7 +3,7 @@
 
 use serde::{Serialize, Serializer};
 
-use super::Entry;
+use super::{Effort, Entry};
 use crate::Line;
 
 /// The names of its parts are those that the program goes by.
@@ -31,9 +31,32 @@ struct Told<'a> {
     times: u64,
     /// How long it took, in microseconds.
     took: u64,
+    /// What it did, when it was a statement that told of that.
+    effort: Option<Done<'a>>,
     /// How many lines it printed, those that are not here too.
     printed: u32,
     lines: Vec<Printed<'a>>,
+}
+
+/// What a statement did.
+#[derive(Serialize)]
+struct Done<'a> {
+    /// How long it ran in vain before, in microseconds.
+    waited: u64,
+    /// How many rows it read.
+    read: u64,
+    /// The names of the indexes that it looked into.
+    indexes: &'a [String],
+}
+
+impl<'a> From<&'a Effort> for Done<'a> {
+    fn from(effort: &'a Effort) -> Self {
+        Self {
+            waited: u64::try_from(effort.waited().as_micros()).unwrap_or(u64::MAX),
+            read: effort.read(),
+            indexes: effort.indexes(),
+        }
+    }
 }
 
 /// A line that it printed.
@@ -71,6 +94,7 @@ impl Serialize for Entry {
             version,
             times: self.times,
             took: self.took,
+            effort: self.effort.as_ref().map(Done::from),
             printed: self.lines.count(),
             lines: self.lines.iter().map(Printed::from).collect(),
         };

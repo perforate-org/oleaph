@@ -21,7 +21,7 @@ use oleaph_system::SETTINGS;
 
 use super::listen::{Listens, Word};
 use super::locks::{self, Locks, Taking, Wish};
-use super::prepared::{Over, Prepared, Tables};
+use super::prepared::{Data, Over, Prepared, Tables};
 use super::settings::Settings;
 use crate::cancel::Entry;
 use crate::guests::Rights;
@@ -505,7 +505,7 @@ impl<'a, S: Shards> Block<'a, S> {
         Ok(found.map_or(Found::Unnumbered, Found::Named))
     }
 
-    /// Does as `locks` say, which a statement holds, one after another, as
+    /// Does as `data` says of locks before it is asked, one after another, as
     /// long as [`Taking`] says: the `parameters` with what came of each, and
     /// what else there is to say.
     ///
@@ -515,11 +515,26 @@ impl<'a, S: Shards> Block<'a, S> {
     /// [fail](Self::fail).
     pub(super) async fn lock(
         &mut self,
+        data: &Data,
+        parameters: &BTreeMap<String, Value>,
+        with: (&Entry, &Settings),
+    ) -> Result<(BTreeMap<String, Value>, Vec<Refusal>), Refusal> {
+        self.check()?;
+        let locking = self.queries.locking(self.space, data.text());
+        let locked = self.lock_each(data.locks(), parameters, with).await;
+        match &locked {
+            Ok(_) => locking.done(),
+            Err(refusal) => locking.failed(refusal.state()),
+        }
+        locked
+    }
+
+    async fn lock_each(
+        &mut self,
         locks: &[Lock],
         parameters: &BTreeMap<String, Value>,
         (entry, settings): (&Entry, &Settings),
     ) -> Result<(BTreeMap<String, Value>, Vec<Refusal>), Refusal> {
-        self.check()?;
         let mut notes = Vec::new();
         let mut told = parameters.clone();
         for lock in locks {

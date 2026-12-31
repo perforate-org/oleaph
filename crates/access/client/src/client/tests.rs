@@ -14,7 +14,7 @@ use oleaph_shard::{Epoch, Shard, ShardId, SpaceId};
 use oleaph_storage::{Abort, Barred, Draft, Outcome, Prepare, Primary, Settling, Unreadable};
 use oleaph_storage::{
     Access, Allowance, AppName, Bodies, Command, Deadline, Digest, Editions, End, Fuel, Heap,
-    ReadFuel, Span, TxnId, Version, WriteBatch,
+    Pauses, ReadFuel, Span, TxnId, Version, WriteBatch,
 };
 use parking_lot::Mutex;
 
@@ -113,6 +113,9 @@ fn laid(
 
 /// A registry as [`laid`] gives, where the default space has the
 /// app `installed` names, at its digest, and lets a call use that much.
+/// What nobody may ask the app for that [`laid_with`] gives.
+const PAUSED: &str = "/login@9";
+
 fn laid_with(
     shards: &[Shard],
     (nodes, spaces): (&[u8], &[(SpaceName, Space)]),
@@ -175,8 +178,13 @@ fn laid_with(
         out.extend_from_slice(&default);
         put_bytes(&mut out, allowance.bodies().to_string().as_bytes()).unwrap();
         out.extend_from_slice(&[0; 40]);
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        out.extend_from_slice(&default);
+        out.extend_from_slice(&1_u32.to_le_bytes());
+        put_bytes(&mut out, app.as_bytes()).unwrap();
+        put_bytes(&mut out, PAUSED.as_bytes()).unwrap();
     } else {
-        out.extend_from_slice(&[0; 64]);
+        out.extend_from_slice(&[0; 68]);
     }
     // Node 1 serves Redis clients.
     out.extend_from_slice(&1_u32.to_le_bytes());
@@ -1855,7 +1863,7 @@ fn a_client_asks_the_judges_in_turn_until_one_answers() {
 }
 
 #[test]
-fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
+fn a_client_knows_the_version_allowance_and_pauses_of_each_app_installed() {
     let digest = Digest::component(b"shop 1");
     let allowance = Allowance::new(Fuel::new(7), ReadFuel::MOST, Heap::MOST, Bodies::MOST);
     let registry = laid_with(
@@ -1883,11 +1891,18 @@ fn a_client_knows_the_version_and_allowance_of_each_app_installed() {
         None,
         "unknown space"
     );
+    let paused = PAUSED.parse().unwrap();
+    assert_eq!(client.paused(SpaceId::DEFAULT, &shop), paused);
+    assert_eq!(client.paused(SpaceId::DEFAULT, &other), Pauses::NONE);
     let shared = std::sync::Arc::new(client);
     assert_eq!(
         <std::sync::Arc<_> as crate::shards::Shards>::installed(&shared, SpaceId::DEFAULT, &shop),
         Some((Editions::new(digest), allowance)),
         "shared, as the HTTP entry holds it"
+    );
+    assert_eq!(
+        crate::shards::Shards::paused(&shared, SpaceId::DEFAULT, &shop),
+        paused
     );
 }
 

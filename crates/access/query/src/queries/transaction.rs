@@ -7,14 +7,14 @@ use std::time::Duration;
 use oleaph_client::Error::Contended;
 use oleaph_client::{Basis, Shards, Tries};
 use oleaph_gql::{
-    Answer, Answered, Catalog, Defining, Derived, Draft, Explained, Graph, IndexChange, Likened,
-    Mark, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed, Timing,
-    USER, Unfit, Unplaced, Value, Written,
+    Answer, Answered, Catalog, Defining, Derived, Draft, Edit, Explained, Graph, IndexChange,
+    Likened, Mark, Occasion, Parsed, Permission, Permitting, Refused, Sequence, Shape, Text, Timed,
+    Timing, USER, Unfit, Unplaced, Value, Written,
 };
 use oleaph_grants::Grants;
 use oleaph_shard::SpaceId;
 
-use super::{Access, Audience, Editor, Fitted, Hand, unlearned};
+use super::{Access, Audience, Counted, Editor, Fitted, Hand, unlearned};
 use crate::indexing::Indexing;
 use crate::numbers::Counts;
 use crate::site::{Own, Within};
@@ -123,16 +123,16 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         text: Text,
         parameters: &BTreeMap<String, Value>,
     ) -> Result<Answer, Unanswered> {
-        let counted = self.access.begin(self.basis.space(), &text);
-        let answer = self.run(text, parameters).await;
+        let counted = self.access.begin(self.basis.space(), (&text, parameters));
+        let answer = self.run((text, parameters), &counted).await;
         counted.ended(&answer);
         answer
     }
 
     async fn run(
         &mut self,
-        text: Text,
-        parameters: &BTreeMap<String, Value>,
+        (text, parameters): (Text, &BTreeMap<String, Value>),
+        counted: &Counted,
     ) -> Result<Answer, Unanswered> {
         let so_far = self.so_far.take().ok_or(Unanswered::Undone)?;
         let parsed = match Parsed::of(&text) {
@@ -164,7 +164,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
         };
         let parameters = parsed.timed(parameters, || self.now);
         let so_far = match so_far.into_own() {
-            Ok(before) => return self.ask_own(before, (parsed, &parameters)).await,
+            Ok(before) => return self.ask_own(before, (parsed, &parameters), counted).await,
             Err(so_far) => so_far,
         };
         let asked = [(parsed, &*parameters)];
@@ -203,6 +203,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             answer = Some(hand.knowing(unplaced, graph.aftermath()));
             draft = after;
         }
+        counted.read(graph.rows(), || {
+            edits.iter().flat_map(Edit::indexes).collect()
+        });
         let mut written = draft.into_written();
         let answer = match answer {
             Some(unplaced) => self.placed(unplaced, &mut written).await?,
@@ -331,8 +334,9 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// catalog that is its `own`.
     async fn ask_own(
         &mut self,
-        (before, mut own, counted): (Written, Own, Counts),
+        (before, mut own, counts): (Written, Own, Counts),
         (parsed, parameters): (Parsed, &BTreeMap<String, Value>),
+        counted: &Counted,
     ) -> Result<Answer, Unanswered> {
         let grants = if parsed.asks_beside(own.latest()) {
             own.grants().held(&self.basis).await?.into_owned()
@@ -352,13 +356,13 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
                 let granted = own.grants().held(&self.basis).await?;
                 let audience = Audience::new(own.latest(), (self.access.asker(), &granted));
                 let answer = audience.told(&query, parameters).await?;
-                self.so_far = Some(SoFar::of(before, Names::Own(own, counted)));
+                self.so_far = Some(SoFar::of(before, Names::Own(own, counts)));
                 return Ok(answer);
             }
             edits => edits?,
         };
         self.access.allow(self.basis.space(), &edits)?;
-        let graph = own.counting(self.access.numbering(&self.basis), counted);
+        let graph = own.counting(self.access.numbering(&self.basis), counts);
         let latest = own.latest();
         let failed = |broken| own.told(broken);
         let mut draft = Draft::resumed(&graph, before).by(latest);
@@ -370,13 +374,16 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             answer = Some(unplaced.with(graph.aftermath()));
             draft = edited.into_draft();
         }
+        counted.read(graph.rows(), || {
+            edits.iter().flat_map(Edit::indexes).collect()
+        });
         let mut written = draft.into_written();
-        let counts = graph.into_counts();
+        let recounted = graph.into_counts();
         let answer = match answer {
             Some(unplaced) => self.placed(unplaced, &mut written).await?,
             None => Answer::default(),
         };
-        self.so_far = Some(SoFar::of(written, Names::Own(own, counts)));
+        self.so_far = Some(SoFar::of(written, Names::Own(own, recounted)));
         Ok(answer)
     }
 
@@ -395,8 +402,8 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
             (SoFar::Begun(timed), None) => {
                 let space = self.basis.space();
                 let grants = self.granted().await?;
-                let latest = self.access.catalog(space).await?;
-                let hand = Hand::new(self.access.asking(), &grants, latest);
+                let _latest = self.access.catalog(space).await?;
+                let hand = self.access.hand(space, &grants);
                 let graph = self.access.numbering(&self.basis);
                 let written = begun(hand.draft(&graph), timed).await?.into_written();
                 let edits = Edits {
@@ -470,7 +477,7 @@ impl<'shards, S: Shards> Transaction<'shards, S> {
     /// As [`Queries::shape`](super::Queries::shape).
     pub async fn shape(&self, parsed: &Parsed) -> Result<Shape, Unanswered> {
         let space = self.basis.space();
-        let counted = self.access.begin(space, parsed.text());
+        let counted = self.access.begin(space, (parsed.text(), &BTreeMap::new()));
         let shape = if let Some(own) = self.own() {
             parsed.shape(own).map_err(Unanswered::from)
         } else {
