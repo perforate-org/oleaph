@@ -14,7 +14,7 @@ use crate::catalog::mark::Mark;
 use crate::run::graph::{Beginning, Graph};
 
 /// How many entries of each stretch are asked for, one time after another.
-const MOST: [u32; 4] = [1 << 8, 1 << 12, 1 << 16, u32::MAX];
+const MOST: [u32; 4] = [256, 4_096, 65_536, u32::MAX];
 
 /// Sets of stretches, each ascending and apart: what is wanted has an entry in each set.
 pub(super) type Every = Vec<Vec<Stretch>>;
