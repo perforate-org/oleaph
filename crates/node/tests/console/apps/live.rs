@@ -5,7 +5,10 @@ use std::net::TcpStream;
 
 use serde_json::{Value, json};
 
-use super::{ANSWER_TIMEOUT, Console, WEB_GUEST, ask_for, heard, http, http_until, websocket_with};
+use super::{
+    ANSWER_TIMEOUT, Console, WEB_GUEST, ask_for, committee_of_one, heard, http, http_signed,
+    http_until, on_ledger, signed_headers, took, websocket_with,
+};
 
 /// A node that lets anyone ask its space `default` queries, and its address.
 fn served(dir: &std::path::Path) -> (Console, String) {
@@ -181,6 +184,50 @@ fn a_client_is_told_every_few_seconds_that_its_answers_stand() {
         assert!(still.get("moment").is_some(), "{still}");
     }
     drop(console.quit());
+}
+
+/// Of a Byzantine fault tolerant space too, by the word of its members, or of
+/// the node alone where the app is read so.
+#[test]
+fn what_an_app_of_a_bft_space_answers_is_followed() {
+    let (dir, client_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let keys = (client_dir.path(), client_dir.path());
+    let (console, addr, charter) = committee_of_one(dir.path(), keys);
+    let ours = ("apps", client_dir.path(), charter.as_str());
+    let installed = on_ledger(ours, &["install", "web", WEB_GUEST]);
+    assert_eq!(installed, took("web", WEB_GUEST));
+
+    let mut counted = 0;
+    for reads in ["agreed", "one-node"] {
+        let done = (true, "ok: ledger's shards installed it".to_owned());
+        assert_eq!(on_ledger(ours, &["reads", "web", reads]), done);
+        // The node learns how the app is read as it is asked.
+        drop(http(&addr, "GET", "/ledger/web/count", ""));
+        let mut socket = websocket_with(&addr, "/_live", "");
+        let hear = |from: &mut TcpStream| {
+            let mut reader = from.try_clone().unwrap();
+            bodies(|| serde_json::from_str(&heard(&mut reader)).unwrap())
+        };
+        say(
+            &mut socket,
+            &json!({"follow": "count", "path": "/ledger/web/count"}),
+        );
+        assert_eq!(hear(&mut socket), [json!(counted.to_string())], "{reads}");
+        for _ in 0..2 {
+            let (written, _) = http_signed(&addr, ("POST", "/ledger/web/count"), 1);
+            assert!(written.starts_with(b"HTTP/1.1 200 "));
+            counted += 1;
+            assert_eq!(hear(&mut socket), [json!(counted.to_string())], "{reads}");
+        }
+        let signed = signed_headers(("GET", "/ledger/web/caller"), 1);
+        let follow = json!({"follow": "me", "path": "/ledger/web/caller", "headers": signed});
+        say(&mut socket, &follow);
+        let [Value::String(me)] = hear(&mut socket).try_into().unwrap() else {
+            panic!("no text");
+        };
+        assert!(me.starts_with("Principal("), "{reads}: {me}");
+    }
+    assert!(console.quit().is_empty(), "nothing more");
 }
 
 //= docs/live.md#what-can-be-followed

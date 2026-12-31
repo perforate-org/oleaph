@@ -1,5 +1,6 @@
 //! Apps a space installs, called over HTTP from inside a node.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 
@@ -1621,6 +1622,17 @@ pub(super) fn signer_of(seed: u8) -> (oleaph_http::Signer, Principal, oleaph_sto
 pub(super) fn http_signed(addr: &str, asked: (&str, &str), seed: u8) -> (Vec<u8>, Principal) {
     let (request, principal) = signed_request(asked, seed);
     (respond(addr, &request), principal)
+}
+
+/// The headers that `asked` is signed with by the caller whose key `seed`
+/// makes.
+fn signed_headers(asked: (&str, &str), seed: u8) -> BTreeMap<String, String> {
+    let (request, _) = signed_request(asked, seed);
+    let request = String::from_utf8(request).unwrap();
+    let named = request.lines().filter_map(|line| line.split_once(": "));
+    let named = named.map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let of_the_request = |name: &str| ["host", "connection", "content-length"].contains(&name);
+    named.filter(|(name, _)| !of_the_request(name)).collect()
 }
 
 /// The request [`http_signed`] sends, to send as often as one likes.
