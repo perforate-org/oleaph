@@ -110,6 +110,13 @@ Some witnesses take minutes to find at random. `check.sh` therefore tries a seed
 reach each one. If a change to the model makes a seed useless, the check searches at random and
 prints the new seed to put into `check.sh`.
 
+## Proof for any number of replicas
+
+Random runs look for a mistake, with few replicas and few terms. That no write is ever lost, and that
+no two replicas disagree, is also [proved in Lean](../../lean/Raft/README.md), for any number of
+them. `lean/check.sh` follows recorded runs of this model with the rules of the proof, so a change
+to one that the other lacks shows. Time, leases and pre-votes are in this model alone.
+
 ## Replay against the code
 
 [`trace.rs`](../../crates/replication/cft/src/core/trace.rs) hands each step of a recorded run to

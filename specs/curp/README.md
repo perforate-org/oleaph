@@ -4,8 +4,8 @@ Can a `cft` write be complete after one round trip, before the log commits it?
 
 A client sends its write to the leader and to all replicas at once. Each replica acts as a
 _witness_: it notes the write, unless it already holds one for the same key. When the leader and
-enough witnesses have the write, it is complete. With three replicas, all three are needed. With
-five, four are enough. If too few answer, the client waits for the log as usual.
+enough witnesses have the write, it is complete. With three or four replicas, all are needed.
+With five, four are enough. If too few answer, the client waits for the log as usual.
 
 If the leader fails, the new one asks a majority for their notes, and puts back every write that
 could have been complete. This follows the CURP protocol. The code is `Core` and `witness.rs` in

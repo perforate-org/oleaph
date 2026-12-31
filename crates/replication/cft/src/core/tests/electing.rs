@@ -1,6 +1,7 @@
 //! How soon a shard without a leader has one again.
 
 use super::*;
+use crate::core::config::Waits;
 
 /// n2 and n3 hold what n1, which is gone, led with; n3 lacks the last entry.
 /// n2 stopped waiting, asked n3, and was refused.
@@ -96,7 +97,7 @@ fn a_candidate_that_cannot_win_asks_again_soon() {
     let mut waits = BTreeSet::new();
     for seed in 1..40 {
         let mut core = standing();
-        core.draws = seed;
+        core.waits = Waits::new(seed);
         let (now, patient) = (core.now, core.deadline);
         refuse(&mut core, 2);
         refuse(&mut core, 2);

@@ -19,12 +19,14 @@ use std::sync::Arc;
 
 use oleaph_consensus::NodeId;
 
+use self::config::Waits;
 pub use self::config::{Config, Patience};
 use self::disk::Disk;
 pub use self::disk::WriteId;
 use self::peers::{Ack, Emptied, Peers, Told};
 use self::poll::Poll;
 pub use self::refusal::{ChangeError, CompactError, FoundError, HandError, NotLeader, ReadError};
+pub use self::role::Standing;
 use self::role::{Handing, Role, Wait};
 pub use self::step::{
     Ballot, Hard, Keeping, Outgoing, Parts, Recall, Snapshot, Step, Until, Write,
@@ -65,20 +67,6 @@ pub enum Sprout {
     /// It votes, and stands for election, at once: the replica on the
     /// node that led the shard the new one split from.
     Stands,
-}
-
-/// Which part a replica plays in its term.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum Standing {
-    /// It follows the leader of its term, once it hears from one.
-    Follower,
-    /// It asks whether the voters would vote for it in the next term.
-    PreCandidate,
-    /// It asks for votes.
-    Candidate,
-    /// It leads its term.
-    Leader,
 }
 
 /// Where [`Core::propose`] put a batch of commands.
@@ -233,7 +221,7 @@ pub struct Core {
     /// When it last knew of a leader, itself or another.
     led: Time,
     deadline: Time,
-    draws: u64,
+    waits: Waits,
 }
 
 impl Core {
@@ -263,7 +251,7 @@ impl Core {
         };
         let hard = hard.restarted();
         let disk = Disk::new(log.last_index());
-        let draws = config.seed();
+        let waits = Waits::new(config.seed());
         let members = Members::none();
         let commit = log.start();
         let mut core = Self {
@@ -281,7 +269,7 @@ impl Core {
             now: Time::default(),
             led: Time::default(),
             deadline: Time::default(),
-            draws,
+            waits,
         };
         core.rebase();
         core.wait();
@@ -310,12 +298,7 @@ impl Core {
     /// The part it plays in its term.
     #[must_use]
     pub const fn standing(&self) -> Standing {
-        match self.role {
-            Role::Follower { .. } => Standing::Follower,
-            Role::PreCandidate { .. } => Standing::PreCandidate,
-            Role::Candidate { .. } => Standing::Candidate,
-            Role::Leader { .. } => Standing::Leader,
-        }
+        self.role.standing()
     }
 
     /// The leader of its term, once known.
@@ -1252,8 +1235,7 @@ impl Core {
 
     /// Sets the deadline to a fresh draw of the patience.
     fn wait(&mut self) {
-        self.draws = xorshift(self.draws.max(1));
-        let patience = self.config.patience().drawn(self.draws);
+        let patience = self.waits.draw(self.config.patience());
         self.deadline = self.now.after(patience);
     }
 
@@ -1264,7 +1246,7 @@ impl Core {
     /// Asks the voters whether they would vote for it in the next term,
     /// which it stands in once a quorum would.
     fn ask(&mut self, step: &mut Step) {
-        let Some(term) = self.hard.term().next() else {
+        let Some(ask) = self.question() else {
             return;
         };
         let me = self.config.me();
@@ -1272,11 +1254,17 @@ impl Core {
             poll: Poll::asked(me, self.hard.recall()),
         };
         self.wait();
-        let ask = Ask::new(term, self.log.last(), self.plea(), self.hard.incarnation());
         for voter in self.members.voters().filter(|voter| *voter != me) {
             step.send(voter, Message::PreVote(ask));
         }
         self.count_pre(step);
+    }
+
+    /// What it asks as a pre-candidate, unless no term is left.
+    fn question(&self) -> Option<Ask> {
+        let term = self.hard.term().next()?;
+        let own = self.hard.incarnation();
+        Some(Ask::new(term, self.log.last(), self.plea(), own))
     }
 
     /// What it asks a quorum for.
@@ -1330,11 +1318,9 @@ impl Core {
         // asked again now, it grants.
         if let Role::PreCandidate { .. } = self.role
             && !self.reached(ask.last())
-            && let Some(term) = self.hard.term().next()
+            && let Some(own) = self.question()
         {
-            let own = self.hard.incarnation();
-            let ask = Ask::new(term, self.log.last(), self.plea(), own);
-            step.send(from, Message::PreVote(ask));
+            step.send(from, Message::PreVote(own));
         }
     }
 
@@ -1526,8 +1512,7 @@ impl Core {
         };
         poll.take(from, verdict);
         if poll.failed(&self.members) {
-            self.draws = xorshift(self.draws.max(1));
-            let soon = self.config.again().drawn(self.draws);
+            let soon = self.waits.draw(self.config.again());
             self.deadline = self.deadline.min(self.now.after(soon));
         }
     }
@@ -2004,13 +1989,4 @@ impl Core {
             self.commit_to(quorum);
         }
     }
-}
-
-/// Marsaglia's xorshift64 with shifts 13, 7 and 17: enough to spread the
-/// replicas' waits apart. `x` must not be 0, which maps to itself.
-const fn xorshift(mut x: u64) -> u64 {
-    x ^= x.wrapping_shl(13);
-    x ^= x.wrapping_shr(7);
-    x ^= x.wrapping_shl(17);
-    x
 }

@@ -15,7 +15,7 @@ c77cb61e125da7b3 crates/access/client/src/client/tests.rs a_client_in_a_node_is_
 d83e1496f5a3b5cf crates/access/client/src/client/tests/mails.rs mails_are_shown_by_one_member_whatever_another_says
 0594bfc0384a7620 crates/access/client/src/client/tests/signed.rs a_member_cannot_lie_about_a_write
 cfdd3f5ef9e100c6 crates/access/client/src/client/tests/signed.rs a_member_that_answers_nothing_for_a_while_is_handed_writes_only_now_and_then
-9b6c7718aa596a31 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
+c381fc9d44b1bbd3 crates/access/client/src/direct/tests/fast.rs a_write_a_superquorum_recorded_in_the_leaders_term_is_done_in_one_round
 7201c3d6c674555c crates/access/client/src/direct/tests/queries.rs an_app_s_call_that_only_reads_is_answered_at_an_agreed_version
 8c24037290aa0683 crates/access/client/src/direct/tests/queries.rs an_app_that_chose_so_is_read_on_the_node_that_was_asked_alone
 3354b65353874827 crates/access/client/src/signed.rs a_signed_write_speaks_for_its_key_in_its_shard_alone
@@ -222,6 +222,8 @@ ca4b4f53ca6c299d crates/checks/sim/tests/sim/simulation.rs every_acknowledged_wr
 0b2bcae32d3a2d79 crates/checks/sim/tests/sim/simulation.rs logs_synced_every_so_often_lose_only_what_a_power_loss_caught
 d06a2efa0f5cd335 crates/checks/sim/tests/sim/simulation.rs random_faults_never_lose_an_acknowledged_write
 630e35e1ca338fcd crates/checks/sim/tests/sim/simulation.rs the_same_seed_replays_the_same_run
+944e0f612ea93269 crates/checks/sim/tests/sim/standstill.rs a_shard_goes_on_when_a_follower_goes
+1c8de420b0f6c2db crates/checks/sim/tests/sim/standstill.rs a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer
 f6ca66eb599bca30 crates/crypto/jobs/src/publisher/text.rs a_machine_is_a_line
 7894f0884af00268 crates/crypto/jobs/tests/machines.rs a_machine_has_the_rights_it_was_given
 9023d47d93b2b740 crates/crypto/jobs/tests/machines.rs a_machine_says_what_it_built_and_what_for
@@ -604,6 +606,7 @@ a6645a7732cb0377 crates/replication/bft/src/replica/rules/shared/meter.rs a_unit
 ee824a75656876f7 crates/replication/bft/src/vertex/lanes.rs what_waited_for_too_long_goes_with_no_block
 2c7b178958c0bd65 crates/replication/cft/src/core/tests.rs the_leader_commits_with_two_follower_disks_before_its_own
 66e381ad2a011d9e crates/replication/cft/src/core/tests.rs the_leader_sends_before_its_disk_holds_the_entry
+ebc8f8c3679d08d2 crates/replication/cft/src/core/tests/fast.rs random_runs_with_fast_writes_in_which_disks_lose_what_they_held_keep_what_is_done
 45c37191c75264b1 crates/replication/cft/src/core/tests/losing.rs random_runs_in_which_disks_lose_what_they_held_lose_nothing_written
 dccd96236c5399be crates/replication/cft/src/node/tests.rs a_machine_that_cannot_apply_an_entry_stops_the_replica_before_it
 b6008d378241fd0f crates/replication/cft/src/node/tests.rs another_replica_leads_once_the_leader_stops
@@ -681,11 +684,15 @@ dc3345e7dcab38a7 lean/Dag/Theorems.lean changes_complete
 b05423c92caa2365 lean/Dag/Theorems.lean commits_never_end
 9018f80dea832ee4 lean/Dag/Theorems.lean every_slot_is_decided
 9c44afc56a66c2b2 lean/Dag/Theorems.lean one_ledger
+1a23a7cf5ef7f932 lean/Raft/Theorems.lean fast_never_lost
+3581c6f1a4f238df lean/Raft/Theorems.lean never_lost
+7f7a935756db7c1c lean/Raft/Theorems.lean on_disk
 0ccba003a12eb930 specs/ahead/ahead.qnt atomic
 d940ce094ed9c3c4 specs/ahead/ahead.qnt genuine
 d6c53fa7aeb334ba specs/attest/attest.qnt clientsBelieveOnlyTheTruth
 688927ec57e06c69 specs/audit/audit.qnt honestPass
 20858955994162c1 specs/curp/curp.qnt doneStays
+5cf5b1ee288d1340 specs/curp/replicas.qnt doneStays
 e0897f7fc76d29be specs/early/early.qnt earlyApplies
 1f5ba126bcd36287 specs/early/early.qnt readsSeeEarly
 0a4141dc278eed4b specs/founding/founding.qnt emptyLast

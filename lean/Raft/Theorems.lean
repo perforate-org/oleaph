@@ -19,6 +19,13 @@ namespace Raft
 section Sync
 variable {V C : Type} [DecidableEq V] [DecidableEq C] {initial : List V} {s s' : State V C}
 
+--= docs/cluster.md#when-a-disk-loses-data
+--# no write that `sync` or `fast` answered is lost as long as the disks of a
+--# majority hold what they held.
+--= docs/cluster.md#what-a-failure-costs
+--# none, however many
+--= docs/cluster.md#what-a-failure-costs
+--# It stays so while nodes are added and removed.
 /-- **A write that was answered is never lost.** Once a leader found out that
 its log up to some entry is committed, and answered the clients of it, every
 leader of that term or a later one holds this at every later time, whichever
@@ -55,6 +62,8 @@ theorem one_leader (some : initial ≠ []) (r : Reachable initial s) {u v : V}
   obtain ⟨-, d, hd, h3, h4, -⟩ := (h.each v).lead hv
   rw [← h2, ← h4, h.one e he d hd (by omega)]
 
+--= docs/cluster.md#durability
+--# A `cft` space syncs every write to the disks of a majority before it answers.
 /-- **What is answered is on the disks of a quorum**, of the members that the
 leader's log named then: each of them told so, and still holds it on its disk,
 unless this lost something since, or it dropped a log that went as far. -/
@@ -145,6 +154,15 @@ section Fast
 variable {V W C : Type} [DecidableEq V] [DecidableEq W] [DecidableEq C] {initial : List V}
   {clash : W → W → Prop} {s : Fast V W C} {d : Done V W}
 
+--= docs/cluster.md#when-a-disk-loses-data
+--# no write that `sync` or `fast` answered is lost as long as the disks of a
+--# majority hold what they held.
+--= docs/cluster.md#what-a-failure-costs
+--# none, however many
+--= docs/cluster.md#what-a-failure-costs
+--# It stays so while nodes are added and removed.
+--= docs/cluster.md#durability
+--# as safe as `sync`
 /-- **A write done on the fast path is never lost.** Every leader of the term it
 was done in or of a later one holds it, whichever replicas crashed, lost their
 disks, came or went; and never after an entry that drops it. -/

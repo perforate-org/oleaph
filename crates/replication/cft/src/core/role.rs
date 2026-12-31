@@ -10,6 +10,20 @@ use super::witness::Gathered;
 use crate::message::Plea;
 use crate::position::{Incarnation, Index, Time};
 
+/// Which part a replica plays in its term.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Standing {
+    /// It follows the leader of its term, once it hears from one.
+    Follower,
+    /// It asks whether the voters would vote for it in the next term.
+    PreCandidate,
+    /// It asks for votes.
+    Candidate,
+    /// It leads its term.
+    Leader,
+}
+
 /// A leader's handing of its lead to another voter, which it does once the
 /// voter's log holds all of its own, unless `until` passes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +106,15 @@ pub(crate) enum Role {
 }
 
 impl Role {
+    pub(crate) const fn standing(&self) -> Standing {
+        match self {
+            Self::Follower { .. } => Standing::Follower,
+            Self::PreCandidate { .. } => Standing::PreCandidate,
+            Self::Candidate { .. } => Standing::Candidate,
+            Self::Leader { .. } => Standing::Leader,
+        }
+    }
+
     pub(crate) const fn follower(leader: Option<NodeId>, wait: Wait) -> Self {
         Self::Follower {
             leader,

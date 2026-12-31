@@ -26,13 +26,34 @@ impl Patience {
     pub(super) const fn most(self) -> u64 {
         self.max
     }
+}
 
-    /// How long it waits, as `draw`, any number, says.
-    pub(super) fn drawn(self, draw: u64) -> u64 {
-        let spread = self.max.saturating_sub(self.min).saturating_add(1);
-        self.min
-            .saturating_add(draw.checked_rem(spread).unwrap_or(0))
+/// What a replica draws its waits from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Waits(u64);
+
+impl Waits {
+    pub(crate) fn new(seed: u64) -> Self {
+        Self(seed.max(1))
     }
+
+    /// The next wait, in milliseconds, as long as `patience` lets it be.
+    pub(super) fn draw(&mut self, patience: Patience) -> u64 {
+        self.0 = xorshift(self.0);
+        let spread = patience.max.saturating_sub(patience.min).saturating_add(1);
+        patience
+            .min
+            .saturating_add(self.0.checked_rem(spread).unwrap_or(0))
+    }
+}
+
+/// Marsaglia's xorshift64 with shifts 13, 7 and 17: enough to spread the
+/// replicas' waits apart. `x` must not be 0, which maps to itself.
+pub(super) const fn xorshift(mut x: u64) -> u64 {
+    x ^= x.wrapping_shl(13);
+    x ^= x.wrapping_shr(7);
+    x ^= x.wrapping_shl(17);
+    x
 }
 
 /// What a replica needs to know to start.

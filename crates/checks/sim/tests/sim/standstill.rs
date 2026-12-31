@@ -1,7 +1,6 @@
 //! How long a shard answers no write once one of its replicas is gone.
 #![expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "test code: a failure should panic with context"
 )]
 
@@ -64,18 +63,11 @@ fn standstill(seed: u64, size: u64, gone: Gone, load: Load) -> Duration {
             Gone::Leader => leader,
             Gone::Follower => *others(&cluster, leader).first().unwrap(),
         };
-        let writes = async {
-            if matches!(load, Load::Writes) {
-                let _answers: Vec<bool> = join_all((0..30).map(|key: u8| {
-                    let cluster = &cluster;
-                    async move {
-                        SimRuntime::sleep(Duration::from_micros(u64::from(key) * 100)).await;
-                        answered(cluster, Some(leader), key).await
-                    }
-                }))
-                .await;
-            }
+        let writes = match load {
+            Load::Idle => 0..0_u8,
+            Load::Writes => 0..30_u8,
         };
+        let writes = join_all(writes.map(|key| written(&cluster, leader, key)));
         let wait = async {
             SimRuntime::sleep(Duration::from_millis(3)).await;
             cluster.isolate(id);
@@ -83,10 +75,16 @@ fn standstill(seed: u64, size: u64, gone: Gone, load: Load) -> Duration {
             until_answered(&cluster, &others(&cluster, id)).await;
             since.elapsed()
         };
-        let (_done, waited) = join(writes, wait).await;
+        let (_answers, waited) = join(writes, wait).await;
         cluster.shutdown().unwrap();
         waited
     })
+}
+
+/// Has `leader` write `key`, each a little later than the one before.
+async fn written(cluster: &Cluster, leader: NodeId, key: u8) -> bool {
+    SimRuntime::sleep(Duration::from_micros(u64::from(key) * 100)).await;
+    answered(cluster, leader, key).await
 }
 
 fn others(cluster: &Cluster, id: NodeId) -> Vec<NodeId> {
@@ -96,15 +94,15 @@ fn others(cluster: &Cluster, id: NodeId) -> Vec<NodeId> {
 }
 
 /// Whether `node` answers a write.
-async fn answered(cluster: &Cluster, node: Option<NodeId>, key: u8) -> bool {
+async fn answered(cluster: &Cluster, node: NodeId, key: u8) -> bool {
     let batch = WriteBatch::new().put([key], "value");
-    cluster.write_to(node.unwrap(), batch).await == Outcome::Acked
+    cluster.write_to(node, batch).await == Outcome::Acked
 }
 
 /// Asks `nodes` in turn, until one answers a write.
 async fn until_answered(cluster: &Cluster, nodes: &[NodeId]) {
     for &node in nodes.iter().cycle() {
-        if answered(cluster, Some(node), 0).await {
+        if answered(cluster, node, 0).await {
             return;
         }
         SimRuntime::sleep(Duration::from_millis(1)).await;
@@ -119,6 +117,8 @@ fn standstills(runs: u64, size: u64, gone: Gone, load: Load) -> Vec<Duration> {
     all
 }
 
+//= docs/cluster.md#what-a-failure-costs
+//# until another leads: in tests, 0.3 seconds at most
 /// A new leader needs a majority that stopped waiting for the old one, and
 /// one of these has all that was answered.
 #[test]
@@ -131,8 +131,7 @@ fn a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer(
     ] {
         let all = standstills(30, size, Gone::Leader, load);
         // Two may still stand at once and split the votes, seldom.
-        let usual = all.len().saturating_sub(all.len().div_ceil(20));
-        let longest = *all.get(..usual).unwrap().last().unwrap();
+        let longest = *all.iter().rev().nth(all.len().div_ceil(20)).unwrap();
         assert!(
             longest <= PATIENCE.saturating_add(TALK),
             "{size} replicas, {load:?}: {longest:?}"
@@ -145,6 +144,8 @@ fn a_shard_whose_leader_goes_answers_again_once_a_follower_would_wait_no_longer(
     }
 }
 
+//= docs/cluster.md#what-a-failure-costs
+//# a node that leads no shard
 #[test]
 fn a_shard_goes_on_when_a_follower_goes() {
     let all = standstills(30, 3, Gone::Follower, Load::Writes);
