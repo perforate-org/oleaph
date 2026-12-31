@@ -1,14 +1,12 @@
 //! An archive, sent to by a node and restored from by another.
 
-use std::cell::Cell;
-use std::net::UdpSocket;
 use std::path::Path;
 use std::process::Command;
 
 use super::apps::{WEB_GUEST, http, http_until, on_ledger, padded, registered_committee_with};
 use super::{
     Console, OLEAPH, alone, ask_for, client, http_get, key_of, member_line, metrics_at, once,
-    split_ledger,
+    own_addr, split_ledger,
 };
 
 /// What `oleaph archive` shows with `args`.
@@ -278,8 +276,7 @@ fn shard_of(lines: &str) -> u64 {
 /// Writes at `path` the charter of `lines` whose one member is the node that
 /// keeps its keys in `dir`: where that listens, and the path.
 pub(super) fn chartered(dir: &Path, path: &Path, lines: &str) -> (String, String) {
-    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let listen = socket.local_addr().unwrap().to_string();
+    let listen = own_addr();
     let member = alone(dir, shard_of(lines), &listen);
     std::fs::write(path, format!("{lines}{member}")).unwrap();
     (listen, path.to_str().unwrap().to_owned())
@@ -413,21 +410,13 @@ fn a_bft_space_starts_again_as_a_new_one_as_of_a_moment() {
 struct Four {
     homes: [tempfile::TempDir; 4],
     listens: [String; 4],
-    /// Hold where each is to listen until it starts: any other test may be
-    /// given an address that no one holds.
-    sockets: [Cell<Option<UdpSocket>>; 4],
 }
 
 impl Four {
     fn new() -> Self {
-        let homes = std::array::from_fn(|_| tempfile::tempdir().unwrap());
-        let sockets: [_; 4] = std::array::from_fn(|_| UdpSocket::bind("127.0.0.1:0").unwrap());
-        let listens = sockets.each_ref();
-        let listens = listens.map(|socket| socket.local_addr().unwrap().to_string());
         Self {
-            homes,
-            listens,
-            sockets: sockets.map(|socket| Cell::new(Some(socket))),
+            homes: std::array::from_fn(|_| tempfile::tempdir().unwrap()),
+            listens: std::array::from_fn(|_| own_addr()),
         }
     }
 
@@ -457,14 +446,13 @@ impl Four {
         });
         let charter = format!("{lines}{}", members.collect::<String>());
         let paths = self.each("charter");
-        let seats = self.seats().zip(&paths).zip(more).zip(&self.sockets);
+        let seats = self.seats().zip(&paths).zip(more);
         seats
-            .map(|((((id, home, listen), path), told), socket)| {
+            .map(|(((id, home, listen), path), told)| {
                 std::fs::write(path, &charter).unwrap();
                 let id = id.to_string();
                 let run = ["--id", &id, "--listen", listen, "--client", client_key];
                 let run = [&run[..], &["--bft", path, "--found"], &told].concat();
-                drop(socket.take());
                 Console::start(&run, home)
             })
             .collect()

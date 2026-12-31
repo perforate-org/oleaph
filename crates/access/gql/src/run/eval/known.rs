@@ -137,6 +137,16 @@ impl<'run, G: Graph> Known<'run, G> {
         });
         are_so.await
     }
+
+    /// What each of `exprs` is for each of `rows`.
+    pub(in crate::run) async fn values(
+        &mut self,
+        exprs: &[Expr],
+        rows: &[Row],
+    ) -> Result<Vec<Vec<Value>>, Broken<G::Error>> {
+        let values = self.settle(|sight| rows.iter().map(|row| sight.each(exprs, row)).collect());
+        values.await
+    }
 }
 
 /// Those of `rows` of which `are_kept` says so, copied only where others keep

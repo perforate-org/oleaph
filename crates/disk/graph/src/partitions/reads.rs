@@ -257,7 +257,7 @@ fn is_rare<M: Memory>(view: View<'_, M>, roster: &Roster, label: NodeLabel) -> b
 }
 
 /// Every vertex that lives in `view` and carries `label`.
-fn with_label<M: Memory>(view: View<'_, M>, label: NodeLabel) -> Vec<GlobalVertexId> {
+pub(super) fn with_label<M: Memory>(view: View<'_, M>, label: NodeLabel) -> Vec<GlobalVertexId> {
     let mut found = Vec::new();
     if label == GHOST {
         // Those that carry it are no vertices.

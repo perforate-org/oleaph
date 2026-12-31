@@ -15,8 +15,8 @@ mod disuse;
 mod limited;
 
 use super::{
-    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, principal_of,
-    split_ledger,
+    ANSWER_TIMEOUT, Console, alone, ask_for, enrol, enter, http_get, key_of, once, own_addr,
+    principal_of, split_ledger,
 };
 
 #[path = "apps/calls.rs"]
@@ -1375,11 +1375,7 @@ fn what_an_app_on_a_bft_space_publishes_reaches_the_websockets_of_every_node() {
     let peer = format!("1={listen},{transport}");
     let gate_dir = tempfile::tempdir().unwrap();
     let gate_key = key_of(gate_dir.path());
-    let gate_listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let gate_listen = own_addr();
     let args = [
         "--id",
         "2",
@@ -1451,11 +1447,7 @@ pub(super) fn registered_committee_with(
     more: &[&str],
 ) -> (Console, String, [String; 2]) {
     let (dir, client_dir) = keeps;
-    let listen = std::net::UdpSocket::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .to_string();
+    let listen = own_addr();
     let member = alone(dir, 40, &listen);
     let seat = alone(dir, 90, &listen);
     let controller = principal_of(client_dir);

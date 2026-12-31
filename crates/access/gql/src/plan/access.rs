@@ -14,7 +14,7 @@ use leaph_gql::ast::CmpOp;
 use oleaph_data::PropertyId;
 
 use self::implied::is_implied;
-use super::early::reads;
+use super::expr::reads;
 use super::expr::{Expr, Function, Labels, Property};
 use super::{Along, Hop, Landing, Listed, Lookup, Reach, Score, Slot, Step, Taken};
 use crate::catalog::Catalog;
@@ -244,17 +244,38 @@ impl Clues<'_> {
 
     /// All that is true, each by itself.
     fn facts(&self) -> Vec<&Expr> {
-        let mut facts = Vec::new();
-        let mut ahead: Vec<_> = self.met.iter().rev().copied().collect();
-        while let Some(fact) = ahead.pop() {
-            if let Expr::And(both) = fact {
-                ahead.extend(both.iter().rev());
-            } else {
-                facts.push(fact);
-            }
-        }
-        facts
+        facts(self.met.iter().copied())
     }
+}
+
+/// All that is true where each of `met` is, each by itself.
+fn facts<'e>(met: impl Iterator<Item = &'e Expr>) -> Vec<&'e Expr> {
+    let mut facts = Vec::new();
+    let mut ahead: Vec<_> = met.collect();
+    ahead.reverse();
+    while let Some(fact) = ahead.pop() {
+        if let Expr::And(both) = fact {
+            ahead.extend(both.iter().rev());
+        } else {
+            facts.push(fact);
+        }
+    }
+    facts
+}
+
+/// How the properties of what is in `slot` compare with what is the same for
+/// every row, where each of `met` is true.
+pub(crate) fn compared_with_fixed<'e>(
+    met: impl Iterator<Item = &'e Expr>,
+    slot: Slot,
+) -> impl Iterator<Item = (PropertyId, CmpOp, &'e Expr)> {
+    let compared = facts(met).into_iter().flat_map(sides);
+    compared.filter_map(move |(of, op, with)| {
+        let property = property_of(of, slot)?;
+        let mut read = BTreeSet::new();
+        reads(&mut with.clone(), &mut read);
+        read.is_empty().then_some((property, op, with))
+    })
 }
 
 /// Whether what compares so `with` something is more than zero.

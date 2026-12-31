@@ -26,8 +26,9 @@ use oleaph_gql::{
     Uuids, Value, View, Viewed, places,
 };
 use oleaph_graph::{
-    AnyProperty, Applied, Ask, Change, EdgesDirected, Ends, Found, GlobalVertexId, GraphRead,
-    Neighbors, NodeLabels, Partitions, PropertiesOf, PropertyValue, Refusal, SharedMemory, Vgp,
+    AnyProperty, Applied, Ask, Bounds, Change, EdgesDirected, Ends, Found, GlobalVertexId,
+    GraphRead, Neighbors, NodeLabels, Partitions, Past, PropertiesOf, PropertyValue, Refusal,
+    SharedMemory, Vgp,
 };
 
 pub(crate) use self::gathered::Gathered;
@@ -308,6 +309,11 @@ impl Held {
         let mut listed: Vec<_> = self.nodes.iter().copied().filter(carries).collect();
         listed.sort_unstable();
         listed
+    }
+
+    /// Those that carry `label`, but for those that `bounds` rule out.
+    fn left_by(&self, label: NodeLabel, bounds: &[Bounds]) -> Vec<GlobalVertexId> {
+        Past::since(0).sifted(&self.partitions, (label, bounds), (0, |_| true))
     }
 
     /// What there is of each of `asks`.
@@ -732,6 +738,25 @@ impl Held {
         named(answered.now_or_never().unwrap()?)
     }
 
+    /// The rows that one shard which holds all answers `text` with, and how
+    /// often that took more than a little effort.
+    pub(crate) fn effort(&self, text: &str) -> (Vec<Vec<Value>>, usize) {
+        let (answer, strained) = self.at_one_shard(text);
+        (answer.unwrap().rows().to_vec(), strained)
+    }
+
+    /// What one shard which holds all answers `text` with, and how often that
+    /// took more than a little effort.
+    pub(crate) fn at_one_shard(&self, text: &str) -> (Result<Answer, Failed>, usize) {
+        let parsed = Parsed::gql(text).unwrap();
+        let query = Query::new(&parsed, &self.catalog, &BTreeMap::new()).unwrap();
+        let all = Gathered::new(self);
+        let answered = async { query.spread(&all).await?.answer(&self.catalog).await };
+        let answered = answered.now_or_never().unwrap();
+        let answer = answered.map(|answer| named(answer).unwrap());
+        (answer.map_err(Failed::Broken), all.strained())
+    }
+
     /// What `work` comes to, which nothing here counts.
     fn uncounted<T>(&self, work: impl FnOnce() -> T) -> T {
         let counts = [
@@ -785,8 +810,9 @@ fn alike(
         Err(broken) => Err(broken.to_string()),
     };
     let (one, other) = (rows(one), rows(other));
-    // Which rows are the first may be told by no order.
-    let is_cut = ["LIMIT", "OFFSET", "FETCH"];
+    // Which rows are the first may be told by no order, and which of the paths that
+    // are as long as each other a search chooses by nothing at all.
+    let is_cut = ["LIMIT", "OFFSET", "FETCH", "chosen: Paths("];
     if is_cut.iter().any(|cut| format!("{query:?}").contains(cut)) {
         let many = |shown: Result<Vec<_>, _>| shown.map(|all| all.len());
         assert_eq!(many(one), many(other), "{query:?}");

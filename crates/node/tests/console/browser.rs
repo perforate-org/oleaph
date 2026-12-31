@@ -203,21 +203,13 @@ fn a_console_tells_how_the_other_nodes_fare() {
     let dirs = [(); 3].map(|()| tempfile::tempdir().unwrap());
     let nodes: Vec<_> = (1..)
         .zip(&dirs)
-        .map(|(id, dir)| {
-            (
-                id,
-                dir,
-                super::redis::free_port(),
-                super::key_of(dir.path()),
-            )
-        })
+        .map(|(id, dir)| (id, dir, super::own_addr(), super::key_of(dir.path())))
         .collect();
     let start = |me: u64, more: &[&str]| {
         let mut args = vec!["--id".to_owned(), me.to_string()];
-        for (id, _, port, key) in &nodes {
-            let addr = format!("127.0.0.1:{port}");
+        for (id, _, addr, key) in &nodes {
             args.extend(if *id == me {
-                ["--listen".to_owned(), addr]
+                ["--listen".to_owned(), addr.clone()]
             } else {
                 ["--peer".to_owned(), format!("{id}={addr},{key}")]
             });

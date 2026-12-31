@@ -33,6 +33,7 @@ use crate::partitions::{Applied, Effect, Labeled, Partitions, Removed};
 use crate::read::Roster;
 use crate::read::{Common, GraphRead, Neighbors};
 use crate::refusal::{Failure, Refusal};
+use crate::value::Bounds;
 use crate::value::{AnyProperty, PropertyValue};
 
 /// About how many bytes the past of a graph takes at most. An edge added or
@@ -351,6 +352,35 @@ impl Past {
         listed.extend(differs.into_iter().filter_map(then));
         listed.sort_unstable();
         listed.truncate(roster.most());
+        listed
+    }
+
+    /// The vertices that carried `label`, as [`Past::list`] finds them, but
+    /// for some of those that had a value that one of `bounds` rules out.
+    #[must_use]
+    pub fn sifted(
+        &self,
+        graph: &Partitions,
+        (label, bounds): (NodeLabel, &[Bounds]),
+        (until, sees): (u64, impl Fn(u64) -> bool),
+    ) -> Vec<GlobalVertexId> {
+        let roster = Roster::new(Some(label), Vgp::FIRST..=Vgp::NOWHERE, Roster::MOST);
+        let differs = self.differing(&roster, (until, &sees));
+        let mut listed = graph.sifted(label, bounds, |vertex| !differs.contains_key(&vertex));
+        let then = differs.iter();
+        let then = then.filter(|(_, standing)| **standing == Standing::Listed);
+        listed.extend(then.map(|(vertex, _)| *vertex));
+        // What these had is another value than the graph has.
+        let is_bounded = |property| bounds.iter().any(|of| of.property().id() == property);
+        let changed = self.kept.latest(until).filter(|(vertex, version, done)| {
+            let property = done.valued().map(|(property, _)| property);
+            property.is_some_and(is_bounded) && !sees(*version) && !differs.contains_key(vertex)
+        });
+        let changed: BTreeSet<_> = changed.map(|(vertex, ..)| vertex).collect();
+        let changed = changed.into_iter();
+        listed.extend(changed.filter(|vertex| graph.carries(*vertex, Some(label))));
+        listed.sort_unstable();
+        listed.dedup();
         listed
     }
 
